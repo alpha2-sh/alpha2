@@ -31,7 +31,7 @@ impl Context<'_> {
         slot: &Slot,
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
-        let rect = slot.rect.inset(visual.inset);
+        let rect = slot.rect.inset(visual.inset, &visual.head.path)?;
         let (start, end) = (slot.start, slot.start + slot.len);
         let opacity = Opacity {
             base: visual.opacity,
@@ -231,9 +231,7 @@ impl Context<'_> {
                 let (width, height) = self.canvas_px();
                 let (x, y) = align_point(visual.align);
                 let font_px = text.font_px;
-                let font_size = |px: f32| {
-                    (px / self.short_side()).min(alpha2_model::MAX_TEXT_GENERATOR_FONT_SIZE)
-                };
+                let font_size = |px: f32| px / self.short_side();
                 let style = TextStyle {
                     font_family: text.family.clone(),
                     font_size: font_size(font_px),

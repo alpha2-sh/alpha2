@@ -553,6 +553,27 @@ impl Context<'_> {
         }
     }
 
+    pub(super) fn font_fits(
+        &self,
+        path: &str,
+        px: f32,
+        most: f32,
+        what: &str,
+    ) -> Result<(), ComposeError> {
+        if px / self.short_side() <= most {
+            return Ok(());
+        }
+        let tenths = |px: f32| (px * 10.0).round() / 10.0;
+        Err(Self::error(
+            path,
+            format!(
+                "{} px is over the {} px {what} may have",
+                tenths(px),
+                tenths(most * self.short_side())
+            ),
+        ))
+    }
+
     /// `value` with each theme length in it, `{"$theme": "margin", "scale": 2}`, replaced by its
     /// fraction of the picture's shorter side.
     fn theme_lengths(&self, value: &mut serde_json::Value, path: &str) -> Result<(), ComposeError> {

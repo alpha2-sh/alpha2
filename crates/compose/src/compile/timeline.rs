@@ -454,10 +454,11 @@ impl Context<'_> {
         slot: &Slot,
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
-        let rect = slot.rect.inset(stack.inset);
+        let rect = slot.rect.inset(stack.inset, &stack.head.path)?;
         let cells = stack
             .grid
-            .map(|grid| grid_cells(rect, grid, stack.children.len()));
+            .map(|grid| grid_cells(rect, grid, stack.children.len(), &stack.head.path))
+            .transpose()?;
         let mut area = slot.clone();
         area.hold = stack.grid.map_or(slot.hold, |grid| match grid.length {
             GridLength::Shortest => Hold::None,
@@ -719,17 +720,33 @@ pub(crate) fn transition_effect_id(kind: &str) -> String {
 
 /// The cells of a grid of `count` children in `rect`, row by row.
 #[allow(clippy::cast_precision_loss)]
-fn grid_cells(rect: Rect, grid: GridLayout, count: usize) -> Vec<Rect> {
+fn grid_cells(
+    rect: Rect,
+    grid: GridLayout,
+    count: usize,
+    path: &str,
+) -> Result<Vec<Rect>, ComposeError> {
     let columns = grid.columns.max(1) as usize;
     let rows = count.div_ceil(columns).max(1);
-    let width = ((rect.width - grid.gap * (columns - 1) as f32) / columns as f32).max(1.0);
-    let height = ((rect.height - grid.gap * (rows - 1) as f32) / rows as f32).max(1.0);
-    (0..count)
+    let width = (rect.width - grid.gap * (columns - 1) as f32) / columns as f32;
+    let height = (rect.height - grid.gap * (rows - 1) as f32) / rows as f32;
+    if width < 1.0 || height < 1.0 {
+        let field = if grid.gap > 0.0 { "gap" } else { "columns" };
+        return Err(ComposeError::new(
+            &format!("{path}.{field}"),
+            format!(
+                "{columns} x {rows} cells with {} px between them leave less than a pixel for a \
+                 cell of the {} x {} px area",
+                grid.gap, rect.width, rect.height
+            ),
+        ));
+    }
+    Ok((0..count)
         .map(|index| Rect {
             x: rect.x + (index % columns) as f32 * (width + grid.gap),
             y: rect.y + (index / columns) as f32 * (height + grid.gap),
             width,
             height,
         })
-        .collect()
+        .collect())
 }

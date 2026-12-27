@@ -29,7 +29,7 @@ impl Context<'_> {
     ) -> Result<(), ComposeError> {
         let path = group.stack.head.path.clone();
         let len = slot.len;
-        let rect = slot.rect.inset(group.stack.inset);
+        let rect = slot.rect.inset(group.stack.inset, &path)?;
         let inner = Slot {
             start: 0,
             len,
@@ -182,7 +182,7 @@ impl Context<'_> {
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
         let path = &coverage.head.path;
-        let rect = slot.rect.inset(coverage.inset);
+        let rect = slot.rect.inset(coverage.inset, path)?;
         let inner = Slot {
             rect,
             ..slot.clone()

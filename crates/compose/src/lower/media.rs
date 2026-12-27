@@ -200,7 +200,7 @@ impl Context<'_> {
             ));
         }
         let font_px = match &counter.font_size {
-            Some(size) => self.size_px(&format!("{path}.font_size"), size)?,
+            Some(size) => self.text_px(&format!("{path}.font_size"), size)?,
             None => self.role_size(counter.style.unwrap_or(TextRole::Title)),
         };
         Ok(Prim::Visual(Box::new(Visual {
@@ -238,6 +238,17 @@ impl Context<'_> {
         })))
     }
 
+    fn text_px(&self, path: &str, size: &crate::spec::Size) -> Result<f32, ComposeError> {
+        let px = self.size_px(path, size)?;
+        self.font_fits(
+            path,
+            px,
+            alpha2_model::MAX_TEXT_GENERATOR_FONT_SIZE,
+            "a text",
+        )?;
+        Ok(px)
+    }
+
     fn role_size(&self, role: TextRole) -> f32 {
         let fraction = match role {
             TextRole::Title => self.theme.title_size,
@@ -249,7 +260,7 @@ impl Context<'_> {
     }
 
     /// The font sizes in pixels `text` is fitted between, and what ends a line it cuts.
-    fn text_fit(text: &Text, font_px: f32, path: &str) -> Result<TextFitting, ComposeError> {
+    fn text_fit(&self, text: &Text, font_px: f32, path: &str) -> Result<TextFitting, ComposeError> {
         if text.max_lines == Some(0) {
             return Err(Self::error(
                 &format!("{path}.max_lines"),
@@ -266,6 +277,9 @@ impl Context<'_> {
                         "a fit is from a positive font size up to one at least as large",
                     ));
                 }
+                let most = alpha2_model::MAX_TEXT_GENERATOR_FONT_SIZE;
+                self.font_fits(&format!("{path}.fit.min"), fit.min, most, "a text")?;
+                self.font_fits(&format!("{path}.fit.max"), max, most, "a text")?;
                 Some((fit.min, max))
             }
             None => text.max_lines.map(|_| (0.3 * font_px, font_px)),
@@ -418,11 +432,11 @@ impl Context<'_> {
         }
         Self::text_length(&text.text, &format!("{path}.text"))?;
         let font_px = match &text.font_size {
-            Some(size) => self.size_px(&format!("{path}.font_size"), size)?,
+            Some(size) => self.text_px(&format!("{path}.font_size"), size)?,
             None => self.role_size(text.style),
         };
         let fade = Self::optional_time(path, "fade", text.fade)?.unwrap_or(0);
-        let (fit, ellipsis) = Self::text_fit(text, font_px, path)?;
+        let (fit, ellipsis) = self.text_fit(text, font_px, path)?;
         let reveal = text
             .reveal
             .as_ref()
@@ -549,6 +563,7 @@ impl Context<'_> {
             ..TextStyle::default()
         };
         let mut bar = None;
+        let mut grown = 1.0;
         let low = if vertical { 0.76 } else { 0.88 };
         let timed = cues
             .iter()
@@ -583,7 +598,8 @@ impl Context<'_> {
                 center
             }
             CaptionStyle::BoldCenter => {
-                font_px *= 1.35;
+                font_px *= BOLD_CENTER_SCALE;
+                grown = BOLD_CENTER_SCALE;
                 style.strokes = outline(0.16);
                 position.unwrap_or(if vertical { 0.62 } else { 0.7 })
             }
@@ -611,7 +627,16 @@ impl Context<'_> {
                 position.unwrap_or(low)
             }
         };
-        style.font_size = (font_px / self.short_side()).min(alpha2_model::MAX_CAPTION_FONT_SIZE);
+        self.font_fits(
+            &match captions.font_size {
+                Some(_) => format!("{path}.font_size"),
+                None => "spec.theme.caption_size".to_owned(),
+            },
+            font_px / grown,
+            alpha2_model::MAX_CAPTION_FONT_SIZE / grown,
+            "a caption of this style",
+        )?;
+        style.font_size = font_px / self.short_side();
         style.position = alpha2_model::Vec2::new(0.5, y);
         let _ = width;
         // Each speaker's look is a style named after them, picked up by their cues.
@@ -899,6 +924,8 @@ fn frame_ticks(rate: alpha2_time::FrameRate) -> i64 {
         .map_or(1, alpha2_time::MediaTime::ticks)
         .max(1)
 }
+
+const BOLD_CENTER_SCALE: f32 = 1.35;
 
 /// The `bold` look: white (or `color`) text, a black 0.12 em stroke, and a soft shadow.
 fn bold_look(style: &mut TextStyle, color: Option<Rgba>) {

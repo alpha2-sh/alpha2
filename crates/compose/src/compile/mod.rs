@@ -72,14 +72,32 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    /// The area with `[top, right, bottom, left]` kept clear inside it.
-    fn inset(self, [top, right, bottom, left]: [f32; 4]) -> Self {
-        Self {
+    /// The area with `[top, right, bottom, left]` kept clear inside it, refused at the `inset` of
+    /// the node at `path` when that leaves no pixel.
+    fn inset(
+        self,
+        inset @ [top, right, bottom, left]: [f32; 4],
+        path: &str,
+    ) -> Result<Self, ComposeError> {
+        if inset.iter().all(|side| *side == 0.0) {
+            return Ok(self);
+        }
+        let inside = Self {
             x: self.x + left,
             y: self.y + top,
-            width: (self.width - left - right).max(1.0),
-            height: (self.height - top - bottom).max(1.0),
+            width: self.width - left - right,
+            height: self.height - top - bottom,
+        };
+        if inside.width < 1.0 || inside.height < 1.0 {
+            return Err(ComposeError::new(
+                &format!("{path}.inset"),
+                format!(
+                    "it leaves less than a pixel of the {} x {} px area",
+                    self.width, self.height
+                ),
+            ));
         }
+        Ok(inside)
     }
 
     fn margins(self, (width, height): (f32, f32), path: &str) -> Result<[f32; 4], ComposeError> {

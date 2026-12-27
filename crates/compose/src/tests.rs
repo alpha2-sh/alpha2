@@ -5254,3 +5254,204 @@ fn a_trim_past_the_end_of_a_file_is_told() {
         "trimmed past the end of the file without a word: {unsaid:?}"
     );
 }
+
+fn unnoticed(cases: &[(&str, &str, Value)]) -> Vec<String> {
+    let silent = |field: &str, spec: &Value| match compile_json(
+        &spec.to_string(),
+        &facts().to_string(),
+        &[],
+    ) {
+        Ok(text) => {
+            let compiled: Value = serde_json::from_str(&text).expect("JSON");
+            compiled["warnings"].as_array().is_none_or(Vec::is_empty)
+        }
+        Err(error) => {
+            assert!(error.path.contains(field), "another refusal: {error}");
+            false
+        }
+    };
+    cases
+        .iter()
+        .filter(|(_, field, spec)| silent(field, spec))
+        .map(|(name, _, _)| (*name).to_owned())
+        .collect()
+}
+
+fn captioned(captions: &Value, theme: &Value) -> Value {
+    let mut spec = json!({"theme": theme, "body": {"type": "captioned_video", "video": "talk.mp4",
+        "captions": {"file": "talk.srt"}}});
+    let fields = spec["body"]["captions"].as_object_mut().expect("captions");
+    fields.extend(captions.as_object().expect("fields").clone());
+    spec
+}
+
+fn text_of(font_size: u32) -> Value {
+    json!({"type": "text", "text": "Hi", "font_size": font_size})
+}
+
+fn grid_of_three(gap: u32) -> Value {
+    let cells = [1, 2, 3].map(|cell| json!({"type": "media", "path": format!("grid{cell}.mp4")}));
+    json!({"body": {"type": "grid", "columns": 3, "gap": gap, "children": cells}})
+}
+
+fn picture_with(inset: &Value) -> Value {
+    json!({"duration": 1, "body": {"type": "media", "path": "logo.png", "inset": inset}})
+}
+
+#[test]
+fn a_size_a_gap_or_an_inset_that_does_not_fit_is_refused_or_warned_about() {
+    let silent = unnoticed(&[
+        (
+            "caption 400 px",
+            "font_size",
+            captioned(&json!({"font_size": 400}), &json!({})),
+        ),
+        (
+            "bold-center caption 250 px",
+            "font_size",
+            captioned(
+                &json!({"font_size": 250, "style": "bold-center"}),
+                &json!({}),
+            ),
+        ),
+        (
+            "theme caption_size 0.3",
+            "theme",
+            captioned(&json!({}), &json!({"caption_size": 0.3})),
+        ),
+        (
+            "text 2000 px",
+            "font_size",
+            json!({"duration": 1, "body": text_of(2000)}),
+        ),
+        ("grid gap 1000", "gap", grid_of_three(1000)),
+        (
+            "inset 1000 at both sides",
+            "inset",
+            picture_with(&json!([0, 1000, 0, 1000])),
+        ),
+    ]);
+    assert!(silent.is_empty(), "changed without a word: {silent:#?}");
+}
+
+#[test]
+fn control_a_text_too_large_for_the_canvas_is_refused_in_a_box_and_a_gap_below_zero_anywhere() {
+    let boxed = json!({"duration": 1, "body": {"type": "box", "children": [text_of(2000)]}});
+    let error = compile_error(&boxed);
+    assert!(
+        error.starts_with("spec.body.children[0].font_size: "),
+        "{error}"
+    );
+    let mut grid = grid_of_three(0);
+    grid["body"]["gap"] = json!(-20);
+    assert!(compile_error(&grid).starts_with("spec.body.gap: "));
+    let fine = [
+        (
+            "caption 270 px",
+            "font_size",
+            captioned(&json!({"font_size": 270}), &json!({})),
+        ),
+        (
+            "text 1080 px",
+            "font_size",
+            json!({"duration": 1, "body": text_of(1080)}),
+        ),
+        ("grid gap 20", "gap", grid_of_three(20)),
+        ("inset 100", "inset", picture_with(&json!(100))),
+    ];
+    assert_eq!(unnoticed(&fine).len(), fine.len());
+}
+
+#[test]
+fn a_refused_size_gap_or_inset_is_named_with_its_limit() {
+    let bold = json!({"font_size": 250, "style": "bold-center"});
+    let cases = [
+        (
+            captioned(&json!({"font_size": 400}), &json!({})),
+            "spec.body.captions.font_size: 400 px is over the 270 px",
+        ),
+        (
+            captioned(&bold, &json!({})),
+            "spec.body.captions.font_size: 250 px is over the 200 px",
+        ),
+        (
+            captioned(&json!({}), &json!({"caption_size": 0.3})),
+            "spec.theme.caption_size: 324 px is over the 270 px",
+        ),
+        (
+            json!({"duration": 1, "body": text_of(2000)}),
+            "spec.body.font_size: 2000 px is over the 1080 px",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "text", "text": "Hi",
+                "fit": {"min": 10, "max": 1500}}}),
+            "spec.body.fit.max: 1500 px is over the 1080 px",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "counter", "start": 0, "end": 9,
+                "font_size": 1100}}),
+            "spec.body.font_size: 1100 px is over the 1080 px",
+        ),
+        (grid_of_three(1000), "spec.body.gap: 3 x 1 cells"),
+        (
+            picture_with(&json!([0, 1000, 0, 1000])),
+            "spec.body.inset: it leaves less than a pixel",
+        ),
+    ];
+    for (spec, expected) in cases {
+        let error = compile_error(&spec);
+        assert!(error.starts_with(expected), "{error}");
+    }
+}
+
+#[test]
+fn every_component_compiles_on_a_small_and_a_tall_canvas() {
+    let photo = json!({"type": "media", "path": "slides/01.jpg"});
+    let mut bodies = vec![
+        json!({"type": "title", "text": "Hi", "subtitle": "There"}),
+        json!({"type": "title_card", "text": "Hi", "subtitle": "There"}),
+        json!({"type": "lower_third", "text": "Hi", "subtitle": "There"}),
+        json!({"type": "end_card", "text": "Hi", "logo": "logo.png"}),
+        json!({"type": "logo", "path": "logo.png"}),
+        json!({"type": "reframe", "video": "wide.mp4"}),
+        json!({"type": "comparison_grid", "gap": 8, "items": [
+            {"path": "grid1.mp4", "label": "A"}, {"path": "grid2.mp4", "label": "B"},
+            {"path": "grid3.mp4", "label": "C"}]}),
+        json!({"type": "alpha2/circle-reveal", "with": {"content": photo}}),
+        json!({"type": "alpha2/wipe-reveal", "with": {"content": photo}}),
+        json!({"type": "slideshow", "items": ["slides/01.jpg", "slides/02.jpg"]}),
+        json!({"type": "counter", "start": 0, "end": 9}),
+    ];
+    bodies.extend(
+        [
+            "outline",
+            "boxed",
+            "bar-bottom",
+            "bold-center",
+            "bold",
+            "karaoke",
+            "pop",
+        ]
+        .map(|style| {
+            json!({"type": "captioned_video", "video": "talk.mp4",
+                "captions": {"file": "talk.srt", "style": style}})
+        }),
+    );
+    for (width, height) in [(320, 240), (1080, 1920)] {
+        for theme in crate::THEMES {
+            for body in &bodies {
+                compile(
+                    &json!({"canvas": {"width": width, "height": height}, "theme": theme,
+                    "duration": 3, "body": body}),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_picture_whose_place_has_no_width_compiles() {
+    compile(&json!({"duration": 1, "body": {"type": "box", "children": [
+        {"box": {"width": 0, "height": "100px", "border_radius": "10px"},
+         "node": {"type": "media", "path": "logo.png"}}]}}));
+}

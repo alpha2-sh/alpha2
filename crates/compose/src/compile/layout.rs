@@ -128,7 +128,7 @@ impl Context<'_> {
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
         let path = node.head.path.clone();
-        let rect = slot.rect.inset(node.inset);
+        let rect = slot.rect.inset(node.inset, &node.head.path)?;
         let [top, right, bottom, left] = rect.margins(self.canvas_px(), &path)?;
         let mut build = BoxBuild::default();
         let around = Around {
