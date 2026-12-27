@@ -9,6 +9,7 @@ import type {
 import { MAX_COMPOSITION_DEPTH, MAX_INLINED_NODES } from "alpha2/project";
 import { copyComposition } from "alpha2/edit";
 import { EditorError } from "./document.js";
+import { generatorEffect, nodeEffect } from "./effects.js";
 
 /** One entry of a clip's effect stack, an effect node of its composition. */
 export interface StackEntry {
@@ -500,8 +501,8 @@ export function shownSources(
 
 /**
  * Ids of the effect resources read by what `tracks` draw: those named by evaluated (not bypassed)
- * effect and transition nodes and by the tracks' transitions. Only these must be registered for a
- * render.
+ * effect, transition and generator nodes, by drawn generated sources, and by the tracks'
+ * transitions. Only these must be registered for a render.
  */
 export function drawnEffectResources(
   project: Project,
@@ -517,13 +518,16 @@ function drawn(
 ): { sources: Set<string>; resources: Set<string> } {
   const used = new Set<string>();
   const resources = new Set<string>();
-  const named = (
-    effect: { resources?: Record<string, string> } | undefined,
-  ) => {
+  const named = (effect: ClipEffect | undefined) => {
     for (const id of Object.values(effect?.resources ?? {})) resources.add(id);
   };
   const walked = new Set<string>();
   const sources = new Map(project.sources.map((s) => [s.id, s]));
+  const walkSource = (id: string) => {
+    const source = sources.get(id);
+    named(generatorEffect(source?.generator));
+    walk(source?.composition);
+  };
   const reads = compositionReads(project.compositions ?? []);
   const walk = (id: string | null | undefined) => {
     if (id == null || walked.has(id)) return;
@@ -538,14 +542,10 @@ function drawn(
       seen.add(node.id);
       if (node.op.type === "media") {
         used.add(node.op.source_id);
-        walk(sources.get(node.op.source_id)?.composition);
+        walkSource(node.op.source_id);
       }
       if (node.op.type === "group") walk(node.op.composition);
-      if (
-        (node.op.type === "effect" || node.op.type === "transition") &&
-        !node.bypass
-      )
-        named(node.op.effect);
+      if (!node.bypass) named(nodeEffect(node.op));
       for (const key of reads.neededInputs(node)) {
         const input = inputOf(node.op, key);
         if (input !== undefined) pending.push(input);
@@ -558,7 +558,7 @@ function drawn(
       used.add(clip.source_id);
       // A composition source is drawn only where the clip's own composition draws the clip.
       if (clip.composition == null || reads.drawsClip(clip.composition.id))
-        walk(sources.get(clip.source_id)?.composition);
+        walkSource(clip.source_id);
       walk(clip.composition?.id);
     }
   }

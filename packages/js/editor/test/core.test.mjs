@@ -2189,3 +2189,31 @@ test("a compiled document is a project the engine accepts, whatever the graphs l
   assert.deepEqual(validateProject(project), []);
   await editor.dispose();
 });
+
+test("a locked track keeps the LUT its generated source reads", () => {
+  const raw = structuredClone(simple().project);
+  raw.sources.push({
+    id: "painted",
+    kind: "generated",
+    generator: {
+      type: "effect",
+      effect: { id: "test.paint", version: 1, resources: { look: "lut" } },
+    },
+  });
+  raw.effect_resources = [{ id: "lut", kind: "lut3d", locator: "test://a" }];
+  raw.timeline.tracks[0].clips.push({
+    id: "p",
+    source_id: "painted",
+    timeline_range: { start: 1200000, end: 1320000 },
+    source_range: { start: 0, end: 120000 },
+  });
+  const e = createEditor({ document: createDocument(raw) });
+  e.dispatch({ type: "track.metadata", id: "t", patch: { locked: true } });
+  const result = e.dispatch({
+    type: "asset.put",
+    asset: { id: "lut", kind: "lut3d", name: "b.cube", contentRevision: 9 },
+    resource: { id: "lut", kind: "lut3d", locator: "test://b" },
+  });
+  assert.equal(result.ok, false, "the locked track's picture changes");
+  assert.equal(result.error.code, "locked");
+});

@@ -1057,3 +1057,78 @@ await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
 await bridge.dispose();
 `;
 }
+
+export function editorGeneratorResource() {
+  return `${prelude}
+const { CanvasSink } = await import("mediabunny");
+const invertingCube = "LUT_3D_SIZE 2\\n1 1 1\\n0 1 1\\n1 0 1\\n0 0 1\\n1 1 0\\n0 1 0\\n1 0 0\\n0 0 0\\n";
+const drawn = async (/** @type {boolean} */ named) => {
+  const editor = createEditor({ document: createDocument({
+    schema_version: 1, id: "p", name: "P",
+    settings: { width: 64, height: 64, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+    sources: [], timeline: { tracks: [] },
+  }) });
+  /** @type {string[]} */
+  const reported = [];
+  const bridge = createBrowserBridge({
+    editor, runtimeAssets, audio: false, renderer: "gpu",
+    onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+  });
+  const { assetIds: [lut] } = await bridge.importFiles([new File([invertingCube], "inverted.cube")]);
+  await bridge.registerEffects([{
+    id: "test.graded-generator", version: 1, kind: "generator",
+    resources: [{ name: "grade", kind: "lut3d" }],
+    wgslBody: "fn generate(uv: vec2f) -> vec4f { return vec4f(sample_grade(vec3f(0.2, 0.4, 0.8)), 1.0); }",
+  }]);
+  const generator = { type: "effect", effect: { id: "test.graded-generator", version: 1, resources: { grade: lut } } };
+  const span = { start: 0, end: 120000 };
+  const run = (/** @type {any} */ command) => {
+    const result = editor.dispatch(command);
+    if (result.ok === false) throw result.error;
+  };
+  run({ type: "asset.put", asset: { id: "g", kind: "generated", name: "Painted", contentRevision: 0 },
+    source: { id: "g", kind: "generated", generator } });
+  run({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: "g", timeline_range: span, source_range: span }] } });
+  if (named) {
+    run({ type: "composition.add", composition: { id: "graded", nodes: [
+      { id: "clip", op: { type: "clip" } },
+      { id: "grade", op: { type: "effect", input: "clip", effect: { id: "alpha2.effect.lut-3d", version: 1, resources: { lut } } } },
+    ], output: "grade" } });
+    run({ type: "asset.put", asset: { id: "fill", kind: "generated", name: "Fill", contentRevision: 0 },
+      source: { id: "fill", kind: "generated", generator: { type: "fill", paint: { type: "solid", color: { red: 0, green: 0, blue: 0, alpha: 1 } } } } });
+    run({ type: "track.add", track: { id: "w", kind: "video", name: "W",
+      clips: [{ id: "d", source_id: "fill", timeline_range: { start: 0, end: 4000 }, source_range: { start: 0, end: 4000 }, composition: { id: "graded" } }] } });
+  }
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  const failure = (/** @type {any} */ error) => String(error?.code) + ": " + error?.message;
+  /** @type {any} */
+  const result = {};
+  result.bound = await bridge.bindPreview(canvas).then(() => "ok", failure);
+  result.sought = await bridge.seek(60000).then(String, failure);
+  result.exported = await bridge.startExport({ output: { kind: "memory" } }).result
+    .then(async (/** @type {any} */ artifact) => {
+      const input = new Input({ source: new BlobSource(artifact.blob ?? artifact.file), formats: ALL_FORMATS });
+      const track = /** @type {any} */ (await input.getPrimaryVideoTrack());
+      const picture = await new CanvasSink(track).getCanvas(0.5);
+      const context = /** @type {any} */ (picture?.canvas.getContext("2d"));
+      result.pixel = [...context.getImageData(32, 32, 1, 1).data];
+      input.dispose();
+      await artifact.release?.();
+      return "ok";
+    }, failure);
+  result.reported = reported;
+  canvas.remove();
+  await bridge.dispose();
+  return result;
+};
+const control = await drawn(true);
+const alone = await drawn(false);
+const inverted = (/** @type {number[] | undefined} */ pixel) => [204, 153, 51].every((value, i) => Math.abs((pixel?.[i] ?? -99) - value) <= 6);
+report({
+  ok: [control, alone].every((run) => run.sought === "true" && run.exported === "ok" && inverted(run.pixel)),
+  control, alone,
+});
+`;
+}
