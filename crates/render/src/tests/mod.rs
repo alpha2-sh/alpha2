@@ -51,6 +51,7 @@ mod generator;
 mod gpu_error;
 mod half_store;
 mod layer_bounds;
+mod literal_operands;
 mod masks;
 mod pipeline_creation;
 mod presentation;
