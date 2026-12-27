@@ -981,7 +981,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     )
       this.#useSoftware(this.#openedSoftware);
     try {
-      const frame = await withDecoderFallback(
+      return await withDecoderFallback(
         () => this.#refillOnce(request, signal),
         this.#software || signal.aborted
           ? undefined
@@ -995,10 +995,13 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
           return Promise.resolve();
         },
       );
-      this.#decodedAny = true;
-      return frame;
     } catch (error) {
-      if (this.#decodedAny || signal.aborted) throw error;
+      if (
+        this.#decodedAny ||
+        signal.aborted ||
+        (isDataFailure(error) && (await this.#decodesFirstChunk(signal)))
+      )
+        throw error;
       throw decodeFailureOf(
         error,
         this.#sourceId,
@@ -1006,6 +1009,16 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
         false,
       );
     }
+  }
+
+  async #decodesFirstChunk(signal: AbortSignal): Promise<boolean> {
+    for await (const chunk of this.#source.chunksFrom(0n, signal))
+      return decodesKeyChunkAlone(
+        this.#source.config,
+        () => chunk,
+        this.#stallTimeoutMs,
+      );
+    return false;
   }
 
   #useSoftware(software: boolean): void {
@@ -1253,6 +1266,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
    * back, sorted, until one arrives that is no earlier than all of them.
    */
   #arrive(frame: VideoFrame): void {
+    this.#decodedAny = true;
     if (!this.#reorders) {
       this.#admit(frame);
       return;
@@ -1946,6 +1960,8 @@ import {
 } from "./hdr-frames.js";
 import {
   decodeFailureOf,
+  decodesKeyChunkAlone,
   isDecoderFailure,
+  isDataFailure,
   withDecoderFallback,
 } from "./decoder-fallback.js";

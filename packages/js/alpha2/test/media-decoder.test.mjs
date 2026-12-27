@@ -1592,6 +1592,7 @@ function failingDecoderClass(fails, configured) {
     #error;
     #software = false;
     #pending = [];
+    #held = [];
     constructor({ output, error }) {
       super();
       this.#output = output;
@@ -1602,17 +1603,25 @@ function failingDecoderClass(fails, configured) {
       this.#software = config.hardwareAcceleration === "prefer-software";
     }
     decode(chunk) {
-      if (this.#software ? fails.software : fails.hardware) {
+      if (
+        (this.#software ? fails.software : fails.hardware) ||
+        chunk.timestamp === fails.at
+      ) {
         this.state = "closed";
         queueMicrotask(() =>
           this.#error(new DOMException("Decoding error.", "EncodingError")),
         );
         return;
       }
+      if (fails.outputsAtFlush) {
+        this.#held.push(chunk.timestamp);
+        return;
+      }
       this.decodeQueueSize += 1;
       this.#pending.push(
         Promise.resolve().then(() => {
           this.decodeQueueSize -= 1;
+          fails.decoded = (fails.decoded ?? 0) + 1;
           this.#output(new FakeVideoFrame(chunk.timestamp));
           this.dispatchEvent(new Event("dequeue"));
         }),
@@ -1620,6 +1629,8 @@ function failingDecoderClass(fails, configured) {
     }
     async flush() {
       await Promise.all(this.#pending.splice(0));
+      for (const timestamp of this.#held.splice(0))
+        this.#output(new FakeVideoFrame(timestamp));
     }
     close() {
       this.state = "closed";
@@ -1648,6 +1659,44 @@ async function decodedAt(decoder, index, reason = "prefetch") {
   answer.frame.close();
 }
 
+for (const [name, first, outputsAtFlush] of [
+  ["the first frame asked for", undefined, false],
+  ["a later one", 0, false],
+  ["a read whose earlier frames never came out", undefined, true],
+])
+  test(`a damaged chunk that ${name} needs is the file's failure, not the browser's`, async () => {
+    const original = globalThis.VideoDecoder;
+    const fails = {
+      hardware: false,
+      software: false,
+      at: 10 * 33_333,
+      outputsAtFlush,
+    };
+    globalThis.VideoDecoder = failingDecoderClass(fails, []);
+    const decoder = new WebCodecsVideoDecoder("source", {
+      config: { codec: "fake" },
+      chunksFrom: () =>
+        (async function* chunks() {
+          for (let index = 0; index < 30; index += 1)
+            yield {
+              timestamp: index * 33_333,
+              type: index === 0 ? "key" : "delta",
+            };
+        })(),
+    });
+    try {
+      if (first !== undefined) await decodedAt(decoder, first);
+      await assert.rejects(decodedAt(decoder, 20), (error) => {
+        assert.equal(fails.decoded > 0, !outputsAtFlush);
+        assert.equal(`${error.name} ${error.code}`, "EncodingError 0");
+        return true;
+      });
+    } finally {
+      decoder.close();
+      globalThis.VideoDecoder = original;
+    }
+  });
+
 test("a webcodecs decoder that failed in software too starts from the browser's choice again", async () => {
   const original = globalThis.VideoDecoder;
   const fails = { hardware: true, software: true };
@@ -1656,7 +1705,7 @@ test("a webcodecs decoder that failed in software too starts from the browser's 
   const decoder = new WebCodecsVideoDecoder("source", keyframeSource);
   try {
     await assert.rejects(decodedAt(decoder, 3), { code: "DECODE_UNAVAILABLE" });
-    assert.deepEqual(configured, [undefined, "prefer-software"]);
+    assert.deepEqual(configured.slice(0, 2), [undefined, "prefer-software"]);
     fails.hardware = false;
     configured.length = 0;
     await decodedAt(decoder, 4);

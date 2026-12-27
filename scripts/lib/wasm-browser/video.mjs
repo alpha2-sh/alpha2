@@ -707,6 +707,67 @@ report({
 `;
 }
 
+export function decoderDamagedPacket() {
+  return `
+if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
+const { ALL_FORMATS, BlobSource, BufferTarget, EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, Output } =
+  await import("mediabunny");
+const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const DAMAGED = 5;
+const NAL_LENGTH_PAST_THE_PACKET = [0x7f, 0xff, 0xff, 0xff];
+const input = new Input({ source: new BlobSource(await (await fetch("/tests/corpus/h264-1080p.mp4")).blob()), formats: ALL_FORMATS });
+const track = await input.getPrimaryVideoTrack();
+if (!track) throw new Error("the corpus file has no video");
+if (!(await track.canDecode())) skip("h264-decode", "this browser has no H.264 decoder");
+const decoderConfig = await track.getDecoderConfig();
+const packets = [];
+for await (const packet of new EncodedPacketSink(track).packets()) packets.push(packet);
+input.dispose();
+const file = async (damaged) => {
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+  const source = new EncodedVideoPacketSource("avc");
+  output.addVideoTrack(source, { frameRate: 30 });
+  await output.start();
+  for (const [index, packet] of packets.entries()) {
+    const data = packet.data.slice();
+    if (index === damaged) data.set(NAL_LENGTH_PAST_THE_PACKET);
+    await source.add(new EncodedPacket(data, packet.type, packet.timestamp, packet.duration, index),
+      index === 0 ? { decoderConfig } : undefined);
+  }
+  await output.finalize();
+  return new File([output.target.buffer], "a.mp4", { type: "video/mp4" });
+};
+const Native = globalThis.VideoDecoder;
+let decoded = 0;
+globalThis.VideoDecoder = class extends Native {
+  constructor(init) {
+    super({ ...init, output: (frame) => { decoded += 1; init.output(frame); } });
+  }
+};
+const read = async (damaged, frames) => {
+  decoded = 0;
+  const decoder = await MediabunnyVideoDecoder.open("a", await file(damaged));
+  const answers = [];
+  try {
+    for (const frame of frames)
+      answers.push(await decoder.refill({ sourceId: "a", mediaTimeTicks: BigInt(frame) * 4000n, reason: "prefetch", generation: 0 })
+        .then((answer) => { answer.frame.close(); return "frame"; }, (error) => error.name + ": " + error.message));
+  } finally {
+    decoder.close();
+  }
+  return { answers, decoded };
+};
+const whole = await read(-1, [10]);
+const later = await read(DAMAGED, [0, 10]);
+const first = await read(DAMAGED, [10]);
+report({
+  ok: whole.answers[0] === "frame" && ["frame", "EncodingError"].includes(later.answers[0].split(":")[0]) &&
+    [later.answers[1], first.answers[0]].every((answer) => answer.startsWith("EncodingError")),
+  packets: packets.length, keyframes: packets.filter(({ type }) => type === "key").length, whole, later, first,
+});
+`;
+}
+
 // Trimmed clips of N 1080p files played in turn through one refill coordinator, with its default
 // cursor budget and with none: live configured decoders, decoded frames not closed, and the first
 // failure. The first N at which a browser fails without the budget bounds the default.

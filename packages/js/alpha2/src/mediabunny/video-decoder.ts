@@ -9,7 +9,12 @@ import {
 } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
 import type { ChromaSiting, SampleAspect } from "../chroma-siting.js";
-import { decodeFailureOf, withDecoderFallback } from "../decoder-fallback.js";
+import {
+  decodeFailureOf,
+  decodesKeyChunkAlone,
+  isDataFailure,
+  withDecoderFallback,
+} from "../decoder-fallback.js";
 import { nextSampleOrStall } from "../decoder-stall.js";
 import { isUnreadableFrame, withReadbackRetries } from "../frame-intake.js";
 import {
@@ -374,7 +379,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     )
       await this.#useAcceleration(this.#openedAcceleration);
     try {
-      const frame = await withDecoderFallback(
+      return await withDecoderFallback(
         () => this.#refill(request, signal, onNearest),
         this.#closed ||
           this.#hardwareAcceleration === "prefer-software" ||
@@ -386,10 +391,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
             },
         () => this.#useAcceleration(this.#openedAcceleration),
       );
-      this.#decodedAny = true;
-      return frame;
     } catch (error) {
-      if (this.#decodedAny || this.#closed || signal?.aborted === true)
+      if (
+        this.#decodedAny ||
+        this.#closed ||
+        signal?.aborted === true ||
+        (isDataFailure(error) && (await this.#decodesFirstPacket()))
+      )
         throw error;
       throw decodeFailureOf(
         error,
@@ -398,6 +406,20 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         false,
       );
     }
+  }
+
+  async #decodesFirstPacket(): Promise<boolean> {
+    const config = await this.#track.getDecoderConfig();
+    const first = await this.#packets.getFirstKeyPacket();
+    return (
+      config !== null &&
+      first !== null &&
+      (await decodesKeyChunkAlone(
+        config,
+        () => first.toEncodedVideoChunk(),
+        this.#stallTimeoutMs,
+      ))
+    );
   }
 
   async #useAcceleration(acceleration: HardwareAcceleration): Promise<void> {
@@ -486,6 +508,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         this.#requireOpen();
         const frame = this.#frameOf(sample);
         this.#cache.add(frame);
+        this.#decodedAny = true;
         frame.close();
         this.#headSinceSeek = false;
         throwIfAborted(signal);
@@ -614,6 +637,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         const frame = this.#frameOf(sample);
         const ticks = ticksFromVideoFrame(frame);
         this.#cache.add(frame);
+        this.#decodedAny = true;
         frame.close();
         const head = this.#headSinceSeek;
         this.#headSinceSeek = false;
@@ -701,6 +725,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
           break;
         }
         const sample = next.value;
+        this.#decodedAny = true;
         try {
           const ticks = microsecondsToTicks(sample.microsecondTimestamp);
           if (ticks > target + this.#slack) {
