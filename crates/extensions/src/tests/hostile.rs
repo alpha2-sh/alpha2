@@ -411,13 +411,19 @@ fn zlib_zeros(length: usize) -> Vec<u8> {
 /// A one-page document of `content` with `resources` and `extra` objects numbered from 5.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_one_page(resources: &str, content: &[u8], extra: &[Vec<u8>]) -> Vec<u8> {
+    let mut objects = vec![pdf_stream("", content)];
+    objects.extend_from_slice(extra);
+    pdf_page(&format!("/Resources {resources} /Contents 4 0 R"), &objects)
+}
+
+/// A one-page document with `entries` in the page dictionary and `extra` objects numbered from 4.
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_page(entries: &str, extra: &[Vec<u8>]) -> Vec<u8> {
     use std::io::Write as _;
     let mut objects = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Resources {resources} /Contents 4 0 R >>")
-            .into_bytes(),
-        pdf_stream("", content),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] {entries} >>").into_bytes(),
     ];
     objects.extend_from_slice(extra);
     let mut out = b"%PDF-1.4\n".to_vec();
@@ -466,12 +472,23 @@ pub(crate) const PDF_RECTANGLE: &[u8] = b"0 0 1 1 re f";
 /// deep; the last has the content `leaf`.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_forms(fan: usize, levels: usize, leaf: &[u8]) -> Vec<u8> {
-    let invoke = |form: usize| format!("/F{form} Do\n").repeat(fan).into_bytes();
+    pdf_named_forms(|level| format!("F{level}"), fan, levels, leaf)
+}
+
+/// [`pdf_forms`] with the names `name` gives the form of each level.
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_named_forms(
+    name: impl Fn(usize) -> String,
+    fan: usize,
+    levels: usize,
+    leaf: &[u8],
+) -> Vec<u8> {
+    let invoke = |form: usize| format!("/{} Do\n", name(form)).repeat(fan).into_bytes();
     let forms: Vec<Vec<u8>> = (1..=levels)
         .map(|level| {
             let (resources, content) = if level < levels {
                 (
-                    format!("<< /XObject << /F{} {} 0 R >> >>", level + 1, level + 5),
+                    format!("<< /XObject << /{} {} 0 R >> >>", name(level + 1), level + 5),
                     invoke(level + 1),
                 )
             } else {
@@ -485,7 +502,11 @@ pub(crate) fn pdf_forms(fan: usize, levels: usize, leaf: &[u8]) -> Vec<u8> {
             )
         })
         .collect();
-    pdf_one_page("<< /XObject << /F1 5 0 R >> >>", &invoke(1), &forms)
+    pdf_one_page(
+        &format!("<< /XObject << /{} 5 0 R >> >>", name(1)),
+        &invoke(1),
+        &forms,
+    )
 }
 
 /// A page whose form invokes itself.
@@ -580,11 +601,15 @@ pub(crate) fn jbig2_page(side: u32) -> Vec<u8> {
         info.extend_from_slice(&word.to_be_bytes());
     }
     info.extend_from_slice(&[0, 0, 0]);
-    // Segment number, type 48 (page information), no referred segments, page 1, data length.
-    let mut segment = 0_u32.to_be_bytes().to_vec();
-    segment.extend_from_slice(&[48, 0, 1]);
-    segment.extend_from_slice(&u32::try_from(info.len()).expect("small").to_be_bytes());
-    segment.extend_from_slice(&info);
+    jbig2_segment(0, 48, &info)
+}
+
+/// A segment of ITU-T T.88 7.2 on page 1 that refers to no other.
+#[cfg(feature = "pdf")]
+pub(crate) fn jbig2_segment(number: u8, kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut segment = vec![0, 0, 0, number, kind, 0, 1];
+    segment.extend_from_slice(&u32::try_from(data.len()).expect("small").to_be_bytes());
+    segment.extend_from_slice(data);
     segment
 }
 

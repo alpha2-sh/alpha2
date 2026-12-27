@@ -10,6 +10,7 @@
 use resvg::tiny_skia::{PathSegment, Rect, Transform};
 use resvg::usvg::{self, Group, Node, Paint, filter};
 
+use super::rasters::Rasters;
 use crate::api::ExtensionError;
 use crate::budget::{
     FLOOR_CANVAS, MAX_DASHES, MAX_DRAWING, MAX_HELD_PIXELS, dash_geometry, fill_geometry,
@@ -75,12 +76,14 @@ mod weights {
 /// Refuses drawing `tree` at `width` x `height` if it exceeds a budget.
 pub(super) fn check(
     tree: &usvg::Tree,
+    rasters: &Rasters,
     ts: Transform,
     width: u32,
     height: u32,
 ) -> Result<(), ExtensionError> {
     let (w, h) = (f64::from(width), f64::from(height));
     let mut walk = Walk {
+        rasters,
         canvas: (w * h).max(FLOOR_CANVAS),
         // resvg keeps a layer within five canvases a side, two outside each edge.
         bounds: Bounds::new(-2.0 * w, -2.0 * h, 3.0 * w, 3.0 * h),
@@ -291,7 +294,8 @@ impl Bounds {
     }
 }
 
-struct Walk {
+struct Walk<'a> {
+    rasters: &'a Rasters,
     canvas: f64,
     /// Where resvg clamps a layer, around the corner of the canvas the layer is drawn on.
     bounds: Bounds,
@@ -312,7 +316,7 @@ struct Walk {
     over: bool,
 }
 
-impl Walk {
+impl Walk<'_> {
     fn spend(&mut self, pixels: f64, weight: f64, what: impl FnOnce() -> String) {
         let cost = pixels * weight;
         self.work += cost;
@@ -627,10 +631,19 @@ impl Walk {
             (self.bounds, self.origin) = parent;
             self.release(pixels);
         } else {
-            let bounds = Bounds::through(image.bounding_box(), ts);
+            let raster = self.rasters.get(image.kind());
+            #[expect(clippy::cast_precision_loss, reason = "a cost estimate")]
+            let decoded = raster.pixels() as f64;
+            self.hold(decoded, name);
+            self.spend(raster.decode_fills, weights::DRAW, name);
+            // resvg fills the size it decoded, which can be another than usvg placed.
+            #[expect(clippy::cast_precision_loss, reason = "at most 65,535")]
+            let drawn = Rect::from_xywh(0.0, 0.0, raster.width as f32, raster.height as f32);
+            let bounds = drawn.and_then(|drawn| Bounds::through(drawn, ts));
             self.reach(bounds, target, MAX_REACH, name);
             let pixels = bounds.map_or(0.0, |b| b.whole(1.0).within(target).area());
             self.spend(pixels, weights::DRAW, name);
+            self.release(decoded);
         }
     }
 

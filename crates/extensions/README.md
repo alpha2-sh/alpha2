@@ -16,6 +16,7 @@ Every provider refuses a source past a limit with a typed error before it does t
 | Every source | canvas at most 16,384 a side and 7680x4320 in all | `Budget` |
 | Every source | drawing one frame costs at most 256 canvases of blended fill (a canvas counts as at least 1920x1080), counting area, path edges, edges that share rows, dashes and gradient stops (a fill or stroke with a gradient of `n` stops, `n` above 2, costs `1 + n / 12` fills) | `Budget`, naming the costliest part |
 | Every source | images one source decodes: 4 canvases of pixels and 256 MiB of image bytes | `Budget` |
+| SVG, PDF | one raster image: 16,384 a side and 2^26 pixels, at the size its decoder reads (a 600 dpi page is 33.7 million); decoding it at every draw counts towards the drawing cost | left out and reported as `MissingImage` |
 | Every source | pixels held at once (filter results, offscreen layers): 2^28 | `Budget` |
 | Animated images | 10,000 frames and 2^31 pixels in all | `Budget` |
 | Files a native host reads (image sequence frames, files a document names) | 256 MiB each, and a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
@@ -30,8 +31,8 @@ Every provider refuses a source past a limit with a typed error before it does t
 | Lottie | 2,000,000 layer transform evaluations per frame (each layer counts its parent chain again) | `Budget` |
 | Lottie | gradients whose import takes more than 2^24 steps (each color stop against each alpha stop, per value and keyframe) | `Budget` |
 | Lottie | a shape whose type is not a name | `Malformed` |
-| PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask and Type 3 glyph invocation counted; content streams inflating to 32 MiB together and all streams to 256 MiB, counting what the filters before an image codec decode; streams 256 deep | `Budget`; a form that invokes itself is `Budget` |
-| PDF | image size from the codec's own header (JPEG, JPEG 2000, JBIG2, CCITT); 256 MiB of image data per draw | `Budget`; a CCITT image without a row count is `Budget` |
+| PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask, annotation appearance and Type 3 glyph invocation counted; content streams inflating to 32 MiB together (a stream the page lists twice counts twice) and all streams to 256 MiB, counting what the filters before an image codec decode; streams 256 deep | `Budget`; a form that invokes itself is `Budget` |
+| PDF | images decode to 132,710,400 pixels, counted for each object and for each draw, masks and JBIG2 regions included, at the size the codec's own header gives (JPEG, JPEG 2000, JBIG2, CCITT); their samples and the picture made from them count towards the 256 MiB of the streams, 4 bytes a pixel for a bilevel scan and 6 for 8-bit color, JPEG 2000 planes at 4 bytes and JBIG2 globals besides; 256 MiB of image data per page | `Budget`; a CCITT image without a row count is `Budget` |
 | PDF | an image codec followed by another filter | `Unsupported` |
 | OpenEXR | the largest block of a part at most 256 MiB; all blocks of a part, every channel counted, at most 1 GiB | `Budget` |
 | OpenEXR | a second channel list | `Malformed` |
