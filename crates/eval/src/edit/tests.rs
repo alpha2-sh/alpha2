@@ -118,7 +118,8 @@ pub(super) fn corpus() -> Value {
         { "time": 30 * FRAME, "value": { "type": "float", "value": 0.0 }, "interpolation": linear },
         { "time": 40 * FRAME, "value": { "type": "float", "value": 90.0 }, "interpolation": linear } ] });
     let mut audio = clip("au", "a", (0, 90), (0, 90), &json!({ "type": "forward" }));
-    audio["audio"] = json!({ "gain": keyed(&[(0, 0.5), (90, 1.0)], &linear) });
+    audio["audio"] = json!({ "gain": keyed(&[(0, 0.5), (90, 1.0)], &linear),
+                             "fade_out": 2 * FRAME });
     json!({
         "schema_version": 1, "id": "p", "name": "P",
         "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
@@ -157,6 +158,26 @@ pub(super) fn corpus() -> Value {
 
 pub(super) fn load(document: &Value) -> Project {
     Project::from_json(&document.to_string()).expect("valid project")
+}
+
+pub(super) fn fade_gain(clip: &alpha2_model::Clip, time: MediaTime) -> f32 {
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a short clip")]
+    let ratio = |value: MediaTime, span: MediaTime| {
+        (value.ticks().max(0) as f32 / span.ticks() as f32).clamp(0.0, 1.0)
+    };
+    let audio = &clip.audio;
+    let elapsed = MediaTime(time.ticks() - clip.timeline_range.start().ticks());
+    let remaining = MediaTime(clip.timeline_range.end().ticks() - time.ticks());
+    let mut gain = 1.0;
+    if elapsed < audio.fade_in {
+        gain *= audio.fade_in_shape.amplitude(ratio(elapsed, audio.fade_in));
+    }
+    if remaining < audio.fade_out {
+        gain *= audio
+            .fade_out_shape
+            .amplitude(ratio(remaining, audio.fade_out));
+    }
+    gain
 }
 
 /// What a frame shows at `time`, without clip ids (split parts have new ones).
@@ -217,10 +238,11 @@ pub(super) fn state(project: &Project, time: i64) -> Vec<String> {
             .find(|candidate| &candidate.id == clip.clip_id)
             .expect("clip");
         out.push(format!(
-            "audio {} {} {}",
+            "audio {} {} {} fade {}",
             clip.source_id,
             clip.source_time.ticks(),
-            crate::sample_scalar(&original.audio.gain, MediaTime(time), &context)
+            crate::sample_scalar(&original.audio.gain, MediaTime(time), &context),
+            fade_gain(original, MediaTime(time))
         ));
     }
     for transition in &frame.transitions {
