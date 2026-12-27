@@ -2639,7 +2639,9 @@ class _Pool:
         assert exit_status is not None
         code = exit_status[0]
         tail = host.stderr_since(stderr_mark)
-        error = _exit_error(code, signal_name, tail, oom_kills_before, phase_now())
+        error = _exit_error(
+            code, signal_name, tail, oom_kills_before, phase_now(), was_ready=host.ready
+        )
         if sent and not host.wrote(sent):
             raise _Unsent(error)
         raise error
@@ -2706,12 +2708,17 @@ class _Extraction:
     on_progress: Callable[[ExtractProgress], object] | None
 
 
+_GPU_INIT_FAILED_EXIT_CODE = 70
+
+
 def _exit_error(
     code: int | None,
     signal_name: str | None,
     tail: str,
     oom_kills_before: int | None,
     phase: ExportPhase,
+    *,
+    was_ready: bool,
 ) -> Alpha2HostError:
     ended = describe_exit(code, signal_name)
     detail = tail.strip() or ended
@@ -2721,7 +2728,7 @@ def _exit_error(
         "signal": signal_name,
         "has_exit": True,
     }
-    if code == 70 or "GPU_INIT_FAILED" in detail:
+    if code == _GPU_INIT_FAILED_EXIT_CODE:
         return Alpha2GpuInitializationError(detail, **exit_options)
     if windows_policy_blocked(code):
         # A policy refusal repeats on the same machine, so no retry is suggested.
@@ -2731,7 +2738,7 @@ def _exit_error(
             _host_start.blocked_message(_host_start.windows_status(code)),
             **exit_options,
         )
-    if loader_refused(code, tail):
+    if not was_ready and loader_refused(code, tail):
         # A loader failure (missing or mismatched FFmpeg) repeats, so no retry is suggested.
         return Alpha2HostError(
             "HOST_LOAD_FAILED",

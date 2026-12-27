@@ -1274,6 +1274,65 @@ def test_a_host_the_loader_refuses_to_start_is_host_load_failed(
         assert caught.value.failure["exitCode"] == 127
 
 
+MISLEADING_WORDS = [
+    pytest.param("tool: error while loading shared libraries: libfoo.so", id="loader-words"),
+    pytest.param("driver: GPU_INIT_FAILED", id="gpu-code"),
+]
+
+
+@pytest.mark.parametrize("words", MISLEADING_WORDS)
+def test_a_log_line_does_not_decide_why_a_host_that_was_ready_died(
+    words: str, tmp_path: Path, fake_host: FakeHost
+) -> None:
+    ending = "os._exit(1)" if sys.platform == "win32" else "os.kill(os.getpid(), signal.SIGKILL)"
+    host_path = fake_host(
+        tmp_path,
+        f"""
+        read_request()
+        sys.stderr.write({words + chr(10)!r})
+        sys.stderr.flush()
+        {ending}
+        """,
+    )
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=host_path).export(**export_args(tmp_path / "out.mp4"))
+    assert caught.value.code == "HOST_EXITED"
+    assert words in caught.value.message
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGKILL")
+def test_an_oom_killed_host_that_logged_loader_words_is_out_of_memory(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = tmp_path / "memory.events"
+    events.write_text("oom_kill 1\n")
+    monkeypatch.setenv("ALPHA2_TEST_MEMORY_EVENTS", str(events))
+    host_path = fake_host(
+        tmp_path,
+        f"""
+        read_request()
+        sys.stderr.write("tool: error while loading shared libraries: libfoo.so\\n")
+        sys.stderr.flush()
+        with open({str(events)!r}, "w") as file:
+            file.write("oom_kill 2\\n")
+        os.kill(os.getpid(), signal.SIGKILL)
+        """,
+    )
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=host_path).export(**export_args(tmp_path / "out.mp4"))
+    assert caught.value.code == "HOST_OOM_KILLED"
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_the_gpu_exit_code_alone_is_a_failed_gpu_start(
+    ready: bool, tmp_path: Path, fake_host: FakeHost
+) -> None:
+    source = "read_request()\nsys.exit(70)\n" if ready else "sys.exit(70)\n"
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=fake_host(tmp_path, source, ready=ready)).capabilities()
+    assert caught.value.code == "GPU_INIT_FAILED"
+
+
 def test_a_windows_crash_status_is_named(tmp_path: Path, fake_host: FakeHost) -> None:
     named = "exit 3221226505 (0xC0000409 STATUS_STACK_BUFFER_OVERRUN)"
     assert describe_exit(0xC0000409, None) == named

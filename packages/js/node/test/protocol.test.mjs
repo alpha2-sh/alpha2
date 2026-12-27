@@ -1347,6 +1347,76 @@ test("a host the loader refuses to start is HOST_LOAD_FAILED, which no retry men
   }
 });
 
+const DYING_HOST = (
+  words,
+  before = "",
+) => `import { writeFileSync } from "node:fs";
+import { serve } from ${IO};
+serve(() => process.stderr.write(${JSON.stringify(words + "\n")}, () => {
+  ${before}
+  if (process.platform === "win32") process.exit(1);
+  process.kill(process.pid, "SIGKILL");
+}));
+`;
+
+for (const words of [
+  "tool: error while loading shared libraries: libfoo.so",
+  "driver: GPU_INIT_FAILED",
+])
+  test(`a log line does not decide why a host that was ready died: ${words}`, async () => {
+    const root = await scratch("alpha2-node-misleading-");
+    const client = new Alpha2NodeClient({
+      hostPath: await fakeHost(root, DYING_HOST(words)),
+    });
+    await assert.rejects(
+      client.exportProject(exportRequest(join(root, "output.mp4"))),
+      (error) => {
+        assert.equal(error.code, "HOST_EXITED");
+        assert.ok(error.message.includes(words), error.message);
+        return true;
+      },
+    );
+  });
+
+test(
+  "an OOM-killed host that logged a loader's words is HOST_OOM_KILLED",
+  { skip: process.platform === "win32" && "Windows has no SIGKILL" },
+  async () => {
+    const root = await scratch("alpha2-node-misleading-oom-");
+    const events = join(root, "memory.events");
+    await writeFile(events, "oom_kill 1\n");
+    const client = new Alpha2NodeClient({
+      hostPath: await fakeHost(
+        root,
+        DYING_HOST(
+          "tool: error while loading shared libraries: libfoo.so",
+          `writeFileSync(${JSON.stringify(events)}, "oom_kill 2\\n");`,
+        ),
+      ),
+    });
+    await withEnv("ALPHA2_TEST_MEMORY_EVENTS", events, () =>
+      assert.rejects(
+        client.exportProject(exportRequest(join(root, "output.mp4"))),
+        { code: "HOST_OOM_KILLED" },
+      ),
+    );
+  },
+);
+
+test("the GPU exit code alone is a failed GPU start, before and after ready", async () => {
+  const root = await scratch("alpha2-node-gpu-exit-");
+  for (const [name, source] of [
+    ["starting", "process.exit(70);"],
+    ["ready", `import { serve } from ${IO};\nserve(() => process.exit(70));\n`],
+  ])
+    await assert.rejects(
+      new Alpha2NodeClient({
+        hostPath: await fakeHost(join(root, name), source),
+      }).getCapabilities(),
+      { code: "GPU_INIT_FAILED" },
+    );
+});
+
 test("the loader's refusal is told apart from a host that started and died", () => {
   const refused = [
     // glibc: a missing library, and one of another version.

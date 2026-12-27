@@ -497,6 +497,7 @@ class Host {
             stderrTail(),
             oomKillsBefore,
             phase(),
+            true,
           ),
         }));
       };
@@ -680,6 +681,7 @@ class Host {
               tail,
               oomKillsBefore,
               phase(),
+              true,
             );
             return written ? error : { kind: "unsent", error };
           }),
@@ -971,7 +973,14 @@ class Host {
     const tail = this.#stderrSince(0);
     return (
       this.#startError?.(tail, "prepare") ??
-      exitError(code, exitSignal, tail, this.#oomKillsAtStart, "prepare")
+      exitError(
+        code,
+        exitSignal,
+        tail,
+        this.#oomKillsAtStart,
+        "prepare",
+        this.#ready,
+      )
     );
   }
 
