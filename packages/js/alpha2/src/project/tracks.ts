@@ -16,7 +16,6 @@ import {
   text,
   validCurve,
   validRange,
-  sameReads,
   sourceKind,
 } from "./primitives.js";
 import { captionsProblem } from "./text.js";
@@ -79,7 +78,7 @@ export function trackProblems(
       const known = checkedClips.get(clip);
       if (
         known !== undefined &&
-        sameReads(known, clipReads(clip, trackKind, catalog))
+        readsStillHold(known, clip, trackKind, catalog)
       )
         continue;
     }
@@ -246,22 +245,42 @@ function adjustmentTransitionProblems(
   return problems;
 }
 
-const checkedClips = new WeakMap<object, readonly unknown[]>();
+interface ClipReads {
+  readonly trackKind: unknown;
+  readonly source: string | undefined;
+  readonly composed: boolean;
+  readonly shifted: boolean;
+}
+
+const checkedClips = new WeakMap<object, ClipReads>();
 
 function clipReads(
   clip: Clip & Record<string, unknown>,
   trackKind: unknown,
-  catalog: Catalog,
-): readonly unknown[] {
-  const composition = isRecord(clip.composition)
-    ? text(clip.composition.id)
-    : undefined;
-  return [
+  { sources, compositions, shiftedClipReads }: Catalog,
+): ClipReads {
+  const id = isRecord(clip.composition) ? text(clip.composition.id) : undefined;
+  return {
     trackKind,
-    sourceKind(catalog.sources, text(clip.source_id)),
-    composition !== undefined && catalog.compositions.has(composition),
-    composition !== undefined && catalog.shiftedClipReads.has(composition),
-  ];
+    source: sourceKind(sources, text(clip.source_id)),
+    composed: id !== undefined && compositions.has(id),
+    shifted: id !== undefined && shiftedClipReads.has(id),
+  };
+}
+
+function readsStillHold(
+  known: ClipReads,
+  clip: Clip & Record<string, unknown>,
+  trackKind: unknown,
+  catalog: Catalog,
+): boolean {
+  const now = clipReads(clip, trackKind, catalog);
+  return (
+    known.trackKind === now.trackKind &&
+    known.source === now.source &&
+    known.composed === now.composed &&
+    known.shifted === now.shifted
+  );
 }
 
 // The first video overlap no transition covers, as the engine reports it. Audio tracks may

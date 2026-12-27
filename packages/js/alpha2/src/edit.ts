@@ -1382,15 +1382,18 @@ export function moveClips(
   const { tracks } = project.timeline;
   const targets = new Map(tracks.map((track) => [track.id, track]));
   const kinds = new Map(project.sources.map(({ id, kind }) => [id, kind]));
+  const named = new Set(moves.map(({ clip }) => clip));
   const places = new Map<string, { track: Track; clip: Clip }>();
   const joined = new Set<string>();
   for (const track of tracks) {
     for (const clip of track.clips ?? [])
-      if (!places.has(clip.id)) places.set(clip.id, { track, clip });
+      if (named.has(clip.id) && !places.has(clip.id))
+        places.set(clip.id, { track, clip });
     for (const { from_clip, to_clip } of track.transitions ?? [])
       joined.add(from_clip).add(to_clip);
   }
   const moved = new Map<string, Clip>();
+  const changed = new Set<Track>();
   const left = new Set<string>();
   const arrivals = new Map<string, Clip[]>();
   for (const { clip: clipId, to, track: trackId } of moves) {
@@ -1406,6 +1409,7 @@ export function moveClips(
     const start = clip.timeline_range.start;
     const shifted = shiftClip(clip, (to ?? start) - start);
     moved.set(clipId, shifted);
+    changed.add(track);
     if (trackId === undefined || trackId === track.id) continue;
     const target = targets.get(trackId);
     if (!target) return failure("unknown_track", `no track ${trackId}`);
@@ -1427,9 +1431,8 @@ export function moveClips(
       tracks: tracks.map((track) => {
         const clips = track.clips ?? [];
         const arriving = arrivals.get(track.id) ?? [];
-        if (!arriving.length && !clips.some((c) => moved.has(c.id)))
-          return track;
-        const stay = clips.filter((c) => !left.has(c.id));
+        if (!arriving.length && !changed.has(track)) return track;
+        const stay = left.size ? clips.filter((c) => !left.has(c.id)) : clips;
         return {
           ...track,
           clips: [...stay.map((c) => moved.get(c.id) ?? c), ...arriving],

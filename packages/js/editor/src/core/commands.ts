@@ -1903,10 +1903,12 @@ function reachedCompositions(
   return reached;
 }
 function apply(document: DraftDocument, command: Command): DraftDocument {
-  if (command.type === "transaction")
-    return withCarriedIndex(document, (working) =>
-      command.commands.reduce(apply, working),
-    );
+  if (command.type === "transaction") {
+    const run = (start: DraftDocument) => command.commands.reduce(apply, start);
+    return command.commands.length > 1
+      ? withCarriedIndex(document, run)
+      : run(document);
+  }
   const next = reduce(document, command);
   assertLocksKept(document, next, command);
   carryIndex(document, next);
