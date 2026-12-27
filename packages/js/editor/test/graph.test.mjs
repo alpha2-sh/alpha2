@@ -649,6 +649,7 @@ test("a group saved as a macro applies to another clip in one undoable edit", as
     sources: [],
     resources: [],
     effects: [],
+    data: [],
   });
   assert.deepEqual(presetShortfall(e.document, preset, () => false).effects, [
     "alpha2.effect.gaussian-blur@1",
@@ -985,6 +986,7 @@ test("a preset's composition sources get ids apart from the project's and from e
       sources: [card("card", "red"), card("card~2", "blue")],
       resources: [],
       effects: [],
+      data: [],
     },
   };
   const result = e.dispatch(
@@ -1262,6 +1264,7 @@ test("multi-pass groups save as presets with the images and effects their passes
       sources: [],
       resources: [],
       effects: [],
+      data: [],
     },
   );
   const command = applyGraphPreset(e.document, preset, "c", {
@@ -1717,7 +1720,7 @@ test("a preset applied to one clip of a shared composition leaves the other clip
         output: "blur",
       },
     ],
-    requires: { sources: [], resources: [], effects: [blur] },
+    requires: { sources: [], resources: [], effects: [blur], data: [] },
   };
   const result = e.dispatch(
     applyGraphPreset(e.document, preset, "b", { groupId: "look" }),
@@ -1749,7 +1752,7 @@ const lookPreset = {
       output: "blur",
     },
   ],
-  requires: { sources: [], resources: [], effects: [blur] },
+  requires: { sources: [], resources: [], effects: [blur], data: [] },
 };
 
 const mainComposition = {
@@ -1833,4 +1836,144 @@ test("a preset on a locked track's shared clip fails as locked", async () => {
   const result = e.dispatch(command);
   assert.equal(result.ok, false);
   assert.equal(result.error.code, "locked");
+});
+
+function projectReadingEveryKind() {
+  const base = structuredClone(document().project);
+  const constant = (value) => ({ mode: "constant", value });
+  base.effect_resources = [
+    { id: "lut-chain", kind: "lut3d", locator: "test://chain.cube" },
+    { id: "lut-paint", kind: "lut3d", locator: "test://paint.cube" },
+  ];
+  base.data = [
+    {
+      id: "loud",
+      kind: "scalars",
+      anchor: { type: "source", source_id: "s" },
+      interpolation: "linear",
+      channels: ["rms"],
+      times: [0, 60000, 120000],
+      values: [0, 4, 8],
+    },
+  ];
+  base.compositions = [
+    {
+      id: "look",
+      nodes: [
+        { id: "take", op: { type: "media", source_id: "s", start: 0 } },
+        {
+          id: "graded",
+          op: {
+            type: "effect",
+            input: "take",
+            effect: {
+              id: "alpha2.effect.lut-3d",
+              version: 1,
+              resources: { lut: "lut-chain" },
+            },
+          },
+        },
+        {
+          id: "soft",
+          op: {
+            type: "effect",
+            input: "graded",
+            effect: {
+              ...blur,
+              params: {
+                radius: {
+                  mode: "data",
+                  data: "loud",
+                  channel: "rms",
+                  via: { node: "take" },
+                },
+              },
+            },
+          },
+        },
+        {
+          id: "wash",
+          op: {
+            type: "generator",
+            generator: {
+              type: "effect",
+              effect: {
+                id: "test.paint",
+                version: 1,
+                resources: { look: "lut-paint" },
+              },
+            },
+          },
+        },
+        {
+          id: "both",
+          op: {
+            type: "merge",
+            layers: [
+              { input: "soft" },
+              { input: "wash", opacity: constant(0.5) },
+            ],
+          },
+        },
+      ],
+      output: "both",
+    },
+  ];
+  return base;
+}
+
+test("a preset names everything its compositions read", async () => {
+  const { graphPreset, presetShortfall, applyGraphPreset } =
+    await import("../dist/index.js");
+  const { validateProject } = await import("alpha2/project");
+  const project = projectReadingEveryKind();
+  assert.deepEqual(validateProject(project), []);
+  const preset = graphPreset(project, "look", "Look");
+  const bare = createDocument(document().project);
+  const missing = presetShortfall(
+    bare,
+    preset,
+    (id) => !id.startsWith("test."),
+  );
+  assert.ok(missing.resources.includes("lut-chain"));
+  const seen = {
+    resources: preset.requires.resources.map((r) => r.id).sort(),
+    effects: preset.requires.effects.map((x) => x.id).sort(),
+    data: preset.requires.data,
+    missing: missing.data,
+  };
+  const relinked = createDocument({
+    ...document().project,
+    effect_resources: project.effect_resources.filter((r) =>
+      missing.resources.includes(r.id),
+    ),
+    data: project.data.filter((set) => missing.data.includes(set.id)),
+  });
+  const e = createEditor({ document: relinked });
+  const nothing = presetShortfall(relinked, preset, () => true);
+  const placed = e.dispatch(
+    applyGraphPreset(relinked, preset, "c", { groupId: "g" }),
+  );
+  assert.deepEqual(
+    { ...seen, nothing, placed: placed.ok || placed.error.message },
+    {
+      resources: ["lut-chain", "lut-paint"],
+      effects: [
+        "alpha2.effect.gaussian-blur",
+        "alpha2.effect.lut-3d",
+        "test.paint",
+      ],
+      data: [
+        {
+          id: "loud",
+          kind: "scalars",
+          anchor: { type: "source", source_id: "s" },
+          channels: ["rms"],
+        },
+      ],
+      missing: ["loud"],
+      nothing: { sources: [], resources: [], effects: [], data: [] },
+      placed: true,
+    },
+  );
 });
