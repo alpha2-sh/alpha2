@@ -95,6 +95,7 @@ fn on_compile_stack<T>(make: impl FnOnce() -> T) -> std::io::Result<T> {
 pub struct PendingEffect {
     compiled: CompiledEffect,
     compilation: Answer<wgpu::CompilationInfo>,
+    body_lines: usize,
     shader_errors: ScopeErrors,
     pipeline_errors: ScopeErrors,
 }
@@ -114,21 +115,20 @@ impl PendingEffect {
     /// # Errors
     /// The shader's diagnostics if it failed, else the pipeline creation errors.
     pub async fn compiled(self) -> Result<CompiledEffect, ShaderDiagnostics> {
-        let mut diagnostics = compilation_diagnostics(self.compilation.await);
-        for error in self.shader_errors.await {
-            diagnostics.messages.push(ShaderDiagnostic {
-                severity: DiagnosticSeverity::Error,
-                message: error.to_string(),
-                line: None,
-                column: None,
-            });
+        let mut diagnostics = compilation_diagnostics(self.compilation.await, self.body_lines);
+        let shader_errors = self.shader_errors.await;
+        if !diagnostics.has_error() {
+            diagnostics
+                .messages
+                .extend(shader_errors.into_iter().map(|error| ShaderDiagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    message: error.to_string(),
+                    line: None,
+                    column: None,
+                }));
         }
         // A pipeline from a failed shader fails too; report the shader's diagnostics.
-        if diagnostics
-            .messages
-            .iter()
-            .any(|message| message.severity == DiagnosticSeverity::Error)
-        {
+        if diagnostics.has_error() {
             return Err(diagnostics);
         }
         let errors = self.pipeline_errors.await;
@@ -251,6 +251,7 @@ impl Renderer {
         let id = self.check_registration(&definition)?;
         let device = self.gpu.device();
         let format = self.intermediate_format();
+        let body_lines = definition.wgsl_body.split('\n').count();
         let (compilation, shader_errors, pipeline, pipeline_errors) = on_compile_stack(|| {
             let shader_scope = CreationErrorScopes::push(device);
             let shader = effect_shader(device, &definition);
@@ -280,6 +281,7 @@ impl Renderer {
                 },
             },
             compilation,
+            body_lines,
             shader_errors,
             pipeline_errors,
         })
@@ -858,7 +860,8 @@ pub(crate) fn build_shader(definition: &EffectDef) -> String {
     let resource_declarations = resource_declarations(&definition.resources);
     let input_declarations = input_declarations(&definition.inputs);
     format!(
-        r"@group(0) @binding(0) var source_a: texture_2d<f32>;
+        r"{body}
+@group(0) @binding(0) var source_a: texture_2d<f32>;
 @group(0) @binding(1) var source_b: texture_2d<f32>;
 @group(1) @binding(0) var source_sampler: sampler;
 struct EffectParams {{
@@ -884,8 +887,6 @@ fn render_scale() -> f32 {{ return runtime.resolution_time.w; }}
 fn render_scale_fixed() -> u32 {{ return runtime.ticks.z; }}
 fn max_filter_samples() -> f32 {{ return runtime.transition.z; }}
 fn load_params() -> EffectParams {{ return EffectParams({param_values}); }}
-
-{body}
 
 {transition_wrapper}
 
@@ -1153,9 +1154,11 @@ fn validate_wgsl_body(body: &str) -> Result<(), ShaderDiagnostics> {
         "@compute",
         "@group",
         "atomic",
+        "diagnostic",
         "enable",
         "loop",
         "override",
+        "requires",
         "var<storage",
         "var<uniform",
         "var<workgroup",
@@ -1469,7 +1472,7 @@ fn valid_wgsl_identifier(value: &str) -> bool {
         )
 }
 
-fn compilation_diagnostics(info: wgpu::CompilationInfo) -> ShaderDiagnostics {
+fn compilation_diagnostics(info: wgpu::CompilationInfo, body_lines: usize) -> ShaderDiagnostics {
     ShaderDiagnostics {
         messages: info
             .messages
@@ -1480,11 +1483,14 @@ fn compilation_diagnostics(info: wgpu::CompilationInfo) -> ShaderDiagnostics {
                     wgpu::CompilationMessageType::Warning => DiagnosticSeverity::Warning,
                     wgpu::CompilationMessageType::Info => DiagnosticSeverity::Info,
                 };
+                let in_body = message.location.filter(|location| {
+                    usize::try_from(location.line_number).is_ok_and(|line| line <= body_lines)
+                });
                 ShaderDiagnostic {
                     severity,
-                    message: message.message,
-                    line: message.location.map(|location| location.line_number),
-                    column: message.location.map(|location| location.line_position),
+                    message: message.message.trim().to_owned(),
+                    line: in_body.map(|location| location.line_number),
+                    column: in_body.map(|location| location.line_position),
                 }
             })
             .collect(),

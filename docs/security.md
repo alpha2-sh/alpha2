@@ -90,7 +90,7 @@ Runtime effects are WGSL shaders executed on the GPU. The engine validates defin
 
 ### Shared host processes
 
-`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 1,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, document parser, or native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
+`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 100,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, document parser, or native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
 
 - Route requests from mutually untrusted tenants to separate host processes (one host per tenant).
 - Route untrusted external input to a disposable process: `alpha2-host serve --max-running 1 --max-requests 1`. For PDF pages and FFmpeg decoders, process disposal is the only containment boundary.

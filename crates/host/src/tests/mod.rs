@@ -237,7 +237,7 @@ fn host_on_shared_device(seed: &SharedHostDevice) -> Result<Host, HostError> {
         .map_err(|diagnostics| {
             HostError::new(
                 "EFFECT_ERROR",
-                format!("built-in effect registration failed: {diagnostics:?}"),
+                format!("built-in effect registration failed: {diagnostics}"),
             )
         })?
         .into_iter()

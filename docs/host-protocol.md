@@ -70,7 +70,7 @@ After each request, the host checks its soft limits configured by `serve` flags 
 | --- | --- | --- | --- |
 | `memory` | `--max-memory-share <fraction>` | `0.5` | Footprint (`RssAnon + RssShmem` on Linux, physical footprint on macOS, private bytes on Windows) exceeds this share of usable memory (minimum of cgroup/job limit and physical RAM) |
 | `memory-growth` | `--max-memory-growth <bytes>` | 1 GiB | Footprint grows by more than this above baseline (captured at first idle response, and recaptured at first idle response after renderer initialization) |
-| `requests` | `--max-requests <count>` | `1000` | Answered request count reaches this limit |
+| `requests` | `--max-requests <count>` | `100000` | Answered request count reaches this limit |
 | `handles` | `--max-handles <count>` | `4096` (capped at half the open-file limit on Linux/macOS) | Open file descriptors (Linux/macOS) or kernel handles (Windows) exceed this limit |
 | `degraded` | none | | Process lost a capability a fresh host would have (e.g., disabled hardware encoder, or abandoned render cache directory); named in `details.degradations` |
 | `idle` | `--idle-timeout <ms>` | `120000` | No request ran for this duration |
@@ -516,7 +516,7 @@ Additional control and signal rules:
 
 - Missing `target` returns `INVALID_REQUEST`. `cancel`/`status` headers > 64 KiB wait in the normal queue and fail with `INVALID_REQUEST`. Responses wait behind any frame currently being written.
 - If queued request bytes exceed 256 MiB, arriving requests fail immediately with `RESOURCE_LIMIT` so control frames (`extract.ack`, `cancel`, `status`) stay responsive.
-- `SIGTERM`, `SIGINT`, `SIGHUP` (Windows console control events) cancel running work and exit with the signal's status (idle hosts exit immediately). Parent process exit cancels running work and exits with status `143`.
+- `SIGTERM`, `SIGINT`, `SIGHUP` (Windows console control events) cancel running work and exit with the signal's status. An idle host first sends `draining` with reason `terminating`, waiting at most 1 second for a client that does not read, then exits. Parent process exit cancels running work and exits with status `143`.
 - Forced exit bounds: stall limit + 5 seconds (45 s default) after a signal, or 5 seconds after parent exit (leaving partial files behind). Stdin EOF cancels extractions waiting on `extract.ack`. A second signal of the same kind (or `SIGKILL`) exits immediately with no response and leaves partial files.
 
 ## Errors

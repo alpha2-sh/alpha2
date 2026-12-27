@@ -20,7 +20,7 @@ use alpha2_render::Renderer;
 
 #[cfg(test)]
 pub(crate) use cache::{INJECT_UNREADABLE_BINARY, add_adapter_identity};
-pub(crate) use cache::{host_binary_digest, result_cache_budget};
+pub(crate) use cache::{hold_host_binary, result_cache_budget};
 #[cfg(test)]
 pub use conform::PANIC_IN_CONFORM;
 pub use conform::{conform_hardware, conform_media};
@@ -39,6 +39,8 @@ pub(crate) use export::{
 pub use prepare::RuntimeEffect;
 pub(crate) use report::{effective_range_json, publish_json};
 pub(crate) use requests::{still_project, written_path};
+
+const MAX_REPORTED_FONT_FAMILIES: usize = 1024;
 
 /// One renderer on one device, shared by every request the host runs.
 pub struct HostDevice {
@@ -409,7 +411,7 @@ impl Host {
         0
     }
 
-    /// Sorted; each is named on stderr once per process.
+    /// Sorted; the first [`MAX_REPORTED_FONT_FAMILIES`] are named on stderr, once per process.
     pub(crate) fn unmatched_font_families(&self) -> Vec<String> {
         static REPORTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
             std::sync::Mutex::new(std::collections::BTreeSet::new());
@@ -422,10 +424,11 @@ impl Host {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for family in &families {
-            if reported.insert(family.clone()) {
+            if reported.len() < MAX_REPORTED_FONT_FAMILIES && reported.insert(family.clone()) {
                 alpha2_os::diagnostic!(
-                    "alpha2-host: no supplied font has the family \"{family}\"; text uses the \
-                     fallback order"
+                    "alpha2-host: no supplied font has the family \"{}\"; text uses the \
+                     fallback order",
+                    alpha2_os::one_line(family)
                 );
             }
         }

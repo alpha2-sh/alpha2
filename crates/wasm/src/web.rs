@@ -977,10 +977,10 @@ impl WebEffectRegistry {
                 let pending = gpu
                     .renderer
                     .compile_effect(definition)
-                    .map_err(|diagnostics| diagnostics_to_js(Code::EFFECT_ERROR, diagnostics))?;
+                    .map_err(|diagnostics| diagnostics_to_js(Code::EFFECT_ERROR, &diagnostics))?;
                 Ok(wasm_bindgen_futures::future_to_promise(async move {
                     let compiled = pending.compiled().await.map_err(|diagnostics| {
-                        diagnostics_to_js(Code::EFFECT_ERROR, diagnostics)
+                        diagnostics_to_js(Code::EFFECT_ERROR, &diagnostics)
                     })?;
                     Ok(WebCompiledEffect(CompiledKind::Gpu(Box::new(compiled))).into())
                 }))
@@ -1016,7 +1016,7 @@ impl WebEffectRegistry {
                 let id = gpu
                     .renderer
                     .register_compiled(*compiled)
-                    .map_err(|diagnostics| diagnostics_to_js(Code::EFFECT_ERROR, diagnostics))?;
+                    .map_err(|diagnostics| diagnostics_to_js(Code::EFFECT_ERROR, &diagnostics))?;
                 Ok(format!("{}@{}", id.as_str(), id.version()))
             }
             Backend::Cpu(cpu) => cpu.register_compiled_effect(compiled),

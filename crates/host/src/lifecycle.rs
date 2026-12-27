@@ -19,7 +19,7 @@ pub(crate) const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 const DEFAULT_MAX_MEMORY_SHARE: f64 = 0.5;
 const DEFAULT_MAX_MEMORY_GROWTH_BYTES: u64 = 1 << 30;
-const DEFAULT_MAX_REQUESTS: u64 = 1000;
+const DEFAULT_MAX_REQUESTS: u64 = 100_000;
 const DEFAULT_MAX_HANDLES: u64 = 4096;
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_MAX_RUNNING: usize = 1;
@@ -515,8 +515,10 @@ pub(crate) fn served() -> Option<&'static (Arc<Lifecycle>, Arc<Responder>)> {
     ANNOUNCED.get()
 }
 
-/// Writes the `terminating` state message, when `serve` installed one and no other thread holds
-/// the output. Nothing may depend on it: the client may have closed the pipe or stopped reading.
+const LAST_STATE_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes the `terminating` state message, when `serve` installed one. Nothing may depend on it:
+/// the client may have closed the pipe or stopped reading.
 pub(crate) fn announce_termination() {
     if let Some((lifecycle, out)) = ANNOUNCED.get() {
         {
@@ -526,7 +528,7 @@ pub(crate) fn announce_termination() {
             }
             life.draining = Some((DrainReason::Terminating, Instant::now()));
         }
-        let _ = out.try_send(&lifecycle.state_message());
+        let _ = out.send_within(&lifecycle.state_message(), LAST_STATE_WAIT);
     }
 }
 
@@ -778,6 +780,24 @@ mod tests {
         let off = Lifecycle::new(SoftLimits::OFF);
         assert_eq!(off.over_limit(&usage(999, 1 << 20, false)), None);
         assert_eq!(off.over_limit(&usage(999, 0, true)), None);
+    }
+
+    #[test]
+    fn by_default_a_host_serves_a_hundred_thousand_requests() {
+        let options = ServeOptions::from_args(args("")).expect("no flags");
+        let lifecycle = Lifecycle::new(options.limits);
+        let usage = Usage {
+            footprint: Some(1 << 20),
+            capacity: Some(1 << 30),
+            handles: Some(1),
+            degraded: false,
+        };
+        for served in 1..100_000 {
+            lifecycle.begin_request();
+            assert_eq!(lifecycle.end_with(&usage), None, "after {served}");
+        }
+        lifecycle.begin_request();
+        assert_eq!(lifecycle.end_with(&usage), Some(DrainReason::Requests));
     }
 
     #[test]

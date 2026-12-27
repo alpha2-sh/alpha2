@@ -1049,6 +1049,7 @@ fn encode_png(
     let mut encoder = png::Encoder::new(output, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
     // The pixels are display-encoded sRGB; tag them rather than leaving viewers to assume it.
     encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
     let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
@@ -1554,5 +1555,37 @@ mod tests {
             !closed_as.exists(),
             "the written-back discard name was left"
         );
+    }
+
+    #[test]
+    fn a_png_keeps_its_pixels_and_its_srgb_tag() {
+        const WIDTH: u32 = 257;
+        const HEIGHT: u32 = 96;
+        let mut noise = 0x9e37_79b9_u32;
+        let mut rgba = Vec::new();
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                rgba.extend_from_slice(&match y / 32 {
+                    0 => noise.to_le_bytes(),
+                    1 => [x.to_le_bytes()[0], y.to_le_bytes()[0], 128, 255],
+                    _ => [200, 100, 50, 0],
+                });
+            }
+        }
+        let png = png_bytes(WIDTH, HEIGHT, &rgba).expect("encode");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .expect("header");
+        assert_eq!(
+            reader.info().srgb,
+            Some(png::SrgbRenderingIntent::Perceptual)
+        );
+        let mut read = vec![0; reader.output_buffer_size().expect("size")];
+        let frame = reader.next_frame(&mut read).expect("pixels");
+        assert_eq!((frame.width, frame.height), (WIDTH, HEIGHT));
+        assert_eq!(read, rgba);
     }
 }

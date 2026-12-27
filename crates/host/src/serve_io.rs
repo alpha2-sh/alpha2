@@ -158,13 +158,22 @@ impl Responder {
         self.write(framed(&header, attachments)?)
     }
 
-    /// [`Self::send`], or `None` without writing when another frame is on its way.
-    pub(crate) fn try_send(&self, header: &Value) -> Option<Result<(), HostError>> {
+    /// [`Self::send`], or `None` when the client did not take the frame, and those on their way
+    /// before it, within `limit`.
+    pub(crate) fn send_within(
+        &self,
+        header: &Value,
+        limit: Duration,
+    ) -> Option<Result<(), HostError>> {
         let frame = self
             .header_bytes(header)
             .and_then(|header| framed(&header, Vec::new()));
         match frame {
-            Ok(frame) => Some(self.output.try_write(frame)?.map_err(HostError::io)),
+            Ok(frame) => Some(
+                self.output
+                    .write_within(frame, limit)?
+                    .map_err(HostError::io),
+            ),
             Err(error) => Some(Err(error)),
         }
     }

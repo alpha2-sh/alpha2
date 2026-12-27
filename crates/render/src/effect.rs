@@ -2,6 +2,7 @@ use alpha2_gpu::CapabilityTier;
 use alpha2_time::MediaTime;
 use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -405,10 +406,21 @@ pub struct ShaderDiagnostic {
     pub severity: DiagnosticSeverity,
     /// Human-readable description.
     pub message: String,
-    /// Optional one-based generated WGSL line.
+    /// One-based line of the effect's body; none for a position in the code around it.
     pub line: Option<u32>,
-    /// Optional one-based generated WGSL byte column.
+    /// One-based byte column of that line. On a line with a `for` it also counts the loop budget
+    /// the engine inserted before it.
     pub column: Option<u32>,
+}
+
+/// `line:column: message`, or the message alone without a position.
+impl fmt::Display for ShaderDiagnostic {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let (Some(line), Some(column)) = (self.line, self.column) {
+            write!(formatter, "{line}:{column}: ")?;
+        }
+        formatter.write_str(&self.message)
+    }
 }
 
 /// Diagnostics returned when runtime registration fails.
@@ -418,7 +430,26 @@ pub struct ShaderDiagnostics {
     pub messages: Vec<ShaderDiagnostic>,
 }
 
+/// One message a line.
+impl fmt::Display for ShaderDiagnostics {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, message) in self.messages.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("\n")?;
+            }
+            message.fmt(formatter)?;
+        }
+        Ok(())
+    }
+}
+
 impl ShaderDiagnostics {
+    pub(crate) fn has_error(&self) -> bool {
+        self.messages
+            .iter()
+            .any(|message| message.severity == DiagnosticSeverity::Error)
+    }
+
     pub(crate) fn error(message: impl Into<String>) -> Self {
         Self {
             messages: vec![ShaderDiagnostic {
