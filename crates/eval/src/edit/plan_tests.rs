@@ -228,6 +228,59 @@ fn negative_padding_widens_a_range_down_to_time_zero() {
     kept_moments_hold(&project, &edited, &report, true);
 }
 
+#[test]
+fn an_inverted_removal_with_ranges_past_the_target_keeps_the_kept_ranges() {
+    let project = one_track(
+        &[clip(
+            "c",
+            "v",
+            (0, 100),
+            (0, 100),
+            &json!({ "type": "forward" }),
+        )],
+        &json!([]),
+    );
+    let kept = |ranges: &[(i64, i64)], padding: i64| {
+        let list = ranges
+            .iter()
+            .map(|(start, end)| json!({ "start": start * FRAME, "end": end * FRAME }))
+            .collect::<Vec<_>>();
+        let (edited, report) = apply(
+            &project,
+            &request(
+                &json!({ "op": "remove_ranges", "ripple": "none", "invert": true,
+                "ranges": { "list": list, "anchor": { "type": "timeline" } },
+                "target": { "clips": ["c"] }, "padding": padding * FRAME }),
+            ),
+        )
+        .expect("edit");
+        let frames =
+            |range: TimeRange| (range.start().ticks() / FRAME, range.end().ticks() / FRAME);
+        (
+            report
+                .removed
+                .iter()
+                .copied()
+                .map(frames)
+                .collect::<Vec<_>>(),
+            edited.timeline.tracks[0]
+                .clips
+                .iter()
+                .map(|clip| frames(clip.timeline_range))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(kept(&[(50, 105)], -15), (vec![(0, 65)], vec![(65, 100)]));
+    assert_eq!(
+        kept(&[(50, 105), (110, 120)], 0),
+        (vec![(0, 50)], vec![(50, 100)])
+    );
+    assert_eq!(
+        kept(&[(50, 105), (110, 120)], -15),
+        (vec![(0, 65)], vec![(65, 100)])
+    );
+}
+
 fn faded() -> Project {
     let mut sound = clip("s", "v", (0, 60), (0, 60), &json!({ "type": "forward" }));
     sound["audio"] = json!({ "fade_in": 10 * FRAME, "fade_out": 10 * FRAME });

@@ -185,6 +185,17 @@ pub struct CuesRemoved {
     pub removed: Vec<usize>,
 }
 
+/// A transition an operation dropped because a removed range crosses it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TransitionRemoved {
+    /// Its track.
+    pub track: TrackId,
+    /// The clip it led from, by its old id.
+    pub from: ClipId,
+    /// The clip it led to, by its old id.
+    pub to: ClipId,
+}
+
 /// Why `split_at` left a cut out.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -225,6 +236,9 @@ pub struct EditReport {
     /// Caption cues the operation removed, per track; omitted when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<CuesRemoved>,
+    /// Transitions the operation dropped, in document order; omitted when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<TransitionRemoved>,
 }
 
 /// Why an operation refused.
@@ -269,15 +283,17 @@ pub enum EditError {
         /// The binding's owner, such as `clip b`, `track t` or `the master bus`.
         by: String,
     },
-    /// A removed range's edge, or a part boundary the removal makes in a loop, falls strictly
-    /// inside a transition of the clip it cuts.
+    /// A part boundary the removal makes in a loop falls strictly inside a transition of the
+    /// clip. A removed range that crosses a transition drops it instead
+    /// ([`EditReport::transitions`]).
     InTransition {
         /// The clip cut.
         clip: ClipId,
         /// Where, in timeline time.
         time: MediaTime,
     },
-    /// A removed range's edge falls strictly inside a fade of the clip it cuts.
+    /// A removed range's edge, or a part boundary the removal makes in a loop, falls strictly
+    /// inside a fade of the clip it cuts.
     InFade {
         /// The clip cut.
         clip: ClipId,

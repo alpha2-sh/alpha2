@@ -36,8 +36,9 @@ class Edited:
     surface answers. ``report`` has ``removed`` (old timeline ranges), ``moved`` (``from`` and
     ``to`` ranges), ``created`` (``id`` and ``from``: each new clip and the clip it was cut
     from), when ``split_at`` left cuts out, ``skipped`` (``clip``, ``time`` and ``reason``:
-    ``in_transition``, ``in_fade``, ``matte_source`` or ``read_through``) and, when it removed
-    caption cues, ``cues`` (``track`` and ``removed``: ascending indexes into the old cue list).
+    ``in_transition``, ``in_fade``, ``matte_source`` or ``read_through``), when it removed
+    caption cues, ``cues`` (``track`` and ``removed``: ascending indexes into the old cue list)
+    and, when it dropped transitions, ``transitions`` (``track``, ``from`` and ``to``).
     """
 
     project: dict[str, Any]

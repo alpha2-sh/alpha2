@@ -501,6 +501,13 @@
               "end": 256000,
               "start": 220000
             }
+          ],
+          "transitions": [
+            {
+              "from": "ta",
+              "to": "tb",
+              "track": "t-mix"
+            }
           ]
         }
       },
@@ -595,6 +602,13 @@
               "end": 360000,
               "start": 200000
             }
+          ],
+          "transitions": [
+            {
+              "from": "ta",
+              "to": "tb",
+              "track": "t-mix"
+            }
           ]
         }
       },
@@ -681,6 +695,13 @@
             {
               "end": 152000,
               "start": 88000
+            }
+          ],
+          "transitions": [
+            {
+              "from": "ta",
+              "to": "tb",
+              "track": "t-mix"
             }
           ]
         }
@@ -773,6 +794,13 @@
             {
               "end": 152000,
               "start": 128000
+            }
+          ],
+          "transitions": [
+            {
+              "from": "ta",
+              "to": "tb",
+              "track": "t-mix"
             }
           ]
         }
@@ -1003,6 +1031,13 @@
             {
               "end": 132000,
               "start": 48000
+            }
+          ],
+          "transitions": [
+            {
+              "from": "ta",
+              "to": "tb",
+              "track": "t-mix"
             }
           ]
         }

@@ -573,6 +573,60 @@ fn no_ripple_keeps_a_transition_partners_second_transition() {
     );
 }
 
+#[test]
+fn two_removed_ranges_inside_one_transition_leave_no_hole_between_its_clips() {
+    let project = load(&corpus());
+    let shown = |ranges: &[(i64, i64)]| {
+        let (edited, report) = remove(
+            &project,
+            timeline_list(ranges),
+            Target::Track(alpha2_model::TrackId::new("t-mix").expect("id")),
+            Ripple::Timeline,
+        );
+        assert_eq!(edited.timeline.tracks[6].transitions.len(), 0);
+        let mut clips = edited.timeline.tracks[6]
+            .clips
+            .iter()
+            .map(|clip| {
+                (
+                    clip.timeline_range.start().ticks() / FRAME,
+                    clip.timeline_range.end().ticks() / FRAME,
+                )
+            })
+            .collect::<Vec<_>>();
+        clips.sort_unstable();
+        (clips, report.moved.len())
+    };
+    assert_eq!(shown(&[(31, 38)]).0, [(0, 31), (31, 73)]);
+    let (clips, _) = shown(&[(31, 33), (36, 38)]);
+    let holes = clips
+        .windows(2)
+        .filter(|pair| pair[0].1 < pair[1].0)
+        .map(|pair| (pair[0].1, pair[1].0))
+        .collect::<Vec<_>>();
+    assert_eq!(holes, [], "{clips:?}");
+}
+
+#[test]
+fn a_dropped_transition_is_in_the_report() {
+    let project = load(&corpus());
+    let mix = || Target::Track(alpha2_model::TrackId::new("t-mix").expect("id"));
+    let dropped = |ranges: &[(i64, i64)], ripple: Ripple| {
+        let (edited, report) = remove(&project, timeline_list(ranges), mix(), ripple);
+        assert_eq!(
+            edited.timeline.tracks[6].transitions.is_empty(),
+            !report.transitions.is_empty()
+        );
+        serde_json::to_value(&report).expect("json")["transitions"].clone()
+    };
+    let named = json!([{ "track": "t-mix", "from": "ta", "to": "tb" }]);
+    for ripple in [Ripple::None, Ripple::Track, Ripple::Timeline] {
+        assert_eq!(dropped(&[(31, 33)], ripple), named);
+        assert_eq!(dropped(&[(20, 50)], ripple), named);
+        assert_eq!(dropped(&[(5, 8), (50, 52)], ripple), Value::Null);
+    }
+}
+
 fn captioned() -> Project {
     let cue = |start: i64, end: i64, text: &str| json!({ "timeline_range": { "start": start * FRAME, "end": end * FRAME }, "text": text });
     load(&json!({
