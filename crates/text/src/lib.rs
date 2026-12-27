@@ -830,7 +830,8 @@ impl TextRasterizer {
     }
 
     /// Font try order: `family` first, then families in registration order; within a family,
-    /// faces by style ([`LoadedFont::style_rank`]), then by [`weight_order`].
+    /// faces named `family` themselves, then by width, by style ([`LoadedFont::style_rank`]) and by
+    /// [`weight_order`].
     fn font_order(&self, family: Option<&str>, style: FontStyle, weight: u16) -> Vec<usize> {
         // A face without a family is its own group.
         let mut groups: Vec<(Option<&str>, Vec<usize>)> = Vec::new();
@@ -844,13 +845,17 @@ impl TextRasterizer {
                 None => groups.push((name, vec![index])),
             }
         }
+        let wanted = family.map(fold_family);
+        let is_named_so = |index: usize| {
+            wanted
+                .as_ref()
+                .is_some_and(|wanted| self.fonts[index].aliases.contains(wanted))
+        };
         if let Some(requested) = family {
-            let wanted = fold_family(requested);
-            match groups.iter().position(|(_, faces)| {
-                faces
-                    .iter()
-                    .any(|&index| self.fonts[index].aliases.contains(&wanted))
-            }) {
+            match groups
+                .iter()
+                .position(|(_, faces)| faces.iter().any(|&index| is_named_so(index)))
+            {
                 Some(at) => {
                     let preferred = groups.remove(at);
                     groups.insert(0, preferred);
@@ -872,7 +877,14 @@ impl TextRasterizer {
                     .map(|&index| self.fonts[index].weights())
                     .collect::<Vec<_>>();
                 let mut order = weight_order(&weights, weight);
-                order.sort_by_key(|&at| self.fonts[faces[at]].style_rank(style));
+                order.sort_by_key(|&at| {
+                    let font = &self.fonts[faces[at]];
+                    (
+                        !is_named_so(faces[at]),
+                        font.distance_from_normal_width_then_narrower(),
+                        font.style_rank(style),
+                    )
+                });
                 order.into_iter().map(move |at| faces[at])
             })
             .collect()

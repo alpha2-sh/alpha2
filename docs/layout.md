@@ -71,7 +71,8 @@ Lines are `line_height` font sizes apart, baseline to baseline. Each line's em b
 `font_weight` and `font_synthesis_weight`:
 
 - `font_weight` is a CSS `font-weight` number from `1` to `1000` (does not animate).
-- Face matching follows CSS Fonts 4: an exact weight wins; for `400`-`500`, faces up to `500` come first, then lighter, then over `500`; below `400`, lighter faces first; above `500`, heavier faces first. A variable font draws at the requested weight clamped to its `wght` axis.
+- A family's faces are narrowed in this order: faces that carry the requested name themselves (`Foo Condensed` in the family `Foo`), the width nearest to normal (the narrower of two as near), the style, the weight.
+- Weight matching follows CSS Fonts 4: an exact weight wins; for `400`-`500`, faces up to `500` come first, then lighter, then over `500`; below `400`, lighter faces first; above `500`, heavier faces first. A variable font draws at the requested weight clamped to its `wght` axis.
 - A host registers every face of a font collection (`.ttc`) so each weight can be matched; missing glyphs fall back to other faces of the same family before other families.
 - `font_synthesis_weight` defaults to `none` (CSS defaults to `auto`). With `none`, missing weights draw the nearest available face without emboldening.
 - With `font_synthesis_weight: "auto"`, weights of `600` or more drawn from a face whose weight (or `wght` axis) stays below `600` embolden outlines by 1/48 em on each side (as FreeType does). Advances do not change, so line breaks and measured boxes stay identical; color and bitmap emoji draw unchanged.

@@ -14,6 +14,8 @@ pub(crate) struct LoadedFont {
     pub(crate) family: Option<String>,
     /// Folded names in every language, matched against requested families.
     pub(crate) aliases: Vec<String>,
+    /// OS/2 usWidthClass in [1, 9]; 5, the normal width, without the table.
+    pub(crate) width: u16,
     /// OS/2 usWeightClass in [1, 1000]; 400 without the table.
     pub(crate) weight: u16,
     /// The fvar `wght` axis (min, default, max), for a variable face.
@@ -35,6 +37,7 @@ impl LoadedFont {
         let face =
             open_face(&source.bytes, source.face_index).map_err(TextRasterError::InvalidFont)?;
         let weight = face.weight().to_number().clamp(1, 1000);
+        let width = face.width().to_number();
         let axis = |tag| {
             face.variation_axes()
                 .into_iter()
@@ -56,10 +59,16 @@ impl LoadedFont {
             source,
             family,
             aliases,
+            width,
             weight,
             wght,
             ital,
         })
+    }
+
+    pub(crate) fn distance_from_normal_width_then_narrower(&self) -> (u16, u16) {
+        let normal = ttf_parser::Width::Normal.to_number();
+        (self.width.abs_diff(normal), self.width)
     }
 
     pub(crate) fn ital_reaches_one(&self) -> bool {
