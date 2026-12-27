@@ -1336,6 +1336,34 @@ fn parts_of_a_time_curve_clip_show_what_the_clip_showed() {
 }
 
 #[test]
+fn a_part_shorter_than_a_source_tick_shows_the_tick_it_showed_before() {
+    let project = load(&json!({
+        "schema_version": 1, "id": "edit", "name": "Edit",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 },
+                      "sample_rate": 48000 },
+        "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+        "timeline": { "tracks": [{ "id": "t1", "name": "Video", "kind": "video", "clips": [
+            { "id": "A", "source_id": "v1", "timeline_range": { "start": 0, "end": 12_000 },
+              "source_range": { "start": 0, "end": 4_000 } }] }] }
+    }));
+    let clip = &project.timeline.tracks[0].clips[0];
+    for (window, shown) in [
+        ((0, 1), (0, 1)),
+        ((1, 2), (0, 1)),
+        ((11_998, 12_000), (3_999, 4_000)),
+        ((11_999, 12_000), (3_999, 4_000)),
+    ] {
+        let parts = split::pieces(clip, window);
+        let source = parts[0].source_range;
+        assert_eq!(
+            (source.start().ticks(), source.end().ticks()),
+            shown,
+            "{window:?}"
+        );
+    }
+}
+
+#[test]
 fn a_reversed_split_is_the_mirror_of_the_forward_split() {
     let clip = |map: &str, start: i64, end: i64, source: (i64, i64)| {
         load(&json!({

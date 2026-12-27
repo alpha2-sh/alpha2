@@ -1156,3 +1156,125 @@ fn the_words_of_a_range_are_those_whose_middle_it_holds() {
         }
     }
 }
+
+#[allow(clippy::cast_precision_loss)]
+fn held_numbers(times: &[i64]) -> Value {
+    json!([{ "id": "frames", "anchor": { "type": "source", "source_id": "v1" }, "kind": "scalars",
+             "interpolation": "hold", "channels": ["n"], "times": times,
+             "values": (0..times.len()).map(|frame| frame as f32).collect::<Vec<_>>() }])
+}
+
+#[test]
+fn a_split_of_a_slowed_clip_keeps_its_held_values() {
+    use crate::edit::{EditRequest, apply};
+    let mut wrong = Vec::new();
+    let speeds = [(1, 3), (2, 3), (1, 2), (3, 4)];
+    let shown = ["forward", "reverse"]
+        .into_iter()
+        .flat_map(|map| speeds.map(|(num, den)| (map, num, den)));
+    for (map, num, den) in shown {
+        let source = 48_000 * num;
+        let project = project(
+            (30, 1),
+            &held_numbers(&(0..60).map(|frame| frame * 4_000).collect::<Vec<_>>()),
+            |document| {
+                opacity_follows(document);
+                let clip = &mut document["timeline"]["tracks"][0]["clips"][0];
+                clip["timeline_range"] = json!({ "start": 0, "end": 48_000 * den });
+                clip["source_range"] = json!({ "start": 0, "end": source });
+                clip["time_map"] = json!({ "type": map });
+            },
+        );
+        let read = |project: &Project, tick: i64| {
+            let index = ActiveIndex::build(project).expect("index");
+            let clip = project.timeline.tracks[0]
+                .clips
+                .iter()
+                .find(|clip| clip.timeline_range.contains(MediaTime(tick)))
+                .expect("a clip");
+            sample_scalar(
+                &clip.visual.rotation_degrees,
+                MediaTime(tick),
+                &index.sample_context(project),
+            )
+        };
+        for cut in 1..=4_i64 {
+            let edit: EditRequest = serde_json::from_value(json!({ "op": "split_at",
+                "times": { "list": [cut * 4_000], "anchor": { "type": "timeline" } },
+                "target": { "clips": ["c1"] } }))
+            .expect("edit");
+            let (split, _) = apply(&project, &edit).expect("splits");
+            let late = (0..12 * den)
+                .filter(|frame| {
+                    let tick = frame * 4_000;
+                    (read(&project, tick) - read(&split, tick)).abs() > 0.5
+                })
+                .collect::<Vec<_>>();
+            if !late.is_empty() {
+                wrong.push(format!(
+                    "{map} at {num}/{den} speed cut at frame {cut}: frames {late:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "kept frames read another sample: {wrong:#?}"
+    );
+}
+
+#[test]
+fn a_split_keeps_when_a_held_key_of_a_slowed_composition_comes() {
+    use crate::edit::{EditRequest, apply};
+    let keys = (0..12)
+        .map(
+            |key| json!({ "time": key * 4_000, "value": key, "interpolation": { "type": "hold" } }),
+        )
+        .collect::<Vec<_>>();
+    let mut wrong = Vec::new();
+    for (num, den) in [(1, 3), (2, 3), (1, 2)] {
+        let project = project((30, 1), &json!([]), |document| {
+            document["compositions"] = json!([{ "id": "look", "output": "turned", "nodes": [
+                { "id": "clip", "op": { "type": "clip" } },
+                { "id": "turned", "op": { "type": "transform", "input": "clip", "transform": {
+                    "rotation_degrees": { "mode": "keyframes", "keyframes": keys } } } }] }]);
+            document["timeline"]["tracks"][0]["clips"][0]["composition"] =
+                json!({ "id": "look", "scale": { "num": num, "den": den } });
+        });
+        let turned = |project: &Project, tick: i64| {
+            let index = ActiveIndex::build(project).expect("index");
+            let frame = crate::evaluate(project, &index, MediaTime(tick)).expect("frame");
+            let shown = frame.visual[0].composition.expect("a composition");
+            let alpha2_model::NodeOp::Transform { transform, .. } =
+                &project.compositions[0].nodes[1].op
+            else {
+                panic!("a transform");
+            };
+            sample_scalar(
+                &transform.rotation_degrees,
+                shown.time(),
+                &index.sample_context(project),
+            )
+        };
+        for cut in 1..=3_i64 {
+            let edit: EditRequest = serde_json::from_value(json!({ "op": "split_at",
+                "times": { "list": [cut * 4_000], "anchor": { "type": "timeline" } },
+                "target": { "clips": ["c1"] } }))
+            .expect("edit");
+            let (split, _) = apply(&project, &edit).expect("splits");
+            let late = (0..36)
+                .filter(|frame| {
+                    let tick = frame * 4_000;
+                    (turned(&project, tick) - turned(&split, tick)).abs() > 0.5
+                })
+                .collect::<Vec<_>>();
+            if !late.is_empty() {
+                wrong.push(format!("{num}/{den} cut at frame {cut}: frames {late:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a held key comes at another frame: {wrong:#?}"
+    );
+}

@@ -43,17 +43,17 @@ fn range(start: i64, end: i64) -> Option<TimeRange> {
         .filter(|range| !range.is_empty())
 }
 
-/// `floor(value * num / den)` in wide integers.
-fn scale(value: i64, num: i64, den: i64) -> i64 {
-    i64::try_from((i128::from(value) * i128::from(num)).div_euclid(i128::from(den.max(1))))
-        .unwrap_or(i64::MAX)
+fn scale_up(value: i64, num: i64, den: i64) -> i64 {
+    let floor_of_negated =
+        (-(i128::from(value) * i128::from(num))).div_euclid(i128::from(den.max(1)));
+    i64::try_from(-floor_of_negated).unwrap_or(i64::MAX)
 }
 
 /// One part of `clip` over `window` with `time_map` and `source`, before ids and keyframes.
 fn piece(clip: &Clip, window: (i64, i64), source: (i64, i64), time_map: TimeMap) -> Option<Clip> {
     let mut part = clip.clone();
     part.timeline_range = range(window.0, window.1)?;
-    part.source_range = range(source.0, source.1)?;
+    part.source_range = range(source.0.min(source.1 - 1), source.1)?;
     part.time_map = time_map;
     Some(part)
 }
@@ -117,15 +117,15 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
     let (a, b) = window;
     match &clip.time_map {
         TimeMap::Forward => {
-            let from = s0 + scale(a - t0, span, length);
-            let to = s0 + scale(b - t0, span, length);
+            let from = s0 + scale_up(a - t0, span, length);
+            let to = s0 + scale_up(b - t0, span, length);
             piece(clip, window, (from, to), TimeMap::Forward)
                 .into_iter()
                 .collect()
         }
         TimeMap::Reverse => {
-            let from = s0 + scale(t1 - b, span, length);
-            let to = s0 + scale(t1 - a, span, length);
+            let from = s0 + scale_up(t1 - b, span, length);
+            let to = s0 + scale_up(t1 - a, span, length);
             piece(clip, window, (from, to), TimeMap::Reverse)
                 .into_iter()
                 .collect()
@@ -190,7 +190,7 @@ pub(super) fn parts(
                 });
             }
             if let Some(composition) = &mut part.composition {
-                let advanced = scale(
+                let advanced = scale_up(
                     window.0 - whole.0,
                     i64::from(composition.scale.num),
                     i64::from(composition.scale.den),
