@@ -82,6 +82,7 @@ fn track() -> TrackInfo {
             frame_rate: None,
             alpha: false,
             reorder_depth: None,
+            largest_packet: None,
         }),
         audio: None,
     }
@@ -179,6 +180,7 @@ impl ContainerReader for FakeReader {
             }),
             discard: (0, 0),
             hidden: script.hidden,
+            description: 0,
         }))
     }
 }

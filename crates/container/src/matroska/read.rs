@@ -754,6 +754,7 @@ impl MatroskaReader {
                     data,
                     discard,
                     hidden: false,
+                    description: 0,
                 },
                 origin: (found.at, lace),
                 has_dts,

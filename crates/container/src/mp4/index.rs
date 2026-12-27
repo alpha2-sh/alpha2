@@ -24,6 +24,7 @@ pub(crate) struct Entry {
     /// The `stts` delta and composition offset, when the tables cover the sample.
     pub tts: Option<(u32, i32)>,
     pub flags: u8,
+    pub description: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -319,6 +320,7 @@ fn sample_entries(
     let mut entries = Vec::with_capacity(sample_count.min(1 << 16));
     let (mut stsc_index, mut sync_at, mut partial_at) = (0_usize, 0_usize, 0_usize);
     let (mut rap_index, mut rap_sample) = (0_usize, 0_u32);
+    let mut description = 0;
     let mut current_sample = 0_usize;
     let mut tts_index = 0_usize;
     for (chunk, &offset) in tables.chunks.iter().enumerate() {
@@ -331,6 +333,7 @@ fn sample_entries(
             stsc_index += 1;
         }
         let per_chunk = stsc[stsc_index].count;
+        description = named_entry(stsc[stsc_index].id, trak.entries.len()).unwrap_or(description);
         if next_offset > current_offset
             && sample_size > 0
             && sample_size < stsz_size
@@ -402,6 +405,7 @@ fn sample_entries(
                     size,
                     tts: tts.get(current_sample).copied(),
                     flags: if keyframe { KEY } else { 0 },
+                    description,
                 });
             }
             current_offset += i64::from(size);
@@ -415,6 +419,12 @@ fn sample_entries(
     }
     index.entries = entries;
     Ok(true)
+}
+
+pub(crate) fn named_entry(number: u32, entries: usize) -> Option<u32> {
+    number
+        .checked_sub(1)
+        .filter(|index| (*index as usize) < entries)
 }
 
 /// The index of PCM audio whose `stts` counts single samples: each chunk is cut into packets of
@@ -469,6 +479,7 @@ fn chunked_entries(
     }
     let tts = time_to_sample(&[], &tables.ctts, total, false);
     let mut entries = Vec::with_capacity(total.min(1 << 16));
+    let mut description = 0;
     let mut stsc_index = 0;
     for (chunk, &offset) in tables.chunks.iter().enumerate() {
         let mut current_offset = offset;
@@ -476,6 +487,7 @@ fn chunked_entries(
             stsc_index += 1;
         }
         let mut chunk_samples = stsc[stsc_index].count;
+        description = named_entry(stsc[stsc_index].id, trak.entries.len()).unwrap_or(description);
         while chunk_samples > 0 {
             if per_frame > 1 && audio.bytes_per_frame == 0 {
                 index.entries = entries;
@@ -504,6 +516,7 @@ fn chunked_entries(
                 size,
                 tts: tts.get(position).copied(),
                 flags: KEY,
+                description,
             });
             current_offset = current_offset.saturating_add(u64::from(size));
             *current_dts = current_dts.saturating_add(i64::from(samples));

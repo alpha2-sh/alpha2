@@ -586,6 +586,7 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
         }),
         alpha: fields.alpha_mode != 0 || entry.alpha_addition && codec == VideoCodec::Vp9,
         reorder_depth,
+        largest_packet: None,
     };
     let fps = frame.filter(|(num, den)| *num < den * 1000 && *num > den * 5);
     Ok((

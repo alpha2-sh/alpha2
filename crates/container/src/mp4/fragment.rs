@@ -3,7 +3,7 @@
 use bytes::Bytes;
 
 use super::boxes::{RawBox, Reader, children};
-use super::index::{DISCARD, Entry, Index, KEY, MAX_ENTRIES};
+use super::index::{DISCARD, Entry, Index, KEY, MAX_ENTRIES, named_entry};
 use super::movie::Trex;
 use crate::DemuxError;
 
@@ -12,6 +12,7 @@ pub(crate) struct FragmentTrack<'a> {
     pub track_id: u32,
     /// The sample entry the track reads, or `None` for all (`pseudo_stream_id`).
     pub pseudo_entry: Option<u32>,
+    pub sample_entries: usize,
     pub index: &'a mut Index,
 }
 
@@ -87,12 +88,15 @@ pub(crate) fn read_moof(
                     if !wanted(&tracks[defaults.track], defaults.stsd_id) {
                         continue;
                     }
+                    let track = &mut tracks[defaults.track];
+                    let description =
+                        named_entry(defaults.stsd_id, track.sample_entries).unwrap_or(0);
                     let end = trun(
                         &child.bytes.slice(child.header..),
-                        defaults,
+                        (defaults, description),
                         tfdt,
                         next_trun_dts,
-                        tracks[defaults.track].index,
+                        track.index,
                         file_len,
                         entries_left,
                     )?;
@@ -164,7 +168,7 @@ fn tfhd(
 /// Appends one `trun`'s samples; returns the decode time and file offset after them.
 fn trun(
     payload: &Bytes,
-    defaults: &Defaults,
+    (defaults, description): (&Defaults, u32),
     tfdt: Option<i64>,
     next_trun_dts: Option<i64>,
     index: &mut Index,
@@ -259,6 +263,7 @@ fn trun(
             size,
             tts: Some((duration, composition)),
             flags: entry_flags,
+            description,
         });
         dts = dts
             .checked_add(i64::from(duration))

@@ -668,6 +668,7 @@ fn written_wav(name: &str, track: &TrackInfo, chunks: &[Vec<u8>]) -> PathBuf {
                 data: Bytes::copy_from_slice(chunk),
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             })
             .expect("packet");
         pts += frames;
@@ -782,6 +783,7 @@ fn a_wav_writer_refuses_what_a_wave_file_cannot_hold() {
         data: Bytes::from(vec![0; bytes]),
         discard: (0, 0),
         hidden: false,
+        description: 0,
     };
     assert!(writer.write(packet(0, 3)).is_err(), "part of a frame");
     assert!(writer.write(packet(5, 4)).is_err(), "a gap");

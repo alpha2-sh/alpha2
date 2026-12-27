@@ -161,6 +161,9 @@ pub struct VideoTrack {
     /// Part 2 1 when B-VOPs may follow. VP8, VP9, AV1 and `ProRes` are 0: each packet yields at
     /// most one shown picture, in packet order.
     pub reorder_depth: Option<usize>,
+    /// Bytes of the track's largest packet, over every sample description, when the container's
+    /// index states them.
+    pub largest_packet: Option<u32>,
 }
 
 /// An audio track's sound facts.
@@ -233,6 +236,9 @@ pub struct Packet {
     pub discard: (u32, u32),
     /// Decoded for the frames that refer to it, not shown (outside every edit).
     pub hidden: bool,
+    /// The sample description it was coded with, for [`ContainerReader::description`]. Always 0
+    /// outside MP4 and MOV.
+    pub description: u32,
 }
 
 /// A demuxer: the tracks of one file and their packets.
@@ -258,6 +264,27 @@ pub trait ContainerReader: Send {
     /// The index into [`Self::tracks`] of the default audio track, by the same rule.
     fn default_audio(&self) -> Option<usize> {
         default_track(self.tracks(), TrackKind::Audio)
+    }
+
+    /// `track` as its sample description `index` ([`Packet::description`]) codes it; 0 answers what
+    /// [`Self::tracks`] holds. A file joined without encoding describes each part apart.
+    ///
+    /// # Errors
+    /// An unknown track or index, or a description this layer cannot read.
+    fn description(&self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+        let info = self
+            .tracks()
+            .iter()
+            .find(|info| info.id == track)
+            .ok_or(DemuxError::NoSuchTrack(track.0))?;
+        if index == 0 {
+            Ok(info.clone())
+        } else {
+            Err(DemuxError::Invalid(format!(
+                "track {} has no sample description {index}",
+                track.0
+            )))
+        }
     }
 
     /// Positions `track` so its next packet is the latest keyframe whose presentation time is at
