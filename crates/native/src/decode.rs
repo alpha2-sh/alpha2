@@ -3,7 +3,7 @@
 use alpha2_host_media::remote::SourceLocation;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::time::{Duration, Instant};
 
 use crate::alpha::{AlphaCompanion, RawFrame};
@@ -12,7 +12,8 @@ use crate::recovery::{
     audio_timestamp_in_range, submit_packet,
 };
 use alpha2_host_media::audio_timeline::{SourceTimeline, continues};
-use alpha2_host_media::{probe_still, still_format};
+use alpha2_host_media::stills::probe_still_file;
+use alpha2_host_media::{StillInfo, still_format};
 
 use crate::convert::{
     adapter_error, check_frame_size, codec_thread_budget, color_metadata, convert_video_frame,
@@ -2445,7 +2446,7 @@ fn decoder_whitelist() -> Option<&'static CStr> {
 pub(crate) fn open_input(source: &SourceLocation) -> Result<DemuxInput, DecodeError> {
     #[cfg(test)]
     INPUTS_OPENED.with(|opened| opened.set(opened.get() + 1));
-    refuse_oversized_still(source)?;
+    still_info(source)?;
     let opened = match source {
         SourceLocation::File(path) => alpha2_ffmpeg_bridge::open_input(
             InputLocation::File(path),
@@ -2484,42 +2485,30 @@ pub(crate) fn read_failure(error: &std::io::Error) -> DecodeError {
         .unwrap_or_else(|| DecodeError::Adapter(format!("the source could not be read: {error}")))
 }
 
-/// The source's bytes from the first, at most `limit`.
-fn source_head(source: &SourceLocation, limit: u64) -> Option<Vec<u8>> {
-    let mut head = Vec::new();
-    match source {
+/// `FFmpeg` learns the size and the turn of a PNG, JPEG or WebP only by decoding it.
+pub(crate) fn still_info(source: &SourceLocation) -> Result<Option<StillInfo>, DecodeError> {
+    let read = match source {
         SourceLocation::File(path) => {
-            std::fs::File::open(path)
-                .ok()?
-                .take(limit)
-                .read_to_end(&mut head)
-                .ok()?;
+            let Ok(mut file) = std::fs::File::open(path) else {
+                return Ok(None);
+            };
+            read_still_info(&mut file)
         }
-        SourceLocation::Remote(object) => {
-            object.reader().take(limit).read_to_end(&mut head).ok()?;
-        }
+        SourceLocation::Remote(object) => read_still_info(&mut object.reader()),
+    };
+    match read {
+        Err(error @ DecodeError::Unsupported(_)) => Err(error),
+        read => Ok(read.ok().flatten()),
     }
-    Some(head)
 }
 
-/// Refuses a PNG, JPEG or WebP whose header states a picture larger than alpha2 renders, since
-/// `FFmpeg` learns a still's size only by decoding it. Anything else is left to `FFmpeg`.
-fn refuse_oversized_still(source: &SourceLocation) -> Result<(), DecodeError> {
-    // Holds the size field of the three formats, after any Exif and colour profile segments.
-    const HEAD_BYTES: u64 = 1 << 20;
-    let Some(signature) = source_head(source, 12) else {
-        return Ok(());
-    };
-    if still_format(&signature).is_none() {
-        return Ok(());
+fn read_still_info<R: Read + Seek>(file: &mut R) -> Result<Option<StillInfo>, DecodeError> {
+    let mut signature = Vec::with_capacity(12);
+    let read = file.by_ref().take(12).read_to_end(&mut signature);
+    if read.is_err() || still_format(&signature).is_none() {
+        return Ok(None);
     }
-    let Some(head) = source_head(source, HEAD_BYTES) else {
-        return Ok(());
-    };
-    match probe_still(&head) {
-        Err(error @ DecodeError::Unsupported(_)) => Err(error),
-        _ => Ok(()),
-    }
+    probe_still_file(file).map(Some)
 }
 
 #[cfg(test)]
@@ -2557,57 +2546,13 @@ fn seek_failure(input: &DemuxInput, error: RsmpegError, cancel: &CancelToken) ->
     demux_failure(input, error, cancel).map_or_else(|failure| failure, adapter_error)
 }
 
-/// Single-picture demuxers whose decoder, not the container, carries orientation (`FFmpeg` puts a
-/// JPEG's Exif `Orientation` on the frame).
 const STILL_IMAGE_FORMATS: [&CStr; 3] = [c"jpeg_pipe", c"png_pipe", c"webp_pipe"];
 
-fn is_still_image_format(input: &DemuxInput) -> bool {
-    STILL_IMAGE_FORMATS.contains(&input.iformat().name())
-}
-
-/// The orientation a still picture's decoder attaches, read by decoding it once at reduced size
-/// when possible. `None` when there is none or the picture does not decode.
-fn still_image_orientation(source: &SourceLocation, index: usize) -> Option<Orientation> {
-    let mut input = open_input(source).ok()?;
-    let (codec, mut decoder) = {
-        let stream = input.streams().get(index)?;
-        let parameters = stream.codecpar();
-        let codec = software_video_decoder(parameters.codec_id).ok()?;
-        let mut decoder = AVCodecContext::new(&codec);
-        decoder.apply_codecpar(&parameters).ok()?;
-        decoder.set_pkt_timebase(stream.time_base);
-        (codec, decoder)
-    };
-    let mut options = video_decoder_options(1);
-    if codec.max_lowres > 0 {
-        options = options.set_int(c"lowres", i64::from(codec.max_lowres), 0);
+fn still_image_orientation(input: &DemuxInput, source: &SourceLocation) -> Option<Orientation> {
+    if !STILL_IMAGE_FORMATS.contains(&input.iformat().name()) {
+        return None;
     }
-    alpha2_ffmpeg_bridge::open_codec_context(&mut decoder, options).ok()?;
-    let mut sent = false;
-    // One picture is one packet; a few more allow for a demuxer that splits it.
-    for _ in 0..16 {
-        match decoder.receive_frame() {
-            Ok(frame) => {
-                return alpha2_ffmpeg_bridge::frame_display_rotation(&frame)
-                    .and_then(orientation_from_display);
-            }
-            Err(RsmpegError::DecoderDrainError) => {}
-            Err(_) => return None,
-        }
-        match input.read_packet().ok()? {
-            Some(packet) if usize::try_from(packet.stream_index).ok() == Some(index) => {
-                decoder.send_packet(Some(&packet)).ok()?;
-                sent = true;
-            }
-            Some(_) => {}
-            None if sent => {
-                decoder.send_packet(None).ok()?;
-                sent = false;
-            }
-            None => return None,
-        }
-    }
-    None
+    still_info(source).ok()?.map(|still| still.orientation)
 }
 
 fn guessed_frame_rate(stream: &rsmpeg::avformat::AVStreamRef<'_>) -> Option<FrameRate> {
@@ -2690,11 +2635,9 @@ pub(crate) fn probe_context(
                 orientation: alpha2_ffmpeg_bridge::display_rotation(&parameters)
                     .and_then(orientation_from_display)
                     .or_else(|| {
-                        (kind == StreamKind::Video
-                            && Some(index) == selected_video
-                            && is_still_image_format(input))
-                        .then(|| still_image_orientation(source, index))
-                        .flatten()
+                        (Some(index) == selected_video)
+                            .then(|| still_image_orientation(input, source))
+                            .flatten()
                     })
                     .unwrap_or_else(|| Orientation::rotated(stream_rotation(stream.metadata()))),
                 sample_aspect_ratio: guess_sar(

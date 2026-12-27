@@ -398,3 +398,32 @@ fn a_still_lists_an_unmatched_font_family() {
         .expect("a still");
     assert_eq!(result["unmatchedFontFamilies"], json!([]));
 }
+
+#[test]
+fn a_still_of_a_damaged_picture_names_the_picture() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let scratch = scratch_directory("damaged-still");
+    let mut bytes = std::fs::read(corpus("cross_topology_parity.png")).expect("fixture");
+    let samples = bytes
+        .windows(4)
+        .position(|kind| kind == b"IDAT")
+        .expect("IDAT")
+        + 4;
+    let end = bytes.len() - 16;
+    bytes[samples..end].fill(0xff);
+    let damaged = scratch.join("damaged.png");
+    std::fs::write(&damaged, bytes).expect("write");
+    let request = still_request(
+        &titled_project(),
+        &[(150_000, &scratch.join("out.png"))],
+        &json!({"assets": {"video": corpus("h264-bt709-copy.mp4"), "still": damaged}}),
+    );
+    let error = host
+        .handle(request, &mut |_| Ok(()))
+        .expect_err("the picture cannot be decoded");
+    assert!(
+        error.message.starts_with("decoding source still "),
+        "{error:?}"
+    );
+}
