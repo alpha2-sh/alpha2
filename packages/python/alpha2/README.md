@@ -473,6 +473,7 @@ claude mcp add alpha2 -- python -m alpha2 mcp --font Inter.ttf --templates ./tem
 
 - `--font` supplies fonts for text rendering; `--templates` loads extra template JSON files; `--host` sets the `alpha2-host` binary.
 - All file reads and writes are confined to `--root DIR` (default: working directory) with symlinks resolved and symlink outputs refused; `--templates` and `--font` are read at startup outside roots.
+- Tools run one at a time; the server answers a ping while one runs. `notifications/cancelled` stops a render and drops a call that waits. `render_video` sends `notifications/progress` in frames to a caller that gave a `progressToken`.
 - `--read-only` omits `render_frame` and `render_video`. `--max-seconds` (default `3600`) and `--max-pixels` (default `7680 x 4320`) cap render bounds.
 
 ## Finding `alpha2-host`
