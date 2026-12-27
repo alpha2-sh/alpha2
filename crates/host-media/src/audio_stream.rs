@@ -1023,12 +1023,6 @@ impl AudioStream {
     pub const fn channels(&self) -> usize {
         self.channels
     }
-
-    /// Where the source's audio ends, as the project reads it; `None` when unknown.
-    #[must_use]
-    pub fn audio_duration(&self) -> Option<MediaTime> {
-        self.info.first().and_then(|info| info.duration)
-    }
 }
 
 #[cfg(test)]

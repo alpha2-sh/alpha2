@@ -337,7 +337,6 @@ pub struct NativeAudioDecoder {
     pub(crate) input: DemuxInput,
     input_position: InputPosition,
     pub(crate) streams: Vec<StreamInfo>,
-    pub(crate) container_duration: Option<MediaTime>,
     pub(crate) audio_index: usize,
     pub(crate) time_base: AVRational,
     pub(crate) decoder: AVCodecContext,
@@ -536,7 +535,6 @@ impl NativeAudioDecoder {
             source,
             input,
             input_position: InputPosition::Opened,
-            container_duration: probe.duration,
             streams: probe.streams,
             audio_index: selected,
             time_base,
@@ -592,22 +590,6 @@ impl NativeAudioDecoder {
     #[must_use]
     pub const fn speakers_assumed(&self) -> bool {
         self.speakers_assumed
-    }
-
-    /// Effective end of the selected audio source.
-    ///
-    /// Containers often declare a slightly longer duration than the stream (priming,
-    /// time-base rounding). Projects authored in a browser use the container duration, so it
-    /// is kept as the source boundary.
-    #[must_use]
-    pub fn audio_duration(&self) -> Option<MediaTime> {
-        effective_media_duration(
-            self.streams
-                .iter()
-                .find(|stream| stream.index == self.audio_index)
-                .and_then(|stream| stream.duration),
-            self.container_duration,
-        )
     }
 
     /// The selected stream's first timestamp in its time base, or zero when unknown.
@@ -2902,9 +2884,5 @@ impl alpha2_host_pipeline::audio_windows::WindowedAudioDecoder for NativeAudioDe
 
     fn speakers(&self) -> SpeakerLayout {
         Self::speakers(self)
-    }
-
-    fn audio_duration(&self) -> Option<MediaTime> {
-        Self::audio_duration(self)
     }
 }
