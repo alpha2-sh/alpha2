@@ -64,7 +64,7 @@ A body reads its parameters as `params.<name>`:
 
 ## Limits
 
-Registration refuses a body over 32 KiB, code (outside comments) that is not ASCII, `loop` and `while`, storage, atomics and bindings of its own, recursion, and a statement with more than 256 operators. Every `for` loop of one invocation spends one shared budget of 1024 iterations and stops when it runs out. One invocation may run at most 8192 function bodies (a call inside a loop counts for every iteration it may run) and cost at most 1,048,576 units, counted as 4 a texture read, 2 a transcendental call and 1 any other operator. A failed registration answers `EFFECT_ERROR` with the compiler's diagnostics.
+Registration refuses a body over 32 KiB, code (outside comments) that is not ASCII, `loop` and `while`, directives (`enable`, `requires`, `diagnostic`), storage, atomics and bindings of its own, recursion, and a statement with more than 256 operators. Every `for` loop of one invocation spends one shared budget of 1024 iterations and stops when it runs out. One invocation may run at most 8192 function bodies (a call inside a loop counts for every iteration it may run) and cost at most 1,048,576 units, counted as 4 a texture read, 2 a transcendental call and 1 any other operator. A failed registration answers `EFFECT_ERROR` with the reason; a compiler's message starts with `line:column:`, counted from the first line of the body.
 
 ## Example: an effect that moves with time
 
