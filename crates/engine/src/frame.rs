@@ -1153,7 +1153,13 @@ fn caption_graph_layer<'a>(
     graph: &mut RenderGraph<'a>,
     caption: &CaptionLayer<'a>,
 ) -> Result<GraphLayer, RenderError> {
-    text_layer(graph, caption.texture, caption.visual)
+    let layer = text_layer(graph, caption.texture, caption.visual)?;
+    if graph.node_kind(layer.source) != Some(RenderNodeKind::Source) {
+        graph
+            .set_cache_intent(layer.source, CacheIntent::Auto)
+            .map_err(GraphError::into_render_error)?;
+    }
+    Ok(layer)
 }
 
 fn caption_layers<'a>(
@@ -1575,6 +1581,11 @@ fn adjusted_scene<'a>(
             (Some(covered), opacity)
         }
     };
+    if let Some(mask) = mask {
+        graph
+            .set_cache_intent(mask, CacheIntent::Auto)
+            .map_err(GraphError::into_render_error)?;
+    }
     let scene = if mask.is_none() && opacity >= 1.0 {
         adjusted
     } else {
@@ -2123,6 +2134,11 @@ fn mask_node(
         let coverage = graph
             .add_gaussian_pixels(coverage, sigma, timeless(runtime))
             .map_err(GraphError::into_render_error)?;
+        if sigma > 0.0 {
+            graph
+                .set_cache_intent(coverage, CacheIntent::Auto)
+                .map_err(GraphError::into_render_error)?;
+        }
         coverages.push((coverage, mask.invert, mask.mode));
     }
     coverage_mask(graph, source, &coverages)
