@@ -41,7 +41,10 @@ defaults:
     shell: bash
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  group: >-
+    ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) ||
+    github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/v') && format('ci-{0}', github.ref) ||
+    format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
