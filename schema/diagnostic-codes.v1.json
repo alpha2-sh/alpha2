@@ -89,6 +89,11 @@
     "severity": "warning",
     "summary": "A clip on the timeline for less than one project frame."
   },
+  "lint.trim_past_end": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A trim ends after the file does, so it ends with the file."
+  },
   "lint.unreached_keyframe": {
     "level": 2,
     "severity": "warning",

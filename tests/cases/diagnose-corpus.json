@@ -505,6 +505,26 @@
     "expect": [{"code": "lint.skipped_caption_blocks", "path": "spec.body.srt"}]
   },
   {
+    "name": "spec-trim-past-the-end-of-the-file",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"media\",\n    \"path\": \"a.mp4\",\n    \"trim_end\": 20\n  }\n}",
+    "options": {
+      "facts": {
+        "media": {
+          "a.mp4": {
+            "width": 1920,
+            "height": 1080,
+            "duration_ticks": 1200000,
+            "frame_rate": { "num": 30, "den": 1 },
+            "has_audio": true
+          }
+        }
+      }
+    },
+    "valid": true,
+    "expect": [{ "code": "lint.trim_past_end", "path": "spec.body.trim_end" }]
+  },
+  {
     "name": "manifest-misspelt-field",
     "document": "plugin_manifest",
     "text": "{\n  \"id\": \"com.example.silence\",\n  \"version\": \"1.0.0\",\n  \"abi\": \"alpha2-plugin/1\",\n  \"kind\": \"extractor\",\n  \"resources\": [\n    {\n      \"name\": \"vad.onnx\",\n      \"url\": \"https://example.com/vad.onnx\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ],\n  \"descriptor\": {\n    \"id\": \"com.example.silence\",\n    \"version\": 1,\n    \"input\": {\n      \"media\": \"audio\",\n      \"from\": [\n        \"source\"\n      ],\n      \"format\": \"f32\",\n      \"sample_rate\": 16000,\n      \"channels\": \"mono\",\n      \"block_frames\": 512\n    },\n    \"params_schema\": {\n      \"type\": \"object\"\n    },\n    \"outputs\": [\n      {\n        \"name\": \"silence\",\n        \"kind\": \"intervals\",\n        \"suggest\": \"remove_ranges\"\n      }\n    ]\n  },\n  \"artifcts\": [\n    {\n      \"target\": \"wasm32\",\n      \"type\": \"wasm\",\n      \"url\": \"silence.wasm\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    },\n    {\n      \"target\": \"x86_64-unknown-linux-gnu\",\n      \"type\": \"cdylib\",\n      \"url\": \"libsilence.so\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ]\n}",

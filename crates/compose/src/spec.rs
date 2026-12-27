@@ -649,7 +649,8 @@ pub struct Media {
     /// Where in the file a video starts, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_start: Option<f64>,
-    /// Where in the file a video ends, in seconds. Default: its end.
+    /// Where in the file a video ends, in seconds; past the end of the file it ends there.
+    /// Default: its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_end: Option<f64>,
     /// Playback speed of a video: 2 plays it twice as fast. Default 1. A video that loops takes
@@ -1680,7 +1681,8 @@ pub struct Audio {
     /// Where in the file it starts, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_start: Option<f64>,
-    /// Where in the file it ends, in seconds. Default: its end.
+    /// Where in the file it ends, in seconds; past the end of the file it ends there. Default:
+    /// its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_end: Option<f64>,
     /// Plays the file again from its start while the node lasts.

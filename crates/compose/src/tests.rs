@@ -5164,3 +5164,93 @@ fn control_a_title_without_a_fade_is_constant_and_a_short_theme_fade_moves() {
             .any(|mode| mode == "keyframes")
     );
 }
+
+#[test]
+fn a_trim_past_the_end_leaves_when_short_to_work() {
+    let video = |fields: Value| {
+        let mut node = json!({"type": "media", "path": "wide.mp4", "duration": 20, "trim_end": 20});
+        node.as_object_mut()
+            .expect("a node")
+            .extend(fields.as_object().expect("fields").clone());
+        json!({ "body": node })
+    };
+    let refused = compile_error(&video(json!({"when_short": "error"})));
+    assert!(refused.starts_with("spec.body"), "{refused}");
+    let looped = compile(&video(json!({"when_short": "loop"})));
+    let clip = &visual_clips(&looped)[0];
+    assert_eq!(clip["time_map"]["type"], "loop");
+    assert_eq!(clip["source_range"], ticks(0, 10 * SECOND));
+    let stretched = compile(&video(json!({"when_short": "stretch"})));
+    let clip = &visual_clips(&stretched)[0];
+    assert_eq!(clip["timeline_range"], ticks(0, 20 * SECOND));
+    assert_eq!(clip["source_range"], ticks(0, 10 * SECOND));
+    for compiled in [looped, stretched] {
+        let warnings = compiled["warnings"].as_array().expect("warnings");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let warning = warnings[0].as_str().expect("text");
+        assert!(warning.starts_with("spec.body.trim_end:"), "{warning}");
+    }
+}
+
+#[test]
+fn a_trim_within_a_frame_of_the_end_is_not_told() {
+    let compiled = compile(&json!({"body": {"type": "media", "path": "wide.mp4",
+        "trim_end": 10.03}, "audio": [{"type": "audio", "path": "music.m4a", "trim_end": 70.03}]}));
+    assert_eq!(compiled["warnings"], json!([]));
+    assert_eq!(
+        visual_clips(&compiled)[0]["source_range"],
+        ticks(0, 10 * SECOND)
+    );
+}
+
+#[test]
+fn a_trim_past_the_end_of_a_file_is_told() {
+    let told = |spec: &Value| {
+        compile_json(&spec.to_string(), &facts().to_string(), &[]).map_or(true, |text| {
+            let compiled: Value = serde_json::from_str(&text).expect("JSON");
+            compiled["warnings"]
+                .as_array()
+                .is_some_and(|warnings| !warnings.is_empty())
+        })
+    };
+    let video = |fields: Value| {
+        let mut node = json!({"type": "media", "path": "wide.mp4"});
+        for (name, value) in fields.as_object().expect("fields") {
+            node[name] = value.clone();
+        }
+        json!({"body": node})
+    };
+    assert!(
+        !told(&video(json!({"trim_end": 9}))),
+        "control: inside the file"
+    );
+    assert!(
+        told(&video(json!({"trim_start": 12}))),
+        "control: a start past the end"
+    );
+    let refuses = json!({"duration": 20, "when_short": "error"});
+    assert!(
+        told(&video(refuses)),
+        "control: a file shorter than its node"
+    );
+    let unsaid = [
+        ("a video", video(json!({"trim_end": 20}))),
+        (
+            "a video that must fill its node",
+            video(json!({"duration": 20, "when_short": "error", "trim_end": 20})),
+        ),
+        (
+            "a sound",
+            json!({"body": {"type": "color", "duration": 2}, "audio": [
+            {"type": "audio", "path": "music.m4a", "trim_start": 69, "trim_end": 100}]}),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, spec)| !told(spec))
+    .map(|(name, _)| name)
+    .collect::<Vec<_>>();
+    assert!(
+        unsaid.is_empty(),
+        "trimmed past the end of the file without a word: {unsaid:?}"
+    );
+}

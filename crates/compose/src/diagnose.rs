@@ -147,6 +147,14 @@ pub static LINT_CAPTIONS_WITHOUT_WORD_TIMES: Code = Code {
     summary: "A caption style that highlights words was given captions without word times, so they draw as bold.",
 };
 
+/// A trim ends after the file does.
+pub static LINT_TRIM_PAST_END: Code = Code {
+    name: "lint.trim_past_end",
+    severity: Severity::Warning,
+    level: 2,
+    summary: "A trim ends after the file does, so it ends with the file.",
+};
+
 /// Every code the compose and template diagnostics use.
 pub static CODES: &[&Code] = &[
     &COMPOSE_REFUSED,
@@ -165,6 +173,7 @@ pub static CODES: &[&Code] = &[
     &LINT_STARTS_AFTER_END,
     &LINT_SKIPPED_CAPTION_BLOCKS,
     &LINT_CAPTIONS_WITHOUT_WORD_TIMES,
+    &LINT_TRIM_PAST_END,
 ];
 
 /// What a spec's diagnosis takes besides the text. As JSON:

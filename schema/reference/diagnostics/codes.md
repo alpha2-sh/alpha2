@@ -879,6 +879,12 @@ A clip on the timeline for less than one project frame.
 
 Severity `warning`, level 2.
 
+## lint.trim_past_end
+
+A trim ends after the file does, so it ends with the file.
+
+Severity `warning`, level 2.
+
 ## lint.unreached_keyframe
 
 A keyframe that no shown time depends on.

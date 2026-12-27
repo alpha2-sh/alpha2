@@ -10049,7 +10049,7 @@
               "type": "array"
             },
             "trim_end": {
-              "description": "Where in the file a video ends, in seconds. Default: its end.",
+              "description": "Where in the file a video ends, in seconds; past the end of the file it ends there.\nDefault: its end.",
               "format": "double",
               "type": [
                 "number",
@@ -10682,7 +10682,7 @@
               "type": "string"
             },
             "trim_end": {
-              "description": "Where in the file it ends, in seconds. Default: its end.",
+              "description": "Where in the file it ends, in seconds; past the end of the file it ends there. Default:\nits end.",
               "format": "double",
               "type": [
                 "number",

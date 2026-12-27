@@ -755,6 +755,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`lint.stale_data`](diagnostics/codes.md#lintstale_data): A source-anchored data set made from other media than its source holds now.
 - [`lint.starts_after_end`](diagnostics/codes.md#lintstarts_after_end): A node starts after its parent or the video ends, so it is not shown.
 - [`lint.sub_frame_clip`](diagnostics/codes.md#lintsub_frame_clip): A clip on the timeline for less than one project frame.
+- [`lint.trim_past_end`](diagnostics/codes.md#linttrim_past_end): A trim ends after the file does, so it ends with the file.
 - [`lint.unreached_keyframe`](diagnostics/codes.md#lintunreached_keyframe): A keyframe that no shown time depends on.
 - [`lint.unused_caption_style`](diagnostics/codes.md#lintunused_caption_style): A caption style no cue names and no cue's speaker matches.
 - [`lint.unused_source`](diagnostics/codes.md#lintunused_source): A source no render reads.

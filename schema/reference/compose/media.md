@@ -34,7 +34,7 @@ A video or still file.
 | `reverse` | `boolean` | optional |  | Plays a video's trimmed range backward, from `trim_end` to `trim_start`, at its `speed` or stretched to fit; a node that outlasts it then holds the frame at `trim_start`. Not with `speed_points` or a loop. |
 | `speed` | `number \| null` | optional |  | Playback speed of a video: 2 plays it twice as fast. Default 1. A video that loops takes only speed 1. |
 | `speed_points` | [`SpeedPoint`](#speedpoint)`[]` | optional |  | Speeds of a video over the node's time, for a speed that changes: linear between points, the first point's before it and the last point's after it. A speed of 0 holds the frame. The video's own length is the time its speeds take to play the trimmed range, or the last point's time when they end at 0 before that. Not with a `speed` other than 1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`. |
-| `trim_end` | `number \| null` | optional |  | Where in the file a video ends, in seconds. Default: its end. |
+| `trim_end` | `number \| null` | optional |  | Where in the file a video ends, in seconds; past the end of the file it ends there. Default: its end. |
 | `trim_start` | `number \| null` | optional |  | Where in the file a video starts, in seconds. |
 | `volume` | `number \| null` | optional |  | Linear gain of a video's sound. Default 1. |
 | `when_long` | [`WhenLong`](#whenlong)` \| null` | optional |  | What a video does when it outlasts the node. Default `trim`. |
@@ -56,7 +56,7 @@ A sound file.
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `loop` | `boolean` | optional |  | Plays the file again from its start while the node lasts. |
 | `path` | `string` | required |  | The file. |
-| `trim_end` | `number \| null` | optional |  | Where in the file it ends, in seconds. Default: its end. |
+| `trim_end` | `number \| null` | optional |  | Where in the file it ends, in seconds; past the end of the file it ends there. Default: its end. |
 | `trim_start` | `number \| null` | optional |  | Where in the file it starts, in seconds. |
 | `volume` | `number \| null` | optional |  | Linear gain. Default 1. |
 

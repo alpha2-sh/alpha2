@@ -70,20 +70,9 @@ impl Context<'_> {
             FileKind::Video => {
                 let facts = facts.ok_or_else(|| missing("media facts"))?;
                 let end = self.facts_duration(&media.path, &format!("{path}.path"))?;
-                let trim_start =
-                    Self::optional_time(path, "trim_start", media.trim_start)?.unwrap_or(0);
-                let trim_end =
-                    Self::optional_time(path, "trim_end", media.trim_end)?.unwrap_or(end);
-                if trim_end <= trim_start {
-                    return Err(Self::error(
-                        path,
-                        format!(
-                            "it plays nothing: trim_end ({} s) is not after trim_start ({} s)",
-                            crate::compile::seconds(trim_end),
-                            crate::compile::seconds(trim_start)
-                        ),
-                    ));
-                }
+                let frame_ticks = frame_ticks(facts.frame_rate.unwrap_or(self.rate));
+                let (trim_start, trim_end) =
+                    self.trim(path, (media.trim_start, media.trim_end), end, frame_ticks)?;
                 let speed = media.speed.unwrap_or(1.0);
                 if !(speed.is_finite() && speed > 0.0) {
                     return Err(Self::error(
@@ -108,11 +97,6 @@ impl Context<'_> {
                         ),
                     ));
                 }
-                let rate = facts.frame_rate.unwrap_or(self.rate);
-                let frame_ticks = rate
-                    .frame_start(1)
-                    .map_or(1, alpha2_time::MediaTime::ticks)
-                    .max(1);
                 let video = VideoContent {
                     file: media.path.clone(),
                     size: size.ok_or_else(|| missing("picture size"))?,
@@ -760,6 +744,39 @@ impl Context<'_> {
         )
     }
 
+    fn trim(
+        &mut self,
+        path: &str,
+        (start, end): (Option<f64>, Option<f64>),
+        length: i64,
+        frame_ticks: i64,
+    ) -> Result<(i64, i64), ComposeError> {
+        let start = Self::optional_time(path, "trim_start", start)?.unwrap_or(0);
+        let written = Self::optional_time(path, "trim_end", end)?.unwrap_or(length);
+        let end = written.min(length);
+        if end <= start {
+            return Err(Self::error(
+                path,
+                format!(
+                    "it plays nothing: it ends at {} s of the file, not after trim_start ({} s)",
+                    crate::compile::seconds(end),
+                    crate::compile::seconds(start)
+                ),
+            ));
+        }
+        if written - length > frame_ticks {
+            self.warn(
+                &crate::diagnose::LINT_TRIM_PAST_END,
+                &format!("{path}.trim_end"),
+                format!(
+                    "the file ends at {} s, before this, so it is played to its end",
+                    crate::compile::seconds(length)
+                ),
+            );
+        }
+        Ok((start, end))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn audio_prim(
         &mut self,
@@ -777,14 +794,8 @@ impl Context<'_> {
     ) -> Result<Prim, ComposeError> {
         let path = head.path.clone();
         let end = self.facts_duration(file, &format!("{path}.path"))?;
-        let trim_start = Self::optional_time(&path, "trim_start", trim_start)?.unwrap_or(0);
-        let trim_end = Self::optional_time(&path, "trim_end", trim_end)?.unwrap_or(end);
-        if trim_end <= trim_start {
-            return Err(Self::error(
-                &path,
-                "it plays nothing: trim_end is not after trim_start",
-            ));
-        }
+        let (trim_start, trim_end) =
+            self.trim(&path, (trim_start, trim_end), end, frame_ticks(self.rate))?;
         let depth = duck_depth_db.unwrap_or(-12.0);
         if !(depth.is_finite() && (alpha2_model::MIN_LEVEL_DB..=0.0).contains(&depth)) {
             return Err(Self::error(
@@ -881,6 +892,12 @@ impl Context<'_> {
             transition,
         }))
     }
+}
+
+fn frame_ticks(rate: alpha2_time::FrameRate) -> i64 {
+    rate.frame_start(1)
+        .map_or(1, alpha2_time::MediaTime::ticks)
+        .max(1)
 }
 
 /// The `bold` look: white (or `color`) text, a black 0.12 em stroke, and a soft shadow.

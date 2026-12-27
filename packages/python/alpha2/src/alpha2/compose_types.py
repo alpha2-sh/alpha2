@@ -1826,7 +1826,9 @@ class NodeMedia(TypedDict):
     1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`.
     """
     trim_end: NotRequired[float | None]
-    """Where in the file a video ends, in seconds. Default: its end."""
+    """Where in the file a video ends, in seconds; past the end of the file it ends there.
+    Default: its end.
+    """
     trim_start: NotRequired[float | None]
     """Where in the file a video starts, in seconds."""
     type: Literal["media"]
@@ -2051,7 +2053,9 @@ class NodeAudio(TypedDict):
     path: str
     """The file."""
     trim_end: NotRequired[float | None]
-    """Where in the file it ends, in seconds. Default: its end."""
+    """Where in the file it ends, in seconds; past the end of the file it ends there. Default:
+    its end.
+    """
     trim_start: NotRequired[float | None]
     """Where in the file it starts, in seconds."""
     type: Literal["audio"]

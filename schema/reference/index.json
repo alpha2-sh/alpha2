@@ -4751,6 +4751,11 @@
               "refers_to": []
             },
             {
+              "name": "lint.trim_past_end",
+              "summary": "A trim ends after the file does, so it ends with the file.",
+              "refers_to": []
+            },
+            {
               "name": "lint.unreached_keyframe",
               "summary": "A keyframe that no shown time depends on.",
               "refers_to": []

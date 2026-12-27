@@ -2561,7 +2561,8 @@ export type Node =
        */
       readonly speed_points?: readonly SpeedPoint[];
       /**
-       * Where in the file a video ends, in seconds. Default: its end.
+       * Where in the file a video ends, in seconds; past the end of the file it ends there.
+       * Default: its end.
        */
       readonly trim_end?: number | null;
       /**
@@ -2919,7 +2920,8 @@ export type Node =
        */
       readonly path: string;
       /**
-       * Where in the file it ends, in seconds. Default: its end.
+       * Where in the file it ends, in seconds; past the end of the file it ends there. Default:
+       * its end.
        */
       readonly trim_end?: number | null;
       /**
