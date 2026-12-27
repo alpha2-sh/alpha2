@@ -917,9 +917,7 @@ fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
             },
         );
         let report = match report {
-            Err(crate::Alpha2Error::Failed { code, reason, .. })
-                if code == "ALPHA2_ERROR" && reason.contains(NO_DECODER) =>
-            {
+            Err(crate::Alpha2Error::Unsupported { reason }) if reason.contains(NO_DECODER) => {
                 alpha2_test_support::skip!(
                     alpha2_test_support::Capability::HardwareVideoDecode,
                     "{bits} bits: {reason}"

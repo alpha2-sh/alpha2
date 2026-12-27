@@ -45,6 +45,8 @@ pub enum ExportRenderer<'a> {
 pub enum SourceFrame {
     /// Planes in memory, for either renderer.
     Cpu(Arc<DecodedVideoFrame>),
+    /// A still picture in memory, which its source shows at every time.
+    Still(Arc<DecodedVideoFrame>),
     /// A decoder surface, for the GPU renderer only.
     Surface(SurfaceFrame),
 }
@@ -54,7 +56,7 @@ impl SourceFrame {
     #[must_use]
     pub fn pts(&self) -> MediaTime {
         match self {
-            Self::Cpu(frame) => frame.pts,
+            Self::Cpu(frame) | Self::Still(frame) => frame.pts,
             Self::Surface(surface) => surface.facts.pts,
         }
     }
@@ -90,6 +92,67 @@ impl std::fmt::Debug for SurfaceFrame {
     }
 }
 
+/// Why a source gave no frame.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourceError {
+    /// The caller cancelled.
+    Cancelled,
+    /// The file could not be read or decoded.
+    Decode(DecodeError),
+    /// The source was refused with a protocol code, such as `MISSING_INPUT`.
+    Coded {
+        /// The code.
+        code: &'static str,
+        /// Why.
+        message: String,
+    },
+    /// A frame the renderer cannot use, or a failure without a code.
+    Unusable(String),
+}
+
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => write!(formatter, "the operation was cancelled"),
+            Self::Decode(error) => write!(formatter, "{error}"),
+            Self::Coded { message, .. } | Self::Unusable(message) => {
+                write!(formatter, "{message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SourceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Decode(error) => Some(error),
+            Self::Cancelled | Self::Coded { .. } | Self::Unusable(_) => None,
+        }
+    }
+}
+
+impl From<DecodeError> for SourceError {
+    fn from(error: DecodeError) -> Self {
+        match error {
+            DecodeError::Cancelled => Self::Cancelled,
+            error => Self::Decode(error),
+        }
+    }
+}
+
+#[cfg(feature = "providers")]
+impl From<crate::providers::ProviderError> for SourceError {
+    fn from(error: crate::providers::ProviderError) -> Self {
+        match error.code {
+            Some(code) => Self::Coded {
+                code,
+                message: error.message,
+            },
+            None => Self::Unusable(error.message),
+        }
+    }
+}
+
 /// Decoded frames of the project's sources, by need.
 pub trait SourceFrames {
     /// The decoded frame `need` of output frame `index` shows: the frame presented at its media
@@ -102,7 +165,7 @@ pub trait SourceFrames {
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String>;
+    ) -> Result<Option<SourceFrame>, SourceError>;
 
     /// As [`Self::frame`], handing `passed` the frames decoded on the way that are shown before
     /// the answer, in presentation order. The default decodes no frame on the way.
@@ -115,7 +178,7 @@ pub trait SourceFrames {
         index: u64,
         cancel: &CancelToken,
         _passed: &mut dyn FnMut(PassedFrame),
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         self.frame(need, index, cancel)
     }
 
@@ -130,7 +193,7 @@ pub trait SourceFrames {
         _need: &FrameNeed,
         _index: u64,
         _cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         Ok(None)
     }
 
@@ -140,7 +203,7 @@ pub trait SourceFrames {
     ///
     /// # Errors
     /// The stream cannot be reopened.
-    fn switch_to_memory(&mut self, _need: &FrameNeed) -> Result<bool, String> {
+    fn switch_to_memory(&mut self, _need: &FrameNeed) -> Result<bool, SourceError> {
         Ok(false)
     }
 
@@ -189,7 +252,7 @@ pub enum ExportError {
         /// The source.
         source: SourceId,
         /// Why.
-        reason: String,
+        error: Box<SourceError>,
     },
     /// A frame's sources never arrived after [`MAX_EXPORT_REFILLS`] refills.
     Stalled {
@@ -215,7 +278,7 @@ impl std::fmt::Display for ExportError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cancelled => write!(formatter, "the export was cancelled"),
-            Self::Source { source, reason } => write!(formatter, "source {source}: {reason}"),
+            Self::Source { source, error } => write!(formatter, "source {source}: {error}"),
             Self::Stalled { time, missing } => write!(
                 formatter,
                 "frame at {} ticks still lacks {} after {MAX_EXPORT_REFILLS} refills",
@@ -238,14 +301,24 @@ impl std::error::Error for ExportError {
         match self {
             Self::Engine(error) => Some(error),
             Self::Encode(error) => Some(error),
-            Self::Cancelled | Self::Source { .. } | Self::Stalled { .. } | Self::Render { .. } => {
-                None
-            }
+            Self::Source { error, .. } => Some(error.as_ref()),
+            Self::Cancelled | Self::Stalled { .. } | Self::Render { .. } => None,
         }
     }
 }
 
-/// Prepared frames for whichever renderer runs.
+impl ExportError {
+    fn from_source(source: &SourceId, error: SourceError) -> Self {
+        match error {
+            SourceError::Cancelled => Self::Cancelled,
+            error => Self::Source {
+                source: source.clone(),
+                error: Box::new(error),
+            },
+        }
+    }
+}
+
 /// Decoded source frames prepared for one renderer, kept within a byte budget: what an export or a
 /// preview renders from.
 pub struct SourceFrameCache {
@@ -272,15 +345,20 @@ struct KeptPassed {
 }
 
 impl SourceFrameCache {
-    /// An empty cache for `renderer`, keeping up to `bytes` of frames.
+    /// An empty cache for `renderer`, keeping up to `bytes` of frames. The frames one output frame
+    /// shows are held whatever they take: a budget cannot make that frame smaller.
     #[must_use]
     pub fn for_renderer(renderer: ExportRenderer<'_>, bytes: u64) -> Self {
         let store = match renderer {
             ExportRenderer::Gpu(_) => {
-                Store::Gpu(FrameStore::sized(GpuSource::retained_bytes, bytes))
+                let mut store = FrameStore::sized(GpuSource::retained_bytes, bytes);
+                store.set_working_set_limit(u64::MAX);
+                Store::Gpu(store)
             }
             ExportRenderer::Cpu(_) => {
-                Store::Cpu(FrameStore::sized(CpuSource::retained_bytes, bytes))
+                let mut store = FrameStore::sized(CpuSource::retained_bytes, bytes);
+                store.set_working_set_limit(u64::MAX);
+                Store::Cpu(store)
             }
         };
         Self {
@@ -290,8 +368,8 @@ impl SourceFrameCache {
     }
 
     /// Sets the cache's budget to `budget` less the `held` bytes the sources keep, evicting at once
-    /// to fit. It never goes below the last output frame's working set, so a budget lowered under
-    /// memory pressure still lets the next frame of the same shape render.
+    /// to fit. It never goes below the last output frame's working set, so what the next frame
+    /// shows again stays when memory pressure lowers the budget.
     pub fn follow(&mut self, budget: &FrameBudget, held: u64) {
         let bytes = budget.bytes().saturating_sub(held);
         match &mut self.store {
@@ -330,7 +408,7 @@ impl SourceFrameCache {
     /// does not hold, and keeps them until [`Self::unpin`].
     ///
     /// # Errors
-    /// A source that cannot be decoded or prepared, or one past the budget.
+    /// A source that cannot be decoded or prepared.
     pub fn fill(
         &mut self,
         renderer: ExportRenderer<'_>,
@@ -393,10 +471,35 @@ impl SourceFrameCache {
         }
     }
 
-    fn insert(&mut self, key: (String, i64), frame: Prepared) -> Result<(), WorkingSetOverBudget> {
+    fn insert(
+        &mut self,
+        key: (String, i64),
+        frame: Prepared,
+        pts: i64,
+    ) -> Result<(), WorkingSetOverBudget> {
         match (&mut self.store, frame) {
-            (Store::Gpu(store), Prepared::Gpu(frame)) => store.insert(key, frame).map(|_| ()),
-            (Store::Cpu(store), Prepared::Cpu(frame)) => store.insert(key, frame).map(|_| ()),
+            (Store::Gpu(store), Prepared::Gpu(frame)) => {
+                store.insert_presented(key, frame, pts).map(|_| ())
+            }
+            (Store::Cpu(store), Prepared::Cpu(frame)) => {
+                store.insert_presented(key, frame, pts).map(|_| ())
+            }
+            _ => unreachable!("the store matches the renderer"),
+        }
+    }
+
+    fn insert_image(
+        &mut self,
+        source: String,
+        frame: Prepared,
+    ) -> Result<(), WorkingSetOverBudget> {
+        match (&mut self.store, frame) {
+            (Store::Gpu(store), Prepared::Gpu(frame)) => {
+                store.insert_image(source, frame).map(|_| ())
+            }
+            (Store::Cpu(store), Prepared::Cpu(frame)) => {
+                store.insert_image(source, frame).map(|_| ())
+            }
             _ => unreachable!("the store matches the renderer"),
         }
     }
@@ -490,7 +593,7 @@ impl SourceFrameCache {
         }
         let (import, planes) = match &passed.frame {
             SourceFrame::Surface(surface) => (Some(Arc::clone(&surface.import)), 0),
-            SourceFrame::Cpu(frame) => (
+            SourceFrame::Cpu(frame) | SourceFrame::Still(frame) => (
                 None,
                 frame
                     .planes
@@ -499,6 +602,7 @@ impl SourceFrameCache {
                     .sum(),
             ),
         };
+        let pts = passed.frame.pts().ticks();
         let Ok(prepared) = prepare(renderer, size, color, passed.frame) else {
             return;
         };
@@ -519,7 +623,7 @@ impl SourceFrameCache {
         };
         self.passed.frame_bytes = Some(bytes);
         if self
-            .insert((source.to_owned(), shown.start), prepared)
+            .insert((source.to_owned(), shown.start), prepared, pts)
             .is_err()
         {
             return;
@@ -589,7 +693,7 @@ fn prepare(
         message,
     };
     match (renderer, frame) {
-        (ExportRenderer::Gpu(renderer), SourceFrame::Cpu(frame)) => {
+        (ExportRenderer::Gpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
             prepare_gpu(renderer, size, color, &frame)
                 .map(Prepared::Gpu)
                 .map_err(failed)
@@ -598,7 +702,7 @@ fn prepare(
             .import
             .prepare(renderer, size, color, &surface.facts, &surface.lease)
             .map(Prepared::Gpu),
-        (ExportRenderer::Cpu(renderer), SourceFrame::Cpu(frame)) => {
+        (ExportRenderer::Cpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
             prepare_cpu(renderer, size, color, frame)
                 .map(Prepared::Cpu)
                 .map_err(failed)
@@ -626,10 +730,7 @@ fn prepare_error(source: &SourceId, error: SurfaceImportError) -> ExportError {
         SurfaceImportError::Refused(reason)
         | SurfaceImportError::Failed {
             message: reason, ..
-        } => ExportError::Source {
-            source: source.clone(),
-            reason,
-        },
+        } => ExportError::from_source(source, SourceError::Unusable(reason)),
     }
 }
 
@@ -639,17 +740,14 @@ fn read_from_memory(
     (index, cancel): (u64, &CancelToken),
     reason: String,
 ) -> Result<SourceFrame, ExportError> {
-    let failed = |reason: String| ExportError::Source {
-        source: need.source_id.clone(),
-        reason,
-    };
+    let failed = |error: SourceError| ExportError::from_source(&need.source_id, error);
     if !sources.switch_to_memory(need).map_err(failed)? {
-        return Err(failed(reason));
+        return Err(failed(SourceError::Unusable(reason)));
     }
     sources
         .frame(need, index, cancel)
         .map_err(failed)?
-        .ok_or_else(|| failed(reason))
+        .ok_or_else(|| failed(SourceError::Unusable(reason)))
 }
 
 fn prepare_or_read(
@@ -907,16 +1005,13 @@ fn fill(
         {
             continue;
         }
-        let failed = |reason: String| ExportError::Source {
-            source: need.source_id.clone(),
-            reason,
-        };
+        let failed = |error: SourceError| ExportError::from_source(&need.source_id, error);
         let over = |over: WorkingSetOverBudget| {
-            failed(format!(
+            failed(SourceError::Unusable(format!(
                 "the frame's sources need {} bytes, over the {} byte budget",
                 over.needed(),
-                over.budget
-            ))
+                over.limit
+            )))
         };
         let keeps_passed = store.passed.share > 0 && !need.following;
         if keeps_passed && store.answer_from_passed(&key).map_err(over)? {
@@ -933,20 +1028,30 @@ fn fill(
             continue;
         };
         let drawing = (renderer, size, color);
-        if !need.following {
-            let (prepared, _) = prepare_or_read(drawing, frame, sources, need, (index, cancel))?;
-            store.insert(key, prepared).map_err(over)?;
+        if matches!(frame, SourceFrame::Still(_)) {
+            let prepared = prepare(renderer, size, color, frame)
+                .map_err(|error| prepare_error(&need.source_id, error))?;
+            store.insert_image(key.0, prepared).map_err(over)?;
             continue;
         }
-        let mut after = sources.following(need, index, cancel).map_err(failed)?;
+        let mut after = if need.following {
+            sources.following(need, index, cancel).map_err(failed)?
+        } else {
+            None
+        };
         let presented_at = frame.pts().ticks();
         if !store.share(presented_at, &key, None).map_err(over)? {
             let (prepared, switched) =
                 prepare_or_read(drawing, frame, sources, need, (index, cancel))?;
-            if switched {
+            if switched && need.following {
                 after = sources.following(need, index, cancel).map_err(failed)?;
             }
-            store.insert(key.clone(), prepared).map_err(over)?;
+            store
+                .insert(key.clone(), prepared, presented_at)
+                .map_err(over)?;
+        }
+        if !need.following {
+            continue;
         }
         let Some(after) = after else {
             store.set_last(key);
@@ -964,7 +1069,11 @@ fn fill(
                     let after = sources
                         .following(need, index, cancel)
                         .map_err(failed)?
-                        .ok_or_else(|| failed("the frame after is gone from memory".into()))?;
+                        .ok_or_else(|| {
+                            failed(SourceError::Unusable(
+                                "the frame after is gone from memory".into(),
+                            ))
+                        })?;
                     prepare(renderer, size, color, after)
                         .map_err(|error| prepare_error(&need.source_id, error))?
                 }
@@ -1029,7 +1138,7 @@ struct Cursor {
 
 impl<F> StreamSources<F>
 where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     /// Opens sources with `open`, a source's stream from the start.
     pub fn new(open: F) -> Self {
@@ -1142,7 +1251,7 @@ where
     }
 
     /// Opens `source`'s stream, reusing a still another cursor holds.
-    fn open_stream(&mut self, source: &SourceId, index: u64) -> Result<SourceStream, String> {
+    fn open_stream(&mut self, source: &SourceId, index: u64) -> Result<SourceStream, SourceError> {
         if let Some(still) = self.stills.get(source).and_then(Weak::upgrade) {
             return Ok(SourceStream::Still(still));
         }
@@ -1202,9 +1311,9 @@ where
 }
 
 impl Cursor {
-    fn stop(&mut self, time: MediaTime, stopped: Stopped, cancelled: bool) -> String {
+    fn stop(&mut self, time: MediaTime, stopped: Stopped) -> SourceError {
         self.following = None;
-        if cancelled {
+        if *stopped.error == DecodeError::Cancelled {
             self.last = stopped.reached.map(|frame| (frame.facts.pts, frame));
             self.reached = true;
             self.same_keyframe_until = if stopped.sought {
@@ -1215,13 +1324,13 @@ impl Cursor {
         } else {
             self.same_keyframe_until = None;
         }
-        stopped.error
+        (*stopped.error).into()
     }
 }
 
 impl<F> StreamSources<F>
 where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     fn frame_with(
         &mut self,
@@ -1229,7 +1338,7 @@ where
         index: u64,
         cancel: &CancelToken,
         passed: Option<&mut dyn FnMut(PassedFrame)>,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         let cursor = decode_cursor_key(need);
         // Only provider sources keep frames by output frame.
         #[cfg(not(feature = "providers"))]
@@ -1243,7 +1352,7 @@ where
             return providers
                 .frame(&cursor, need.media_time, index)
                 .map(|frame| Some(SourceFrame::Cpu(Arc::new(frame))))
-                .map_err(|error| error.to_string());
+                .map_err(SourceError::from);
         }
         if !self.streams.contains_key(&cursor) {
             let entry = if let Some(parked) = self.cheapest_parked(&need.source_id, need.media_time)
@@ -1252,7 +1361,7 @@ where
                 let mut entry = self
                     .streams
                     .remove(&parked)
-                    .ok_or_else(|| "the parked stream is gone".to_owned())?;
+                    .ok_or_else(|| SourceError::Unusable("the parked stream is gone".into()))?;
                 entry.parked = false;
                 entry
             } else {
@@ -1272,10 +1381,10 @@ where
         let entry = self
             .streams
             .get_mut(&cursor)
-            .ok_or_else(|| "the stream was not opened".to_owned())?;
+            .ok_or_else(|| SourceError::Unusable("the stream was not opened".into()))?;
         entry.used = index;
         let stream = match &mut entry.stream {
-            SourceStream::Still(frame) => return Ok(Some(SourceFrame::Cpu(Arc::clone(frame)))),
+            SourceStream::Still(frame) => return Ok(Some(SourceFrame::Still(Arc::clone(frame)))),
             SourceStream::AudioOnly => return Ok(None),
             SourceStream::Video(stream) => stream,
         };
@@ -1321,10 +1430,10 @@ where
                 entry.following = None;
                 stream
                     .seek_passing(time, cancel, hand_on)
-                    .map_err(|error| Stopped::seeking(stream, &error))
+                    .map_err(|error| Stopped::seeking(stream, error))
             }
         };
-        let frame = decoded.map_err(|stopped| entry.stop(time, stopped, cancel.is_cancelled()))?;
+        let frame = decoded.map_err(|stopped| entry.stop(time, stopped))?;
         entry.last = Some((time, frame.clone()));
         entry.reached = false;
         entry.same_keyframe_until = None;
@@ -1370,14 +1479,14 @@ fn note_fallback(
 
 impl<F> SourceFrames for StreamSources<F>
 where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     fn frame(
         &mut self,
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         self.frame_with(need, index, cancel, None)
     }
 
@@ -1387,7 +1496,7 @@ where
         index: u64,
         cancel: &CancelToken,
         passed: &mut dyn FnMut(PassedFrame),
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         self.frame_with(need, index, cancel, Some(passed))
     }
 
@@ -1396,7 +1505,7 @@ where
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         let cursor = decode_cursor_key(need);
         #[cfg(not(feature = "providers"))]
         let _ = index;
@@ -1406,13 +1515,11 @@ where
             .as_ref()
             .filter(|providers| providers.supplies(&need.source_id))
         {
-            let shown = providers
-                .frame(&cursor, need.media_time, index)
-                .map_err(|error| error.to_string())?;
+            let shown = providers.frame(&cursor, need.media_time, index)?;
             return providers
                 .following_watched(&cursor, &shown, index, None::<&crate::providers::Unwatched>)
                 .map(|frame| frame.map(|frame| SourceFrame::Cpu(Arc::new(frame))))
-                .map_err(|error| error.to_string());
+                .map_err(SourceError::from);
         }
         let Some(entry) = self.streams.get_mut(&cursor) else {
             return Ok(None);
@@ -1423,13 +1530,8 @@ where
         if !matches!(entry.last, Some((time, _)) if time == need.media_time) {
             return Ok(None);
         }
-        if entry.following.is_none()
-            && stream
-                .peek_pts(cancel)
-                .map_err(|error| error.to_string())?
-                .is_some()
-        {
-            entry.following = stream.next(cancel).map_err(|error| error.to_string())?;
+        if entry.following.is_none() && stream.peek_pts(cancel)?.is_some() {
+            entry.following = stream.next(cancel)?;
         }
         let Some(frame) = entry.following.clone() else {
             return Ok(None);
@@ -1439,7 +1541,7 @@ where
         Ok(Some(answer))
     }
 
-    fn switch_to_memory(&mut self, need: &FrameNeed) -> Result<bool, String> {
+    fn switch_to_memory(&mut self, need: &FrameNeed) -> Result<bool, SourceError> {
         let Some(entry) = self.streams.get_mut(&decode_cursor_key(need)) else {
             return Ok(false);
         };
@@ -1449,9 +1551,7 @@ where
         if entry.memory_fallback {
             return Ok(false);
         }
-        stream
-            .switch_to_memory()
-            .map_err(|error| error.to_string())?;
+        stream.switch_to_memory()?;
         entry.last = None;
         entry.following = None;
         entry.reached = false;
@@ -1508,11 +1608,13 @@ where
 fn source_frame(
     frame: StreamFrame,
     surfaces: Option<&Arc<dyn SurfaceImport>>,
-) -> Result<SourceFrame, String> {
+) -> Result<SourceFrame, SourceError> {
     match frame.image {
         BackendImage::Surface(lease) => {
             let import = surfaces.ok_or_else(|| {
-                "the decoder produced a GPU surface, and nothing here imports it".to_owned()
+                SourceError::Unusable(
+                    "the decoder produced a GPU surface, and nothing here imports it".into(),
+                )
             })?;
             Ok(SourceFrame::Surface(SurfaceFrame {
                 facts: frame.facts,
@@ -1523,12 +1625,12 @@ fn source_frame(
         BackendImage::Cpu { .. } => frame
             .to_cpu()
             .map(|cpu| SourceFrame::Cpu(Arc::new(cpu)))
-            .ok_or_else(|| "a CPU frame without planes".to_owned()),
+            .ok_or_else(|| SourceError::Unusable("a CPU frame without planes".into())),
     }
 }
 
 struct Stopped {
-    error: String,
+    error: Box<DecodeError>,
     reached: Option<StreamFrame>,
     sought: bool,
 }
@@ -1536,10 +1638,10 @@ struct Stopped {
 impl Stopped {
     fn seeking(
         stream: &mut alpha2_host_media::video_stream::VideoStream,
-        error: &DecodeError,
+        error: DecodeError,
     ) -> Self {
         Self {
-            error: error.to_string(),
+            error: Box::new(error),
             reached: stream.take_passed(),
             sought: true,
         }
@@ -1577,7 +1679,7 @@ fn decode_forward(
             Ok(pts) => pts.is_some_and(|pts| pts <= deadline),
             Err(error) => {
                 return Err(Stopped {
-                    error: error.to_string(),
+                    error: Box::new(error),
                     reached: shown,
                     sought: false,
                 });
@@ -1593,7 +1695,7 @@ fn decode_forward(
             }
             Err(error) => {
                 return Err(Stopped {
-                    error: error.to_string(),
+                    error: Box::new(error),
                     reached: shown,
                     sought: false,
                 });
@@ -1604,7 +1706,7 @@ fn decode_forward(
         Some(frame) => Ok(frame),
         None => stream
             .seek_passing(time, cancel, passed)
-            .map_err(|error| Stopped::seeking(stream, &error)),
+            .map_err(|error| Stopped::seeking(stream, error)),
     }
 }
 

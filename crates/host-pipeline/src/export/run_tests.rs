@@ -320,7 +320,7 @@ fn export_of(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let mut sink = Collect::default();
     let mut reports = Vec::new();
@@ -451,7 +451,7 @@ fn a_cancelled_export_stops() {
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let cancel = CancelToken::default();
     cancel.cancel();
@@ -488,7 +488,7 @@ fn the_frame_hook_runs_before_every_turn_and_its_failure_stops_the_export() {
                 StreamOptions::default(),
             )
             .map(|stream| SourceStream::Video(Box::new(stream)))
-            .map_err(|error| error.to_string())
+            .map_err(SourceError::from)
         });
         let mut sink = Collect::default();
         let mut calls = 0;
@@ -539,7 +539,7 @@ fn export_surfaces(import: Option<Arc<dyn SurfaceImport>>) -> Result<(), ExportE
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     if let Some(import) = import {
         sources = sources.with_surface_import(import);
@@ -561,7 +561,7 @@ fn export_surfaces(import: Option<Arc<dyn SurfaceImport>>) -> Result<(), ExportE
 fn a_surface_frame_nothing_imports_fails_its_source() {
     let result = export_surfaces(None);
     assert!(
-        matches!(&result, Err(ExportError::Source { reason, .. }) if reason.contains("nothing here imports")),
+        matches!(&result, Err(ExportError::Source { error, .. }) if error.to_string().contains("nothing here imports")),
         "{result:?}"
     );
 }
@@ -570,7 +570,7 @@ fn a_surface_frame_nothing_imports_fails_its_source() {
 fn the_cpu_renderer_refuses_surface_frames() {
     let result = export_surfaces(Some(Arc::new(NoImport)));
     assert!(
-        matches!(&result, Err(ExportError::Source { reason, .. }) if reason.contains("CPU renderer cannot draw")),
+        matches!(&result, Err(ExportError::Source { error, .. }) if error.to_string().contains("CPU renderer cannot draw")),
         "{result:?}"
     );
 }
@@ -1032,7 +1032,7 @@ fn export_counted_limited(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     if managed {
         let range = exporter.effective_range();
@@ -1217,7 +1217,7 @@ fn random_reads_over_more_cursors_than_the_limit_show_the_same_frames() {
                 StreamOptions::default(),
             )
             .map(|stream| SourceStream::Video(Box::new(stream)))
-            .map_err(|error| error.to_string())
+            .map_err(SourceError::from)
         });
         match limit {
             Some(limit) => sources.with_session_limit(limit),
@@ -1312,7 +1312,7 @@ fn the_frames_a_cursor_holds_count_against_the_budget() {
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     assert_eq!(sources.held_bytes(), 0);
     let need = FrameNeed {
@@ -1343,7 +1343,7 @@ fn a_track_that_declares_alpha_is_reported_as_dropped_once_per_source() {
             Arc::new(Counted::default()),
             StreamOptions::default(),
         )
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     };
     let stream = open(&SourceId::new("v").expect("id")).expect("stream");
     assert_eq!(stream.streams()[0].alpha, Some(SourceAlpha::Vp9SideData));
@@ -1614,7 +1614,7 @@ impl SourceFrames for MissingOnce<'_> {
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         if self.missing == Some(index) {
             self.missing = None;
             return Ok(None);
@@ -1627,7 +1627,7 @@ impl SourceFrames for MissingOnce<'_> {
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         self.sources.following(need, index, cancel)
     }
 
@@ -1659,7 +1659,7 @@ fn export_lending(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let mut missing = MissingOnce {
         sources: &mut sources,
@@ -1805,7 +1805,8 @@ fn a_slowed_mixing_clip_exports_the_weighted_sum_of_its_frames() {
     }
 }
 
-fn vfr_cursor() -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String> + use<>> {
+fn vfr_cursor() -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + use<>>
+{
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/vfr.mp4");
     StreamSources::new(move |_: &SourceId| Ok(SourceStream::Video(Box::new(corpus_stream(&path)))))
 }
@@ -1888,7 +1889,7 @@ impl ContainerReader for SeekCounted {
     }
 }
 
-type BoxedOpener = Box<dyn FnMut(&SourceId) -> Result<SourceStream, String>>;
+type BoxedOpener = Box<dyn FnMut(&SourceId) -> Result<SourceStream, SourceError>>;
 
 fn noting_opener(
     name: &'static str,
@@ -1905,7 +1906,7 @@ fn noting_opener(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     })
 }
 
@@ -2127,7 +2128,7 @@ impl Watched {
         count: i64,
         gop: i64,
         b_frames: bool,
-    ) -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String> + use<>> {
+    ) -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + use<>> {
         let backends = self.clone();
         StreamSources::new(move |_: &SourceId| {
             VideoStream::open(
@@ -2137,7 +2138,7 @@ impl Watched {
                 StreamOptions::default(),
             )
             .map(|stream| SourceStream::Video(Box::new(stream)))
-            .map_err(|error| error.to_string())
+            .map_err(SourceError::from)
         })
     }
 }
@@ -2204,9 +2205,9 @@ fn answered<F>(
     sources: &mut StreamSources<F>,
     time: MediaTime,
     cancel: &CancelToken,
-) -> Result<i64, String>
+) -> Result<i64, SourceError>
 where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     let need = FrameNeed {
         reader: None,
@@ -2363,9 +2364,9 @@ fn answered_passing<F>(
     sources: &mut StreamSources<F>,
     time: MediaTime,
     cancel: &CancelToken,
-) -> (Result<i64, String>, Vec<Shown>)
+) -> (Result<i64, SourceError>, Vec<Shown>)
 where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     let mut passed = Vec::new();
     let answer = sources
@@ -2428,7 +2429,7 @@ fn fill_at<F>(
     sources: &mut StreamSources<F>,
     time: MediaTime,
 ) where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     cache
         .fill(
@@ -2700,7 +2701,7 @@ fn refusing_sources(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     StreamSources::new(open).with_surface_import(Arc::clone(import) as Arc<dyn SurfaceImport>)
 }
@@ -2744,7 +2745,7 @@ fn a_refused_surface_switches_its_stream_to_memory_and_counts_every_frame_after(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let (expected, frames) = export_on_gpu(&renderer, &mut in_memory);
     expected.expect("the export from memory");
@@ -2761,6 +2762,180 @@ fn a_refused_surface_switches_its_stream_to_memory_and_counts_every_frame_after(
         "imports asked, frames drawn from memory"
     );
     assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+struct FullHdSession(Session);
+
+impl VideoDecodeBackend for FullHdSession {
+    fn kind(&self) -> BackendKind {
+        self.0.kind()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        self.0.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        let mut poll = self.0.receive(wait)?;
+        if let Poll::Frame(frame) = &mut poll {
+            let plane = |width: u32, height: u32| Plane {
+                bytes: Bytes::from(vec![128; (width * height) as usize]),
+                stride: width,
+                width,
+                height,
+            };
+            frame.coded = (1920, 1080);
+            frame.image = BackendImage::Cpu {
+                format: YuvFormat::I420,
+                planes: vec![plane(1920, 1080), plane(960, 540), plane(960, 540)],
+            };
+        }
+        Ok(poll)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.0.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.0.flush()
+    }
+}
+
+struct FullHd;
+
+impl VideoBackends for FullHd {
+    fn open(
+        &self,
+        _track: &TrackInfo,
+        _kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        Ok(Box::new(FullHdSession(Session(
+            VecDeque::new(),
+            false,
+            false,
+        ))))
+    }
+}
+fn a_second_layer_from(second: i64, (width, height): (u32, u32)) -> EngineProject {
+    let frame = |count: i64| count * alpha2_time::TICKS_PER_SECOND / 30;
+    let clip = |id: &str, source: &str, first: i64| {
+        serde_json::json!({
+            "id": id, "source_id": source,
+            "timeline_range": { "start": frame(first), "end": frame(20) },
+            "source_range": { "start": frame(first), "end": frame(20) },
+            "visual": { "opacity": { "mode": "constant", "value": 0.5 } }
+        })
+    };
+    let document = serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": width, "height": height,
+                      "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [
+            { "id": "v", "kind": "video", "locator": "asset://v" },
+            { "id": "w", "kind": "video", "locator": "asset://w" }
+        ],
+        "timeline": { "tracks": [
+            { "id": "below", "name": "Below", "kind": "video", "clips": [clip("c", "v", 0)] },
+            { "id": "above", "name": "Above", "kind": "video", "clips": [clip("d", "w", second)] }
+        ] }
+    });
+    EngineProject::new(Project::from_json(&document.to_string()).expect("a project"))
+        .expect("project")
+}
+fn export_within(
+    renderer: &Renderer,
+    snapshot: &EngineProject,
+    budget: &FrameBudget,
+    after_frame: impl Fn(u64),
+) -> (Result<(), ExportError>, usize) {
+    let mut exporter = Exporter::for_project(
+        snapshot,
+        QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut sources = StreamSources::new(|_: &SourceId| {
+        VideoStream::open(reader(), 0, Arc::new(FullHd), StreamOptions::default())
+            .map(|stream| SourceStream::Video(Box::new(stream)))
+            .map_err(SourceError::from)
+    });
+    let mut sink = Collect::default();
+    let result = export_video(
+        snapshot,
+        &mut exporter,
+        (ExportRenderer::Gpu(renderer), None),
+        &mut TextTextures::new(),
+        &mut sources,
+        &mut sink,
+        (budget, &CancelToken::default()),
+        &mut |_| Ok(()),
+        &mut |done, _| after_frame(done),
+    );
+    (result, sink.0.len())
+}
+#[test]
+fn a_4k_export_goes_on_when_a_second_layer_starts_after_a_memory_warning() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(10, (3840, 2160));
+    for warned in [false, true] {
+        let budget = FrameBudget::new(256 << 20);
+        let (result, frames) = export_within(&renderer, &snapshot, &budget, |done| {
+            if warned && done == 5 {
+                budget.halve();
+            }
+        });
+        assert!(
+            result.is_ok() && frames == 20,
+            "warned: {warned}, {frames} frames, then {result:?}"
+        );
+    }
+}
+#[test]
+fn a_1080p_export_goes_on_when_a_second_layer_starts_at_the_budgets_floor() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(10, (1920, 1080));
+    let (result, frames) = export_within(&renderer, &snapshot, &FrameBudget::new(0), |_| {});
+    assert!(
+        result.is_ok() && frames == 20,
+        "{frames} frames, then {result:?}"
+    );
+}
+#[test]
+fn a_4k_export_of_two_layers_starts_with_500_mb_free() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(0, (3840, 2160));
+    let (result, frames) =
+        export_within(&renderer, &snapshot, &FrameBudget::new(125_000_000), |_| {});
+    assert!(
+        result.is_ok() && frames == 20,
+        "{frames} frames, then {result:?}"
+    );
+}
+#[test]
+fn a_1080p_export_of_two_layers_goes_on_through_memory_warnings() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(0, (1920, 1080));
+    for warnings in 0..=3 {
+        let budget = FrameBudget::new(256 << 20);
+        let (result, frames) = export_within(&renderer, &snapshot, &budget, |done| {
+            if done % 5 == 0 && done / 5 <= warnings {
+                budget.halve();
+            }
+        });
+        assert!(
+            result.is_ok() && frames == 20,
+            "{warnings} warnings, {frames} frames, then {result:?}"
+        );
+    }
 }
 
 #[test]
@@ -2837,4 +3012,273 @@ fn a_following_need_reads_both_frames_from_memory_after_either_is_refused() {
             "the frame and the one after are both kept"
         );
     }
+}
+
+const STILL: u32 = 64;
+
+fn rgba_still(width: u32, height: u32) -> Arc<DecodedVideoFrame> {
+    let bytes = vec![200_u8; (width * height * 4) as usize];
+    Arc::new(DecodedVideoFrame {
+        pts: MediaTime::ZERO,
+        dts: None,
+        duration: None,
+        visible_rect: alpha2_media::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        },
+        sample_aspect_ratio: alpha2_media::SampleAspectRatio { num: 1, den: 1 },
+        orientation: Orientation::default(),
+        pixel_format: alpha2_media::PixelFormat::Rgba8,
+        chroma_location: alpha2_media::ChromaLocation::Left,
+        color: None,
+        planes: vec![Plane {
+            bytes: Bytes::from(bytes),
+            stride: width * 4,
+            width,
+            height,
+        }],
+    })
+}
+
+fn generations_at(
+    sources: &mut StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError>>,
+    times: &[MediaTime],
+) -> Vec<Option<u64>> {
+    let renderer = CpuRenderer::new(1);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    times
+        .iter()
+        .map(|time| {
+            fill_at(&mut cache, &renderer, sources, *time);
+            generation_at(&cache, time.ticks())
+        })
+        .collect()
+}
+
+#[test]
+fn a_still_is_prepared_once_however_often_it_is_shown() {
+    let still = rgba_still(SIZE, SIZE);
+    let mut sources =
+        StreamSources::new(move |_: &SourceId| Ok(SourceStream::Still(Arc::clone(&still))));
+    let same = generations_at(&mut sources, &[frame_time(0); 3]);
+    assert_eq!(same, [Some(1); 3], "control: one time, one preparation");
+    let shown = generations_at(&mut sources, &[0, 1, 2].map(frame_time));
+    assert_eq!(shown, [Some(1); 3]);
+}
+
+#[test]
+fn a_held_video_frame_is_prepared_once_however_often_it_is_shown() {
+    let third = alpha2_time::TICKS_PER_SECOND / 90;
+    let at =
+        |frame: i64, thirds: i64| MediaTime::from_ticks(frame_time(frame).ticks() + thirds * third);
+    let watched = Watched::default();
+    let mut sources = watched.sources(60, 30, true);
+    let shown = generations_at(&mut sources, &[at(3, 0), at(3, 1), at(3, 2), at(4, 0)]);
+    assert_eq!(shown[..3], [shown[0]; 3]);
+    assert_ne!(
+        shown[3], shown[0],
+        "control: the next frame is another picture"
+    );
+}
+
+fn fill_needs<F>(
+    cache: &mut SourceFrameCache,
+    renderer: &CpuRenderer,
+    sources: &mut StreamSources<F>,
+    needs: &[FrameNeed],
+) where
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
+{
+    cache
+        .fill(
+            ExportRenderer::Cpu(renderer),
+            RenderSize::new(SIZE, SIZE).expect("size"),
+            alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
+            (0, needs),
+            sources,
+            &CancelToken::default(),
+        )
+        .expect("fill");
+    cache.unpin();
+}
+
+#[test]
+fn two_clips_of_one_source_keep_each_others_held_frames() {
+    let third = alpha2_time::TICKS_PER_SECOND / 90;
+    let renderer = CpuRenderer::new(1);
+    let mut sources = Watched::default().sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    let generations = [0, 1, 2]
+        .map(|thirds| {
+            let needs = [("c", 3), ("d", 40)].map(|(clip, frame)| FrameNeed {
+                clip_id: ClipId::new(clip).expect("id"),
+                ..v_need(MediaTime::from_ticks(
+                    frame_time(frame).ticks() + thirds * third,
+                ))
+            });
+            fill_needs(&mut cache, &renderer, &mut sources, &needs);
+            needs.map(|need| generation_at(&cache, need.media_time.ticks()).expect("held"))
+        })
+        .to_vec();
+    assert_eq!(generations, [[1, 2]; 3]);
+}
+
+#[test]
+fn a_low_budget_keeps_the_frame_in_use() {
+    let third = alpha2_time::TICKS_PER_SECOND / 90;
+    let renderer = CpuRenderer::new(1);
+    let mut sources = Watched::default().sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 0);
+    let shown = [0, 1, 2].map(|thirds| {
+        let held = MediaTime::from_ticks(frame_time(3).ticks() + thirds * third);
+        let moving = FrameNeed {
+            clip_id: ClipId::new("d").expect("id"),
+            ..v_need(frame_time(40 + thirds))
+        };
+        cache.follow(&FrameBudget::new(0), 0);
+        fill_needs(
+            &mut cache,
+            &renderer,
+            &mut sources,
+            &[v_need(held), moving.clone()],
+        );
+        [held, moving.media_time].map(|time| generation_at(&cache, time.ticks()).expect("held"))
+    });
+    assert_eq!(shown, [[1, 2], [1, 3], [1, 4]]);
+}
+
+#[cfg(feature = "providers")]
+#[test]
+fn a_picture_of_an_animated_image_is_prepared_once_while_it_is_held() {
+    let project = Project::from_json(
+        &serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": SIZE, "height": SIZE,
+                          "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "asset://v",
+                          "provider": { "format": "animated_image" } }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [{
+                "id": "c", "source_id": "v",
+                "timeline_range": { "start": 0, "end": 12_000 },
+                "source_range": { "start": 0, "end": 12_000 }
+            }] }] }
+        })
+        .to_string(),
+    )
+    .expect("a project");
+    let providers = crate::providers::ProviderMedia::new(
+        &project,
+        crate::providers::ProviderFiles {
+            originals: HashMap::from([(
+                "v".to_owned(),
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/corpus/gif-alpha.gif")
+                    .into(),
+            )]),
+            ..crate::providers::ProviderFiles::default()
+        },
+        (SIZE, SIZE),
+        1 << 24,
+    );
+    let mut sources = StreamSources::new(|_: &SourceId| {
+        Err(SourceError::Unusable("not from an extension".into()))
+    })
+    .with_providers(Arc::new(providers));
+    let times = [0, 6, 12, 18, 24, 30, 36]
+        .map(|ms| MediaTime::from_ticks(ms * alpha2_time::TICKS_PER_SECOND / 1_000));
+    let shown = generations_at(&mut sources, &times);
+    assert_eq!(shown[..5], [Some(1); 5]);
+    assert_eq!(shown[5..], [Some(2); 2], "the next picture starts at 30 ms");
+}
+
+fn uploads(renderer: &Renderer) -> (u64, u64) {
+    let diagnostics = renderer.diagnostics();
+    (
+        diagnostics.upload_textures.created + diagnostics.upload_textures.reused,
+        diagnostics.source_conversions,
+    )
+}
+
+fn exported_uploads(
+    renderer: &Renderer,
+    snapshot: &EngineProject,
+    mut sources: StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError>>,
+) -> (usize, u64, u64) {
+    let mut exporter = Exporter::for_project(
+        snapshot,
+        QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut sink = Collect::default();
+    let before = uploads(renderer);
+    export_video(
+        snapshot,
+        &mut exporter,
+        (ExportRenderer::Gpu(renderer), None),
+        &mut TextTextures::new(),
+        &mut sources,
+        &mut sink,
+        (&FrameBudget::new(1 << 30), &CancelToken::default()),
+        &mut |_| Ok(()),
+        &mut |_, _| {},
+    )
+    .expect("export");
+    let after = uploads(renderer);
+    (sink.0.len(), after.0 - before.0, after.1 - before.1)
+}
+
+fn photo_project(frames: i64, frozen: bool) -> EngineProject {
+    let mut document = project(0, frames).project().clone();
+    document.sources[0].kind = MediaKind::Image;
+    if frozen {
+        document.timeline.tracks[0].clips[0].time_map = alpha2_model::TimeMap::Freeze {
+            source_time: MediaTime::ZERO,
+        };
+    }
+    EngineProject::new(document).expect("project")
+}
+
+#[test]
+fn an_export_uploads_a_photo_once() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let still = rgba_still(STILL, STILL);
+    let sources = || {
+        let still = Arc::clone(&still);
+        StreamSources::new(move |_: &SourceId| Ok(SourceStream::Still(Arc::clone(&still))))
+    };
+    let frozen = exported_uploads(&renderer, &photo_project(30, true), sources());
+    let shown = exported_uploads(&renderer, &photo_project(30, false), sources());
+    assert_eq!(frozen, (30, 1, 1), "control");
+    assert_eq!(shown, (30, 1, 1));
+}
+
+#[test]
+fn an_export_uploads_every_video_frame_once() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let sources = |rate: u32| {
+        StreamSources::new(move |_: &SourceId| {
+            VideoStream::open(
+                late_reader(rate, 0, i64::from(rate) * 2),
+                0,
+                Arc::new(Sessions(false)),
+                StreamOptions::default(),
+            )
+            .map(|stream| SourceStream::Video(Box::new(stream)))
+            .map_err(SourceError::from)
+        })
+    };
+    let mut document = project(0, 30).project().clone();
+    document.settings.frame_rate = FrameRate::new(60, 1).expect("rate");
+    let sixty = EngineProject::new(document).expect("project");
+    let same_rate = exported_uploads(&renderer, &sixty, sources(60));
+    let held = exported_uploads(&renderer, &sixty, sources(24));
+    assert_eq!(same_rate.2, 60, "control: one conversion for each frame");
+    assert_eq!(held.2, 24);
 }
