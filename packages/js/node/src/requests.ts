@@ -8,7 +8,7 @@ import {
 import type { Project } from "alpha2/project";
 import { MAX_PROJECT_JSON_BYTES, validateProject } from "alpha2/project";
 
-import { Alpha2HostError } from "./errors.js";
+import { Alpha2HostError, Alpha2ProjectValidationError } from "./errors.js";
 import { hostStartTimeout } from "./host-start.js";
 import {
   type AudioExportProjectRequest,
@@ -216,27 +216,31 @@ const MAX_STILLS = 256;
 const MAX_STILL_DIMENSION = 16_384;
 
 /**
- * Shape and serialized size (`MAX_PROJECT_JSON_BYTES`) problems the engine would refuse. The object
- * itself is validated, since its JSON text cannot repeat a key or spell an integer as a float.
+ * The project's JSON. Throws {@link Alpha2ProjectValidationError} for the shape and serialized size
+ * (`MAX_PROJECT_JSON_BYTES`) problems the engine would refuse. The object itself is validated,
+ * since its JSON text cannot repeat a key or spell an integer as a float.
  */
-export function projectProblems(project: Project): string[] {
+export function checkedProject(project: Project): string {
   let json: string | undefined;
   try {
     // `undefined` does not serialize; let the object validator report it.
-    json = JSON.stringify(project) as string | undefined;
+    json = JSON.stringify(project);
   } catch (cause) {
-    return [
+    throw new Alpha2ProjectValidationError([
       `project cannot be written as JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
-    ];
+    ]);
   }
   if (json !== undefined) {
     const bytes = Buffer.byteLength(json);
     if (bytes > MAX_PROJECT_JSON_BYTES)
-      return [
+      throw new Alpha2ProjectValidationError([
         `project JSON is ${bytes} bytes, over the ${MAX_PROJECT_JSON_BYTES} byte limit`,
-      ];
+      ]);
   }
-  return validateProject(project);
+  const problems = validateProject(project);
+  if (json === undefined || problems.length > 0)
+    throw new Alpha2ProjectValidationError(problems);
+  return json;
 }
 
 export function checkHostStartTimeout(value: unknown): number {
@@ -290,7 +294,6 @@ export function renderInputsPayload(
   request: RenderInputs,
 ): Record<string, unknown> {
   return {
-    project: request.project,
     assets: mediaRecord(request.assets),
     proxies: proxiesPayload(request.proxies),
     frames: framesPayload(request.frames),

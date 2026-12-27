@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from . import _native
+from ._project import project_text
 from .diagnostics import diagnose_project
 
 if TYPE_CHECKING:
@@ -163,11 +164,7 @@ def to_ticks(time: Time) -> int:
 def validate_project(project: Mapping[str, Any]) -> list[str]:
     """Why the engine refuses ``project``, one ``path: message`` line per error; empty when it is
     valid. :func:`alpha2.diagnose_project` answers the same errors with codes, help and fixes."""
-    try:
-        text = json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    except (TypeError, ValueError) as error:
-        return [f"project cannot be written as JSON: {error}"]
-    return list(_native.validate_project_json(text))
+    return project_text(project).problems
 
 
 def _refusal(project: Mapping[str, Any], problems: list[str]) -> ValueError:
@@ -185,10 +182,9 @@ def lint_project(project: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     Raises ``ValueError`` with the diagnostics' text for a project that does not validate.
     """
-    problems = validate_project(project)
+    text, problems, _ = project_text(project)
     if problems:
         raise _refusal(project, problems)
-    text = json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return cast("list[dict[str, Any]]", json.loads(_native.lint_project_json(text)))
 
 

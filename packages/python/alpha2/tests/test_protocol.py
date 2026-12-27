@@ -236,3 +236,13 @@ def test_state_messages_responses_and_status_have_the_protocols_shapes() -> None
 def test_a_message_of_another_shape_than_the_host_state_protocol_is_refused(message: str) -> None:
     with pytest.raises(ValueError):
         parse_host_message(message)
+
+
+def test_a_projects_text_goes_into_a_message_without_a_project_of_its_own() -> None:
+    message = create_request("still", "r-1", {"stills": []})
+    project = {"name": "\u00e9\u4e2d\U0001f600", "sources": []}
+    header = _wire.encode(message, json.dumps(project, ensure_ascii=False))
+    assert json.loads(header) == json.loads(_wire.encode({**message, "project": project}))
+    for refused in ({**message, "project": project}, {}):
+        with pytest.raises(ValueError, match="project"):
+            _wire.encode(refused, "{}")

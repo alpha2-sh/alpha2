@@ -203,7 +203,7 @@ def test_validation_is_the_engines_and_names_what_it_refuses() -> None:
     # A case is a document, or (`json`) its text for what only text can express.
     for case in expand_repeats(corpus("project-validation-corpus.json")):
         problems = (
-            _native.validate_project_json(case["json"])
+            _native.check_project_json(case["json"])[0]
             if "json" in case
             else validate_project(case["project"])
         )

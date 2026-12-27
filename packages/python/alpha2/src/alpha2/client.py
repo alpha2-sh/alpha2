@@ -10,7 +10,6 @@ from __future__ import annotations
 import collections
 import contextlib
 import itertools
-import json
 import math
 import os
 import queue
@@ -28,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NotRequired, TypedDict
 
 from . import _host_start, _native, _wire
+from ._project import project_text
 from ._quarantine import quarantine_refusal
 from .builder import Time, to_ticks
 from .errors import (
@@ -542,20 +542,12 @@ class _Probe:
         self.error: BaseException | None = None
 
 
-def _project_problems(project: Mapping[str, Any]) -> list[str]:
-    try:
-        text = _project_json(project)
-    except (TypeError, ValueError, RecursionError) as error:
-        return [f"project cannot be written as JSON: {error}"]
-    try:
-        return list(_native.validate_project_json(text))
-    except (ValueError, UnicodeError) as error:
-        # A lone surrogate (e.g. from surrogate-escaped file names) has no UTF-8 encoding.
-        return [f"project text is not valid Unicode: {error}"]
-
-
-def _project_json(project: Mapping[str, Any]) -> str:
-    return json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+def _checked_project(project: Mapping[str, Any]) -> tuple[str, int | None]:
+    """The project's JSON, and where a whole-project export of it ends."""
+    text, problems, end_ticks = project_text(project)
+    if problems:
+        raise Alpha2ProjectValidationError(problems)
+    return text, end_ticks
 
 
 _WINDOWS_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}")
@@ -691,7 +683,6 @@ def _request_inputs(
                 "MISSING_INPUT", f"missing effect asset path for resource {resource['id']}"
             )
     payload: dict[str, Any] = {
-        "project": project,
         "assets": _media_record("assets", assets, "asset path"),
         "proxies": _proxies_payload(proxies),
         "frames": _frames_payload(frames),
@@ -1063,6 +1054,7 @@ class HostClient:
             probe.result = self._pool.request(
                 "capabilities",
                 {},
+                None,
                 _HostModes(mode, renderer, self.host_start_timeout),
                 probe.cancel,
                 None,
@@ -1093,12 +1085,9 @@ class HostClient:
         invalid project. ``purpose`` is ``preview``, ``preview_proxy``, ``thumbnail``,
         ``remote_edit``, ``export_original`` (the default) or ``export_proxy``.
         """
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, _ = _checked_project(project)
         hash_policy = _remote_content_hash(remote_content_hash)
         payload: dict[str, Any] = {
-            "project": project,
             "assets": _media_record("assets", assets, "asset path"),
             "proxies": _proxies_payload(proxies),
             "frames": _frames_payload(frames),
@@ -1109,6 +1098,7 @@ class HostClient:
         return self._pool.request(  # type: ignore[no-any-return]
             "conform",
             payload,
+            project_json,
             _HostModes(self.video_decode, self.renderer, self.host_start_timeout),
             cancel,
             None,
@@ -1182,14 +1172,12 @@ class HostClient:
             fonts = compiled.fonts if fonts is None else fonts
             if loudness is None and include_audio:
                 loudness = compiled.loudness
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, whole_end = _checked_project(project)
         output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
         if not isinstance(output_text, str) or not output_text:
             raise _invalid("output must not be empty")
         if end_ticks is None:
-            end_ticks = _native.project_end_ticks(_project_json(project))
+            end_ticks = whole_end
             if end_ticks is None:
                 raise _invalid("end_ticks is required for a project that shows nothing")
         if (
@@ -1282,6 +1270,7 @@ class HostClient:
             return self._pool.request(  # type: ignore[no-any-return]
                 "export",
                 payload,
+                project_json,
                 _HostModes(mode, drawn_by, self.host_start_timeout),
                 cancel,
                 on_progress,
@@ -1301,6 +1290,7 @@ class HostClient:
                 return self._pool.request(  # type: ignore[no-any-return]
                     "export",
                     payload,
+                    project_json,
                     _HostModes("software", drawn_by, self.host_start_timeout),
                     cancel,
                     _marking_restart(on_progress),
@@ -1348,14 +1338,12 @@ class HostClient:
             assets = compiled.assets if assets is None else assets
             if loudness is None:
                 loudness = compiled.loudness
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, whole_end = _checked_project(project)
         output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
         if not isinstance(output_text, str) or not output_text:
             raise _invalid("output must not be empty")
         if end_ticks is None:
-            end_ticks = _native.project_end_ticks(_project_json(project))
+            end_ticks = whole_end
             if end_ticks is None:
                 raise _invalid("end_ticks is required for a project that shows nothing")
         if (
@@ -1415,6 +1403,7 @@ class HostClient:
         return self._pool.request(  # type: ignore[no-any-return]
             "export",
             payload,
+            project_json,
             _HostModes(mode, self.renderer, self.host_start_timeout),
             cancel,
             on_progress,
@@ -1456,9 +1445,7 @@ class HostClient:
             project = compiled.project
             assets = compiled.assets if assets is None else assets
             fonts = compiled.fonts if fonts is None else fonts
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, _ = _checked_project(project)
         if isinstance(stills, (str, bytes, Mapping)) or not isinstance(stills, Sequence):
             raise _invalid("stills must be a list of (time, output) pairs")
         if not 1 <= len(stills) <= _MAX_STILLS:
@@ -1524,6 +1511,7 @@ class HostClient:
         result, attachments = self._pool.request_with_attachments(
             "still",
             payload,
+            project_json,
             _HostModes(mode, drawn_by, self.host_start_timeout),
             cancel,
             None,
@@ -1584,9 +1572,7 @@ class HostClient:
         """
         if (extractor is None) == (plugin is None):
             raise _invalid("extract runs either a client-side extractor or a plugin")
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, _ = _checked_project(project)
         runs: dict[str, Any]
         if extractor is not None:
             descriptor = extractor.describe()
@@ -1615,6 +1601,7 @@ class HostClient:
         return self._pool.request(  # type: ignore[no-any-return]
             "extract",
             payload,
+            project_json,
             _HostModes(self.video_decode, self.renderer, self.host_start_timeout),
             cancel,
             None,
@@ -1652,9 +1639,7 @@ class HostClient:
         - Raises :class:`~alpha2.Alpha2HostError` or :class:`~alpha2.Alpha2AbortError` on
           ``cancel``.
         """
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, _ = _checked_project(project)
         if not isinstance(input, Mapping):
             raise _invalid("input must be a mapping")
         if params is not None and not isinstance(params, Mapping):
@@ -1695,6 +1680,7 @@ class HostClient:
         return self._pool.request(  # type: ignore[no-any-return]
             "processPlugin",
             payload,
+            project_json,
             _HostModes(self.video_decode, self.renderer, self.host_start_timeout),
             cancel,
             None,
@@ -2276,6 +2262,7 @@ class _Pool:
         self,
         operation: str,
         payload: dict[str, Any],
+        project: str | None,
         modes: _HostModes,
         cancel: threading.Event | None,
         on_progress: ProgressCallback | None,
@@ -2285,6 +2272,7 @@ class _Pool:
         return self.request_with_attachments(
             operation,
             payload,
+            project,
             modes,
             cancel,
             on_progress,
@@ -2296,6 +2284,7 @@ class _Pool:
         self,
         operation: str,
         payload: dict[str, Any],
+        project: str | None,
         modes: _HostModes,
         cancel: threading.Event | None,
         on_progress: ProgressCallback | None,
@@ -2306,7 +2295,7 @@ class _Pool:
             raise Alpha2AbortError()
         request_id = f"python-{os.getpid()}-{int(time.time() * 1000)}-{next(_request_sequence)}"
         try:
-            body = _wire.encode(create_request(operation, request_id, payload))
+            body = _wire.encode(create_request(operation, request_id, payload), project)
         except (TypeError, ValueError) as cause:
             raise Alpha2HostError(
                 "INVALID_INPUT", f"the {operation} request cannot be written as JSON: {cause}"

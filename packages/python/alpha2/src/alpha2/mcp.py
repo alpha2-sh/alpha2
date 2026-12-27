@@ -34,6 +34,7 @@ from . import _native
 from . import compose as _compose
 from . import reference as _reference
 from . import schemas as _schemas
+from ._project import project_text
 from .builder import TICKS_PER_SECOND, seconds_to_ticks, ticks
 from .client import _URL_SCHEME, ExportProgress, HostClient, _absolute
 from .diagnostics import Report, diagnose_project
@@ -182,15 +183,15 @@ def _get(value: Any, name: str, kind: type[Any]) -> Any:
     return item if isinstance(item, kind) else None
 
 
-def _summary(project: Mapping[str, Any]) -> dict[str, Any]:
+def _end_ticks(project: Mapping[str, Any]) -> int | None:
+    return project_text(project).end_ticks
+
+
+def _summary(project: Mapping[str, Any], end: int | None) -> dict[str, Any]:
     """Total over any JSON object, since it also describes invalid documents."""
     settings = _get(project, "settings", dict)
     rate = _get(settings, "frame_rate", dict)
     num, den = _get(rate, "num", int), _get(rate, "den", int)
-    try:
-        end = _native.project_end_ticks(json.dumps(project))
-    except ValueError:
-        end = None
     sources: dict[str, int] = {}
     for source in _get(project, "sources", list) or []:
         kind = _get(source, "kind", str) or "?"
@@ -617,7 +618,7 @@ class Server:
     def check(self, arguments: dict[str, Any], state: CallState) -> Any:
         compiled = self.compiled(arguments, state)
         return {
-            "summary": _summary(compiled.project),
+            "summary": _summary(compiled.project, _end_ticks(compiled.project)),
             "warnings": compiled.warnings,
             "assets": compiled.assets,
         }
@@ -635,7 +636,8 @@ class Server:
             raise ToolError("project is an object or the path of a JSON file holding one")
         report = diagnose_project(text, fix=fix, text=True)
         project = _parsed(report.get("fixed", text))
-        answer = _diagnosed(report, summary=_summary(project if isinstance(project, dict) else {}))
+        described = project if isinstance(project, dict) else {}
+        answer = _diagnosed(report, summary=_summary(described, _end_ticks(described)))
         if "fixed" in report:
             answer["fixed"] = project if project is not None else report["fixed"]
         return _Diagnosed(answer)
@@ -679,24 +681,22 @@ class Server:
             "cancel": state.cancel,
             "on_progress": state.on_progress,
         }
-        for name, option in (("start", "start_ticks"), ("end", "end_ticks")):
-            value = _ticks(arguments, name)
-            if value is not None:
-                options[option] = value
-        start = options.get("start_ticks", 0)
-        end = options.get("end_ticks")
+        whole_end = _end_ticks(compiled.project)
+        start = _ticks(arguments, "start") or 0
+        end = _ticks(arguments, "end")
         if end is None:
-            end = _native.project_end_ticks(json.dumps(compiled.project)) or 0
-        if (end - start) / TICKS_PER_SECOND > self.max_seconds:
+            end = whole_end
+        options["start_ticks"], options["end_ticks"] = start, end
+        seconds = ((end or 0) - start) / TICKS_PER_SECOND
+        if seconds > self.max_seconds:
             raise ToolError(
-                f"the range is {(end - start) / TICKS_PER_SECOND:g} s, more than --max-seconds "
-                f"{self.max_seconds:g}",
+                f"the range is {seconds:g} s, more than --max-seconds {self.max_seconds:g}",
                 {"limit": "max-seconds"},
             )
         result = self.rendered(lambda: self.client().export(compiled, output, **options))
         return {
             "output": result.get("output"),
-            "summary": _summary(compiled.project),
+            "summary": _summary(compiled.project, whole_end),
             "warnings": compiled.warnings,
             "renderer": result.get("renderer"),
         }
