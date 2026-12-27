@@ -69,7 +69,7 @@ impl<'a> FileCheck<'a> {
 
     fn check_tables(&mut self, face: &ttf_parser::Face<'_>) -> Result<(), String> {
         let raw = face.raw_face();
-        let table = |tag: &[u8; 4]| raw.table(Tag::from_bytes(tag));
+        let table = |tag: &[u8; 4]| table_the_parser_reads(raw, tag);
         if let (Some(glyf), Some(loca)) = (table(b"glyf"), table(b"loca")) {
             let long = matches!(
                 face.tables().head.index_to_location_format,
@@ -110,9 +110,23 @@ impl<'a> FileCheck<'a> {
     }
 }
 
+/// `ttf_parser::Face::parse` walks the directory and keeps the last table of a tag, sorted or not,
+/// while `ttf_parser::RawFace::table` finds one by binary search.
+fn table_the_parser_reads<'a>(raw: &ttf_parser::RawFace<'a>, tag: &[u8; 4]) -> Option<&'a [u8]> {
+    raw.table_records
+        .into_iter()
+        .filter(|record| record.tag == Tag::from_bytes(tag))
+        .filter_map(|record| {
+            let start = usize::try_from(record.offset).ok()?;
+            let end = start.checked_add(usize::try_from(record.length).ok()?)?;
+            Some(raw.data.get(start..end))
+        })
+        .last()?
+}
+
 pub(crate) fn open_face(bytes: &[u8], index: u32) -> Result<ttf_parser::Face<'_>, String> {
     let raw = ttf_parser::RawFace::parse(bytes, index).map_err(|error| error.to_string())?;
-    if let Some(table) = raw.table(Tag::from_bytes(b"CFF2")) {
+    if let Some(table) = table_the_parser_reads(&raw, b"CFF2") {
         charstring::check_dicts(table)?;
     }
     ttf_parser::Face::parse(bytes, index).map_err(|error| error.to_string())

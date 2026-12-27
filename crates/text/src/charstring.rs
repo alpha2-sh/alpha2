@@ -552,6 +552,13 @@ impl<'a> Table<'a> {
 
 #[cfg(test)]
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(
+            clippy::missing_const_for_thread_local,
+            reason = "clippy misreads the emulated-TLS expansion on Android"
+        )
+    )]
     pub(crate) static GLYPHS_COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
