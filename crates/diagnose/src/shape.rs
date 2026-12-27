@@ -8,6 +8,7 @@ use crate::codes::{
     SHAPE_TOO_MANY, SHAPE_TOO_SHORT, SHAPE_UNKNOWN_FIELD, SHAPE_UNKNOWN_TAG, SHAPE_WRONG_TYPE,
 };
 use crate::diagnostic::{Code, Diagnostic};
+use crate::findings::Findings;
 use crate::path::{Path, Segment};
 use crate::read::MAX_DEPTH;
 use crate::schema::{Additional, Definition, Format, Schema, SchemaId, Types};
@@ -43,8 +44,10 @@ pub struct CheckOptions<'a> {
     /// The innermost container a reader closed early; what it and the containers around it
     /// lack is not reported.
     pub incomplete: Option<&'a Path>,
-    /// The most findings collected.
+    /// The most findings looked for.
     pub limit: usize,
+    /// How long the text of the tree is, for the budget of [`Findings`].
+    pub text_length: usize,
 }
 
 impl Default for CheckOptions<'_> {
@@ -52,6 +55,7 @@ impl Default for CheckOptions<'_> {
         Self {
             incomplete: None,
             limit: crate::diagnostic::Collector::DEFAULT_CAPACITY,
+            text_length: 0,
         }
     }
 }
@@ -62,20 +66,16 @@ const TRIAL_VISITS_PER_NODE: usize = 16;
 
 /// Checks `tree` against `schema` and answers every shape problem found, in walk order.
 #[must_use]
-pub fn check(
-    schema: &Schema,
-    tree: &Node,
-    root: &Path,
-    options: &CheckOptions<'_>,
-) -> Vec<Finding> {
+pub fn check(schema: &Schema, tree: &Node, root: &Path, options: &CheckOptions<'_>) -> Findings {
     let mut walker = Walker {
         schema,
         incomplete: options.incomplete,
+        text_length: options.text_length,
         trial_budget: tree.count().saturating_mul(TRIAL_VISITS_PER_NODE) + 1_000,
         trials: 0,
         depth: 0,
     };
-    let mut out = Vec::new();
+    let mut out = Findings::for_text(options.text_length);
     let context = Context {
         definition: schema.definition_of(schema.root()),
         parent: None,
@@ -100,6 +100,7 @@ struct Context<'s> {
 struct Walker<'s, 'o> {
     schema: &'s Schema,
     incomplete: Option<&'o Path>,
+    text_length: usize,
     trial_budget: usize,
     trials: usize,
     depth: usize,
@@ -108,7 +109,8 @@ struct Walker<'s, 'o> {
 struct Problem<'a> {
     code: &'static Code,
     id: SchemaId,
-    path: Path,
+    path: &'a Path,
+    key: Option<&'a str>,
     span: Option<Span>,
     message: String,
     data: Vec<(&'a str, Node)>,
@@ -187,19 +189,26 @@ impl<'s> Walker<'s, '_> {
         )
     }
 
-    fn push(out: &mut Vec<Finding>, context: &Context<'s>, problem: Problem<'_>) {
-        let mut diagnostic =
-            Diagnostic::new(problem.code, problem.path, sentence(problem.message)).at(problem.span);
-        if !problem.data.is_empty() {
-            diagnostic = diagnostic.data(Node::map(problem.data));
-        }
-        if let Some(definition) = context.definition {
-            diagnostic = diagnostic.reference(definition.topic.clone(), definition.name.clone());
-        }
-        out.push(Finding {
-            diagnostic,
-            schema: Some(problem.id),
-            parent: context.parent,
+    fn push(out: &mut Findings, context: &Context<'s>, problem: Problem<'_>) {
+        out.add_below(problem.path, problem.key, || {
+            let path = match problem.key {
+                Some(key) => problem.path.key(key),
+                None => problem.path.clone(),
+            };
+            let mut diagnostic =
+                Diagnostic::new(problem.code, path, sentence(problem.message)).at(problem.span);
+            if !problem.data.is_empty() {
+                diagnostic = diagnostic.data(Node::map(problem.data));
+            }
+            if let Some(definition) = context.definition {
+                diagnostic =
+                    diagnostic.reference(definition.topic.clone(), definition.name.clone());
+            }
+            Finding {
+                diagnostic,
+                schema: Some(problem.id),
+                parent: context.parent,
+            }
         });
     }
 
@@ -224,10 +233,10 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &mut Path,
         context: Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         cap: usize,
     ) {
-        if out.len() >= cap || !self.spend() {
+        if out.found() >= cap || !self.spend() {
             return;
         }
         let schema = self.schema;
@@ -239,7 +248,8 @@ impl<'s> Walker<'s, '_> {
                 Problem {
                     code: &SHAPE_NO_FORM,
                     id,
-                    path: path.clone(),
+                    path,
+                    key: None,
                     span: node.span,
                     message: "No value is allowed here.".into(),
                     data: vec![],
@@ -256,9 +266,9 @@ impl<'s> Walker<'s, '_> {
                     .or(context.definition),
                 parent: context.parent,
             };
-            let before = out.len();
+            let before = out.found();
             self.walk(target, node, path, inner, out, cap);
-            if out.len() > before || rule.is_bare_reference() {
+            if out.found() > before || rule.is_bare_reference() {
                 return;
             }
         }
@@ -293,7 +303,8 @@ impl<'s> Walker<'s, '_> {
                 Problem {
                     code: &SHAPE_WRONG_TYPE,
                     id,
-                    path: path.clone(),
+                    path,
+                    key: None,
                     span: node.span,
                     message: format!(
                         "Expected {} but found {}.",
@@ -333,7 +344,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &Path,
         context: &Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
     ) -> bool {
         if self.depth >= MAX_DEPTH {
             Self::push(
@@ -342,7 +353,8 @@ impl<'s> Walker<'s, '_> {
                 Problem {
                     code: &SHAPE_TOO_DEEP,
                     id,
-                    path: path.clone(),
+                    path,
+                    key: None,
                     span: node.span,
                     message: format!(
                         "Arrays and objects nest deeper than {MAX_DEPTH} levels here."
@@ -357,7 +369,7 @@ impl<'s> Walker<'s, '_> {
     }
 
     fn not_one_of<'n>(
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         context: &Context<'s>,
         id: SchemaId,
         node: &Node,
@@ -380,7 +392,8 @@ impl<'s> Walker<'s, '_> {
             Problem {
                 code: &SHAPE_NOT_ONE_OF,
                 id,
-                path: path.clone(),
+                path,
+                key: None,
                 span: node.span,
                 message,
                 data: vec![
@@ -397,7 +410,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &mut Path,
         context: Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         cap: usize,
     ) -> bool {
         let schema = self.schema;
@@ -423,9 +436,9 @@ impl<'s> Walker<'s, '_> {
         if rule.partial_tag.is_none() {
             let mut admitted = rule.forms.iter().filter(|form| admits(form));
             if let (Some(only), None) = (admitted.next(), admitted.next()) {
-                let before = out.len();
+                let before = out.found();
                 self.walk(*only, node, path, context, out, cap);
-                return out.len() > before;
+                return out.found() > before;
             }
         }
         let mut candidates: Vec<SchemaId> = rule.forms.iter().copied().filter(admits).collect();
@@ -458,7 +471,8 @@ impl<'s> Walker<'s, '_> {
                     Problem {
                         code: &SHAPE_WRONG_TYPE,
                         id,
-                        path: path.clone(),
+                        path,
+                        key: None,
                         span: node.span,
                         message: format!(
                             "Expected {} but found {}.",
@@ -474,9 +488,9 @@ impl<'s> Walker<'s, '_> {
                 true
             }
             [only] => {
-                let before = out.len();
+                let before = out.found();
                 self.walk(*only, node, path, context, out, cap);
-                out.len() > before
+                out.found() > before
             }
             several => self.untagged(id, several, node, path, context, out, cap),
         }
@@ -493,7 +507,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &mut Path,
         context: Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         cap: usize,
     ) -> bool {
         let schema = self.schema;
@@ -516,7 +530,8 @@ impl<'s> Walker<'s, '_> {
                 Problem {
                     code: &SHAPE_WRONG_TYPE,
                     id,
-                    path: path.clone(),
+                    path,
+                    key: None,
                     span: node.span,
                     message: format!(
                         "Expected {} but found {}.",
@@ -547,7 +562,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &Path,
         context: &Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
     ) {
         if self.is_incomplete(path) {
             return;
@@ -559,7 +574,8 @@ impl<'s> Walker<'s, '_> {
             Problem {
                 code: &SHAPE_MISSING_TAG,
                 id,
-                path: path.clone(),
+                path,
+                key: None,
                 span: node.span,
                 message: format!(
                     "{name} needs the field {} naming its kind: {}.",
@@ -583,7 +599,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &mut Path,
         context: Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         cap: usize,
     ) -> bool {
         let schema = self.schema;
@@ -604,9 +620,9 @@ impl<'s> Walker<'s, '_> {
                 definition: schema.definition_of(*form).or(context.definition),
                 parent: context.parent,
             };
-            let before = out.len();
+            let before = out.found();
             self.walk(*form, node, path, inner, out, cap);
-            return out.len() > before;
+            return out.found() > before;
         }
         Self::push(
             out,
@@ -614,7 +630,8 @@ impl<'s> Walker<'s, '_> {
             Problem {
                 code: &SHAPE_UNKNOWN_TAG,
                 id,
-                path: path.key(tag),
+                path,
+                key: Some(tag),
                 span: value.span,
                 message: format!(
                     "{} is not a kind of {name}; its {} is one of {}.",
@@ -644,7 +661,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &mut Path,
         context: Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         cap: usize,
     ) -> bool {
         let schema = self.schema;
@@ -667,17 +684,17 @@ impl<'s> Walker<'s, '_> {
                 definition: schema.definition_of(*form).or(context.definition),
                 parent: context.parent,
             };
-            let mut tried = Vec::new();
+            let mut tried = Findings::for_text(self.text_length);
             self.walk(
                 *form,
                 node,
                 path,
                 inner,
                 &mut tried,
-                cap.saturating_sub(out.len()).max(1),
+                cap.saturating_sub(out.found()).max(1),
             );
-            let fits = tried.is_empty();
-            out.extend(tried);
+            let fits = tried.found() == 0;
+            out.absorb(tried);
             return !fits;
         }
         self.trials += 1;
@@ -686,9 +703,9 @@ impl<'s> Walker<'s, '_> {
                 definition: schema.definition_of(*form).or(context.definition),
                 parent: context.parent,
             };
-            let mut tried = Vec::new();
+            let mut tried = Findings::for_text(self.text_length);
             self.walk(*form, node, path, inner, &mut tried, 1);
-            if tried.is_empty() && self.trial_budget > 0 {
+            if tried.found() == 0 && self.trial_budget > 0 {
                 self.trials -= 1;
                 return false;
             }
@@ -705,7 +722,8 @@ impl<'s> Walker<'s, '_> {
             Problem {
                 code: &SHAPE_UNKNOWN_TAG,
                 id,
-                path: path.key(tag),
+                path,
+                key: Some(tag),
                 span: value.span,
                 message: format!(
                     "{} is not a kind of {name}; its {} is one of {}.",
@@ -734,18 +752,18 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &mut Path,
         context: Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         cap: usize,
     ) -> bool {
-        let mut best: Option<Vec<Finding>> = None;
+        let mut best: Option<Findings> = None;
         let mut tie = false;
         self.trials += 1;
         let mut exhausted = false;
         for form in forms {
             let limit = best
                 .as_ref()
-                .map_or(cap.saturating_sub(out.len()), |known| known.len() + 1);
-            let mut tried = Vec::new();
+                .map_or(cap.saturating_sub(out.found()), |known| known.found() + 1);
+            let mut tried = Findings::for_text(self.text_length);
             let inner = Context {
                 definition: self.schema.definition_of(*form).or(context.definition),
                 parent: context.parent,
@@ -755,11 +773,11 @@ impl<'s> Walker<'s, '_> {
                 exhausted = true;
                 break;
             }
-            if tried.is_empty() {
+            if tried.found() == 0 {
                 self.trials -= 1;
                 return false;
             }
-            let fit = |found: &[Finding]| (Reverse(found.len()), deepest(found));
+            let fit = |tried: &Findings| (Reverse(tried.found()), deepest(tried.kept()));
             match &best {
                 Some(known) if fit(&tried) < fit(known) => {}
                 Some(known) if fit(&tried) == fit(known) => tie = true,
@@ -771,7 +789,7 @@ impl<'s> Walker<'s, '_> {
         }
         self.trials -= 1;
         match best {
-            Some(found) if !tie && !exhausted => out.extend(found),
+            Some(found) if !tie && !exhausted => out.absorb(found),
             _ => {
                 let name = Self::name(&context);
                 Self::push(
@@ -780,7 +798,8 @@ impl<'s> Walker<'s, '_> {
                     Problem {
                         code: &SHAPE_NO_FORM,
                         id,
-                        path: path.clone(),
+                        path,
+                        key: None,
                         span: node.span,
                         message: format!(
                             "The value fits none of the {} forms {name} takes.",
@@ -800,7 +819,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &Path,
         context: &Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
     ) {
         let rule = self.schema.node(id);
         let Some(number) = node.as_number() else {
@@ -814,7 +833,8 @@ impl<'s> Walker<'s, '_> {
         let out_of_range = |message: String, data: Vec<(&'static str, Node)>| Problem {
             code: &SHAPE_OUT_OF_RANGE,
             id,
-            path: path.clone(),
+            path,
+            key: None,
             span: node.span,
             message,
             data,
@@ -832,7 +852,8 @@ impl<'s> Walker<'s, '_> {
                         Problem {
                             code: &SHAPE_NOT_INTEGER,
                             id,
-                            path: path.clone(),
+                            path,
+                            key: None,
                             span: node.span,
                             message: format!("Expected an integer but found {}.", number.text()),
                             data,
@@ -904,7 +925,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &Path,
         context: &Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
     ) {
         let rule = self.schema.node(id);
         let length = text.chars().count();
@@ -922,7 +943,8 @@ impl<'s> Walker<'s, '_> {
                 Problem {
                     code: &SHAPE_TOO_SHORT,
                     id,
-                    path: path.clone(),
+                    path,
+                    key: None,
                     span: node.span,
                     message,
                     data: vec![
@@ -940,7 +962,8 @@ impl<'s> Walker<'s, '_> {
                 Problem {
                     code: &SHAPE_TOO_LONG,
                     id,
-                    path: path.clone(),
+                    path,
+                    key: None,
                     span: node.span,
                     message: format!(
                         "The string has {length} characters; at most {maximum} are allowed."
@@ -965,7 +988,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &mut Path,
         context: Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         cap: usize,
     ) {
         let schema = self.schema;
@@ -980,7 +1003,8 @@ impl<'s> Walker<'s, '_> {
                 Problem {
                     code: &SHAPE_TOO_FEW,
                     id,
-                    path: path.clone(),
+                    path,
+                    key: None,
                     span: node.span,
                     message: format!("{} items where at least {minimum} are needed.", items.len()),
                     data: vec![
@@ -999,7 +1023,8 @@ impl<'s> Walker<'s, '_> {
                 Problem {
                     code: &SHAPE_TOO_MANY,
                     id,
-                    path: path.clone(),
+                    path,
+                    key: None,
                     span: node.span,
                     message: format!("{} items where at most {maximum} are allowed.", items.len()),
                     data: vec![
@@ -1010,7 +1035,7 @@ impl<'s> Walker<'s, '_> {
             );
         }
         for (index, item) in items.iter().enumerate() {
-            if out.len() >= cap {
+            if out.found() >= cap {
                 return;
             }
             let item_rule = rule
@@ -1036,7 +1061,8 @@ impl<'s> Walker<'s, '_> {
                         Problem {
                             code: &SHAPE_TOO_MANY,
                             id,
-                            path: path.index(index),
+                            path: &path.index(index),
+                            key: None,
                             span: item.span,
                             message: format!(
                                 "{} items where at most {} are allowed.",
@@ -1062,7 +1088,7 @@ impl<'s> Walker<'s, '_> {
         node: &Node,
         path: &mut Path,
         context: Context<'s>,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         cap: usize,
     ) {
         let schema = self.schema;
@@ -1080,7 +1106,8 @@ impl<'s> Walker<'s, '_> {
                 Problem {
                     code: &SHAPE_TOO_MANY,
                     id,
-                    path: path.clone(),
+                    path,
+                    key: None,
                     span: node.span,
                     message: format!(
                         "{} fields where at most {maximum} are allowed.",
@@ -1094,7 +1121,7 @@ impl<'s> Walker<'s, '_> {
             );
         }
         for (index, entry) in entries.iter().enumerate() {
-            if out.len() >= cap {
+            if out.found() >= cap {
                 return;
             }
             let property = rule.property(&entry.key);
@@ -1109,7 +1136,8 @@ impl<'s> Walker<'s, '_> {
                     Problem {
                         code: &SHAPE_REPEATED_FIELD,
                         id,
-                        path: path.key(entry.key.clone()),
+                        path,
+                        key: Some(&entry.key),
                         span: entry.key_span.or(entry.value.span),
                         message: format!(
                             "The field {} is given more than once.",
@@ -1138,7 +1166,8 @@ impl<'s> Walker<'s, '_> {
                         Problem {
                             code: &SHAPE_UNKNOWN_FIELD,
                             id,
-                            path: path.key(entry.key.clone()),
+                            path,
+                            key: Some(&entry.key),
                             span: entry.key_span.or(entry.value.span),
                             message: format!("{name} has no field {}.", quote(&entry.key)),
                             data: vec![("field", Node::text(entry.key.clone()))],
@@ -1164,11 +1193,11 @@ impl<'s> Walker<'s, '_> {
         path: &Path,
         context: &Context<'s>,
         name: &str,
-        out: &mut Vec<Finding>,
+        out: &mut Findings,
         cap: usize,
     ) {
         for field in &rule.required {
-            if out.len() >= cap {
+            if out.found() >= cap {
                 return;
             }
             if node.get(field).is_none() {
@@ -1178,7 +1207,8 @@ impl<'s> Walker<'s, '_> {
                     Problem {
                         code: &SHAPE_MISSING_FIELD,
                         id,
-                        path: path.clone(),
+                        path,
+                        key: None,
                         span: node.span,
                         message: format!("{name} lacks the required field {}.", quote(field)),
                         data: vec![("field", Node::text(field.clone()))],

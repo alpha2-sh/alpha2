@@ -64,7 +64,7 @@ fn advised_with(text: &str, advisors: &[&dyn Advisor]) -> Vec<Diagnostic> {
     let root = Path::root("doc");
     let schema = schema();
     let tree = read::json(text, &root).tree.unwrap();
-    let findings = check(&schema, &tree, &root, &CheckOptions::default());
+    let findings = check(&schema, &tree, &root, &CheckOptions::default()).into_kept();
     run(findings, Some(&schema), &tree, advisors)
 }
 
@@ -125,7 +125,9 @@ fn a_field_one_level_down_is_moved_into_its_object() {
     let applied = fix::apply(&tree, &[likely]);
     assert_eq!(applied.applied.len(), 1);
     assert_eq!(
-        check(&schema(), &applied.tree, &root, &CheckOptions::default()).len(),
+        check(&schema(), &applied.tree, &root, &CheckOptions::default())
+            .into_kept()
+            .len(),
         0
     );
 }
@@ -280,7 +282,7 @@ impl Pack for Toy {
         Some(&self.0)
     }
 
-    fn judge(&self, judged: &Judged<'_>, _: &mut Vec<Finding>) -> bool {
+    fn judge(&self, judged: &Judged<'_>, _: &mut crate::Findings) -> bool {
         !judged
             .found
             .iter()

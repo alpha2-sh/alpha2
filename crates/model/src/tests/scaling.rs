@@ -475,3 +475,64 @@ fn a_keyframe_past_every_span_of_many_composition_clips_is_still_unreached() {
         .collect::<Vec<_>>();
     assert_eq!(unreached, [400_000_000]);
 }
+
+#[test]
+fn reading_missing_commas_under_a_long_key_is_linear() {
+    let options = crate::diagnose::DiagnoseOptions::default();
+    let text = |key: bool, size: usize| {
+        let (long, ones) = ("K".repeat(size), "1 ".repeat(size / 2));
+        if key {
+            format!("{{\"{long}\":[{ones}]}}")
+        } else {
+            format!("{{\"x\":\"{long}\",\"y\":[{ones}]}}")
+        }
+    };
+    for (what, key) in [
+        ("control: missing commas beside a long value", false),
+        ("missing commas under a long key", true),
+    ] {
+        alpha2_scaling_support::assert_growth_below_shared(
+            what,
+            80_000,
+            14,
+            |size| text(key, size),
+            |text| crate::diagnose::diagnose_project(text, &options),
+        );
+    }
+}
+
+#[test]
+fn a_report_holds_no_multiple_of_the_document() {
+    let mut document = serde_json::to_value(project()).expect("JSON");
+    let unknown = (0..1_000)
+        .map(|index| (format!("x{index}"), serde_json::json!(0)))
+        .collect::<serde_json::Map<_, _>>();
+    let mut report = |long: bool| {
+        let name = "K".repeat(100_000);
+        let mut fields = unknown.clone();
+        if !long {
+            fields.insert(name.clone(), serde_json::json!(0));
+        }
+        document["timeline"]["tracks"][0]["captions"] = serde_json::json!({
+            "cues": [], "styles": {(if long { name.as_str() } else { "Ann" }): fields}});
+        let text = document.to_string();
+        let options = crate::diagnose::DiagnoseOptions {
+            limit: 1_000,
+            ..Default::default()
+        };
+        let report = crate::diagnose::diagnose_project(&text, &options);
+        let paths: usize = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.path.to_string().len())
+            .sum();
+        (report.diagnostics.len(), paths / text.len())
+    };
+    let (count, times) = report(false);
+    assert!(
+        count >= 1_000 && times < 5,
+        "control: {count} paths, {times} times the document"
+    );
+    let (count, times) = report(true);
+    assert!(times < 5, "{count} paths hold {times} times the document");
+}

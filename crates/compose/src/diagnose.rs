@@ -7,10 +7,11 @@ use alpha2_diagnose::advise::{self, Advisor, Context};
 use alpha2_diagnose::codes::SHAPE_UNKNOWN_TAG;
 use alpha2_diagnose::run::{self, Judged, Pack};
 use alpha2_diagnose::schema::Schema;
-use alpha2_diagnose::shape::Finding;
 use alpha2_diagnose::suggest::{self, Suggestion};
 use alpha2_diagnose::write::quote;
-use alpha2_diagnose::{Code, Diagnostic, Edit, Fix, Node, Options, Path, Report, Severity, read};
+use alpha2_diagnose::{
+    Code, Diagnostic, Edit, Findings, Fix, Node, Options, Path, Report, Severity, read,
+};
 use alpha2_model::EffectKind;
 use serde::Deserialize;
 use serde::de::Error as _;
@@ -416,7 +417,7 @@ struct SpecPack<'a> {
 }
 
 impl SpecPack<'_> {
-    fn refuse(&self, judged: &Judged<'_>, error: &ComposeError, out: &mut Vec<Finding>) -> bool {
+    fn refuse(&self, judged: &Judged<'_>, error: &ComposeError, out: &mut Findings) -> bool {
         let diagnostic = placed(
             &COMPOSE_REFUSED,
             judged.tree,
@@ -458,7 +459,7 @@ impl SpecPack<'_> {
                     ));
                 }
             }
-            out.push(Finding::bare(diagnostic));
+            out.push_bare(diagnostic);
         }
         false
     }
@@ -494,12 +495,12 @@ impl Pack for SpecPack<'_> {
         vec![&ProjectTopics, &self.names]
     }
 
-    fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool {
+    fn judge(&self, judged: &Judged<'_>, out: &mut Findings) -> bool {
         let value = match written_value(judged) {
             Ok(value) => value,
             Err(diagnostic) => {
                 if !judged.covered(&diagnostic.path) {
-                    out.push(Finding::bare(*diagnostic));
+                    out.push_bare(*diagnostic);
                 }
                 return false;
             }
@@ -528,21 +529,21 @@ impl Pack for SpecPack<'_> {
                     .map(|media| media.path.as_str())
                     .chain(needed.texts.iter().map(String::as_str))
                     .collect();
-                out.push(Finding::bare(
-                        Diagnostic::new(
-                            &COMPOSE_NOT_COMPILED,
-                            judged.root.clone(),
-                            format!(
-                                "the spec names {} and no facts were given, so it was parsed and not compiled",
-                                suggest::listed(files.iter().copied(), 4)
-                            ),
-                        )
-                        .help("give `facts` for every file `requirements` lists to compile it")
-                        .data(Node::map([(
-                            "files",
-                            Node::from(files.iter().map(|file| Node::text(*file)).collect::<Vec<_>>()),
-                        )])),
-                    ));
+                out.push_bare(
+                    Diagnostic::new(
+                        &COMPOSE_NOT_COMPILED,
+                        judged.root.clone(),
+                        format!(
+                            "the spec names {} and no facts were given, so it was parsed and not compiled",
+                            suggest::listed(files.iter().copied(), 4)
+                        ),
+                    )
+                    .help("give `facts` for every file `requirements` lists to compile it")
+                    .data(Node::map([(
+                        "files",
+                        Node::from(files.iter().map(|file| Node::text(*file)).collect::<Vec<_>>()),
+                    )])),
+                );
                 return true;
             }
             &default_facts
@@ -555,13 +556,13 @@ impl Pack for SpecPack<'_> {
             return self.refuse(judged, &ComposeError::new("spec", error.to_string()), out);
         }
         for warning in &compiled.warnings {
-            out.push(Finding::bare(placed(
+            out.push_bare(placed(
                 warning.code,
                 judged.tree,
                 judged.root,
                 &warning.path,
                 &warning.message,
-            )));
+            ));
         }
         true
     }
@@ -622,12 +623,12 @@ impl Pack for TemplatePack<'_> {
         None
     }
 
-    fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool {
+    fn judge(&self, judged: &Judged<'_>, out: &mut Findings) -> bool {
         let value = match written_value(judged) {
             Ok(value) => value,
             Err(diagnostic) => {
                 if !judged.covered(&diagnostic.path) {
-                    out.push(Finding::bare(*diagnostic));
+                    out.push_bare(*diagnostic);
                 }
                 return false;
             }
@@ -651,7 +652,7 @@ impl Pack for TemplatePack<'_> {
             } else {
                 issue
             };
-            out.push(Finding::bare(diagnostic));
+            out.push_bare(diagnostic);
         }
         accepted
     }

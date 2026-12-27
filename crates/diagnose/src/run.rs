@@ -3,6 +3,7 @@
 
 use crate::advise::{self, Advisor};
 use crate::diagnostic::{Collector, Diagnostic, Edit, Fix};
+use crate::findings::Findings;
 use crate::fix;
 use crate::path::Path;
 use crate::read;
@@ -40,7 +41,7 @@ pub trait Pack {
 
     /// Runs the engine's own parser and checks on the written tree, adds what the engine says
     /// and the walk did not, and answers the engine's verdict.
-    fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool;
+    fn judge(&self, judged: &Judged<'_>, out: &mut Findings) -> bool;
 }
 
 /// What a judge is handed.
@@ -91,7 +92,7 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
     }
     let read = read::json(text, &root);
     let recovered = read.recovered();
-    let dropped = read.dropped;
+    let mut dropped = read.dropped;
     let mut findings: Vec<Finding> = read.diagnostics.into_iter().map(Finding::bare).collect();
     let Some(tree) = read.tree else {
         return Pass {
@@ -120,12 +121,15 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
     if let Some(schema) = schema {
         let options = CheckOptions {
             incomplete: read.incomplete.as_ref(),
+            text_length: text.len(),
             ..CheckOptions::default()
         };
-        findings.extend(shape::check(schema, &tree, &root, &options));
+        let shape = shape::check(schema, &tree, &root, &options);
+        dropped += shape.dropped();
+        findings.extend(shape.into_kept());
     }
     let (written, placement) = write::json(&tree, &root);
-    let mut judged_findings = Vec::new();
+    let mut judged_findings = Findings::for_text(text.len());
     let accepted = pack.judge(
         &Judged {
             tree: &tree,
@@ -137,7 +141,8 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
         },
         &mut judged_findings,
     );
-    findings.extend(judged_findings);
+    dropped += judged_findings.dropped();
+    findings.extend(judged_findings.into_kept());
     let advisors = pack.advisors();
     let diagnostics = advise::run(findings, schema, &tree, &advisors);
     Pass {
