@@ -20,7 +20,8 @@ mod progress;
 #[cfg(any(
     feature = "animated-image",
     feature = "image-sequence",
-    feature = "lottie"
+    feature = "lottie",
+    feature = "svg"
 ))]
 mod raster;
 mod registry;

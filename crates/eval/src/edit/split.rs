@@ -58,6 +58,50 @@ fn piece(clip: &Clip, window: (i64, i64), source: (i64, i64), time_map: TimeMap)
     Some(part)
 }
 
+fn loop_pieces(clip: &Clip, mode: LoopMode, window: (i64, i64)) -> Vec<((i64, i64), LoopPiece)> {
+    let t0 = clip.timeline_range.start().ticks();
+    let span = clip.source_range.end().ticks() - clip.source_range.start().ticks();
+    let mut out = Vec::new();
+    let (mut cursor, end) = window;
+    while cursor < end {
+        let pass = (cursor - t0).div_euclid(span);
+        let pass_start = t0 + pass * span;
+        let backward = mode == LoopMode::PingPong && pass % 2 == 1;
+        let whole = cursor == pass_start && !backward && end - cursor > span;
+        let to = if whole {
+            end
+        } else {
+            (pass_start + span).min(end)
+        };
+        let piece = match (whole, backward) {
+            (true, _) => LoopPiece::Passes,
+            (false, true) => LoopPiece::Backward { pass_start },
+            (false, false) => LoopPiece::Forward { pass_start },
+        };
+        out.push(((cursor, to), piece));
+        cursor = to;
+    }
+    out
+}
+
+enum LoopPiece {
+    Passes,
+    Forward { pass_start: i64 },
+    Backward { pass_start: i64 },
+}
+
+pub(super) fn piece_ranges(clip: &Clip, window: (i64, i64)) -> Vec<(i64, i64)> {
+    match clip.time_map {
+        TimeMap::Loop { mode } => loop_pieces(clip, mode, window)
+            .into_iter()
+            .map(|(range, _)| range)
+            .collect(),
+        TimeMap::Forward | TimeMap::Reverse | TimeMap::Freeze { .. } | TimeMap::Curve { .. } => {
+            vec![window]
+        }
+    }
+}
+
 /// The pieces showing `window` of `clip`. That is one clip, or for a loop a head for a partial
 /// pass, whole passes as a loop and, for a ping-pong starting backward, a reversed pass.
 pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
@@ -91,30 +135,23 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
                 .into_iter()
                 .collect()
         }
-        TimeMap::Loop { mode } => {
-            let mut out = Vec::new();
-            let mut cursor = a;
-            while cursor < b {
-                let pass = (cursor - t0).div_euclid(span);
-                let pass_start = t0 + pass * span;
-                let pass_end = (pass_start + span).min(b);
-                let backward = *mode == LoopMode::PingPong && pass % 2 == 1;
-                if cursor == pass_start && !backward && b - cursor > span {
-                    // Whole passes from a forward pass: one loop over the rest.
-                    out.extend(piece(clip, (cursor, b), (s0, s1), clip.time_map.clone()));
-                    break;
-                }
-                let phase = (cursor - pass_start, pass_end - pass_start);
-                let (map, source) = if backward {
-                    (TimeMap::Reverse, (s1 - phase.1, s1 - phase.0))
-                } else {
-                    (TimeMap::Forward, (s0 + phase.0, s0 + phase.1))
+        TimeMap::Loop { mode } => loop_pieces(clip, *mode, window)
+            .into_iter()
+            .filter_map(|((from, to), shown)| {
+                let (source, time_map) = match shown {
+                    LoopPiece::Passes => ((s0, s1), clip.time_map.clone()),
+                    LoopPiece::Forward { pass_start } => (
+                        (s0 + from - pass_start, s0 + to - pass_start),
+                        TimeMap::Forward,
+                    ),
+                    LoopPiece::Backward { pass_start } => (
+                        (s1 - (to - pass_start), s1 - (from - pass_start)),
+                        TimeMap::Reverse,
+                    ),
                 };
-                out.extend(piece(clip, (cursor, pass_end), source, map));
-                cursor = pass_end;
-            }
-            out
-        }
+                piece(clip, (from, to), source, time_map)
+            })
+            .collect(),
     }
 }
 

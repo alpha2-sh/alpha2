@@ -41,7 +41,8 @@ fn rasterizer() -> &'static Mutex<TextRasterizer> {
     })
 }
 
-/// Reads parameters off the front of the input.
+const NEVER_IN_UTF8: u8 = 0xff;
+
 struct Bytes<'a>(&'a [u8]);
 
 impl Bytes<'_> {
@@ -60,7 +61,14 @@ impl Bytes<'_> {
 // are refused with a typed error; nothing panics, and a raster is the size its descriptor says.
 fuzz_target!(|data: &[u8]| {
     static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let mut bytes = Bytes(data);
+    let text_end = data
+        .iter()
+        .position(|&byte| byte == NEVER_IN_UTF8)
+        .unwrap_or(data.len());
+    let Ok(text) = std::str::from_utf8(&data[..text_end]) else {
+        return;
+    };
+    let mut bytes = Bytes(data.get(text_end + 1..).unwrap_or_default());
     let size = f32::from(u16::from(bytes.byte()) << 3 | u16::from(bytes.byte() & 7)) + 1.0;
     let max_width = f32::from(bytes.byte()) * 8.0;
     let line_height = 0.5 + bytes.unit() * 2.0;
@@ -112,9 +120,6 @@ fuzz_target!(|data: &[u8]| {
     }
     let synthesize_bold = bytes.byte() % 2 == 0;
     let embolden = bytes.unit() * alpha2_text::MAX_EMBOLDEN;
-    let Ok(text) = std::str::from_utf8(bytes.0) else {
-        return;
-    };
     let request = TextRasterRequest {
         text: text.into(),
         font_size: size,

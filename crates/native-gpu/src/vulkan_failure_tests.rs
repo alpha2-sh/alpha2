@@ -76,17 +76,17 @@ pub(super) fn child_output(command: &mut Command, what: &str) -> std::process::O
     output
 }
 
-/// Runs `test`, an ignored `*_child` test of this module, in a child process, which keeps a
+/// Runs `test`, an ignored `*_child` test of `module`, in a child process, which keeps a
 /// short wait timeout contained and fails if it outlives [`CHILD_DEADLINE`].
 ///
 /// Every test here that makes a shared device runs this way, one device per process: two
 /// devices in one process can deadlock the NVIDIA driver between one's `vkDestroyDevice` and
 /// the other's `vkCreateImageView`. Hosts make one shared device per process.
-fn run_child(test: &str) {
+pub(super) fn run_child_of(module: &str, test: &str) {
     let output = child_output(
         Command::new(std::env::current_exe().expect("test executable")).args([
             "--exact",
-            &format!("vulkan::failure_tests::{test}"),
+            &format!("vulkan::{module}::{test}"),
             "--ignored",
             "--nocapture",
             "--test-threads=1",
@@ -95,6 +95,10 @@ fn run_child(test: &str) {
     );
     eprint!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{test} failed: {}", output.status);
+}
+
+fn run_child(test: &str) {
+    run_child_of("failure_tests", test);
 }
 
 #[test]
@@ -115,7 +119,7 @@ fn frames(context: &SharedVulkanContext, count: usize, usage: Option<u32>) -> Ve
         data.initial_pool_size = 0;
     }
     if let Some(usage) = usage {
-        alpha2_ffmpeg_bridge::vulkan_frames_add_usage(&mut frames, usage).expect("usage");
+        alpha2_ffmpeg_bridge::vulkan_frames_configure(&mut frames, usage).expect("usage");
     }
     frames.init().expect("frames context");
     (0..count)
@@ -151,7 +155,7 @@ fn pool_usage_child() {
             data.initial_pool_size = 0;
         }
         if let Some(usage) = usage {
-            alpha2_ffmpeg_bridge::vulkan_frames_add_usage(&mut frames, usage).expect("usage");
+            alpha2_ffmpeg_bridge::vulkan_frames_configure(&mut frames, usage).expect("usage");
         }
         frames.init().expect("frames context");
         alpha2_ffmpeg_bridge::vulkan_frames_usage(&frames)
@@ -315,12 +319,11 @@ fn rejected_render_copy_child() {
     let signal = Arc::clone(&done);
     gpu.submit([]);
     gpu.on_submitted_work_done(move || signal.store(true, Ordering::Release));
-    gpu.device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(5)),
-        })
-        .expect("the queue drains");
+    gpu.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(Duration::from_secs(5)),
+    })
+    .expect("the queue drains");
     assert!(done.load(Ordering::Acquire));
     copier.finish().expect("no copy is left waiting");
 }
@@ -430,6 +433,131 @@ fn dropped_frame_rollback_child() {
     );
 }
 
+fn decode_queue(gpu: &GpuContext) -> vk::Queue {
+    // SAFETY: the shared context is always Vulkan, and `gpu` keeps the instance alive.
+    let adapter = unsafe { gpu.adapter().as_hal::<wgpu_hal::api::Vulkan>() }.expect("Vulkan");
+    // SAFETY: the physical device belongs to the instance.
+    let families = unsafe {
+        adapter
+            .shared_instance()
+            .raw_instance()
+            .get_physical_device_queue_family_properties(adapter.raw_physical_device())
+    };
+    let family = families
+        .iter()
+        .position(|family| {
+            family
+                .queue_flags
+                .contains(vk::QueueFlags::VIDEO_DECODE_KHR)
+        })
+        .expect("a decode family");
+    // SAFETY: the shared device was created with one queue of this family.
+    unsafe { raw_device(gpu).get_device_queue(u32::try_from(family).expect("family"), 0) }
+}
+
+fn decode_a_picture_that_refers_to(
+    device: &ash::Device,
+    queue: vk::Queue,
+    frame: &VulkanFrameLease,
+) {
+    let mut access = frame.lock_access().expect("frame access");
+    // SAFETY: the values recorded are those of the submission below.
+    let descriptor = unsafe { access.access_mut() }.frame_mut();
+    let (semaphore, value) = (descriptor.semaphores[0], descriptor.semaphore_values[0]);
+    let semaphores = [vk::Semaphore::from_raw(semaphore)];
+    let (waits, signals) = ([value], [value + 1]);
+    let mut values = vk::TimelineSemaphoreSubmitInfo::default()
+        .wait_semaphore_values(&waits)
+        .signal_semaphore_values(&signals);
+    let submit = vk::SubmitInfo::default()
+        .wait_semaphores(&semaphores)
+        .wait_dst_stage_mask(&[vk::PipelineStageFlags::ALL_COMMANDS])
+        .signal_semaphores(&semaphores)
+        .push_next(&mut values);
+    // SAFETY: the test alone uses the decode queue, and the semaphore is the live frame's.
+    unsafe { device.queue_submit(queue, &[submit], vk::Fence::null()) }.expect("a decode");
+    for index in 0..descriptor.images.len() {
+        if descriptor.semaphores[index] == semaphore {
+            descriptor.semaphore_values[index] = value + 1;
+        }
+    }
+    access.commit();
+}
+
+#[test]
+fn decodes_between_two_acquires_of_one_render_do_not_stop_the_queues() {
+    run_child("decodes_between_acquires_child");
+}
+
+#[test]
+#[ignore = "run by decodes_between_two_acquires_of_one_render_do_not_stop_the_queues"]
+fn decodes_between_acquires_child() {
+    use std::sync::mpsc::channel;
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let gpu = context.gpu();
+    let device = raw_device(&gpu);
+    let mut sources = imports(&context, 2);
+    let second = sources.pop().expect("second");
+    let first = sources.pop().expect("first");
+    let (after_first, first_acquired) = channel();
+    let (submitted, both_submitted) = channel();
+    let decoder = std::thread::spawn({
+        let (device, queue) = (device.clone(), decode_queue(&gpu));
+        let frames = [Arc::clone(&first.frame), Arc::clone(&second.frame)];
+        move || {
+            first_acquired.recv().expect("the first acquire");
+            for frame in &frames {
+                decode_a_picture_that_refers_to(&device, queue, frame);
+            }
+            let _ = submitted.send(());
+        }
+    });
+    let mut count = 0;
+    inject::after_each_acquire(move || {
+        count += 1;
+        if count == 1 {
+            after_first.send(()).expect("the decoder");
+            let _ended_by_the_gate = both_submitted.recv_timeout(Duration::from_secs(1)).is_err();
+        }
+    });
+    first.imported.lease.prepare_submission();
+    second.imported.lease.prepare_submission();
+    first
+        .imported
+        .lease
+        .flush_submission()
+        .expect("both frames acquire");
+    let signals = staged(&first.imported.lease);
+    gpu.submit([]);
+    decoder.join().expect("decoder");
+    let (semaphore, last) = timeline(&second.frame);
+    if reaches(&device, semaphore, last, Duration::from_secs(5)) {
+        return;
+    }
+    // SAFETY: the live timeline of the first frame, below the value it is raised to.
+    let _ = unsafe {
+        device.signal_semaphore(
+            &vk::SemaphoreSignalInfo::default()
+                .semaphore(vk::Semaphore::from_raw(signals[0].semaphore))
+                .value(signals[0].signal_value),
+        )
+    };
+    eprintln!(
+        "the queues stood still: the first decode waits for the render, the render for the second \
+         decode, and that one is behind the first in the decode queue; raising the first frame's \
+         signal by hand {} them",
+        if reaches(&device, semaphore, last, Duration::from_secs(5)) {
+            "frees"
+        } else {
+            "does not free"
+        }
+    );
+    // Unwinding would free the frames, and FFmpeg waits for their last values without a limit.
+    std::process::exit(1);
+}
+
 #[test]
 fn a_dropped_frame_raises_the_signal_a_decode_already_waits_for() {
     // A decode references the frame and waits on the staged signal; the frame is then dropped
@@ -512,12 +640,11 @@ fn raised_signal_child() {
         Duration::from_secs(5)
     ));
     gpu.submit([]);
-    gpu.device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(5)),
-        })
-        .expect("the queue drains");
+    gpu.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(Duration::from_secs(5)),
+    })
+    .expect("the queue drains");
     let stats = context.import_ticket_stats();
     assert_eq!((stats.created, stats.abandoned), (1, 0), "{stats:?}");
     drop(frame);
@@ -927,6 +1054,72 @@ fn pool_drop_deadline_child() {
     unblock(&device, blocked);
 }
 
+#[test]
+fn a_decoded_picture_dropped_first_leaves_a_clean_context() {
+    run_child("picture_first_child");
+}
+
+#[test]
+#[ignore = "run by a_decoded_picture_dropped_first_leaves_a_clean_context"]
+fn picture_first_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let frame = frames(&context, 1, None).remove(0);
+    drop(frame);
+    drop(context);
+}
+
+#[test]
+fn a_decoded_picture_may_outlive_the_shared_context() {
+    run_child("picture_last_child");
+}
+
+#[test]
+#[ignore = "run by a_decoded_picture_may_outlive_the_shared_context"]
+fn picture_last_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let frame = frames(&context, 1, None).remove(0);
+    drop(context);
+    drop(frame);
+}
+
+#[test]
+fn an_import_dropped_first_leaves_a_clean_context() {
+    run_child("import_first_child");
+}
+
+#[test]
+#[ignore = "run by an_import_dropped_first_leaves_a_clean_context"]
+fn import_first_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let Import { imported, frame } = imports(&context, 1).remove(0);
+    drop(imported);
+    drop(frame);
+    drop(context);
+}
+
+#[test]
+fn an_import_may_outlive_the_shared_context() {
+    run_child("import_last_child");
+}
+
+#[test]
+#[ignore = "run by an_import_may_outlive_the_shared_context"]
+fn import_last_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let Import { imported, frame } = imports(&context, 1).remove(0);
+    drop(frame);
+    drop(context);
+    drop(imported);
+}
+
 struct Conformance;
 
 impl crate::conformance::Backend for Conformance {
@@ -974,12 +1167,11 @@ impl crate::conformance::Backend for Conformance {
         let gpu = context.gpu();
         let submitted = gpu.submit([]);
         imported.lease.submitted()?;
-        gpu.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submitted),
-                timeout: Some(Duration::from_secs(5)),
-            })
-            .expect("the sampling submission finishes");
+        gpu.poll(wgpu::PollType::Wait {
+            submission_index: Some(submitted),
+            timeout: Some(Duration::from_secs(5)),
+        })
+        .expect("the sampling submission finishes");
         Ok(())
     }
 

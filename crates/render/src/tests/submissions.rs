@@ -159,7 +159,6 @@ fn polled_frame(
         .expect("the graph renders");
     renderer
         .gpu
-        .device()
         .poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(renderer.gpu_wait_timeout()),
@@ -322,7 +321,6 @@ fn a_frame_predicted_past_its_most_submissions_still_lowers_the_rate() {
         let result = renderer.execute_graph(&graph).expect("the graph renders");
         renderer
             .gpu
-            .device()
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(renderer.gpu_wait_timeout()),

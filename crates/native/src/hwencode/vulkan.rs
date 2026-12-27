@@ -791,7 +791,7 @@ impl VulkanEncodeSession {
 ///
 /// `avcodec_get_hw_frames_parameters` answers `ENOENT` for encoders, so the pool is described here.
 /// The Vulkan encoder requests no image usage, so the pool gets the export's
-/// (`vulkan_frames_add_usage`) before init.
+/// (`vulkan_frames_configure`) before init.
 fn vulkan_encode_frames(
     device: &AVHWDeviceContext,
     width: i32,
@@ -806,7 +806,7 @@ fn vulkan_encode_frames(
         data.height = height;
         data.initial_pool_size = 0;
     }
-    alpha2_ffmpeg_bridge::vulkan_frames_add_usage(
+    alpha2_ffmpeg_bridge::vulkan_frames_configure(
         &mut frames,
         alpha2_ffmpeg_bridge::VULKAN_ENCODE_INPUT_USAGE,
     )

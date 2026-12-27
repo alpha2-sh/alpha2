@@ -1408,7 +1408,6 @@ impl EncoderTargets for Targets {
                 result.expect("map");
             });
         self.gpu
-            .device()
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submitted),
                 timeout: Some(std::time::Duration::from_secs(10)),

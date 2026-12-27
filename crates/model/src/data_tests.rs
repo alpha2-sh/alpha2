@@ -1621,16 +1621,12 @@ fn shown_by_deduplicates_group_targets_and_scales_linearly() {
     for repeats in [10, 200] {
         let project =
             load(&group_chain_project(depth, repeats, clip_count, false)).expect("validates");
-        let mut calls = 0_usize;
-        let mut inserts = 0_usize;
-        let shown = crate::data_places::compute_shown_by(&project, |count| {
-            calls += 1;
-            inserts += count;
-        });
-        assert_eq!(calls, depth - 1);
-        assert_eq!(inserts, (depth - 1) * clip_count);
+        let mut visits = 0_usize;
+        let shown = crate::data_places::compute_shown_by(&project, || visits += 1);
+        assert_eq!(visits, (depth - 1) + clip_count);
         let leaf = crate::CompositionId::new(format!("c{}", depth - 1)).expect("id");
-        assert_eq!(shown[&leaf].len(), clip_count);
+        let shown_from = alpha2_media::SourceId::new("source-a".to_owned()).expect("id");
+        assert!(shown[&leaf].other_than(&shown_from).is_none());
     }
 
     let (_, problem) = binding_problem(&group_chain_project(depth, 50, 8, true));
@@ -1665,8 +1661,94 @@ fn shown_by_deduplicates_group_targets_and_scales_linearly() {
 
     for children in [20, 100] {
         let project = build_fan(children);
-        let mut calls = 0_usize;
-        let _ = crate::data_places::compute_shown_by(&project, |_| calls += 1);
-        assert_eq!(calls, children);
+        let mut visits = 0_usize;
+        let _ = crate::data_places::compute_shown_by(&project, || visits += 1);
+        assert_eq!(visits, children + 1);
     }
+}
+
+fn clips_over_a_fan(clip_count: usize, children: usize) -> Value {
+    let mut project = group_chain_project(2, 1, clip_count, false);
+    let bound = project["compositions"][0].take();
+    let groups = (0..children)
+        .map(|index| {
+            json!({ "id": format!("g{index}"),
+                    "op": { "type": "group", "composition": format!("leaf-{index}") } })
+        })
+        .collect::<Vec<_>>();
+    let mut compositions = vec![json!({ "id": "c0", "output": "g0", "nodes": groups })];
+    for index in 0..children {
+        let mut leaf = if index == 0 {
+            bound.clone()
+        } else {
+            json!({ "output": "clip", "nodes": [{ "id": "clip", "op": { "type": "clip" } }] })
+        };
+        leaf["id"] = json!(format!("leaf-{index}"));
+        compositions.push(leaf);
+    }
+    project["compositions"] = Value::Array(compositions);
+    project
+}
+
+#[test]
+fn shown_by_work_doubles_when_clips_and_compositions_both_double() {
+    let visits = |size: usize| {
+        let project = load(&clips_over_a_fan(size, size / 2)).expect("validates");
+        let mut visits = 0_usize;
+        let _ = crate::data_places::compute_shown_by(&project, || visits += 1);
+        visits
+    };
+    assert_eq!(visits(100), 150);
+    assert_eq!(visits(200), 300);
+}
+
+#[test]
+fn the_clip_named_for_another_source_is_the_first_in_document_order() {
+    let named = |shown: &[(&str, &str)]| {
+        let mut project = group_chain_project(3, 1, shown.len(), false);
+        let group = |id: &str, target: &str| json!({ "id": id, "op": { "type": "group", "composition": target } });
+        let compositions = project["compositions"]
+            .as_array_mut()
+            .expect("compositions");
+        compositions.push(json!({ "id": "short", "output": "a", "nodes": [group("a", "c2")] }));
+        compositions.push(json!({ "id": "diamond", "output": "a",
+                                  "nodes": [group("a", "short"), group("b", "c1")] }));
+        let mut third = project["sources"][0].clone();
+        third["id"] = json!("third");
+        project["sources"]
+            .as_array_mut()
+            .expect("sources")
+            .push(third);
+        for (index, (source, composition)) in shown.iter().enumerate() {
+            let clip = &mut project["timeline"]["tracks"][0]["clips"][index];
+            clip["source_id"] = json!(source);
+            clip["composition"]["id"] = json!(composition);
+        }
+        match binding_problem(&project).1 {
+            BindingProblem::ClipShowsOtherSource(clip) => clip.to_string(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        named(&[
+            ("source-a", "c2"),
+            ("third", "c0"),
+            ("other", "c2"),
+            ("third", "short"),
+        ]),
+        "clip-1"
+    );
+    assert_eq!(
+        named(&[
+            ("source-a", "diamond"),
+            ("source-a", "short"),
+            ("other", "diamond"),
+            ("third", "c2"),
+        ]),
+        "clip-2"
+    );
+    assert_eq!(
+        named(&[("other", "c0"), ("source-a", "c2"), ("third", "c2")]),
+        "clip-0"
+    );
 }

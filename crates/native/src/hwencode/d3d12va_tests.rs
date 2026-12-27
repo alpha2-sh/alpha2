@@ -8,9 +8,10 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use alpha2_media::{DecodeEvent, Decoder};
+use alpha2_test_support::{ScratchDir, scratch_dir};
 use alpha2_time::{FrameRate, TICKS_PER_SECOND};
 
 use super::super::{
@@ -109,12 +110,8 @@ fn device_where(
     })
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let directory =
-        std::env::temp_dir().join(format!("alpha2-d3d12va-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("scratch directory");
-    directory
+fn scratch(name: &str) -> ScratchDir {
+    scratch_dir(&format!("d3d12va-{name}"))
 }
 
 /// The rate control an export on this capability uses: constant quantizer if listed, else
@@ -498,7 +495,6 @@ fn an_export_size_outside_the_device_extents_is_refused_before_any_output() {
         );
         assert_empty(&directory);
     }
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -559,7 +555,6 @@ fn a_bitrate_the_device_cannot_encode_with_is_refused_before_any_output_naming_i
         assert!(reason.contains("no cbr rate control"), "{reason}");
         assert_empty(&directory);
     }
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -602,7 +597,6 @@ fn a_surface_is_encoded_only_by_its_own_session_and_only_once_packed() {
     first_input.finish().expect("the input finishes");
     second_input.finish().expect("the input finishes");
     assert_empty(&directory);
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// Encodes `frames` surfaces through `input` as the host does with a `depth`-deep encode channel,
@@ -701,7 +695,6 @@ fn the_pool_allocates_within_the_host_leases_plus_the_retained_surfaces() {
             capability.codec_retained_surfaces
         );
     }
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -770,7 +763,6 @@ fn ten_frames_encode_with_parameter_sets_in_the_first_packet_only() {
             "frame {index}: drew {luma}, decoded a mean of {mean}"
         );
     }
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// What one integrated GPU's D3D12 Video Encode answered for HEVC: constant QP only, CBR and VBR

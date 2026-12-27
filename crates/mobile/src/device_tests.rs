@@ -4961,12 +4961,11 @@ mod gpu_frames {
         gpu.map_async(&buffer.slice(..), wgpu::MapMode::Read, |result| {
             result.expect("mapped");
         });
-        gpu.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })
-            .expect("readback finishes");
+        gpu.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .expect("readback finishes");
         let mapped = buffer.slice(..).get_mapped_range().expect("mapped range");
         let packed = mapped
             .chunks(padded)
@@ -5298,12 +5297,11 @@ mod gpu_frames {
                     lease,
                 )
                 .unwrap_or_else(|error| panic!("frame {index}: {error}"));
-            gpu.device()
-                .poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(std::time::Duration::from_secs(10)),
-                })
-                .expect("the renderer's work finishes");
+            gpu.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .expect("the renderer's work finishes");
             drop(prepared);
         }
         drop(stream);

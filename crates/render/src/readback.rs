@@ -1256,8 +1256,12 @@ impl Rgba8Readback {
     }
 
     /// Polls backends that need it to resolve a mapping; browser `WebGPU` ignores this.
-    pub fn poll(&self) {
-        let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+    ///
+    /// # Errors
+    /// [`RenderError::GpuDeviceLost`] when the device is lost, after which the mapping may never
+    /// resolve.
+    pub fn poll(&self) -> Result<(), RenderError> {
+        poll_mapping(&self.gpu)
     }
 
     /// Packs the mapped rows into tightly packed premultiplied RGBA8.
@@ -1544,8 +1548,12 @@ impl Yuv420pReadback {
     }
 
     /// Polls backends that need it to resolve a mapping.
-    pub fn poll(&self) {
-        let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+    ///
+    /// # Errors
+    /// [`RenderError::GpuDeviceLost`] when the device is lost, after which the mapping may never
+    /// resolve.
+    pub fn poll(&self) -> Result<(), RenderError> {
+        poll_mapping(&self.gpu)
     }
 
     /// Packs mapped planes into caller-owned, possibly strided, plane buffers, avoiding the
@@ -1736,9 +1744,13 @@ fn receive_mapped<T>(
     receiver: &mpsc::Receiver<T>,
     timeout: std::time::Duration,
 ) -> Result<T, RenderError> {
-    crate::settle::receive_polling(receiver, timeout, || {
-        let _ = gpu.device().poll(wgpu::PollType::Poll);
-    })
+    crate::settle::receive_polling(receiver, timeout, || poll_mapping(gpu))
+}
+
+fn poll_mapping(gpu: &GpuContext) -> Result<(), RenderError> {
+    gpu.poll(wgpu::PollType::Poll)
+        .map(drop)
+        .map_err(crate::error::poll_error)
 }
 
 /// How the next [`map_staging`] on this thread delivers its callback in tests.
@@ -1782,12 +1794,19 @@ fn map_staging(
         )));
         return;
     }
+    let loss = gpu.loss_flag();
     gpu.map_async(
         &buffer.buffer().slice(..),
         wgpu::MapMode::Read,
         move |result| {
             // `BufferAsyncError` names no cause; device diagnostics may explain it.
-            on_ready(result.map_err(|_| RenderError::TextureReadback(ReadbackFailure::MapFailed)));
+            on_ready(result.map_err(|_| {
+                if loss.is_lost() {
+                    RenderError::GpuDeviceLost
+                } else {
+                    RenderError::TextureReadback(ReadbackFailure::MapFailed)
+                }
+            }));
         },
     );
 }

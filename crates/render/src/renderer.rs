@@ -172,6 +172,7 @@ impl RenderEncoder {
             errors: self.errors,
             scope: self.scope,
             frame: self.frame,
+            held: crate::yuv::SourceHolds::default(),
         }
     }
 
@@ -319,6 +320,13 @@ pub(crate) struct RenderCommands {
     errors: crate::gpu_errors::FrameErrorScope,
     scope: crate::retire::EncodeScope,
     frame: FrameGuard,
+    held: crate::yuv::SourceHolds,
+}
+
+impl RenderCommands {
+    pub(crate) fn holding(self, held: crate::yuv::SourceHolds) -> Self {
+        Self { held, ..self }
+    }
 }
 
 /// Classifies a loss by the submission times of its renderer.
@@ -540,7 +548,7 @@ impl Renderer {
         let timer = self
             .frame_gpu_timer()
             .ok_or("the device has no timestamp queries")?;
-        let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+        let _ = self.gpu.poll(wgpu::PollType::Poll);
         Ok(timer.take())
     }
 
@@ -609,7 +617,9 @@ impl Renderer {
     /// fail with this error; a host should report it and restart the process.
     #[must_use]
     pub fn gpu_lost(&self) -> Option<RenderError> {
-        self.canaries.lost()
+        self.canaries
+            .lost()
+            .or_else(|| self.gpu.is_lost().then_some(RenderError::GpuDeviceLost))
     }
 
     /// Marks the frame later submissions render, for [`RenderError::GpuDeviceHung`] reports.
@@ -647,13 +657,15 @@ impl Renderer {
     }
 
     pub(crate) fn ensure_gpu_runs_work(&self) -> Result<(), RenderError> {
-        self.canaries.lost().map_or(Ok(()), Err)
+        self.gpu_lost().map_or(Ok(()), Err)
     }
 
     /// Checks canaries of earlier NV12 packs and repacks that have mapped, without waiting.
     pub(crate) fn check_submitted_work(&self) -> Result<(), RenderError> {
         // Map callbacks run only on poll; a hardware-encoder frame loop may not poll otherwise.
-        let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+        self.gpu
+            .poll(wgpu::PollType::Poll)
+            .map_err(crate::error::poll_error)?;
         self.submission_canaries.check_mapped()?;
         self.ensure_gpu_runs_work()
     }
@@ -671,7 +683,6 @@ impl Renderer {
     pub fn confirm_gpu_work(&self) -> Result<(), RenderError> {
         let deadline = web_time::Instant::now() + self.gpu_wait_timeout;
         self.gpu
-            .device()
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(self.gpu_wait_timeout),
@@ -700,20 +711,27 @@ impl Renderer {
     /// of surface budget can call this and retry. Unsubmitted work is not waited on.
     ///
     /// # Errors
-    /// A readback error if the device cannot be polled.
+    /// [`RenderError::GpuTimeout`] when the work does not finish in time, and
+    /// [`RenderError::GpuDeviceLost`] on a lost device, whose finished leases are released first.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn reclaim_external_leases(&self) -> Result<usize, RenderError> {
         let deadline = web_time::Instant::now() + self.gpu_wait_timeout;
-        self.gpu
-            .device()
+        let finished = self
+            .gpu
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(self.gpu_wait_timeout),
             })
-            .map_err(crate::error::poll_error)?;
-        self.settle(&self.retired_leases.parks, deadline, || {
-            Ok(self.retired_leases.awaited() == 0)
-        })?;
+            .map_err(crate::error::poll_error)
+            .and_then(|_| {
+                self.settle(&self.retired_leases.parks, deadline, || {
+                    Ok(self.retired_leases.awaited() == 0)
+                })
+            });
+        if finished == Err(RenderError::GpuDeviceLost) {
+            self.retired_leases.drain();
+        }
+        finished?;
         Ok(self.retired_leases.drain())
     }
 
@@ -798,6 +816,7 @@ impl Renderer {
         let mut scopes = Vec::new();
         let mut frames = Vec::new();
         let mut planners = Vec::new();
+        let mut held = Vec::new();
         for commands in commands {
             command_buffers.extend(
                 commands
@@ -820,11 +839,13 @@ impl Renderer {
             errors.push(commands.errors);
             scopes.push(commands.scope);
             frames.push(commands.frame);
+            held.push(commands.held);
         }
         let watch_previous = planners
             .iter()
             .any(|planner| planner.is_frame() && planner.is_planned());
         let submitted = self.submit_buffers(command_buffers, measure, watch_previous);
+        drop(held);
         self.note_frame_submissions(&planners, &submitted);
         let SubmittedBuffers {
             index,

@@ -260,6 +260,42 @@ fn positions(project: &Project, frame: i64) -> Vec<(i64, f32)> {
 }
 
 #[test]
+fn a_split_of_a_looped_matte_source_and_its_clip_alike_skips_what_it_cannot_make() {
+    let loops = json!({ "type": "loop", "mode": "repeat" });
+    let ms = clip("ms", "v", (0, 70), (0, 20), &loops);
+    let mut mm = clip("mm", "w", (0, 70), (0, 70), &forward());
+    mm["matte"] = json!({ "source": "ms", "mode": "luma" });
+    let project = project_of(
+        &json!([
+            { "id": "t-matte", "name": "MS", "kind": "video", "clips": [ms] },
+            { "id": "t-matted", "name": "MM", "kind": "video", "clips": [mm] }
+        ]),
+        &json!([]),
+    );
+    let split = |frames: &[i64]| {
+        let request = split_frames(frames, &["ms", "mm"]);
+        apply(
+            &project,
+            &serde_json::from_value::<EditRequest>(request).expect("request"),
+        )
+    };
+    let (_, report) = split(&[40]).expect("splits on a pass boundary");
+    assert_eq!(report.skipped, []);
+    for frames in [&[45][..], &[40, 45]] {
+        let (edited, report) = split(frames).expect("splits what it can");
+        assert_eq!(
+            report.skipped,
+            [Skipped {
+                clip: alpha2_model::ClipId::new("ms").expect("id"),
+                time: MediaTime(45 * FRAME),
+                reason: SkipReason::MatteSource,
+            }]
+        );
+        kept_moments_hold(&project, &edited, &report, false);
+    }
+}
+
+#[test]
 fn a_follower_reads_the_part_it_follows_after_a_ripple() {
     let project = follower(&forward(), (0, 60), (0, 60));
     let request = json!({ "op": "remove_ranges", "ranges": timeline_ranges(&[(10, 20)]),

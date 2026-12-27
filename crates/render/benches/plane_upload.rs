@@ -111,12 +111,11 @@ fn plane_upload(
         ..ColorMetadata::default()
     };
     let wait = || {
-        gpu.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .expect("GPU idle");
+        gpu.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .expect("GPU idle");
     };
     let present = |index: u32| -> f64 {
         let source = &sources[index as usize % 2];

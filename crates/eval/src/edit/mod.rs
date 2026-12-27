@@ -416,8 +416,8 @@ fn remove_ranges(
 }
 
 /// Refuses a removal that cuts `clip` (into the windows `keep`) inside one of its fades, or that
-/// leaves a loop piece boundary inside one of its transitions none of the ranges `cut` from the
-/// clip crosses.
+/// leaves a boundary between loop pieces inside a fade or inside one of its transitions none of
+/// the ranges `cut` from the clip crosses.
 fn refuse_unsafe_cut(
     clip: &Clip,
     track: &Track,
@@ -446,13 +446,15 @@ fn refuse_unsafe_cut(
         !cut.iter()
             .any(|(from, to)| *from < range.end().ticks() && range.start().ticks() < *to)
     };
-    match plan::loop_boundary_in_transition(clip, track, keep, kept) {
-        Some((_, boundary)) => Err(EditError::InTransition {
-            clip: clip.id.clone(),
-            time: MediaTime(boundary),
-        }),
-        None => Ok(()),
-    }
+    let Some(problem) = plan::split_boundary_problem(clip, track, keep, kept) else {
+        return Ok(());
+    };
+    let (clip, time) = (clip.id.clone(), MediaTime(problem.time));
+    Err(if problem.reason == SkipReason::InFade {
+        EditError::InFade { clip, time }
+    } else {
+        EditError::InTransition { clip, time }
+    })
 }
 
 /// For each clip of a transition a removed range crosses, what it also loses so the two no longer

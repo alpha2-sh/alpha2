@@ -1,5 +1,10 @@
-//! PNG decoding shared by the animated-image, image-sequence, and Lottie providers.
+//! Raster image reading shared by the providers.
 
+#[cfg(any(
+    feature = "animated-image",
+    feature = "image-sequence",
+    feature = "lottie"
+))]
 use crate::api::ExtensionError;
 
 /// The size a PNG header declares, or `None` if the bytes are not a PNG.
@@ -11,6 +16,28 @@ pub(crate) fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let field =
         |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
     Some((field(16), field(20)))
+}
+
+/// The size a WebP picture chunk's own header says, which image-webp decodes it at.
+#[cfg(any(feature = "animated-image", feature = "svg"))]
+pub(crate) fn webp_picture_size(kind: &[u8], data: &[u8]) -> Option<(u32, u32)> {
+    match kind {
+        // RFC 6386 9.1: a frame tag, the start code, then 14 bits a side.
+        b"VP8 " => {
+            let side = |at: usize| {
+                let bytes = data.get(at..at + 2)?;
+                Some(u32::from(u16::from_le_bytes([bytes[0], bytes[1]]) & 0x3fff))
+            };
+            Some((side(6)?, side(8)?))
+        }
+        // RFC 9649 3.4: a signature byte, then 14 bits a side, each one less than the size.
+        b"VP8L" => {
+            let header = data.get(1..5)?;
+            let header = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+            Some(((header & 0x3fff) + 1, (header >> 14 & 0x3fff) + 1))
+        }
+        _ => None,
+    }
 }
 
 /// Decodes a still PNG to straight RGBA8, checking the declared size before allocating.
@@ -54,6 +81,11 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ExtensionE
 }
 
 /// Converts a decoded 8-bit PNG frame (after expansion) to packed straight RGBA8.
+#[cfg(any(
+    feature = "animated-image",
+    feature = "image-sequence",
+    feature = "lottie"
+))]
 pub(crate) fn to_rgba8(
     buffer: &[u8],
     color: png::ColorType,

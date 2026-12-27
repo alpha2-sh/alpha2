@@ -25,8 +25,8 @@ const MAX_DEPTH: u32 = 64;
 /// otherwise projected onto the canvas plus a 64-pixel margin with every subpath closed. A
 /// non-finite coordinate yields an empty path.
 #[must_use]
-pub fn project_far(path: &BezPath, width: u32, height: u32) -> BezPath {
-    let bounds = kurbo::Shape::bounding_box(path);
+pub fn project_far(path: BezPath, width: u32, height: u32) -> BezPath {
+    let bounds = kurbo::Shape::bounding_box(&path);
     let (w, h) = (f64::from(width), f64::from(height));
     let finite = bounds.x0.is_finite()
         && bounds.y0.is_finite()
@@ -40,7 +40,7 @@ pub fn project_far(path: &BezPath, width: u32, height: u32) -> BezPath {
         && bounds.x1 <= w + MAX_DEVICE
         && bounds.y1 <= h + MAX_DEVICE
     {
-        return path.clone();
+        return path;
     }
     let mut clip = Clip {
         left: -MARGIN,

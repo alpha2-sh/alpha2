@@ -3,7 +3,8 @@
 use alpha2_geometry::kurbo::{Affine, BezPath, Point};
 use alpha2_geometry::shapes::KAPPA;
 use alpha2_geometry::{
-    IRect, PaintKind, ScenePaint, SceneStop, StrokeStyle, VectorOp, VectorScene, stroke_outline,
+    DashBudget, IRect, PaintKind, ScenePaint, SceneStop, StrokeStyle, VectorOp, VectorScene,
+    stroke_outline,
 };
 use alpha2_model::{FillRule, LineCap, LineJoin};
 use alpha2_render::{LayerTransform, RenderSize};
@@ -51,6 +52,7 @@ impl TextBleed {
                 -f64::from(visual.anchor[1]) * f64::from(height),
             ));
         let mut ops = Vec::new();
+        let mut dashes = DashBudget::default();
         if to_picture.determinant().abs() > 1e-12 {
             let to_text = to_picture.inverse();
             let corners = [
@@ -73,7 +75,14 @@ impl TextBleed {
                 i32::try_from(size.height).unwrap_or(i32::MAX),
             );
             for shape in &self.boxes {
-                self.draw(&mut ops, shape.map(f64::from), frame, to_picture, canvas);
+                self.draw(
+                    &mut ops,
+                    shape.map(f64::from),
+                    frame,
+                    to_picture,
+                    canvas,
+                    &mut dashes,
+                );
             }
         }
         VectorScene::new(ops, size.width, size.height)
@@ -86,6 +95,7 @@ impl TextBleed {
         frame: [f64; 4],
         to_picture: Affine,
         canvas: IRect,
+        dashes: &mut DashBudget,
     ) {
         let [top, right, bottom, left] = self.look.bleed;
         let edges = [left, top, right, bottom];
@@ -154,14 +164,16 @@ impl TextBleed {
                 .as_ref()
                 .map_or(0.0, |dash| f64::from(dash.offset)),
         };
-        let ring = stroke_outline(&centre, &style, to_picture);
-        let bounds = IRect::covering(&ring, canvas);
-        if !bounds.is_empty() {
+        let ring = stroke_outline(&centre, &style, to_picture, dashes);
+        let bounds = IRect::covering(&ring.path, canvas);
+        #[expect(clippy::cast_possible_truncation, reason = "a share between 0 and 1")]
+        let opacity = ring.coverage as f32;
+        if !bounds.is_empty() && opacity > 0.0 {
             ops.push(VectorOp::Fill {
-                path: Arc::new(ring),
+                path: Arc::new(ring.path),
                 rule: FillRule::Nonzero,
                 paint: solid(line.color, paint_space, space),
-                opacity: 1.0,
+                opacity,
                 bounds,
             });
         }

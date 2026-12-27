@@ -1,4 +1,4 @@
-use super::tests::{FRAME, clip, corpus, kept_moments_hold, load, timeline_list};
+use super::tests::{FRAME, clip, corpus, fade_gain, kept_moments_hold, load, timeline_list};
 use super::*;
 use alpha2_model::Project;
 use serde_json::{Value, json};
@@ -133,6 +133,85 @@ fn a_loop_cut_whose_next_pass_starts_inside_a_transition_is_skipped_or_refused()
             time: MediaTime(60 * FRAME),
         }
     );
+}
+
+fn fade_gains(project: &Project, frames: std::ops::Range<i64>) -> Vec<Option<f32>> {
+    frames
+        .map(|frame| {
+            let time = MediaTime(frame * FRAME);
+            project.timeline.tracks[0]
+                .clips
+                .iter()
+                .find(|clip| clip.timeline_range.contains(time))
+                .map(|clip| fade_gain(clip, time))
+        })
+        .collect()
+}
+
+fn loop_that_fades(mode: &str, audio: &Value) -> Project {
+    let mut looped = clip(
+        "lp",
+        "v",
+        (0, 70),
+        (0, 20),
+        &json!({ "type": "loop", "mode": mode }),
+    );
+    looped["audio"] = audio.clone();
+    one_track(&[looped], &json!([]))
+}
+
+#[test]
+fn a_loop_split_whose_next_pass_starts_inside_the_fade_out_is_skipped() {
+    for mode in ["repeat", "ping_pong"] {
+        let project = loop_that_fades(mode, &json!({ "fade_out": 15 * FRAME }));
+        let split_at = |frame| {
+            apply(
+                &project,
+                &request(&split(&[frame], &json!({ "clips": ["lp"] }))),
+            )
+            .expect("split")
+        };
+        let (edited, report) = split_at(40);
+        assert_eq!(skipped(&report), []);
+        assert_eq!(fade_gains(&edited, 0..70), fade_gains(&project, 0..70));
+        let (edited, report) = split_at(45);
+        assert_eq!(skipped(&report), [("lp", 45, SkipReason::InFade)]);
+        assert_eq!(edited, project);
+    }
+}
+
+#[test]
+fn a_loop_removal_whose_next_pass_starts_inside_the_fade_out_is_refused() {
+    let project = loop_that_fades("repeat", &json!({ "fade_out": 15 * FRAME }));
+    let remove = |from: i64, to: i64| {
+        let removal = json!({ "op": "remove_ranges", "target": { "clips": ["lp"] },
+            "ranges": { "list": [{ "start": from * FRAME, "end": to * FRAME }],
+                        "anchor": { "type": "timeline" } } });
+        apply(&project, &request(&removal))
+    };
+    assert_eq!(
+        remove(44, 46).expect_err("refused"),
+        EditError::InFade {
+            clip: alpha2_model::ClipId::new("lp").expect("id"),
+            time: MediaTime(60 * FRAME),
+        }
+    );
+    let (edited, _) = remove(38, 40).expect("a cut on a pass boundary");
+    assert_eq!(fade_gains(&edited, 38..68), fade_gains(&project, 40..70));
+}
+
+#[test]
+fn a_loop_that_fades_in_is_cut_after_the_fade() {
+    for mode in ["repeat", "ping_pong"] {
+        let project = loop_that_fades(mode, &json!({ "fade_in": 25 * FRAME }));
+        let (edited, report) = apply(
+            &project,
+            &request(&split(&[20, 30, 45], &json!({ "clips": ["lp"] }))),
+        )
+        .expect("split");
+        assert_eq!(skipped(&report), [("lp", 20, SkipReason::InFade)]);
+        assert_eq!(fade_gains(&edited, 0..70), fade_gains(&project, 0..70));
+    }
 }
 
 #[test]

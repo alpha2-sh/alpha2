@@ -45,8 +45,7 @@ fn threads_that_make_and_drop_devices_side_by_side_exit_cleanly() {
                 std::thread::spawn(|| {
                     let gpu = device();
                     gpu.submit([]);
-                    gpu.device()
-                        .poll(wgpu::PollType::wait_indefinitely())
+                    gpu.poll(wgpu::PollType::wait_indefinitely())
                         .expect("the device drains");
                 })
             })

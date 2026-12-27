@@ -24,6 +24,8 @@ pub const MAX_ANIMATION_FRAMES: usize = 10_000;
 pub const MAX_ANIMATION_PIXELS: u64 = 1 << 31;
 /// Decoded bytes an animated source or an image sequence keeps between requests.
 pub const DEFAULT_FRAME_BUDGET: usize = 256 * 1024 * 1024;
+#[cfg(feature = "svg")]
+pub(crate) const MAX_IMAGE_PIXELS: u64 = 1 << 26;
 /// Most pixels the raster images inside one source may decode to together. An SVG counts every
 /// image draw per render (an image reused through `<use>` counts twice); Lottie counts its assets
 /// once at open.

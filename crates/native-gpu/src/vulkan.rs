@@ -15,8 +15,8 @@ use std::{
 };
 
 use alpha2_ffmpeg_bridge::{
-    BridgeError, VulkanDeviceInfo, VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameLease,
-    VulkanQueueLock, create_vulkan_device_context,
+    BridgeError, VulkanDeviceInfo, VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameGateGuard,
+    VulkanFrameLease, VulkanQueueLock, create_vulkan_device_context,
 };
 use alpha2_gpu::{ExternalQueueLock, GpuContext};
 use ash::vk::{self, Handle};
@@ -133,6 +133,24 @@ pub(crate) mod inject {
         TicketPoll,
         TicketReset,
         Release,
+    }
+
+    thread_local! {
+        static ACQUIRED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `then` on this thread each time a batch has acquired one more of its frames.
+    pub(crate) fn after_each_acquire(then: impl FnMut() + 'static) {
+        ACQUIRED.with(|slot| *slot.borrow_mut() = Some(Box::new(then)));
+    }
+
+    pub(super) fn acquired() {
+        ACQUIRED.with(|slot| {
+            if let Some(then) = slot.borrow_mut().as_mut() {
+                then();
+            }
+        });
     }
 
     thread_local! {
@@ -1155,9 +1173,9 @@ fn retire(tickets: impl IntoIterator<Item = PooledTicket>) {
 pub struct VulkanImportLease {
     frame: Arc<VulkanFrameLease>,
     _texture: wgpu::Texture,
+    tickets: Arc<ImportTicketPool>,
     gpu: GpuContext,
     batch: Arc<VulkanSubmissionBatch>,
-    tickets: Arc<ImportTicketPool>,
     /// Taken only by the drop, which returns it to `tickets`; used only through [`Self::lock`].
     ticket: Option<PooledTicket>,
     staged_signals: Mutex<Vec<StagedSignal>>,
@@ -1189,7 +1207,7 @@ impl VulkanSubmissionBatch {
         }
     }
 
-    fn flush(&self) -> Result<(), BridgeError> {
+    fn flush(&self) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
         let leases = self
             .pending
             .lock()
@@ -1199,7 +1217,7 @@ impl VulkanSubmissionBatch {
             .filter(|lease| !lease.acquired.load(Ordering::Acquire))
             .collect::<Vec<_>>();
         if leases.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         // Draining cleared the queue, so leases still unacquired after a failure must be
         // re-enqueueable.
@@ -1217,7 +1235,10 @@ impl VulkanSubmissionBatch {
 
 // Acquire and stage each frame's timeline signal under `FFmpeg`'s frame lock so an intervening
 // decode cannot transition the image to DPB layout mid-sample (VUID-vkCmdDraw-None-09600).
-fn flush_leases(leases: &[Arc<VulkanImportLease>]) -> Result<(), BridgeError> {
+fn flush_leases(
+    leases: &[Arc<VulkanImportLease>],
+) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
+    let gate = leases.first().and_then(|lease| lease.frame.lock_gate());
     for lease in leases {
         let mut access = lease.lock()?;
         if lease.acquired.load(Ordering::Acquire) {
@@ -1236,8 +1257,11 @@ fn flush_leases(leases: &[Arc<VulkanImportLease>]) -> Result<(), BridgeError> {
         // renderer's next submission, which samples this frame; the layouts stay those the
         // acquire recorded.
         lease.stage_submission_signal(unsafe { access.frame.access_mut() })?;
+        drop(access);
+        #[cfg(test)]
+        inject::acquired();
     }
-    Ok(())
+    Ok(gate)
 }
 
 // SAFETY: shared state is behind locks. The ticket's Vulkan objects are used only through
@@ -1298,10 +1322,14 @@ impl VulkanImportLease {
     /// Acquires every queued import of this context, one native submission per frame under that
     /// frame's lock, and stages the signals of the sampling wgpu submission.
     ///
+    /// No decoder of the device submits until the returned guard drops. Keep it until the sampling
+    /// submission is made, since a transfer that waits for a staged signal would stop the queue the
+    /// signal comes from.
+    ///
     /// # Errors
     /// Returns an error if a frame cannot be locked, its acquire fails, or its signals cannot be
     /// staged. Imports not yet acquired can be queued again for a retry.
-    pub fn flush_submission(&self) -> Result<(), BridgeError> {
+    pub fn flush_submission(&self) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
         self.batch.flush()
     }
 
@@ -1593,7 +1621,6 @@ pub struct SharedVulkanContext {
     // Fields drop in order; idle import tickets are Vulkan objects of the device, so they go
     // first.
     import_tickets: Arc<ImportTicketPool>,
-    // Drop FFmpeg references before wgpu destroys the raw device.
     ffmpeg_device: AVHWDeviceContext,
     gpu: GpuContext,
     submission_batch: Arc<VulkanSubmissionBatch>,
@@ -1638,8 +1665,42 @@ impl SharedVulkanContext {
     /// # Errors
     /// Returns why the adapter cannot carry the shared device, or the failing initialization
     /// step.
-    #[allow(clippy::too_many_lines)]
     pub fn create_on(index: usize) -> Result<Self, SharedVulkanError> {
+        Self::create_adopting(index, |_, open, _, _| Ok(open))
+    }
+
+    /// [`Self::create_on`] for tests, with the switch that loses the device as `wgpu` sees it.
+    ///
+    /// # Errors
+    /// As [`Self::create_on`].
+    #[cfg(feature = "lossy-device")]
+    #[doc(hidden)]
+    pub fn create_lossy_on(
+        index: usize,
+    ) -> Result<(Self, alpha2_gpu::lossy::LossSwitch), SharedVulkanError> {
+        let mut switch = None;
+        let context = Self::create_adopting(index, |adapter, open, features, limits| {
+            // SAFETY: `create_adopting` opens the device from this adapter with these features and
+            // limits, and wgpu's queue is queue 0 of family 0.
+            let (open, made) =
+                unsafe { alpha2_gpu::lossy::make_lossy(adapter, open, features, limits) }?;
+            switch = Some(made);
+            Ok(open)
+        })?;
+        Ok((context, switch.expect("the device was adopted")))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn create_adopting(
+        index: usize,
+        adopt: impl FnOnce(
+            &wgpu_hal::vulkan::Adapter,
+            wgpu_hal::OpenDevice<wgpu_hal::api::Vulkan>,
+            wgpu::Features,
+            &wgpu::Limits,
+        )
+            -> Result<wgpu_hal::OpenDevice<wgpu_hal::api::Vulkan>, wgpu_hal::DeviceError>,
+    ) -> Result<Self, SharedVulkanError> {
         let _turn = alpha2_gpu::serialize_acquisition();
         let hal_instance = hal_instance()?;
         // SAFETY: adapter enumeration does not require a surface.
@@ -1744,6 +1805,7 @@ impl SharedVulkanContext {
                 })),
             )
         }
+        .and_then(|open| adopt(&exposed.adapter, open, required_features, &required_limits))
         .map_err(|error| SharedVulkanError(format!("shared Vulkan device: {error}")))?;
         let raw_device = open.device.raw_device().handle();
         let device_extensions = open
@@ -1757,38 +1819,6 @@ impl SharedVulkanContext {
             .iter()
             .map(|name| name.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        // SAFETY: the instance, physical device, and device are the ones wgpu just opened with
-        // these queues and extensions, and `Self` drops the `FFmpeg` context first.
-        let ffmpeg_device = unsafe {
-            create_vulkan_device_context(&VulkanDeviceInfo {
-                instance: raw_instance.as_raw(),
-                physical_device: physical.as_raw(),
-                device: raw_device.as_raw(),
-                graphics_queue_family: 0,
-                graphics_queue_count: 1,
-                decode_queue_family: decode_family,
-                decode_queue_count: 1,
-                decode_video_caps: decode_caps.as_raw(),
-                encode_queue_family: encode_family.unwrap_or(0),
-                encode_queue_count: u32::from(encode_family.is_some()),
-                encode_video_caps: encode_family
-                    .map_or(0, |_| encode_operations(&encode_codecs).as_raw()),
-                core_features: [
-                    core.shader_image_gather_extended,
-                    core.fragment_stores_and_atomics,
-                    core.shader_int64,
-                    core.vertex_pipeline_stores_and_atomics,
-                ],
-                timeline_semaphore: 1,
-                synchronization2: u32::from(ffmpeg_features.synchronization2),
-                sampler_ycbcr_conversion: u32::from(ffmpeg_features.sampler_ycbcr_conversion),
-                video_maintenance1: u32::from(ffmpeg_features.video_maintenance1),
-                video_decode_vp9: u32::from(ffmpeg_features.video_decode_vp9),
-                instance_extensions,
-                device_extensions,
-            })
-        }
-        .map_err(|error| SharedVulkanError(format!("FFmpeg Vulkan device: {error}")))?;
         // SAFETY: the adapter and instance originate from the same HAL object.
         let wgpu_instance =
             unsafe { wgpu::Instance::from_hal::<wgpu_hal::api::Vulkan>(hal_instance) };
@@ -1803,6 +1833,41 @@ impl SharedVulkanContext {
         // SAFETY: OpenDevice has the descriptor's exact features and limits.
         let (device, queue) = unsafe { adapter.create_device_from_hal(open, &descriptor) }
             .map_err(|error| SharedVulkanError(format!("wgpu adoption: {error}")))?;
+        // SAFETY: the instance, physical device, and device are the ones wgpu just opened with
+        // these queues and extensions, and the owner keeps the device, which keeps the instance.
+        let ffmpeg_device = unsafe {
+            create_vulkan_device_context(
+                &VulkanDeviceInfo {
+                    instance: raw_instance.as_raw(),
+                    physical_device: physical.as_raw(),
+                    device: raw_device.as_raw(),
+                    graphics_queue_family: 0,
+                    graphics_queue_count: 1,
+                    decode_queue_family: decode_family,
+                    decode_queue_count: 1,
+                    decode_video_caps: decode_caps.as_raw(),
+                    encode_queue_family: encode_family.unwrap_or(0),
+                    encode_queue_count: u32::from(encode_family.is_some()),
+                    encode_video_caps: encode_family
+                        .map_or(0, |_| encode_operations(&encode_codecs).as_raw()),
+                    core_features: [
+                        core.shader_image_gather_extended,
+                        core.fragment_stores_and_atomics,
+                        core.shader_int64,
+                        core.vertex_pipeline_stores_and_atomics,
+                    ],
+                    timeline_semaphore: 1,
+                    synchronization2: u32::from(ffmpeg_features.synchronization2),
+                    sampler_ycbcr_conversion: u32::from(ffmpeg_features.sampler_ycbcr_conversion),
+                    video_maintenance1: u32::from(ffmpeg_features.video_maintenance1),
+                    video_decode_vp9: u32::from(ffmpeg_features.video_decode_vp9),
+                    instance_extensions,
+                    device_extensions,
+                },
+                Box::new(device.clone()),
+            )
+        }
+        .map_err(|error| SharedVulkanError(format!("FFmpeg Vulkan device: {error}")))?;
         // wgpu and FFmpeg submit to the same graphics queue, which Vulkan requires to be
         // externally synchronized, so both take the same lock.
         let queue_lock: Arc<dyn ExternalQueueLock> = Arc::new(SharedQueueLock(
@@ -1834,6 +1899,8 @@ impl SharedVulkanContext {
     }
 
     /// `FFmpeg` device reference for one decoder session.
+    ///
+    /// It keeps the Vulkan device, so it and everything made from it may outlive this context.
     #[must_use]
     pub fn ffmpeg_device(&self) -> AVHWDeviceContext {
         self.ffmpeg_device.clone()
@@ -2549,6 +2616,10 @@ pub fn shared_device_index() -> Result<usize, SharedVulkanError> {
 #[cfg(test)]
 #[path = "vulkan_failure_tests.rs"]
 mod failure_tests;
+
+#[cfg(test)]
+#[path = "vulkan_gate_tests.rs"]
+mod gate_tests;
 
 #[cfg(test)]
 #[path = "vulkan_tests.rs"]

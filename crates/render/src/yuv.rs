@@ -68,6 +68,28 @@ pub(crate) struct SourceWork {
 
 pub(crate) const SOURCE_TEXTURES: usize = 4;
 
+/// Keeps the decoder away from acquired surfaces until the submission that samples them is made.
+/// Dropped on the thread that acquired them.
+#[derive(Default)]
+#[must_use]
+pub struct SubmissionHold(Option<Box<dyn std::any::Any>>);
+
+impl SubmissionHold {
+    /// Holds `guard` until the submission.
+    pub fn of(guard: impl std::any::Any) -> Self {
+        Self(Some(Box::new(guard)))
+    }
+}
+
+impl Debug for SubmissionHold {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("SubmissionHold")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
 /// Keeps an imported native texture and its decoder surface alive until the submission that
 /// samples it completes.
 pub trait ExternalTextureLease: Debug + Send + Sync + 'static {
@@ -79,12 +101,13 @@ pub trait ExternalTextureLease: Debug + Send + Sync + 'static {
         true
     }
 
-    /// Flushes native work staged by `prepare_submission`.
+    /// Flushes native work staged by `prepare_submission`. The renderer keeps the hold until it has
+    /// submitted the frame.
     ///
     /// # Errors
     /// The frame's error, normally [`RenderError::ExternalTextureSync`].
-    fn flush_submission(&self) -> Result<(), RenderError> {
-        Ok(())
+    fn flush_submission(&self) -> Result<SubmissionHold, RenderError> {
+        Ok(SubmissionHold::default())
     }
 
     /// Called right after the command buffer using the resource is submitted.
@@ -150,6 +173,10 @@ impl RetiredLeases {
         released
     }
 }
+
+#[derive(Debug, Default)]
+#[must_use]
+pub(crate) struct SourceHolds(Vec<SubmissionHold>);
 
 pub(crate) struct SourceWorkTicket<'a> {
     owner: &'a PendingSourceWork,
@@ -303,11 +330,12 @@ impl SourceWorkTicket<'_> {
             .all(|lease| lease.prepare_submission())
     }
 
-    pub(crate) fn flush_submission(&self) -> Result<(), RenderError> {
+    pub(crate) fn flush_submission(&self, held: &mut SourceHolds) -> Result<(), RenderError> {
         let work = self.work.as_ref().expect("live source work ticket");
-        work.external_leases
-            .iter()
-            .try_for_each(|lease| lease.flush_submission())
+        for lease in &work.external_leases {
+            held.0.push(lease.flush_submission()?);
+        }
+        Ok(())
     }
 
     pub(crate) fn complete(mut self, renderer: &Renderer, standalone_submission: bool) {
@@ -699,10 +727,12 @@ impl Renderer {
             return false;
         }
         uniforms.flush(self.gpu.queue());
-        if !ticket.prepare_submission() || ticket.flush_submission().is_err() {
+        let commands = encoder.finish();
+        let Ok(held) = crate::graph_submit::stage_source_submissions(std::slice::from_ref(&ticket))
+        else {
             return false;
-        }
-        if self.submit([encoder.finish()]).is_err() {
+        };
+        if self.submit([commands.holding(held)]).is_err() {
             return false;
         }
         uniforms.recycle();
