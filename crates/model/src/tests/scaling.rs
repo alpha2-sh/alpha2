@@ -553,3 +553,59 @@ fn a_wide_map_is_walked_in_linear_time() {
         crate::diagnose::diagnose_project(text, &options)
     });
 }
+
+#[test]
+fn fixing_a_project_costs_no_multiple_of_diagnosing_it() {
+    let text = |clips: i64| {
+        let mut project = project();
+        let clip = project.timeline.tracks[0].clips[0].clone();
+        project.timeline.tracks[0].clips = (0..clips)
+            .map(|index| {
+                let mut clip = clip.clone();
+                clip.id = id(ClipId::new, &format!("c{index}"));
+                clip.timeline_range =
+                    TimeRange::new(MediaTime(index * 4_004), MediaTime((index + 1) * 4_004))
+                        .expect("a range");
+                clip
+            })
+            .collect();
+        let mut document = serde_json::to_value(&project).expect("JSON");
+        let clips = document["timeline"]["tracks"][0]["clips"]
+            .as_array_mut()
+            .expect("clips");
+        for (index, clip) in (1_i64..).zip(clips) {
+            clip["timeline_range"]["end"] =
+                serde_json::from_str(&format!("{}.0", index * 4_004)).expect("a number");
+        }
+        document.to_string()
+    };
+    let took = |text: &str, fix: bool| {
+        let options = crate::diagnose::DiagnoseOptions {
+            fix,
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let report = crate::diagnose::diagnose_project(text, &options);
+        (started.elapsed(), report.applied.len())
+    };
+    let ratios = [50, 200, 800].map(|clips| {
+        let text = text(clips);
+        let (plain, _) = took(&text, false);
+        let (fixed, applied) = took(&text, true);
+        assert_eq!(
+            i64::try_from(applied).expect("a count"),
+            clips,
+            "every end is fixed"
+        );
+        (
+            clips,
+            plain,
+            fixed,
+            fixed.as_secs_f64() / plain.as_secs_f64(),
+        )
+    });
+    assert!(
+        ratios[2].3 < 20.0,
+        "(clips, diagnosed in, fixed in, ratio): {ratios:?}"
+    );
+}
