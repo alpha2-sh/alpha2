@@ -1172,8 +1172,13 @@ fn extraction_reads_the_same_bytes_from_hardware_and_software_decode() {
     let renderer = alpha2_render::CpuRenderer::new(1);
     let cancel = CancelToken::default();
     let present = |frame: alpha2_media::DecodedVideoFrame| {
-        alpha2_engine::extract::present_for_extraction(&renderer, Arc::new(frame), 96)
-            .expect("the frame presents")
+        alpha2_engine::extract::present_for_extraction(
+            &renderer,
+            Arc::new(frame),
+            MediaTime::ZERO,
+            96,
+        )
+        .expect("the frame presents")
     };
     for (name, codec, ten_bit) in [
         ("h264-long-gop.mp4", "h264", false),

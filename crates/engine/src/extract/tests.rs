@@ -1,6 +1,6 @@
 use super::fixtures::{Digest, Scripted, audio_input, digest_values, fnv1a, video_input};
 use super::*;
-use alpha2_model::{DataInterval, DataKind, DataValues, DataWord, Project};
+use alpha2_model::{DataInterpolation, DataInterval, DataKind, DataValues, DataWord, Project};
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
 fn project() -> Project {
@@ -64,6 +64,7 @@ fn request(
 /// `n` of channel `c` is `(n + 1000 c) / 1e6`.
 struct Fake {
     pts: Vec<i64>,
+    slack: i64,
     asked: Vec<Need>,
 }
 
@@ -71,6 +72,7 @@ impl Fake {
     fn new(pts: Vec<i64>) -> Self {
         Self {
             pts,
+            slack: 0,
             asked: Vec::new(),
         }
     }
@@ -79,6 +81,7 @@ impl Fake {
         let fill = u8::try_from(index % 256).expect("byte");
         SuppliedFrame {
             pts: MediaTime(self.pts[index]),
+            shown_from: MediaTime(self.pts[index] - self.slack),
             width: 4,
             height: 2,
             rgba: vec![fill; 4 * 2 * 4],
@@ -118,6 +121,7 @@ impl Supplier for Fake {
             Need::TimelineFrame { time, .. } => {
                 return Ok(Some(SuppliedFrame {
                     pts: *time,
+                    shown_from: *time,
                     width: 2,
                     height: 2,
                     rgba: vec![7; 16],
@@ -243,6 +247,92 @@ fn a_forward_pass_delivers_the_frames_shown_inside_the_range() {
         sets[0].made_by.as_ref().map(|made| made.extractor.as_str()),
         Some(fixtures::DIGEST_ID)
     );
+}
+
+fn emitted_at_frame_times(
+    interpolation: DataInterpolation,
+    slack: i64,
+    pts: &[i64],
+    between: &[i64],
+) -> Vec<i64> {
+    let sample = |time: i64| Emit::Sample {
+        output: "track".into(),
+        time: MediaTime(time),
+        values: vec![Some(0.5)],
+    };
+    let mut scripted = Scripted::new(
+        video_input(VideoFormat::Rgba8, 960),
+        vec![OutputSpec::Data(DataOutputSpec {
+            name: "track".into(),
+            kind: DataKind::Scalars,
+            channels: vec!["a".into()],
+            interpolation: Some(interpolation),
+            suggest: None,
+            label: None,
+            description: None,
+        })],
+        vec![],
+        {
+            let mut times = [pts, between].concat();
+            times.sort_unstable();
+            times.into_iter().map(sample).collect()
+        },
+    );
+    let descriptor = scripted.describe().clone();
+    let session = ExtractSession::new(
+        &project(),
+        &descriptor,
+        request(&descriptor, InputFrom::Source, range(0, 20_001), vec![]),
+    )
+    .expect("session");
+    let mut fake = Fake::new(pts.to_vec());
+    fake.slack = slack;
+    digest_times(&drive(session, &mut scripted, &mut fake).expect("run"))
+}
+
+#[test]
+fn a_hold_sample_starts_when_its_frame_is_shown() {
+    assert_eq!(
+        emitted_at_frame_times(DataInterpolation::Hold, 61, &PTS, &[6_000]),
+        [0, 3_939, 6_000, 7_939, 11_939, 15_939, 19_939]
+    );
+}
+
+#[test]
+fn a_linear_sample_keeps_the_frame_time() {
+    assert_eq!(
+        emitted_at_frame_times(DataInterpolation::Linear, 61, &PTS, &[]),
+        PTS
+    );
+}
+
+#[test]
+fn hold_samples_closer_than_the_tolerance_stay_in_order() {
+    assert_eq!(
+        emitted_at_frame_times(
+            DataInterpolation::Hold,
+            61,
+            &[0, 10, 20, 4_000, 4_030, 4_031],
+            &[3_990]
+        ),
+        [0, 1, 2, 3_990, 3_991, 3_992, 3_993]
+    );
+}
+
+#[test]
+fn a_frame_shown_only_after_its_own_time_is_refused() {
+    let mut session = video_session(InputFrom::Source, range(0, 16_000), vec![]);
+    assert!(matches!(session.next(), Step::PassBoundary { .. }));
+    let Step::Need(need) = session.next() else {
+        panic!("a need")
+    };
+    let mut fake = Fake::new(PTS.to_vec());
+    fake.slack = -1;
+    let frame = fake.frame(&need).expect("supplies").expect("a frame");
+    assert!(matches!(
+        session.supply_video(frame),
+        Err(SessionError::UnexpectedSupply(_))
+    ));
 }
 
 #[test]

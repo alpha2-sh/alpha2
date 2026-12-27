@@ -208,7 +208,7 @@ variant_codes! {
     DuplicateTransition: MODEL_DUPLICATE_TRANSITION = "model.duplicate_transition",
         "Two clips have more than one transition between them, in either direction.";
     TooManyDerivedCues: MODEL_TOO_MANY_DERIVED_CUES = "model.too_many_derived_cues",
-        "A caption track derives more than `MAX_DERIVED_CUES` cues from its words, or maps more than `MAX_DATA_WORDS` words through its clips.";
+        "A caption track derives more than `MAX_DERIVED_CUES` cues from its words, maps more than `MAX_DATA_WORDS` words through its clips, or brings the project's caption tracks past `MAX_PROJECT_DERIVED_WORDS` mapped words.";
     UnwritableTime: MODEL_UNWRITABLE_TIME = "model.unwritable_time",
         "A time lies past `MAX_SERIALIZED_TICKS` either way, which no document holds.";
     TooManyEffectResources: MODEL_TOO_MANY_EFFECT_RESOURCES = "model.too_many_effect_resources",

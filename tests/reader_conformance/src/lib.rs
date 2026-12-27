@@ -59,9 +59,11 @@ fn reader(backend: &dyn Backend, name: &str) -> Result<Option<VideoReader<Boxed>
     let decoder = backend
         .open_video(&corpus(name))
         .map_err(|error| format!("{name}: {error}"))?;
+    let slack = decoder.presentation_slack();
     Ok(Some(VideoReader::new(
         Boxed(decoder),
         SourceId::new("v").expect("id"),
+        slack,
         CancelToken::default(),
     )))
 }
@@ -231,7 +233,7 @@ pub fn reader_delivers_the_displayed_size(backend: &dyn Backend) -> Outcome {
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("{name}: no frame"))?;
         let displayed = displayed_size(&frame);
-        let delivered = present_for_extraction(&renderer, Arc::clone(&frame), 100)
+        let delivered = present_for_extraction(&renderer, Arc::clone(&frame), MediaTime::ZERO, 100)
             .map_err(|error| format!("{name}: {error}"))?;
         let expected = alpha2_engine::extract::delivered_size(displayed, 100);
         if (delivered.width, delivered.height) != expected

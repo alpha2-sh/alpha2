@@ -296,6 +296,9 @@ export const MAX_PITCH_CENTS = 2400;
 /** Mirrors `alpha2_model::MAX_POLYSTAR_POINTS`. */
 export const MAX_POLYSTAR_POINTS = 100;
 
+/** Mirrors `alpha2_model::MAX_PROJECT_DERIVED_WORDS`. */
+export const MAX_PROJECT_DERIVED_WORDS = 400000;
+
 /** Mirrors `alpha2_model::MAX_PROJECT_JSON_BYTES`. */
 export const MAX_PROJECT_JSON_BYTES = 67108864;
 
@@ -2211,7 +2214,8 @@ export type DataSet =
        */
       readonly made_from?: MediaFingerprint | null;
       /**
-       * Sample times in ticks on the anchor's clock, strictly ascending.
+       * Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+       * read from its time on, so one taken from a frame starts when that frame is first shown.
        */
       readonly times: readonly MediaTime[];
       /**
@@ -2253,7 +2257,8 @@ export type DataSet =
        */
       readonly made_from?: MediaFingerprint | null;
       /**
-       * Sample times in ticks on the anchor's clock, strictly ascending.
+       * Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+       * read from its time on, so one taken from a frame starts when that frame is first shown.
        */
       readonly times: readonly MediaTime[];
       /**
@@ -2292,7 +2297,8 @@ export type DataSet =
        */
       readonly made_from?: MediaFingerprint | null;
       /**
-       * Sample times in ticks on the anchor's clock, strictly ascending.
+       * Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+       * read from its time on, so one taken from a frame starts when that frame is first shown.
        */
       readonly times: readonly MediaTime[];
       /**

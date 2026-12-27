@@ -715,7 +715,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.too_many_composition_nodes`](diagnostics/codes.md#modeltoo_many_composition_nodes): A composition has more nodes than the renderer will schedule.
 - [`model.too_many_compositions`](diagnostics/codes.md#modeltoo_many_compositions): The project contains too many compositions.
 - [`model.too_many_data_sets`](diagnostics/codes.md#modeltoo_many_data_sets): The project has more than `MAX_DATA_SETS` data sets.
-- [`model.too_many_derived_cues`](diagnostics/codes.md#modeltoo_many_derived_cues): A caption track derives more than `MAX_DERIVED_CUES` cues from its words, or maps more than `MAX_DATA_WORDS` words through its clips.
+- [`model.too_many_derived_cues`](diagnostics/codes.md#modeltoo_many_derived_cues): A caption track derives more than `MAX_DERIVED_CUES` cues from its words, maps more than `MAX_DATA_WORDS` words through its clips, or brings the project's caption tracks past `MAX_PROJECT_DERIVED_WORDS` mapped words.
 - [`model.too_many_effect_resources`](diagnostics/codes.md#modeltoo_many_effect_resources): The project has more than `MAX_EFFECT_RESOURCES` effect resources.
 - [`model.too_many_inlined_nodes`](diagnostics/codes.md#modeltoo_many_inlined_nodes): The compositions draw more than `MAX_INLINED_NODES` nodes, counting each group node and composition-source media node as the nodes it draws and each time offset node as the nodes it draws again.
 - [`model.too_many_loop_passes`](diagnostics/codes.md#modeltoo_many_loop_passes): A looping clip makes more than `MAX_LOOP_PASSES` passes.

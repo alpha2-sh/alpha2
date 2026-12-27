@@ -317,6 +317,10 @@ pub fn project_limits_json() -> Value {
         ),
         ("MAX_CAPTION_FILE_CUES", json!(crate::MAX_CAPTION_FILE_CUES)),
         ("MAX_DERIVED_CUES", json!(crate::MAX_DERIVED_CUES)),
+        (
+            "MAX_PROJECT_DERIVED_WORDS",
+            json!(crate::MAX_PROJECT_DERIVED_WORDS),
+        ),
         ("MAX_FONT_FAMILY_BYTES", json!(crate::MAX_FONT_FAMILY_BYTES)),
         (
             "MAX_BLOCK_ELLIPSIS_BYTES",

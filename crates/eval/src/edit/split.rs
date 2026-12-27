@@ -1,7 +1,7 @@
 //! Cutting a clip into parts that each continue its source and time map.
 
 use alpha2_model::{
-    Clip, ClipId, DataInterpolation, DataSet, DataValues, LoopMode, Project, TimeMap,
+    Clip, ClipId, DataInterpolation, DataSamples, DataSet, DataValues, LoopMode, Project, TimeMap,
 };
 use alpha2_time::{MediaTime, TimeRange};
 use std::collections::HashSet;
@@ -43,17 +43,17 @@ fn range(start: i64, end: i64) -> Option<TimeRange> {
         .filter(|range| !range.is_empty())
 }
 
-/// `floor(value * num / den)` in wide integers.
-fn scale(value: i64, num: i64, den: i64) -> i64 {
-    i64::try_from((i128::from(value) * i128::from(num)).div_euclid(i128::from(den.max(1))))
-        .unwrap_or(i64::MAX)
+fn scale_up(value: i64, num: i64, den: i64) -> i64 {
+    let floor_of_negated =
+        (-(i128::from(value) * i128::from(num))).div_euclid(i128::from(den.max(1)));
+    i64::try_from(-floor_of_negated).unwrap_or(i64::MAX)
 }
 
 /// One part of `clip` over `window` with `time_map` and `source`, before ids and keyframes.
 fn piece(clip: &Clip, window: (i64, i64), source: (i64, i64), time_map: TimeMap) -> Option<Clip> {
     let mut part = clip.clone();
     part.timeline_range = range(window.0, window.1)?;
-    part.source_range = range(source.0, source.1)?;
+    part.source_range = range(source.0.min(source.1 - 1), source.1)?;
     part.time_map = time_map;
     Some(part)
 }
@@ -117,15 +117,15 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
     let (a, b) = window;
     match &clip.time_map {
         TimeMap::Forward => {
-            let from = s0 + scale(a - t0, span, length);
-            let to = s0 + scale(b - t0, span, length);
+            let from = s0 + scale_up(a - t0, span, length);
+            let to = s0 + scale_up(b - t0, span, length);
             piece(clip, window, (from, to), TimeMap::Forward)
                 .into_iter()
                 .collect()
         }
         TimeMap::Reverse => {
-            let from = s0 + scale(t1 - b, span, length);
-            let to = s0 + scale(t1 - a, span, length);
+            let from = s0 + scale_up(t1 - b, span, length);
+            let to = s0 + scale_up(t1 - a, span, length);
             piece(clip, window, (from, to), TimeMap::Reverse)
                 .into_iter()
                 .collect()
@@ -190,7 +190,7 @@ pub(super) fn parts(
                 });
             }
             if let Some(composition) = &mut part.composition {
-                let advanced = scale(
+                let advanced = scale_up(
                     window.0 - whole.0,
                     i64::from(composition.scale.num),
                     i64::from(composition.scale.den),
@@ -246,57 +246,95 @@ pub(super) fn moved(mut part: Clip, delta: i64) -> Clip {
     part
 }
 
+type Row = Vec<Option<f32>>;
+
+fn cut_samples(samples: &mut DataSamples, removal: &[(i64, i64)]) {
+    if samples.times.is_empty() {
+        return;
+    }
+    let new_time = |tick: i64| super::new_time(tick, removal);
+    let width = samples.values.len() / samples.times.len();
+    let channels = samples.channels.len().max(1);
+    let arity = width / channels;
+    let row = |sample: usize| &samples.values[sample * width..(sample + 1) * width];
+    let mut entries: Vec<(i64, Row)> = samples
+        .times
+        .iter()
+        .enumerate()
+        .filter_map(|(sample, time)| Some((new_time(time.ticks())?, row(sample).to_vec())))
+        .collect();
+    let held = |channel: usize, tick: i64| -> Row {
+        crate::sample_channel(samples, channel, arity, MediaTime(tick)).map_or_else(
+            || vec![None; arity],
+            |values| values.into_iter().map(Some).collect(),
+        )
+    };
+    let lost = |channel: usize, tick: i64| {
+        samples
+            .times
+            .partition_point(|time| time.ticks() <= tick)
+            .checked_sub(1)
+            .is_some_and(|sample| row(sample)[channel * arity].is_none())
+    };
+    let first_known: Vec<Option<i64>> = (0..channels)
+        .map(|channel| {
+            let known = |sample: &usize| row(*sample)[channel * arity].is_some();
+            let sample = (0..samples.times.len()).find(known)?;
+            Some(samples.times[sample].ticks())
+        })
+        .collect();
+    let linear = samples.interpolation == DataInterpolation::Linear;
+    let first = samples.times[0].ticks();
+    for &(from, to) in removal {
+        let start_removed = first_known
+            .iter()
+            .flatten()
+            .any(|known| (from..to).contains(known));
+        if ((linear && from > first) || (start_removed && from > 0))
+            && let Some(at) = new_time(from - 1)
+            && !entries.iter().any(|(tick, _)| *tick == at)
+        {
+            let row = (0..channels).flat_map(|channel| held(channel, from - 1));
+            entries.push((at, row.collect()));
+        }
+        let Some(at) = new_time(to) else { continue };
+        let row = (0..channels)
+            .flat_map(|channel| held(channel, to))
+            .collect();
+        match entries.iter_mut().find(|(tick, _)| *tick == at) {
+            Some((_, values)) if values.contains(&None) => *values = row,
+            Some(_) => {}
+            None => entries.push((at, row)),
+        }
+        if linear
+            && (0..channels).any(|channel| lost(channel, to))
+            && let Some(at) = new_time(to.saturating_add(1))
+            && !entries.iter().any(|(tick, _)| *tick == at)
+        {
+            let row = (0..channels).flat_map(|channel| {
+                if lost(channel, to) {
+                    vec![None; arity]
+                } else {
+                    held(channel, to.saturating_add(1))
+                }
+            });
+            entries.push((at, row.collect()));
+        }
+    }
+    entries.sort_by_key(|(tick, _)| *tick);
+    samples.times = entries.iter().map(|(tick, _)| MediaTime(*tick)).collect();
+    samples.values = entries.into_iter().flat_map(|(_, values)| values).collect();
+}
+
 /// A timeline-anchored set with the removed ranges cut out and later times moved left. A sample
 /// set keeps, at each cut, the value read just after it (and a linear set the value just before
-/// it), so both kept sides read as before.
+/// it, and that a channel lost there is lost again), so both kept sides read as before.
 pub(super) fn cut_data(set: &mut DataSet, removal: &[(i64, i64)]) {
-    let new_time = |tick: i64| super::new_time(tick, removal);
     match &mut set.values {
         DataValues::Points(samples)
         | DataValues::Scalars(samples)
         | DataValues::Similarity(samples) => {
-            // No sample means nothing to move or hold.
-            if samples.times.is_empty() {
-                return;
-            }
-            let width = samples.values.len() / samples.times.len();
-            let channels = samples.channels.len().max(1);
-            let arity = width / channels;
-            let mut entries: Vec<(i64, Vec<Option<f32>>)> = Vec::new();
-            for (index, time) in samples.times.iter().enumerate() {
-                if let Some(tick) = new_time(time.ticks()) {
-                    entries.push((
-                        tick,
-                        samples.values[index * width..(index + 1) * width].to_vec(),
-                    ));
-                }
-            }
-            // A linear set also keys the tick before each cut, so the line before it keeps its
-            // slope; the pair one tick apart is the step.
-            let linear = samples.interpolation == DataInterpolation::Linear;
-            let first = samples.times[0].ticks();
-            for (from, to) in removal {
-                let before = (linear && *from > first).then_some(from - 1);
-                for read in before.into_iter().chain([*to]) {
-                    let Some(at) = new_time(read) else { continue };
-                    if entries.iter().any(|(tick, _)| *tick == at) {
-                        continue;
-                    }
-                    let held = (0..channels)
-                        .flat_map(|channel| {
-                            crate::sample_channel(samples, channel, arity, MediaTime(read))
-                                .map_or_else(
-                                    || vec![None; arity],
-                                    |values| values.into_iter().map(Some).collect(),
-                                )
-                        })
-                        .collect::<Vec<_>>();
-                    entries.push((at, held));
-                }
-            }
-            entries.sort_by_key(|(tick, _)| *tick);
-            samples.times = entries.iter().map(|(tick, _)| MediaTime(*tick)).collect();
-            samples.values = entries.into_iter().flat_map(|(_, values)| values).collect();
+            cut_samples(samples, removal);
         }
         DataValues::Words(words) => {
             words.retain_mut(|word| cut_item(&mut word.start, &mut word.end, removal, false));

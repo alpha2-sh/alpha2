@@ -518,6 +518,7 @@ impl TimelineFrames<'_> {
                 .map_err(|error| HostPipelineError::new(error.to_string()))?;
             return Ok(SuppliedFrame {
                 pts: time,
+                shown_from: time,
                 width,
                 height,
                 rgba: Vec::new(),
@@ -530,6 +531,7 @@ impl TimelineFrames<'_> {
         rgba.truncate(info.buffer_size());
         Ok(SuppliedFrame {
             pts: time,
+            shown_from: time,
             width,
             height,
             rgba,
@@ -594,9 +596,11 @@ pub(crate) fn source_video_reader(
     let mut decoder = alpha2_native::NativeDecoder::open(location)
         .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
     decoder.declare_color(project.declared_video_color(id));
+    let slack = decoder.presentation_slack();
     Ok(alpha2_host_pipeline::extract::VideoReader::new(
         decoder,
         id.clone(),
+        slack,
         cancel.clone(),
     ))
 }

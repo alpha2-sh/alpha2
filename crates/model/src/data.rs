@@ -178,7 +178,8 @@ pub struct DataSamples {
     pub interpolation: DataInterpolation,
     /// Channel names, unique; empty for `similarity`.
     pub channels: Vec<String>,
-    /// Sample times in ticks on the anchor's clock, strictly ascending.
+    /// Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is read
+    /// from its time on, so one taken from a frame starts when that frame is first shown.
     pub times: Vec<MediaTime>,
     /// The values, as described on the type.
     pub values: Vec<Option<f32>>,
@@ -390,7 +391,8 @@ enum DataSetSchema {
         /// Channel names, unique, 1 to 256 bytes each.
         #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_DATA_CHANNELS)))]
         channels: Vec<String>,
-        /// Sample times in ticks on the anchor's clock, strictly ascending.
+        /// Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+        /// read from its time on, so one taken from a frame starts when that frame is first shown.
         #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_DATA_VALUES)))]
         times: Vec<MediaTime>,
         /// `times.len() * channels.len() * 2` numbers, sample after sample, channel after channel.
@@ -414,7 +416,8 @@ enum DataSetSchema {
         /// Channel names, unique, 1 to 256 bytes each.
         #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_DATA_CHANNELS)))]
         channels: Vec<String>,
-        /// Sample times in ticks on the anchor's clock, strictly ascending.
+        /// Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+        /// read from its time on, so one taken from a frame starts when that frame is first shown.
         #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_DATA_VALUES)))]
         times: Vec<MediaTime>,
         /// `times.len() * channels.len()` numbers, sample after sample, channel after channel.
@@ -436,7 +439,8 @@ enum DataSetSchema {
         anchor: DataAnchor,
         /// How the values read between samples.
         interpolation: DataInterpolation,
-        /// Sample times in ticks on the anchor's clock, strictly ascending.
+        /// Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+        /// read from its time on, so one taken from a frame starts when that frame is first shown.
         #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_DATA_VALUES)))]
         times: Vec<MediaTime>,
         /// `times.len() * 4` numbers: `tx`, `ty`, rotation, scale per sample.

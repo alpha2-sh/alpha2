@@ -43,6 +43,7 @@ export interface WasmStepSession {
   audioSamples(): Float32Array;
   supplyYuvFrame(
     ptsTicks: bigint,
+    slackTicks: bigint,
     format: string,
     codedWidth: number,
     codedHeight: number,

@@ -13,6 +13,7 @@ mod json;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
+mod read_window;
 mod request;
 mod split;
 #[cfg(test)]
@@ -24,6 +25,7 @@ pub use json::{EditFailure, EditedJson, apply_json};
 pub use request::{
     BakeTarget, Created, CuesRemoved, DataRef, EditError, EditReport, EditRequest, Moved,
     RangeList, Ranges, RawRange, Ripple, SkipReason, Skipped, Target, TimeList, Times,
+    TransitionRemoved,
 };
 
 use crate::curves;
@@ -273,9 +275,9 @@ fn remove_ranges(
             .unwrap_or(0);
         let mut complement = Vec::new();
         let mut cursor = start;
-        for (from, to) in &removal {
+        for (from, to) in removal.iter().take_while(|(from, _)| *from < end) {
             if *from > cursor {
-                complement.push((cursor, (*from).min(end)));
+                complement.push((cursor, *from));
             }
             cursor = cursor.max(*to);
         }
@@ -370,6 +372,7 @@ fn remove_ranges(
         &shifted_tracks,
         &cut_clips,
         &renamed,
+        &mut report.transitions,
     );
     // Bus keys of every shifted track, and the master's when every track shifts.
     let end = project.extent().map_or(0, |extent| extent.end().ticks());
@@ -458,8 +461,8 @@ fn refuse_unsafe_cut(
 }
 
 /// For each clip of a transition a removed range crosses, what it also loses so the two no longer
-/// overlap. The from-clip loses what follows the first cut inside the transition, and the to-clip
-/// what precedes the last.
+/// overlap: the from-clip what follows the start of the first range inside the transition, the
+/// to-clip what precedes that range's end. Later ranges cut the to-clip as they cut any clip.
 fn crossed_transitions(
     project: &Project,
     removal: &[(i64, i64)],
@@ -479,21 +482,18 @@ fn crossed_transitions(
                 transition.timeline_range.start().ticks(),
                 transition.timeline_range.end().ticks(),
             );
-            let inside = removal
-                .iter()
-                .filter(|(from, to)| *from < end && start < *to)
-                .collect::<Vec<_>>();
-            let (Some(first), Some(last)) = (inside.first(), inside.last()) else {
+            let Some((from, to)) = removal.iter().find(|(from, to)| *from < end && start < *to)
+            else {
                 continue;
             };
             extra
                 .entry(transition.from_clip.clone())
                 .or_default()
-                .push((first.0.max(start), end));
+                .push(((*from).max(start), end));
             extra
                 .entry(transition.to_clip.clone())
                 .or_default()
-                .push((start, last.1.min(end)));
+                .push((start, (*to).min(end)));
         }
     }
     extra
@@ -742,6 +742,7 @@ fn retarget_transitions(
     shifted: &HashSet<usize>,
     cut: &HashSet<&ClipId>,
     renamed: &Parts,
+    dropped: &mut Vec<TransitionRemoved>,
 ) -> Vec<Vec<TimeRange>> {
     let mut spans = Vec::with_capacity(edited.timeline.tracks.len());
     for (position, track) in edited.timeline.tracks.iter_mut().enumerate() {
@@ -750,6 +751,11 @@ fn retarget_transitions(
         let mut old = Vec::with_capacity(before.len());
         for transition in before {
             let range = transition.timeline_range;
+            let removed = || TransitionRemoved {
+                track: original.timeline.tracks[position].id.clone(),
+                from: transition.from_clip.clone(),
+                to: transition.to_clip.clone(),
+            };
             let crosses = removal
                 .iter()
                 .any(|(from, to)| *from < range.end().ticks() && range.start().ticks() < *to);
@@ -758,6 +764,7 @@ fn retarget_transitions(
                     || cut.contains(&transition.from_clip)
                     || cut.contains(&transition.to_clip))
             {
+                dropped.push(removed());
                 continue;
             }
             let owner = |clip: &ClipId| {
@@ -775,6 +782,7 @@ fn retarget_transitions(
             };
             let (Some(from), Some(to)) = (owner(&transition.from_clip), owner(&transition.to_clip))
             else {
+                dropped.push(removed());
                 continue;
             };
             let delta = if shifted.contains(&position) {
@@ -1137,6 +1145,7 @@ fn split_at(
         &HashSet::new(),
         &HashSet::new(),
         &renamed,
+        &mut report.transitions,
     );
     retarget_clip_references(&mut edited, project, &renamed, &transition_spans)?;
     Ok((edited, report))

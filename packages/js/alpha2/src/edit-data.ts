@@ -117,6 +117,35 @@ function heldAt(set: SampleSet, time: number): (number | null)[] {
   return held;
 }
 
+function firstKnown(set: SampleSet): number[] {
+  const arity = arityOf(set);
+  const channels = channelCount(set);
+  return Array.from({ length: channels }, (_, channel) =>
+    set.times.findIndex(
+      (_, index) => set.values[(index * channels + channel) * arity] !== null,
+    ),
+  ).flatMap((index) => (index < 0 ? [] : [set.times[index]]));
+}
+
+function lostAfter(
+  set: SampleSet,
+  time: number,
+): (number | null)[] | undefined {
+  const arity = arityOf(set);
+  const channels = channelCount(set);
+  let sample = set.times.length - 1;
+  while (sample >= 0 && set.times[sample] > time) sample -= 1;
+  if (sample < 0) return undefined;
+  const lost = Array.from(
+    { length: channels },
+    (_, channel) => set.values[(sample * channels + channel) * arity] === null,
+  );
+  if (!lost.includes(true)) return undefined;
+  return heldAt(set, time + 1).map((value, index) =>
+    lost[Math.floor(index / arity)] ? null : value,
+  );
+}
+
 /** `set` with samples `entries` as `[tick, values]`, sorted by tick. */
 function withSamples(
   set: SampleSet,
@@ -170,8 +199,8 @@ function byEdges<T extends { readonly start: number; readonly end: number }>(
 
 /**
  * A timeline-anchored set with `removal` cut out and later times moved left; a sample set keeps
- * the value read just after each cut, and a linear one also the value just before it (mirrors
- * `split::cut_data`).
+ * the value read just after each cut, and a linear one also the value just before it and that a
+ * channel lost there is lost again (mirrors `split::cut_data`).
  */
 export function cutData(set: DataSet, removal: Removal): DataSet {
   if (set.kind === "words" || set.kind === "intervals") {
@@ -190,19 +219,26 @@ export function cutData(set: DataSet, removal: Removal): DataSet {
       : { ...set, intervals: cut(set.intervals) };
   }
   if (!set.times.length) return set;
-  const entries = samplesOf(set, (tick) => newTime(tick, removal));
-  const ticks = new Set(entries.map(([tick]) => tick));
+  const entries = new Map(samplesOf(set, (tick) => newTime(tick, removal)));
   const linear = set.interpolation === "linear";
+  const known = firstKnown(set);
   for (const [from, to] of removal) {
-    const reads = linear && from - 1 >= set.times[0] ? [from - 1, to] : [to];
-    for (const read of reads) {
-      const at = newTime(read, removal);
-      if (at === undefined || ticks.has(at)) continue;
-      ticks.add(at);
-      entries.push([at, heldAt(set, read)]);
+    const startRemoved = known.some((tick) => from <= tick && tick < to);
+    if ((linear && from > set.times[0]) || (startRemoved && from > 0)) {
+      const at = newTime(from - 1, removal);
+      if (at !== undefined && !entries.has(at))
+        entries.set(at, heldAt(set, from - 1));
     }
+    const at = newTime(to, removal);
+    if (at === undefined) continue;
+    if (entries.get(at)?.includes(null) ?? true)
+      entries.set(at, heldAt(set, to));
+    const next = newTime(to + 1, removal);
+    const lost = linear ? lostAfter(set, to) : undefined;
+    if (lost && next !== undefined && !entries.has(next))
+      entries.set(next, lost);
   }
-  return withSamples(set, entries);
+  return withSamples(set, [...entries]);
 }
 
 /**
@@ -236,6 +272,10 @@ export function openData(set: DataSet, pivot: number, delta: number): DataSet {
     const ticks = new Set(entries.map(([tick]) => tick));
     for (const at of [pivot, pivot + delta])
       if (!ticks.has(at)) entries.push([at, held]);
+    const next = pivot + delta + 1;
+    const lost =
+      set.interpolation === "linear" ? lostAfter(set, pivot) : undefined;
+    if (lost && !ticks.has(next)) entries.push([next, lost]);
   }
   return withSamples(set, entries);
 }

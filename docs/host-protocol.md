@@ -355,15 +355,15 @@ Applies one structural edit to a project without a GPU or media reads (same as `
 
 ### Edit semantics
 
-- **Preservation**: kept moments render identically for clip video/audio, clip keyframes, captions, timeline-anchored data, and track/master automation. Split clips preserve source offsets and time curves (retaining relevant keyframes); timeline keyframes and data cut and shift; captions trim; transitions move with keyed parameters or are dropped if their cut is removed.
-- **`split_at` vs `remove_ranges`**: track mattes and `via` read-through bindings follow their cut clip part when unambiguous. `split_at` skips cuts inside transitions/fades, loop parts starting inside a transition, or unsynchronized matte/read-through cuts (listed in `report.skipped`). `remove_ranges` refuses those situations instead. Negative `padding` widens ranges (clamped at tick `0`).
+- **Preservation**: kept moments render identically for clip video/audio, clip keyframes, captions, timeline-anchored data, and track/master automation. Split clips preserve source offsets and time curves (retaining relevant keyframes); timeline keyframes and data cut and shift; captions trim; transitions move with keyed parameters or are dropped if a removed range crosses them, and their clips then change over at the first such range.
+- **`split_at` vs `remove_ranges`**: track mattes and `via` read-through bindings follow their cut clip part when unambiguous. `split_at` skips cuts inside transitions/fades, loop parts starting inside a transition, or unsynchronized matte/read-through cuts (listed in `report.skipped`). `remove_ranges` drops a transition a removed range crosses (listed in `report.transitions`) and refuses the other situations instead. Negative `padding` widens ranges (clamped at tick `0`).
 - **Ripple automation**: preserves track, bus, and master curve shapes by keying both sides of each cut, subdividing `cubic_bezier`/`value_bezier` (converting flat-ended `cubic_bezier` segments to `value_bezier`), and expanding `steps`/`points` as needed. Repeating `before`/`after` (and affected `linear` extrapolation) is materialized over the old timeline and switched to `hold`. Generated keys stay in property bounds with boundary crossings keyed; exceeding `MAX_KEYFRAMES` fails with `result_too_large`.
 - **`bake`**: clamps baked values to property bounds (keying linear boundary crossings). Mask paths following per-vertex `points` channels bake to straight-vertex path keyframes. Linear source-anchored sets read through a clip preserve interpolation toward the next sample across clip ends, loop passes, and reversed frames.
 - **Current limitations**: parts of reversed clips with edges off the frame grid, and audio at loop wraps turned into part boundaries (the 5 ms wrap fade is not kept), are not sample-exact.
 
 ### Result and refusals
 
-Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`), and when an operation removed caption cues, `cues` (`{track, removed}`, ascending indexes into the track's old cue list). Validation failure on the output is `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
+Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`), when an operation removed caption cues, `cues` (`{track, removed}`, ascending indexes into the track's old cue list), and when it dropped transitions, `transitions` (`{track, from, to}`, the old clip ids). Validation failure on the output is `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
 
 | `details.refusal` | Meaning |
 | --- | --- |
@@ -375,8 +375,10 @@ Returns `{projectJson, report}` where `projectJson` is canonical project JSON an
 | `unbounded_parameter` | Baking a host effect parameter whose bounds only the renderer knows |
 | `no_single_reader` | Baking a composition value read via its clip node when clip count != 1 |
 | `matte_source`, `read_through` | Cut that no single part of a matte source or `via` clip can follow |
-| `in_transition`, `in_fade` | Removed range edge (or loop part boundary) inside a clip transition or fade |
-| `too_many_clips`, `too_many_cues` | Caption bake exceeds limits (> 4,096 cues on a track, or > 65,536 cues / 200,000 mapped words) |
+| `in_transition` | Loop part boundary the removal makes inside a clip transition (a removed range that crosses a transition drops it) |
+| `in_fade` | Removed range edge, or loop part boundary the removal makes, inside a clip fade |
+| `too_many_clips` | The result holds more clips on a track than a track holds (4,096) |
+| `too_many_cues` | Caption bake exceeds limits (> 4,096 cues on a track, or > 65,536 cues / 200,000 mapped words) |
 | `result_too_large` | Output exceeds 64 MiB project limit, or ripple automation or a baked property exceeds `MAX_KEYFRAMES` |
 
 ## `diagnose`

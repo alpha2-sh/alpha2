@@ -5,7 +5,7 @@ use super::{
 };
 use crate::animation::{motion_segments, screen_aspect};
 use alpha2_geometry::kurbo::{PathSeg, Vec2 as Vector};
-use alpha2_geometry::spatial::{along_path, cut_along, segment_fractions};
+use alpha2_geometry::spatial::{PathMeasure, cut_along};
 use alpha2_model::{
     Animated, AnimatedPoint, EasingPoint, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
     MotionPath, PointKeyframe, Vec2,
@@ -14,19 +14,14 @@ use alpha2_time::{MediaTime, TimeRange};
 use std::collections::BTreeMap;
 
 struct Geometry {
-    segments: Vec<PathSeg>,
-    closed: bool,
+    path: PathMeasure,
     fractions: Vec<f64>,
     aspect: f64,
 }
 
 impl Geometry {
     fn point(&self, distance: f64) -> Vec2 {
-        self.model(
-            along_path(&self.segments, self.closed, distance)
-                .0
-                .to_vec2(),
-        )
+        self.model(self.path.at(distance).0.to_vec2())
     }
 
     fn model(&self, vector: Vector) -> Vec2 {
@@ -35,7 +30,7 @@ impl Geometry {
 
     fn thresholds(&self, low: f64, high: f64) -> Result<Vec<f64>, CurveError> {
         let mut thresholds = Vec::new();
-        if self.closed {
+        if self.path.closed() {
             let Some((_, starts)) = self.fractions.split_last() else {
                 return Ok(thresholds);
             };
@@ -61,7 +56,7 @@ impl Geometry {
     }
 
     fn on_path(&self, from: f64, to: f64) -> (f64, f64) {
-        if self.closed {
+        if self.path.closed() {
             let turn = f64::midpoint(from, to).floor();
             (from - turn, to - turn)
         } else {
@@ -79,7 +74,7 @@ impl Geometry {
         else {
             return (Vec2::default(), Vec2::default());
         };
-        let PathSeg::Cubic(cubic) = self.segments[index] else {
+        let PathSeg::Cubic(cubic) = self.path.segments()[index] else {
             return (Vec2::default(), Vec2::default());
         };
         if cubic.p1 == cubic.p0 && cubic.p2 == cubic.p3 {
@@ -257,10 +252,10 @@ pub fn path_to_keys(
 ) -> Result<AnimatedPoint, CurveError> {
     let aspect = screen_aspect(aspect);
     let (segments, closed) = motion_segments(motion, aspect);
+    let path = PathMeasure::new(segments, closed);
     let geometry = Geometry {
-        fractions: segment_fractions(&segments),
-        segments,
-        closed,
+        fractions: path.segment_fractions(),
+        path,
         aspect,
     };
     let mut distance = motion.distance.clone();
@@ -318,9 +313,7 @@ pub fn path_to_keys(
         .collect();
     for (index, pair) in keyframes.windows(2).enumerate() {
         let interpolation = timing(&pair[0], &pair[1]);
-        if keys[index].value == keys[index + 1].value
-            || matches!(interpolation, Interpolation::Hold)
-        {
+        if matches!(interpolation, Interpolation::Hold) {
             continue;
         }
         let (leave, arrive) = geometry.handles_between(along[index], along[index + 1]);

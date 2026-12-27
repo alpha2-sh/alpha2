@@ -304,6 +304,9 @@ MAX_PITCH_CENTS = 2400
 MAX_POLYSTAR_POINTS = 100
 """Mirrors `alpha2_model::MAX_POLYSTAR_POINTS`."""
 
+MAX_PROJECT_DERIVED_WORDS = 400000
+"""Mirrors `alpha2_model::MAX_PROJECT_DERIVED_WORDS`."""
+
 MAX_PROJECT_JSON_BYTES = 67108864
 """Mirrors `alpha2_model::MAX_PROJECT_JSON_BYTES`."""
 
@@ -1665,7 +1668,9 @@ class DataSetPoints(TypedDict):
     Default: `null`.
     """
     times: list[MediaTime]
-    """Sample times in ticks on the anchor's clock, strictly ascending."""
+    """Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+    read from its time on, so one taken from a frame starts when that frame is first shown.
+    """
     values: list[float | None]
     """`times.len() * channels.len() * 2` numbers, sample after sample, channel after channel."""
 
@@ -1693,7 +1698,9 @@ class DataSetScalars(TypedDict):
     Default: `null`.
     """
     times: list[MediaTime]
-    """Sample times in ticks on the anchor's clock, strictly ascending."""
+    """Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+    read from its time on, so one taken from a frame starts when that frame is first shown.
+    """
     values: list[float | None]
     """`times.len() * channels.len()` numbers, sample after sample, channel after channel."""
 
@@ -1721,7 +1728,9 @@ class DataSetSimilarity(TypedDict):
     Default: `null`.
     """
     times: list[MediaTime]
-    """Sample times in ticks on the anchor's clock, strictly ascending."""
+    """Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+    read from its time on, so one taken from a frame starts when that frame is first shown.
+    """
     values: list[float | None]
     """`times.len() * 4` numbers: `tx`, `ty`, rotation, scale per sample."""
 

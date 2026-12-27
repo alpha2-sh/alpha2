@@ -295,6 +295,7 @@ impl TimelineFrames {
                         let (time, size, pixels) = frame?;
                         let frame = SuppliedFrame {
                             pts: time,
+                            shown_from: time,
                             width: size.width,
                             height: size.height,
                             rgba: alpha2_host_media::tools::unpremultiplied(pixels),
@@ -340,6 +341,7 @@ impl TimelineFrames {
         match self.frames.recv() {
             Ok(Ok(mut frame)) => {
                 frame.pts = time;
+                frame.shown_from = time;
                 Ok(frame)
             }
             Ok(Err(error)) => Err(error.to_string()),
@@ -478,7 +480,8 @@ pub(crate) fn open_supplier<'a>(
                 ..StreamOptions::default()
             };
             let stream = VideoStream::open_file(&path(id)?, backends, options)?;
-            Some(VideoReader::new(stream, id.clone(), cancel.clone()))
+            let slack = stream.presentation_slack();
+            Some(VideoReader::new(stream, id.clone(), slack, cancel.clone()))
         }
         (Some(_), InputSpec::Video { .. }, None) => {
             return Err(Alpha2Error::Unsupported {

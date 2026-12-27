@@ -243,6 +243,7 @@ fn validates_matte_dimensions_max_size_and_monotonic_delivered_times() {
         session
             .supply_video(SuppliedFrame {
                 pts: time,
+                shown_from: time,
                 width: 64,
                 height: 64,
                 rgba: vec![255; 64 * 64 * 4],
@@ -339,6 +340,7 @@ fn refuses_odd_matte_dimensions_and_accepts_even_4x4() {
     session
         .supply_video(SuppliedFrame {
             pts: time,
+            shown_from: time,
             width: 64,
             height: 64,
             rgba: vec![255; 64 * 64 * 4],
@@ -599,6 +601,7 @@ fn finish_fails_empty_requested_matte_output() {
     session
         .supply_video(SuppliedFrame {
             pts: time,
+            shown_from: time,
             width: 64,
             height: 64,
             rgba: vec![255; 64 * 64 * 4],
@@ -648,6 +651,7 @@ fn check_emit_validates_metadata_without_payload() {
     session
         .supply_video(SuppliedFrame {
             pts: time,
+            shown_from: time,
             width: 64,
             height: 64,
             rgba: vec![0; 64 * 64 * 4],

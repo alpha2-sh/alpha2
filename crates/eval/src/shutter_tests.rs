@@ -200,3 +200,87 @@ fn shutter_samples_read_keyframes_and_data_at_their_own_times() {
     );
     assert!(followed[0] > 10.0 && followed[7] < 10.5, "{followed:?}");
 }
+
+fn on_a_zigzag(document: &mut Value) {
+    let vertices: Vec<Value> = (0..=255_u8)
+        .map(|index| {
+            let side = if index % 2 == 0 { 0.4 } else { 0.6 };
+            json!({ "point": { "x": f64::from(index) / 255.0, "y": side },
+                    "in_tangent": { "x": -0.001, "y": 0.0 }, "out_tangent": { "x": 0.001, "y": 0.0 } })
+        })
+        .collect();
+    document["settings"]["shutter"] = json!({ "angle_degrees": 180, "samples": 64 });
+    document["timeline"]["tracks"][0]["clips"][0]["visual"] = json!({
+        "orient": "path",
+        "position": { "mode": "path",
+            "path": { "subpaths": [{ "closed": false, "vertices": vertices }] },
+            "distance": { "mode": "keyframes", "keyframes": [
+                { "time": 0, "value": 0.0, "interpolation": { "type": "linear" } },
+                { "time": 240_000, "value": 1.0, "interpolation": { "type": "linear" } }] } } });
+}
+
+fn measures_made(action: impl FnOnce()) -> usize {
+    let count = || crate::path_measures::MEASURED.with(std::cell::Cell::get);
+    let before = count();
+    action();
+    count() - before
+}
+
+#[test]
+fn a_shutter_measures_a_path_once() {
+    let project = project(on_a_zigzag);
+    let visual = &project.timeline.tracks[0].clips[0].visual;
+    let shutter = FrameShutter::new(project.settings.shutter, project.settings.frame_rate);
+    let time = MediaTime(60_000);
+    let aspect = 16.0 / 9.0;
+    let context = crate::SampleContext::NONE;
+    let mut samples = Vec::new();
+    let made = measures_made(|| {
+        sample_shutter(visual, &shutter, time, 64, aspect, &context, &mut samples);
+    });
+    assert_eq!((samples.len(), made), (64, 1));
+    for (index, sample) in (0..).zip(&samples) {
+        let at = shutter.sample_time(time, index, 64);
+        assert_eq!(sample, &sample_visual(visual, at, aspect, &context));
+    }
+}
+
+#[test]
+fn an_index_measures_a_path_once_for_all_its_frames() {
+    let project = project(on_a_zigzag);
+    let index = ActiveIndex::build(&project).expect("index");
+    let mut shown = Vec::new();
+    let made = measures_made(|| {
+        for frame in 0..10 {
+            let frame = evaluate(&project, &index, MediaTime(frame * 5_000)).expect("frame");
+            shown.push(frame.visual[0].visual.expect("a visual"));
+        }
+    });
+    assert_eq!(made, 1);
+    let visual = &project.timeline.tracks[0].clips[0].visual;
+    for (frame, shown) in (0..).zip(&shown) {
+        let context = crate::SampleContext::NONE;
+        let alone = sample_visual(visual, MediaTime(frame * 5_000), 1920.0 / 1080.0, &context);
+        assert_eq!(shown, &alone);
+    }
+}
+
+#[test]
+fn a_changed_path_at_the_same_place_is_measured_again() {
+    let mut project = project(on_a_zigzag);
+    let index = crate::DataIndex::new(&project);
+    let read = |project: &Project| {
+        let visual = &project.timeline.tracks[0].clips[0].visual;
+        let sample = |context| sample_visual(visual, MediaTime(60_000), 1.0, &context);
+        let kept = sample(crate::SampleContext::timeline(project, &index));
+        assert_eq!(kept, sample(crate::SampleContext::NONE));
+        kept
+    };
+    let before = read(&project);
+    let visual = &mut project.timeline.tracks[0].clips[0].visual;
+    let alpha2_model::AnimatedPoint::Path(motion) = &mut visual.position else {
+        panic!("a path");
+    };
+    motion.path.subpaths[0].vertices.truncate(9);
+    assert_ne!(read(&project), before);
+}

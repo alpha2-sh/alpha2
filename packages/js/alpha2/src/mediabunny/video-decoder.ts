@@ -19,9 +19,7 @@ import {
   type BrowserVideoDecoderOptions,
   type DecoderRefillRequest,
   microsecondsToTicks,
-  presentationSlackTicks,
   readVideoOrientation,
-  roundingQuantum,
   validateStallTimeout,
   type VideoOrientation,
 } from "../media.js";
@@ -29,9 +27,9 @@ import { mediaSource } from "../media-source.js";
 import { streamChromaSiting, videoTrackFacts } from "./probe.js";
 import {
   DEFAULT_STALL_TIMEOUT_MS,
-  firstPacketTimes,
   type MediabunnyInput,
   TICKS_PER_SECOND,
+  trackPresentationSlack,
 } from "./shared.js";
 
 // Up to 2 s ahead decodes forward instead of seeking; also the longest step of a backward run.
@@ -942,18 +940,6 @@ class ReverseFrameWindow {
     for (const entry of this.#entries.splice(0)) entry.frame.close();
     this.#bytes = 0;
   }
-}
-
-async function trackPresentationSlack(
-  track: InputVideoTrack,
-  packets: EncodedPacketSink,
-): Promise<bigint> {
-  const first = await firstPacketTimes(track, packets);
-  if (first === undefined) return presentationSlackTicks();
-  return presentationSlackTicks(
-    first.resolution,
-    roundingQuantum(first.timestamps),
-  );
 }
 
 /** A planar frame whose planes the browser would not copy out, even after retries. */

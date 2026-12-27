@@ -6,7 +6,7 @@ use super::*;
 
 impl VideoDecoder for NativeDecoder {
     fn presentation_slack(&self) -> MediaTime {
-        self.presentation_deadline(MediaTime::ZERO)
+        Self::presentation_slack(self)
     }
 }
 
