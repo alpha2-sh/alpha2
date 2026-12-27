@@ -356,6 +356,49 @@ fn a_cff2_font_of_many_dictionaries_is_refused_before_it_is_opened() {
     assert!(refused.contains("256 font dictionaries"), "{refused}");
 }
 
+#[test]
+fn a_table_directory_out_of_order_hides_no_glyph_from_the_checks() {
+    let hostile = |name: &str| std::fs::read(format!("../../tests/fonts/{name}")).expect("reads");
+    for (name, reason) in [
+        ("Alpha2HostileComposite.ttf", "composite glyph"),
+        ("Alpha2HostilePaint.ttf", "painting"),
+        ("Alpha2HostileCharstring.otf", "65536 steps"),
+    ] {
+        let sorted = hostile(name);
+        let tables = usize::from(u16::from_be_bytes([sorted[4], sorted[5]]));
+        let directory = 12..12 + 16 * tables;
+        for first in 0..tables {
+            let mut font = sorted.clone();
+            font[directory.clone()].rotate_left(16 * first);
+            assert!(refusal(&font).contains(reason), "{name} from table {first}");
+        }
+    }
+}
+
+#[test]
+fn of_two_tables_with_one_tag_the_parsers_is_checked() {
+    let doubling = |levels: u16| {
+        let mut glyphs = vec![Vec::new()];
+        glyphs.extend((0..levels).map(|level| composite(&[level + 2; 2])));
+        glyphs.push(Vec::new());
+        glyphs
+    };
+    let deep = doubling(30).concat();
+    let mut font = glyf_font(&doubling(30), 800, vec![(*b"glyg", vec![0; deep.len()])]);
+    let record = |font: &[u8], tag: &[u8]| {
+        (12..)
+            .step_by(16)
+            .find(|&at| &font[at..at + 4] == tag)
+            .expect("a table")
+    };
+    let (real, other) = (record(&font, b"glyf"), record(&font, b"glyg"));
+    font[other..other + 4].copy_from_slice(b"glyf");
+    check_font(&font, 0).expect("the last one holds no composite");
+    let (first, last) = font.split_at_mut(other);
+    first[real..real + 16].swap_with_slice(&mut last[..16]);
+    assert!(refusal(&font).contains("131072 points"));
+}
+
 /// Set `ALPHA2_FONT_DIRS` to folders separated by `:` to check others than the system's.
 #[test]
 #[ignore = "reads every installed font"]
