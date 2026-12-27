@@ -27,7 +27,7 @@ Every provider refuses a source past a limit with a typed error before it does t
 | SVG | a paint server, mask, clip path, filter or template that refers to itself, also from an element that paints nothing, or a `use` that copies itself through another element | `Malformed` |
 | SVG | 4,000,000 drawn nodes; coordinates within 262,144 px of what they are drawn onto (2^25 along an axis, 2^30 for layers and filter regions) | `Budget` |
 | Lottie | 16 MiB animation; a dotLottie package of 256 MiB, 1,024 files and a 1 MiB directory | `Budget` |
-| Lottie | 100,000 draws, 512 offscreen layers, 64 levels, 1,000 repeater copies and polystar points; nested layers holding at most 2^28 pixels at the size drawn | `Budget` |
+| Lottie | 100,000 draws, 512 offscreen layers, 64 levels, 1,000 repeater copies and polystar points; nested layers holding at most 2^28 pixels at the size drawn; one frame counts the layers shown at it, a precomposition its own worst frame | `Budget` |
 | Lottie | 2,000,000 layer transform evaluations per frame (each layer counts its parent chain again) | `Budget` |
 | Lottie | 256 MiB of paths and color stops copied per frame: each path as it is evaluated, each trim's paths four times with those of the layer before it, each gradient's stops for every draw and repeater copy; a trimmed path 10^9 units large | `Budget` |
 | Lottie | gradients whose import takes more than 2^24 steps (each color stop against each alpha stop, per value and keyframe) | `Budget` |

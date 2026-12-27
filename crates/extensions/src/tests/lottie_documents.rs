@@ -1406,3 +1406,86 @@ fn a_trim_of_an_unmeasurable_path_is_refused() {
     lottie_timed(trimmed(1e6), (0, 0)).expect("opens");
     lottie_refused_for(trimmed(1e15), "a Lottie trim measures a path larger than");
 }
+
+#[cfg(feature = "lottie")]
+fn lottie_solid(frames: &serde_json::Value) -> serde_json::Value {
+    let mut layer = serde_json::json!({
+        "ddd": 0, "ty": 1, "nm": "solid", "sr": 1, "sw": 1920, "sh": 1080, "sc": "#ff0000",
+        "ks": super::hostile::lottie_transform(), "st": 0, "bm": 0,
+        "ip": frames[0], "op": frames[1],
+    });
+    if let Some(matte) = frames.get(2) {
+        layer[matte.as_str().expect("key")] = serde_json::json!(1);
+    }
+    layer
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_scenes(scenes: usize, solids: usize) -> Vec<serde_json::Value> {
+    let length = 30 / scenes;
+    (0..scenes)
+        .flat_map(|scene| {
+            let frames = serde_json::json!([scene * length, (scene + 1) * length]);
+            std::iter::repeat_n(lottie_solid(&frames), solids)
+        })
+        .collect()
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn layers_that_are_never_shown_together_do_not_add_up() {
+    use super::hostile::{lottie_root, lottie_transform};
+    let inside = |layers: &[serde_json::Value]| {
+        let instance = serde_json::json!({"ddd": 0, "ind": 1, "ty": 0, "refId": "c", "sr": 1,
+            "w": 1920, "h": 1080, "ks": lottie_transform(), "ip": 0, "op": 30, "st": 0});
+        lottie_root(
+            &[instance],
+            &[serde_json::json!({"id": "c", "layers": layers})],
+        )
+    };
+    let (spread, together) = (lottie_scenes(10, 30), lottie_scenes(1, 300));
+    for file in [lottie_root(&spread, &[]), inside(&spread)] {
+        lottie_opened(file).expect("opens");
+    }
+    for file in [lottie_root(&together, &[]), inside(&together)] {
+        lottie_refused_for(file, "paints more than");
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_matte_is_charged_while_its_layer_is_shown() {
+    use super::hostile::lottie_root;
+    let pairs = |scenes: usize| {
+        let length = 30 / scenes;
+        let layers: Vec<_> = (0..scenes)
+            .flat_map(|scene| {
+                let (from, to) = (scene * length, (scene + 1) * length);
+                let matte = lottie_solid(&serde_json::json!([0, 30, "td"]));
+                let matted = lottie_solid(&serde_json::json!([from, to, "tt"]));
+                std::iter::repeat_n([matte, matted], 150 / scenes)
+            })
+            .flatten()
+            .collect();
+        lottie_root(&layers, &[])
+    };
+    lottie_opened(pairs(10)).expect("opens");
+    lottie_refused_for(pairs(1), "paints more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn the_layer_named_as_the_dearest_is_shown_at_the_worst_frame() {
+    use super::hostile::lottie_root;
+    let mut layers = vec![lottie_solid(&serde_json::json!([0, 10]))];
+    layers.extend(std::iter::repeat_n(
+        lottie_solid(&serde_json::json!([10, 30])),
+        300,
+    ));
+    let Err(ExtensionError::Budget(message)) = lottie_opened(lottie_root(&layers, &[])) else {
+        panic!("opens");
+    };
+    assert!(!message.contains("/layers/0)"), "{message}");
+    layers.truncate(200);
+    lottie_opened(lottie_root(&layers, &[])).expect("opens");
+}

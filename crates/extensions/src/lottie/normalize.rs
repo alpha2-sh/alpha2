@@ -357,6 +357,17 @@ impl Cost {
             paint: self.paint.then(other.paint),
         }
     }
+
+    fn most(self, other: Self) -> Self {
+        Self {
+            drawn: self.drawn.max(other.drawn),
+            transforms: self.transforms.max(other.transforms),
+            offscreen: self.offscreen.max(other.offscreen),
+            depth: self.depth.max(other.depth),
+            elements: self.elements.max(other.elements),
+            paint: self.paint.most(other.paint),
+        }
+    }
 }
 
 /// Fill and stroke coverage, in root-composition canvases.
@@ -398,6 +409,13 @@ impl Draws {
         Self {
             count: self.count + other.count,
             area: self.area + other.area,
+        }
+    }
+
+    fn most(self, other: Self) -> Self {
+        Self {
+            count: self.count.max(other.count),
+            area: self.area.max(other.area),
         }
     }
 
@@ -446,6 +464,15 @@ impl Paint {
             small: self.small.then(other.small),
             geometry: self.geometry + other.geometry,
             stops: self.stops + other.stops,
+        }
+    }
+
+    fn most(self, other: Self) -> Self {
+        Self {
+            large: self.large.most(other.large),
+            small: self.small.most(other.small),
+            geometry: self.geometry.max(other.geometry),
+            stops: self.stops.max(other.stops),
         }
     }
 
@@ -603,6 +630,7 @@ impl Scale {
 #[derive(Default)]
 struct LayerInfo {
     path: String,
+    shown: Shown,
     /// The layer, masks, shapes, and styles; depth is the most repeaters any shape is copied by.
     own: Cost,
     /// Each an offscreen layer held while the content draws.
@@ -621,6 +649,34 @@ struct LayerInfo {
 impl Default for Scale {
     fn default() -> Self {
         Self::NONE
+    }
+}
+
+/// velato draws a layer from `ip` up to, not including, `op`.
+#[derive(Clone, Copy)]
+struct Shown {
+    from: f64,
+    to: f64,
+}
+
+impl Shown {
+    const ALWAYS: Self = Self {
+        from: f64::NEG_INFINITY,
+        to: f64::INFINITY,
+    };
+
+    fn of(layer: &Map<String, Value>) -> Self {
+        let frame = |key: &str| layer.get(key).and_then(Value::as_f64);
+        match (frame("ip"), frame("op")) {
+            (Some(from), Some(to)) => Self { from, to },
+            _ => Self::ALWAYS,
+        }
+    }
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self::ALWAYS
     }
 }
 
@@ -731,6 +787,7 @@ impl Structure<'_> {
         let Some(layer) = layer.as_object_mut() else {
             return info;
         };
+        info.shown = Shown::of(layer);
         let kind = layer.get("ty").and_then(Value::as_u64);
         if let Some(kind @ 5..) = kind {
             // velato refuses layer types past 4. A null layer draws nothing but keeps the index,
@@ -1680,12 +1737,15 @@ impl<'a> Drawing<'a> {
 
     fn finish(&self, node: Node) -> Cost {
         match node {
-            Node::Set(set) => self.sets[set]
-                .1
-                .drawn
-                .iter()
-                .map(|&layer| self.done(Node::Layer(set, layer)))
-                .fold(Cost::default(), Cost::then),
+            Node::Set(set) => {
+                let mut worst = Cost::default();
+                self.moments(set, |_, cost| worst = worst.most(cost));
+                // velato follows a layer's parents whenever they are shown themselves.
+                worst.transforms = self
+                    .drawn(set)
+                    .fold(0, |sum, (_, cost)| sum.saturating_add(cost.transforms));
+                worst
+            }
             Node::Layer(set, layer) => {
                 let info = self.layer(set, layer);
                 let matte = info.matte.map(|matte| self.done(Node::Layer(set, matte)));
@@ -1717,6 +1777,46 @@ impl<'a> Drawing<'a> {
         }
     }
 
+    fn drawn(&self, set: usize) -> impl Iterator<Item = (&'a LayerInfo, Cost)> {
+        self.sets[set].1.drawn.iter().map(move |&layer| {
+            let cost = self.done(Node::Layer(set, layer));
+            (self.layer(set, layer), cost)
+        })
+    }
+
+    fn moments(&self, set: usize, mut visit: impl FnMut(f64, Cost)) {
+        let mut sums = Sums::new(self.sets[set].1.drawn.len());
+        let mut changes = Vec::new();
+        for (at, (layer, cost)) in self.drawn(set).enumerate() {
+            let Shown { from, to } = layer.shown;
+            if from < to {
+                changes.push((from, at, cost));
+                changes.push((to, at, Cost::default()));
+            }
+        }
+        changes.sort_by(|(a, ..), (b, ..)| a.total_cmp(b));
+        for together in changes.chunk_by(|(a, ..), (b, ..)| a >= b) {
+            for &(_, at, cost) in together {
+                sums.set(at, cost);
+            }
+            visit(together[0].0, sums.all());
+        }
+    }
+
+    fn heaviest(&self, set: usize) -> &'a str {
+        let mut worst = (0.0, f64::NEG_INFINITY);
+        self.moments(set, |frame, cost| {
+            let canvases = cost.paint.canvases();
+            if canvases > worst.0 {
+                worst = (canvases, frame);
+            }
+        });
+        self.drawn(set)
+            .filter(|(layer, _)| layer.shown.from <= worst.1 && worst.1 < layer.shown.to)
+            .max_by(|(_, a), (_, b)| a.paint.canvases().total_cmp(&b.paint.canvases()))
+            .map_or(&self.sets[set].1.path, |(layer, _)| &layer.path)
+    }
+
     fn cycle(&self, node: Node) -> ExtensionError {
         ExtensionError::Malformed(match node {
             Node::Set(set) => format!(
@@ -1728,6 +1828,31 @@ impl<'a> Drawing<'a> {
                 self.layer(set, layer).path
             ),
         })
+    }
+}
+
+struct Sums {
+    tree: Vec<Cost>,
+}
+
+impl Sums {
+    fn new(costs: usize) -> Self {
+        Self {
+            tree: vec![Cost::default(); 2 * costs],
+        }
+    }
+
+    fn set(&mut self, at: usize, cost: Cost) {
+        let mut node = self.tree.len() / 2 + at;
+        self.tree[node] = cost;
+        while node > 1 {
+            node /= 2;
+            self.tree[node] = self.tree[2 * node].then(self.tree[2 * node + 1]);
+        }
+    }
+
+    fn all(&self) -> Cost {
+        self.tree.get(1).copied().unwrap_or_default()
     }
 }
 
@@ -1796,16 +1921,7 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
         )));
     }
     if paint.canvases() > MAX_DRAWING {
-        // Name the root layer that paints the most.
-        let (_, heaviest) = &sets[0];
-        let most = heaviest
-            .drawn
-            .iter()
-            .map(|&layer| (drawing.done(Node::Layer(0, layer)).paint.canvases(), layer))
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map_or(heaviest.path.as_str(), |(_, layer)| {
-                heaviest.layers[layer].path.as_str()
-            });
+        let most = drawing.heaviest(0);
         return Err(ExtensionError::Budget(format!(
             "a frame of the Lottie animation paints more than {MAX_DRAWING} times its canvas (the most at {most})"
         )));
@@ -1994,6 +2110,85 @@ mod tests {
             {"t": 9, "s": [0, 1, 0, 0, 1, 0, 0, 1]}
         ]);
         assert_eq!(colors(2, keyframes), (2, 2 * 3 + 2));
+    }
+
+    #[test]
+    fn a_layer_without_a_numeric_range_is_always_shown() {
+        for frames in [
+            serde_json::json!({"ip": 3}),
+            serde_json::json!({"ip": 3, "op": "9"}),
+        ] {
+            let shown = Shown::of(frames.as_object().expect("object"));
+            assert!(shown.from.is_infinite() && shown.to.is_infinite());
+        }
+    }
+
+    #[test]
+    fn a_layer_set_costs_what_its_worst_frame_does() {
+        let mut state = 7_u32;
+        let mut below = |bound: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % bound
+        };
+        for _ in 0..200 {
+            let layers: Vec<LayerInfo> = (0..below(12))
+                .map(|_| {
+                    let from = below(20);
+                    let to = from + below(8);
+                    let mut paint = Paint::geometry(f64::from(below(50)));
+                    paint.large.count = f64::from(below(50));
+                    LayerInfo {
+                        shown: if below(10) == 0 {
+                            Shown::ALWAYS
+                        } else {
+                            Shown {
+                                from: f64::from(from),
+                                to: f64::from(to),
+                            }
+                        },
+                        own: Cost {
+                            drawn: below(50).into(),
+                            offscreen: below(50).into(),
+                            elements: f64::from(below(50)),
+                            paint,
+                            ..Cost::default()
+                        },
+                        ..LayerInfo::default()
+                    }
+                })
+                .collect();
+            let numbers = |cost: Cost| {
+                #[allow(clippy::cast_precision_loss)]
+                [
+                    cost.drawn as f64,
+                    cost.offscreen as f64,
+                    cost.elements,
+                    cost.paint.geometry,
+                    cost.paint.large.count,
+                ]
+                .map(f64::to_bits)
+            };
+            let worst = (0..30)
+                .map(|frame| {
+                    let frame = f64::from(frame);
+                    layers
+                        .iter()
+                        .filter(|layer| layer.shown.from <= frame && frame < layer.shown.to)
+                        .fold(Cost::default(), |sum, layer| sum.then(layer.own))
+                })
+                .fold(Cost::default(), Cost::most);
+            let set = LayerSet {
+                path: String::new(),
+                drawn: (0..layers.len()).collect(),
+                layers,
+            };
+            let sets = [(None, set)];
+            let mut drawing = Drawing::new(&sets);
+            for (at, layer) in sets[0].1.layers.iter().enumerate() {
+                *drawing.mark(Node::Layer(0, at)) = Mark::Done(layer.own);
+            }
+            assert_eq!(numbers(drawing.finish(Node::Set(0))), numbers(worst));
+        }
     }
 
     #[test]
