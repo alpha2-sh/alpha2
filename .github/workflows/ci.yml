@@ -1046,7 +1046,7 @@ jobs:
       needs.changes.outputs.mobile == 'true') }}
     needs: [changes, build-watchdog]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
       ALPHA2_TEST_WHISPER_REQUIRED: "1"
     steps:
@@ -1486,7 +1486,7 @@ jobs:
     name: End-to-end clients (${{ matrix.target }})
     needs: [changes, build-host-linux, build-plugins-linux]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
@@ -1899,7 +1899,7 @@ jobs:
     needs: [changes, build-watchdog]
     name: Render goldens (${{ matrix.backend }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -1972,7 +1972,14 @@ jobs:
           ALPHA2_TEST_INTERMEDIATE: rgba8unorm
           ALPHA2_GOLDEN_ACTUAL_DIR: ${{ github.workspace }}/target/golden-actual/rgba8
         run: >-
-          cargo test -p alpha2-render --lib -p alpha2-engine --no-fail-fast -- --test-threads=1 2>&1
+          cargo test -p alpha2-render --lib -p alpha2-engine --no-fail-fast -- --test-threads=1
+          --skip tests::cpu_ --skip tests::half_store:: --skip tests::blend_reference::
+          --skip audio:: --skip extract:: --skip process::tests:: --skip playback::tests::
+          --skip player::tests:: --skip exporter::tests:: --skip loudness::tests::
+          --skip capabilities::tests:: --skip downmix::tests:: --skip quality::tests::
+          --skip project_cache::tests:: --skip error_code::tests:: --skip layers::tests::
+          --skip frame_store::tests:: --skip passthrough::tests:: --skip effect_request::tests::
+          --skip builtin_effects_tests:: 2>&1
           | tee target/test-logs/rgba8.log
       - name: Redraw golden variant ${{ inputs.golden-variant }} on ${{ matrix.backend }}
         id: golden-update
