@@ -2,7 +2,9 @@ import type {
   DecodedVideoFrame,
   MissingFrame,
   PresentedFrame,
+  PresentOptions,
   RenderBackend,
+  UpcomingFrame,
 } from "./player.js";
 import type { FollowingVideoFrame } from "./media.js";
 import type {
@@ -35,6 +37,7 @@ import {
 import type { EngineVideoCodec } from "./rate-control.js";
 import {
   FrameGenerationRetainer,
+  type FrameNeed,
   type FrameRetentionOptions,
   type SourceTransferStats,
 } from "./frame-supply.js";
@@ -68,7 +71,10 @@ import {
   PhysicalFrameAliases,
   type PhysicalFrameIdentity,
 } from "./physical-frames.js";
+import { MAX_PLAYBACK_STEP_TICKS, upcomingNeeds } from "./upcoming-needs.js";
 import { withinActiveTime } from "./active-clock.js";
+
+const LOOK_AHEAD_INTERVAL_TICKS = 30_000n;
 
 /** A request to the render worker. The worker handles requests serially and echoes each `id`. */
 export type RenderWorkerRequest =
@@ -96,6 +102,7 @@ export type RenderWorkerRequest =
       readonly id: number;
       readonly type: "present";
       readonly timeTicks: bigint;
+      readonly aheadTicks?: bigint;
     }
   | { readonly id: number; readonly type: "reset" }
   | {
@@ -156,7 +163,7 @@ export { Alpha2WasmError, type SerializedAlpha2Error } from "./worker-error.js";
 export interface RenderWorkerHost {
   /** Takes ownership of `frame.frame`. */
   uploadVideoFrame(frame: DecodedVideoFrame): Promise<void> | void;
-  present(timeTicks: bigint): Promise<PresentedFrame>;
+  present(timeTicks: bigint, options?: PresentOptions): Promise<PresentedFrame>;
   reset(): Promise<void> | void;
   /** Renders `timeTicks` for export with chroma sited for `codec`, stamped at `outputTimeTicks`. */
   beginExport(
@@ -282,7 +289,9 @@ export function installRenderWorker(
             });
             break;
           case "present":
-            result = await requiredHost(host).present(request.timeTicks);
+            result = await requiredHost(host).present(request.timeTicks, {
+              aheadTicks: request.aheadTicks,
+            });
             break;
           case "reset":
             await requiredHost(host).reset();
@@ -443,6 +452,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
   readonly #resources: readonly EffectResourceData[];
   readonly #fonts: readonly TextFont[];
   readonly #outputSize: { readonly width: number; readonly height: number };
+  readonly #videoSources: ReadonlySet<string>;
   readonly #uploadedFrames: FrameGenerationRetainer;
   readonly #physicalFrames = new PhysicalFrameAliases();
   readonly #reductions = new Map<string, number>();
@@ -452,7 +462,13 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
   #planarCopyFrames = 0;
   #planarCopyBytes = 0;
   rendererChoice: RendererChoice;
-  #pendingUploads: FrameUploadReceipt[] = [];
+  #pendingUploads: {
+    readonly frame: string;
+    readonly receipt: FrameUploadReceipt;
+  }[] = [];
+  readonly #ahead = new Map<string, bigint>();
+  #presentedAt: bigint | undefined;
+  #searchedAt: bigint | undefined;
   readonly #planarCopies = new PlanarCopyPool();
   // `undefined` between freeing the lost binding and making a new one.
   #registry: WasmCanvasRenderer | undefined;
@@ -488,8 +504,14 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
     this.#videoConversion = videoConversion;
     const document = JSON.parse(projectJson) as {
       settings: { width: number; height: number };
+      sources?: readonly { readonly id: string; readonly kind: string }[];
     };
     this.#outputSize = document.settings;
+    this.#videoSources = new Set(
+      document.sources
+        ?.filter(({ kind }) => kind === "video")
+        .map(({ id }) => id),
+    );
     this.#registry = wasm;
     this.#uploadedFrames = new FrameGenerationRetainer((generation) => {
       this.#registry?.releaseFrameGeneration(generation);
@@ -667,8 +689,9 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         this.#planarCopyFrames += 1;
         this.#planarCopyBytes += planar.data.byteLength;
         try {
-          this.#pendingUploads.push(
-            uploadPlanarYuvFrame(
+          this.#pendingUploads.push({
+            frame: sourceFrameKey(frame.sourceId, frame.requestedTimeTicks),
+            receipt: uploadPlanarYuvFrame(
               this.#wasm,
               frame.sourceId,
               frame.requestedTimeTicks,
@@ -677,7 +700,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
               this.#outputSize.height,
               reduction,
             ),
-          );
+          });
         } finally {
           // The upload copied the planes into the engine before it returned.
           this.#planarCopies.release(planar.data);
@@ -686,8 +709,9 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         return;
       }
     }
-    this.#pendingUploads.push(
-      this.#wasm.uploadPresentedVideoFrame(
+    this.#pendingUploads.push({
+      frame: sourceFrameKey(frame.sourceId, frame.requestedTimeTicks),
+      receipt: this.#wasm.uploadPresentedVideoFrame(
         frame.sourceId,
         frame.requestedTimeTicks,
         frame.frame,
@@ -697,13 +721,16 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         mirror,
         reduction,
       ),
-    );
+    });
     this.#physicalFrames.record(identity, exact);
   }
 
   // Async to match the worker contract, though this in-process host never awaits.
   // eslint-disable-next-line @typescript-eslint/require-await
-  async present(timeTicks: bigint): Promise<PresentedFrame> {
+  async present(
+    timeTicks: bigint,
+    { aheadTicks = 0n }: PresentOptions = {},
+  ): Promise<PresentedFrame> {
     const result = JSON.parse(this.#wasm.renderAt(timeTicks)) as {
       requestedTimeTicks: number;
       // `null` until the engine has presented a frame, and after each reset.
@@ -713,7 +740,9 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
       repeated: boolean;
       unchanged: boolean;
     };
-    if (result.missingSources.length === 0) this.#retirePendingUploads();
+    const upcomingFrames = this.#upcomingFrames(timeTicks, aheadTicks);
+    if (result.missingSources.length === 0)
+      this.#retirePendingUploads(timeTicks);
     return {
       requestedTimeTicks: BigInt(result.requestedTimeTicks),
       presentedTimeTicks:
@@ -722,6 +751,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
           : BigInt(result.presentedTimeTicks),
       missingSources: result.missingSources,
       missingFrames: this.#missingFrames(result.missingFrames),
+      upcomingFrames,
       repeated: result.repeated,
       unchanged: result.unchanged,
     };
@@ -763,6 +793,8 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
 
   reset(): void {
     this.#physicalFrames.clear();
+    this.#presentedAt = undefined;
+    this.#forgetAhead();
     this.#wasm.resetPlayer();
   }
 
@@ -830,20 +862,68 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
     this.#registry = undefined;
   }
 
-  #missingFrames(frames: readonly WasmMissingFrame[]): MissingFrame[] {
+  #missingFrames(frames: readonly FrameNeed[]): MissingFrame[] {
     return frames.map((frame) => {
       this.#reductions.set(frame.sourceId, frame.reduction ?? 1);
       return missingFrame(frame);
     });
   }
 
-  #retirePendingUploads(): void {
-    this.#uploadedFrames.retire(this.#pendingUploads);
-    this.#pendingUploads = [];
+  #upcomingFrames(timeTicks: bigint, aheadTicks: bigint): UpcomingFrame[] {
+    const step = timeTicks - (this.#presentedAt ?? timeTicks);
+    this.#presentedAt = timeTicks;
+    if (step < 0n || step > MAX_PLAYBACK_STEP_TICKS) this.#forgetAhead();
+    if (
+      aheadTicks <= 0n ||
+      step <= 0n ||
+      step > MAX_PLAYBACK_STEP_TICKS ||
+      (this.#searchedAt !== undefined &&
+        timeTicks - this.#searchedAt < LOOK_AHEAD_INTERVAL_TICKS)
+    )
+      return [];
+    this.#searchedAt = timeTicks;
+    return upcomingNeeds(
+      (ticks) => JSON.parse(this.#wasm.frameNeeds(ticks)) as FrameNeed[],
+      timeTicks,
+      timeTicks + aheadTicks,
+    ).flatMap(({ timeTicks: atTicks, need }) => {
+      if (!this.#videoSources.has(need.sourceId)) return [];
+      this.#ahead.set(
+        sourceFrameKey(need.sourceId, need.mediaTimeTicks),
+        atTicks,
+      );
+      return this.#missingFrames([need]).map((frame) => ({
+        ...frame,
+        atTicks,
+      }));
+    });
+  }
+
+  #forgetAhead(): void {
+    this.#ahead.clear();
+    this.#searchedAt = undefined;
+  }
+
+  #retirePendingUploads(timeTicks?: bigint): void {
+    const waits = ({ frame }: { readonly frame: string }): boolean => {
+      const at = this.#ahead.get(frame);
+      return timeTicks !== undefined && at !== undefined && at > timeTicks;
+    };
+    this.#uploadedFrames.retire(
+      this.#pendingUploads
+        .filter((upload) => !waits(upload))
+        .map(({ receipt }) => receipt),
+    );
+    this.#pendingUploads = this.#pendingUploads.filter(waits);
+    if (timeTicks === undefined) return;
+    for (const [frame, at] of this.#ahead)
+      if (at <= timeTicks) this.#ahead.delete(frame);
   }
 
   #discardUploadedFrames(): void {
     this.#pendingUploads = [];
+    this.#presentedAt = undefined;
+    this.#forgetAhead();
     this.#uploadedFrames.discardAll();
     this.#physicalFrames.clear();
   }
@@ -870,7 +950,14 @@ function lossReportOf(host: RenderWorkerHost): GpuLossReport | undefined {
   }
 }
 
-function missingFrame(frame: WasmMissingFrame): MissingFrame {
+function sourceFrameKey(
+  sourceId: string,
+  mediaTimeTicks: bigint | string,
+): string {
+  return `${sourceId}\u0000${mediaTimeTicks}`;
+}
+
+function missingFrame(frame: FrameNeed): MissingFrame {
   return {
     clipId: frame.clipId,
     ...(frame.readerId ? { readerId: frame.readerId } : {}),
@@ -1093,10 +1180,14 @@ export class WorkerRenderBackend implements RenderBackend {
     );
   }
 
-  async present(timeTicks: bigint): Promise<PresentedFrame> {
+  async present(
+    timeTicks: bigint,
+    { aheadTicks }: PresentOptions = {},
+  ): Promise<PresentedFrame> {
     return (await this.#request({
       type: "present",
       timeTicks,
+      ...(aheadTicks === undefined ? {} : { aheadTicks }),
     })) as PresentedFrame;
   }
 

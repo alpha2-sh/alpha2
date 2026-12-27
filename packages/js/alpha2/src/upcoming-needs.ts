@@ -1,6 +1,8 @@
 import type { FrameNeed } from "./frame-supply.js";
 import { decoderConsumerId } from "./media.js";
 
+/** The longest step between two presentations that counts as playback, 0.25 s. */
+export const MAX_PLAYBACK_STEP_TICKS = 30_000n;
 /** The longest step between two reads that counts as reading on, 1/30 s. */
 const MAX_CONTINUED_STEP_TICKS = 4_000n;
 

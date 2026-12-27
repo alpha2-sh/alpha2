@@ -202,7 +202,7 @@ const visual = {
 
 - `alpha2/worker` runs the engine in a worker owning the GPU device and an `OffscreenCanvas` (`installRenderWorker`, `createWasmRenderWorkerHost`), driven from the page by `WorkerRenderBackend`.
 - The host's `renderer` option is `"auto"` (hardware WebGPU, else WebGL2, else CPU), `"gpu"` (any adapter, including software), or `"cpu"`. `WorkerRenderBackend.rendererChoice` reports the active renderer and CPU fallback reason.
-- `Alpha2Player` in `alpha2/player` serializes presentations (keeping only the latest pending request), requests missing frames, and recovers from GPU loss via `GpuRecoveryLadder` (`alpha2/gpu-recovery`): retries GPU after a first external loss, or falls back to CPU after `GPU_DEVICE_HUNG`, a repeated loss on the same frame, or a second page-level GPU loss. Provide `replaceSurface` (supplied automatically by `@alpha2-sh/react`) when recovery needs a fresh canvas.
+- `Alpha2Player` in `alpha2/player` serializes presentations (keeping only the latest pending request), requests missing frames, asks `onRefill` for the first frame of each clip that starts within `lookAheadTicks` (one second by default, 0 for none) so a cut to another file does not wait for its decoder, and recovers from GPU loss via `GpuRecoveryLadder` (`alpha2/gpu-recovery`): retries GPU after a first external loss, or falls back to CPU after `GPU_DEVICE_HUNG`, a repeated loss on the same frame, or a second page-level GPU loss. Provide `replaceSurface` (supplied automatically by `@alpha2-sh/react`) when recovery needs a fresh canvas.
 
 ## Subpaths
 

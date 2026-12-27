@@ -228,3 +228,117 @@ report({
 });
 `;
 }
+
+export function playerCutToAnotherFile() {
+  return `
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
+const { DecoderRefillCoordinator } = await import("/packages/js/alpha2/dist/media.js");
+const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { BufferTarget, canEncodeVideo, Mp4OutputFormat, Output, VideoSample, VideoSampleSource } = await import("mediabunny");
+const query = new URL(location.href).searchParams;
+const FRAME = 4000;
+const CUT = 45;
+const inPoint = Number(query.get("in") ?? 110);
+const [width, height] = (query.get("size") ?? "1280x720").split("x").map(Number);
+if (!(await canEncodeVideo("avc", { width, height, bitrate: 4_000_000 })))
+  skip("webcodecs-video", "this browser has no H.264 encoder");
+const makeFile = async (shade) => {
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+  const source = new VideoSampleSource({ codec: "avc", bitrate: 4_000_000, keyFrameInterval: 1000 });
+  output.addVideoTrack(source, { frameRate: 30 });
+  await output.start();
+  const pixels = new Uint8Array(width * height * 3 / 2).fill(128);
+  for (let index = 0; index < inPoint + CUT + 30; index += 1) {
+    pixels.fill(shade + (index % 60), 0, width * height);
+    const sample = new VideoSample(pixels, { format: "I420", codedWidth: width, codedHeight: height, timestamp: index / 30, duration: 1 / 30 });
+    await source.add(sample);
+    sample.close();
+  }
+  await output.finalize();
+  return new Blob([/** @type {ArrayBuffer} */ (output.target.buffer)]);
+};
+/** @type {Record<string, Blob>} */
+const files = { a: await makeFile(20), b: await makeFile(120) };
+let outputs = 0;
+const NativeDecoder = globalThis.VideoDecoder;
+globalThis.VideoDecoder = class extends NativeDecoder {
+  constructor(/** @type {VideoDecoderInit} */ init) {
+    super({ ...init, output: (frame) => {
+      outputs += 1;
+      init.output(frame);
+    } });
+  }
+};
+const origin = location.origin;
+const clip = (id, source, start, from) => ({
+  id, source_id: source, timeline_range: { start: start * FRAME, end: (start + CUT) * FRAME },
+  source_range: { start: from * FRAME, end: (from + CUT) * FRAME },
+});
+const play = async (second, lookAheadTicks) => {
+  const project = { schema_version: 1, id: "cut", name: "Cut",
+    settings: { width, height, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+    sources: ["a", "b"].map((id) => ({ id, locator: "fixture://" + id, kind: "video" })),
+    timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [clip("c1", "a", 0, 0), second] }] } };
+  const script = \`
+import init, { WebEffectRegistry } from "\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/js/alpha2/dist/worker.js";
+await init();
+installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, \${JSON.stringify(JSON.stringify(project))}));
+self.postMessage({ type: "test-ready" });
+\`;
+  const worker = new Worker(URL.createObjectURL(new Blob([script], { type: "text/javascript" })), { type: "module" });
+  await new Promise((resolve, reject) => {
+    worker.addEventListener("message", function ready(event) {
+      if (event.data?.type === "test-ready") { worker.removeEventListener("message", ready); resolve(undefined); }
+    });
+    worker.addEventListener("error", (event) => reject(new Error(event.message)), { once: true });
+  });
+  const asked = [];
+  const coordinator = new DecoderRefillCoordinator((id) => MediabunnyVideoDecoder.open(id, files[id]), (frame) => player.uploadVideoFrame(frame));
+  const player = new Alpha2Player(new WorkerRenderBackend(worker), {
+    lookAheadTicks,
+    onRefill: async (requests) => {
+      asked.push(...requests.map(({ consumerId }) => consumerId));
+      await Promise.all(requests.map((request) => coordinator.refill(request)));
+    },
+  });
+  const element = document.createElement("canvas");
+  element.width = width;
+  element.height = height;
+  document.body.replaceChildren(element);
+  await player.initialize(element.transferControlToOffscreen());
+  const waits = [];
+  let decodedAtCut;
+  let askedAtCut;
+  // At the files' own rate, so that what is asked ahead has the time playback gives it.
+  let due = performance.now();
+  for (let frame = 0; frame < CUT + 10; frame += 1) {
+    const wait = due - performance.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    due = Math.max(due + 1000 / 30, performance.now());
+    const before = { outputs, asked: asked.length, at: performance.now() };
+    const shown = await player.present(BigInt(frame * FRAME));
+    if (shown?.missingFrames.length !== 0) throw new Error("frame " + frame + " is not shown");
+    waits.push(performance.now() - before.at);
+    if (frame !== CUT) continue;
+    decodedAtCut = outputs - before.outputs;
+    askedAtCut = asked.slice(before.asked);
+  }
+  coordinator.close();
+  player.dispose();
+  worker.terminate();
+  const usual = waits.filter((_, frame) => frame > 0 && frame !== CUT).sort((x, y) => x - y);
+  return { cutMs: Math.round(waits[CUT]), usualMs: Math.round(usual[usual.length >> 1]), longestOtherMs: Math.round(usual.at(-1)), decodedAtCut, askedAtCut };
+};
+const other = clip("c2", "b", CUT, inPoint);
+const ahead = await play(other, undefined);
+const without = await play(other, 0);
+const more = query.has("all")
+  ? { jump: await play(clip("c2", "a", CUT, inPoint), undefined), jumpWithout: await play(clip("c2", "a", CUT, inPoint), 0),
+      split: await play(clip("c2", "a", CUT, CUT), undefined), splitWithout: await play(clip("c2", "a", CUT, CUT), 0) }
+  : {};
+report({ ok: ahead.askedAtCut.length === 0 && ahead.decodedAtCut < 30 && without.askedAtCut.length === 1 && without.decodedAtCut >= 50,
+  ahead, without, ...more });
+`;
+}

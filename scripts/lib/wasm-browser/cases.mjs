@@ -139,6 +139,7 @@ import {
   wasmMemoryBound,
 } from "./memory.mjs";
 import {
+  playerCutToAnotherFile,
   previewEveryAnimationFrame,
   previewFullResolution,
   previewUnchangedFrame,
@@ -322,6 +323,7 @@ export const cases = {
   "preview-unchanged-frame": previewUnchangedFrame,
   "preview-full-resolution": previewFullResolution,
   "preview-every-animation-frame": previewEveryAnimationFrame,
+  "player-cut-to-another-file": playerCutToAnotherFile,
   "cpu-worker-host": () => cpuWorkerHost("cpu", 640, 360),
   "cpu-worker-host-1080p": () => cpuWorkerHost("cpu", 1920, 1080),
   "renderer-auto": () => cpuWorkerHost("auto", 640, 360),
