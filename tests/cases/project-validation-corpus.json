@@ -5745,6 +5745,31 @@
     }
   },
   {
+    "name": "master-audio-null-limiter",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "shared-valid",
+      "name": "Shared valid fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      },
+      "audio": {
+        "limiter": null
+      }
+    }
+  },
+  {
     "name": "audio-buses-as-many-as-allowed-ok",
     "valid": true,
     "project": {
@@ -75229,6 +75254,115 @@
     }
   },
   {
+    "name": "caption-patch-null-keeps-the-base",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "font_size": 0.05,
+                "animator_grouping": "all",
+                "background": {
+                  "color": "#00000080",
+                  "extent": "block",
+                  "follow": "units"
+                }
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there",
+                  "style": "quiet"
+                }
+              ],
+              "styles": {
+                "quiet": {
+                  "animator_grouping": null
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "caption-patch-null-clears-the-background",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "font_size": 0.05,
+                "animator_grouping": "all",
+                "background": {
+                  "color": "#00000080",
+                  "extent": "block",
+                  "follow": "units"
+                }
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there",
+                  "style": "quiet"
+                }
+              ],
+              "styles": {
+                "quiet": {
+                  "animator_grouping": "word",
+                  "background": null
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "captions-style-name-too-long",
     "valid": false,
     "rejected_by": "model",
@@ -75380,6 +75514,86 @@
                 "style": {
                   "font_weight": 700,
                   "fill": "#ffcc00"
+                },
+                "when": "change"
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there",
+                  "speaker": "Ada"
+                },
+                {
+                  "timeline_range": {
+                    "start": 4000,
+                    "end": 8000
+                  },
+                  "text": [
+                    {
+                      "text": "and ",
+                      "time": {
+                        "start": 0,
+                        "end": 2000
+                      }
+                    },
+                    {
+                      "text": "again",
+                      "time": {
+                        "start": 2000,
+                        "end": 4000
+                      }
+                    }
+                  ],
+                  "speaker": "Ada"
+                },
+                {
+                  "timeline_range": {
+                    "start": 8000,
+                    "end": 12000
+                  },
+                  "text": "no one"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "caption-speaker-label-null-fields",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "speaker_label": {
+                "placement": "line",
+                "text": "[{speaker}]",
+                "style": {
+                  "font_weight": null,
+                  "fill": null,
+                  "strokes": null
                 },
                 "when": "change"
               },
@@ -103472,6 +103686,81 @@
     }
   },
   {
+    "name": "text-run-style-null-fields",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "Big ",
+                "style": {
+                  "font_scale": null,
+                  "font_weight": null,
+                  "font_style": null,
+                  "fill": null,
+                  "strokes": null,
+                  "background_color": null,
+                  "underline": null,
+                  "line_through": null,
+                  "letter_spacing": null,
+                  "font_family": null
+                }
+              },
+              {
+                "text": "word"
+              }
+            ],
+            "style": {
+              "font_size": 0.1
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "title",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "text-run-style-scale-out-of-range",
     "valid": false,
     "rejected_by": "model",
@@ -104834,6 +105123,74 @@
                         }
                       },
                       "advance_follows_scale": true
+                    }
+                  }
+                ],
+                "animator_grouping": "word",
+                "animator_pivot": {
+                  "x": 0.5,
+                  "y": 1
+                }
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-null-properties",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "range",
+                      "based_on": "words"
+                    },
+                    "properties": {
+                      "scale": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 1.4,
+                          "y": 1.4
+                        }
+                      },
+                      "advance_follows_scale": false,
+                      "offset": null,
+                      "opacity": null,
+                      "fill": null,
+                      "tracking": null
                     }
                   }
                 ],
