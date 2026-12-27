@@ -313,8 +313,8 @@ fn an_svg_reads_a_registered_image_once_however_often_it_is_drawn() {
     assert_eq!(asked, 1);
     let held = small.expect("opens").resident_bytes();
     assert!(
-        (1 << 20..2 << 20).contains(&held),
-        "one copy of the bytes is held: {held}"
+        (1 << 20..8 << 20).contains(&held),
+        "one copy of the bytes is held, and 10,000 elements: {held}"
     );
     // 10,000 draws of 512 x 512 declare 2.6 billion pixels.
     let (large, asked) = open(512);

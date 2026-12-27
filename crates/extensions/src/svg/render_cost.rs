@@ -7,6 +7,8 @@
 //! [`MAX_HELD_PIXELS`], and node draws past [`MAX_DRAWN`]. Areas are clipped bounds, never less
 //! than resvg touches.
 
+use std::collections::HashMap;
+
 use resvg::tiny_skia::{PathSegment, Rect, Transform};
 use resvg::usvg::{self, Group, Node, Paint, filter};
 
@@ -746,13 +748,9 @@ impl Walk<'_> {
         let (sx, sy) = ts.get_scale();
         let scale = (f64::from(sx), f64::from(sy));
         // Result sizes by name; a later result replaces an earlier one of the same name.
-        let mut results: Vec<(&str, (f64, f64))> = Vec::new();
-        let size_of = |results: &[(&str, (f64, f64))], input: &Input| match input {
-            Input::Reference(name) => results
-                .iter()
-                .rev()
-                .find(|(result, _)| *result == name.as_str())
-                .map_or(source, |(_, size)| *size),
+        let mut results: HashMap<&str, (f64, f64)> = HashMap::new();
+        let size_of = |results: &HashMap<&str, (f64, f64)>, input: &Input| match input {
+            Input::Reference(name) => results.get(name.as_str()).copied().unwrap_or(source),
             Input::SourceGraphic | Input::SourceAlpha => source,
         };
         let mut held = 0.0;
@@ -782,7 +780,7 @@ impl Walk<'_> {
             self.hold(pixels, what);
             held += pixels;
             self.spend(pixels, weight, what);
-            results.push((primitive.result(), size));
+            results.insert(primitive.result(), size);
         }
         self.release(held);
     }

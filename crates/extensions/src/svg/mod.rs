@@ -5,15 +5,17 @@
 //!
 //! usvg and resvg do not bound their own work, so costs are counted first and an over-budget
 //! document is refused: nesting depth ([`markup`], [`MAX_NESTING`]), conversion steps
-//! ([`document`], [`MAX_READING`]), path points and gradient stops held
+//! ([`document`], [`MAX_READING`]), the elements, points, stops and lists held
 //! ([`MAX_CONVERTED_BYTES`]), total SVG text including nested images
 //! ([`MAX_SVG_DOCUMENT_BYTES`]), and drawing cost at each render size ([`render_cost`]).
 
 mod document;
 mod markup;
+mod names;
 mod path_data;
 mod rasters;
 mod render_cost;
+mod styles;
 
 #[cfg(test)]
 pub(crate) use document::REFERENCE_LEVELS;
@@ -66,7 +68,7 @@ impl VisualProvider for SvgProvider {
                         MAX_SOURCE_IMAGE_BYTES,
                     )
                 })
-                .map(|(_, _, report)| report),
+                .map(|(_, _, report, _)| report),
         )
     }
 
@@ -112,7 +114,7 @@ pub(crate) fn open_document_within(
     text: usize,
     images: u64,
 ) -> Result<SvgSource, ExtensionError> {
-    let (tree, rasters, report) = parse(bytes, resolver, text, images)?;
+    let (tree, rasters, report, held) = parse(bytes, resolver, text, images)?;
     let size = tree.size();
     Ok(SvgSource {
         view: (0.0, 0.0, size.width(), size.height()),
@@ -122,6 +124,7 @@ pub(crate) fn open_document_within(
         background: None,
         opacity: u8::MAX,
         rasters,
+        held,
         last: None,
     })
 }
@@ -196,8 +199,8 @@ pub(crate) const MAX_NESTING: usize = 256;
 /// ancestry walks at about 18 ns each). About a second natively.
 pub(crate) const MAX_READING: u64 = 1 << 27;
 
-/// Most bytes of path points and gradient stops usvg's trees for one SVG and its nested images
-/// may hold, each `<use>` copy and each path's copy of a gradient counted.
+/// Most bytes of elements, points, stops and lists usvg's trees for one SVG and its nested images
+/// may hold, every copy counted.
 pub(crate) const MAX_CONVERTED_BYTES: u64 = 256 << 20;
 
 /// Most XML nodes one SVG parses to, entities expanded. Text runs, comments, and processing
@@ -364,7 +367,7 @@ fn parse(
     resolver: &dyn ResourceResolver,
     text: usize,
     images: u64,
-) -> Result<(Tree, Rasters, ProbeReport), ExtensionError> {
+) -> Result<(Tree, Rasters, ProbeReport, usize), ExtensionError> {
     let registered_fonts = resolver.fonts();
     let missing_fonts = Mutex::new(Vec::<String>::new());
     let image_reports = Mutex::new(Vec::<Diagnostic>::new());
@@ -421,7 +424,13 @@ fn parse(
         color: None,
         diagnostics,
     };
-    Ok((tree, rasters, report))
+    let held = MAX_CONVERTED_BYTES - reading.held_bytes.load(Ordering::Relaxed);
+    Ok((
+        tree,
+        rasters,
+        report,
+        usize::try_from(held).unwrap_or(usize::MAX),
+    ))
 }
 
 /// Selects fonts from `registered`, loading them on the first request, and records unmatched
@@ -668,6 +677,7 @@ pub(crate) struct SvgSource {
     /// Coverage the finished picture is scaled by, out of 255.
     opacity: u8,
     rasters: Rasters,
+    held: usize,
     /// The last rasterization, reused while the size holds.
     last: Option<VisualFrame>,
 }
@@ -820,6 +830,7 @@ impl VisualSource for SvgSource {
             .as_ref()
             .map_or(0, |last| last.pixels.byte_len())
             .saturating_add(self.rasters.bytes)
+            .saturating_add(self.held)
     }
 }
 

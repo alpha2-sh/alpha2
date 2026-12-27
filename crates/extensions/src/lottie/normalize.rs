@@ -32,11 +32,28 @@ pub(super) const MAX_NESTING: u64 = 64;
 /// mask, about 18 us at 1080p).
 const IMAGE_CLIP: f64 = 1.0 / 64.0;
 
+/// Most bytes of path elements and color stops velato writes for a frame.
+pub(super) const MAX_COPIED_BYTES: f64 = 268_435_456.0;
+#[expect(clippy::cast_precision_loss, reason = "a small size")]
+const ELEMENT_BYTES: f64 = size_of::<kurbo::PathEl>() as f64;
+#[expect(clippy::cast_precision_loss, reason = "a small size")]
+const STOP_BYTES: f64 = size_of::<peniko::ColorStop>() as f64;
+/// What kurbo 0.13 writes for a rounded rectangle besides its vertices.
+const UNCOUNTED_ELEMENTS: f64 = 12.0;
+/// velato 0.12 holds a trimmed path as elements, as segments, as the trimmed path and as the
+/// elements it leaves (`Batch::apply_trim`).
+const TRIM_COPIES: f64 = 4.0;
+/// The largest width plus height of a path a trim measures. Beyond about 1e15, kurbo 0.13 halves
+/// a curve 2^20 times, since its length never settles within the tolerance (`arclen_rec`).
+const MAX_TRIMMED_EXTENT: f64 = 1e9;
+
 /// What [`normalize`] found besides the rewritten document.
 pub(super) struct Normalized {
     pub(super) diagnostics: Vec<Diagnostic>,
     /// Most offscreen layers one frame holds at once, each the size of the output.
     pub(super) depth: u64,
+    /// Bytes velato's composition takes, about.
+    pub(super) held: usize,
 }
 
 /// Rewrites the animation in place for velato and returns what it leaves out. In place because a
@@ -72,7 +89,45 @@ pub(super) fn normalize(mut json: Value) -> Result<(Normalized, Value), Extensio
             count,
         })
         .collect();
-    Ok((Normalized { diagnostics, depth }, json))
+    let held = composition_bytes(&json);
+    Ok((
+        Normalized {
+            diagnostics,
+            depth,
+            held,
+        },
+        json,
+    ))
+}
+
+/// Bytes velato 0.12 holds for a number, a keyframe besides its numbers, and any other object (a
+/// layer, a shape, or one of their properties), measured in release.
+const NUMBER_BYTES: usize = 8;
+const KEYFRAME_BYTES: usize = 48;
+const OBJECT_BYTES: usize = 120;
+
+fn composition_bytes(json: &Value) -> usize {
+    let within = |values: &mut dyn Iterator<Item = &Value>| {
+        values.fold(0, |held: usize, value| {
+            held.saturating_add(composition_bytes(value))
+        })
+    };
+    match json {
+        Value::Null | Value::Bool(_) => 0,
+        Value::Number(_) => NUMBER_BYTES,
+        Value::String(text) => text.len(),
+        Value::Array(items) => within(&mut items.iter()),
+        Value::Object(object) => {
+            let own = if object.get("t").is_some_and(Value::is_number) {
+                KEYFRAME_BYTES
+            } else if object.contains_key("x") && object.contains_key("y") {
+                0
+            } else {
+                OBJECT_BYTES
+            };
+            within(&mut object.values()).saturating_add(own)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -287,6 +342,7 @@ struct Cost {
     offscreen: u64,
     /// Most offscreen layers (recursion levels) held at once.
     depth: u64,
+    elements: f64,
     paint: Paint,
 }
 
@@ -297,7 +353,19 @@ impl Cost {
             transforms: self.transforms.saturating_add(other.transforms),
             offscreen: self.offscreen.saturating_add(other.offscreen),
             depth: self.depth.max(other.depth),
+            elements: self.elements + other.elements,
             paint: self.paint.then(other.paint),
+        }
+    }
+
+    fn most(self, other: Self) -> Self {
+        Self {
+            drawn: self.drawn.max(other.drawn),
+            transforms: self.transforms.max(other.transforms),
+            offscreen: self.offscreen.max(other.offscreen),
+            depth: self.depth.max(other.depth),
+            elements: self.elements.max(other.elements),
+            paint: self.paint.most(other.paint),
         }
     }
 }
@@ -316,6 +384,7 @@ struct Paint {
     small: Draws,
     /// Edges and dashes, and the clips of image layers, in canvases of [`FLOOR_CANVAS`].
     geometry: f64,
+    stops: f64,
 }
 
 /// Geometry costs nothing per area, so it is kept apart and never capped at a canvas a draw.
@@ -340,6 +409,13 @@ impl Draws {
         Self {
             count: self.count + other.count,
             area: self.area + other.area,
+        }
+    }
+
+    fn most(self, other: Self) -> Self {
+        Self {
+            count: self.count.max(other.count),
+            area: self.area.max(other.area),
         }
     }
 
@@ -387,6 +463,16 @@ impl Paint {
             large: self.large.then(other.large),
             small: self.small.then(other.small),
             geometry: self.geometry + other.geometry,
+            stops: self.stops + other.stops,
+        }
+    }
+
+    fn most(self, other: Self) -> Self {
+        Self {
+            large: self.large.most(other.large),
+            small: self.small.most(other.small),
+            geometry: self.geometry.max(other.geometry),
+            stops: self.stops.max(other.stops),
         }
     }
 
@@ -404,6 +490,7 @@ impl Paint {
             large: self.large.times(copies),
             small: self.small.times(copies),
             geometry: grown(self.geometry, copies),
+            stops: self.stops * copies,
         }
     }
 
@@ -432,6 +519,8 @@ struct Outline {
     count: f64,
     vertices: f64,
     length: f64,
+    elements: f64,
+    untransformed_extent: f64,
 }
 
 impl Outline {
@@ -442,6 +531,8 @@ impl Outline {
             count: 1.0,
             vertices: 4.0,
             length: 2.0 * (width + height),
+            elements: 4.0 + UNCOUNTED_ELEMENTS,
+            untransformed_extent: width + height,
         }
     }
 
@@ -450,6 +541,7 @@ impl Outline {
         Self {
             vertices,
             length,
+            elements: vertices + UNCOUNTED_ELEMENTS,
             ..self
         }
     }
@@ -466,6 +558,8 @@ impl Outline {
             count: self.count + other.count,
             vertices: self.vertices + other.vertices,
             length: self.length + other.length,
+            elements: self.elements + other.elements,
+            untransformed_extent: self.untransformed_extent.max(other.untransformed_extent),
         }
     }
 
@@ -486,6 +580,8 @@ impl Outline {
             count: each.count * copies,
             vertices: grown(each.vertices, copies),
             length: grown(each.length, copies),
+            elements: grown(each.elements, copies),
+            untransformed_extent: each.untransformed_extent,
         }
     }
 
@@ -534,6 +630,7 @@ impl Scale {
 #[derive(Default)]
 struct LayerInfo {
     path: String,
+    shown: Shown,
     /// The layer, masks, shapes, and styles; depth is the most repeaters any shape is copied by.
     own: Cost,
     /// Each an offscreen layer held while the content draws.
@@ -552,6 +649,34 @@ struct LayerInfo {
 impl Default for Scale {
     fn default() -> Self {
         Self::NONE
+    }
+}
+
+/// velato draws a layer from `ip` up to, not including, `op`.
+#[derive(Clone, Copy)]
+struct Shown {
+    from: f64,
+    to: f64,
+}
+
+impl Shown {
+    const ALWAYS: Self = Self {
+        from: f64::NEG_INFINITY,
+        to: f64::INFINITY,
+    };
+
+    fn of(layer: &Map<String, Value>) -> Self {
+        let frame = |key: &str| layer.get(key).and_then(Value::as_f64);
+        match (frame("ip"), frame("op")) {
+            (Some(from), Some(to)) => Self { from, to },
+            _ => Self::ALWAYS,
+        }
+    }
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self::ALWAYS
     }
 }
 
@@ -662,6 +787,7 @@ impl Structure<'_> {
         let Some(layer) = layer.as_object_mut() else {
             return info;
         };
+        info.shown = Shown::of(layer);
         let kind = layer.get("ty").and_then(Value::as_u64);
         if let Some(kind @ 5..) = kind {
             // velato refuses layer types past 4. A null layer draws nothing but keeps the index,
@@ -689,6 +815,12 @@ impl Structure<'_> {
                 if let Some(mask) = mask.as_object_mut() {
                     self.easings(mask.get_mut("pt"), &format!("{path}/pt"));
                     self.scalars(mask, &["o", "x"], &path);
+                    let vertices = mask
+                        .get("pt")
+                        .map_or(0.0, |path| path_bounds(path).vertices);
+                    info.own.paint = info.own.paint.then(Paint::geometry(
+                        fill_geometry(vertices * vertices, vertices) / FLOOR_CANVAS,
+                    ));
                 }
             }
         }
@@ -728,7 +860,7 @@ impl Structure<'_> {
             }
             Some(4) => {
                 if let Some(shapes) = layer.get_mut("shapes") {
-                    let (shapes, _) = self.shapes(shapes, &format!("{path}/shapes"), false);
+                    let (shapes, _) = self.shapes(shapes, &format!("{path}/shapes"), false, 0.0);
                     if !hidden {
                         content = shapes;
                     }
@@ -739,7 +871,7 @@ impl Structure<'_> {
         info.own = Cost {
             drawn: 1_u64.saturating_add(info.masks),
             offscreen: info.masks,
-            ..Cost::default()
+            ..info.own
         }
         .then(content);
         info
@@ -747,7 +879,13 @@ impl Structure<'_> {
 
     /// Cost of a shape list (a layer's or group's) with repeats multiplied, and the bounds of its
     /// shapes, which a later style in an enclosing list also paints. Group bounds are transformed.
-    fn shapes(&mut self, shapes: &mut Value, path: &str, in_group: bool) -> (Cost, Outline) {
+    fn shapes(
+        &mut self,
+        shapes: &mut Value,
+        path: &str,
+        in_group: bool,
+        earlier_elements: f64,
+    ) -> (Cost, Outline) {
         let Some(items) = shapes.as_array_mut() else {
             return (Cost::default(), Outline::default());
         };
@@ -790,7 +928,9 @@ impl Structure<'_> {
             match kind.as_deref() {
                 Some("gr") => {
                     if let Some(group) = item.get_mut("it") {
-                        let (group, shapes) = self.shapes(group, &format!("{path}/it"), true);
+                        let earlier = earlier_elements + outline.elements;
+                        let (group, shapes) =
+                            self.shapes(group, &format!("{path}/it"), true, earlier);
                         cost = cost.then(group);
                         outline = outline.then(shapes);
                     }
@@ -802,32 +942,10 @@ impl Structure<'_> {
                     transform = Some(Scale::of(item));
                 }
                 Some("rp") => (cost, outline) = self.repeater(item, &path, cost, outline),
-                Some("sr") => {
-                    self.scalars(item, &["or", "os", "r", "pt", "ir", "is"], &path);
-                    if item.get("pt").map_or(0.0, reach) > MAX_POLYSTAR_POINTS {
-                        self.scan.fail(ExtensionError::Budget(format!(
-                            "a Lottie polystar has more than {MAX_POLYSTAR_POINTS} points (at {path})"
-                        )));
-                    }
-                    let points = item.get("pt").map_or(0.0, reach);
-                    let bounds = polystar_bounds(item);
-                    let length = std::f64::consts::PI * bounds.sides;
-                    outline = outline.then(bounds.with(2.0 * points, length));
-                    cost.drawn = cost.drawn.saturating_add(1);
-                }
-                Some("sh") => {
-                    self.easings(item.get_mut("ks"), &format!("{path}/ks"));
-                    outline =
-                        outline.then(item.get("ks").map_or_else(Outline::unknown, path_bounds));
-                    cost.drawn = cost.drawn.saturating_add(1);
-                }
-                Some("rc") => {
-                    self.scalars(item, &["r"], &path);
-                    outline = outline.then(size_bounds(item));
-                    cost.drawn = cost.drawn.saturating_add(1);
-                }
-                Some("el") => {
-                    outline = outline.then(size_bounds(item));
+                Some(kind @ ("sr" | "sh" | "rc" | "el")) => {
+                    let shape = self.geometry(item, &path, kind);
+                    outline = outline.then(shape);
+                    cost.elements += shape.elements;
                     cost.drawn = cost.drawn.saturating_add(1);
                 }
                 Some(style @ ("fl" | "st" | "gf" | "gs")) => {
@@ -836,7 +954,7 @@ impl Structure<'_> {
                     cost.paint = cost.paint.then(paint);
                     cost.drawn = cost.drawn.saturating_add(1);
                 }
-                Some("tm") => self.scalars(item, &["s", "e", "o"], &path),
+                Some("tm") => cost.elements += self.trim(item, &path, outline, earlier_elements),
                 Some("rd") => self.scalars(item, &["r"], &path),
                 Some("pb" | "tw") => self.scalars(item, &["a"], &path),
                 Some("op") => self.scalars(item, &["a", "ml"], &path),
@@ -848,6 +966,49 @@ impl Structure<'_> {
         (cost, outline.scaled(scale))
     }
 
+    fn geometry(&mut self, item: &mut Map<String, Value>, path: &str, kind: &str) -> Outline {
+        match kind {
+            "sr" => {
+                self.scalars(item, &["or", "os", "r", "pt", "ir", "is"], path);
+                let points = item.get("pt").map_or(0.0, reach);
+                if points > MAX_POLYSTAR_POINTS {
+                    self.scan.fail(ExtensionError::Budget(format!(
+                        "a Lottie polystar has more than {MAX_POLYSTAR_POINTS} points (at {path})"
+                    )));
+                }
+                let bounds = polystar_bounds(item);
+                let length = std::f64::consts::PI * bounds.sides;
+                bounds.with(2.0 * points, length)
+            }
+            "sh" => {
+                self.easings(item.get_mut("ks"), &format!("{path}/ks"));
+                item.get("ks").map_or_else(Outline::unknown, path_bounds)
+            }
+            "rc" => {
+                self.scalars(item, &["r"], path);
+                let radius = item.get("r").map_or(0.0, |radius| magnitude(radius, 0));
+                size_bounds(item, radius)
+            }
+            _ => size_bounds(item, f64::INFINITY),
+        }
+    }
+
+    fn trim(
+        &mut self,
+        item: &mut Map<String, Value>,
+        path: &str,
+        outline: Outline,
+        earlier_elements: f64,
+    ) -> f64 {
+        self.scalars(item, &["s", "e", "o"], path);
+        if outline.untransformed_extent > MAX_TRIMMED_EXTENT {
+            self.scan.fail(ExtensionError::Budget(format!(
+                "a Lottie trim measures a path larger than {MAX_TRIMMED_EXTENT} (at {path})"
+            )));
+        }
+        earlier_elements + TRIM_COPIES * outline.elements
+    }
+
     /// A fill or stroke, which paints every shape above it in its list (`outline`).
     fn style(
         &mut self,
@@ -857,12 +1018,15 @@ impl Structure<'_> {
         outline: Outline,
     ) -> Paint {
         self.scalars(item, &["o", "w", "ml2", "h", "a"], path);
-        let mut weight = 1.0;
+        let (mut weight, mut held_stops) = (1.0, 0.0);
         if let Some(colors) = item.get_mut("g").and_then(Value::as_object_mut) {
             // velato reads gradient keyframes' easing as scalar handles.
             self.easings(colors.get_mut("k"), &format!("{path}/g/k"));
             let (stops, work) = gradient_stops(colors);
             weight = gradient_weight(stops);
+            #[expect(clippy::cast_precision_loss, reason = "a file holds fewer stops")]
+            let stops = stops as f64;
+            held_stops = stops;
             self.scan.gradient_work = self.scan.gradient_work.saturating_add(work);
         }
         if stroke && let Some(dashes) = item.get_mut("d").and_then(Value::as_array_mut) {
@@ -897,9 +1061,12 @@ impl Structure<'_> {
             };
             geometry += dash_geometry(count);
         }
-        Paint::draw(area / self.canvas)
-            .times(weight)
-            .then(Paint::geometry(geometry / FLOOR_CANVAS))
+        Paint {
+            stops: held_stops,
+            ..Paint::draw(area / self.canvas)
+                .times(weight)
+                .then(Paint::geometry(geometry / FLOOR_CANVAS))
+        }
     }
 
     /// A repeater multiplies what it copies, adding an offscreen layer per shape and copy when
@@ -1295,9 +1462,15 @@ fn magnitude(property: &Value, component: usize) -> f64 {
     span(property, component).map_or(f64::INFINITY, |(low, high)| low.abs().max(high.abs()))
 }
 
-fn size_bounds(item: &Map<String, Value>) -> Outline {
+fn size_bounds(item: &Map<String, Value>, radius: f64) -> Outline {
     item.get("s").map_or_else(Outline::unknown, |size| {
-        Outline::of(magnitude(size, 0), magnitude(size, 1))
+        let (width, height) = (magnitude(size, 0), magnitude(size, 1));
+        let bounds = Outline::of(width, height);
+        // kurbo 0.13 splits an ellipse into the sixth root of its larger radius in curves
+        // (`Arc::append_iter`), here at velato's tolerance of 0.1.
+        let radius = radius.min(width.max(height) / 2.0);
+        let curves = (1.1163 * radius / 0.1).powf(1.0 / 6.0).ceil();
+        bounds.with(curves.max(4.0), bounds.length)
     })
 }
 
@@ -1564,12 +1737,15 @@ impl<'a> Drawing<'a> {
 
     fn finish(&self, node: Node) -> Cost {
         match node {
-            Node::Set(set) => self.sets[set]
-                .1
-                .drawn
-                .iter()
-                .map(|&layer| self.done(Node::Layer(set, layer)))
-                .fold(Cost::default(), Cost::then),
+            Node::Set(set) => {
+                let mut worst = Cost::default();
+                self.moments(set, |_, cost| worst = worst.most(cost));
+                // velato follows a layer's parents whenever they are shown themselves.
+                worst.transforms = self
+                    .drawn(set)
+                    .fold(0, |sum, (_, cost)| sum.saturating_add(cost.transforms));
+                worst
+            }
             Node::Layer(set, layer) => {
                 let info = self.layer(set, layer);
                 let matte = info.matte.map(|matte| self.done(Node::Layer(set, matte)));
@@ -1601,6 +1777,46 @@ impl<'a> Drawing<'a> {
         }
     }
 
+    fn drawn(&self, set: usize) -> impl Iterator<Item = (&'a LayerInfo, Cost)> {
+        self.sets[set].1.drawn.iter().map(move |&layer| {
+            let cost = self.done(Node::Layer(set, layer));
+            (self.layer(set, layer), cost)
+        })
+    }
+
+    fn moments(&self, set: usize, mut visit: impl FnMut(f64, Cost)) {
+        let mut sums = Sums::new(self.sets[set].1.drawn.len());
+        let mut changes = Vec::new();
+        for (at, (layer, cost)) in self.drawn(set).enumerate() {
+            let Shown { from, to } = layer.shown;
+            if from < to {
+                changes.push((from, at, cost));
+                changes.push((to, at, Cost::default()));
+            }
+        }
+        changes.sort_by(|(a, ..), (b, ..)| a.total_cmp(b));
+        for together in changes.chunk_by(|(a, ..), (b, ..)| a >= b) {
+            for &(_, at, cost) in together {
+                sums.set(at, cost);
+            }
+            visit(together[0].0, sums.all());
+        }
+    }
+
+    fn heaviest(&self, set: usize) -> &'a str {
+        let mut worst = (0.0, f64::NEG_INFINITY);
+        self.moments(set, |frame, cost| {
+            let canvases = cost.paint.canvases();
+            if canvases > worst.0 {
+                worst = (canvases, frame);
+            }
+        });
+        self.drawn(set)
+            .filter(|(layer, _)| layer.shown.from <= worst.1 && worst.1 < layer.shown.to)
+            .max_by(|(_, a), (_, b)| a.paint.canvases().total_cmp(&b.paint.canvases()))
+            .map_or(&self.sets[set].1.path, |(layer, _)| &layer.path)
+    }
+
     fn cycle(&self, node: Node) -> ExtensionError {
         ExtensionError::Malformed(match node {
             Node::Set(set) => format!(
@@ -1612,6 +1828,31 @@ impl<'a> Drawing<'a> {
                 self.layer(set, layer).path
             ),
         })
+    }
+}
+
+struct Sums {
+    tree: Vec<Cost>,
+}
+
+impl Sums {
+    fn new(costs: usize) -> Self {
+        Self {
+            tree: vec![Cost::default(); 2 * costs],
+        }
+    }
+
+    fn set(&mut self, at: usize, cost: Cost) {
+        let mut node = self.tree.len() / 2 + at;
+        self.tree[node] = cost;
+        while node > 1 {
+            node /= 2;
+            self.tree[node] = self.tree[2 * node].then(self.tree[2 * node + 1]);
+        }
+    }
+
+    fn all(&self) -> Cost {
+        self.tree.get(1).copied().unwrap_or_default()
     }
 }
 
@@ -1649,6 +1890,7 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
         transforms,
         offscreen,
         depth,
+        elements,
         paint,
     } = drawing.done(Node::Set(0));
     if drawn > MAX_DRAWN {
@@ -1672,17 +1914,14 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
             "the Lottie animation's layers nest more than {MAX_NESTING} deep"
         )));
     }
+    if elements * ELEMENT_BYTES + paint.stops * STOP_BYTES > MAX_COPIED_BYTES {
+        return Err(ExtensionError::Budget(format!(
+            "a frame of the Lottie animation copies more than {MAX_COPIED_BYTES} bytes of paths \
+             and color stops"
+        )));
+    }
     if paint.canvases() > MAX_DRAWING {
-        // Name the root layer that paints the most.
-        let (_, heaviest) = &sets[0];
-        let most = heaviest
-            .drawn
-            .iter()
-            .map(|&layer| (drawing.done(Node::Layer(0, layer)).paint.canvases(), layer))
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map_or(heaviest.path.as_str(), |(_, layer)| {
-                heaviest.layers[layer].path.as_str()
-            });
+        let most = drawing.heaviest(0);
         return Err(ExtensionError::Budget(format!(
             "a frame of the Lottie animation paints more than {MAX_DRAWING} times its canvas (the most at {most})"
         )));
@@ -1871,6 +2110,85 @@ mod tests {
             {"t": 9, "s": [0, 1, 0, 0, 1, 0, 0, 1]}
         ]);
         assert_eq!(colors(2, keyframes), (2, 2 * 3 + 2));
+    }
+
+    #[test]
+    fn a_layer_without_a_numeric_range_is_always_shown() {
+        for frames in [
+            serde_json::json!({"ip": 3}),
+            serde_json::json!({"ip": 3, "op": "9"}),
+        ] {
+            let shown = Shown::of(frames.as_object().expect("object"));
+            assert!(shown.from.is_infinite() && shown.to.is_infinite());
+        }
+    }
+
+    #[test]
+    fn a_layer_set_costs_what_its_worst_frame_does() {
+        let mut state = 7_u32;
+        let mut below = |bound: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % bound
+        };
+        for _ in 0..200 {
+            let layers: Vec<LayerInfo> = (0..below(12))
+                .map(|_| {
+                    let from = below(20);
+                    let to = from + below(8);
+                    let mut paint = Paint::geometry(f64::from(below(50)));
+                    paint.large.count = f64::from(below(50));
+                    LayerInfo {
+                        shown: if below(10) == 0 {
+                            Shown::ALWAYS
+                        } else {
+                            Shown {
+                                from: f64::from(from),
+                                to: f64::from(to),
+                            }
+                        },
+                        own: Cost {
+                            drawn: below(50).into(),
+                            offscreen: below(50).into(),
+                            elements: f64::from(below(50)),
+                            paint,
+                            ..Cost::default()
+                        },
+                        ..LayerInfo::default()
+                    }
+                })
+                .collect();
+            let numbers = |cost: Cost| {
+                #[allow(clippy::cast_precision_loss)]
+                [
+                    cost.drawn as f64,
+                    cost.offscreen as f64,
+                    cost.elements,
+                    cost.paint.geometry,
+                    cost.paint.large.count,
+                ]
+                .map(f64::to_bits)
+            };
+            let worst = (0..30)
+                .map(|frame| {
+                    let frame = f64::from(frame);
+                    layers
+                        .iter()
+                        .filter(|layer| layer.shown.from <= frame && frame < layer.shown.to)
+                        .fold(Cost::default(), |sum, layer| sum.then(layer.own))
+                })
+                .fold(Cost::default(), Cost::most);
+            let set = LayerSet {
+                path: String::new(),
+                drawn: (0..layers.len()).collect(),
+                layers,
+            };
+            let sets = [(None, set)];
+            let mut drawing = Drawing::new(&sets);
+            for (at, layer) in sets[0].1.layers.iter().enumerate() {
+                *drawing.mark(Node::Layer(0, at)) = Mark::Done(layer.own);
+            }
+            assert_eq!(numbers(drawing.finish(Node::Set(0))), numbers(worst));
+        }
     }
 
     #[test]

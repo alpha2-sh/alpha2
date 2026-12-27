@@ -1,5 +1,8 @@
 #[cfg(feature = "svg")]
-use super::hostile::{SvgLink, svg_doubling_masks, svg_reference_chain};
+use super::hostile::{
+    SvgLink, svg_doubling_masks, svg_mask_chain, svg_nested_patterns, svg_reference_chain,
+    svg_self_referencing_pattern,
+};
 use super::*;
 
 #[cfg(feature = "svg")]
@@ -1287,4 +1290,252 @@ fn a_hundred_canvas_fills_of_a_twelve_stop_gradient_open() {
     body.push_str("</linearGradient>");
     body.push_str(&r#"<rect width="1920" height="1080" fill="url(#g)"/>"#.repeat(100));
     assert!(svg_opened(&svg_document(1920, 1080, &body)).is_ok());
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_chain_of_masks_is_held_to_the_nesting_limit_in_every_spelling() {
+    let nested = "nest more than 256 deep";
+    let plain = |m: usize| format!(r#"mask="url(#m{m})""#);
+    refused_as(svg_drawn(&svg_mask_chain(300, plain), (0, 0)), nested);
+    let quoted = svg_drawn(
+        &svg_mask_chain(300, |m| format!(r#"mask="url(' #m{m}')""#)),
+        (0, 0),
+    );
+    let decoy = svg_drawn(
+        &svg_mask_chain(300, |m| format!(r#"z:mask="none" mask="url(#m{m})""#)),
+        (0, 0),
+    );
+    refused_as(quoted, nested);
+    refused_as(decoy, nested);
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_long_chain_of_masks_does_not_overflow_the_stack() {
+    refused_as(
+        svg_drawn(
+            &svg_mask_chain(5000, |m| format!(r#"mask="url(' #m{m}')""#)),
+            (0, 0),
+        ),
+        "nest more than 256 deep",
+    );
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_deep_chain_of_patterns_is_refused() {
+    assert_eq!(
+        svg_opened(&svg_nested_patterns(14)).expect("opens"),
+        (100, 100)
+    );
+    for levels in [18, 20] {
+        refused_as(
+            svg_opened(&svg_nested_patterns(levels)),
+            "the SVG converts to",
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_pattern_that_refers_to_itself_from_a_group_is_refused() {
+    refused_as_ring(svg_opened(&svg_self_referencing_pattern(1)), "one group");
+    refused_as_ring(
+        svg_opened(&svg_self_referencing_pattern(20_000)),
+        "20,000 groups",
+    );
+    let through = |inner: &str, outside: &str| {
+        svg_opened(&svg_document(
+            10,
+            10,
+            &format!(
+                r#"<pattern id="p" width="1" height="1">{inner}</pattern><g id="x">{outside}</g><mask id="m"><g mask="url(#x)"/></mask>"#
+            ),
+        ))
+    };
+    refused_as_ring(
+        through(r##"<use href="#x"/>"##, r#"<g fill="url(#p)"/>"#),
+        "a group that is copied",
+    );
+    refused_as_ring(
+        through(r#"<g fill="url(#x)"/>"#, r#"<g fill="url(#p)"/>"#),
+        "a group that names another",
+    );
+    refused_as_ring(through("", r#"<g mask="url(#m)"/>"#), "a mask");
+    refused_as_ring(
+        svg_opened(&svg_document(
+            10,
+            10,
+            r#"<g id="x"><pattern id="p" width="1" height="1"><g fill="url(#x)"/></pattern><g fill="url(#p)"/></g>"#,
+        )),
+        "a group around the pattern",
+    );
+    through("", r#"<path id="x" fill="url(#x)" d="M0 0h1"/>"#).expect("a path is no pattern");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_is_charged_for_each_pair_of_a_gradient_and_its_use() {
+    let gradients = |count: usize| {
+        let body = (0..count).fold(String::new(), |body, at| {
+            body + &format!(
+                r#"<linearGradient id="g{at}"><stop/><stop offset="1"/></linearGradient><rect width="1" height="1" fill="url(#g{at})"/>"#
+            )
+        });
+        svg_opened(&svg_document(10, 10, &body))
+    };
+    assert!(gradients(20_000).is_ok());
+    refused_as(gradients(100_000), "reading the SVG takes more than");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_is_charged_for_what_usvg_searches_for_references_back() {
+    let named = |links: usize, elements: usize| {
+        svg_opened(&svg_document(
+            10,
+            10,
+            &format!(
+                r#"<pattern id="p" width="1" height="1">{}</pattern><g id="x">{}</g>"#,
+                r#"<g fill="url(#x)"/>"#.repeat(links),
+                "<g/>".repeat(elements)
+            ),
+        ))
+    };
+    assert!(named(1_000, 1_000).is_ok());
+    refused_as(named(10_000, 10_000), "reading the SVG takes more than");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_filter_is_charged_for_each_pair_of_an_input_and_a_result() {
+    let filter = |primitives: usize| {
+        let results = (0..primitives).fold(String::new(), |body, at| {
+            body + &format!(r#"<feOffset in="r0" result="r{at}"/>"#)
+        });
+        svg_opened(&svg_document(
+            10,
+            10,
+            &format!(
+                r#"<filter id="f">{results}</filter><rect width="1" height="1" filter="url(#f)"/>"#
+            ),
+        ))
+    };
+    assert!(filter(100).is_ok());
+    refused_as(filter(20_000), "reading the SVG takes more than");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+#[ignore = "timing: run alone in release"]
+fn a_filter_of_ten_thousand_results_is_checked_in_time() {
+    let results = (0..10_000).fold(String::new(), |body, at| {
+        body + &format!(r#"<feOffset in="{:050}" result="{at:050}"/>"#, 0)
+    });
+    let text = svg_document(
+        1,
+        1,
+        &format!(
+            r#"<filter id="f">{results}</filter><rect width="1" height="1" filter="url(#f)"/>"#
+        ),
+    );
+    let started = std::time::Instant::now();
+    let _ = svg_opened(&text);
+    let took = started.elapsed();
+    assert!(took.as_secs_f64() < 0.1, "{took:?}");
+}
+
+#[cfg(feature = "svg")]
+fn svg_of_paths(paths: usize) -> Arc<[u8]> {
+    let path = r#"<path d="M0 0 l1 0 l0 1 l1 0 l0 1 l1 0 l0 1 l1 0" fill="red"/>"#;
+    Arc::from(svg_document(100, 100, &path.repeat(paths)).as_bytes())
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_reports_more_for_more_paths() {
+    let held = |paths: usize| {
+        Registry::with_defaults()
+            .open(
+                &ProviderSource::Svg,
+                Some(svg_of_paths(paths)),
+                Arc::new(NoResources),
+            )
+            .expect("opens")
+            .resident_bytes()
+    };
+    assert!(held(1) < 100_000);
+    assert!(held(100_000) >= 30_000_000);
+}
+
+#[cfg(all(feature = "svg", target_os = "linux"))]
+#[test]
+#[ignore = "measures the process: run alone in release"]
+fn an_svg_reports_the_tree_it_holds() {
+    let resident_kib = || {
+        let status = std::fs::read_to_string("/proc/self/status").expect("status");
+        let line = status.lines().find(|line| line.starts_with("VmRSS:"));
+        let kib = line.and_then(|line| line.split_whitespace().nth(1));
+        kib.and_then(|kib| kib.parse::<usize>().ok()).expect("kib")
+    };
+    let file = svg_of_paths(100_000);
+    let before = resident_kib();
+    let mut source = Registry::with_defaults()
+        .open(&ProviderSource::Svg, Some(file), Arc::new(NoResources))
+        .expect("opens");
+    source.render(ms(0), (100, 100)).expect("draws");
+    let grew = resident_kib().saturating_sub(before);
+    let reported = source.resident_bytes() / 1024;
+    assert!(
+        reported * 2 > grew && reported < 2 * grew + 10_000,
+        "{reported} KiB reported, {grew} KiB held"
+    );
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_tref_is_charged_for_the_characters_it_copies() {
+    let copied = |chars: usize, text: &str| {
+        svg_document(
+            100,
+            20,
+            &format!(
+                r#"<defs><g id="t">{}<title>b</title></g></defs>{text}"#,
+                "a".repeat(chars)
+            ),
+        )
+    };
+    let copy = r##"<text y="10" font-family="DejaVu Sans"><tref xlink:href="#t"/></text>"##;
+    refused_as(
+        svg_opened(&copied(100_000, copy)),
+        "reading the SVG takes more than",
+    );
+    svg_opened(&copied(100_000, r##"<g><tref xlink:href="#t"/></g>"##))
+        .expect("usvg leaves a tref outside a text out");
+    let font: Arc<[u8]> = std::fs::read(corpus("../../fonts/Alpha2Fixture.ttf"))
+        .expect("font")
+        .into();
+    let drawn = |document: &str| {
+        let resolver = Files {
+            files: HashMap::new(),
+            fonts: vec![Arc::clone(&font)],
+        };
+        let mut source = Registry::with_defaults()
+            .open(
+                &ProviderSource::Svg,
+                Some(Arc::from(document.as_bytes())),
+                Arc::new(resolver),
+            )
+            .expect("opens");
+        let frame = source.render(ms(0), (0, 0)).expect("draws");
+        frame.pixels.rgba8().expect("rgba8").to_vec()
+    };
+    let copy = drawn(&copied(1_000, copy));
+    assert!(copy.iter().any(|&channel| channel > 0));
+    let text = format!(
+        r#"<text y="10" font-family="DejaVu Sans">{}b</text>"#,
+        "a".repeat(1_000)
+    );
+    assert_eq!(copy, drawn(&copied(0, &text)));
 }
