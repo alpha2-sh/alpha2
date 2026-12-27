@@ -500,6 +500,7 @@ impl Host {
                             output,
                             (started, gpu_probe),
                             (&device, &capability),
+                            requested_video_encoder,
                             &transcode,
                             pipeline_failure,
                             progress,
