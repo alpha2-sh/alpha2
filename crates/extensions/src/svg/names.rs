@@ -1,8 +1,11 @@
 //! The elements, attributes and references of a document as usvg 0.47 reads them.
 
+use std::str::FromStr as _;
+
 use resvg::usvg::roxmltree::Node;
 use svgtypes::{
-    FilterValue, FilterValueListParser, FontShorthand, FuncIRI, IRI, LengthListParser, Paint,
+    FilterValue, FilterValueListParser, FontShorthand, FuncIRI, IRI, Length, LengthListParser,
+    LengthUnit, Paint,
 };
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
@@ -190,6 +193,34 @@ pub(super) fn declaration<'v>(name: &str, value: &'v str) -> Option<(Property, &
         }
         "marker" => Some((Property::Marker, value)),
         _ => Some((Property::named(name)?, value)),
+    }
+}
+
+/// Whether usvg may pass over the text of a `tspan` for this attribute or declaration on it.
+pub(super) fn may_hide(name: &str, value: &str) -> bool {
+    match name {
+        "display" => matches!(value.trim(), "none" | "inherit"),
+        "transform" | "requiredExtensions" | "requiredFeatures" | "systemLanguage" => true,
+        _ => false,
+    }
+}
+
+/// Whether a font size set by this attribute or declaration may come to nothing, for which usvg
+/// passes over the text of the element and what inherits it.
+pub(super) fn may_shrink_to_nothing(name: &str, value: &str) -> bool {
+    let size = match name {
+        "font-size" => value.trim(),
+        "font" => FontShorthand::from_str(value).map_or("", |font| font.font_size),
+        _ => return false,
+    };
+    match Length::from_str(size) {
+        Ok(size) => match size.unit {
+            LengthUnit::Em => size.number < 1.0,
+            LengthUnit::Percent => size.number < 100.0,
+            LengthUnit::Ex => true,
+            _ => size.number < 0.01,
+        },
+        Err(_) => matches!(size, "xx-small" | "x-small" | "small" | "smaller"),
     }
 }
 

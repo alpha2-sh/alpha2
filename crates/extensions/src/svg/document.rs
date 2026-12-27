@@ -14,7 +14,8 @@ use resvg::usvg::roxmltree::{Document, Node, NodeId};
 
 use super::names::{
     Element, Property, attributes, copied, dashes, declaration, decorates, families,
-    filter_functions, ids, links, numbers, outer_paint, uses_inside, values, variations,
+    filter_functions, ids, links, may_hide, may_shrink_to_nothing, numbers, outer_paint,
+    uses_inside, values, variations,
 };
 use super::path_data::{PathData, path_data, points};
 use super::styles::{reading_steps, rule_bytes};
@@ -54,6 +55,10 @@ const LISTED_BYTES_PER_STEP: u64 = 2;
 /// Character pairs of one `<text>` element per step. usvg's horizontal layout walks a chunk from
 /// its start for every cluster, about 0.5 ns per pair of characters natively.
 const TEXT_PAIRS_PER_STEP: u64 = 15;
+
+/// Steps for a character shaped again: usvg shapes a whole chunk of text for each span in it, about
+/// 280 ns a character natively.
+const TEXT_RESHAPED_STEPS: u64 = 47;
 
 /// Bytes a path point can take in usvg's tree: the point and its verb, twice over because
 /// tiny-skia's path builder grows its vectors by doubling and does not shrink them.
@@ -355,6 +360,8 @@ struct Count<'a> {
     rules: Vec<Vec<(Property, &'a str)>>,
     styled: HashMap<NodeId, Vec<usize>>,
     declared: HashMap<NodeId, Vec<(Property, &'a str)>>,
+    may_be_hidden: HashSet<NodeId>,
+    text_may_vanish: bool,
     /// Counted subtrees per (element, context). usvg leaves out a marker inside itself, so a
     /// subtree reached again through a marker counts as empty; through a reference or a `<use>`
     /// copy it is a ring.
@@ -396,6 +403,8 @@ impl<'a> Count<'a> {
             rules: Vec::new(),
             styled: HashMap::new(),
             declared: HashMap::new(),
+            may_be_hidden: HashSet::new(),
+            text_may_vanish: false,
             subtrees: HashMap::new(),
             ids: HashMap::new(),
             all_ids: HashMap::new(),
@@ -427,9 +436,13 @@ impl<'a> Count<'a> {
             for id in ids(node) {
                 self.all_ids.entry(id).or_default().push(node.id());
             }
-            let mut declared: Vec<_> = attributes(node)
-                .filter_map(|(name, value)| Some((Property::named(name)?, value)))
-                .collect();
+            let mut declared = Vec::new();
+            let mut hidden = false;
+            for (name, value) in attributes(node) {
+                declared.extend(Property::named(name).map(|property| (property, value)));
+                hidden |= may_hide(name, value);
+                self.text_may_vanish |= may_shrink_to_nothing(name, value);
+            }
             if let Some(style) = node.attribute("style") {
                 let steps = reading_steps(style);
                 read = read.saturating_add(steps);
@@ -440,11 +453,14 @@ impl<'a> Count<'a> {
                 let styling = self.styles.entry(node.id()).or_default();
                 styling.steps = styling.steps.saturating_add(steps);
                 styling.declares(&declarations);
-                declared.extend(
-                    declarations
-                        .iter()
-                        .filter_map(|declared| declaration(declared.name, declared.value)),
-                );
+                for simplecss::Declaration { name, value, .. } in declarations {
+                    declared.extend(declaration(name, value));
+                    hidden |= may_hide(name, value);
+                    self.text_may_vanish |= may_shrink_to_nothing(name, value);
+                }
+            }
+            if hidden {
+                self.may_be_hidden.insert(node.id());
             }
             if !declared.is_empty() {
                 self.declared.insert(node.id(), declared);
@@ -495,6 +511,20 @@ impl<'a> Count<'a> {
                     .collect()
             })
             .collect();
+        let declares = |rule: &simplecss::Rule<'_>, tells: fn(&str, &str) -> bool| {
+            rule.declarations
+                .iter()
+                .any(|declared| tells(declared.name, declared.value))
+        };
+        let hiding: Vec<_> = sheet
+            .rules
+            .iter()
+            .map(|rule| declares(rule, may_hide))
+            .collect();
+        self.text_may_vanish = sheet
+            .rules
+            .iter()
+            .any(|rule| declares(rule, may_shrink_to_nothing));
         let meter = Meter {
             left: std::cell::Cell::new(self.budget / 2 - read),
             deep: std::cell::Cell::new(false),
@@ -518,6 +548,9 @@ impl<'a> Count<'a> {
                     styling.declares(&rule.declarations);
                     if bytes.saturating_add(styling.bytes) > self.held_budget {
                         return Err(too_much_read(self.held_budget));
+                    }
+                    if hiding[at] {
+                        self.may_be_hidden.insert(node.id());
                     }
                     if !self.rules[at].is_empty() {
                         self.styled.entry(node.id()).or_default().push(at);
@@ -734,6 +767,10 @@ impl<'a> Count<'a> {
                 subtree.hold(chars, TEXT_CHAR_BYTES);
                 subtree.charge_work(chars.saturating_mul(TEXT_CHAR_STEPS));
                 subtree.charge_work(pairs / TEXT_PAIRS_PER_STEP);
+                let mut chunks = Chunks::default();
+                self.chunks(node, true, &mut chunks);
+                chunks.close();
+                subtree.charge_work(chunks.reshaped.saturating_mul(TEXT_RESHAPED_STEPS));
             }
             Element::BasicShape
             | Element::ClipPath
@@ -1018,6 +1055,39 @@ impl<'a> Count<'a> {
         }
     }
 
+    fn chunks(&self, node: Node<'_, '_>, splits: bool, chunks: &mut Chunks) {
+        if splits && self.starts_chunk(node) {
+            chunks.close();
+        }
+        for child in node.children() {
+            if child.is_text() {
+                chunks.add(child.text().unwrap_or_default());
+            } else if matches!(
+                Element::of(child),
+                Some(Element::TextPath | Element::TextSpan)
+            ) {
+                // usvg drops the text of a `textPath` it cannot follow.
+                let splits = splits && Element::of(child) == Some(Element::TextSpan);
+                self.chunks(child, splits, chunks);
+            }
+        }
+    }
+
+    fn starts_chunk(&self, node: Node<'_, '_>) -> bool {
+        let positioned = ["x", "y"].into_iter().any(|name| {
+            let list = values(node, name).next();
+            list.is_some_and(|list| numbers(list) > 0)
+        });
+        positioned
+            && !self.text_may_vanish
+            && !self.may_be_hidden.contains(&node.id())
+            && node
+                .children()
+                .find(|child| child.is_text() || child.is_element())
+                .and_then(|child| child.text().filter(|_| child.is_text()))
+                .is_some_and(|text| !text.trim().is_empty())
+    }
+
     /// Marker vertices of a shape element; `None` for other elements.
     fn vertices(&mut self, node: Node<'_, '_>, element: Element) -> Option<u64> {
         match element {
@@ -1295,6 +1365,26 @@ impl Runs {
                 .saturating_mul(if decorated { DECORATED_PAINTS } else { 1 })
                 .max(1),
         }
+    }
+}
+
+#[derive(Default)]
+struct Chunks {
+    chars: u64,
+    spans: u64,
+    reshaped: u64,
+}
+
+impl Chunks {
+    fn add(&mut self, text: &str) {
+        self.chars = self.chars.saturating_add(text.chars().count() as u64);
+        self.spans += 1;
+    }
+
+    fn close(&mut self) {
+        let again = self.spans.saturating_sub(1).saturating_mul(self.chars);
+        self.reshaped = self.reshaped.saturating_add(again);
+        (self.chars, self.spans) = (0, 0);
     }
 }
 
@@ -2532,5 +2622,60 @@ mod tests {
             read(10) - read(1),
             9 * (2 * READ_ELEMENT_BYTES + (1 + 4) * READ_ATTRIBUTE_BYTES)
         );
+    }
+
+    #[test]
+    fn text_is_charged_for_every_span_shaped_with_it() {
+        let reshaped = |head: &str, text: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg">{head}<text>{text}</text></svg>"#
+            );
+            let doc = parse(&svg);
+            let mut count = Count::new(Allowance::UNBOUNDED);
+            count.match_styles(&doc).expect("matched");
+            count.index(&doc).expect("indexed");
+            let text = doc
+                .descendants()
+                .find(|node| Element::of(*node) == Some(Element::Text))
+                .expect("a text");
+            let mut chunks = Chunks::default();
+            count.chunks(text, true, &mut chunks);
+            chunks.close();
+            chunks.reshaped
+        };
+        let apart = r#"<tspan x="1">ab</tspan><tspan>c</tspan><tspan y="2">de</tspan>f"#;
+        assert_eq!(reshaped("", "abcdef"), 0);
+        assert_eq!(reshaped("", "<tspan>ab</tspan><tspan>c</tspan>def"), 2 * 6);
+        assert_eq!(reshaped("", apart), 3 + 3);
+        assert_eq!(reshaped("<style>tspan{font-size:9px}</style>", apart), 6);
+        for whole in [
+            apart.replace("y=\"2\"", "y=\"\""),
+            apart.replace("y=\"2\"", "y=\"2\" display=\"none\""),
+            apart.replace("y=\"2\"", "y=\"2\" style=\"transform:scale(0)\""),
+            apart.replace("y=\"2\"", "y=\"2\" systemLanguage=\"xx\""),
+            apart.replace("<tspan y=\"2\">", "<tspan y=\"2\"><title/> "),
+            apart.replace(
+                "<tspan y=\"2\">de</tspan>",
+                "<textPath><tspan y=\"2\">de</tspan></textPath>",
+            ),
+        ] {
+            let spaces = whole.matches("> ").count() as u64;
+            assert_eq!(reshaped("", &whole), 3 * (6 + spaces), "{whole}");
+        }
+        for head in [
+            "<style>tspan{display:none}</style>",
+            "<style>text{font:0 a}</style>",
+            r#"<g font-size="50%"/>"#,
+        ] {
+            assert_eq!(reshaped(head, apart), 3 * 6, "{head}");
+        }
+
+        let spans = |start: &str, spans: usize| {
+            let text = format!("<text>{}</text>", start.repeat(spans));
+            conversion(&parse(&styled("", &text)), FULL)
+        };
+        assert!(spans(r#"<tspan x="1">abcdefghij</tspan>"#, 1_000).is_ok());
+        assert!(spans("<tspan>a</tspan>", 1_000).is_ok());
+        assert!(spans("<tspan>a</tspan>", 2_000).is_err());
     }
 }
