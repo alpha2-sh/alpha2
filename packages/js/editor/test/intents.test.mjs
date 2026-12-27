@@ -894,3 +894,78 @@ test("a range that ends where time is inserted keeps its length, as data and as 
     ],
   );
 });
+
+test("every row of the timeline index carries an id its commands take", async () => {
+  const { timelineIndex } = await import("../dist/index.js");
+  const project = document().project;
+  const cue = (start, text) => ({
+    timeline_range: { start: start * S, end: (start + 1) * S },
+    text,
+  });
+  const e = createEditor({
+    document: createDocument({
+      ...project,
+      timeline: {
+        tracks: [
+          ...project.timeline.tracks,
+          {
+            id: "subs",
+            name: "Subtitles",
+            kind: "caption",
+            captions: { cues: [cue(1, "one"), cue(3, "two")] },
+          },
+        ],
+      },
+    }),
+  });
+  for (const command of [
+    { type: "marker.add", marker: { id: "m", time: S, name: "Beat" } },
+    {
+      type: "transition.add",
+      trackId: "V1",
+      fromId: "one",
+      toId: "two",
+      duration: S / 2,
+      effect: { id: "alpha2.transition.fade", version: 1 },
+    },
+  ]) {
+    const done = e.dispatch(command);
+    assert.equal(done.ok, true, done.error?.message);
+  }
+  const remove = {
+    clip: ({ id }) => ({ type: "clip.delete", id }),
+    marker: ({ id }) => ({ type: "marker.remove", id }),
+    transition: ({ id, trackId }) => ({
+      type: "transition.remove",
+      trackId,
+      instanceId: id,
+    }),
+    caption: ({ id, trackId }) => ({
+      type: "cue.remove",
+      trackId,
+      instanceId: id,
+    }),
+  };
+  const rows = timelineIndex(e.document);
+  const refused = rows.flatMap((row) => {
+    const result = e.canExecute(remove[row.kind](row));
+    return result.ok ? [] : [`${row.kind} ${row.id}: ${result.error.message}`];
+  });
+  assert.deepEqual(refused, []);
+  const joined = rows.find((row) => row.kind === "transition");
+  assert.deepEqual([joined.from, joined.to], ["one", "two"]);
+
+  const captions = () =>
+    timelineIndex(e.document)
+      .filter((row) => row.kind === "caption")
+      .map((row) => [row.name, row.id]);
+  const before = captions();
+  const earlier = e.dispatch({
+    type: "cue.add",
+    trackId: "subs",
+    instanceId: "zero",
+    cue: cue(0, "zero"),
+  });
+  assert.equal(earlier.ok, true, earlier.error?.message);
+  assert.deepEqual(captions().slice(1), before);
+});
