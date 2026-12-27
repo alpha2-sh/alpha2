@@ -111,6 +111,8 @@ import {
   exportTenBitLevels,
   exportWaitingFrames,
   exportWorkingSet,
+  holdFrameRefusal,
+  previewWorkingSet,
   freezeMidExport,
 } from "./export.mjs";
 import { exportPerf } from "./export-perf.mjs";
@@ -227,6 +229,8 @@ export const cases = {
   "presentation-cache-color": presentationCacheColor,
   "export-waiting-frames": exportWaitingFrames,
   "export-working-set": exportWorkingSet,
+  "preview-working-set": previewWorkingSet,
+  "hold-frame-refusal": holdFrameRefusal,
   "audio-seek-state": audioSeekState,
   "audio-continuity": audioContinuity,
   "audio-load-project-follow": audioLoadProjectFollow,

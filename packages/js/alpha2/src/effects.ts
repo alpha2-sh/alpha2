@@ -248,12 +248,14 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * Supplies the frame of a source the loaded project declares at `mediaTimeTicks`, as
    * `frameNeeds` names it; every `upload*` method shares this contract. Determinism and the result
    * cache hold for frames that are the source's decoded media, not for pixels the application
-   * draws itself.
+   * draws itself. `reduction` is the need's: how many times smaller than the output the picture
+   * is stored (1, 2, 4, 8 or 16, 1 when absent), and never more than the project allows.
    */
   uploadVideoFrame(
     sourceId: string,
     mediaTimeTicks: bigint,
     frame: VideoFrame,
+    reduction?: number,
   ): FrameUploadReceipt;
   uploadPresentedVideoFrame(
     sourceId: string,
@@ -263,6 +265,7 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     outputHeight: number,
     rotationDegrees: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
   /** `uploadPresentedVideoFrame` for a bitmap made with `premultiplyAlpha: "none"`. */
   uploadPresentedImageBitmap(
@@ -273,6 +276,7 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     outputHeight: number,
     rotationDegrees: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
   uploadRgbaFrame(
     sourceId: string,
@@ -300,6 +304,7 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     outputHeight: number,
     rotationDegrees: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
   /** Whether the loaded project declares `sourceId` HDR. */
   hdrSource(sourceId: string): boolean;
@@ -345,6 +350,13 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   readonly retiredFrameCount: number;
   /** JSON clip/source/timestamp needs; decoder cursors are scoped by clip ID. */
   frameNeeds(timeTicks: bigint): string;
+  /**
+   * {@link frameNeeds}, and keeps the frame's sources from eviction until it is drawn or another
+   * frame is held. Throws `RESOURCE_LIMIT` when they do not fit the limit for one frame (4 GiB on
+   * a GPU, 2 GiB on the CPU renderer), with `failure.requestedBytes` and `failure.sources`; no
+   * source is then held.
+   */
+  holdFrame(timeTicks: bigint): string;
   renderAt(timeTicks: bigint): string;
   /**
    * Upload project-rate planar audio (`samples` = 1..24 concatenated planes) at `startSample`.
@@ -513,6 +525,8 @@ export interface WasmMissingFrame {
   readonly mediaTimeTicks: string;
   /** Set when the clip mixes frames, which needs the frame after this one with it. */
   readonly following?: true;
+  /** How many times smaller than the output the picture may be stored; absent means 1. */
+  readonly reduction?: number;
 }
 
 /** One step of an engine-owned export. */
