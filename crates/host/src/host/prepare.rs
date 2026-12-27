@@ -188,7 +188,7 @@ impl Host {
                     (Ok(effect), Some(renderer)) => {
                         pollster::block_on(renderer.register_effect(effect))
                             .err()
-                            .map(|diagnostics| HostPipelineError::new(format!("{diagnostics:?}")))
+                            .map(|diagnostics| HostPipelineError::new(diagnostics.to_string()))
                     }
                     (Ok(_), None) => Some(HostPipelineError::new(CPU_RUNTIME_EFFECT)),
                     (Err(error), _) => Some(HostPipelineError::new(error)),
@@ -326,10 +326,11 @@ impl Host {
                          once ALPHA2_GPU_ADAPTER pins it)"
                     ),
                 )),
-                Some(_) => Err(HostPipelineError::coded(
+                Some(reason) => Err(HostPipelineError::coded(
                     "EFFECT_ERROR",
                     format!(
-                        "project requires effect {id}@{version}, but its shader registration failed"
+                        "project requires effect {id}@{version}, but its shader registration \
+                         failed: {reason}"
                     ),
                 )),
             };

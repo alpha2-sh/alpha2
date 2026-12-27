@@ -977,7 +977,7 @@ fn create_gpu_host_with_adapter(
     let builtin_ids = renderer.register_builtins().map_err(|diagnostics| {
         HostError::new(
             "EFFECT_ERROR",
-            format!("built-in effect registration failed: {diagnostics:?}"),
+            format!("built-in effect registration failed: {diagnostics}"),
         )
     })?;
     let capabilities = renderer.gpu_capabilities();

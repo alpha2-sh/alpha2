@@ -55,7 +55,7 @@ impl EffectRegistry for Renderer {
     fn register(&self, effect: EffectDef) -> Result<(), String> {
         pollster::block_on(self.register_effect(effect))
             .map(drop)
-            .map_err(|diagnostics| format!("{diagnostics:?}"))
+            .map_err(|diagnostics| diagnostics.to_string())
     }
 
     fn unregister(&self, id: &EffectId) {

@@ -203,7 +203,7 @@ impl Drawing {
                 renderer.register_builtins().map_err(|diagnostics| {
                     failed(
                         "INTERNAL",
-                        format!("built-in effects failed to compile: {diagnostics:?}"),
+                        format!("built-in effects failed to compile: {diagnostics}"),
                     )
                 })?;
                 Ok(Self::Gpu(Box::new(renderer), frames))

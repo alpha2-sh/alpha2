@@ -982,9 +982,9 @@ impl Output {
         configure(&gpu, &surface, &config)?;
         let presenter = SurfacePresenter::new(gpu.device(), config.format);
         let mut renderer = Renderer::new(gpu.clone());
-        renderer.register_builtins().map_err(|diagnostics| {
-            format!("built-in effects failed to compile: {diagnostics:?}")
-        })?;
+        renderer
+            .register_builtins()
+            .map_err(|diagnostics| format!("built-in effects failed to compile: {diagnostics}"))?;
         Ok(Self {
             renderer,
             gpu,
