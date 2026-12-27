@@ -69,7 +69,7 @@ impl<'t> LaidOut<'t> {
                     let vector = graph.add_vector(Arc::clone(scene));
                     (vector, *place, scene.bounds, BlendMode::Normal)
                 }
-                PaintItem::Text { index, place } => {
+                PaintItem::Text { index, place, .. } => {
                     let texture = self
                         .texts
                         .get(*index)

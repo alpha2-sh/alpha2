@@ -26,7 +26,7 @@ Every node of the tree is one kind of box. A box is a container when it has `chi
 | Grid item | `grid_column`, `grid_row`, `justify_self` | In a grid only. |
 | Text style | `font_family`, `font_size`, `font_weight`, `font_synthesis_weight`, `embolden`, `fill`, `line_height`, `letter_spacing`, `text_align`, `strokes`, `shadows` | On any box; inherited. See [Text](#text). |
 | Own text | `font_size_fit`, `line_clamp`, `text_animators`, `text_animator_grouping`, `text_animator_pivot` | The box's own text only; not inherited. See [Line clamping](#line-clamping), [Font size fitting](#font-size-fitting), and [Text animators](#text-animators). |
-| Drawn after layout | `opacity`, `translate`, `scale`, `rotation_degrees`, `blend_mode`, `clip_path` | About the border box's center; they never move other boxes. A box with any of them, or with hidden overflow, is drawn as one group: its opacity is group opacity. `blend_mode` takes a clip's `blend_mode` values; see below. |
+| Drawn after layout | `opacity`, `translate`, `scale`, `rotation_degrees`, `blend_mode`, `clip_path` | About the border box's center; they never move other boxes. A box with any of them, or with hidden overflow, is drawn as one group: its opacity is group opacity, and a text's shadows and run boxes fade, scale and turn with its glyphs. `blend_mode` takes a clip's `blend_mode` values; see below. |
 
 `blend_mode` is CSS `mix-blend-mode`: the box, drawn as one group, blends with what is drawn before it inside its nearest ancestor drawn as one group, or inside the layout's picture when there is none; the layout's picture then lies over the clips under it as one layer, as a CSS stacking context isolates its children. Any value, `normal` too, makes the box a group.
 
