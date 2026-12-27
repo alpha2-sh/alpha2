@@ -1491,8 +1491,8 @@ test("a request invalidated while it decodes starts no further decodes", async (
     videoOptions(
       async (_layer, seconds) => {
         decodes += 1;
-        current = false;
         await new Promise(setImmediate);
+        current = false;
         return {
           kind: "video-frame",
           frame: countedVideoFrame(Math.round(seconds * 1e6), frames),
@@ -1504,6 +1504,56 @@ test("a request invalidated while it decodes starts no further decodes", async (
   assert.equal(result, null);
   assert.equal(decodes, 2);
   assert.ok(frames.every(({ closes }) => closes === 1));
+});
+
+test("a request that went stale while it waited for its clip's decode does not decode", async () => {
+  /** @type {number[]} */
+  const decoded = [];
+  const frames = [];
+  const engine = videoFrameEngine([]);
+  engine.frameNeeds = (ticks) =>
+    videoFrameEngine([
+      { clipId: "clip", sourceId: "video", mediaTimeTicks: String(ticks) },
+    ]).frameNeeds(ticks);
+  const supply = new FrameSupply(engine);
+  let latest = -1;
+  let first;
+  const started = new Promise((resolve) => (first = resolve));
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const request = (id) => {
+    latest = id;
+    return supply.supply(
+      BigInt(id) * 4_000n,
+      videoOptions(
+        async (_layer, seconds) => {
+          decoded.push(Math.round(seconds * 30));
+          first();
+          if (decoded.length === 1) await held;
+          return {
+            kind: "video-frame",
+            frame: countedVideoFrame(Math.round(seconds * 1e6), frames),
+          };
+        },
+        () => id === latest,
+      ),
+    );
+  };
+  const requests = [request(0)];
+  await started;
+  // One request per pointer event: each is the latest when it reaches the clip's queue.
+  for (let id = 1; id < 10; id += 1) {
+    requests.push(request(id));
+    await new Promise(setImmediate);
+  }
+  release();
+  const answers = await Promise.all(requests);
+  assert.deepEqual(
+    answers.map((answer) => answer !== null),
+    [false, false, false, false, false, false, false, false, false, true],
+  );
+  assert.ok(frames.every(({ closes }) => closes === 1));
+  assert.deepEqual(decoded, [0, 9], "the running decode, then the latest");
 });
 
 test("a still evicted in a frame does not release the upload an alias in that frame relies on", async () => {

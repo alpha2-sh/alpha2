@@ -1198,7 +1198,9 @@ export class FrameSupply {
                     ? reads?.optionsFor(index, (frame) => route(need, frame))
                     : undefined),
                 }),
+              isCurrent,
             );
+            if (decoded === undefined) return;
             const following =
               need.following === true &&
               layer.kind === "video" &&
@@ -1578,14 +1580,24 @@ export class FrameSupply {
     return { uploadYuvFrame: (...args) => upload.apply(engine, args) };
   }
 
-  async #decodeCursor<T>(key: string, decode: () => Promise<T>): Promise<T> {
+  async #decodeCursor<T>(key: string, decode: () => Promise<T>): Promise<T>;
+  async #decodeCursor<T>(
+    key: string,
+    decode: () => Promise<T>,
+    isCurrent: () => boolean,
+  ): Promise<T | undefined>;
+  async #decodeCursor<T>(
+    key: string,
+    decode: () => Promise<T>,
+    isCurrent: () => boolean = () => true,
+  ): Promise<T | undefined> {
     const previous = this.#decodeTails.get(key) ?? Promise.resolve();
     const result = previous
       .catch(() => {})
       .then(async () => {
         await this.#decodeSlots.acquire();
         try {
-          return await decode();
+          return isCurrent() ? await decode() : undefined;
         } finally {
           this.#decodeSlots.release();
         }
