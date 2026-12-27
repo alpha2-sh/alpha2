@@ -11,11 +11,11 @@ on:
         type: string
         default: ""
       golden-variant:
-        description: Golden variant render-goldens redraws with golden-test instead of comparing
+        description: Golden variant render-goldens redraws with golden-test instead of comparing (needs jobs=render-goldens)
         type: string
         default: ""
       golden-test:
-        description: Exact alpha2-render test path that draws golden-variant
+        description: Exact alpha2-render test path that draws golden-variant (needs jobs=render-goldens)
         type: string
         default: ""
   workflow_call:
@@ -68,6 +68,17 @@ jobs:
       packaging: ${{ steps.areas.outputs.packaging }}
       native: ${{ steps.areas.outputs.native }}
     steps:
+      - name: Refuse a golden redraw together with other jobs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          JOBS: ${{ inputs.jobs }}
+          VARIANT: ${{ inputs.golden-variant }}
+          TEST: ${{ inputs.golden-test }}
+        run: |
+          if [ -n "$VARIANT$TEST" ] && { [ "$JOBS" != render-goldens ] || [ -z "$VARIANT" ] || [ -z "$TEST" ]; }; then
+            echo "::error::golden-variant and golden-test go together and need jobs=render-goldens"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
