@@ -1769,7 +1769,8 @@ pub struct CaptionedVideo {
     /// How the video fills the canvas. Default `cover`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit: Option<Fit>,
-    /// When it starts in its parent; its length is the video's.
+    /// When it starts in its parent; it ends with the video. A still or a looped video without a
+    /// `duration` lasts as long as the captions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
 }

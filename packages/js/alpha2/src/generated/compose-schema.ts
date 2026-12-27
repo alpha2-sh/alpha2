@@ -2997,7 +2997,8 @@ export type Node =
     }
   | {
       /**
-       * When it starts in its parent; its length is the video's.
+       * When it starts in its parent; it ends with the video. A still or a looped video without a
+       * `duration` lasts as long as the captions.
        */
       readonly at?: number | null;
       /**

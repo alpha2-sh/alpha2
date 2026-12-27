@@ -9608,7 +9608,7 @@
           "description": "A video under its captions.",
           "properties": {
             "at": {
-              "description": "When it starts in its parent; its length is the video's.",
+              "description": "When it starts in its parent; it ends with the video. A still or a looped video without a\n`duration` lasts as long as the captions.",
               "format": "double",
               "type": [
                 "number",

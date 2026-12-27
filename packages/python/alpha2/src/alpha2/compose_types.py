@@ -2101,7 +2101,9 @@ class NodeCaptionedVideo(TypedDict):
     """A video under its captions."""
 
     at: NotRequired[float | None]
-    """When it starts in its parent; its length is the video's."""
+    """When it starts in its parent; it ends with the video. A still or a looped video without a
+    `duration` lasts as long as the captions.
+    """
     captions: CaptionsNode
     """The captions, timed from the video's start."""
     fit: NotRequired[Fit | None]

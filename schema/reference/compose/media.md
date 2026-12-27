@@ -98,7 +98,7 @@ A video under its captions.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `at` | `number \| null` | optional |  | When it starts in its parent; its length is the video's. |
+| `at` | `number \| null` | optional |  | When it starts in its parent; it ends with the video. A still or a looped video without a `duration` lasts as long as the captions. |
 | `captions` | [`CaptionsNode`](text.md#captionsnode) | required |  | The captions, timed from the video's start. |
 | `fit` | [`Fit`](#fit)` \| null` | optional |  | How the video fills the canvas. Default `cover`. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. Its sound is the video's. |

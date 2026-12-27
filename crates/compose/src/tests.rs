@@ -4044,3 +4044,69 @@ fn every_place_a_node_can_stand_in_applies_its_start() {
     });
     assert_eq!(visible, [false, true, false], "an effect's image input");
 }
+
+fn last_tick(compiled: &Value) -> i64 {
+    tracks(compiled)
+        .iter()
+        .flat_map(|track| {
+            let clips = track["clips"].as_array().into_iter().flatten();
+            clips.chain(track["captions"]["cues"].as_array().into_iter().flatten())
+        })
+        .map(|placed| placed["timeline_range"]["end"].as_i64().expect("ticks"))
+        .max()
+        .expect("something is placed")
+}
+
+fn captioned_talk(video: &Value) -> Value {
+    json!({"type": "captioned_video", "video": video, "captions": {"file": "talk.srt"}})
+}
+
+#[test]
+fn a_captioned_video_ends_with_its_video() {
+    let clip = json!({"type": "media", "path": "talk.mp4", "trim_end": 10});
+    let compiled = compile(&json!({"body": captioned_talk(&clip)}));
+    assert_eq!(compiled["warnings"], json!([]));
+    assert_eq!(
+        tracks(&compiled)[0]["clips"][0]["timeline_range"]["end"],
+        10 * SECOND
+    );
+    assert_eq!(last_tick(&compiled), 10 * SECOND);
+}
+
+#[test]
+fn the_scene_after_a_captioned_video_starts_at_its_end() {
+    let red = json!({"type": "color", "color": "#ff0000", "duration": 1});
+    let start = |captioned: Value| {
+        let compiled =
+            compile(&json!({"body": {"type": "sequence", "children": [captioned, red]}}));
+        tracks(&compiled)[0]["clips"][1]["timeline_range"]["start"]
+            .as_i64()
+            .expect("ticks")
+    };
+    let clip = json!({"type": "media", "path": "talk.mp4", "trim_end": 10});
+    assert_eq!(start(captioned_talk(&clip)), 10 * SECOND);
+    let late = json!({"type": "captioned_video", "video": "wide.mp4",
+        "captions": {"cues": [{"start": 8, "end": 10.3, "text": "Bye"}]}});
+    assert_eq!(start(late), 10 * SECOND);
+}
+
+#[test]
+fn a_grid_of_captioned_videos_is_as_short_as_its_shortest_video() {
+    let clip =
+        |end: u32| captioned_talk(&json!({"type": "media", "path": "talk.mp4", "trim_end": end}));
+    let compiled = compile(&json!({"body": {"type": "grid", "children": [clip(10), clip(5)]}}));
+    assert_eq!(last_tick(&compiled), 5 * SECOND);
+}
+
+#[test]
+fn a_captioned_still_or_loop_ends_with_its_captions() {
+    let end = |video: &Value| last_tick(&compile(&json!({"body": captioned_talk(video)})));
+    assert_eq!(end(&json!("talk.mp4")), 60 * SECOND);
+    let still = json!({"type": "media", "path": "logo.png"});
+    let looped = json!({"type": "media", "path": "wide.mp4", "loop": true});
+    assert_eq!(end(&still), 119 * SECOND / 2);
+    assert_eq!(end(&looped), 119 * SECOND / 2);
+    let plain = |end: u32| json!({"type": "media", "path": "talk.mp4", "trim_end": end});
+    let grid = json!({"body": {"type": "grid", "children": [plain(10), plain(5)]}});
+    assert_eq!(last_tick(&compile(&grid)), 5 * SECOND);
+}

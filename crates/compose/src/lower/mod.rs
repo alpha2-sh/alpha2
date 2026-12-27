@@ -538,8 +538,23 @@ impl Context<'_> {
                 let video = self.lower_media(&video, &format!("{path}.video"))?;
                 let captions =
                     self.lower_captions(&captioned.captions, &format!("{path}.captions"))?;
+                let mut head = Self::head(path, captioned.id.as_ref(), captioned.at, None)?;
+                if let Prim::Visual(visual) = &video {
+                    let played = match &visual.content {
+                        Content::Video(video) if !video.looped => Some(video.natural()),
+                        _ => None,
+                    };
+                    head.duration = visual
+                        .head
+                        .duration
+                        .or(played)
+                        .map(|length| {
+                            add_ticks(visual.head.at.unwrap_or(0), length, &visual.head.path)
+                        })
+                        .transpose()?;
+                }
                 Ok(Prim::Stack(StackPrim {
-                    head: Self::head(path, captioned.id.as_ref(), captioned.at, None)?,
+                    head,
                     children: vec![video, captions],
                     inset: [0.0; 4],
                     grid: None,
