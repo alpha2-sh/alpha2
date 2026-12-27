@@ -702,7 +702,7 @@ impl Default for TimeScale {
 pub(crate) fn check_compositions<'a>(
     compositions: &'a [Composition],
     sources: &'a [crate::MediaSource],
-    by_source: &std::collections::HashMap<&SourceId, &crate::MediaSource>,
+    by_source: &std::collections::HashMap<&'a SourceId, &'a crate::MediaSource>,
     effect_resources: &std::collections::HashSet<&crate::EffectResourceId>,
     canvas: (u32, u32),
     problems: &mut crate::problems::Problems,
@@ -759,7 +759,7 @@ pub(crate) fn check_compositions<'a>(
         })?;
         return Ok(Some(CompositionTable::broken()));
     }
-    match validate_expansion(compositions, &by_id, sources) {
+    match validate_expansion(compositions, &by_id, by_source) {
         Ok(inlined) => Ok(Some(CompositionTable {
             inlined: Some(inlined),
             whole: true,
@@ -866,24 +866,22 @@ pub(crate) type InlinedNodes<'a> = std::collections::HashMap<&'a CompositionId, 
 fn validate_expansion<'a>(
     compositions: &'a [Composition],
     by_id: &std::collections::HashMap<&'a CompositionId, &'a Composition>,
-    sources: &'a [crate::MediaSource],
+    by_source: &std::collections::HashMap<&'a SourceId, &'a crate::MediaSource>,
 ) -> Result<InlinedNodes<'a>, crate::ModelError> {
-    use std::collections::HashMap;
-    let composition_sources: HashMap<&SourceId, &CompositionId> = sources
-        .iter()
-        .filter_map(|source| Some((&source.id, source.composition.as_ref()?)))
-        .collect();
     // The composition a node draws in its place, if any.
     let draws = |node: &'a CompositionNode| -> Option<&'a CompositionId> {
         match &node.op {
             NodeOp::Group { composition, .. } => Some(composition),
-            NodeOp::Media { source_id, .. } => composition_sources.get(source_id).copied(),
+            NodeOp::Media { source_id, .. } => by_source
+                .get(source_id)
+                .and_then(|source| source.composition.as_ref()),
             _ => None,
         }
         .filter(|id| by_id.contains_key(id))
     };
     // Depth and inlined node count of each composition walked.
-    let mut walked: HashMap<&CompositionId, (usize, u64)> = HashMap::new();
+    let mut walked: std::collections::HashMap<&CompositionId, (usize, u64)> =
+        std::collections::HashMap::new();
     let mut total = 0_u64;
     for root in compositions {
         let mut stack = vec![(root, false)];

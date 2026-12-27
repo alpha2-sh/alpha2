@@ -427,3 +427,34 @@ fn a_text_report_is_ascii_without_control_characters() {
         "{rendered:?}"
     );
 }
+
+#[test]
+fn a_composition_source_repeating_the_id_its_composition_shows_is_reported() {
+    use std::{sync::mpsc, thread, time::Duration};
+    let card_shown_by = |id: &str| {
+        format!(
+            r#"{{"schema_version":1,"id":"p","name":"P",
+                "settings":{{"width":64,"height":36,"frame_rate":{{"num":30,"den":1}},"sample_rate":48000}},
+                "sources":[{{"id":"logo","kind":"image","locator":"logo.png"}},
+                    {{"id":"{id}","kind":"composition","composition":"logo-card"}}],
+                "compositions":[{{"id":"logo-card","output":"picture",
+                    "nodes":[{{"id":"picture","op":{{"type":"media","source_id":"logo"}}}}]}}],
+                "timeline":{{"tracks":[]}}}}"#
+        )
+    };
+    let report = diagnose_project(&card_shown_by("card"), &all());
+    assert!(report.valid, "control: {report:#?}");
+    let (sender, receiver) = mpsc::channel();
+    let text = card_shown_by("logo");
+    thread::spawn(move || sender.send(diagnose_project(&text, &all())));
+    let report = receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("an answer within two seconds");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|found| found.code == "model.duplicate_source_id"),
+        "{report:#?}"
+    );
+}
