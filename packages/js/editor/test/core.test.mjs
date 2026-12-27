@@ -2578,3 +2578,70 @@ test("a refused transaction leaves the document's index as it was", () => {
   assert.equal(indexDocument(document).clips, clips);
   assert.deepEqual([...clips], before);
 });
+
+test("a gesture step on one clip's effect checks that clip, not every clip", async () => {
+  const { Session } = await import("node:inspector/promises");
+  const S = 120000;
+  const count = 600;
+  const look = (radius) => ({
+    id: "alpha2.effect.gaussian-blur",
+    version: 1,
+    params: {
+      radius: { mode: "constant", value: { type: "float", value: radius } },
+    },
+  });
+  const ids = Array.from({ length: count }, (_, i) => `c${i}`);
+  const raw = {
+    ...structuredClone(simple().project),
+    compositions: ids.map((id) => ({
+      id: `${id}-fx`,
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        { id: "soft", op: { type: "effect", input: "clip", effect: look(0) } },
+      ],
+      output: "soft",
+    })),
+  };
+  raw.timeline.tracks = [
+    {
+      id: "t",
+      name: "t",
+      kind: "video",
+      clips: ids.map((id, i) => ({
+        id,
+        source_id: "s",
+        timeline_range: { start: 2 * i * S, end: (2 * i + 1) * S },
+        source_range: { start: 0, end: S },
+        composition: { id: `${id}-fx` },
+      })),
+    },
+  ];
+  assert.deepEqual(validateProject(raw), []);
+  const e = createEditor({ document: createDocument(raw) });
+  const session = new Session();
+  session.connect();
+  await session.post("Profiler.enable");
+  const checks = async (command) => {
+    const gesture = e.beginGesture();
+    assert.equal(gesture.update(command(1)).ok, true);
+    await session.post("Profiler.startPreciseCoverage", { callCount: true });
+    assert.equal(gesture.update(command(2)).ok, true);
+    const { result } = await session.post("Profiler.takePreciseCoverage");
+    await session.post("Profiler.stopPreciseCoverage");
+    gesture.cancel();
+    return result
+      .flatMap((script) => script.functions)
+      .filter((f) => /^(clip|composition)Problems$/.test(f.functionName))
+      .reduce((sum, f) => sum + f.ranges[0].count, 0);
+  };
+  const move = await checks((n) => ({ type: "clip.move", id: "c0", at: n }));
+  const effect = await checks((n) => ({
+    type: "effect.update",
+    id: "c0",
+    instanceId: "soft",
+    effect: look(n / 100),
+  }));
+  session.disconnect();
+  assert.ok(move >= 1 && move < 10, `control: a move checks ${move}`);
+  assert.ok(effect < 10, `an effect step checks ${effect} of ${2 * count}`);
+});

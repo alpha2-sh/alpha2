@@ -475,3 +475,18 @@ export function validRgba(color: unknown): boolean {
     )
   );
 }
+
+export function sameReads(
+  a: readonly unknown[],
+  b: readonly unknown[],
+): boolean {
+  return a.length === b.length && a.every((read, at) => Object.is(read, b[at]));
+}
+
+export function sourceKind(
+  sources: ReadonlyMap<string, unknown>,
+  id: string,
+): string | undefined {
+  const source = sources.get(id);
+  return isRecord(source) ? text(source.kind) : undefined;
+}

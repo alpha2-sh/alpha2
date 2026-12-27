@@ -16,6 +16,8 @@ import {
   text,
   validCurve,
   validRange,
+  sameReads,
+  sourceKind,
 } from "./primitives.js";
 import { captionsProblem } from "./text.js";
 import { audioProblems, validTrackAudio } from "./audio.js";
@@ -39,8 +41,8 @@ export interface Catalog {
 
 /**
  * Problems of one track that depend on the rest of the project only through `catalog`. Adds the
- * track's clip ids to `clipIds`. With `reuse`, clips that passed before with the same kind and
- * catalog are skipped.
+ * track's clip ids to `clipIds`. With `reuse`, clips that passed before are skipped while what their
+ * check read of `catalog` is the same.
  */
 export function trackProblems(
   track: Record<string, unknown>,
@@ -77,15 +79,14 @@ export function trackProblems(
       const known = checkedClips.get(clip);
       if (
         known !== undefined &&
-        known.kind === trackKind &&
-        known.catalog === catalog
+        sameReads(known, clipReads(clip, trackKind, catalog))
       )
         continue;
     }
     const found = clipProblems(clip, trackKind, catalog);
     for (const problem of found) problems.push(problem);
     if (reuse && found.length === 0 && immutable.has(clip))
-      checkedClips.set(clip, { kind: trackKind, catalog });
+      checkedClips.set(clip, clipReads(clip, trackKind, catalog));
   }
   if (!validTrackAudio(track.audio)) {
     problems.push(`track ${trackId} has invalid audio bus settings`);
@@ -245,7 +246,23 @@ function adjustmentTransitionProblems(
   return problems;
 }
 
-const checkedClips = new WeakMap<object, { kind: unknown; catalog: Catalog }>();
+const checkedClips = new WeakMap<object, readonly unknown[]>();
+
+function clipReads(
+  clip: Clip & Record<string, unknown>,
+  trackKind: unknown,
+  catalog: Catalog,
+): readonly unknown[] {
+  const composition = isRecord(clip.composition)
+    ? text(clip.composition.id)
+    : undefined;
+  return [
+    trackKind,
+    sourceKind(catalog.sources, text(clip.source_id)),
+    composition !== undefined && catalog.compositions.has(composition),
+    composition !== undefined && catalog.shiftedClipReads.has(composition),
+  ];
+}
 
 // The first video overlap no transition covers, as the engine reports it. Audio tracks may
 // overlap freely because the mixer sums them.
