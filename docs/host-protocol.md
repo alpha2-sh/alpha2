@@ -70,7 +70,7 @@ After each request, the host checks its soft limits configured by `serve` flags 
 | --- | --- | --- | --- |
 | `memory` | `--max-memory-share <fraction>` | `0.5` | Footprint (`RssAnon + RssShmem` on Linux, physical footprint on macOS, private bytes on Windows) exceeds this share of usable memory (minimum of cgroup/job limit and physical RAM) |
 | `memory-growth` | `--max-memory-growth <bytes>` | 1 GiB | Footprint grows by more than this above baseline (captured at first idle response, and recaptured at first idle response after renderer initialization) |
-| `requests` | `--max-requests <count>` | `1000` | Answered request count reaches this limit |
+| `requests` | `--max-requests <count>` | `100000` | Answered request count reaches this limit |
 | `handles` | `--max-handles <count>` | `4096` (capped at half the open-file limit on Linux/macOS) | Open file descriptors (Linux/macOS) or kernel handles (Windows) exceed this limit |
 | `degraded` | none | | Process lost a capability a fresh host would have (e.g., disabled hardware encoder, or abandoned render cache directory); named in `details.degradations` |
 | `idle` | `--idle-timeout <ms>` | `120000` | No request ran for this duration |

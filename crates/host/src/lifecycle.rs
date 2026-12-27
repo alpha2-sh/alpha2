@@ -19,7 +19,7 @@ pub(crate) const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 const DEFAULT_MAX_MEMORY_SHARE: f64 = 0.5;
 const DEFAULT_MAX_MEMORY_GROWTH_BYTES: u64 = 1 << 30;
-const DEFAULT_MAX_REQUESTS: u64 = 1000;
+const DEFAULT_MAX_REQUESTS: u64 = 100_000;
 const DEFAULT_MAX_HANDLES: u64 = 4096;
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_MAX_RUNNING: usize = 1;
@@ -778,6 +778,24 @@ mod tests {
         let off = Lifecycle::new(SoftLimits::OFF);
         assert_eq!(off.over_limit(&usage(999, 1 << 20, false)), None);
         assert_eq!(off.over_limit(&usage(999, 0, true)), None);
+    }
+
+    #[test]
+    fn by_default_a_host_serves_a_hundred_thousand_requests() {
+        let options = ServeOptions::from_args(args("")).expect("no flags");
+        let lifecycle = Lifecycle::new(options.limits);
+        let usage = Usage {
+            footprint: Some(1 << 20),
+            capacity: Some(1 << 30),
+            handles: Some(1),
+            degraded: false,
+        };
+        for served in 1..100_000 {
+            lifecycle.begin_request();
+            assert_eq!(lifecycle.end_with(&usage), None, "after {served}");
+        }
+        lifecycle.begin_request();
+        assert_eq!(lifecycle.end_with(&usage), Some(DrainReason::Requests));
     }
 
     #[test]
