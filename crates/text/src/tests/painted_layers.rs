@@ -24,7 +24,7 @@ fn letter_a_of_a_square_and_small_layers(layers: usize, side: i16, small: i16) -
     )
 }
 
-fn next_request(text: &str, size: f32) -> TextRasterRequest {
+pub(super) fn next_request(text: &str, size: f32) -> TextRasterRequest {
     use std::sync::atomic::{AtomicU64, Ordering};
     static VERSIONS: AtomicU64 = AtomicU64::new(1);
     TextRasterRequest {
