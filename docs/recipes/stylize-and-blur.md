@@ -517,7 +517,7 @@ Light spilling from bright areas of the picture with a soft threshold knee and w
 }
 ```
 
-- `threshold: 0.75` selects bright highlights; `knee: 0.3` fades the bloom smoothly across `0.6` to `0.9` brightness instead of a hard cutoff.
+- `threshold: 0.75` selects bright highlights; `knee: 0.3` fades the bloom smoothly across `0.6` to `0.9` brightness instead of a hard cutoff. A `knee` counts up to twice `threshold`.
 - `intensity: 2.0` and `radius: 0.05` create a broad spill; `color` tints the bloom warm.
 - Keyframe `intensity` to pulse or bring the bloom in.
 

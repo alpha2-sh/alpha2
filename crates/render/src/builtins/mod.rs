@@ -293,7 +293,8 @@ pub fn glow_definition() -> EffectDef {
             ),
             float("knee", 0.0, 0.0, 1.0).describe(
                 "Width of brightness over which the glow fades in around `threshold`, \
-                 starting half of it below; 0 is a hard threshold.",
+                 starting half of it below; 0 is a hard threshold. It counts up to twice \
+                 `threshold`, so black never glows.",
             ),
             color("color", [1.0, 1.0, 1.0, 1.0]).describe(
                 "Tint of the glow added back, its alpha a strength; white keeps the picture's \

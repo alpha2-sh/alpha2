@@ -9,7 +9,7 @@ mod distort;
 mod keying;
 mod stylize;
 
-use super::cpu_parity::{Parity, TestPicture, Tolerance, test_card};
+use super::cpu_parity::{Parity, Side, TestPicture, Tolerance, test_card};
 use crate::builtins::{GAUSSIAN_BLUR_PASS_ID, GLOW_THRESHOLD_ID};
 use crate::{
     BlendMode, CHROMA_KEY_ID, EffectId, EffectInputs, EffectParams, EffectResources, EffectRuntime,
@@ -1044,4 +1044,63 @@ fn a_lut_value_at_the_half_float_limit_draws_finite_pixels() {
         stored.iter().flatten().all(|bits| bits & 0x7c00 != 0x7c00),
         "a stored half is not finite"
     );
+}
+
+#[test]
+fn a_wide_knee_adds_no_light_to_black() {
+    let parity = Parity::new();
+    let size = RenderSize::new(96, 54).expect("size");
+    let pixels = |opaque: [u8; 4]| {
+        (0..size.width * size.height)
+            .flat_map(|index| if index % 96 / 32 == 1 { opaque } else { [0; 4] })
+            .collect::<Vec<u8>>()
+    };
+    let black = parity.picture(size, &pixels([0, 0, 0, 255]));
+    let grey = parity.picture(size, &pixels([90, 90, 90, 255]));
+    let draw = |picture: &TestPicture, side: Side, id: &str, threshold: f32, knee: f32| {
+        let mut graph = RenderGraph::new(size);
+        let source = graph.add_source(picture.view(side));
+        let node = graph
+            .add_effect(
+                effect(id),
+                source,
+                EffectParams::new()
+                    .with("threshold", ParamValue::Float(threshold))
+                    .with("knee", ParamValue::Float(knee)),
+                EffectRuntime::default(),
+            )
+            .expect("effect");
+        graph.set_output(node).expect("output");
+        match side {
+            Side::Gpu => parity
+                .gpu
+                .read_rgba8(&parity.gpu.execute_graph(&graph).expect("GPU draws"))
+                .expect("readback"),
+            Side::Cpu => parity
+                .cpu
+                .execute_graph(&graph)
+                .expect("CPU draws")
+                .read_rgba8(),
+        }
+    };
+    for id in ["glow", "glint"] {
+        for (threshold, knee) in [(0.6, 0.0), (0.3, 0.6), (0.1, 0.5), (0.0, 0.2), (0.0, 1.0)] {
+            for (name, side) in [("GPU", Side::Gpu), ("CPU", Side::Cpu)] {
+                let label = format!("{id} on the {name}, threshold {threshold}, knee {knee}");
+                let drawn = draw(&black, side, id, threshold, knee);
+                assert!(
+                    drawn
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|[r, g, b, _]| [r, g, b] == [&0; 3]),
+                    "{label}: black is lit"
+                );
+                if knee >= 2.0 * threshold {
+                    let counted = draw(&grey, side, id, threshold, 2.0 * threshold);
+                    assert!(draw(&grey, side, id, threshold, knee) == counted, "{label}");
+                }
+            }
+        }
+    }
 }

@@ -271,7 +271,7 @@ impl<'a> RenderGraph<'a> {
             source,
             EffectParams::new()
                 .with("threshold", ParamValue::Float(threshold))
-                .with("knee", ParamValue::Float(knee)),
+                .with("knee", ParamValue::Float(knee.min(2.0 * threshold))),
             runtime,
         )?;
         let bloom = self.add_gaussian(bright, radius * 0.5, runtime)?;
@@ -310,7 +310,7 @@ impl<'a> RenderGraph<'a> {
             source,
             EffectParams::new()
                 .with("threshold", ParamValue::Float(threshold))
-                .with("knee", ParamValue::Float(knee)),
+                .with("knee", ParamValue::Float(knee.min(2.0 * threshold))),
             runtime,
         )?;
         let pairs = arms + 1;

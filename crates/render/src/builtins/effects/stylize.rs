@@ -496,7 +496,8 @@ pub(crate) fn glint_definition() -> EffectDef {
                 ),
                 float("knee", 0.1, 0.0, 1.0).describe(
                     "Width of brightness over which the streaks fade in around `threshold`, \
-                     starting half of it below; 0 is a hard threshold.",
+                     starting half of it below; 0 is a hard threshold. It counts up to twice \
+                     `threshold`, so black never streaks.",
                 ),
                 choice("arms", 1, &["two", "four", "six", "eight"]).describe(
                     "Number of streaks from each bright point, in opposite pairs spaced evenly \
