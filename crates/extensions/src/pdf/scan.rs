@@ -1661,7 +1661,7 @@ fn too_much_decoded() -> ExtensionError {
     ))
 }
 
-enum Decoded<'o> {
+pub(super) enum Decoded<'o> {
     /// The decoded bytes, kept for content streams.
     Bytes(Vec<u8>),
     /// How many bytes it decodes to.
@@ -1683,14 +1683,22 @@ enum Decoded<'o> {
 /// [`ExtensionError::Budget`] past `left`, and [`ExtensionError::Unsupported`] for an image codec
 /// another filter follows.
 fn decode<'o>(stream: &Stream<'o>, left: u64, keep: bool) -> Result<Decoded<'o>, ExtensionError> {
-    let mut filters = filters_and_params(stream.dict());
+    decode_data(stream.dict(), stream.raw_data(), left, keep)
+}
+
+pub(super) fn decode_data<'o>(
+    dict: &Dict<'o>,
+    mut data: Cow<'o, [u8]>,
+    left: u64,
+    keep: bool,
+) -> Result<Decoded<'o>, ExtensionError> {
+    let mut filters = filters_and_params(dict);
     if filters
         .first()
         .is_some_and(|(filter, _)| *filter == Filter::Crypt)
     {
         filters.remove(0);
     }
-    let mut data = stream.raw_data();
     let limit = usize::try_from(left).unwrap_or(usize::MAX);
     let count = filters.len();
     for (index, (filter, params)) in filters.into_iter().enumerate() {
@@ -1741,15 +1749,15 @@ fn decode<'o>(stream: &Stream<'o>, left: u64, keep: bool) -> Result<Decoded<'o>,
 /// so a wrong checksum reads as the deflate after the header and damaged data is refused.
 fn inflated(data: &[u8], left: u64, keep: bool) -> Result<(u64, Vec<u8>), ExtensionError> {
     let after_header = data.get(2..).unwrap_or_default();
+    let mut buffer = vec![0; 64 * 1024];
     for attempt in 0..3 {
         let mut reader: Box<dyn std::io::Read> = match attempt {
-            0 => Box::new(flate2::read::ZlibDecoder::new(data)),
-            1 => Box::new(flate2::read::DeflateDecoder::new(data)),
-            _ => Box::new(flate2::read::DeflateDecoder::new(after_header)),
+            0 => Box::new(flate2::bufread::ZlibDecoder::new(data)),
+            1 => Box::new(flate2::bufread::DeflateDecoder::new(data)),
+            _ => Box::new(flate2::bufread::DeflateDecoder::new(after_header)),
         };
-        let mut buffer = vec![0; 64 * 1024];
-        let mut total = 0_u64;
         let mut kept = Vec::new();
+        let mut total = 0_u64;
         let finished = loop {
             match reader.read(&mut buffer) {
                 Ok(0) => break true,

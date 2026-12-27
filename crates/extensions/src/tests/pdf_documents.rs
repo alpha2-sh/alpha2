@@ -5,8 +5,9 @@ use std::io::Write as _;
 
 use super::hostile::{
     PDF_RECTANGLE, j2k_codestream, jbig2_page, jbig2_segment, pdf_coded_image, pdf_content_bomb,
-    pdf_far_path, pdf_forms, pdf_image_draws, pdf_named_forms, pdf_one_page, pdf_page,
-    pdf_self_invoking_form, pdf_stream as stream, pdf_type3_glyphs,
+    pdf_far_path, pdf_forms, pdf_image_draws, pdf_named_forms, pdf_object_stream,
+    pdf_of_object_streams, pdf_one_page, pdf_page, pdf_self_invoking_form, pdf_stream as stream,
+    pdf_type3_glyphs,
 };
 use super::*;
 
@@ -1144,4 +1145,185 @@ fn a_600_dpi_scan_opens_and_is_drawn() {
         flate_scan(9921, 14033, 1, "DeviceGray"),
         "images decode to more than",
     );
+}
+
+/// One page of a black rectangle whose page tree is in object stream 2, with `kids` in it, and
+/// `extra` objects numbered from 3.
+fn page_in_an_object_stream(kids: &str, extra: &[Vec<u8>], held: &[(u32, u32, u16)]) -> Vec<u8> {
+    let mut objects = vec![
+        stream("", b"0 0 60 30 re f"),
+        pdf_object_stream(&[
+            (10, b"<< /Type /Catalog /Pages 11 0 R >>"),
+            (11, format!("<< /Type /Pages {kids} /Count 1 >>").as_bytes()),
+            (
+                12,
+                b"<< /Type /Page /MediaBox [0 0 60 30] /Contents 1 0 R >>",
+            ),
+        ]),
+    ];
+    objects.extend_from_slice(extra);
+    let mut listed = vec![(10, 2, 0), (11, 2, 1), (12, 2, 2)];
+    listed.extend_from_slice(held);
+    pdf_of_object_streams(&objects, &listed)
+}
+
+const ONE_KID: &str = "/Kids [12 0 R]";
+const TABLES_TOO_LARGE: &str = "object tables decode to more than 268435456 bytes";
+
+fn zeros(mebibytes: usize) -> Vec<u8> {
+    flate(&vec![0; mebibytes << 20])
+}
+
+#[test]
+fn a_document_of_object_streams_opens_in_every_revision() {
+    let revision = page_in_an_object_stream(ONE_KID, &[], &[]);
+    let integer = b"9".to_vec();
+    let mut by_reference = pdf_object_stream(&[(20, b"null")]);
+    let at = find(&by_reference, b"/Length").expect("length");
+    let end = at + find(&by_reference[at..], b">>").expect("end");
+    let length = String::from_utf8(by_reference[at + 7..end].to_vec()).expect("digits");
+    by_reference.splice(at..end, *b"/Length 4 0 R ");
+    let lengths = [length.trim().as_bytes().to_vec(), integer];
+    for file in [
+        revision.clone(),
+        revision.repeat(20),
+        page_in_an_object_stream(ONE_KID, &[by_reference, lengths[0].clone()], &[(20, 3, 0)]),
+        page_in_an_object_stream(ONE_KID, &[lengths[1].clone()], &[]),
+        page_in_an_object_stream("/Kids 3 0 R", &[b"[12 0 R]".to_vec()], &[]),
+    ] {
+        let frame = open(file.into(), &pdf_source(1, WHITE))
+            .expect("opens")
+            .render(MediaTime::ZERO, (0, 0))
+            .expect("frame");
+        assert_eq!(pixel(&frame, 40, 20), [0, 0, 0, 255]);
+    }
+}
+
+#[test]
+fn a_cross_reference_stream_is_measured_before_it_is_read() {
+    let table = |entries: usize| {
+        let table = stream(
+            &format!("/Type /XRef /Size {entries} /W [0 1 0] /Root 10 0 R /Filter /FlateDecode"),
+            &flate(&vec![0; entries]),
+        );
+        page_in_an_object_stream(ONE_KID, &[table], &[])
+    };
+    open(table(1 << 10).into(), &pdf_source(1, WHITE)).expect("a small table opens");
+    refused_saying(table(1 << 22), "tables hold more than 2097152 entries");
+    refused_saying(table(300 << 20), TABLES_TOO_LARGE);
+
+    let rows = "0000000009 00000 n \n".repeat((1 << 21) + 1);
+    let mut classic = b"%PDF-1.4\nxref\n0 2097153\n".to_vec();
+    classic.extend_from_slice(rows.as_bytes());
+    classic.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\nstartxref\n9\n%%EOF\n");
+    refused_saying(classic, "tables hold more than 2097152 entries");
+}
+
+#[test]
+fn an_object_stream_is_measured_before_it_is_read() {
+    let typed = stream(
+        "/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode",
+        &zeros(300),
+    );
+    let named_only = stream("/Filter /FlateDecode", &zeros(300));
+    let escaped = stream("/T#79pe /Obj#53tm /Filter /FlateDecode", &zeros(300));
+    let current = page_in_an_object_stream(ONE_KID, &[], &[]);
+    let mut earlier_revision =
+        page_in_an_object_stream(ONE_KID, std::slice::from_ref(&typed), &[(20, 3, 0)]);
+    earlier_revision.extend_from_slice(&current);
+    let mut no_table =
+        page_in_an_object_stream(ONE_KID, std::slice::from_ref(&typed), &[(20, 3, 0)]);
+    let at = find(&no_table, b"startxref").expect("startxref");
+    no_table.truncate(at);
+    let mut after_a_word = b"word ".to_vec();
+    after_a_word.extend_from_slice(&typed);
+    for file in [
+        page_in_an_object_stream(ONE_KID, &[typed], &[(20, 3, 0)]),
+        page_in_an_object_stream(ONE_KID, std::slice::from_ref(&named_only), &[(20, 3, 0)]),
+        page_in_an_object_stream(ONE_KID, &[escaped], &[]),
+        page_in_an_object_stream(ONE_KID, &[after_a_word], &[]),
+        earlier_revision,
+        no_table,
+    ] {
+        refused_saying(file, TABLES_TOO_LARGE);
+    }
+    open(
+        page_in_an_object_stream(ONE_KID, &[named_only], &[]).into(),
+        &pdf_source(1, WHITE),
+    )
+    .expect("a stream no table names as an object stream is not read as one");
+}
+
+#[test]
+fn an_object_stream_whose_size_is_behind_a_reference_is_measured_or_refused() {
+    let bomb = zeros(300);
+    let by_reference = |entries: &str, data: &[u8]| {
+        let mut object = format!("<< /Type /ObjStm {entries} >>\nstream\n").into_bytes();
+        object.extend_from_slice(data);
+        object.extend_from_slice(b"\nendstream");
+        object
+    };
+    let filter = by_reference(&format!("/Length {} /Filter 4 0 R", bomb.len()), &bomb);
+    refused_saying(
+        page_in_an_object_stream(ONE_KID, &[filter, b"/FlateDecode".to_vec()], &[]),
+        "/Filter by reference",
+    );
+
+    // A stored block of deflate holds the word a stream without a length ends at.
+    let mut split = vec![0x78, 0x01, 0x00, 9, 0, 0xf6, 0xff];
+    split.extend_from_slice(b"endstream");
+    split.extend_from_slice(&bomb[2..]);
+    let length = split.len().to_string().into_bytes();
+    let split = by_reference("/Length 4 0 R /Filter /FlateDecode", &split);
+    refused_saying(
+        page_in_an_object_stream(ONE_KID, &[split.clone(), length], &[]),
+        TABLES_TOO_LARGE,
+    );
+    refused_saying(
+        page_in_an_object_stream(ONE_KID, &[split], &[]),
+        "its size is not known",
+    );
+}
+
+#[test]
+fn a_page_tree_is_measured_before_its_pages_are_built() {
+    let many = "<<>>".repeat((1 << 18) + 1);
+    let references = "12 0 R".repeat((1 << 18) + 1);
+    let array = format!("[{many}]").into_bytes();
+    let held_array = pdf_object_stream(&[(20, &array)]);
+    for file in [
+        page_in_an_object_stream(&format!("/Kids [{many}]"), &[], &[]),
+        page_in_an_object_stream(&format!("/K#69ds % one\n[{references}]"), &[], &[]),
+        page_in_an_object_stream("/Kids 3 0 R", &[array], &[]),
+        page_in_an_object_stream("/Kids 20 0 R", &[held_array], &[(20, 3, 0)]),
+        pdf_page(&format!("/Kids [{many}]"), &[]),
+    ] {
+        refused_saying(file, "page trees list more than 262144 pages");
+    }
+    let contents = "<</Contents 0>>".repeat((1 << 20) + 1);
+    refused_saying(
+        page_in_an_object_stream(ONE_KID, &[format!("[{contents}]").into_bytes()], &[]),
+        "dictionaries of the PDF hold contents",
+    );
+}
+
+#[test]
+fn objects_that_overlap_are_refused_before_they_are_read_again_and_again() {
+    for repeated in [
+        "<<",
+        "1 0 obj <<",
+        "1 0 obj (",
+        "1 0 obj [",
+        "<< /Type /ObjStm >> stream\n",
+    ] {
+        let start = std::time::Instant::now();
+        let mut file = b"%PDF-1.4\nstream\n".to_vec();
+        file.extend_from_slice(repeated.repeat(300_000).as_bytes());
+        assert!(open(file.into(), &pdf_source(1, WHITE)).is_err());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "{repeated}: {:?}",
+            start.elapsed()
+        );
+    }
 }
