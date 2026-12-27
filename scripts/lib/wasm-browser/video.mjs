@@ -1,3 +1,5 @@
+import { BARS, DRAW_HOST, EDITOR_HOST } from "./bars.mjs";
+
 // An anamorphic frame's planes fill its display size; square pixels would leave it half as wide.
 export function yuvAnamorphic() {
   return `
@@ -1113,5 +1115,63 @@ report({
   subjectLumaRight,
   results,
 });
+`;
+}
+
+export function videoStreamColor(simulations) {
+  return `${BARS}${DRAW_HOST}${EDITOR_HOST}
+const { runExtractor } = await import("/packages/js/alpha2/dist/extract.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+const bands = (at) => BARS.map((_, band) => at(band * 32 + 16, 108));
+const bt601 = { primaries: "bt601", transfer: "bt709", matrix: "bt601", range: "limited", dynamic_range: "sdr" };
+const hlg = { primaries: "bt2020", transfer: "hlg", matrix: "bt2020_ncl", range: "limited", dynamic_range: "hdr" };
+const extracted = async (file, color) => {
+  let seen;
+  await runExtractor({
+    binding: wasm, media: { s: file },
+    project: /** @type {any} */ ({ schema_version: 1, id: "bars", name: "Bars", settings: settings(256, 144),
+      sources: [{ id: "s", locator: "fixture://s", kind: "video", ...(color ? { color_metadata: color } : {}) }], timeline: { tracks: [] } }),
+    request: { extractor: "alpha2.test.bands", version: 1,
+      input: { from: "source", source_id: "s", range: { start: 0, end: STEP }, size: 256 }, outputs: { one: "frames" } },
+  }, {
+    describe: () => ({ id: "alpha2.test.bands", version: 1,
+      input: { media: "video", from: ["source"], format: "rgba8", max_size: 960 }, params_schema: { type: "object" },
+      outputs: [{ name: "one", kind: "scalars", channels: ["one"], interpolation: "hold" }] }),
+    video(frame, out) {
+      seen ??= bands((x, y) => Array.from(frame.data.slice((y * frame.width + x) * 4, (y * frame.width + x) * 4 + 3)));
+      out.sample("one", frame.time, [0]);
+    },
+  });
+  return seen;
+};
+const edited = async (file, name, simulated) => {
+  const opened = await openEditor(file, name, { size: [256, 144], frames: 4, simulated });
+  try {
+    for (const frame of [2, 0]) await opened.seek(frame);
+    return bands(pixelsOf(opened.canvas, 256, 144));
+  } finally {
+    await opened.close();
+  }
+};
+// Safari's decoders give 8 bits of a 10-bit stream, and a code is up to 3 codes of the drawn HLG picture.
+const rows = [];
+for (const [name, optional, limit, expected, declared] of [
+  ["h264-bars-bt601.mp4", false, 3, BARS, bt601], ["hevc-bars-bt601.mp4", true, 3, BARS, bt601],
+  ["h264-bars-hlg.mp4", true, 4, NATIVE_HLG_BARS, hlg], ["hevc-bars-hlg.mp4", true, 4, NATIVE_HLG_BARS, hlg],
+]) {
+  const file = await mediaFile(name);
+  const judged = (draw) => async () => ({ bands: { got: await draw(), expected } });
+  rows.push([name, optional, limit, {
+    undeclared: judged(async () => bands(await drawFile(file, null, [256, 144]))),
+    declared: judged(async () => bands(await drawFile(file, declared, [256, 144]))),
+    extracted: judged(() => extracted(file, null)),
+    "extracted, declared": judged(() => extracted(file, declared)),
+    ...(expected === BARS ? {
+      "editor page": judged(() => edited(file, name)),
+      "editor worker": judged(() => edited(file, name, ${JSON.stringify(simulations ?? [])})),
+    } : {}),
+  }]);
+}
+report(await judgeRoutes(rows));
 `;
 }

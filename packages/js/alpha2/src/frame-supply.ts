@@ -5,7 +5,6 @@ import type { FrameUploadReceipt } from "./effects.js";
 import type { ColorMetadata } from "./generated/project-schema.js";
 import {
   type ChromaSiting,
-  isHdrVideoFrame,
   isPlanarVideoFrame,
   decodeRefusalMessage,
   NonPlanarVideoFrameError,
@@ -14,6 +13,7 @@ import {
   type PlanarFrameIdentity,
   type PlanarYuvEngine,
   type PlanarYuvFrame,
+  resolveFrameColor,
   uploadPlanarYuvFrame,
   type VideoConversion,
 } from "./hdr-frames.js";
@@ -86,6 +86,8 @@ export interface FrameSupplyVideoFrame {
   readonly mirror?: boolean;
   /** WebCodecs does not report it; see `chromaSitingForStream`. */
   readonly chromaSiting?: ChromaSiting;
+  /** The color space the track declares; see `resolveFrameColor`. */
+  readonly streamColor?: VideoColorSpaceInit;
   /**
    * The frame after this one, answered when the request asked for it
    * ({@link FrameSupplyDecodeOptions.following}); `null` when this is the source's last frame. The
@@ -1260,23 +1262,19 @@ export class FrameSupply {
       }
       return { need, layer, source };
     }
+    if (!planar) return { need, layer, source };
+    const required =
+      enginesColor || frameColor(source, declared).dynamic_range === "hdr";
     if (
-      !planar ||
-      !(
-        enginesColor ||
-        isHdrVideoFrame(source.frame) ||
-        (this.#videoConversion === "engine" && isPlanarVideoFrame(source.frame))
-      )
+      !required &&
+      !(this.#videoConversion === "engine" && isPlanarVideoFrame(source.frame))
     )
       return { need, layer, source };
     return {
       need,
       layer,
       source,
-      planar: {
-        declared,
-        required: enginesColor || isHdrVideoFrame(source.frame),
-      },
+      planar: { declared, required },
     };
   }
 
@@ -1316,7 +1314,7 @@ export class FrameSupply {
     else {
       const timestamp =
         source.physicalTimeMicroseconds ?? source.frame.timestamp;
-      const transfer: string | null = source.frame.colorSpace?.transfer ?? null;
+      const { transfer } = frameColor(source, planar.declared);
       const nonPlanar = intake.cause instanceof NonPlanarVideoFrameError;
       // Keep the frame open in case it is presented degraded.
       const keep = nonPlanar && this.#presentsDegraded;
@@ -2010,6 +2008,17 @@ function parseDeclared(declared: string | undefined): ColorMetadata | null {
     : (JSON.parse(declared) as ColorMetadata);
 }
 
+function frameColor(
+  source: FrameSupplyVideoFrame,
+  declared: string | undefined,
+): ColorMetadata {
+  return resolveFrameColor(
+    source.frame,
+    source.streamColor,
+    parseDeclared(declared),
+  );
+}
+
 function planarIdentity(source: FrameSupplyVideoFrame): PlanarFrameIdentity {
   return {
     ...(source.physicalTimeMicroseconds === undefined
@@ -2020,6 +2029,9 @@ function planarIdentity(source: FrameSupplyVideoFrame): PlanarFrameIdentity {
     ...(source.chromaSiting === undefined
       ? {}
       : { chromaSiting: source.chromaSiting }),
+    ...(source.streamColor === undefined
+      ? {}
+      : { streamColor: source.streamColor }),
   };
 }
 

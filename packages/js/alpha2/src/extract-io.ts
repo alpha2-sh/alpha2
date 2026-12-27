@@ -11,6 +11,7 @@ import type { ChromaSiting } from "./chroma-siting.js";
 import { decodeFailureOf, withDecoderFallback } from "./decoder-fallback.js";
 import type { AudioTap } from "./effects.js";
 import type { ExtractSourceDecode } from "./extractor.js";
+import type { ColorMetadata } from "./generated/project-schema.js";
 import { isUnreadableFrame, withReadbackRetries } from "./frame-intake.js";
 import {
   codecName,
@@ -49,6 +50,7 @@ export class SourceFrames {
   readonly #track: InputVideoTrack;
   readonly #orientation: { rotationDegrees: number; mirror: boolean };
   readonly #chromaSiting: ChromaSiting;
+  readonly #streamColor: VideoColorSpaceInit;
   #sink: VideoSampleSink;
   #acceleration: ExtractSourceDecode["hardwareAcceleration"];
   #softwareRefusal: string | undefined;
@@ -63,6 +65,7 @@ export class SourceFrames {
     softwareRefusal: string | undefined,
     orientation: { rotationDegrees: number; mirror: boolean },
     chromaSiting: ChromaSiting,
+    streamColor: VideoColorSpaceInit,
   ) {
     this.#id = id;
     this.#input = input;
@@ -75,6 +78,7 @@ export class SourceFrames {
     });
     this.#orientation = orientation;
     this.#chromaSiting = chromaSiting;
+    this.#streamColor = streamColor;
   }
 
   static async open(
@@ -124,6 +128,7 @@ export class SourceFrames {
           : `no software decoder for ${codecName(config?.codec ?? track.codec ?? null)}`,
         orientation,
         chromaSiting,
+        await track.getColorSpace(),
       );
     } catch (error) {
       input.dispose();
@@ -209,13 +214,19 @@ export class SourceFrames {
   async supply(session: WasmStepSession, sample: VideoSample): Promise<void> {
     const frame = sample.toVideoFrame();
     sample.close();
+    const declaration = session.sourceColorMetadata(this.#id);
+    const declared =
+      declaration === undefined
+        ? null
+        : (JSON.parse(declaration) as ColorMetadata);
     let planes: PlanarYuvFrame;
     try {
       planes = await withReadbackRetries(() =>
-        readPlanarYuvFrame(frame, null, {
+        readPlanarYuvFrame(frame, declared, {
           rotation: this.#orientation.rotationDegrees as 0 | 90 | 180 | 270,
           mirror: this.#orientation.mirror,
           chromaSiting: this.#chromaSiting,
+          streamColor: this.#streamColor,
         }),
       );
     } catch (error) {

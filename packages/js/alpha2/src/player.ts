@@ -32,6 +32,8 @@ export interface DecodedVideoFrame {
   readonly mirror?: boolean;
   /** Chroma sample position, which WebCodecs does not report; see `chromaSitingForStream`. */
   readonly chromaSiting?: ChromaSiting;
+  /** The color space the track declares; see `resolveFrameColor`. */
+  readonly streamColor?: VideoColorSpaceInit;
   /** Seek/recovery generation; stale frames are closed without upload. */
   readonly generation: number;
   /**

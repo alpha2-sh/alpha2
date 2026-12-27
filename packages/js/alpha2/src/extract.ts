@@ -41,6 +41,7 @@ export interface WasmStepSession {
   next(): string;
   videoBytes(): Uint8Array;
   audioSamples(): Float32Array;
+  sourceColorMetadata(sourceId: string): string | undefined;
   supplyYuvFrame(
     ptsTicks: bigint,
     format: string,

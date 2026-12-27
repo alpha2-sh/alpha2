@@ -112,6 +112,7 @@ export interface SourceVideoFrameResult {
   readonly rotation: RotationDegrees;
   readonly mirror: boolean;
   readonly chromaSiting?: ChromaSiting;
+  readonly streamColor?: VideoColorSpaceInit;
   readonly physicalTimeMicroseconds: number;
   readonly following?: SourceVideoFrameResult | null;
 }
@@ -282,6 +283,7 @@ interface DecodedVideoFrame {
   readonly rotation: RotationDegrees;
   readonly mirror?: boolean;
   readonly chromaSiting?: ChromaSiting;
+  readonly streamColor?: VideoColorSpaceInit;
   readonly following?: { readonly frame: VideoFrame } | null;
 }
 
@@ -869,12 +871,13 @@ export class SourcePixels {
       signal,
       onNearest &&
         ((nearest) => {
-          const { frame, rotationDegrees, mirror, chromaSiting } = nearest;
+          const { frame, rotationDegrees, mirror } = nearest;
           const imported = {
             frame,
             rotation: rotationDegrees ?? 0,
             mirror: mirror ?? false,
-            chromaSiting,
+            chromaSiting: nearest.chromaSiting,
+            streamColor: nearest.streamColor,
           };
           onNearest(
             preferVideoFrame
@@ -948,6 +951,7 @@ export class SourcePixels {
       rotation: imported.rotation,
       mirror: imported.mirror ?? false,
       chromaSiting: imported.chromaSiting,
+      streamColor: imported.streamColor,
       physicalTimeMicroseconds,
     };
   }
@@ -1085,6 +1089,7 @@ export class SourcePixels {
       rotation: decoded.rotationDegrees ?? 0,
       mirror: decoded.mirror ?? false,
       chromaSiting: decoded.chromaSiting,
+      streamColor: decoded.streamColor,
       following: decoded.following ?? null,
     };
   }
@@ -1469,13 +1474,19 @@ export class SourcePixels {
       );
       const source = (
         frame: VideoFrame,
-        { rotationDegrees, mirror, chromaSiting }: BrowserDecodedFrame,
+        {
+          rotationDegrees,
+          mirror,
+          chromaSiting,
+          streamColor,
+        }: BrowserDecodedFrame,
       ): SourceVideoFrameResult => ({
         kind: "video-frame",
         frame,
         rotation: rotationDegrees ?? 0,
         mirror: mirror ?? false,
         chromaSiting,
+        streamColor,
         physicalTimeMicroseconds: frame.timestamp,
       });
       const decoded = await video.refill(

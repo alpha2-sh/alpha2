@@ -64,6 +64,7 @@ interface OpenedVideoTrack {
 interface VideoTrackDecoding {
   readonly packets: EncodedPacketSink;
   readonly chromaSiting: ChromaSiting;
+  readonly streamColor: VideoColorSpaceInit;
   readonly orientation: VideoOrientation;
   readonly slack: bigint;
 }
@@ -154,6 +155,7 @@ async function openVideoTrack(
     const decoding = {
       packets,
       chromaSiting: await streamChromaSiting(track, packets),
+      streamColor: await track.getColorSpace(),
       orientation,
       slack: await trackPresentationSlack(track, packets),
     };
@@ -180,6 +182,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   #decodedAny = false;
   readonly #packets: EncodedPacketSink;
   readonly #chromaSiting: ChromaSiting;
+  readonly #streamColor: VideoColorSpaceInit;
   readonly #stallTimeoutMs: number;
   #iterator?: AsyncIterator<VideoSample>;
   #generation?: number;
@@ -201,7 +204,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   private constructor(
     sourceId: string,
     track: InputVideoTrack,
-    { packets, chromaSiting, orientation, slack }: VideoTrackDecoding,
+    {
+      packets,
+      chromaSiting,
+      streamColor,
+      orientation,
+      slack,
+    }: VideoTrackDecoding,
     releaseInput: () => void,
     hardwareAcceleration: HardwareAcceleration,
     limits: Required<
@@ -222,6 +231,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#sink = new VideoSampleSink(track, { hardwareAcceleration });
     this.#packets = packets;
     this.#chromaSiting = chromaSiting;
+    this.#streamColor = streamColor;
     this.#orientation = orientation;
     this.#stallTimeoutMs = limits.stallTimeoutMs;
     this.#slack = slack;
@@ -515,6 +525,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         rotationDegrees: this.#orientation.rotationDegrees,
         mirror: this.#orientation.mirror,
         chromaSiting: this.#chromaSiting,
+        streamColor: this.#streamColor,
       };
     };
     const windowed =

@@ -734,6 +734,8 @@ export interface BrowserDecodedFrame {
   readonly mirror?: boolean;
   /** WebCodecs does not report it; see {@link chromaSitingForStream}. */
   readonly chromaSiting?: ChromaSiting;
+  /** The color space the track declares; see `resolveFrameColor`. */
+  readonly streamColor?: VideoColorSpaceInit;
   /** Set on a frame a `decode: "software"` request was answered with. */
   readonly decode?: "software";
   /**
@@ -1091,6 +1093,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
         rotationDegrees: this.#source.rotationDegrees,
         mirror: this.#source.mirror ?? false,
         chromaSiting: this.#chromaSiting,
+        streamColor: this.#source.config.colorSpace,
       };
     }
     const mustSeek =
@@ -1142,6 +1145,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
           rotationDegrees: this.#source.rotationDegrees,
           mirror: this.#source.mirror ?? false,
           chromaSiting: this.#chromaSiting,
+          streamColor: this.#source.config.colorSpace,
         };
       }
       const iterator = this.#iterator;
@@ -1164,6 +1168,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
             rotationDegrees: this.#source.rotationDegrees,
             mirror: this.#source.mirror ?? false,
             chromaSiting: this.#chromaSiting,
+            streamColor: this.#source.config.colorSpace,
           };
         }
         throw new RangeError("encoded source ended before the requested frame");

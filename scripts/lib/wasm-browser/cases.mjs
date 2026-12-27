@@ -145,6 +145,7 @@ import {
   reverseWindowPixels,
   sdrChromaSiting,
   videoColorContract,
+  videoStreamColor,
   yuvAnamorphic,
 } from "./video.mjs";
 import { shiftedClipRead } from "./time-offset.mjs";
@@ -197,6 +198,7 @@ export const cases = {
   "video-color-contract": videoColorContract,
   "browser-video-conversion": browserVideoConversion,
   "decoded-frame-color": decodedFrameColor,
+  "video-stream-color": () => videoStreamColor(),
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
@@ -329,6 +331,12 @@ export const cases = {
       webcodecsDecodeOrder(),
       `(result) => globalThis.decodeOrderOutputs > 0 ? { ...result, decodeOrderOutputs: globalThis.decodeOrderOutputs } : { ...result, ok: false, simulation: "no frame came out in decode order" }`,
     ),
+  "safari-sim-stream-color": () =>
+    underSimulation(
+      ["full-range-decoder"],
+      videoStreamColor(["full-range-decoder"]),
+      `(result) => globalThis.fullRangeFrames > 0 ? { ...result, fullRangeFrames: globalThis.fullRangeFrames } : { ...result, ok: false, simulation: "no frame was converted to full range" }`,
+    ),
 };
 
 export const pageDrivers = {
@@ -409,6 +417,7 @@ export const fastTierExcluded = new Set([
   "safari-sim-aac-rate",
   "safari-sim-frame-layout",
   "safari-sim-decode-order",
+  "safari-sim-stream-color",
 ]);
 
 export const fastTierShortAudioCases = new Set([

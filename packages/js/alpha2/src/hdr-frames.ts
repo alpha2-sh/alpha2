@@ -42,6 +42,8 @@ export interface PlanarFrameIdentity {
   readonly rotation?: 0 | 90 | 180 | 270;
   readonly mirror?: boolean;
   readonly chromaSiting?: ChromaSiting;
+  /** The color space the track declares, for {@link resolveFrameColor}. */
+  readonly streamColor?: VideoColorSpaceInit;
 }
 
 /** A decoded frame copied out as planar YUV. */
@@ -155,6 +157,41 @@ export function colorMetadataFromVideoColorSpace(
     range: space?.fullRange === true ? "full" : "limited",
     transfer,
   };
+}
+
+const PLANAR_WITH_ALPHA = /^I4\d\dA/;
+
+/**
+ * The color a decoded frame's samples are in, from the frame's own color space, the one its track
+ * declares and the one the project declares.
+ *
+ * The project's declaration wins, then the track's, then the frame's. A decoder that converted the
+ * samples to the other range (Safari's do) labels them with that range and loses the rest, so when
+ * both ranges are known and differ only the frame's range counts, over any declaration. A demuxer
+ * merges color and alpha planes itself, so a frame with alpha has no label of its own.
+ */
+export function resolveFrameColor(
+  frame: Pick<VideoFrame, "format" | "colorSpace">,
+  stream: VideoColorSpaceInit | null | undefined,
+  declared: ColorMetadata | null,
+): ColorMetadata {
+  const merged = frame.format !== null && PLANAR_WITH_ALPHA.test(frame.format);
+  const label = merged ? undefined : frame.colorSpace;
+  const labelled = label?.fullRange ?? undefined;
+  const streamed = stream?.fullRange ?? undefined;
+  const converted =
+    labelled !== undefined && streamed !== undefined && labelled !== streamed;
+  if (declared !== null)
+    return converted
+      ? { ...declared, range: labelled ? "full" : "limited" }
+      : declared;
+  const own = converted ? undefined : label;
+  return colorMetadataFromVideoColorSpace({
+    transfer: stream?.transfer ?? own?.transfer,
+    primaries: stream?.primaries ?? own?.primaries,
+    matrix: stream?.matrix ?? own?.matrix,
+    fullRange: labelled ?? streamed,
+  });
 }
 
 /**
@@ -319,12 +356,6 @@ export function isPlanarVideoFrame(frame: VideoFrame): boolean {
   return frame.format !== null && PLANAR_FORMATS.has(frame.format);
 }
 
-/** Whether the frame's own color space is HDR. */
-export function isHdrVideoFrame(frame: VideoFrame): boolean {
-  const transfer: string | null | undefined = frame.colorSpace?.transfer;
-  return transfer === "pq" || transfer === "hlg";
-}
-
 /**
  * Reusable buffers for planar copies, avoiding a fresh zero-filled allocation per frame (25 MB for
  * a 4K 10-bit frame). Release a buffer once its upload returns, since the engine copies the bytes
@@ -370,8 +401,8 @@ export class PlanarCopyPool {
 }
 
 /**
- * Copies `frame` out as planar YUV and always closes it. `declared` color overrides the frame's own
- * color space.
+ * Copies `frame` out as planar YUV and always closes it. Its color is {@link resolveFrameColor}'s
+ * with `declared` and the identity's `streamColor`.
  *
  * With `pool`, `data` comes from the pool and the caller releases it after uploading.
  *
@@ -425,7 +456,7 @@ export async function readPlanarYuvFrame(
     data,
     layout: planes.flatMap((plane) => [plane.offset, plane.stride]),
     visibleRect: [0, 0, visible.width, visible.height],
-    color: declared ?? colorMetadataFromVideoColorSpace(frame.colorSpace),
+    color: resolveFrameColor(frame, identity.streamColor, declared),
     chromaSiting: identity.chromaSiting ?? "unspecified",
     displayWidth: frame.displayWidth,
     displayHeight: frame.displayHeight,

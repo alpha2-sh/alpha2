@@ -53,8 +53,8 @@ import {
   NonPlanarVideoFrameError,
   PlanarCopyPool,
   PlanarDecodeUnavailableError,
-  isHdrVideoFrame,
   isPlanarVideoFrame,
+  resolveFrameColor,
   uploadPlanarYuvFrame,
   type VideoConversion,
 } from "./hdr-frames.js";
@@ -88,6 +88,7 @@ export type RenderWorkerRequest =
       readonly rotationDegrees?: 0 | 90 | 180 | 270;
       readonly mirror?: boolean;
       readonly chromaSiting?: ChromaSiting;
+      readonly streamColor?: VideoColorSpaceInit;
       readonly decode?: "software";
       readonly following?: FollowingVideoFrame | null;
     }
@@ -269,6 +270,9 @@ export function installRenderWorker(
               ...(request.chromaSiting === undefined
                 ? {}
                 : { chromaSiting: request.chromaSiting }),
+              ...(request.streamColor === undefined
+                ? {}
+                : { streamColor: request.streamColor }),
               ...(request.decode === undefined
                 ? {}
                 : { decode: request.decode }),
@@ -588,7 +592,8 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
       sourceId: frame.sourceId,
       mediaTimeTicks: frame.requestedTimeTicks,
     };
-    let declared: string | undefined;
+    let declared: ColorMetadata | null;
+    let color: ColorMetadata;
     let required: boolean;
     let convert: boolean;
     try {
@@ -605,11 +610,16 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         return;
       }
       // Project-declared color and HDR frames always need the engine's conversion.
-      declared = this.#wasm.sourceColorMetadata(frame.sourceId);
+      const declaration = this.#wasm.sourceColorMetadata(frame.sourceId);
+      declared =
+        declaration === undefined
+          ? null
+          : (JSON.parse(declaration) as ColorMetadata);
+      color = resolveFrameColor(frame.frame, frame.streamColor, declared);
       required =
-        declared !== undefined ||
+        declared !== null ||
         this.#wasm.hdrSource(frame.sourceId) ||
-        isHdrVideoFrame(frame.frame);
+        color.dynamic_range === "hdr";
       convert =
         required ||
         (this.#videoConversion === "engine" && isPlanarVideoFrame(frame.frame));
@@ -623,16 +633,16 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
       try {
         intake = await intakeVideoFrame(frame.frame, {
           required,
-          declared:
-            declared === undefined
-              ? null
-              : (JSON.parse(declared) as ColorMetadata),
+          declared,
           identity: {
             rotation,
             mirror,
             ...(frame.chromaSiting === undefined
               ? {}
               : { chromaSiting: frame.chromaSiting }),
+            ...(frame.streamColor === undefined
+              ? {}
+              : { streamColor: frame.streamColor }),
           },
           pool: this.#planarCopies,
           counters: this.#readback,
@@ -644,10 +654,8 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         throw error;
       }
       if (intake.kind === "redecode") {
-        const transfer: string | null =
-          frame.frame.colorSpace?.transfer ?? null;
         frame.frame.close();
-        throw redecodeRequest(frame, intake.cause, transfer);
+        throw redecodeRequest(frame, intake.cause, color.transfer);
       }
       if (intake.kind === "planar") {
         frame.frame.close();
@@ -888,7 +896,7 @@ function workerFrameIdentity(
 function redecodeRequest(
   frame: DecodedVideoFrame,
   cause: unknown,
-  transfer: string | null,
+  transfer: string,
 ): Error {
   const nonPlanar = cause instanceof NonPlanarVideoFrameError;
   if (frame.decode !== "software")
@@ -1057,6 +1065,7 @@ export class WorkerRenderBackend implements RenderBackend {
         rotationDegrees: frame.rotationDegrees,
         mirror: frame.mirror,
         chromaSiting: frame.chromaSiting,
+        streamColor: frame.streamColor,
         ...(frame.decode === undefined ? {} : { decode: frame.decode }),
         ...(frame.following === undefined
           ? {}
