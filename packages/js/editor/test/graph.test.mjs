@@ -7,6 +7,7 @@ import {
   graphIssues,
   graphLayout,
   effectStack,
+  executeCommand,
 } from "../dist/index.js";
 
 const document = () =>
@@ -2048,4 +2049,157 @@ test("a duplicated track of one clip keeps its graphs' node positions", () => {
 
 test("a duplicated track whose clips share a composition keeps every copy's node positions", () => {
   assert.deepEqual(unplacedAfterDuplicate(sharedLook(["a", "b"])), []);
+});
+
+function driven() {
+  const e = createEditor({ document: document() });
+  const ok = (command) => {
+    const result = e.dispatch(command);
+    assert.equal(result.ok, true, `${command.type}: ${result.error?.message}`);
+  };
+  ok({
+    type: "data.put",
+    dataSet: {
+      id: "loud",
+      kind: "scalars",
+      anchor: { type: "source", source_id: "s" },
+      interpolation: "linear",
+      channels: ["rms"],
+      times: [0, 60000, 120000],
+      values: [0, 4, 8],
+    },
+  });
+  ok({ type: "graph.create", clipId: "c" });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: { id: "take", op: { type: "media", source_id: "s", start: 0 } },
+  });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: {
+      id: "soft",
+      op: {
+        type: "effect",
+        input: "take",
+        effect: {
+          ...blur,
+          params: {
+            radius: {
+              mode: "data",
+              data: "loud",
+              channel: "rms",
+              via: { node: "take" },
+            },
+          },
+        },
+      },
+    },
+  });
+  ok({ type: "graph.output", compositionId: "c-fx", nodeId: "soft" });
+  const composition = (id) =>
+    e.document.project.compositions.find((c) => c.id === id);
+  const node = (id, inside = "c-fx") =>
+    composition(inside).nodes.find((n) => n.id === id);
+  const via = (n) => n.op.effect.params.radius.via.node;
+  return { e, ok, node, via };
+}
+
+test("grouping keeps the node a parameter reads its data through", () => {
+  const { e, ok, node, via } = driven();
+  ok({
+    type: "graph.group",
+    compositionId: "c-fx",
+    ids: ["take", "soft"],
+    groupId: "g",
+    definitionId: "g-def",
+  });
+  assert.equal(node("take", "g-def").op.type, "media");
+  assert.equal(via(node("soft", "g-def")), "take");
+  assert.ok(e.undo());
+  assert.equal(via(node("soft")), "take");
+});
+
+test("ungrouping keeps a parameter reading its data through the renamed node", () => {
+  const { e, node, via } = driven();
+  const send = (command) => {
+    const result = e.dispatch(command);
+    assert.equal(result.ok, true, `${command.type}: ${result.error?.message}`);
+  };
+  send({
+    type: "graph.group",
+    compositionId: "c-fx",
+    ids: ["take", "soft"],
+    groupId: "g",
+    definitionId: "g-def",
+  });
+  send({ type: "graph.ungroup", compositionId: "c-fx", nodeId: "g" });
+  assert.equal(node("g-take").op.type, "media");
+  assert.equal(via(node("g-soft")), "g-take");
+});
+
+test("an outer node with the inner one's id does not take over its data binding", () => {
+  const { ok, node, via } = driven();
+  ok({
+    type: "graph.group",
+    compositionId: "c-fx",
+    ids: ["take", "soft"],
+    groupId: "g",
+    definitionId: "g-def",
+  });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: { id: "take", op: { type: "media", source_id: "s", start: 60000 } },
+  });
+  ok({ type: "graph.ungroup", compositionId: "c-fx", nodeId: "g" });
+  const through = node(via(node("g-soft")));
+  assert.equal(through.op.start, 0, `the blur reads through ${through.id}`);
+});
+
+test("a group control that reads through a node of the parent keeps reading through it", () => {
+  const { e } = driven();
+  const project = structuredClone(e.document.project);
+  const outer = project.compositions.find((c) => c.id === "c-fx");
+  const soft = outer.nodes.find((n) => n.id === "soft");
+  const { radius } = soft.op.effect.params;
+  soft.op.effect.params.radius = {
+    mode: "constant",
+    value: { type: "float", value: 0 },
+  };
+  outer.nodes = [
+    ...outer.nodes.filter((n) => n !== soft),
+    {
+      id: "g",
+      op: {
+        type: "group",
+        composition: "g-def",
+        inputs: [],
+        controls: { amount: radius },
+      },
+    },
+  ];
+  outer.output = "g";
+  project.compositions.push({
+    id: "g-def",
+    controls: [{ name: "amount", node: "soft", param: "radius" }],
+    nodes: [
+      { id: "take", op: { type: "media", source_id: "s", start: 60000 } },
+      soft,
+    ],
+    output: "soft",
+  });
+  const edited = executeCommand(createDocument(project), {
+    type: "graph.ungroup",
+    compositionId: "c-fx",
+    nodeId: "g",
+  });
+  assert.equal(edited.ok, true, edited.error?.message);
+  const { nodes } = edited.value.project.compositions.find(
+    (c) => c.id === "c-fx",
+  );
+  const op = (id) => nodes.find((n) => n.id === id).op;
+  assert.equal(op("g-take").start, 60000);
+  assert.equal(op("g-soft").effect.params.radius.via.node, "take");
 });

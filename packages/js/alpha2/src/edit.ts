@@ -28,6 +28,7 @@ import {
   type DataOwner,
   type DataReference,
 } from "./project-data.js";
+export { mapVia } from "./edit-data.js";
 import { cutData, openData, renameVia, withTimelineData } from "./edit-data.js";
 import {
   closeKeys,

@@ -7,7 +7,7 @@ import type {
   Project,
 } from "alpha2/project";
 import { MAX_COMPOSITION_DEPTH, MAX_INLINED_NODES } from "alpha2/project";
-import { copyCompositionTree } from "alpha2/edit";
+import { copyCompositionTree, mapVia } from "alpha2/edit";
 import { EditorError } from "./document.js";
 import { generatorEffect, nodeEffect } from "./effects.js";
 
@@ -1227,9 +1227,10 @@ export function groupNodes<C extends Composition>(
 
 /**
  * `composition` with group node `groupId` replaced by its definition's nodes, under ids based on
- * `<group>-<node>`. Group inputs read what the group node's inputs read, controls keep the group
- * node's values, and readers of the group read its output. Returns new ids by inner id. The picture
- * does not change. Throws when `groupId` is not a group node of `composition`.
+ * `<group>-<node>`, which their data bindings read through too. Group inputs read what the group
+ * node's inputs read, controls keep the group node's values, and readers of the group read its
+ * output. Returns new ids by inner id. The picture does not change. Throws when `groupId` is not a
+ * group node of `composition`.
  */
 export function ungroupNode<C extends Composition>(
   composition: C,
@@ -1265,7 +1266,10 @@ export function ungroupNode<C extends Composition>(
   const inlined = (definition.nodes ?? [])
     .filter((node) => ids.has(node.id))
     .map((node): CompositionNode => {
-      let next = node.op;
+      let next = mapVia(node.op, (via) => {
+        const through = "node" in via ? ids.get(via.node) : undefined;
+        return through === undefined ? undefined : { node: through };
+      });
       for (const key of inputKeys(next))
         next = withInput(next, key, resolve(inputOf(node.op, key)));
       for (const control of definition.controls ?? []) {

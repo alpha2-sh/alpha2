@@ -2,7 +2,7 @@
 
 import { isRemoved, rangeAfter, shiftOf, type Removal } from "./edit-ranges.js";
 import { shortestFloat32 } from "./float32.js";
-import type { DataSet, Project } from "./generated/project-schema.js";
+import type { DataSet, DataVia, Project } from "./generated/project-schema.js";
 
 type SampleSet = Extract<DataSet, { readonly times: readonly number[] }>;
 
@@ -285,25 +285,38 @@ export function withTimelineData(
   };
 }
 
-/** `value` with every data binding that reads through a clip `renamed` knows reading through that. */
-export function renameVia<T>(
+/**
+ * `value` with what `edit` gives for the clip or node each of its data bindings reads through; one
+ * it gives nothing for stays.
+ */
+export function mapVia<T>(
   value: T,
-  renamed: (clip: string) => string | undefined,
+  edit: (via: DataVia) => DataVia | undefined,
 ): T {
   if (Array.isArray(value))
-    return value.map((item: unknown) => renameVia(item, renamed)) as T;
+    return value.map((item: unknown) => mapVia(item, edit)) as T;
   if (typeof value !== "object" || value === null) return value;
   const record = value as Record<string, unknown>;
   if (record.mode === "data") {
-    const via = record.via as { clip?: string } | null | undefined;
-    const to = via?.clip === undefined ? undefined : renamed(via.clip);
-    return to === undefined ? value : ({ ...record, via: { clip: to } } as T);
+    const via = record.via as DataVia | null | undefined;
+    const to = via ? edit(via) : undefined;
+    return to === undefined ? value : ({ ...record, via: to } as T);
   }
   let changed = false;
   const next: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(record)) {
-    next[key] = renameVia(field, renamed);
+    next[key] = mapVia(field, edit);
     changed ||= next[key] !== field;
   }
   return changed ? (next as T) : value;
+}
+
+export function renameVia<T>(
+  value: T,
+  renamed: (clip: string) => string | undefined,
+): T {
+  return mapVia(value, (via) => {
+    const clip = "clip" in via ? renamed(via.clip) : undefined;
+    return clip === undefined ? undefined : { clip };
+  });
 }
