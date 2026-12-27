@@ -11,13 +11,14 @@ mod resolve;
 mod tests;
 
 use crate::fit::{BoxedLines, boxed_lines, fit_font_size, pixels, text_clamp};
-use crate::text::{TextDraw, layout_text_key, stroke_pixels, text_fill};
+use crate::text::{TextDraw, layout_text_key, shaped_key, stroke_pixels, text_fill};
 use crate::{Baselines, CanvasRect, PictureSize};
 use alpha2_eval::{EvaluatedLayout, EvaluatedNode, EvaluatedText, LayoutPlan, NodeContent};
 use alpha2_media::EmojiPolicy;
 use alpha2_model::{LayoutNode, TextAlign};
 use alpha2_text::{ShapedText, TextClamp, TextRasterError, TextRasterRequest, TextRasterizer};
 use alpha2_time::MediaTime;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use resolve::resolve;
@@ -400,7 +401,6 @@ fn mark_refused_texts(
 ///
 /// # Errors
 /// Returns the text host's refusal of a text: no fonts, or a size out of range.
-#[allow(clippy::cast_precision_loss)]
 pub fn measure_layout(
     rasterizer: &TextRasterizer,
     root: &LayoutNode,
@@ -408,22 +408,130 @@ pub fn measure_layout(
     size: PictureSize,
     canvas: (u32, u32),
 ) -> Result<LayoutBounds, TextRasterError> {
-    let evaluated = LayoutPlan::new(root, canvas).evaluate(time);
-    let shaped = shape_texts(&evaluated, size, |request| {
-        rasterizer.shape(request).map(Arc::new)
-    })?;
-    let mut resolved = resolve(&evaluated, size, &shaped);
-    fit_texts(&evaluated, &mut resolved, size, |request| {
-        rasterizer.shape(request).map(Arc::new)
-    })?;
-    mark_refused_texts(rasterizer, &evaluated, &mut resolved, size)?;
+    LayoutMeasurer::new(rasterizer, root, size, canvas).measure(time)
+}
+
+const KEPT_SHAPES: usize = 4_096;
+
+struct Shaping {
+    plan: LayoutPlan,
+    size: PictureSize,
+    shapes: HashMap<u64, Arc<ShapedText>>,
+}
+
+impl Shaping {
+    fn lay_out(
+        &mut self,
+        time: MediaTime,
+        mut shape: impl FnMut(&TextRasterRequest) -> Result<ShapedText, TextRasterError>,
+    ) -> Result<(Arc<EvaluatedLayout>, ResolvedLayout), TextRasterError> {
+        let Self { plan, size, shapes } = self;
+        let mut kept = |request: &TextRasterRequest| {
+            let key = shaped_key(request);
+            if let Some(shaped) = shapes.get(&key) {
+                return Ok(Arc::clone(shaped));
+            }
+            let shaped = Arc::new(shape(request)?);
+            if shapes.len() >= KEPT_SHAPES {
+                shapes.clear();
+            }
+            shapes.insert(key, Arc::clone(&shaped));
+            Ok(shaped)
+        };
+        let evaluated = plan.evaluate(time);
+        let shaped = shape_texts(&evaluated, *size, &mut kept)?;
+        let mut resolved = resolve(&evaluated, *size, &shaped);
+        fit_texts(&evaluated, &mut resolved, *size, kept)?;
+        Ok((evaluated, resolved))
+    }
+}
+
+/// Measures one layout tree at many times. A text is shaped once for each size it takes.
+pub struct LayoutMeasurer<'a> {
+    rasterizer: &'a TextRasterizer,
+    root: &'a LayoutNode,
+    shaping: Shaping,
+}
+
+impl<'a> LayoutMeasurer<'a> {
+    /// A measurer of `root` on a picture of `size`, with what [`measure_layout`] takes.
+    #[must_use]
+    pub fn new(
+        rasterizer: &'a TextRasterizer,
+        root: &'a LayoutNode,
+        size: PictureSize,
+        canvas: (u32, u32),
+    ) -> Self {
+        Self {
+            rasterizer,
+            root,
+            shaping: Shaping {
+                plan: LayoutPlan::new(root, canvas),
+                size,
+                shapes: HashMap::new(),
+            },
+        }
+    }
+
+    /// The border box of each node at picture time `time`, in preorder: the
+    /// [`border`](NodeBounds::border) that [`measure`](Self::measure) answers, without the rest.
+    ///
+    /// # Errors
+    /// As [`measure_layout`].
+    pub fn borders(&mut self, time: MediaTime) -> Result<Vec<CanvasRect>, TextRasterError> {
+        let rasterizer = self.rasterizer;
+        let (_, resolved) = self
+            .shaping
+            .lay_out(time, |request| rasterizer.shape(request))?;
+        let size = self.shaping.size;
+        Ok(resolved
+            .nodes
+            .iter()
+            .map(|node| on_picture(node.border, size))
+            .collect())
+    }
+
+    /// Every node's bounds at picture time `time`, as [`measure_layout`] answers them.
+    ///
+    /// # Errors
+    /// As [`measure_layout`].
+    pub fn measure(&mut self, time: MediaTime) -> Result<LayoutBounds, TextRasterError> {
+        let rasterizer = self.rasterizer;
+        let (evaluated, mut resolved) = self
+            .shaping
+            .lay_out(time, |request| rasterizer.shape(request))?;
+        let size = self.shaping.size;
+        mark_refused_texts(rasterizer, &evaluated, &mut resolved, size)?;
+        Ok(node_bounds(self.root, &evaluated, &resolved, size))
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a picture side is far below 2^24"
+)]
+fn on_picture([left, top, right, bottom]: [f32; 4], size: PictureSize) -> CanvasRect {
     let (width, height) = (size.width() as f32, size.height() as f32);
-    let rect = |[left, top, right, bottom]: [f32; 4]| CanvasRect {
+    CanvasRect {
         left: left / width,
         top: top / height,
         right: right / width,
         bottom: bottom / height,
-    };
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a picture side is far below 2^24"
+)]
+fn node_bounds(
+    root: &LayoutNode,
+    evaluated: &EvaluatedLayout,
+    resolved: &ResolvedLayout,
+    size: PictureSize,
+) -> LayoutBounds {
+    let height = size.height() as f32;
+    let rect = |rect| on_picture(rect, size);
     let mut paths = Vec::new();
     root.walk(|at, _| paths.push(at.to_owned()));
     let mut texts = Vec::new();
@@ -434,7 +542,7 @@ pub fn measure_layout(
             *slot = Some(text.map_or(1.0, |text| text.advance_headroom));
         }
     }
-    Ok(LayoutBounds {
+    LayoutBounds {
         nodes: paths
             .into_iter()
             .zip(&resolved.nodes)
@@ -455,5 +563,5 @@ pub fn measure_layout(
                 advance_headroom,
             })
             .collect(),
-    })
+    }
 }

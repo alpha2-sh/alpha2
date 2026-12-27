@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use alpha2_layout::LayoutMeasurer;
 use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, AnimatedPoint, Clip, Composition, Generator, Keyframe, LayoutNode, LineClamp,
     MediaKind as ModelKind, MediaSource, NodeOp, Overflow, Paint, Rgba, TrackKind, Vec2,
     VisualProperties,
 };
-use alpha2_text::TextRasterizer;
+use alpha2_text::{TextRasterError, TextRasterizer};
 use alpha2_time::MediaTime;
 use serde_json::json;
 
@@ -316,33 +317,25 @@ impl Context<'_> {
     ) -> Result<Vec<alpha2_layout::NodeBounds>, ComposeError> {
         // Without fonts, a box without text is still measured; its text, if any, is refused.
         let empty;
-        let measurer = if let Some(measurer) = &self.measurer {
-            measurer
+        let rasterizer = if let Some(rasterizer) = &self.measurer {
+            rasterizer
         } else {
             empty = TextRasterizer::empty();
             &empty
         };
         let size = alpha2_layout::PictureSize::new(self.width, self.height)
             .map_err(|_| ComposeError::new(path, "the canvas is too large for a layout"))?;
-        let at = |ticks: i64| {
-            alpha2_layout::measure_layout(
-                measurer,
-                root,
-                MediaTime::from_ticks(ticks),
-                size,
-                (self.width, self.height),
-            )
-            .map(|bounds| bounds.nodes)
-            .map_err(|error| {
-                if self.measurer.is_none() {
-                    ComposeError::new(
-                        path,
-                        "a box with text and pictures in it is measured with fonts; pass them",
-                    )
-                } else {
-                    ComposeError::new(path, error.to_string())
-                }
-            })
+        let canvas = (self.width, self.height);
+        let mut measurer = LayoutMeasurer::new(rasterizer, root, size, canvas);
+        let refused = |error: TextRasterError| {
+            if self.measurer.is_none() {
+                ComposeError::new(
+                    path,
+                    "a box with text and pictures in it is measured with fonts; pass them",
+                )
+            } else {
+                ComposeError::new(path, error.to_string())
+            }
         };
         let moving = |place: &Place| {
             ComposeError::new(
@@ -350,7 +343,7 @@ impl Context<'_> {
                 "a picture's place in a box keeps still: its size and position do not change",
             )
         };
-        let first = at(0)?;
+        let first = measurer.measure(MediaTime::ZERO).map_err(refused)?.nodes;
         let nodes = preorder(root);
         for place in &build.places {
             for &index in &place.ancestors {
@@ -371,12 +364,15 @@ impl Context<'_> {
             }
         }
         let canvas = self.canvas_px();
-        let still = |bounds: &[alpha2_layout::NodeBounds]| {
-            moved_place(&build.places, &first, bounds, canvas)
+        let mut still_at = |ticks: i64| {
+            let borders = measurer
+                .borders(MediaTime::from_ticks(ticks))
+                .map_err(refused)?;
+            moved_place(&build.places, &first, &borders, canvas)
                 .map_or(Ok(()), |place| Err(moving(place)))
         };
         let last = (slot.len - 1).max(0);
-        still(&at(last)?)?;
+        still_at(last)?;
         let (from, to) = match LayoutChange::of(root) {
             LayoutChange::None => return Ok(first),
             LayoutChange::BetweenHeldKeys { first, last } => {
@@ -403,7 +399,7 @@ impl Context<'_> {
             };
             let tick = frame_start.ticks() - slot.start;
             if tick != 0 && tick != last {
-                still(&at(tick)?)?;
+                still_at(tick)?;
             }
         }
         Ok(first)
@@ -820,17 +816,17 @@ fn hide_outside(node: &mut LayoutNode, counter: &mut usize, keep: std::ops::Rang
     }
 }
 
-const MAX_BOX_MEASURE_FRAMES: i64 = 3_600;
+const MAX_BOX_MEASURE_FRAMES: i64 = 18_000;
 
 fn moved_place<'a>(
     places: &'a [Place],
     first: &[alpha2_layout::NodeBounds],
-    now: &[alpha2_layout::NodeBounds],
+    now: &[alpha2_layout::CanvasRect],
     (width, height): (f32, f32),
 ) -> Option<&'a Place> {
     places.iter().find(|place| {
         place.ancestors.iter().chain([&place.index]).any(|&index| {
-            let (was, now) = (&first[index].border, &now[index].border);
+            let (was, now) = (&first[index].border, &now[index]);
             [
                 (was.left, now.left, width),
                 (was.right, now.right, width),

@@ -3691,7 +3691,7 @@ fn a_box_whose_layout_changes_over_too_many_frames_beside_a_picture_is_refused()
                 picture,
             ]}}),
         );
-        assert!(error.contains("more than 3600 frames"), "{error}");
+        assert!(error.contains("more than 18000 frames"), "{error}");
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }
@@ -6363,4 +6363,41 @@ fn a_long_name_gives_a_project_id_that_a_document_takes() {
     let project = compile(&spec)["project"].clone();
     assert_eq!(project["id"], json!("\u{e9}".repeat(127) + "a"));
     alpha2_model::Project::from_json(&project.to_string()).expect("the project loads");
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn a_moving_bar_beside_a_picture_costs_a_layout_per_frame() {
+    let spec = |seconds: i64, texts: usize, moving: bool| {
+        let width = if moving {
+            json!({"mode": "keyframes", "keyframes": [
+                {"time": 0, "value": "0px", "interpolation": {"type": "linear"}},
+                {"time": seconds * SECOND, "value": "400px", "interpolation": {"type": "linear"}}]})
+        } else {
+            json!("200px")
+        };
+        let mut children = vec![
+            json!({"box": {"width": "400px", "height": "20px", "flex_shrink": 0},
+                   "node": {"type": "box", "children": [{"box": {"width": width, "height": "20px"},
+                            "node": {"type": "color", "color": "#ff0000"}}]}}),
+            json!({"box": {"width": "300px", "height": "300px", "flex_shrink": 0},
+                   "node": {"type": "media", "path": "logo.png"}}),
+        ];
+        children.extend((0..texts).map(|index| {
+            json!({"box": {"width": "600px", "flex_shrink": 0}, "node": {"type": "text",
+                   "text": format!("Line {index} of the card, long enough to wrap in its box")}})
+        }));
+        json!({"duration": seconds,
+               "body": {"type": "box", "flex_direction": "column", "children": children}})
+    };
+    for (seconds, texts) in [(30, 1), (30, 5), (30, 20), (120, 5), (600, 5)] {
+        let took = |moving: bool| {
+            let spec = spec(seconds, texts, moving);
+            let started = std::time::Instant::now();
+            compile_with_font(&spec).expect("compiles");
+            started.elapsed()
+        };
+        let (still, moving) = (took(false), took(true));
+        eprintln!("{seconds} s, {texts} texts: still {still:?}, moving {moving:?}");
+    }
 }

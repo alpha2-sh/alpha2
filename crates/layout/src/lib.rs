@@ -22,8 +22,8 @@ use alpha2_text::{TextFont, TextRasterError};
 
 pub use fit::FittedSize;
 pub use layout::{
-    LAYOUT_WRAP_SLACK, LayoutBounds, NodeBounds, NodeRects, ResolvedLayout, fit_texts,
-    layout_texts, measure_layout, resolve, shape_texts,
+    LAYOUT_WRAP_SLACK, LayoutBounds, LayoutMeasurer, NodeBounds, NodeRects, ResolvedLayout,
+    fit_texts, layout_texts, measure_layout, resolve, shape_texts,
 };
 pub use report::{ClusterReport, LineReport, TextLayoutReport, WordReport, text_layout};
 pub use text::{
