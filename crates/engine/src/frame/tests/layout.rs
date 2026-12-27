@@ -919,3 +919,348 @@ fn a_clip_path_and_hidden_overflow_both_cut_the_content() {
     assert!(is_blue(at(&shown, child_outside.0, child_outside.1)));
     assert_eq!(at(&hidden, child_outside.0, child_outside.1), grey);
 }
+
+struct Both {
+    gpu: Renderer,
+    cpu: alpha2_render::CpuRenderer,
+    gpu_texts: TextTextures,
+    cpu_texts: TextTextures,
+}
+
+impl Both {
+    fn new() -> Self {
+        Self {
+            gpu: renderer(),
+            cpu: alpha2_render::CpuRenderer::new(2),
+            gpu_texts: texts(),
+            cpu_texts: texts(),
+        }
+    }
+
+    fn draw(&mut self, project: &EngineProject) -> [(&'static str, Vec<u8>); 2] {
+        [
+            ("gpu", render(&self.gpu, &mut self.gpu_texts, project, 0)),
+            (
+                "cpu",
+                render_cpu(&self.cpu, &mut self.cpu_texts, project, 0),
+            ),
+        ]
+    }
+}
+
+fn centred(word: &str) -> EngineProject {
+    project(
+        &layout(&format!(
+            r#"{{ "justify_content": "center", "align_items": "center", "children": [ {word} ] }}"#
+        )),
+        "",
+        "",
+    )
+}
+
+fn inside_red(pixels: &[u8]) -> Vec<(u32, u32)> {
+    let red = |x: u32, y: u32| at(pixels, x, y)[..3] == [255, 0, 0];
+    let inside: Vec<(u32, u32)> = (1..W - 1)
+        .flat_map(|x| (1..H - 1).map(move |y| (x, y)))
+        .filter(|&(x, y)| (x - 1..=x + 1).all(|x| (y - 1..=y + 1).all(|y| red(x, y))))
+        .collect();
+    assert!(inside.len() > 500, "{} pixels inside glyphs", inside.len());
+    inside
+}
+
+#[test]
+fn a_faded_box_keeps_its_run_background_hidden_under_its_glyphs() {
+    let _lock = gpu_test_lock();
+    let mut both = Both::new();
+    let scene = |runs: &str, extra: &str| {
+        project(
+            &layout(&format!(
+                r#"{{ "justify_content": "center", "align_items": "center", "background": {}, "children": [
+                     {{ "text": {{ "mode": "constant", "value": [ {runs} ] }}, "font_size": {} {extra} }} ] }}"#,
+                solid(0.0, 0.0, 0.0, 1.0),
+                c("0.5"),
+            )),
+            "",
+            "",
+        )
+    };
+    let boxed =
+        r##"{ "text": "HH", "style": { "background": { "color": "#ff0000", "padding": 0.1 } } }"##;
+    let shadow = r##", "shadows": [ { "color": "#0000ff", "offset": { "x": 0.06, "y": 0.06 }, "blur": 0 } ]"##;
+    let fade = r#", "opacity": { "mode": "constant", "value": 0.5 }"#;
+    let kept = format!(r#", "background": {}"#, solid(0.0, 0.0, 0.0, 0.0));
+    let mask = both.draw(&scene(
+        r##"{ "text": "HH", "style": { "fill": "#ff0000" } }"##,
+        "",
+    ));
+    let shadowed = both.draw(&scene(boxed, &format!("{shadow}{fade}")));
+    let shadowed_kept = both.draw(&scene(boxed, &format!("{shadow}{fade}{kept}")));
+    let mut wrong = Vec::new();
+    for index in 0..2 {
+        let name = mask[index].0;
+        let inside = inside_red(&mask[index].1);
+        let range = |pixels: &[u8]| {
+            [0, 1, 2].map(|channel| {
+                let values = inside.iter().map(|&(x, y)| at(pixels, x, y)[channel]);
+                (
+                    values.clone().min().expect("some"),
+                    values.max().expect("some"),
+                )
+            })
+        };
+        let (shadowed, kept) = (range(&shadowed[index].1), range(&shadowed_kept[index].1));
+        if (0..3).any(|channel| shadowed[channel].1.abs_diff(kept[channel].1) > 2) {
+            wrong.push(format!("{name}: {shadowed:?} instead of {kept:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_faded_box_keeps_its_shadow_hidden_under_its_glyphs() {
+    let _lock = gpu_test_lock();
+    let mut both = Both::new();
+    let fade = r#", "opacity": { "mode": "constant", "value": 0.5 }"#;
+    let kept = format!(r#", "background": {}"#, solid(0.0, 0.0, 0.0, 0.0));
+    let (sharp, soft) = ([0.06, 0.0], [0.0, 0.1]);
+    let scene = |backdrop: f32, fill: &str, extra: &str| {
+        project(
+            &layout(&format!(
+                r#"{{ "justify_content": "center", "align_items": "center", "background": {}, "children": [ {} ] }}"#,
+                solid(backdrop, backdrop, backdrop, 1.0),
+                text("HH", 0.5, &format!(r#", "fill": "{fill}" {extra}"#)),
+            )),
+            "",
+            "",
+        )
+    };
+    let mask = both.draw(&scene(0.0, "#ff0000", ""));
+    let mut wrong = Vec::new();
+    for (backdrop, fill, cast, [offset, blur]) in [
+        (0.4, "#ffffff", "#000000", sharp),
+        (1.0, "#ffffff", "#000000", sharp),
+        (0.0, "#000000", "#ffffff", sharp),
+        (0.0, "#000000", "#ffffff", soft),
+        (1.0, "#ffffff", "#000000", soft),
+    ] {
+        let shadow = format!(
+            r#", "shadows": [ {{ "color": "{cast}", "offset": {{ "x": {offset}, "y": {offset} }}, "blur": {blur} }} ]"#
+        );
+        let mut drawn = |extra: &str| both.draw(&scene(backdrop, fill, extra));
+        let plain = drawn(fade);
+        for (arm, limit, pictures) in [
+            ("no shadow, kept group", 1, drawn(&format!("{fade}{kept}"))),
+            ("shadow", 2, drawn(&format!("{shadow}{fade}"))),
+            (
+                "shadow, kept group",
+                2,
+                drawn(&format!("{shadow}{fade}{kept}")),
+            ),
+        ] {
+            for ((name, pixels), ((_, plain), (_, mask))) in
+                pictures.iter().zip(plain.iter().zip(&mask))
+            {
+                let off = inside_red(mask)
+                    .into_iter()
+                    .map(|(x, y)| at(pixels, x, y)[0].abs_diff(at(plain, x, y)[0]))
+                    .max()
+                    .expect("glyph pixels");
+                if off > limit {
+                    wrong.push(format!(
+                        "{fill} over {backdrop}, {cast} {arm}, {name}: off by {off}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn extent(pixels: &[u8], matches: impl Fn([u8; 4]) -> bool) -> [i64; 4] {
+    let mut out = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for y in 0..H {
+        for x in 0..W {
+            if matches(at(pixels, x, y)) {
+                let (x, y) = (i64::from(x), i64::from(y));
+                out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+            }
+        }
+    }
+    assert!(out[0] <= out[2], "nothing matches");
+    out
+}
+
+#[test]
+fn a_scaled_or_turned_box_takes_its_shadow_along() {
+    let _lock = gpu_test_lock();
+    let mut both = Both::new();
+    let shadow =
+        r##", "shadows": [ { "color": "#0000ff", "offset": { "x": 1, "y": 0 }, "blur": 0 } ]"##;
+    let kept = format!(r#", "background": {}"#, solid(0.0, 0.0, 0.0, 0.0));
+    let blue = |pixel: [u8; 4]| pixel[2] > 180 && pixel[0] < 60;
+    let white = |pixel: [u8; 4]| pixel[0] > 200 && pixel[2] > 200;
+    let mut wrong = Vec::new();
+    for (what, transform, expected) in [
+        ("as is", "", [27, 0]),
+        (
+            "scale 2",
+            r#", "scale": { "mode": "constant", "value": { "x": 2, "y": 2 } }"#,
+            [54, 0],
+        ),
+        (
+            "turned 90 degrees",
+            r#", "rotation_degrees": { "mode": "constant", "value": 90 }"#,
+            [0, 27],
+        ),
+    ] {
+        for (arm, extra) in [("collapsed", ""), ("kept group", kept.as_str())] {
+            let word = text("H", 0.15, &format!("{shadow}{transform}{extra}"));
+            for (name, pixels) in both.draw(&centred(&word)) {
+                let (glyph, cast) = (extent(&pixels, white), extent(&pixels, blue));
+                let offset = [cast[2] - glyph[2], cast[3] - glyph[3]];
+                if (0..2).any(|axis| offset[axis].abs_diff(expected[axis]) > 1) {
+                    wrong.push(format!(
+                        "{what}, {arm}, {name}: {offset:?} not {expected:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_later_box_covers_an_earlier_texts_shadow() {
+    let _lock = gpu_test_lock();
+    let gpu_renderer = renderer();
+    let cpu_renderer = alpha2_render::CpuRenderer::new(2);
+    let (mut gpu_texts, mut cpu_texts) = (texts(), texts());
+    let scene = |gap: f32, card: &str, shadow: &str, red_box: &str| {
+        project(
+            &layout(&format!(
+                r#"{{ "flex_direction": "column", "align_items": "start", "gap": {gap} {card}, "children": [
+                     {word}, {{ "width": {side}, "height": {side}, "background": {red} {red_box} }} ] }}"#,
+                gap = c(&gap.to_string()),
+                word = text("HHH", 0.15, shadow),
+                side = len(0.4),
+                red = solid(1.0, 0.0, 0.0, 1.0),
+            )),
+            "",
+            "",
+        )
+    };
+    let card = format!(r#", "background": {}"#, solid(0.05, 0.1, 0.3, 1.0));
+    let sharp =
+        r##", "shadows": [ { "color": "#00ff00", "offset": { "x": 0, "y": 1 }, "blur": 0 } ]"##;
+    let glow =
+        r##", "shadows": [ { "color": "#00ff00", "offset": { "x": 0, "y": 0.2 }, "blur": 0.6 } ]"##;
+    let alone = r#", "opacity": { "mode": "constant", "value": 1 }"#;
+    let mut draw = |project: &EngineProject| {
+        [
+            ("gpu", render(&gpu_renderer, &mut gpu_texts, project, 0)),
+            ("cpu", render_cpu(&cpu_renderer, &mut cpu_texts, project, 0)),
+        ]
+    };
+    let red = |pixel: [u8; 4]| pixel[..3] == [255, 0, 0];
+    let mut wrong = Vec::new();
+    for gap in [0.0, 0.02, 0.05] {
+        let plain = draw(&scene(gap, &card, "", ""));
+        for (what, card, shadow, red_box) in [
+            ("card, sharp shadow", card.as_str(), sharp, ""),
+            ("card, glow", card.as_str(), glow, ""),
+            ("control: no card", "", sharp, ""),
+            (
+                "control: the box has opacity 1",
+                card.as_str(),
+                sharp,
+                alone,
+            ),
+        ] {
+            let drawn = draw(&scene(gap, card, shadow, red_box));
+            for ((name, pixels), (_, plain)) in drawn.iter().zip(&plain) {
+                let inside: Vec<(u32, u32)> = (0..W)
+                    .flat_map(|x| (0..H).map(move |y| (x, y)))
+                    .filter(|&(x, y)| red(at(plain, x, y)))
+                    .collect();
+                assert!(inside.len() > 3_000, "{} red pixels", inside.len());
+                let covered = inside
+                    .iter()
+                    .filter(|&&(x, y)| !red(at(pixels, x, y)))
+                    .count();
+                let green = inside
+                    .iter()
+                    .map(|&(x, y)| at(pixels, x, y)[1])
+                    .max()
+                    .expect("some");
+                if covered > 0 {
+                    wrong.push(format!(
+                        "gap {gap}, {what}, {name}: {covered} pixels, green {green}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the shadow lies over the later box: {wrong:#?}"
+    );
+}
+
+fn graph_nodes(
+    renderer: &Renderer,
+    texts: &mut TextTextures,
+    project: &EngineProject,
+    ticks: i64,
+) -> usize {
+    let size = RenderSize::new(W, H).expect("size");
+    let frame = project.evaluate(MediaTime(ticks)).expect("evaluates");
+    texts.prepare(renderer, &frame, size).expect("prepared");
+    renderer
+        .build_frame_graph(size, &frame, &FramesWithText::new(&MissingFrames, texts))
+        .expect("a graph")
+        .graph
+        .expect("complete")
+        .node_count()
+}
+
+#[test]
+fn the_graph_keeps_its_shape_while_a_shadow_fades_in() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let mut texts = texts();
+    let shadow = r##", "shadows": [ { "offset": { "x": 0.1, "y": 0.1 }, "color": { "mode": "keyframes", "keyframes": [
+        { "time": 0, "value": "#00000000", "interpolation": { "type": "linear" } },
+        { "time": 60000, "value": "#000000", "interpolation": { "type": "hold" } } ] } } ]"##;
+    let run_shadow = r##"{ "text": { "mode": "constant", "value": [
+        { "text": "AB" }, { "text": "C", "style": { "shadows": [
+            { "offset": { "x": 0, "y": 0.1 }, "color": { "mode": "keyframes", "keyframes": [
+                { "time": 0, "value": "#00000000", "interpolation": { "type": "linear" } },
+                { "time": 60000, "value": "#000000", "interpolation": { "type": "hold" } } ] } } ] } } ] },
+        "font_size": 0.3, "opacity": { "mode": "constant", "value": 0.5 } }"##;
+    let faded = r#", "opacity": { "mode": "constant", "value": 0.5 }"#;
+    for word in [
+        text("ABC", 0.3, &format!("{shadow}{faded}")),
+        run_shadow.replace(
+            r#""font_size": 0.3"#,
+            &format!(r#""font_size": {}"#, c("0.3")),
+        ),
+    ] {
+        let project = centred(&word);
+        let nodes =
+            [0, 4_000, 60_000].map(|ticks| graph_nodes(&renderer, &mut texts, &project, ticks));
+        assert_eq!(nodes, [nodes[0]; 3]);
+    }
+}
+
+#[test]
+fn a_faded_text_without_shadows_needs_no_group() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let mut texts = texts();
+    let faded = r#", "opacity": { "mode": "constant", "value": 0.5 }"#;
+    let shadow = r##", "shadows": [ { "color": "#000000" } ]"##;
+    let mut nodes =
+        |extra: &str| graph_nodes(&renderer, &mut texts, &centred(&text("AB", 0.3, extra)), 0);
+    assert_eq!(nodes(faded), nodes(""));
+    assert!(nodes(&format!("{shadow}{faded}")) > nodes(shadow));
+}
