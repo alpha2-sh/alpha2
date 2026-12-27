@@ -648,3 +648,148 @@ fn naming_unknown_sources_is_linear_in_the_document() {
         );
     }
 }
+fn fills(count: usize, alpha: f32) -> Project {
+    let mut project = project();
+    let frame = 4_004;
+    let whole = TimeRange::new(MediaTime(0), MediaTime(frame)).expect("range");
+    let source = id(SourceId::new, "fill");
+    project.sources = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": "fill", "kind": "generated", "generator": {"type": "fill", "paint": {
+                "type": "solid", "color": {"red": 0, "green": 0, "blue": 0, "alpha": alpha}}}
+        }))
+        .expect("a fill"),
+    ];
+    let mut tracks: Vec<Track> = Vec::new();
+    for index in 0..count {
+        if index % crate::MAX_CLIPS_PER_TRACK == 0 {
+            tracks.push(Track::new(
+                id(TrackId::new, &format!("t{}", tracks.len())),
+                "V",
+                TrackKind::Video,
+            ));
+        }
+        let start = i64::try_from(index).expect("index") * frame;
+        tracks.last_mut().expect("a track").clips.push(Clip::new(
+            id(ClipId::new, &format!("c{index}")),
+            source.clone(),
+            TimeRange::new(MediaTime(start), MediaTime(start + frame)).expect("range"),
+            whole,
+        ));
+    }
+    project.timeline = Timeline { tracks };
+    project
+}
+
+#[test]
+fn lint_looks_behind_see_through_fills_in_time_linear_in_the_clips() {
+    alpha2_scaling_support::assert_linear_shared(
+        "lint of see-through fills",
+        (crate::MAX_CLIPS - 1) / alpha2_scaling_support::GROWTH.pow(2),
+        |count| fills(count, 0.5),
+        Project::lint,
+    );
+}
+
+#[test]
+fn lint_looks_behind_opaque_fills_in_time_linear_in_the_clips() {
+    assert!(fills(100, 1.0).lint().is_empty(), "no fill covers another");
+    alpha2_scaling_support::assert_linear_shared(
+        "lint of opaque fills",
+        (crate::MAX_CLIPS - 1) / alpha2_scaling_support::GROWTH.pow(2),
+        |count| fills(count, 1.0),
+        Project::lint,
+    );
+}
+
+#[test]
+fn shifted_reads_are_linted_in_time_linear_in_the_clips() {
+    let with_clips = |count: usize| {
+        let mut project = fills(count, 0.5);
+        project.sources = (0..count)
+            .map(|index| {
+                MediaSource::new(
+                    id(SourceId::new, &format!("s{index}")),
+                    format!("{index}.mp4"),
+                    MediaKind::Video,
+                )
+            })
+            .collect();
+        project.compositions = serde_json::from_value(serde_json::json!([{
+            "id": "look",
+            "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "late", "op": {"type": "time_offset", "input": "clip", "offset": -4000}},
+            ],
+            "output": "late",
+        }]))
+        .expect("a composition");
+        let clips = project
+            .timeline
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.clips);
+        for (clip, source) in clips.zip(&project.sources) {
+            clip.source_id = source.id.clone();
+            clip.composition =
+                Some(serde_json::from_value(serde_json::json!({"id": "look"})).expect("a use"));
+        }
+        project
+    };
+    alpha2_scaling_support::assert_linear_shared(
+        "lint of clips through a composition with a time offset",
+        500,
+        with_clips,
+        Project::lint,
+    );
+}
+
+#[test]
+fn caption_animators_are_linted_in_time_linear_in_the_cues() {
+    let with_cues = |count: usize| {
+        let mut project = project();
+        let keyframes: Vec<_> = (0..count)
+            .map(|index| {
+                serde_json::json!({
+                    "time": 40_000 + index, "value": 0, "interpolation": {"type": "hold"}
+                })
+            })
+            .collect();
+        let cues: Vec<_> = (0..count)
+            .map(|index| {
+                serde_json::json!({
+                    "timeline_range": {"start": index * 4_004, "end": (index + 1) * 4_004},
+                    "text": "cue",
+                })
+            })
+            .collect();
+        let mut track = Track::new(id(TrackId::new, "subs"), "Subs", TrackKind::Caption);
+        track.captions = serde_json::from_value(serde_json::json!({
+            "cues": cues,
+            "style": {"animators": [{
+                "selector": {
+                    "type": "range", "offset": {"mode": "keyframes", "keyframes": keyframes},
+                },
+                "properties": {"opacity": {"mode": "constant", "value": 0}},
+            }]},
+        }))
+        .expect("captions");
+        project.timeline.tracks = vec![track];
+        project
+    };
+    let small = 500;
+    assert_eq!(
+        with_cues(small)
+            .lint()
+            .iter()
+            .filter(|issue| matches!(issue, crate::LintIssue::UnreachedKeyframe { .. }))
+            .count(),
+        small - 1
+    );
+    alpha2_scaling_support::assert_linear_shared(
+        "lint of a caption track's animators",
+        small,
+        with_cues,
+        Project::lint,
+    );
+}

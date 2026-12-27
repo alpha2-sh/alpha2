@@ -285,18 +285,7 @@ impl Project {
             dropped: 0,
             room,
         };
-        let used = self
-            .used_sources()
-            .into_iter()
-            .map(|source| &source.id)
-            .collect::<std::collections::HashSet<_>>();
-        for source in &self.sources {
-            if !used.contains(&source.id) {
-                issues.push(|| LintIssue::UnusedSource {
-                    source: source.id.clone(),
-                });
-            }
-        }
+        self.lint_unused_sources(&mut issues);
         self.lint_shapes(&mut issues);
         let refused = self.settings.color.hdr == crate::HdrSources::Reject;
         for source in self.hdr_sources().into_iter().filter(|_| refused) {
@@ -313,10 +302,10 @@ impl Project {
             .collect::<HashSet<_>>();
         let grid = FrameGrid::new(self);
         let covers = self.covering_clips(&mattes);
-        let shifted_reads = crate::time_offset::shifted_reads(self);
+        let mut shifted_reads = ManyReads::of(self);
         for (order, track) in self.timeline.tracks.iter().enumerate() {
             for clip in &track.clips {
-                self.lint_shifted_reads(clip, &shifted_reads, &mut issues);
+                shifted_reads.lint(clip, &mut issues);
                 let owner = LintOwner::Clip {
                     clip: clip.id.clone(),
                 };
@@ -338,7 +327,7 @@ impl Project {
                 keyframes.check_clip(clip, &sampled);
                 if track.kind == TrackKind::Video
                     && !mattes.contains(&clip.id)
-                    && let Some(by) = covering_clip(&covers, order, clip.timeline_range)
+                    && let Some(by) = covers.over(order, clip.timeline_range)
                 {
                     issues.push(|| LintIssue::HiddenClip {
                         clip: clip.id.clone(),
@@ -384,6 +373,21 @@ impl Project {
         (issues.kept, issues.dropped)
     }
 
+    fn lint_unused_sources(&self, issues: &mut Issues) {
+        let used = self
+            .used_sources()
+            .into_iter()
+            .map(|source| &source.id)
+            .collect::<HashSet<_>>();
+        for source in &self.sources {
+            if !used.contains(&source.id) {
+                issues.push(|| LintIssue::UnusedSource {
+                    source: source.id.clone(),
+                });
+            }
+        }
+    }
+
     fn lint_marked_nodes_without_motion(&self, issues: &mut Issues) {
         for composition in &self.compositions {
             for node in &composition.nodes {
@@ -407,15 +411,16 @@ impl Project {
 
     /// Every source-anchored data set with a time past its source's recorded duration.
     fn lint_data_past_its_source(&self, issues: &mut Issues) {
+        let durations = self
+            .sources
+            .iter()
+            .filter_map(|source| Some((&source.id, source.fingerprint.as_ref()?.duration_ticks?)))
+            .collect::<HashMap<_, _>>();
         for set in &self.data {
             let Some(source) = set.anchor.source() else {
                 continue;
             };
-            let duration = self
-                .sources
-                .iter()
-                .find(|candidate| &candidate.id == source)
-                .and_then(|source| source.fingerprint.as_ref()?.duration_ticks);
+            let duration = durations.get(source).copied();
             if let (Some(duration), Some(last)) = (duration, set.last_time())
                 && last > duration
             {
@@ -474,46 +479,6 @@ impl Project {
                     };
                     lint(&owner, generator, "generator.", issues);
                 }
-            }
-        }
-    }
-
-    fn lint_shifted_reads(
-        &self,
-        clip: &crate::Clip,
-        shifted_reads: &crate::time_offset::ShiftedReads<'_>,
-        issues: &mut Issues,
-    ) {
-        use crate::time_offset::Read;
-        let Some(reads) = clip
-            .composition
-            .as_ref()
-            .and_then(|reference| shifted_reads.get(&reference.id))
-        else {
-            return;
-        };
-        let through_the_clip = reads.get(&Read::Clip).copied().unwrap_or(0);
-        for source in self
-            .sources
-            .iter()
-            .filter(|source| source.kind == MediaKind::Video)
-        {
-            let own = if source.id == clip.source_id {
-                through_the_clip
-            } else {
-                0
-            };
-            let count = reads
-                .get(&Read::Source(&source.id))
-                .copied()
-                .unwrap_or(0)
-                .saturating_add(own);
-            if count > UNREPORTED_SHIFTED_READS {
-                issues.push(|| LintIssue::ManyShiftedReads {
-                    clip: clip.id.clone(),
-                    source: source.id.clone(),
-                    count,
-                });
             }
         }
     }
@@ -639,19 +604,28 @@ impl Project {
     }
 
     /// The video-track clips that certainly cover the whole frame opaquely outside their
-    /// transitions: composited (not a matte) and [`is_opaque_full_frame`]. In track then clip
-    /// order.
-    fn covering_clips<'a>(&'a self, mattes: &HashSet<&ClipId>) -> Vec<Cover<'a>> {
+    /// transitions: composited (not a matte) and [`is_opaque_full_frame`].
+    fn covering_clips<'a>(&'a self, mattes: &HashSet<&ClipId>) -> Covers<'a> {
         let sources = self
             .sources
             .iter()
             .map(|source| (&source.id, source))
             .collect::<HashMap<_, _>>();
-        let mut covers = Vec::new();
+        let mut tracks = Vec::new();
         for (order, track) in self.timeline.tracks.iter().enumerate() {
             if track.kind != TrackKind::Video {
                 continue;
             }
+            let mut mixed: HashMap<&ClipId, Vec<(i64, i64)>> = HashMap::new();
+            for transition in &track.transitions {
+                for clip in [&transition.from_clip, &transition.to_clip] {
+                    mixed
+                        .entry(clip)
+                        .or_default()
+                        .push(span(transition.timeline_range));
+                }
+            }
+            let mut stretches = Vec::new();
             for clip in &track.clips {
                 if mattes.contains(&clip.id)
                     || !sources
@@ -660,44 +634,129 @@ impl Project {
                 {
                     continue;
                 }
-                let mixed = track
-                    .transitions
-                    .iter()
-                    .filter(|transition| {
-                        transition.from_clip == clip.id || transition.to_clip == clip.id
-                    })
-                    .map(|transition| transition.timeline_range)
-                    .collect();
-                covers.push(Cover { order, clip, mixed });
+                let mut mixed = mixed.remove(&clip.id).unwrap_or_default();
+                mixed.sort_unstable();
+                let (mut first, end) = span(clip.timeline_range);
+                for (from, to) in mixed {
+                    if from > first {
+                        stretches.push(Stretch {
+                            first,
+                            last: end.min(from - 1),
+                            clip: &clip.id,
+                        });
+                    }
+                    first = first.max(to + 1);
+                }
+                if first <= end {
+                    stretches.push(Stretch {
+                        first,
+                        last: end,
+                        clip: &clip.id,
+                    });
+                }
+            }
+            if !stretches.is_empty() {
+                stretches.sort_unstable();
+                tracks.push((order, stretches));
             }
         }
-        covers
+        Covers { tracks }
     }
 }
 
-/// A clip that covers the whole frame opaquely, except during its transitions.
-struct Cover<'a> {
-    /// Its track's position.
-    order: usize,
-    clip: &'a crate::Clip,
-    /// Its transitions' ranges, where it is mixed with another clip.
-    mixed: Vec<TimeRange>,
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Stretch<'a> {
+    first: i64,
+    last: i64,
+    clip: &'a ClipId,
 }
 
-/// A clip on a track after `order` that covers the frame for all of `range`.
-fn covering_clip<'a>(covers: &[Cover<'a>], order: usize, range: TimeRange) -> Option<&'a ClipId> {
-    covers
-        .iter()
-        .filter(|cover| cover.order > order)
-        .find(|cover| {
-            cover.clip.timeline_range.start() <= range.start()
-                && cover.clip.timeline_range.end() >= range.end()
-                && !cover
-                    .mixed
-                    .iter()
-                    .any(|mixed| mixed.intersection(range).is_some())
+/// Where a clip of each track covers the whole frame opaquely, by track position: the stretches
+/// of its clips outside their transitions, in time order. The stretches of one track are
+/// disjoint, since clips meet only in their transitions.
+struct Covers<'a> {
+    tracks: Vec<(usize, Vec<Stretch<'a>>)>,
+}
+
+impl<'a> Covers<'a> {
+    /// The clip on the first track after `order` that covers the frame for all of `range`.
+    fn over(&self, order: usize, range: TimeRange) -> Option<&'a ClipId> {
+        let (first, last) = span(range);
+        let later = self.tracks.partition_point(|(track, _)| *track <= order);
+        self.tracks[later..].iter().find_map(|(_, stretches)| {
+            let after = stretches.partition_point(|stretch| stretch.first <= first);
+            let stretch = &stretches[after.checked_sub(1)?];
+            (stretch.last >= last).then_some(stretch.clip)
         })
-        .map(|cover| &cover.clip.id)
+    }
+}
+
+struct ManyReads<'a> {
+    reads: crate::time_offset::ShiftedReads<'a>,
+    videos: HashMap<&'a SourceId, usize>,
+    many: HashMap<&'a CompositionId, Vec<(usize, &'a SourceId, u64)>>,
+}
+
+impl<'a> ManyReads<'a> {
+    fn of(project: &'a Project) -> Self {
+        Self {
+            reads: crate::time_offset::shifted_reads(project),
+            videos: project
+                .sources
+                .iter()
+                .enumerate()
+                .filter(|(_, source)| source.kind == MediaKind::Video)
+                .map(|(order, source)| (&source.id, order))
+                .collect(),
+            many: HashMap::new(),
+        }
+    }
+
+    fn lint(&mut self, clip: &'a crate::Clip, issues: &mut Issues) {
+        use crate::time_offset::Read;
+        let Some((composition, reads)) = clip
+            .composition
+            .as_ref()
+            .and_then(|reference| self.reads.get_key_value(&reference.id))
+        else {
+            return;
+        };
+        let many = self.many.entry(composition).or_insert_with(|| {
+            let mut many: Vec<_> = reads
+                .iter()
+                .filter_map(|(read, &count)| match read {
+                    Read::Source(source) if count > UNREPORTED_SHIFTED_READS => {
+                        Some((*self.videos.get(source)?, *source, count))
+                    }
+                    _ => None,
+                })
+                .collect();
+            many.sort_unstable();
+            many
+        });
+        let count = |read| reads.get(&read).copied().unwrap_or(0);
+        let own = self
+            .videos
+            .get_key_value(&clip.source_id)
+            .map(|(&source, &order)| {
+                let count = count(Read::Source(source)).saturating_add(count(Read::Clip));
+                (order, source, count)
+            })
+            .filter(|(_, _, count)| *count > UNREPORTED_SHIFTED_READS);
+        let at = own.map_or(many.len(), |(order, ..)| {
+            many.partition_point(|(other, ..)| *other < order)
+        });
+        let others = many[at..]
+            .iter()
+            .filter(|(order, ..)| own.is_none_or(|(own, ..)| own != *order));
+        for (_, source, count) in many[..at].iter().chain(&own).chain(others) {
+            issues.push(|| LintIssue::ManyShiftedReads {
+                clip: clip.id.clone(),
+                source: (*source).clone(),
+                count: *count,
+            });
+        }
+    }
 }
 
 /// Whether a clip draws an opaque fill over the whole frame: a generated fill of opaque
@@ -1078,9 +1137,26 @@ impl<'a> Shown<'a> {
     /// Leaves out the compositions in `unbounded` and what they draw (groups' compositions and
     /// media nodes' sources).
     fn drop_unbounded(&mut self, project: &'a Project, mut unbounded: Vec<&'a CompositionId>) {
+        if unbounded.is_empty() {
+            return;
+        }
+        let compositions = project
+            .compositions
+            .iter()
+            .map(|composition| (&composition.id, composition))
+            .collect::<HashMap<_, _>>();
+        let drawn = project
+            .sources
+            .iter()
+            .filter_map(|source| Some((&source.id, source.composition.as_ref()?)))
+            .collect::<HashMap<_, _>>();
+        let mut left_out = HashSet::new();
         while let Some(id) = unbounded.pop() {
+            if !left_out.insert(id) {
+                continue;
+            }
             self.compositions.remove(id);
-            let Some(composition) = project.compositions.iter().find(|held| held.id == *id) else {
+            let Some(composition) = compositions.get(id) else {
                 continue;
             };
             for node in &composition.nodes {
@@ -1092,12 +1168,8 @@ impl<'a> Shown<'a> {
                     }
                     crate::NodeOp::Media { source_id, .. } => {
                         self.sources.remove(source_id);
-                        if let Some(inner) = project
-                            .sources
-                            .iter()
-                            .find(|source| source.id == *source_id)
-                            .and_then(|source| source.composition.as_ref())
-                            && self.compositions.contains_key(inner)
+                        if let Some(inner) = drawn.get(source_id)
+                            && self.compositions.contains_key(*inner)
                         {
                             unbounded.push(inner);
                         }
@@ -1381,11 +1453,12 @@ fn lint_caption_animators(
     };
     let shown = shown_cues(project, captions);
     if let ShownCues::Known(cues) = &shown {
-        let spans = cues
+        let mut spans = cues
             .iter()
             .filter_map(|cue| cue.timeline_range.duration())
             .map(|duration| (0, duration.ticks().saturating_sub(1)))
             .collect::<Vec<_>>();
+        merge_spans(&mut spans);
         let mut keyframes = Keyframes {
             owner: &owner,
             shown: &spans,
@@ -1431,15 +1504,15 @@ fn lint_caption_animators(
             });
         }
     }
+    let taken: HashSet<&str> = match &shown {
+        ShownCues::Known(cues) => cues
+            .iter()
+            .filter_map(|cue| cue.style.as_deref().or(cue.speaker.as_deref()))
+            .collect(),
+        ShownCues::Speakers(speakers) => speakers.iter().copied().collect(),
+    };
     for name in captions.styles.keys() {
-        let used = match &shown {
-            ShownCues::Known(cues) => cues.iter().any(|cue| {
-                cue.style.as_deref() == Some(name.as_str())
-                    || (cue.style.is_none() && cue.speaker.as_deref() == Some(name.as_str()))
-            }),
-            ShownCues::Speakers(speakers) => speakers.contains(&name.as_str()),
-        };
-        if !used {
+        if !taken.contains(name.as_str()) {
             issues.push(|| LintIssue::UnusedCaptionStyle {
                 track: track.clone(),
                 style: name.clone(),
