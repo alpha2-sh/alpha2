@@ -102,6 +102,8 @@ fn a_closed_stderr_does_not_end_the_host() {
     );
 }
 
+const EXPORT_DIRECTORY: &str = "ALPHA2_TEST_EXPORT_DIRECTORY";
+
 /// Runs a child whose GPU waits are 1 s. Its exit status is `None` when it hung and was killed.
 fn run_with_a_hung_release(test: &str, input: &str) -> (Option<i32>, String, String) {
     run_with_a_hung_release_in(test, input, &[])
@@ -181,8 +183,12 @@ fn assert_reported_before_the_release(stderr: &str, outcome: &str) {
 #[test]
 fn a_cli_export_whose_device_never_goes_idle_reports_its_error_and_exits() {
     let _gpu = gpu_test_lock();
-    let (status, _, stderr) =
-        run_with_a_hung_release("tests::requests::export_on_the_cli_with_a_hung_release", "");
+    let directory = scratch_directory("hung-release-export");
+    let (status, _, stderr) = run_with_a_hung_release_in(
+        "tests::requests::export_on_the_cli_with_a_hung_release",
+        "",
+        &[(EXPORT_DIRECTORY, directory.as_os_str())],
+    );
     assert_eq!(status, Some(1), "{stderr}");
     assert_reported_before_the_release(
         &stderr,
@@ -194,7 +200,8 @@ fn a_cli_export_whose_device_never_goes_idle_reports_its_error_and_exits() {
 #[ignore = "run by a_cli_export_whose_device_never_goes_idle_reports_its_error_and_exits"]
 fn export_on_the_cli_with_a_hung_release() {
     crate::teardown::injected::stall_host_drops();
-    let directory = scratch_directory("hung-release-export");
+    let directory = std::env::var_os(EXPORT_DIRECTORY).expect("the parent's directory");
+    let directory = Path::new(&directory);
     let project = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/cases/host-video-export-project.json")
         .display()
@@ -236,10 +243,12 @@ fn auto_on_a_pinned_software_adapter_makes_no_gpu_host_it_would_drop() {
         );
         return;
     };
+    let directory = scratch_directory("hung-release-software-export");
     let (status, _, stderr) = run_with_a_hung_release_in(
         "tests::requests::export_on_the_cli_with_a_hung_release",
         "",
         &[
+            (EXPORT_DIRECTORY, directory.as_os_str()),
             ("VK_ICD_FILENAMES", lavapipe.as_os_str()),
             ("WGPU_BACKEND", "vulkan".as_ref()),
             ("ALPHA2_GPU_ADAPTER", "llvmpipe".as_ref()),
