@@ -127,9 +127,15 @@ pub(crate) fn render_each(
     let mut retry = None;
     let mut step = 0u64;
     let mut opened_in = None;
+    let mut replaced_device = false;
     loop {
         let drawn = kept.with((gate, cancel), config, |kept| {
-            kept.prepare((&project, &snapshot), &effect_assets, effects.clone())?;
+            let prepared = kept.prepare((&project, &snapshot), &effect_assets, effects.clone());
+            if prepared.is_err() && !replaced_device && kept.lost() {
+                replaced_device = true;
+                return Ok(None);
+            }
+            prepared?;
             if opened_in.is_none() {
                 opened_in = kept.opened_for_this_job();
             }
@@ -173,6 +179,11 @@ pub(crate) fn render_each(
                 cache.unpin();
                 if frame.is_err() && cancel.is_cancelled() {
                     return Err(Alpha2Error::Aborted);
+                }
+                if frame.is_err() && !replaced_device && kept.lost() {
+                    replaced_device = true;
+                    retry = Some((key, time));
+                    return Ok(None);
                 }
                 sink(key, frame)?;
             }
