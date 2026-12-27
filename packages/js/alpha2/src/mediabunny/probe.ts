@@ -29,7 +29,11 @@ import {
   PlanarDecodeUnavailableError,
   type TrackDecodeFacts,
 } from "../hdr-frames.js";
-import { type AudioSpeaker, isRangeReader } from "../media.js";
+import {
+  type AudioSpeaker,
+  isRangeReader,
+  videoSettingsChange,
+} from "../media.js";
 import { mediaSource } from "../media-source.js";
 import {
   bufferBytes,
@@ -118,6 +122,20 @@ export async function videoTrackFacts(
   };
 }
 
+/**
+ * The facts a refusal names when no browser decoder reads `track` of `resource` from start to end:
+ * this browser lacks the codec, or the track's coding settings change partway. `undefined` when
+ * the track can be decoded.
+ */
+export async function videoDecodeRefusal(
+  resource: MediabunnyInput,
+  track: InputVideoTrack,
+): Promise<TrackDecodeFacts | undefined> {
+  if (await videoSettingsChange(resource, track.id))
+    return videoTrackFacts(track, { changesSettings: true });
+  return (await track.canDecode()) ? undefined : videoTrackFacts(track);
+}
+
 /** Rejects after `timeoutMs` of active time; a late value from `work` goes to `onLate`. */
 async function withinProbeTime<T>(
   work: Promise<T>,
@@ -202,10 +220,11 @@ export async function probePlanarDecode(
     const facts = await videoTrackFacts(track);
     const hdr = facts.transfer === "pq" || facts.transfer === "hlg";
     if (!hdr && options.declared === null) return { planes: "not-required" };
-    if (!(await track.canDecode()))
+    const undecodable = await videoDecodeRefusal(resource, track);
+    if (undecodable !== undefined)
       throw new PlanarDecodeUnavailableError(
-        decodeRefusalMessage(name, facts),
-        facts,
+        decodeRefusalMessage(name, undecodable),
+        undecodable,
       );
     let decoded: { planar: boolean; format: VideoPixelFormat | null };
     try {

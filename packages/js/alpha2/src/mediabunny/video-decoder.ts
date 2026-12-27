@@ -21,6 +21,7 @@ import {
   DecodeUnavailableError,
   decodeRefusalMessage,
   shownAs,
+  type TrackDecodeFacts,
 } from "../hdr-frames.js";
 import {
   type BrowserDecodedFrame,
@@ -38,6 +39,7 @@ import { mediaSource } from "../media-source.js";
 import {
   streamChromaSiting,
   streamSampleAspect,
+  videoDecodeRefusal,
   videoTrackFacts,
 } from "./probe.js";
 import {
@@ -75,6 +77,7 @@ interface OpenedVideoTrack {
   readonly input: Input;
   readonly track: InputVideoTrack;
   readonly decoding?: VideoTrackDecoding;
+  readonly refusal?: TrackDecodeFacts;
 }
 
 interface VideoTrackDecoding {
@@ -162,7 +165,8 @@ async function openVideoTrack(
   try {
     const track = await input.getPrimaryVideoTrack();
     if (track === null) throw new Error("mediabunny input has no video track");
-    if (!(await track.canDecode())) return { input, track };
+    const refusal = await videoDecodeRefusal(resource, track);
+    if (refusal !== undefined) return { input, track, refusal };
     // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.
     const orientation = (await readVideoOrientation(resource, track.id)) ?? {
       rotationDegrees: track.rotation,
@@ -304,9 +308,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     const lease = await leaseVideoInput(input);
     if (!shared) input.dispose();
     try {
-      const { track, decoding } = lease.opened;
+      const { track, decoding, refusal } = lease.opened;
       if (decoding === undefined) {
-        const facts = await videoTrackFacts(track);
+        const facts = refusal ?? (await videoTrackFacts(track));
         throw new DecodeUnavailableError(
           decodeRefusalMessage(sourceId, facts),
           facts,

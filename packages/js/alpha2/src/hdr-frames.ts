@@ -237,6 +237,8 @@ export interface TrackDecodeFacts {
   /** Decoded frame format; null for an opaque frame. */
   readonly frameFormat?: VideoPixelFormat | null;
   readonly softwareDecoder?: "none" | "opaque" | "planar";
+  /** Parts of the track need differently configured decoders, as in a video joined without encoding. */
+  readonly changesSettings?: true;
   /** The browser's error, for diagnostics only. */
   readonly browserError?: string;
 }
@@ -347,6 +349,8 @@ export function decodeRefusalMessage(
     ...(hdr ? [facts.transfer === "pq" ? "PQ" : "HLG"] : []),
   ].join(", ");
   const what = `${name} is ${hdr ? "HDR " : ""}video (${details})`;
+  if (facts.changesSettings)
+    return `${what}: its coding settings change partway, which browsers' decoders cannot follow. Convert it, or export with the native host.`;
   if (facts.softwareDecoder !== undefined || facts.frameFormat !== undefined)
     return `${what}: this browser decodes it only to frames the engine cannot read and has no software decoder that gives planes. Convert it to H.264 High 10 or AV1 10-bit, or export with the native host.`;
   return `${what}: this browser cannot decode it. Convert it to H.264 or AV1, use another browser, or export with the native host.`;

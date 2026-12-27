@@ -508,6 +508,14 @@ PATCH
   python3 "$here/two-stsd.py" .first.mp4 h264-bt709-level.mp4 h264-bt709-two-stsd.mp4
   python3 "$here/two-edits.py" .first.mp4 h264-two-edits.mp4 2048:500 17920:500
   rm -f .first.mp4
+  "${ENCODE[@]}" -f lavfi -i testsrc2=size=160x96:rate=30 -frames:v 15 -an -c:v libx264 -profile:v high \
+    -pix_fmt yuv420p -crf 26 -bf 0 -g 30 -x264-params threads=1:sliced-threads=0:ref=3 \
+    -flags:v +bitexact -video_track_timescale 15360 .high.mp4
+  "${ENCODE[@]}" -f lavfi -i testsrc=size=160x96:rate=30 -frames:v 15 -an -c:v libx264 -profile:v baseline \
+    -pix_fmt yuv420p -crf 26 -g 30 -x264-params threads=1:sliced-threads=0:ref=1 \
+    -flags:v +bitexact -video_track_timescale 15360 .baseline.mp4
+  python3 "$here/join-mp4.py" .high.mp4 .baseline.mp4 h264-joined-profiles.mp4
+  rm -f .high.mp4 .baseline.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .no-vui.mp4
   python3 "$here/no-vui.py" .no-vui.mp4 h264-bt709-no-vui.mp4
   rm -f .no-vui.mp4

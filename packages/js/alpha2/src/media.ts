@@ -213,6 +213,11 @@ export function presentationSlackTicks(
     : PRESENTATION_SLACK_TICKS;
 }
 const MAX_QUEUED_CHUNKS = 8;
+const MAX_SAMPLE_ENTRY_BYTES = 64 * 1024;
+const OUT_OF_BAND_SETTINGS: ReadonlyMap<string, string> = new Map([
+  ["avc1", "avcC"],
+  ["hvc1", "hvcC"],
+]);
 const DEFAULT_MAX_DECODED_FRAME_BYTES = 64 * 1024 * 1024;
 // The presented frame and the one after. Each holds a hardware decoder surface from a small fixed
 // pool, and holding more stalls some Windows decoders.
@@ -330,12 +335,79 @@ export async function readVideoOrientation(
   const head = await reader.read(0, 12);
   if (head.length >= 4 && readU32(head, 0) === 0x1a45dfa3)
     return matroskaOrientation(reader, trackId);
-  if (head.length >= 8) {
-    const type = ascii(head, 4, 8);
-    if (["ftyp", "moov", "mdat", "free", "wide", "skip"].includes(type))
-      return isobmffOrientation(reader, trackId);
-  }
+  if (startsIsobmff(head)) return isobmffOrientation(reader, trackId);
   return undefined;
+}
+
+function startsIsobmff(head: Uint8Array): boolean {
+  return (
+    head.length >= 8 &&
+    ["ftyp", "moov", "mdat", "free", "wide", "skip"].includes(ascii(head, 4, 8))
+  );
+}
+
+/**
+ * Whether track `trackId` (mediabunny's `InputTrack.id`) of an MP4 or QuickTime file has sample
+ * entries that need differently configured decoders, as videos joined without encoding have.
+ * mediabunny keeps one entry of a track. H.264 entries that differ in their level alone, and codecs
+ * that carry their settings in the stream, do not count.
+ */
+export async function videoSettingsChange(
+  container: ContainerBytes,
+  trackId: number,
+): Promise<boolean> {
+  const reader = new ByteReader(container);
+  if (!startsIsobmff(await reader.read(0, 12))) return false;
+  const file: Box = { type: "", start: 0, end: reader.size };
+  const moov = await child(reader, file, "moov");
+  if (moov === undefined) return false;
+  for await (const box of isobmffBoxes(reader, moov.start, moov.end)) {
+    if (box.type !== "trak") continue;
+    if ((await trackHeader(reader, box))?.id !== trackId) continue;
+    let table: Box | undefined = box;
+    for (const type of ["mdia", "minf", "stbl", "stsd"])
+      table = table && (await child(reader, table, type));
+    if (table === undefined || table.end - table.start > MAX_SAMPLE_ENTRY_BYTES)
+      return false;
+    const bytes = await reader.read(table.start, table.end - table.start);
+    return new Set(await decoderSettings(bytes)).size > 1;
+  }
+  return false;
+}
+
+async function decoderSettings(stsd: Uint8Array): Promise<string[]> {
+  const VERSION_AND_COUNT = 8;
+  const VISUAL_SAMPLE_ENTRY = 78;
+  const reader = new ByteReader(stsd);
+  const settings: string[] = [];
+  for await (const entry of isobmffBoxes(
+    reader,
+    VERSION_AND_COUNT,
+    stsd.length,
+  )) {
+    const boxes = { ...entry, start: entry.start + VISUAL_SAMPLE_ENTRY };
+    const name = OUT_OF_BAND_SETTINGS.get(entry.type);
+    const found =
+      name === undefined ? undefined : await child(reader, boxes, name);
+    const config = stsd.slice(found?.start ?? 0, found?.end ?? 0);
+    if (name === "avcC") clearAvcLevels(config);
+    settings.push(`${entry.type} ${config.join(" ")}`);
+  }
+  return settings;
+}
+
+// ISO/IEC 14496-15, AVCDecoderConfigurationRecord: AVCLevelIndication is byte 3, the count of
+// parameter sets byte 5, and each set follows its 16-bit length. ISO/IEC 14496-10, 7.3.2.1.1:
+// level_idc is the fourth byte of a sequence parameter set.
+function clearAvcLevels(config: Uint8Array): void {
+  if (config.length < 7) return;
+  config[3] = 0;
+  let at = 6;
+  for (let left = (config[5] ?? 0) & 31; left > 0; left -= 1) {
+    if (at + 6 > config.length) return;
+    config[at + 5] = 0;
+    at += 2 + (config[at] ?? 0) * 256 + (config[at + 1] ?? 0);
+  }
 }
 
 class ByteReader {
@@ -430,6 +502,18 @@ async function boxMatrix(
   return [fixed(0), fixed(4), fixed(12), fixed(16)];
 }
 
+async function trackHeader(
+  reader: ByteReader,
+  trak: Box,
+): Promise<{ tkhd: Box; version: number; id: number } | undefined> {
+  const tkhd = await child(reader, trak, "tkhd");
+  if (tkhd === undefined) return undefined;
+  const header = await reader.read(tkhd.start, 24);
+  if (header.length < 24) return undefined;
+  const version = header[0] ?? 0;
+  return { tkhd, version, id: readU32(header, version === 1 ? 20 : 12) };
+}
+
 async function isobmffOrientation(
   reader: ByteReader,
   trackId: number,
@@ -445,14 +529,14 @@ async function isobmffOrientation(
       // Skips creation and modification time, timescale, duration, rate, volume, 10 reserved bytes.
       movie = (await boxMatrix(reader, box, version === 1 ? 48 : 36)) ?? movie;
     } else if (box.type === "trak") {
-      const tkhd = await child(reader, box, "tkhd");
-      if (tkhd === undefined) continue;
-      const header = await reader.read(tkhd.start, 24);
-      if (header.length < 24) continue;
-      const version = header[0];
-      if (readU32(header, version === 1 ? 20 : 12) !== trackId) continue;
+      const header = await trackHeader(reader, box);
+      if (header?.id !== trackId) continue;
       // Skips reserved, duration, 8 reserved, layer, alternate group, volume, 2 reserved bytes.
-      track = await boxMatrix(reader, tkhd, version === 1 ? 52 : 40);
+      track = await boxMatrix(
+        reader,
+        header.tkhd,
+        header.version === 1 ? 52 : 40,
+      );
     }
   }
   if (track === undefined) return undefined;

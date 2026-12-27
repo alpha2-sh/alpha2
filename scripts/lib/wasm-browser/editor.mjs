@@ -323,6 +323,41 @@ await bridge.dispose();
 `;
 }
 
+export function editorImportJoinedVideo() {
+  return `${prelude}
+const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const editor = createEditor();
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const load = async (/** @type {string} */ name) =>
+  new File([await (await fetch("/tests/corpus/" + name)).blob()], name, { type: "video/mp4" });
+const refusal = (/** @type {any} */ error) =>
+  ({ code: error.code, cause: error.cause?.code, facts: error.cause?.facts ?? error.facts, message: error.message });
+/** @type {Record<string, any>} */
+const seen = {};
+for (const name of ["h264-joined-profiles.mp4", "h264-bt709-two-stsd.mp4"]) {
+  const file = await load(name);
+  seen[name] = {
+    imported: await bridge.importFiles([file]).then(() => "ok", refusal),
+    opened: await MediabunnyVideoDecoder.open(name, file).then(async (decoder) => {
+      const { frame } = await decoder.refill({ sourceId: name, mediaTimeTicks: 160000n, reason: "seek", generation: 0 });
+      frame.close();
+      decoder.close();
+      return "ok";
+    }, refusal),
+  };
+}
+await bridge.dispose();
+const joined = seen["h264-joined-profiles.mp4"];
+report({
+  ok: joined.imported.code === "unsupported_media" && joined.imported.cause === "DECODE_UNAVAILABLE" &&
+    joined.imported.facts.changesSettings === true && joined.imported.message.includes("settings change partway") &&
+    joined.opened.code === "DECODE_UNAVAILABLE" && joined.opened.facts.changesSettings === true &&
+    seen["h264-bt709-two-stsd.mp4"].imported === "ok" && seen["h264-bt709-two-stsd.mp4"].opened === "ok",
+  seen,
+});
+`;
+}
+
 // Preview with sound on, where one clip names an audio stream its file does not have: that lane
 // plays silent and is reported once, while the picture and the other clip's sound play on.
 export function editorAudioLaneFailure() {

@@ -32,6 +32,7 @@ import {
   type MediabunnyInput,
   streamChromaSiting,
   streamSampleAspect,
+  videoDecodeRefusal,
   videoTrackFacts,
 } from "./mediabunny.js";
 import type {
@@ -98,13 +99,12 @@ export class SourceFrames {
       const track = await input.getPrimaryVideoTrack();
       if (track === null)
         throw coded("INVALID_INPUT", "the source has no video track");
-      if (!(await track.canDecode())) {
-        const facts = await videoTrackFacts(track);
+      const facts = await videoDecodeRefusal(resource, track);
+      if (facts !== undefined)
         throw new DecodeUnavailableError(
           decodeRefusalMessage(`source ${id}`, facts),
           facts,
         );
-      }
       const config = await track.getDecoderConfig();
       const softwareListed =
         typeof VideoDecoder === "undefined" ||

@@ -14455,6 +14455,244 @@
     }
    ]
   },
+  "h264-joined-profiles.mp4": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "codec": "h264",
+      "codec_tag": "avc1",
+      "color": null,
+      "default": true,
+      "discarded": 0,
+      "duration": 15360,
+      "first_packets": [
+       [
+        0,
+        0,
+        512,
+        1,
+        2381,
+        "2ccaf2d67f5a034042afb398137026ee45a2de80561ea5b435883db2f790778f",
+        0,
+        0,
+        0
+       ],
+       [
+        512,
+        512,
+        512,
+        0,
+        360,
+        "cf570c72d803a6de308f281d8be0a44fa4afcbbd265682eff931eed5cd155b04",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        1024,
+        512,
+        0,
+        393,
+        "b7ec5a479eb3800e314fa3907cddebe12ef4dce7331d67c9586443395e4d1846",
+        0,
+        0,
+        0
+       ],
+       [
+        1536,
+        1536,
+        512,
+        0,
+        332,
+        "19891e35b450768dbd98ea67ae77de279cb598f4821b4081cd1e2bcd60e88cd7",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        2048,
+        512,
+        0,
+        422,
+        "b125dfaae02a30bd5cb64c8572d1854b7a439ccee604ce97be9685d67c67d3da",
+        0,
+        0,
+        0
+       ],
+       [
+        2560,
+        2560,
+        512,
+        0,
+        387,
+        "a848f4aa94b46b184d6f015c509d793240aed12e26a66247d9d040944a2a8f92",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        3072,
+        512,
+        0,
+        346,
+        "8803b65bed54e72895fbc752983a8fba5b9c45613ecbc53389c675bfc6f33cea",
+        0,
+        0,
+        0
+       ],
+       [
+        3584,
+        3584,
+        512,
+        0,
+        291,
+        "0f18188cea8c6ed6ce5b4e75bd3cd96e925d8e6f642e690f791fd41f82c8444e",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "VideoHandler",
+      "height": 96,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": "und",
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 30,
+      "packets_sha256": "96591947aad56e9790a703fbda70473ca3706340065de6178753271cf316ff36",
+      "sar": "1:1",
+      "timescale": 15360,
+      "title": null,
+      "width": 160
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "codec": "h264",
+     "codec_tag": "avc1",
+     "color": null,
+     "default": true,
+     "discarded": 0,
+     "duration": 15360,
+     "first_packets": [
+      [
+       0,
+       0,
+       512,
+       1,
+       2381,
+       "2ccaf2d67f5a034042afb398137026ee45a2de80561ea5b435883db2f790778f",
+       0,
+       0,
+       0
+      ],
+      [
+       512,
+       512,
+       512,
+       0,
+       360,
+       "cf570c72d803a6de308f281d8be0a44fa4afcbbd265682eff931eed5cd155b04",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       512,
+       0,
+       393,
+       "b7ec5a479eb3800e314fa3907cddebe12ef4dce7331d67c9586443395e4d1846",
+       0,
+       0,
+       0
+      ],
+      [
+       1536,
+       1536,
+       512,
+       0,
+       332,
+       "19891e35b450768dbd98ea67ae77de279cb598f4821b4081cd1e2bcd60e88cd7",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       512,
+       0,
+       422,
+       "b125dfaae02a30bd5cb64c8572d1854b7a439ccee604ce97be9685d67c67d3da",
+       0,
+       0,
+       0
+      ],
+      [
+       2560,
+       2560,
+       512,
+       0,
+       387,
+       "a848f4aa94b46b184d6f015c509d793240aed12e26a66247d9d040944a2a8f92",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       512,
+       0,
+       346,
+       "8803b65bed54e72895fbc752983a8fba5b9c45613ecbc53389c675bfc6f33cea",
+       0,
+       0,
+       0
+      ],
+      [
+       3584,
+       3584,
+       512,
+       0,
+       291,
+       "0f18188cea8c6ed6ce5b4e75bd3cd96e925d8e6f642e690f791fd41f82c8444e",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "VideoHandler",
+     "height": 96,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": "und",
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 30,
+     "packets_sha256": "96591947aad56e9790a703fbda70473ca3706340065de6178753271cf316ff36",
+     "sar": "1:1",
+     "timescale": 15360,
+     "title": null,
+     "width": 160
+    }
+   ]
+  },
   "h264-long-gop.mp4": {
    "remux": {
     "tracks": [
