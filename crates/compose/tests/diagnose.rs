@@ -715,3 +715,46 @@ fn a_diagnosis_points_at_the_box_field_as_written() {
     let start = text.find("\"flex_grow\"").expect("the field");
     assert!(span.offset >= start && span.end() <= start + "\"flex_grow\":-1".len());
 }
+
+#[test]
+fn a_built_in_effect_takes_its_documented_limits() {
+    use alpha2_model::EffectParamType as Type;
+    let mut refused = Vec::new();
+    let mut tried = 0;
+    let effects = alpha2_model::builtin_effects()
+        .iter()
+        .filter(|effect| effect.kind == alpha2_model::EffectKind::Effect);
+    for effect in effects {
+        let name = effect.id.rsplit('.').next().expect("a name");
+        for param in &effect.params {
+            for limit in [param.min, param.max].into_iter().flatten() {
+                let limit: Value = serde_json::from_str(&limit.to_string()).expect("a number");
+                let written = match param.param_type {
+                    Type::Float => limit.clone(),
+                    Type::Vec2 => json!([limit, limit]),
+                    _ => continue,
+                };
+                let mut used = json!({"effect": name});
+                used[param.name.as_str()] = written;
+                let text = json!({"duration": 1, "body": {"type": "group", "effects": [used],
+                    "children": [{"type": "color", "color": "#ff0000"}]}})
+                .to_string();
+                if alpha2_compose::compile_json(&text, "{}", &[]).is_err() {
+                    continue;
+                }
+                tried += 1;
+                let report = diagnose_spec(&text, &spec_options(&json!({"facts": {}})));
+                assert!(report.valid, "{text}");
+                if report.has_errors() {
+                    refused.push(format!("{name} {} {limit}", param.name));
+                }
+            }
+        }
+    }
+    assert!(tried > 200, "control: {tried} limits compile");
+    assert!(
+        refused.is_empty(),
+        "{} of {tried} limits the compiler accepts are errors of the diagnosis: {refused:#?}",
+        refused.len()
+    );
+}

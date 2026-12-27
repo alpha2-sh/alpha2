@@ -2005,8 +2005,8 @@
             "midpoint": {
               "anyOf": [
                 {
-                  "maximum": 0.949999988079071,
-                  "minimum": 0.05000000074505806,
+                  "maximum": 0.95,
+                  "minimum": 0.05,
                   "title": "Midpoint",
                   "type": "number"
                 },
@@ -2168,7 +2168,7 @@
               "anyOf": [
                 {
                   "maximum": 10.0,
-                  "minimum": 0.10000000149011612,
+                  "minimum": 0.1,
                   "title": "Gamma",
                   "type": "number"
                 },
@@ -2730,7 +2730,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.05000000074505806,
+                  "minimum": 0.05,
                   "title": "Tonal Width",
                   "type": "number"
                 },
@@ -2794,7 +2794,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 1.1920928955078125e-7,
+                  "minimum": 1.1920929e-7,
                   "title": "Softness",
                   "type": "number"
                 },
@@ -2825,7 +2825,7 @@
             "threshold": {
               "anyOf": [
                 {
-                  "maximum": 1.7320507764816284,
+                  "maximum": 1.7320508,
                   "minimum": 0.0,
                   "title": "Threshold",
                   "type": "number"
@@ -2991,7 +2991,7 @@
               "anyOf": [
                 {
                   "maximum": 10.0,
-                  "minimum": 0.10000000149011612,
+                  "minimum": 0.1,
                   "title": "Gamma",
                   "type": "number"
                 },
@@ -3069,7 +3069,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.029999999329447746,
+                  "maximum": 0.03,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3373,7 +3373,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.10000000149011612,
+                  "maximum": 0.1,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3435,7 +3435,7 @@
             "blur": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Blur",
                   "type": "number"
@@ -3455,7 +3455,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Falloff",
                   "type": "number"
                 },
@@ -3535,7 +3535,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.019999999552965164,
+                  "maximum": 0.02,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3568,7 +3568,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.019999999552965164,
+                  "maximum": 0.02,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3585,7 +3585,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Threshold",
                   "type": "number"
                 },
@@ -3701,7 +3701,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.009999999776482582,
+                  "minimum": 0.01,
                   "title": "Softness",
                   "type": "number"
                 },
@@ -3779,7 +3779,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.05999999865889549,
+                  "maximum": 0.06,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3906,7 +3906,7 @@
             "amount": {
               "anyOf": [
                 {
-                  "maximum": 0.05000000074505806,
+                  "maximum": 0.05,
                   "minimum": 0.0,
                   "title": "Amount",
                   "type": "number"
@@ -3989,7 +3989,7 @@
               "anyOf": [
                 {
                   "maximum": 0.5,
-                  "minimum": 0.004999999888241291,
+                  "minimum": 0.005,
                   "title": "Block Size",
                   "type": "number"
                 },
@@ -4004,7 +4004,7 @@
             "color_split": {
               "anyOf": [
                 {
-                  "maximum": 0.05000000074505806,
+                  "maximum": 0.05,
                   "minimum": 0.0,
                   "title": "Color Split",
                   "type": "number"
@@ -4373,7 +4373,7 @@
             "distance": {
               "anyOf": [
                 {
-                  "maximum": 0.009999999776482582,
+                  "maximum": 0.01,
                   "minimum": 0.0,
                   "title": "Distance",
                   "type": "number"
@@ -4487,8 +4487,8 @@
             "width": {
               "anyOf": [
                 {
-                  "maximum": 0.009999999776482582,
-                  "minimum": 0.00019999999494757503,
+                  "maximum": 0.01,
+                  "minimum": 0.0002,
                   "title": "Width",
                   "type": "number"
                 },
@@ -4543,7 +4543,7 @@
             "distance": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Distance",
                   "type": "number"
@@ -4592,7 +4592,7 @@
             "softness": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Softness",
                   "type": "number"
@@ -4643,7 +4643,7 @@
             "width": {
               "anyOf": [
                 {
-                  "maximum": 0.029999999329447746,
+                  "maximum": 0.03,
                   "minimum": 0.0,
                   "title": "Width",
                   "type": "number"
@@ -4740,7 +4740,7 @@
               "anyOf": [
                 {
                   "maximum": 2.0,
-                  "minimum": 0.05000000074505806,
+                  "minimum": 0.05,
                   "title": "Size",
                   "type": "number"
                 },
@@ -4835,7 +4835,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.014999999664723873,
+                  "maximum": 0.015,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -5066,7 +5066,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.009999999776482582,
+                  "minimum": 0.01,
                   "title": "Size",
                   "type": "number"
                 },
@@ -5178,7 +5178,7 @@
             "edge_thickness": {
               "anyOf": [
                 {
-                  "maximum": 0.05000000074505806,
+                  "maximum": 0.05,
                   "minimum": 0.0,
                   "title": "Edge Thickness",
                   "type": "number"
@@ -5236,7 +5236,7 @@
               "anyOf": [
                 {
                   "maximum": 2.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Width",
                   "type": "number"
                 },
@@ -5335,7 +5335,7 @@
             "feather": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Feather",
                   "type": "number"
@@ -5612,7 +5612,7 @@
             "amplitude": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Amplitude",
                   "type": "number"
@@ -5723,7 +5723,7 @@
               "anyOf": [
                 {
                   "maximum": 2.0,
-                  "minimum": 0.009999999776482582,
+                  "minimum": 0.01,
                   "title": "Wavelength",
                   "type": "number"
                 },
@@ -5748,7 +5748,7 @@
             "amplitude": {
               "anyOf": [
                 {
-                  "maximum": 0.10000000149011612,
+                  "maximum": 0.1,
                   "minimum": 0.0,
                   "title": "Amplitude",
                   "type": "number"
@@ -5844,7 +5844,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.004999999888241291,
+                  "minimum": 0.005,
                   "title": "Wavelength",
                   "type": "number"
                 },
@@ -6180,7 +6180,7 @@
             "amplitude": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Amplitude",
                   "type": "number"
@@ -6219,7 +6219,7 @@
               "anyOf": [
                 {
                   "maximum": 30.0,
-                  "minimum": 0.10000000149011612,
+                  "minimum": 0.1,
                   "title": "Frequency",
                   "type": "number"
                 },
@@ -6296,7 +6296,7 @@
             "amount": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Amount",
                   "type": "number"
@@ -6383,7 +6383,7 @@
               "anyOf": [
                 {
                   "maximum": 2.0,
-                  "minimum": 0.009999999776482582,
+                  "minimum": 0.01,
                   "title": "Size",
                   "type": "number"
                 },
@@ -6412,8 +6412,8 @@
             "amount_x": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
-                  "minimum": -0.20000000298023224,
+                  "maximum": 0.2,
+                  "minimum": -0.2,
                   "title": "Amount X",
                   "type": "number"
                 },
@@ -6428,8 +6428,8 @@
             "amount_y": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
-                  "minimum": -0.20000000298023224,
+                  "maximum": 0.2,
+                  "minimum": -0.2,
                   "title": "Amount Y",
                   "type": "number"
                 },
@@ -6654,7 +6654,7 @@
                 {
                   "items": {
                     "maximum": 32.0,
-                    "minimum": 0.10000000149011612,
+                    "minimum": 0.1,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -6752,7 +6752,7 @@
             "edge_width": {
               "anyOf": [
                 {
-                  "maximum": 0.05000000074505806,
+                  "maximum": 0.05,
                   "minimum": 0.0,
                   "title": "Edge Width",
                   "type": "number"
@@ -7305,7 +7305,7 @@
                 {
                   "items": {
                     "maximum": 20.0,
-                    "minimum": 0.05000000074505806,
+                    "minimum": 0.05,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -7589,7 +7589,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Size",
                   "type": "number"
                 },
@@ -7703,7 +7703,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Size",
                   "type": "number"
                 },
