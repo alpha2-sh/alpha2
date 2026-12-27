@@ -24,7 +24,10 @@ fn deferred_readback_on(gpu: GpuContext) {
         .begin_rgba8_readback(&target)
         .expect("readback submits");
     assert_eq!(readback.size(), size);
-    map_without_blocking(|ready| readback.map_async(ready), || readback.poll());
+    map_without_blocking(
+        |ready| readback.map_async(ready),
+        || readback.poll().expect("the device polls"),
+    );
     assert_eq!(readback.finish().expect("mapped pixels"), expected);
 
     // The browser export path (non-blocking map, planes at `plane_layout`) must equal the blocking
@@ -37,7 +40,10 @@ fn deferred_readback_on(gpu: GpuContext) {
     let exported = renderer
         .begin_yuv420p_readback(&target, centred(ColorMetadata::default()))
         .expect("readback submits");
-    map_without_blocking(|ready| exported.map_async(ready), || exported.poll());
+    map_without_blocking(
+        |ready| exported.map_async(ready),
+        || exported.poll().expect("the device polls"),
+    );
     assert_eq!(
         i420_by_plane_layout(exported),
         [blocking.y, blocking.u, blocking.v].concat()

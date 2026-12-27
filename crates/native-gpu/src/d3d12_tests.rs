@@ -302,7 +302,8 @@ fn sample(
         .map_async(&read.slice(..), wgpu::MapMode::Read, |result| {
             result.expect("map");
         });
-    device
+    context
+        .gpu
         .poll(wgpu::PollType::Wait {
             submission_index: Some(submitted),
             timeout: Some(Duration::from_secs(10)),
@@ -723,7 +724,8 @@ fn a_dropped_copy_takes_its_staged_wait_off_the_queue() {
     let device = context.gpu.device();
     let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let submitted = context.gpu.submit([encoder.finish()]);
-    device
+    context
+        .gpu
         .poll(wgpu::PollType::Wait {
             submission_index: Some(submitted),
             timeout: Some(Duration::from_secs(10)),
@@ -980,7 +982,6 @@ impl crate::conformance::Backend for Conformance {
         imported.lease.submitted();
         context
             .gpu
-            .device()
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submitted),
                 timeout: Some(Duration::from_secs(5)),
@@ -1142,7 +1143,8 @@ fn read_texture(context: &SharedD3D12Context, texture: &wgpu::Texture, texel: u3
         .map_async(&read.slice(..), wgpu::MapMode::Read, |result| {
             result.expect("map");
         });
-    device
+    context
+        .gpu
         .poll(wgpu::PollType::Wait {
             submission_index: Some(submitted),
             timeout: Some(Duration::from_secs(10)),
@@ -1631,7 +1633,6 @@ fn encode_plane_state_child() {
     copier.finish().expect("no copy is left waiting");
     context
         .gpu
-        .device()
         .poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(Duration::from_secs(10)),

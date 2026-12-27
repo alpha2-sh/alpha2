@@ -509,8 +509,7 @@ impl ClockedSubmission {
         timeout: std::time::Duration,
     ) -> Result<(), crate::RenderError> {
         let deadline = Instant::now() + timeout;
-        gpu.device()
-            .poll(wgpu::PollType::Poll)
+        gpu.poll(wgpu::PollType::Poll)
             .map_err(crate::error::poll_error)?;
         let last = (self.index.clone(), self.sequence);
         wait_in_order(
@@ -518,13 +517,12 @@ impl ClockedSubmission {
             self.earlier.iter().chain(std::iter::once(&last)),
             deadline,
             |index, remaining| {
-                gpu.device()
-                    .poll(wgpu::PollType::Wait {
-                        submission_index: Some(index.clone()),
-                        timeout: Some(remaining),
-                    })
-                    .map(drop)
-                    .map_err(crate::error::poll_error)
+                gpu.poll(wgpu::PollType::Wait {
+                    submission_index: Some(index.clone()),
+                    timeout: Some(remaining),
+                })
+                .map(drop)
+                .map_err(crate::error::poll_error)
             },
         )
     }

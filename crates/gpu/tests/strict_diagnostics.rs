@@ -74,8 +74,7 @@ fn an_installed_handler_receives_the_error_instead() {
             .push(diagnostic.failure_code());
     });
     render_into_a_sampled_only_texture(&gpu);
-    gpu.device()
-        .poll(wgpu::PollType::wait_indefinitely())
+    gpu.poll(wgpu::PollType::wait_indefinitely())
         .expect("the device drains");
     // The invalid pass, then the submission of its invalid command buffer.
     let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);

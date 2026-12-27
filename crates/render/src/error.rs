@@ -296,13 +296,10 @@ pub const GPU_DEVICE_LOST_MESSAGE: &str = "GPU device lost: it can no longer mak
 /// Default native wait for GPU work before giving up.
 pub const DEFAULT_GPU_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[cfg(not(target_arch = "wasm32"))]
-#[allow(clippy::needless_pass_by_value)] // Shaped for `map_err`.
-pub(crate) fn poll_error(error: wgpu::PollError) -> RenderError {
+pub(crate) const fn poll_error(error: alpha2_gpu::GpuPollError) -> RenderError {
     match error {
-        wgpu::PollError::Timeout => RenderError::GpuTimeout,
-        wgpu::PollError::WrongSubmissionIndex(..) => {
-            RenderError::TextureReadback(ReadbackFailure::SubmissionMismatch)
-        }
+        alpha2_gpu::GpuPollError::Timeout => RenderError::GpuTimeout,
+        alpha2_gpu::GpuPollError::DeviceLost => RenderError::GpuDeviceLost,
+        _ => RenderError::TextureReadback(ReadbackFailure::SubmissionMismatch),
     }
 }

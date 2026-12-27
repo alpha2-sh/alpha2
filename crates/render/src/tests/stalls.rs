@@ -211,7 +211,6 @@ fn a_readback_behind_stalled_gpu_work_times_out_instead_of_hanging() {
         let timed = std::time::Instant::now();
         busy.submit(draws, iterations);
         context
-            .device()
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the calibration run finishes");
         timed.elapsed().as_secs_f64()
@@ -251,7 +250,6 @@ fn a_readback_behind_stalled_gpu_work_times_out_instead_of_hanging() {
         .expect("readback submits");
     let submitting = submitted.elapsed();
     let queue_empty = context
-        .device()
         .poll(wgpu::PollType::Poll)
         .expect("the device polls")
         .is_queue_empty();
@@ -300,7 +298,6 @@ fn a_readback_behind_stalled_gpu_work_times_out_instead_of_hanging() {
     );
 
     context
-        .device()
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("the stalled work finishes");
     renderer.set_gpu_wait_timeout(crate::DEFAULT_GPU_WAIT_TIMEOUT);
@@ -404,4 +401,67 @@ fn an_rgba8_readback_the_gpu_did_not_run_fails_and_stops_the_renderer() {
         Err(RenderError::GpuWorkDropped)
     );
     assert!(pollster::block_on(scope.pop()).is_none());
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn every_wait_ends_at_once_on_a_lost_device() {
+    let _lock = gpu_test_lock();
+    let adapters = pollster::block_on(GpuContext::adapters_by_preference_on(
+        wgpu::Backends::VULKAN,
+    ));
+    let opened = adapters
+        .into_iter()
+        .find_map(|(_, adapter)| alpha2_gpu::lossy::lossy_vulkan(adapter));
+    let Some((gpu, switch)) = alpha2_test_support::available!(
+        alpha2_test_support::Capability::Vulkan,
+        opened.ok_or("no Vulkan 1.2 device")
+    ) else {
+        return;
+    };
+    let mut renderer = Renderer::new(gpu.clone());
+    renderer.set_gpu_wait_timeout(std::time::Duration::from_secs(20));
+    let size = RenderSize::new(64, 32).expect("size");
+    let target = renderer
+        .render_solid(size, Color::rgba(0.25, 0.5, 0.75, 1.0))
+        .expect("solid target");
+    let rgba = || renderer.begin_rgba8_readback(&target).expect("a readback");
+    let yuv = || {
+        renderer
+            .begin_yuv420p_readback(&target, centred(ColorMetadata::default()))
+            .expect("a readback")
+    };
+    let (rgba_wait, rgba_ready, rgba_poll) = (rgba(), rgba(), rgba());
+    let (yuv_wait, yuv_ready, yuv_submission, yuv_poll) = (yuv(), yuv(), yuv(), yuv());
+    let (_unsent, nothing) = std::sync::mpsc::channel::<()>();
+    let (reported, report) = std::sync::mpsc::channel();
+    yuv_poll.map_async(move |mapped| {
+        let _ = reported.send(mapped);
+    });
+    assert_eq!(renderer.gpu_lost(), None);
+
+    switch.lose_now();
+    let lost = RenderError::GpuDeviceLost;
+    let started = std::time::Instant::now();
+    assert_eq!(rgba_wait.wait(), Err(lost));
+    assert_eq!(rgba_ready.wait_ready(), Err(lost));
+    assert_eq!(rgba_poll.poll(), Err(lost));
+    assert_eq!(yuv_wait.wait().err(), Some(lost));
+    assert_eq!(yuv_ready.wait_ready(), Err(lost));
+    assert_eq!(yuv_submission.wait_for_submission(), Err(lost));
+    assert_eq!(yuv_submission.wait_for_mapped(&nothing), Err(lost));
+    assert_eq!(yuv_poll.poll(), Err(lost));
+    assert_eq!(renderer.confirm_gpu_work(), Err(lost));
+    assert_eq!(renderer.reclaim_external_leases(), Err(lost));
+    assert_eq!(renderer.gpu_lost(), Some(lost));
+    assert_eq!(renderer.begin_rgba8_readback(&target).err(), Some(lost));
+    assert_eq!(renderer.read_rgba8(&target), Err(lost));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+    drop((rgba_ready, rgba_poll, yuv_ready, yuv_submission, yuv_poll));
+    drop((target, renderer, gpu));
+    assert!(
+        !matches!(report.try_recv(), Ok(Ok(()))),
+        "a mapping cannot succeed on a lost device"
+    );
 }

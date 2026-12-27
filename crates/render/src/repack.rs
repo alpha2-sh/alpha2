@@ -209,15 +209,13 @@ impl Renderer {
         }
         // A repack reads nothing back, so its canary goes in a buffer of its own.
         let (canary_buffer, canary) = self.canaries.encode_own(&self.gpu, &mut command_encoder)?;
-        let recorded = started.elapsed();
         uniforms.flush(self.gpu.queue());
-        let staged = web_time::Instant::now();
-        stage_source_submissions(&work)?;
-        let source_acquire = staged.elapsed();
-        let finishing = web_time::Instant::now();
         let command_buffer = command_encoder.finish();
-        let command_encode = recorded.saturating_add(finishing.elapsed());
-        let submitted = self.submit_measured([command_buffer], true)?;
+        let command_encode = started.elapsed();
+        let staged = web_time::Instant::now();
+        let held = stage_source_submissions(&work)?;
+        let source_acquire = staged.elapsed();
+        let submitted = self.submit_measured([command_buffer.holding(held)], true)?;
         uniforms.recycle();
         self.submission_canaries
             .track(&self.gpu, canary_buffer, canary);

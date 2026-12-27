@@ -4,6 +4,8 @@ disallowed-methods = [
   { path = "wgpu::Queue::present", reason = "use `GpuContext::present`: presenting is a queue access" },
   { path = "wgpu::BufferSlice::map_async", reason = "use `GpuContext::map_async`: wgpu flushes the buffer's pending writes there, which is a queue submission" },
   { path = "wgpu::Buffer::map_async", reason = "use `GpuContext::map_async`: wgpu flushes the buffer's pending writes there, which is a queue submission" },
+  { path = "wgpu::Device::poll", reason = "use `GpuContext::poll`: wgpu panics there when the device is lost" },
+  { path = "wgpu::util::DeviceExt::create_buffer_init", reason = "use a buffer mapped at creation and check its range: wgpu panics here when the device is lost" },
   { path = "wgpu::Device::limits", reason = "read once in `Renderer::new`; use `Renderer::limits`" },
   { path = "wgpu::Device::create_bind_group", reason = "use `Renderer::bind_group`: bind groups are kept by what they bind and counted in the diagnostics" },
   { path = "wgpu::Device::create_command_encoder", reason = "use `Renderer::command_encoder`: what the pools let go of must not be destroyed while an encoder that uses it is unsubmitted" },

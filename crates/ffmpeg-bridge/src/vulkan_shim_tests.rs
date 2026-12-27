@@ -8,7 +8,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -44,6 +44,21 @@ fn shim_device_status(
     decode: u32,
     encode: Option<u32>,
     timeline: bool,
+) -> (AVHWDeviceContext, i32) {
+    static RELEASED: AtomicU32 = AtomicU32::new(0);
+    shim_device_owned(decode, encode, timeline, &RELEASED)
+}
+
+unsafe extern "C" fn count_release(released: *mut std::ffi::c_void) {
+    // SAFETY: the tests pass a counter that outlives the context.
+    unsafe { &*released.cast::<AtomicU32>() }.fetch_add(1, Ordering::Relaxed);
+}
+
+fn shim_device_owned(
+    decode: u32,
+    encode: Option<u32>,
+    timeline: bool,
+    released: &'static AtomicU32,
 ) -> (AVHWDeviceContext, i32) {
     let instance_extensions = [
         c"VK_KHR_get_physical_device_properties2",
@@ -82,6 +97,8 @@ fn shim_device_status(
         alpha2_vulkan_device_init(
             context.data.cast::<ffi::AVHWDeviceContext>(),
             &raw const info,
+            std::ptr::from_ref(released).cast_mut().cast(),
+            count_release,
         )
     };
     (context, status)
@@ -97,6 +114,24 @@ fn the_shim_refuses_a_family_it_has_no_lock_for_and_a_device_without_timelines()
     assert_eq!(shim_device_status(lockable + 1, None, true).1, einval);
     assert_eq!(shim_device_status(1, Some(lockable + 1), true).1, einval);
     assert_eq!(shim_device_status(1, None, false).1, einval);
+}
+
+#[test]
+fn a_device_releases_its_owner_with_its_last_reference_and_a_failed_one_never() {
+    static RELEASED: AtomicU32 = AtomicU32::new(0);
+    static REFUSED: AtomicU32 = AtomicU32::new(0);
+    let (device, status) = shim_device_owned(1, None, true, &RELEASED);
+    assert_eq!(status, 0);
+    let second = device.clone();
+    drop(device);
+    assert_eq!(RELEASED.load(Ordering::Relaxed), 0);
+    drop(second);
+    assert_eq!(RELEASED.load(Ordering::Relaxed), 1);
+
+    let (device, status) = shim_device_owned(1, None, false, &REFUSED);
+    assert!(status < 0);
+    drop(device);
+    assert_eq!(REFUSED.load(Ordering::Relaxed), 0);
 }
 
 /// (family, queues, flags, video caps) per entry.

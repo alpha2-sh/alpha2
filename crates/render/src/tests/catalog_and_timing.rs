@@ -221,10 +221,7 @@ fn a_pass_timed_while_the_probe_is_busy_renders_untimed_and_leaves_the_probe_to_
     };
     let settle = |renderer: &Renderer| {
         for _ in 0..100 {
-            let _ = renderer
-                .gpu
-                .device()
-                .poll(wgpu::PollType::wait_indefinitely());
+            let _ = renderer.gpu.poll(wgpu::PollType::wait_indefinitely());
             if renderer
                 .timestamp_probe
                 .get()
@@ -256,7 +253,7 @@ fn a_pass_timed_while_the_probe_is_busy_renders_untimed_and_leaves_the_probe_to_
 
     assert!(probe.acquire(), "the probe is idle between frames");
     assert_eq!(read_rgba8(&timed, &render(&timed, 1)), expected(1));
-    let _ = timed.gpu.device().poll(wgpu::PollType::wait_indefinitely());
+    let _ = timed.gpu.poll(wgpu::PollType::wait_indefinitely());
     assert_eq!(
         timestamps(&timed),
         after_first,
@@ -307,10 +304,7 @@ fn effect_schema_rejects_invalid_defaults_before_compilation() {
 /// Polls until the timestamp probe is free; false when the adapter lacks timestamp queries.
 fn settle_timestamp_probe(renderer: &Renderer) -> bool {
     for _ in 0..1000 {
-        let _ = renderer
-            .gpu
-            .device()
-            .poll(wgpu::PollType::wait_indefinitely());
+        let _ = renderer.gpu.poll(wgpu::PollType::wait_indefinitely());
         match renderer.timestamp_probe.get().and_then(Option::as_ref) {
             None => return false,
             Some(probe) if !probe.busy.load(Ordering::Acquire) => return true,

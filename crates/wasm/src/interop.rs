@@ -54,7 +54,7 @@ impl crate::readback_wait::MappingWait for WebGlWait<'_> {
     }
 
     fn poll(&mut self) {
-        self.readback.poll();
+        let _ = self.readback.poll();
     }
 
     fn done(&self) -> bool {

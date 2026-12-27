@@ -225,10 +225,7 @@ fn a_lost_device_fails_the_frame_without_a_panic_and_the_log_says_so() {
     );
 
     // The loss reaches the diagnostic handler on poll.
-    let _ = renderer
-        .gpu
-        .device()
-        .poll(wgpu::PollType::wait_indefinitely());
+    let _ = renderer.gpu.poll(wgpu::PollType::wait_indefinitely());
     let snapshot = log.snapshot();
     assert!(snapshot.device_lost, "{snapshot:?}");
     assert!(

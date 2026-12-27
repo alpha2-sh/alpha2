@@ -6,6 +6,31 @@ use crate::Shared;
 use crate::recent_use::RecentPeaks;
 use crate::retire::{Retired, Retirement};
 
+pub(crate) fn buffer_with_contents(
+    device: &wgpu::Device,
+    label: &str,
+    contents: &[u8],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    let size = u64::try_from(contents.len())
+        .expect("a slice's length fits u64")
+        .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: size > 0,
+    });
+    if size > 0
+        && let Ok(mut mapped) = buffer.get_mapped_range_mut(..)
+    {
+        mapped.slice(..contents.len()).copy_from_slice(contents);
+        drop(mapped);
+        buffer.unmap();
+    }
+    buffer
+}
+
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct TextureKey {
     size: RenderSize,

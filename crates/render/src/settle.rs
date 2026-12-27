@@ -59,7 +59,8 @@ impl crate::Renderer {
     /// whether it settled.
     ///
     /// # Errors
-    /// Returns what `settled` returns.
+    /// Returns what `settled` returns, and [`crate::RenderError::GpuDeviceLost`] once the device is
+    /// lost.
     pub(crate) fn settle(
         &self,
         signal: &CallbackSignal,
@@ -76,7 +77,9 @@ impl crate::Renderer {
                 return Ok(false);
             }
             signal.wait_past(seen, (deadline - now).min(REPOLL_INTERVAL));
-            let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+            self.gpu
+                .poll(wgpu::PollType::Poll)
+                .map_err(crate::error::poll_error)?;
         }
     }
 }
@@ -86,12 +89,13 @@ impl crate::Renderer {
 ///
 /// # Errors
 /// [`crate::RenderError::GpuTimeout`] when nothing arrives within `timeout`, and
-/// [`crate::ReadbackFailure::CallbackDropped`] when the callback was dropped without sending.
+/// [`crate::ReadbackFailure::CallbackDropped`] when the callback was dropped without sending, or
+/// what `poll` returns.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn receive_polling<T>(
     receiver: &std::sync::mpsc::Receiver<T>,
     timeout: std::time::Duration,
-    poll: impl Fn(),
+    poll: impl Fn() -> Result<(), crate::RenderError>,
 ) -> Result<T, crate::RenderError> {
     use std::sync::mpsc::RecvTimeoutError;
     let deadline = web_time::Instant::now() + timeout;
@@ -107,7 +111,7 @@ pub(crate) fn receive_polling<T>(
             Err(RecvTimeoutError::Timeout) if left.is_zero() => {
                 return Err(crate::RenderError::GpuTimeout);
             }
-            Err(RecvTimeoutError::Timeout) => poll(),
+            Err(RecvTimeoutError::Timeout) => poll()?,
         }
     }
 }
@@ -130,6 +134,7 @@ mod tests {
         let polls = std::cell::Cell::new(0);
         let outcome = receive_polling(&receiver, Duration::from_secs(5), || {
             polls.set(polls.get() + 1);
+            Ok(())
         });
         assert_eq!(outcome, Ok(7));
         assert!(polls.get() > 0);
@@ -139,12 +144,12 @@ mod tests {
     fn a_result_that_never_comes_is_a_gpu_timeout_on_time() {
         let (sender, receiver) = mpsc::channel::<u8>();
         let started = Instant::now();
-        let outcome = receive_polling(&receiver, Duration::from_millis(100), || {});
+        let outcome = receive_polling(&receiver, Duration::from_millis(100), || Ok(()));
         assert_eq!(outcome, Err(RenderError::GpuTimeout));
         assert!(started.elapsed() < Duration::from_secs(1));
         drop(sender);
         assert_eq!(
-            receive_polling(&receiver, Duration::from_secs(5), || {}),
+            receive_polling(&receiver, Duration::from_secs(5), || Ok(())),
             Err(RenderError::TextureReadback(
                 ReadbackFailure::CallbackDropped
             ))
