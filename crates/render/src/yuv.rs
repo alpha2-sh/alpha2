@@ -110,6 +110,16 @@ pub trait ExternalTextureLease: Debug + Send + Sync + 'static {
         Ok(SubmissionHold::default())
     }
 
+    /// Gives the resource back on the renderer's next queue submission, the last that uses it.
+    ///
+    /// Called in that submission's hold of the queue lock, under the holds of
+    /// [`Self::flush_submission`].
+    fn release_with_next_submission(&self) {}
+
+    /// The driver did not take that submission, so nothing gives the resource back. Called in the
+    /// same hold of the queue lock.
+    fn submission_refused(&self) {}
+
     /// Called right after the command buffer using the resource is submitted.
     fn submitted(&self) {}
 
@@ -176,7 +186,10 @@ impl RetiredLeases {
 
 #[derive(Debug, Default)]
 #[must_use]
-pub(crate) struct SourceHolds(Vec<SubmissionHold>);
+pub(crate) struct SourceHolds {
+    pub(crate) holds: Vec<SubmissionHold>,
+    pub(crate) leases: Vec<Arc<dyn ExternalTextureLease>>,
+}
 
 pub(crate) struct SourceWorkTicket<'a> {
     owner: &'a PendingSourceWork,
@@ -333,7 +346,8 @@ impl SourceWorkTicket<'_> {
     pub(crate) fn flush_submission(&self, held: &mut SourceHolds) -> Result<(), RenderError> {
         let work = self.work.as_ref().expect("live source work ticket");
         for lease in &work.external_leases {
-            held.0.push(lease.flush_submission()?);
+            held.holds.push(lease.flush_submission()?);
+            held.leases.push(Arc::clone(lease));
         }
         Ok(())
     }

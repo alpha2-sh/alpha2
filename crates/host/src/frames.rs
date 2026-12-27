@@ -1608,6 +1608,12 @@ impl ExternalTextureLease for HostVulkanLease {
         })?;
         Ok(alpha2_render::SubmissionHold::of(hold))
     }
+    fn release_with_next_submission(&self) {
+        self.import.release_with_next_submission();
+    }
+    fn submission_refused(&self) {
+        self.import.submission_refused();
+    }
     fn submitted(&self) {
         let _ = self.import.submitted();
     }

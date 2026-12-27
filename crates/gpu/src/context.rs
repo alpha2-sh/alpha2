@@ -114,6 +114,19 @@ pub struct SubmitTimings {
     pub queue_submit: Duration,
 }
 
+/// What [`GpuContext::submit_last`] made.
+#[derive(Debug)]
+#[non_exhaustive]
+#[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
+pub struct Submitted {
+    /// The submission's index.
+    pub index: wgpu::SubmissionIndex,
+    /// Whether the driver took it. Always `true` in a browser, which does not say.
+    pub accepted: bool,
+    /// Where the call spent its time, zero unless asked for.
+    pub timings: SubmitTimings,
+}
+
 struct QueueGuard<'a>(&'a dyn ExternalQueueLock);
 
 impl Drop for QueueGuard<'_> {
@@ -260,7 +273,8 @@ impl GpuContext {
     where
         I: IntoIterator<Item = wgpu::CommandBuffer>,
     {
-        self.submit_measured(command_buffers, false).0
+        self.submit_measured(command_buffers, false, || (), None::<fn()>)
+            .index
     }
 
     /// Submits command buffers and reports where the call spent its time.
@@ -272,33 +286,87 @@ impl GpuContext {
     where
         I: IntoIterator<Item = wgpu::CommandBuffer>,
     {
-        self.submit_measured(command_buffers, true)
+        let submitted = self.submit_measured(command_buffers, true, || (), None::<fn()>);
+        (submitted.index, submitted.timings)
+    }
+
+    /// Submits command buffers that carry native work of another API.
+    ///
+    /// `stage` puts that work on the native queue, and `refused` takes it back when the driver did
+    /// not take the submission. Both run in the submission's own hold of the queue lock, so no
+    /// other submission carries the work.
+    #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
+    pub fn submit_last<I>(
+        &self,
+        command_buffers: I,
+        measure: bool,
+        stage: impl FnOnce(),
+        refused: impl FnOnce(),
+    ) -> Submitted
+    where
+        I: IntoIterator<Item = wgpu::CommandBuffer>,
+    {
+        self.submit_measured(command_buffers, measure, stage, Some(refused))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn took(&self, index: &wgpu::SubmissionIndex) -> bool {
+        let looked = self.poll_device(wgpu::PollType::Wait {
+            submission_index: Some(index.clone()),
+            timeout: Some(Duration::ZERO),
+        });
+        match looked {
+            Ok(Err(wgpu::PollError::WrongSubmissionIndex(..))) => false,
+            Ok(_) => true,
+            Err(_) if self.is_lost() => true,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[expect(clippy::unused_self, reason = "the native twin asks the device")]
+    const fn took(&self, _index: &wgpu::SubmissionIndex) -> bool {
+        true
     }
 
     fn submit_measured<I>(
         &self,
         command_buffers: I,
         measure: bool,
-    ) -> (wgpu::SubmissionIndex, SubmitTimings)
+        stage: impl FnOnce(),
+        refused: Option<impl FnOnce()>,
+    ) -> Submitted
     where
         I: IntoIterator<Item = wgpu::CommandBuffer>,
     {
         let mut timings = SubmitTimings::default();
         let started = measure.then(Instant::now);
-        let index = self.queue.locked(|queue| {
+        let (index, accepted) = self.queue.locked(|queue| {
             let acquired = started.map(|started| {
                 let now = Instant::now();
                 timings.queue_lock_wait = now.duration_since(started);
                 now
             });
+            stage();
             #[expect(clippy::disallowed_methods, reason = "this is the locked wrapper")]
             let index = queue.submit(command_buffers);
             if let Some(acquired) = acquired {
                 timings.queue_submit = acquired.elapsed();
             }
-            index
+            let accepted = refused.is_none_or(|refused| {
+                let took = self.took(&index);
+                if !took {
+                    refused();
+                }
+                took
+            });
+            (index, accepted)
         });
-        (index, timings)
+        Submitted {
+            index,
+            accepted,
+            timings,
+        }
     }
 
     /// Requests a surface-independent device.

@@ -348,11 +348,25 @@ fn timeline(frame: &VulkanFrameLease) -> (u64, u64) {
 }
 
 fn staged(lease: &VulkanImportLease) -> Vec<StagedSignal> {
-    lease
-        .staged_signals
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    lease.promise().signals.clone()
+}
+
+fn sample_last(gpu: &GpuContext, leases: &[&VulkanImportLease]) -> bool {
+    gpu.submit_last(
+        [],
+        false,
+        || {
+            for lease in leases {
+                lease.release_with_next_submission();
+            }
+        },
+        || {
+            for lease in leases {
+                lease.submission_refused();
+            }
+        },
+    )
+    .accepted
 }
 
 /// Sampled frames from a decoder-like pool, imported.
@@ -530,7 +544,10 @@ fn decodes_between_acquires_child() {
         .flush_submission()
         .expect("both frames acquire");
     let signals = staged(&first.imported.lease);
-    gpu.submit([]);
+    assert!(sample_last(
+        &gpu,
+        &[&first.imported.lease, &second.imported.lease]
+    ));
     decoder.join().expect("decoder");
     let (semaphore, last) = timeline(&second.frame);
     if reaches(&device, semaphore, last, Duration::from_secs(5)) {
@@ -648,6 +665,120 @@ fn raised_signal_child() {
     let stats = context.import_ticket_stats();
     assert_eq!((stats.created, stats.abandoned), (1, 0), "{stats:?}");
     drop(frame);
+}
+
+#[test]
+fn a_frame_whose_sampling_submission_the_driver_refused_still_gets_its_signal() {
+    run_child("refused_submission_signal_child");
+}
+
+fn acquired_import(context: &SharedVulkanContext) -> (Import, StagedSignal) {
+    let source = imports(context, 1).remove(0);
+    source.imported.lease.prepare_submission();
+    source
+        .imported
+        .lease
+        .flush_submission()
+        .expect("the frame acquires");
+    let signals = staged(&source.imported.lease);
+    assert_eq!(signals.len(), 1, "{signals:?}");
+    assert_eq!(
+        timeline(&source.frame),
+        (signals[0].semaphore, signals[0].signal_value)
+    );
+    (source, signals[0])
+}
+
+fn assert_raised(context: &SharedVulkanContext, signal: StagedSignal, what: &str) {
+    let device = raw_device(&context.gpu());
+    let raised = reaches(
+        &device,
+        signal.semaphore,
+        signal.signal_value,
+        Duration::from_secs(1),
+    );
+    if !raised {
+        eprintln!("{what}: nothing signals the value the frame records");
+        std::process::exit(1);
+    }
+}
+
+#[test]
+#[ignore = "run by a_frame_whose_sampling_submission_the_driver_refused_still_gets_its_signal"]
+fn refused_submission_signal_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    set_wait_timeout(Duration::from_secs(2));
+    let (dropped, signal) = acquired_import(&context);
+    let frame = Arc::clone(&dropped.frame);
+    drop(dropped);
+    assert_raised(&context, signal, "a lease dropped before its submission");
+    drop(frame);
+
+    for native_queue_refuses in [false, true] {
+        let (source, signal) = acquired_import(&context);
+        let lease = &source.imported.lease;
+        lease.release_with_next_submission();
+        assert_eq!(lease.staged_signals(), 1);
+        assert!(lease.take_off_queue(&signal));
+        if native_queue_refuses {
+            inject::fail_nth(Hook::Signal, 1);
+        }
+        lease.submission_refused();
+        assert_raised(&context, signal, "a refused submission");
+        assert_eq!(lease.staged_signals(), 0);
+        lease.submitted().expect("nothing is left to do");
+    }
+}
+
+#[test]
+fn a_refused_last_submission_is_told_to_its_leases_once_and_the_frames_go_on() {
+    run_child("refused_last_submission_child");
+}
+
+#[test]
+#[ignore = "run by a_refused_last_submission_is_told_to_its_leases_once_and_the_frames_go_on"]
+fn refused_last_submission_child() {
+    let made = crate::shared_device_index()
+        .and_then(SharedVulkanContext::create_lossy_on)
+        .map_err(|error| error.to_string());
+    let Some((context, switch)) =
+        alpha2_test_support::available!(alpha2_test_support::Capability::VulkanVideo, made)
+    else {
+        return;
+    };
+    let gpu = context.gpu();
+    gpu.set_diagnostic_handler(|_| ());
+    let (source, signal) = acquired_import(&context);
+    let taken = switch.submissions();
+    assert!(sample_last(&gpu, &[&source.imported.lease]));
+    assert_eq!(switch.submissions(), taken + 1);
+    source.imported.lease.submitted().expect("released");
+    assert_raised(&context, signal, "an accepted submission");
+
+    let (source, signal) = acquired_import(&context);
+    switch.refuse_next_submission(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY.as_raw());
+    let told = std::cell::Cell::new(0);
+    let started = Instant::now();
+    let submitted = gpu.submit_last(
+        [],
+        false,
+        || source.imported.lease.release_with_next_submission(),
+        || {
+            told.set(told.get() + 1);
+            source.imported.lease.submission_refused();
+        },
+    );
+    assert!(!submitted.accepted);
+    assert_eq!(told.get(), 1);
+    assert_raised(&context, signal, "a refused submission");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(gpu.is_lost());
 }
 
 #[test]
@@ -784,9 +915,13 @@ fn retried_acquire_child() {
         .expect("the retry acquires the second frame");
     for source in &sources {
         assert!(source.imported.lease.acquired.load(Ordering::Acquire));
-        assert_eq!(source.imported.lease.staged_signals(), 1);
+        assert_eq!(staged(&source.imported.lease).len(), 1);
     }
-    gpu.submit([]);
+    let leases = sources
+        .iter()
+        .map(|source| &*source.imported.lease)
+        .collect::<Vec<_>>();
+    assert!(sample_last(&gpu, &leases));
     for source in &sources {
         source.imported.lease.submitted().expect("released");
     }
