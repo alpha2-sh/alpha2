@@ -363,7 +363,7 @@ def test_motion_presets_compile_to_keyframes_timed_from_each_nodes_span() -> Non
     assert counter["keyframes"][-1]["value"] == "1,200 users"
     # The third child enters half a second after the stack starts.
     scale = tracks[2]["clips"][0]["visual"]["scale"]["keyframes"]
-    assert scale[1]["time"] == SECOND // 2
+    assert scale[0]["time"] == SECOND // 2
 
 
 def test_motion_constructors_write_plain_dicts() -> None:
