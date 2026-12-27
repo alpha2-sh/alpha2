@@ -14,7 +14,9 @@ import {
   MAX_JSON_DEPTH,
   MAX_PROJECT_JSON_BYTES,
 } from "alpha2/project";
-import type { Canonical, CanonicalProject } from "alpha2/project";
+import type { CanonicalProject } from "alpha2/project";
+export { indexDocument } from "./document-index.js";
+export type { EntityIndex } from "./document-index.js";
 import { CAPTIONS_ASSET_KIND, validCaptionsAuthoring } from "./captions.js";
 import type {
   AudioEffect,
@@ -942,32 +944,6 @@ export function withInstanceIds(document: EditorDocument): EditorDocument {
         },
       };
 }
-const indexes = new WeakMap<object, EntityIndex<Track>>();
-/** A document's tracks and clips by id, in the engine's canonical forms by default. */
-export interface EntityIndex<T extends Track = Canonical<Track>> {
-  readonly tracks: ReadonlyMap<string, T>;
-  readonly clips: ReadonlyMap<
-    string,
-    { readonly clip: NonNullable<T["clips"]>[number]; readonly trackId: string }
-  >;
-}
-/** The {@link EntityIndex} of `document`, built once per document object and cached. */
-export function indexDocument<D extends { readonly project: Project }>(
-  document: D,
-): EntityIndex<D["project"]["timeline"]["tracks"][number]> {
-  const known = indexes.get(document);
-  if (known) return known;
-  const tracks = new Map<string, Track>();
-  const clips = new Map<string, { clip: Clip; trackId: string }>();
-  for (const track of document.project.timeline.tracks) {
-    tracks.set(track.id, track);
-    for (const clip of track.clips ?? [])
-      clips.set(clip.id, { clip, trackId: track.id });
-  }
-  const index = { tracks, clips };
-  indexes.set(document, index);
-  return index;
-}
 /** What the engine renders of a document. */
 export interface CompiledEditorDocument {
   /**
@@ -1219,35 +1195,4 @@ function compileProjection(document: EditorDocument): CompiledEditorDocument {
       return (revisionKey ??= JSON.stringify(project));
     },
   };
-}
-
-/**
- * Seeds the {@link indexDocument} cache of `next` from `previous`, rebuilding only changed tracks.
- * Does nothing when `previous` has no index.
- */
-export function inheritDocumentIndex(
-  previous: EditorDocument,
-  next: EditorDocument,
-): void {
-  const prior = indexes.get(previous);
-  if (!prior) return;
-  if (previous.project.timeline === next.project.timeline) {
-    indexes.set(next, prior);
-    return;
-  }
-  const tracks = new Map(prior.tracks),
-    clips = new Map(prior.clips);
-  const incoming = new Map(next.project.timeline.tracks.map((t) => [t.id, t]));
-  for (const [id, old] of prior.tracks) {
-    if (incoming.get(id) === old) continue;
-    tracks.delete(id);
-    for (const clip of old.clips ?? []) clips.delete(clip.id);
-  }
-  for (const [id, track] of incoming) {
-    if (prior.tracks.get(id) === track) continue;
-    tracks.set(id, track);
-    for (const clip of track.clips ?? [])
-      clips.set(clip.id, { clip, trackId: id });
-  }
-  indexes.set(next, { tracks, clips });
 }

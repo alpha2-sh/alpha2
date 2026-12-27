@@ -8,6 +8,7 @@ import {
   withTransitionClipIds,
 } from "alpha2/edit";
 import { compositionTree } from "./compositions.js";
+import { inheritDocumentIndex } from "./document-index.js";
 import {
   compileEditorDocument,
   createEmptyDocument,
@@ -15,7 +16,6 @@ import {
   withInstanceIds,
   canonicalDocument,
   indexDocument,
-  inheritDocumentIndex,
   EditorError,
 } from "./document.js";
 import type { EditorDocument, Result } from "./document.js";

@@ -14,6 +14,7 @@ import {
   effectStack,
   compileEditorDocument,
   executeCommand,
+  indexDocument,
   programEnd,
 } from "../dist/index.js";
 import { projectEnd, validateProject } from "alpha2/project";
@@ -2432,4 +2433,148 @@ test("deleting a selection with one command takes steps linear in the clips", ()
         `ripple ${ripple}, words ${words}: 250 clips take ${small} steps, 1000 take ${large}`,
       );
     }
+});
+
+test("the commands of a transaction do not each index the whole document", () => {
+  const S = 120000;
+  const count = 1000;
+  const raw = structuredClone(simple().project);
+  raw.timeline.tracks = [
+    {
+      id: "t",
+      name: "t",
+      kind: "video",
+      clips: Array.from({ length: count }, (_, i) => ({
+        id: `c${i}`,
+        source_id: "s",
+        timeline_range: { start: 2 * i * S, end: (2 * i + 1) * S },
+        source_range: { start: 0, end: S },
+      })),
+    },
+  ];
+  const { document } = createEditor({ document: createDocument(raw) });
+  const insert = Map.prototype.set;
+  const inserts = (commands) => {
+    let made = 0;
+    Map.prototype.set = function (key, value) {
+      made += 1;
+      return insert.call(this, key, value);
+    };
+    try {
+      const result = executeCommand(document, {
+        type: "transaction",
+        commands: Array.from({ length: commands }, (_, i) => ({
+          type: "clip.update",
+          id: `c${i}`,
+          patch: { blend_mode: "screen" },
+        })),
+      });
+      assert.equal(result.ok, true, result.error?.message);
+    } finally {
+      Map.prototype.set = insert;
+    }
+    return made;
+  };
+  inserts(1);
+  const one = inserts(1);
+  const hundred = inserts(100);
+  assert.ok(one < 4 * count, `control: one command writes ${one} entries`);
+  assert.ok(
+    hundred < one + 10 * count,
+    `a hundred commands write ${hundred} entries, one writes ${one}`,
+  );
+});
+
+test("an index carried from command to command is the one a fresh look gives", async () => {
+  const { carryIndex, withCarriedIndex } =
+    await import("../dist/core/document-index.js");
+  let seed = 11;
+  const random = (below) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return Math.floor((seed / 2147483648) * below);
+  };
+  const S = 120000;
+  let document = talkingHead(20, { effects: true });
+  const steps = [];
+  for (let i = 0; i < 400; i += 1) {
+    const { tracks } = document.project.timeline;
+    const track = tracks[random(tracks.length)];
+    const all = tracks.flatMap((t) => t.clips);
+    const any = all[random(all.length)];
+    const length = any && any.timeline_range.end - any.timeline_range.start;
+    const at = random(60) * S;
+    const command = [
+      () => ({
+        type: "clip.insert",
+        trackId: track.id,
+        clip: {
+          id: `n${i}`,
+          source_id: "s",
+          timeline_range: { start: at, end: at + S },
+          source_range: { start: 0, end: S },
+        },
+      }),
+      () => ({ type: "clip.move", id: any.id, trackId: track.id, at }),
+      () => ({
+        type: "clip.split",
+        id: any.id,
+        at: any.timeline_range.start + Math.floor(length / 2),
+        newId: `s${i}`,
+      }),
+      () => ({ type: "clip.update", id: any.id, patch: { motion_blur: true } }),
+      () => ({ type: "clip.delete", id: any.id, ripple: random(2) === 0 }),
+      () => ({
+        type: "track.add",
+        track: { id: `t${i}`, name: "T", kind: "video", clips: [] },
+      }),
+      () => ({ type: "track.remove", id: track.id }),
+      () => ({
+        type: "track.reorder",
+        ids: tracks.map((t) => t.id).reverse(),
+      }),
+    ][any && tracks.length > 1 ? random(8) : all.length ? 5 : 0]();
+    const result = executeCommand(document, command);
+    if (!result.ok) continue;
+    document = result.value;
+    steps.push(document);
+  }
+  assert.ok(steps.length > 150, `${steps.length} commands were accepted`);
+  const start = { ...steps[0] };
+  const { clips } = indexDocument(start);
+  const before = [...clips.keys()];
+  withCarriedIndex(start, (working) =>
+    steps.slice(1).reduce((from, step) => {
+      const to = { ...step };
+      carryIndex(from, to);
+      const fresh = indexDocument({ ...step });
+      const carried = indexDocument(to);
+      assert.deepEqual(
+        new Map([...carried.clips].sort()),
+        new Map([...fresh.clips].sort()),
+      );
+      assert.deepEqual(
+        [...carried.tracks.keys()].sort(),
+        [...fresh.tracks.keys()].sort(),
+      );
+      return to;
+    }, working),
+  );
+  assert.deepEqual([...indexDocument(start).clips.keys()], before);
+});
+
+test("a refused transaction leaves the document's index as it was", () => {
+  const document = talkingHead(5, {});
+  const { clips } = indexDocument(document);
+  const before = [...clips];
+  const refused = executeCommand(document, {
+    type: "transaction",
+    commands: [
+      { type: "clip.delete", id: "c0" },
+      { type: "clip.update", id: "c1", patch: { motion_blur: true } },
+      { type: "clip.delete", id: "none" },
+    ],
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(indexDocument(document).clips, clips);
+  assert.deepEqual([...clips], before);
 });

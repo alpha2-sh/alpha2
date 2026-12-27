@@ -37,6 +37,7 @@ import type {
 import { dataReferences, shareUnchangedParts } from "alpha2/project";
 import type { AppliedEdit, EditRequest } from "alpha2/apply-edit";
 import { assertRemovedUnread, changedDataSets } from "./data.js";
+import { carryIndex, withCarriedIndex } from "./document-index.js";
 import {
   EditorError,
   freeze,
@@ -717,13 +718,24 @@ function followTimeline(
   const change = result.ok ? result.timeline : undefined;
   return change?.everyTrack ? shiftMarkers(document, change) : document;
 }
-/** The metadata right part `newId` of split clip `leftId` inherits. */
+const clipsOn =
+  ({ project }: DraftDocument, trackId: string) =>
+  (id: string): Clip | undefined =>
+    project.timeline.tracks
+      .find((t) => t.id === trackId)
+      ?.clips?.find((c) => c.id === id);
+/**
+ * `document` with the metadata right part `newId` of split clip `leftId` inherits. `clipOf` finds
+ * its clips.
+ */
 function afterSplit(
   document: DraftDocument,
+  clipOf: (id: string) => Clip | undefined,
   newId: string,
   leftId: string,
 ): DraftDocument {
-  if (!indexDocument(document).clips.has(newId)) return document;
+  const part = clipOf(newId);
+  if (!part) return document;
   let next: DraftDocument = {
     ...document,
     metadata: {
@@ -741,9 +753,8 @@ function afterSplit(
       (_, i) => `${newId}/masks/${i}`,
     ),
   );
-  const index = indexDocument(next);
-  const left = index.clips.get(leftId)?.clip.composition?.id;
-  const right = index.clips.get(newId)?.clip.composition?.id;
+  const left = clipOf(leftId)?.composition?.id;
+  const right = part.composition?.id;
   return left && right && left !== right
     ? withCopiedGraphs(
         next,
@@ -1149,7 +1160,13 @@ function reduce(
             c.timeline_range.start < command.at &&
             c.timeline_range.end > command.at,
         );
-        if (cut) next = afterSplit(next, command.splitId, cut.id);
+        if (cut)
+          next = afterSplit(
+            next,
+            clipsOn(next, command.trackId),
+            command.splitId,
+            cut.id,
+          );
       }
       next = followTimeline(next, result);
       return withCopiedGraphs(next, owned.copies);
@@ -1244,8 +1261,13 @@ function reduce(
       else result = edit.split(project, command.id, command.at, command.newId);
       const made = edited(result, command, command.id);
       let next = followTimeline({ ...document, project: made }, result);
-      if (command.type === "clip.split")
-        next = afterSplit(next, command.newId, command.id);
+      if (command.type === "clip.split" && found)
+        next = afterSplit(
+          next,
+          clipsOn(next, found.trackId),
+          command.newId,
+          command.id,
+        );
       return next;
     }
     case "clip.delete":
@@ -1882,9 +1904,12 @@ function reachedCompositions(
 }
 function apply(document: DraftDocument, command: Command): DraftDocument {
   if (command.type === "transaction")
-    return command.commands.reduce(apply, document);
+    return withCarriedIndex(document, (working) =>
+      command.commands.reduce(apply, working),
+    );
   const next = reduce(document, command);
   assertLocksKept(document, next, command);
+  carryIndex(document, next);
   return next;
 }
 /**
@@ -2110,8 +2135,10 @@ function editedDocument(
       JSON.parse(applied.projectJson) as Project,
     ),
   });
+  const { clips } = indexDocument(next);
+  const clipOf = (id: string) => clips.get(id)?.clip;
   for (const created of applied.report.created)
-    next = afterSplit(next, created.id, created.from);
+    next = afterSplit(next, clipOf, created.id, created.from);
   for (const { track, removed } of applied.report.cues ?? []) {
     const key = `${track}/cues`;
     const previous = next.metadata.instanceIds[key];
