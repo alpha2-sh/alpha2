@@ -132,6 +132,20 @@ pub(super) struct Conversion {
     pub(super) held_bytes: u64,
 }
 
+/// Pairs per step of a use of a gradient, pattern, clip path, mask or filter and one usvg made: it
+/// looks each up among those it has collected, about 0.17 ns a pair natively.
+const SERVER_PAIRS_PER_STEP: u64 = 32;
+
+/// Pairs per step of an input of a filter primitive and a primitive, whose result usvg looks for by
+/// name, about 3 ns a pair natively.
+const INPUT_PAIRS_PER_STEP: u64 = 2;
+
+/// Steps for an element usvg passes while it looks for a reference back to a pattern, clip path,
+/// mask or filter, about 9 ns natively.
+const SCAN_STEPS: u64 = 2;
+
+const NAME_STEPS: u64 = 16;
+
 /// Bytes of an element in the document usvg reads into before it converts, in a vector that grows
 /// by doubling, and those of each attribute or style declaration on it.
 const READ_ELEMENT_BYTES: u64 = 96;
@@ -173,8 +187,19 @@ pub(super) fn conversion(
     count.match_styles(doc)?;
     count.index(doc)?;
     let root = count.subtree(doc.root(), 0, 0)?;
+    let compared = root
+        .servers
+        .iter()
+        .zip(count.servers_shared)
+        .map(|(servers, shared)| {
+            servers
+                .uses
+                .saturating_mul(servers.made.saturating_add(shared))
+        })
+        .fold(0, u64::saturating_add);
     let steps = root
         .cost()
+        .saturating_add(compared / SERVER_PAIRS_PER_STEP)
         .saturating_add(count.resolving)
         .saturating_add(count.matching);
     if steps > count.budget {
@@ -243,8 +268,43 @@ struct Subtree {
     work: u64,
     held_bytes: u64,
     read_bytes: u64,
+    linked: u64,
+    scanning: u64,
+    servers: [Servers; Server::KINDS],
     /// Levels reached, itself included.
     height: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Servers {
+    uses: u64,
+    made: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Server {
+    ClipPath,
+    Filter,
+    LinearGradient,
+    Mask,
+    Pattern,
+    RadialGradient,
+}
+
+impl Server {
+    const KINDS: usize = Self::RadialGradient as usize + 1;
+
+    fn of(element: Element) -> Option<Self> {
+        Some(match element {
+            Element::ClipPath => Self::ClipPath,
+            Element::Filter => Self::Filter,
+            Element::LinearGradient => Self::LinearGradient,
+            Element::Mask => Self::Mask,
+            Element::Pattern => Self::Pattern,
+            Element::RadialGradient => Self::RadialGradient,
+            _ => return None,
+        })
+    }
 }
 
 /// A subtree being counted, with the references, markers and `<use>` copies on the path when it
@@ -293,11 +353,11 @@ struct Stops {
     removal_moves: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Reference {
     Copied(u64),
-    Shared,
-    Gradient(u64),
+    Shared(u64),
+    Template,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -381,6 +441,11 @@ struct Count<'a> {
     markers_entered: Vec<NodeId>,
     /// Paint servers and templates usvg converts once and shares.
     shared: HashSet<NodeId>,
+    read: HashMap<NodeId, u64>,
+    namers: HashMap<(Property, NodeId), Vec<NodeId>>,
+    users: HashMap<NodeId, Vec<NodeId>>,
+    servers_made: HashSet<NodeId>,
+    servers_shared: [u64; Server::KINDS],
     /// Steps spent resolving the paints contexts name, one per candidate element.
     resolving: u64,
     /// Steps the metered pass over the style rules spent.
@@ -416,6 +481,11 @@ impl<'a> Count<'a> {
             entered: Enclosing::default(),
             markers_entered: Vec::new(),
             shared: HashSet::new(),
+            read: HashMap::new(),
+            namers: HashMap::new(),
+            users: HashMap::new(),
+            servers_made: HashSet::new(),
+            servers_shared: [0; Server::KINDS],
             resolving: 0,
             matching: 0,
             descendants: HashMap::new(),
@@ -470,6 +540,17 @@ impl<'a> Count<'a> {
         for &(property, value) in self.declared.values().chain(&self.rules).flatten() {
             self.inherits_wrapping |= wraps(property) && value == "inherit";
             self.names_outer_paint |= property.paints() && outer_paint(value).is_some();
+        }
+        for node in doc.descendants().filter(Node::is_element) {
+            for name in self.names(node)? {
+                self.namers.entry(name).or_default().push(node.id());
+            }
+            if let Some(link) = self
+                .link(node)
+                .filter(|_| Element::of(node) == Some(Element::Use))
+            {
+                self.users.entry(link.id()).or_default().push(node.id());
+            }
         }
         Ok(())
     }
@@ -618,11 +699,8 @@ impl<'a> Count<'a> {
             for child in node.children().filter(Node::is_element) {
                 let child = self.subtree(child, level, inherited)?;
                 subtree.depths = subtree.depths.saturating_add(child.depths);
-                subtree.elements = subtree.elements.saturating_add(child.elements);
-                subtree.work = subtree.work.saturating_add(child.work);
-                subtree.held_bytes = subtree.held_bytes.saturating_add(child.held_bytes);
-                subtree.read_bytes = subtree.read_bytes.saturating_add(child.read_bytes);
                 subtree.height = subtree.height.max(child.height);
+                subtree.take(child, 1);
                 self.within_budget(&subtree)?;
             }
             subtree
@@ -670,7 +748,11 @@ impl<'a> Count<'a> {
             }
         } else {
             for child in node.children().filter(Node::is_element) {
-                let child = self.subtree(child, level + 1, here)?;
+                let drawn = draws_in_place(child);
+                let mut child = self.subtree(child, level + 1, here)?;
+                if !drawn {
+                    child.servers = Default::default();
+                }
                 subtree.add(child);
                 self.within_budget(&subtree)?;
             }
@@ -701,35 +783,195 @@ impl<'a> Count<'a> {
             }
         }
         for (target, reference) in self.referenced(node, element, inherited, here, runs) {
-            subtree.charge_work(1);
-            let Some(target) = node.document().get_node(target) else {
-                continue;
-            };
-            let outside = self.outside_context(target);
-            let inside = self.within(outside, self.contexts[here].outer.clone());
-            self.entered.references += 1;
-            let counted = self.subtree(target, level + REFERENCE_LEVELS, inside);
-            self.entered.references -= 1;
-            let counted = counted?.converted_again();
-            match reference {
-                Reference::Copied(copies) => subtree.add_copies(counted, copies),
-                Reference::Shared | Reference::Gradient(_) => {
-                    if self.shared.insert(target.id()) {
-                        subtree.add(counted);
-                    } else {
-                        // usvg shares it unless it comes out empty, which costs the same again.
-                        subtree.charge_work(counted.cost());
-                    }
+            if let Some(target) = node.document().get_node(target) {
+                self.charge_reference(target, reference, level, here, &mut subtree)?;
+            }
+        }
+        self.charge_scan(node, element, level, &mut subtree)?;
+        Ok(subtree)
+    }
+
+    fn charge_reference(
+        &mut self,
+        target: Node<'a, '_>,
+        reference: Reference,
+        level: usize,
+        here: usize,
+        subtree: &mut Subtree,
+    ) -> Result<(), ExtensionError> {
+        subtree.charge_work(1);
+        let outside = self.outside_context(target);
+        let inside = self.within(outside, self.contexts[here].outer.clone());
+        self.entered.references += 1;
+        let counted = self.subtree(target, level + REFERENCE_LEVELS, inside);
+        self.entered.references -= 1;
+        let counted = counted?.converted_again();
+        let kind = Element::of(target);
+        let gradient = kind.is_some_and(Element::is_gradient);
+        match reference {
+            Reference::Copied(copies) if !gradient => subtree.add_copies(counted, copies),
+            _ => {
+                if self.shared.insert(target.id()) {
+                    subtree.add(counted);
+                } else {
+                    // usvg shares it unless it comes out empty, which costs the same again.
+                    subtree.pass(counted);
                 }
             }
-            if let Reference::Gradient(copies) = reference {
-                let stops = self.stops(target);
-                subtree.charge_stops(stops.count.saturating_mul(copies));
-            }
-            subtree.height = subtree.height.max(counted.height + REFERENCE_LEVELS);
-            self.within_budget(&subtree)?;
         }
-        Ok(subtree)
+        let copies = match reference {
+            Reference::Copied(copies) | Reference::Shared(copies) => copies,
+            Reference::Template => 0,
+        };
+        if gradient {
+            let stops = self.stops(target);
+            subtree.charge_stops(stops.count.saturating_mul(copies));
+        }
+        if let Some(server) = kind.and_then(Server::of).filter(|_| copies > 0) {
+            subtree.servers[server as usize].uses += copies;
+            if matches!(reference, Reference::Copied(_)) {
+                subtree.servers[server as usize].made += copies;
+            } else if self.servers_made.insert(target.id()) {
+                self.servers_shared[server as usize] += 1;
+            }
+        }
+        subtree.height = subtree.height.max(counted.height + REFERENCE_LEVELS);
+        self.within_budget(subtree)
+    }
+
+    /// usvg looks through every pattern, clip path, mask and filter, and what the elements in it
+    /// name, for a reference back, and starts over for each it cuts.
+    fn charge_scan(
+        &mut self,
+        node: Node<'a, '_>,
+        element: Element,
+        level: usize,
+        subtree: &mut Subtree,
+    ) -> Result<(), ExtensionError> {
+        for (_, target) in self.names(node)? {
+            if let Some(target) = node.document().get_node(target) {
+                let read = self.elements_read(target, level)?;
+                subtree.linked = subtree.linked.saturating_add(read);
+            }
+        }
+        let scanned: &[Property] = match element {
+            Element::ClipPath => &[Property::ClipPath],
+            Element::Filter => &[Property::Filter],
+            Element::Mask => &[Property::Mask],
+            Element::Pattern => &[Property::Fill, Property::Stroke],
+            _ => return Ok(()),
+        };
+        let read = self.elements_read(node, level)?;
+        let passed = read
+            .saturating_mul(scanned.len() as u64)
+            .saturating_add(subtree.linked);
+        subtree.scanning = subtree
+            .scanning
+            .saturating_add(passed.saturating_mul(SCAN_STEPS));
+        for &property in scanned {
+            if self.is_named_back(node, property)? {
+                return Err(ring());
+            }
+        }
+        Ok(())
+    }
+
+    fn is_named_back(
+        &mut self,
+        node: Node<'a, '_>,
+        property: Property,
+    ) -> Result<bool, ExtensionError> {
+        let Some(namers) = self.namers.get(&(property, node.id())) else {
+            return Ok(false);
+        };
+        let mut upward = namers.clone();
+        let mut named = HashSet::from([node.id()]);
+        let mut visited = HashSet::new();
+        let mut downward = vec![node];
+        while let Some(at) = downward.pop() {
+            let Some(element) = Element::of(at).filter(|_| visited.insert(at.id())) else {
+                continue;
+            };
+            self.resolve()?;
+            for (by, target) in self.names(at)? {
+                if by == property {
+                    named.insert(target);
+                }
+            }
+            if element == Element::Use {
+                downward.extend(self.link(at));
+            } else {
+                downward.extend(at.children());
+            }
+        }
+        visited.clear();
+        while let Some(at) = upward.pop() {
+            if !visited.insert(at) {
+                continue;
+            }
+            self.resolve()?;
+            if named.contains(&at) {
+                return Ok(true);
+            }
+            upward.extend(self.users.get(&at).into_iter().flatten());
+            let parent = node.document().get_node(at).and_then(|at| at.parent());
+            upward.extend(parent.map(|parent| parent.id()));
+        }
+        Ok(false)
+    }
+
+    fn resolve(&mut self) -> Result<(), ExtensionError> {
+        self.resolving = self.resolving.saturating_add(1);
+        if self.resolving > self.budget {
+            return Err(too_costly(self.budget));
+        }
+        Ok(())
+    }
+
+    fn names(&mut self, node: Node<'a, '_>) -> Result<Vec<(Property, NodeId)>, ExtensionError> {
+        let declarations: Vec<_> = self
+            .declarations(node.id())
+            .filter(|(property, _)| property.paints() || wraps(*property))
+            .collect();
+        let mut found = Vec::new();
+        for (property, value) in declarations {
+            for id in property.targets(value) {
+                let targets = self.all_ids.get(id).map_or(&[][..], Vec::as_slice);
+                self.resolving = self
+                    .resolving
+                    .saturating_add((targets.len() as u64).saturating_mul(NAME_STEPS));
+                if self.resolving > self.budget {
+                    return Err(too_costly(self.budget));
+                }
+                found.extend(targets.iter().map(|&target| (property, target)));
+            }
+        }
+        Ok(found)
+    }
+
+    fn elements_read(&mut self, node: Node<'a, '_>, level: usize) -> Result<u64, ExtensionError> {
+        if let Some(&known) = self.read.get(&node.id()) {
+            return Ok(known);
+        }
+        if level >= self.depth_limit {
+            return Err(too_deep(self.depth_limit));
+        }
+        self.read.insert(node.id(), 1);
+        let mut elements = 1_u64;
+        if Element::of(node) == Some(Element::Use) {
+            if let Some(link) = self.link(node) {
+                elements = elements.saturating_add(self.elements_read(link, level + 1)?);
+            }
+        } else {
+            for child in node
+                .children()
+                .filter(|&child| Element::of(child).is_some())
+            {
+                elements = elements.saturating_add(self.elements_read(child, level + 1)?);
+            }
+        }
+        self.read.insert(node.id(), elements);
+        Ok(elements)
     }
 
     fn charge_own(&mut self, node: Node<'a, '_>, element: Element, subtree: &mut Subtree) {
@@ -772,9 +1014,18 @@ impl<'a> Count<'a> {
                 chunks.close();
                 subtree.charge_work(chunks.reshaped.saturating_mul(TEXT_RESHAPED_STEPS));
             }
+            Element::Filter => {
+                let inputs = node
+                    .descendants()
+                    .map(|primitive| {
+                        values(primitive, "in").count() + values(primitive, "in2").count()
+                    })
+                    .sum::<usize>() as u64;
+                let primitives = node.children().filter(Node::is_element).count() as u64;
+                subtree.charge_work(inputs.saturating_mul(primitives) / INPUT_PAIRS_PER_STEP);
+            }
             Element::BasicShape
             | Element::ClipPath
-            | Element::Filter
             | Element::FilterPrimitive
             | Element::Group
             | Element::Line
@@ -817,6 +1068,9 @@ impl<'a> Count<'a> {
         subtree.elements = subtree.elements.saturating_add(functions);
         subtree.charge_work(functions.saturating_mul(FILTER_FUNCTION_STEPS));
         subtree.hold(functions, FILTER_FUNCTION_BYTES);
+        let made = &mut subtree.servers[Server::Filter as usize];
+        made.uses = made.uses.saturating_add(functions);
+        made.made = made.made.saturating_add(functions);
     }
 
     /// Refuses a subtree being counted as soon as it is past the step or element budget.
@@ -876,7 +1130,7 @@ impl<'a> Count<'a> {
                         };
                         found.extend(targets.iter().map(|&target| {
                             let reference = match self.converted(node, target, copies) {
-                                Reference::Shared => Reference::Copied(copies),
+                                Reference::Shared(copies) => Reference::Copied(copies),
                                 reference => reference,
                             };
                             (target, reference)
@@ -894,7 +1148,7 @@ impl<'a> Count<'a> {
             Element::Filter if empty => (|target| target == Element::Filter, Reference::Copied(1)),
             // A pattern or gradient takes what it lacks from the one it names.
             Element::Pattern | Element::LinearGradient | Element::RadialGradient => {
-                (Element::is_paint_server, Reference::Shared)
+                (Element::is_paint_server, Reference::Template)
             }
             Element::FilterImage => (|_| true, Reference::Copied(1)),
             _ => return found,
@@ -908,19 +1162,18 @@ impl<'a> Count<'a> {
     }
 
     fn converted(&mut self, node: Node<'a, '_>, target: NodeId, copies: u64) -> Reference {
-        let Some(target) = node.document().get_node(target) else {
-            return Reference::Shared;
-        };
-        if Element::of(target).is_some_and(Element::is_gradient) {
-            Reference::Gradient(copies)
-        } else if self.shares(target) {
-            Reference::Shared
+        let shares = node
+            .document()
+            .get_node(target)
+            .is_some_and(|target| self.shares(target));
+        if shares {
+            Reference::Shared(copies)
         } else {
             Reference::Copied(copies)
         }
     }
 
-    /// usvg shares a pattern, clip path, mask or filter between the elements that name it unless
+    /// usvg shares a gradient, pattern, clip path, mask or filter between the elements that name it unless
     /// one of its units is the bounding box of the element.
     fn shares(&mut self, target: Node<'a, '_>) -> bool {
         if let Some(&known) = self.shareable.get(&target.id()) {
@@ -929,6 +1182,7 @@ impl<'a> Count<'a> {
         let units: &[(&str, bool)] = match Element::of(target) {
             Some(Element::ClipPath) => &[("clipPathUnits", true)],
             Some(Element::Filter) => &[("filterUnits", false), ("primitiveUnits", true)],
+            Some(Element::LinearGradient | Element::RadialGradient) => &[("gradientUnits", false)],
             Some(Element::Mask) => &[("maskUnits", false), ("maskContentUnits", true)],
             Some(Element::Pattern) => &[("patternUnits", false), ("patternContentUnits", true)],
             _ => &[("", false)],
@@ -941,10 +1195,15 @@ impl<'a> Count<'a> {
     }
 
     /// Whether the units `name` of `target` are `userSpaceOnUse`; `default` where it has none. A
-    /// pattern or filter takes them from its template.
+    /// gradient, pattern or filter takes them from its template.
     fn in_user_space(&self, target: Node<'a, '_>, name: &str, default: bool) -> bool {
         let kind = Element::of(target);
-        let inherits = matches!(kind, Some(Element::Filter | Element::Pattern));
+        let gradient = kind.is_some_and(Element::is_gradient);
+        let inherits = gradient || matches!(kind, Some(Element::Filter | Element::Pattern));
+        let gives = |template: &Node<'_, '_>| {
+            let template = Element::of(*template);
+            template == kind || gradient && template.is_some_and(Element::is_gradient)
+        };
         let mut visited = HashSet::new();
         let mut next = vec![target];
         while let Some(at) = next.pop() {
@@ -962,7 +1221,7 @@ impl<'a> Count<'a> {
                         Vec::new()
                     };
                     let named = templates.len();
-                    templates.retain(|template| Element::of(*template) == kind);
+                    templates.retain(gives);
                     let ends = templates.is_empty() || templates.len() < named;
                     next.extend(templates);
                     !ends || default
@@ -1368,6 +1627,12 @@ impl Runs {
     }
 }
 
+/// Whether usvg converts the content of `node` where it stands, not only where something names it.
+fn draws_in_place(node: Node<'_, '_>) -> bool {
+    let names_only = matches!(node.tag_name().name(), "defs" | "marker" | "symbol");
+    !names_only && Element::of(node).and_then(Server::of).is_none()
+}
+
 #[derive(Default)]
 struct Chunks {
     chars: u64,
@@ -1447,11 +1712,14 @@ impl Subtree {
         self.depths
             .saturating_mul(DEPTH_STEP)
             .saturating_add(self.work)
+            .saturating_add(self.scanning)
     }
 
     fn converted_again(self) -> Self {
         Self {
             read_bytes: 0,
+            linked: 0,
+            scanning: 0,
             ..self
         }
     }
@@ -1470,17 +1738,31 @@ impl Subtree {
                 .saturating_add(child.elements)
                 .saturating_mul(copies),
         );
-        self.elements = self
-            .elements
-            .saturating_add(child.elements.saturating_mul(copies));
-        self.work = self.work.saturating_add(child.work.saturating_mul(copies));
-        self.held_bytes = self
-            .held_bytes
-            .saturating_add(child.held_bytes.saturating_mul(copies));
-        self.read_bytes = self
-            .read_bytes
-            .saturating_add(child.read_bytes.saturating_mul(copies));
+        self.take(child, copies);
         self.height = self.height.max(child.height + 1);
+    }
+
+    fn take(&mut self, child: Self, copies: u64) {
+        let add = |own: &mut u64, child: u64| {
+            *own = own.saturating_add(child.saturating_mul(copies));
+        };
+        add(&mut self.elements, child.elements);
+        add(&mut self.work, child.work);
+        add(&mut self.held_bytes, child.held_bytes);
+        add(&mut self.read_bytes, child.read_bytes);
+        add(&mut self.linked, child.linked);
+        add(&mut self.scanning, child.scanning);
+        for (own, child) in self.servers.iter_mut().zip(child.servers) {
+            add(&mut own.uses, child.uses);
+            add(&mut own.made, child.made);
+        }
+    }
+
+    fn pass(&mut self, shared: Self) {
+        self.charge_work(shared.cost());
+        for (own, shared) in self.servers.iter_mut().zip(shared.servers) {
+            own.uses = own.uses.saturating_add(shared.uses);
+        }
     }
 
     fn charge_work(&mut self, steps: u64) {

@@ -1,6 +1,7 @@
 #[cfg(feature = "svg")]
 use super::hostile::{
     SvgLink, svg_doubling_masks, svg_mask_chain, svg_nested_patterns, svg_reference_chain,
+    svg_self_referencing_pattern,
 };
 use super::*;
 
@@ -1325,10 +1326,122 @@ fn a_long_chain_of_masks_does_not_overflow_the_stack() {
 #[test]
 fn a_deep_chain_of_patterns_is_refused() {
     assert_eq!(
-        svg_opened(&svg_nested_patterns(10)).expect("opens"),
+        svg_opened(&svg_nested_patterns(14)).expect("opens"),
         (100, 100)
     );
+    for levels in [18, 20] {
+        refused_as(
+            svg_opened(&svg_nested_patterns(levels)),
+            "the SVG converts to",
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_pattern_that_refers_to_itself_from_a_group_is_refused() {
+    refused_as_ring(svg_opened(&svg_self_referencing_pattern(1)), "one group");
+    refused_as_ring(
+        svg_opened(&svg_self_referencing_pattern(20_000)),
+        "20,000 groups",
+    );
+    let through = |inner: &str, outside: &str| {
+        svg_opened(&svg_document(
+            10,
+            10,
+            &format!(
+                r#"<pattern id="p" width="1" height="1">{inner}</pattern><g id="x">{outside}</g><mask id="m"><g mask="url(#x)"/></mask>"#
+            ),
+        ))
+    };
+    refused_as_ring(
+        through(r##"<use href="#x"/>"##, r#"<g fill="url(#p)"/>"#),
+        "a group that is copied",
+    );
+    refused_as_ring(
+        through(r#"<g fill="url(#x)"/>"#, r#"<g fill="url(#p)"/>"#),
+        "a group that names another",
+    );
+    refused_as_ring(through("", r#"<g mask="url(#m)"/>"#), "a mask");
+    refused_as_ring(
+        svg_opened(&svg_document(
+            10,
+            10,
+            r#"<g id="x"><pattern id="p" width="1" height="1"><g fill="url(#x)"/></pattern><g fill="url(#p)"/></g>"#,
+        )),
+        "a group around the pattern",
+    );
+    through("", r#"<path id="x" fill="url(#x)" d="M0 0h1"/>"#).expect("a path is no pattern");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_is_charged_for_each_pair_of_a_gradient_and_its_use() {
+    let gradients = |count: usize| {
+        let body = (0..count).fold(String::new(), |body, at| {
+            body + &format!(
+                r#"<linearGradient id="g{at}"><stop/><stop offset="1"/></linearGradient><rect width="1" height="1" fill="url(#g{at})"/>"#
+            )
+        });
+        svg_opened(&svg_document(10, 10, &body))
+    };
+    assert!(gradients(20_000).is_ok());
+    refused_as(gradients(100_000), "reading the SVG takes more than");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_is_charged_for_what_usvg_searches_for_references_back() {
+    let named = |links: usize, elements: usize| {
+        svg_opened(&svg_document(
+            10,
+            10,
+            &format!(
+                r#"<pattern id="p" width="1" height="1">{}</pattern><g id="x">{}</g>"#,
+                r#"<g fill="url(#x)"/>"#.repeat(links),
+                "<g/>".repeat(elements)
+            ),
+        ))
+    };
+    assert!(named(1_000, 1_000).is_ok());
+    refused_as(named(10_000, 10_000), "reading the SVG takes more than");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_filter_is_charged_for_each_pair_of_an_input_and_a_result() {
+    let filter = |primitives: usize| {
+        let results = (0..primitives).fold(String::new(), |body, at| {
+            body + &format!(r#"<feOffset in="r0" result="r{at}"/>"#)
+        });
+        svg_opened(&svg_document(
+            10,
+            10,
+            &format!(
+                r#"<filter id="f">{results}</filter><rect width="1" height="1" filter="url(#f)"/>"#
+            ),
+        ))
+    };
+    assert!(filter(100).is_ok());
+    refused_as(filter(20_000), "reading the SVG takes more than");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+#[ignore = "timing: run alone in release"]
+fn a_filter_of_ten_thousand_results_is_checked_in_time() {
+    let results = (0..10_000).fold(String::new(), |body, at| {
+        body + &format!(r#"<feOffset in="{:050}" result="{at:050}"/>"#, 0)
+    });
+    let text = svg_document(
+        1,
+        1,
+        &format!(
+            r#"<filter id="f">{results}</filter><rect width="1" height="1" filter="url(#f)"/>"#
+        ),
+    );
     let started = std::time::Instant::now();
-    refused_as(svg_opened(&svg_nested_patterns(20)), "the SVG converts to");
-    assert!(started.elapsed().as_secs_f64() < 0.1);
+    let _ = svg_opened(&text);
+    let took = started.elapsed();
+    assert!(took.as_secs_f64() < 0.1, "{took:?}");
 }

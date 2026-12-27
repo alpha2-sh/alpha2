@@ -36,7 +36,7 @@ fn svg_seeds() -> Seeds {
     use hostile::{
         SvgLink, svg_dashed_copies, svg_dense_zigzag, svg_doubling_masks, svg_entity_attribute,
         svg_entity_elements, svg_mask_chain, svg_nested_entity_elements, svg_nested_images,
-        svg_nested_patterns, svg_outline, svg_reference_chain,
+        svg_nested_patterns, svg_outline, svg_reference_chain, svg_self_referencing_pattern,
     };
     let rings = SvgLink::ALL.map(|link| {
         let name = match link {
@@ -60,6 +60,10 @@ fn svg_seeds() -> Seeds {
             svg_mask_chain(5000, |mask| format!(r#"mask="url(' #m{mask}')""#)).into(),
         ),
         ("nested-patterns.svg", svg_nested_patterns(20).into()),
+        (
+            "self-referencing-pattern.svg",
+            svg_self_referencing_pattern(100).into(),
+        ),
         ("doubling-masks.svg", svg_doubling_masks(22).into()),
         ("dashed-copies.svg", svg_dashed_copies(100, 100).into()),
         ("dense-zigzag.svg", svg_dense_zigzag(300_000).into()),

@@ -224,6 +224,19 @@ pub(crate) fn svg_doubling_masks(levels: usize) -> String {
     )
 }
 
+/// An SVG whose pattern `p` holds `groups` groups filled with `p`, which paint nothing.
+#[cfg(feature = "svg")]
+pub(crate) fn svg_self_referencing_pattern(groups: usize) -> String {
+    format!(
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>"#,
+            r#"<pattern id="p" width="1" height="1" patternUnits="userSpaceOnUse">{}</pattern>"#,
+            r#"</defs><rect width="100" height="100" fill="url(#p)"/></svg>"#
+        ),
+        r#"<g fill="url(#p)"/>"#.repeat(groups)
+    )
+}
+
 /// An SVG of patterns `p0` to `p{levels}`, each but the last holding two rectangles painted with
 /// the next, so a shape painted with the first holds two to the power of `levels` paths.
 #[cfg(feature = "svg")]
