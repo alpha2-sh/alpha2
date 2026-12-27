@@ -1677,6 +1677,7 @@ fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
         source_id: SourceId::new(source).expect("source ID"),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     worker
         .send(DecodeJob {

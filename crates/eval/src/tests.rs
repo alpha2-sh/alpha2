@@ -1056,7 +1056,12 @@ fn the_index_finds_each_clips_source_in_time_linear_in_the_clips() {
         "the active index",
         10_000 / alpha2_scaling_support::GROWTH,
         with_clips,
-        |project| ActiveIndex::build(project).expect("a large valid project"),
+        |project| {
+            let index = ActiveIndex::build(project).expect("a large valid project");
+            let reductions = std::ptr::from_ref(index.source_reductions(project));
+            assert!(std::ptr::eq(reductions, index.source_reductions(project)));
+            index
+        },
     );
 }
 

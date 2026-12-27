@@ -24,6 +24,7 @@ pub struct ActiveIndex {
     /// Whether the compositions together exceed [`crate::MAX_PLAN_BYTES`], so none draws.
     pub(crate) plans_too_large: bool,
     curve_stretches: std::collections::HashMap<ClipId, CurveStretches>,
+    source_reductions: std::sync::OnceLock<crate::SourceReductions>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +76,18 @@ impl ActiveIndex {
                 .map(|times| times.stretches().to_vec())
                 .unwrap_or_default()
         })
+    }
+
+    /// How much smaller than the canvas each source's picture may be stored, worked out on first
+    /// use; `project` must be the one this index was built from.
+    #[must_use]
+    pub fn source_reductions(&self, project: &Project) -> &crate::SourceReductions {
+        self.source_reductions
+            .get_or_init(|| crate::SourceReductions::new(project, self))
+    }
+
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &IndexedClip> {
+        self.nodes.iter().map(IntervalNode::entry)
     }
 
     /// Builds an immutable interval tree from a structurally valid project.
@@ -206,6 +219,7 @@ impl ActiveIndex {
             captions,
             max_active,
             data: crate::DataIndex::new(project),
+            source_reductions: std::sync::OnceLock::new(),
             plans_too_large,
             curve_stretches: project
                 .timeline
@@ -304,20 +318,34 @@ impl ActiveIndex {
         self.nodes.is_empty()
     }
 
-    /// Every effect invocation the project can draw: steps of each compiled composition (once
-    /// each, in order of first use), each transition, and the effect generator of each clip
-    /// that shows its own picture.
-    pub fn effects(&self) -> impl Iterator<Item = &alpha2_model::ClipEffect> {
+    /// Every source a composition that a clip shows reads, repeats included.
+    pub(crate) fn composition_sources(&self) -> impl Iterator<Item = &SourceId> {
+        self.drawn_plans()
+            .into_iter()
+            .flat_map(|plan| &plan.steps)
+            .filter_map(|step| match &step.op {
+                crate::StepOp::Media { source_id, .. } => Some(source_id),
+                _ => None,
+            })
+    }
+
+    /// Each composition plan that a clip shows, once, in order of first use.
+    fn drawn_plans(&self) -> Vec<&crate::CompositionPlan> {
         let mut seen = std::collections::HashSet::new();
-        let plans = self
-            .nodes
+        self.nodes
             .iter()
             .flat_map(|node| clip_plans(node.entry()))
             .flatten()
             .filter(|slot| seen.insert(std::sync::Arc::as_ptr(slot)))
             .filter_map(|slot| slot.as_ref().as_ref().ok())
-            .collect::<Vec<_>>();
-        plans
+            .collect()
+    }
+
+    /// Every effect invocation the project can draw: steps of each compiled composition (once
+    /// each, in order of first use), each transition, and the effect generator of each clip
+    /// that shows its own picture.
+    pub fn effects(&self) -> impl Iterator<Item = &alpha2_model::ClipEffect> {
+        self.drawn_plans()
             .into_iter()
             .flat_map(crate::CompositionPlan::effects)
             .chain(self.transitions.iter().map(|transition| &transition.effect))

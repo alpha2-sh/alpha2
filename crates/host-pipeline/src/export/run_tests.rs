@@ -661,6 +661,7 @@ fn cursor_picks(path: &std::path::Path, frames: &[i64], times: &[MediaTime]) -> 
         source_id: SourceId::new("v").expect("id"),
         media_time,
         following: false,
+        reduction: 1,
     };
     times
         .iter()
@@ -1104,6 +1105,7 @@ fn random_reads_over_more_cursors_than_the_limit_show_the_same_frames() {
                 i64::try_from(next(60)).expect("small") * alpha2_time::TICKS_PER_SECOND / 30,
             ),
             following: false,
+            reduction: 1,
         };
         assert_eq!(
             shown(&mut few, &need, index),
@@ -1148,6 +1150,7 @@ fn every_clip_of_an_image_source_shares_one_decoded_still() {
             source_id: SourceId::new("v").expect("id"),
             media_time: MediaTime::ZERO,
             following: false,
+            reduction: 1,
         };
         sources
             .frame(&need, clip, &CancelToken::default())
@@ -1175,6 +1178,7 @@ fn the_frames_a_cursor_holds_count_against_the_budget() {
         source_id: SourceId::new("v").expect("id"),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     sources
         .frame(&need, 0, &CancelToken::default())
@@ -1672,6 +1676,7 @@ fn vfr_need(ticks: i64, following: bool) -> FrameNeed {
         source_id: SourceId::new("v").expect("id"),
         media_time: MediaTime::from_ticks(ticks),
         following,
+        reduction: 1,
     }
 }
 
@@ -1771,6 +1776,7 @@ fn need_of(source: &str, frame: i64) -> FrameNeed {
         source_id: SourceId::new(source).expect("id"),
         media_time: MediaTime::from_ticks(frame * alpha2_time::TICKS_PER_SECOND / 30),
         following: false,
+        reduction: 1,
     }
 }
 
@@ -2069,6 +2075,7 @@ where
         source_id: SourceId::new("v").expect("id"),
         media_time: time,
         following: false,
+        reduction: 1,
     };
     match sources.frame(&need, 0, cancel)? {
         Some(SourceFrame::Cpu(frame)) => Ok(frame.pts.ticks() * 30 / alpha2_time::TICKS_PER_SECOND),
@@ -2205,6 +2212,7 @@ fn v_need(time: MediaTime) -> FrameNeed {
         source_id: SourceId::new("v").expect("id"),
         media_time: time,
         following: false,
+        reduction: 1,
     }
 }
 

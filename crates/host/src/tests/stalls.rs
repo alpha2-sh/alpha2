@@ -48,6 +48,7 @@ fn stalling_job(index: u64) -> DecodeJob {
             source_id: SourceId::new("video-source").expect("source ID"),
             media_time: time,
             following: false,
+            reduction: 1,
         }],
         reverse_runs: HashMap::new(),
     }
@@ -315,6 +316,7 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
         source_id: SourceId::new(source).expect("source ID"),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     let started = Instant::now();
     worker
@@ -393,6 +395,7 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
         source_id: SourceId::new("animation").expect("source ID"),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     let worker = crate::decode::DecodeWorker::spawn(
         &project,

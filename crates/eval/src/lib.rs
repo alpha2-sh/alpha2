@@ -17,6 +17,9 @@ mod interval_tree;
 mod keyed;
 mod knots;
 mod layout;
+mod reduction;
+#[cfg(test)]
+mod reduction_tests;
 mod retime;
 pub mod services;
 mod shapes;
@@ -62,6 +65,7 @@ pub use layout::{
     EvaluatedImage, EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, ImagePicture,
     LayoutPlan, NodeContent, NodeLayout, NodePaint, NodeVisual, Sides,
 };
+pub use reduction::SourceReductions;
 pub use retime::{
     ClipTimes, Direction, Stretch, picture_source_time, source_instant_to_timeline,
     source_range_to_timeline,

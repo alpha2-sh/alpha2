@@ -774,6 +774,7 @@ fn a_declared_color_wins_on_the_native_frame_paths() {
         source_id: source.clone(),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     let assets = HashMap::from([(source.as_str().to_owned(), corpus("hdr-pq-untagged.mp4"))]);
     let mut state =
