@@ -4,6 +4,7 @@ use alpha2_diagnose::advise::{Misplacement, Misplacements};
 use alpha2_diagnose::{Diagnostic, Node, Number, Path};
 
 use super::place::Locator;
+use super::references::Searches;
 use super::{catalog, references};
 use crate::ModelError;
 
@@ -33,9 +34,13 @@ pub static MISPLACEMENTS: Misplacements = Misplacements(&[
 
 const KEYFRAME_SEARCH_LIMIT: usize = 100_000;
 
-/// Adds what the model knows about `error` to its diagnostic.
-pub fn advise(diagnostic: &mut Diagnostic, error: &ModelError, locator: &Locator<'_>) {
-    references::advise(diagnostic, error, locator);
+pub(super) fn advise<'a>(
+    diagnostic: &mut Diagnostic,
+    error: &'a ModelError,
+    locator: &'a Locator<'_>,
+    searches: &mut Searches<'a>,
+) {
+    references::advise(diagnostic, error, locator, searches);
     catalog::advise(diagnostic, error, locator);
     if let Some((found, maximum)) = limit(error) {
         let mut entries = vec![(

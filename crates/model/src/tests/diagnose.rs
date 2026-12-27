@@ -4,6 +4,7 @@ use alpha2_diagnose::fix;
 use alpha2_diagnose::{Applicability, Diagnostic, Edit, Fix, Path, Report, read, write};
 
 use super::shared_corpora::expand_repeats;
+use super::{ClipId, MediaTime, SourceId, TimeRange};
 use crate::diagnose::{DiagnoseOptions, diagnose_project, project_shape};
 
 fn repository() -> std::path::PathBuf {
@@ -525,5 +526,59 @@ fn a_certain_fix_never_changes_another_copy_of_a_repeated_parameter() {
         2500,
         "applied {:?}",
         fixed.applied
+    );
+}
+
+#[test]
+fn the_first_unknown_ids_get_a_close_name_and_all_get_the_same_spelling() {
+    let mut project = super::project();
+    let clip = project.timeline.tracks[0].clips[0].clone();
+    project.timeline.tracks[0].clips = (0..70_i64)
+        .map(|index| {
+            let mut clip = clip.clone();
+            clip.id = ClipId::new(format!("c{index}")).expect("an id");
+            clip.timeline_range =
+                TimeRange::new(MediaTime(index * 4_004), MediaTime((index + 1) * 4_004))
+                    .expect("a range");
+            let wanted = match index {
+                0 | 64 => format!("sourcee-{index:02}"),
+                69 => "SOURCE_00".to_owned(),
+                _ => format!("nothing like it {index}"),
+            };
+            clip.source_id = SourceId::new(wanted).expect("an id");
+            clip
+        })
+        .collect();
+    project.sources = (0..70)
+        .map(|index| {
+            let mut source = project.sources[0].clone();
+            source.id = SourceId::new(format!("source-{index:02}")).expect("an id");
+            source
+        })
+        .collect();
+    let text = serde_json::to_string(&project).expect("JSON");
+    let report = diagnose_project(&text, &all());
+    let help = |clip: usize| {
+        let place = format!("project.timeline.tracks[0].clips[{clip}]");
+        let of_clip = report.diagnostics.iter().find(|diagnostic| {
+            let path = diagnostic.path.to_string();
+            path == place || path.starts_with(&format!("{place}."))
+        });
+        of_clip.expect("the clip is named").help.join("\n")
+    };
+    assert!(
+        help(0).contains("did you mean the source \"source-00\"?"),
+        "{}",
+        help(0)
+    );
+    assert!(
+        help(64).contains("the source ids are \"source-00\""),
+        "{}",
+        help(64)
+    );
+    assert!(
+        help(69).contains("did you mean the source \"source-00\"?"),
+        "{}",
+        help(69)
     );
 }

@@ -25,6 +25,7 @@ use crate::{
 };
 use ids::IdIndex;
 use place::{Locator, Locus};
+use references::Searches;
 
 /// The root name of a project document's paths.
 pub const PROJECT_ROOT: &str = "project";
@@ -142,11 +143,12 @@ impl Pack for ProjectPack {
             Verdict::Invalid(errors) => {
                 let index = IdIndex::build(judged.tree, judged.root);
                 let locator = Locator::new(judged.tree, judged.root, &index);
+                let mut searches = Searches::default();
                 for error in &errors {
                     let locus = locator.error(error);
                     if !judged.covered(&locus.path) {
                         out.add(&locus.path, || {
-                            Finding::bare(model_error_at(&locator, error, &locus))
+                            Finding::bare(model_error_at(&locator, error, &locus, &mut searches))
                         });
                     }
                 }
@@ -231,13 +233,19 @@ fn with_locus(mut diagnostic: Diagnostic, locator: &Locator<'_>, locus: &Locus) 
 /// A model error as a diagnostic at its place.
 #[must_use]
 pub fn model_diagnostic(locator: &Locator<'_>, error: &ModelError) -> Diagnostic {
-    model_error_at(locator, error, &locator.error(error))
+    let locus = locator.error(error);
+    model_error_at(locator, error, &locus, &mut Searches::default())
 }
 
-fn model_error_at(locator: &Locator<'_>, error: &ModelError, locus: &Locus) -> Diagnostic {
+fn model_error_at<'a>(
+    locator: &'a Locator<'_>,
+    error: &'a ModelError,
+    locus: &Locus,
+    searches: &mut Searches<'a>,
+) -> Diagnostic {
     let diagnostic = Diagnostic::new(error.code(), locus.path.clone(), error.to_string());
     let mut diagnostic = with_locus(diagnostic, locator, locus);
-    rules::advise(&mut diagnostic, error, locator);
+    rules::advise(&mut diagnostic, error, locator, searches);
     diagnostic
 }
 

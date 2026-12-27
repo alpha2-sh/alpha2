@@ -609,3 +609,42 @@ fn fixing_a_project_costs_no_multiple_of_diagnosing_it() {
         "(clips, diagnosed in, fixed in, ratio): {ratios:?}"
     );
 }
+
+#[test]
+fn naming_unknown_sources_is_linear_in_the_document() {
+    let text = |known: bool, count: usize| {
+        let mut project = project();
+        let clip = project.timeline.tracks[0].clips[0].clone();
+        project.sources = (0..count)
+            .map(|index| {
+                MediaSource::new(
+                    id(SourceId::new, &format!("source-{index}")),
+                    format!("{index}.mp4"),
+                    MediaKind::Video,
+                )
+            })
+            .collect();
+        project.timeline.tracks[0].clips = (0..count)
+            .map(|index| {
+                let start = i64::try_from(index).expect("a count") * 4_004;
+                let mut clip = clip.clone();
+                clip.id = id(ClipId::new, &format!("c{index}"));
+                clip.timeline_range =
+                    TimeRange::new(MediaTime(start), MediaTime(start + 4_004)).expect("a range");
+                let prefix = if known { "source" } else { "clip-source" };
+                clip.source_id = id(SourceId::new, &format!("{prefix}-{index}"));
+                clip
+            })
+            .collect();
+        serde_json::to_string(&project).expect("JSON")
+    };
+    let options = crate::diagnose::DiagnoseOptions::default();
+    for (what, known) in [("control: known sources", true), ("unknown sources", false)] {
+        alpha2_scaling_support::assert_linear_shared(
+            what,
+            125,
+            |count| text(known, count),
+            |text| crate::diagnose::diagnose_project(text, &options),
+        );
+    }
+}

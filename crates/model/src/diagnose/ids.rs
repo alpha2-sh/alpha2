@@ -1,11 +1,11 @@
 //! Where each id of a project document is written, read from the tree.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use alpha2_diagnose::{Node, Path};
 
 /// A kind of object a project names by id. Ids of different kinds never refer to each other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Namespace {
     /// `sources[*]`.
     Source,
@@ -26,7 +26,7 @@ pub enum Namespace {
 }
 
 impl Namespace {
-    /// Every namespace, in document order.
+    /// Every namespace.
     pub const ALL: [Self; 8] = [
         Self::Source,
         Self::EffectResource,
@@ -78,8 +78,11 @@ pub struct TransitionPlace {
 #[derive(Clone, Debug, Default)]
 pub struct IdIndex {
     places: HashMap<Key, Vec<Path>>,
-    order: Vec<Key>,
+    listed: HashMap<Namespace, Vec<String>>,
+    nodes_of: HashMap<String, Vec<String>>,
+    kinds: HashMap<String, Vec<Namespace>>,
     transitions: Vec<TransitionPlace>,
+    transitions_at: HashMap<(String, String, String), usize>,
 }
 
 impl IdIndex {
@@ -115,6 +118,14 @@ impl IdIndex {
                 for (path, transition) in items(track, &track_path, "transitions") {
                     let clip = |key| transition.get(key).and_then(Node::as_str);
                     if let (Some(from_clip), Some(to_clip)) = (clip("from_clip"), clip("to_clip")) {
+                        index
+                            .transitions_at
+                            .entry((
+                                track_id.to_owned(),
+                                from_clip.to_owned(),
+                                to_clip.to_owned(),
+                            ))
+                            .or_insert(index.transitions.len());
                         index.transitions.push(TransitionPlace {
                             track: track_id.to_owned(),
                             from_clip: from_clip.to_owned(),
@@ -145,11 +156,21 @@ impl IdIndex {
             scope: scope.to_owned(),
             id: id.to_owned(),
         };
-        let places = self.places.entry(key.clone()).or_default();
-        if places.is_empty() {
-            self.order.push(key);
-        }
+        let places = self.places.entry(key).or_default();
         places.push(path);
+        if places.len() > 1 {
+            return;
+        }
+        if namespace == Namespace::Node {
+            let nodes = self.nodes_of.entry(scope.to_owned()).or_default();
+            nodes.push(id.to_owned());
+        }
+        let kinds = self.kinds.entry(id.to_owned()).or_default();
+        if let Err(at) = kinds.binary_search(&namespace) {
+            kinds.insert(at, namespace);
+            let listed = self.listed.entry(namespace).or_default();
+            listed.push(id.to_owned());
+        }
     }
 
     /// Where an object of `namespace` with `id` is written, in document order; more than one
@@ -178,39 +199,20 @@ impl IdIndex {
     /// The ids of `namespace`, each once, in document order; for nodes, those of every
     /// composition, or of one with [`node_ids`](Self::node_ids).
     #[must_use]
-    pub fn ids(&self, namespace: Namespace) -> Vec<&str> {
-        let listed = self.order.iter().filter(|key| key.namespace == namespace);
-        if namespace != Namespace::Node {
-            return listed.map(|key| key.id.as_str()).collect();
-        }
-        let mut seen = HashSet::new();
-        listed
-            .map(|key| key.id.as_str())
-            .filter(|id| seen.insert(*id))
-            .collect()
+    pub fn ids(&self, namespace: Namespace) -> &[String] {
+        self.listed.get(&namespace).map_or(&[], Vec::as_slice)
     }
 
     /// The node ids of one composition, in document order.
     #[must_use]
-    pub fn node_ids(&self, composition: &str) -> Vec<&str> {
-        self.order
-            .iter()
-            .filter(|key| key.namespace == Namespace::Node && key.scope == composition)
-            .map(|key| key.id.as_str())
-            .collect()
+    pub fn node_ids(&self, composition: &str) -> &[String] {
+        self.nodes_of.get(composition).map_or(&[], Vec::as_slice)
     }
 
     /// The namespaces that hold `id`, for an id written where another kind is expected.
     #[must_use]
-    pub fn namespaces_of(&self, id: &str) -> Vec<Namespace> {
-        Namespace::ALL
-            .into_iter()
-            .filter(|&namespace| {
-                self.order
-                    .iter()
-                    .any(|key| key.namespace == namespace && key.id == id)
-            })
-            .collect()
+    pub fn namespaces_of(&self, id: &str) -> &[Namespace] {
+        self.kinds.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// The timeline transitions, in document order.
@@ -222,12 +224,9 @@ impl IdIndex {
     /// Where the transition of `track` between `from_clip` and `to_clip` is written.
     #[must_use]
     pub fn transition(&self, track: &str, from_clip: &str, to_clip: &str) -> Option<&Path> {
-        self.transitions
-            .iter()
-            .find(|place| {
-                place.track == track && place.from_clip == from_clip && place.to_clip == to_clip
-            })
-            .map(|place| &place.path)
+        let key = (track.to_owned(), from_clip.to_owned(), to_clip.to_owned());
+        let at = *self.transitions_at.get(&key)?;
+        Some(&self.transitions[at].path)
     }
 }
 
