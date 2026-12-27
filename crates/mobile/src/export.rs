@@ -22,7 +22,7 @@ use alpha2_host_media::video_stream::{
 use alpha2_host_pipeline::ProjectAudioRequest;
 use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio, WindowedAudioSources};
 use alpha2_host_pipeline::export::{
-    ExportError, ExportRenderer, SourceError, SourceStream, StreamSources, export_video,
+    ExportError, ExportHost, ExportRenderer, SourceError, SourceStream, StreamSources, export_video,
 };
 use alpha2_host_pipeline::providers::{ProviderFiles, ProviderMedia};
 use alpha2_media::{
@@ -542,7 +542,7 @@ fn attempt(
     let mut targets = gpu_frames
         .and_then(GpuFrames::encoder_targets)
         .filter(|_| !withheld_targets());
-    let mut frames = 0;
+    let mut pictures = Pictures { job, encoded: 0 };
     export_video(
         &snapshot,
         &mut exporter,
@@ -551,24 +551,7 @@ fn attempt(
         &mut sources,
         &mut sink,
         (&job.budget, &job.cancel),
-        &mut |sink| {
-            // No frame stays inside the encoder while the app is away.
-            if job.paused.is_paused() {
-                sink.settle()?;
-            }
-            job.paused.wait_while_paused(&job.cancel, &job.held);
-            Ok(())
-        },
-        &mut |done, total| {
-            frames = done;
-            job.progress.report(
-                ExportProgressEvent {
-                    frames_done: done,
-                    frames_total: total,
-                },
-                &job.cancel,
-            );
-        },
+        &mut pictures,
     )
     .map_err(|error| match error {
         ExportError::Encode(error) => encode(error),
@@ -606,7 +589,7 @@ fn attempt(
         "framesRenderedInPlace": in_place,
         "decodeDiagnostics": decode_diagnostics,
         "decoderHandovers": decoder_handovers,
-        "frames": frames,
+        "frames": pictures.encoded,
         "width": size.width,
         "height": size.height,
         "bitDepth": pixels.bit_depth.bits(),
@@ -681,6 +664,34 @@ fn hold(job: &ExportJob) -> Result<(), Alpha2Error> {
         return Err(Alpha2Error::Aborted);
     }
     Ok(())
+}
+
+struct Pictures<'a> {
+    job: &'a ExportJob,
+    encoded: u64,
+}
+
+impl ExportHost for Pictures<'_> {
+    fn held(&self) -> bool {
+        self.job.paused.is_paused()
+    }
+
+    fn wait_while_held(&mut self) {
+        self.job
+            .paused
+            .wait_while_paused(&self.job.cancel, &self.job.held);
+    }
+
+    fn report(&mut self, done: u64, total: u64) {
+        self.encoded = done;
+        self.job.progress.report(
+            ExportProgressEvent {
+                frames_done: done,
+                frames_total: total,
+            },
+            &self.job.cancel,
+        );
+    }
 }
 
 /// The sink of the audio phase, which waits while the session is paused before each block.

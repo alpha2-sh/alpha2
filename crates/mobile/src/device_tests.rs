@@ -301,8 +301,7 @@ fn rendered_frames(project: &str, assets: &[(&str, &str)], wanted: &[u64]) -> Ve
             &FrameBudget::new(1 << 30),
             &alpha2_media::CancelToken::default(),
         ),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .expect("renders");
     sink.1
@@ -5312,8 +5311,7 @@ mod gpu_frames {
                 &alpha2_host_pipeline::export::FrameBudget::new(1 << 30),
                 &CancelToken::default(),
             ),
-            &mut |_| Ok(()),
-            &mut |_, _| {},
+            &mut (),
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
         sink.0

@@ -145,8 +145,7 @@ fn render(
         &mut sources,
         &mut sink,
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .unwrap_or_else(|error| panic!("{name}: {error}"));
     sink.0
@@ -469,8 +468,7 @@ fn encoder_inputs(
         &mut sources,
         &mut sink,
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .unwrap_or_else(|error| panic!("{name}: {error}"));
     (sink.frames, frames.rendered_in_place() - before)

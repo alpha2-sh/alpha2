@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use alpha2_engine::{
-    EngineError, EngineProject, ErrorCode, ExportPlaneStep, ExportStepTimings, Exporter,
-    FrameProvider, FramesWithText, TextTextures,
+    EngineError, EngineProject, ErrorCode, ExportPlaneStep, ExportStep, ExportStepTimings,
+    Exporter, FrameProvider, FramesWithText, TextTextures,
 };
 use alpha2_eval::FrameNeed;
 use alpha2_media::{
@@ -15,6 +15,7 @@ use alpha2_media::{
 };
 use alpha2_render::{
     ColorPolicy, CpuRenderer, CpuSource, Nv12PlaneTargets, PlaneTarget, RenderSize, Renderer,
+    Yuv420pReadback,
 };
 use alpha2_time::MediaTime;
 
@@ -22,7 +23,7 @@ use super::budget::FrameBudget;
 use super::prepare::{GpuSource, SurfaceImport, SurfaceImportError, prepare_cpu, prepare_gpu};
 use crate::cursor::{CursorReads, DecodeCursorKey, decode_cursor_key};
 use alpha2_engine::frame_store::{FramePair, FrameStore, StoredFrame, WorkingSetOverBudget};
-use alpha2_host_media::encode::{LentBuffer, PlaneBuffer, SinkLender, VideoSink};
+use alpha2_host_media::encode::{LentBuffer, PlaneBuffer, VideoSink};
 use alpha2_host_media::video_stream::{
     BackendImage, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease,
 };
@@ -235,12 +236,38 @@ pub trait EncoderTargets {
     /// A buffer that cannot be a render target there; the export then reads frames back.
     fn planes(&mut self, buffer: &LentBuffer, size: RenderSize) -> Result<LentPlanes, String>;
 
-    /// Waits until the GPU finished the frame rendered into `buffer`'s planes.
+    /// The submission a wait for the frame just drawn has to reach.
+    fn drawn(&mut self) -> wgpu::SubmissionIndex;
+
+    /// Waits until the GPU finished the frame rendered into `buffer`'s planes, which
+    /// [`Self::drawn`] answered `mark` for.
     ///
     /// # Errors
     /// A wait that failed or ran out of time, with its engine error code.
-    fn finished(&mut self, buffer: &LentBuffer) -> Result<(), (ErrorCode, String)>;
+    fn finished(
+        &mut self,
+        buffer: &LentBuffer,
+        mark: wgpu::SubmissionIndex,
+    ) -> Result<(), (ErrorCode, String)>;
 }
+
+/// What an export asks of the host it runs in, and tells it. `()` never holds and is told nothing.
+pub trait ExportHost {
+    /// Whether the export has to hold. It then empties the encoder and calls
+    /// [`Self::wait_while_held`] before its next frame.
+    fn held(&self) -> bool {
+        false
+    }
+
+    /// Blocks until the hold ends or the export is cancelled.
+    fn wait_while_held(&mut self) {}
+
+    /// Called after each frame the encoder took, with the frames it took so far and the frames of
+    /// the export.
+    fn report(&mut self, _done: u64, _total: u64) {}
+}
+
+impl ExportHost for () {}
 
 /// Why an export stopped.
 #[derive(Debug)]
@@ -324,6 +351,13 @@ impl ExportError {
 pub struct SourceFrameCache {
     store: Store,
     passed: Passed,
+    reads: HashMap<DecodeCursorKey, CursorRead>,
+}
+
+#[derive(Clone, Copy)]
+struct CursorRead {
+    time: MediaTime,
+    backward: bool,
 }
 
 enum Store {
@@ -334,8 +368,16 @@ enum Store {
 #[derive(Default)]
 struct Passed {
     share: u64,
+    readers: PassedReaders,
     kept: Vec<KeptPassed>,
     frame_bytes: Option<u64>,
+}
+
+#[derive(Default)]
+enum PassedReaders {
+    #[default]
+    Every,
+    Backward,
 }
 
 struct KeptPassed {
@@ -364,6 +406,7 @@ impl SourceFrameCache {
         Self {
             store,
             passed: Passed::default(),
+            reads: HashMap::new(),
         }
     }
 
@@ -371,22 +414,65 @@ impl SourceFrameCache {
     /// to fit. It never goes below the last output frame's working set, so what the next frame
     /// shows again stays when memory pressure lowers the budget.
     pub fn follow(&mut self, budget: &FrameBudget, held: u64) {
-        let bytes = budget.bytes().saturating_sub(held);
+        let bytes = budget
+            .bytes()
+            .saturating_sub(held)
+            .max(self.last_working_set_bytes());
         match &mut self.store {
-            Store::Gpu(store) => {
-                store.set_video_byte_budget(bytes.max(store.last_working_set_bytes()));
-            }
-            Store::Cpu(store) => {
-                store.set_video_byte_budget(bytes.max(store.last_working_set_bytes()));
-            }
+            Store::Gpu(store) => store.set_video_byte_budget(bytes),
+            Store::Cpu(store) => store.set_video_byte_budget(bytes),
         }
     }
 
     /// Keeps up to `bytes` of the frames decoded on the way to those [`Self::fill`] asks for, and
     /// answers later needs from them; 0, the default, keeps none and drops those kept.
     pub fn keep_passed(&mut self, bytes: u64) {
+        self.passed.readers = PassedReaders::Every;
         self.passed.share = bytes;
         self.trim_passed(None, &[]);
+    }
+
+    /// As [`Self::keep_passed`], for the cursors of `needs` that read their source backward, and
+    /// nothing while none does. A cursor reads backward from the first time it is asked for an
+    /// earlier frame until it is asked for a later one.
+    pub fn keep_passed_backward(&mut self, needs: &[FrameNeed], bytes: u64) {
+        self.reads = needs
+            .iter()
+            .map(|need| {
+                let cursor = decode_cursor_key(need);
+                let time = need.media_time;
+                let backward = self
+                    .reads
+                    .get(&cursor)
+                    .is_some_and(|last| time < last.time || (time == last.time && last.backward));
+                (cursor, CursorRead { time, backward })
+            })
+            .collect();
+        let any = self.reads.values().any(|read| read.backward);
+        self.passed.readers = PassedReaders::Backward;
+        self.passed.share = if any { bytes } else { 0 };
+        self.trim_passed(None, &[]);
+    }
+
+    /// Bytes of the frames the last output frame showed.
+    #[must_use]
+    pub const fn last_working_set_bytes(&self) -> u64 {
+        match &self.store {
+            Store::Gpu(store) => store.last_working_set_bytes(),
+            Store::Cpu(store) => store.last_working_set_bytes(),
+        }
+    }
+
+    fn keeps_passed_for(&self, need: &FrameNeed) -> bool {
+        self.passed.share > 0
+            && !need.following
+            && match self.passed.readers {
+                PassedReaders::Every => true,
+                PassedReaders::Backward => self
+                    .reads
+                    .get(&decode_cursor_key(need))
+                    .is_some_and(|read| read.backward),
+            }
     }
 
     /// Bytes of the frames kept from those decoded on the way ([`Self::keep_passed`]).
@@ -792,11 +878,10 @@ fn prepare_or_read(
 /// Renders every frame of `exporter` into `sink`, decoding sources through `sources`.
 ///
 /// Frames wait for their sources and never repeat a late one, so output does not depend on
-/// decode timing. Decoded frames stay within `budget`, read before every frame. `before_frame`
-/// runs at the top of every turn with the sink (it may block, as a host's pause does), and
-/// `progress` is told after each frame. With the GPU renderer, `targets` and a sink that lends,
-/// frames are drawn into the encoder's buffers; once `targets` refuses one, the rest of the
-/// export reads frames back.
+/// decode timing. Decoded frames stay within `budget`, read before every frame. `host` may hold
+/// the export between two frames and is told of each frame the encoder took. With the GPU
+/// renderer, `targets` and a sink that lends, frames are drawn into the encoder's buffers; once
+/// `targets` refuses one, the rest of the export reads frames back.
 ///
 /// # Errors
 /// Cancellation, a source or render failure, a frame whose sources never arrive, or a sink
@@ -805,25 +890,35 @@ fn prepare_or_read(
 pub fn export_video(
     snapshot: &EngineProject,
     exporter: &mut Exporter,
-    (renderer, mut targets): (ExportRenderer<'_>, Option<&mut (dyn EncoderTargets + '_)>),
+    (renderer, targets): (ExportRenderer<'_>, Option<&mut (dyn EncoderTargets + '_)>),
     texts: &mut TextTextures,
     sources: &mut dyn SourceFrames,
     sink: &mut dyn VideoSink,
     (budget, cancel): (&FrameBudget, &CancelToken),
-    before_frame: &mut dyn FnMut(&mut dyn VideoSink) -> Result<(), EncodeError>,
-    progress: &mut dyn FnMut(u64, u64),
+    host: &mut dyn ExportHost,
 ) -> Result<(), ExportError> {
     let size = exporter
         .render_size(snapshot)
         .map_err(ExportError::Engine)?;
     let color = alpha2_engine::color_policy(&snapshot.project().settings.color);
     let mut store = SourceFrameCache::for_renderer(renderer, budget.bytes());
-    let layout = exporter.pixels();
-    let mut planes = plane_buffers(layout, size);
+    let mut output = Output {
+        renderer,
+        size,
+        lending: targets.is_some(),
+        targets,
+        kept: None,
+        lent: false,
+        layout: exporter.pixels(),
+        planes: plane_buffers(exporter.pixels(), size),
+        sink,
+    };
     let mut refills = 0;
-    let mut kept: Option<LentBuffer> = None;
     loop {
-        before_frame(sink).map_err(ExportError::Encode)?;
+        if host.held() {
+            output.sink.settle().map_err(ExportError::Encode)?;
+            host.wait_while_held();
+        }
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
         }
@@ -831,10 +926,18 @@ pub fn export_video(
             .prefetch_needs(snapshot, 1)
             .map_err(ExportError::Engine)?;
         let Some(frame) = needs.first() else {
-            return Ok(());
+            return output.confirm();
         };
         sources.release_finished(frame.time);
-        store.follow(budget, sources.held_bytes());
+        let held = sources.held_bytes();
+        store.follow(budget, held);
+        store.keep_passed_backward(
+            &frame.needs,
+            budget
+                .bytes()
+                .saturating_sub(held)
+                .saturating_sub(store.last_working_set_bytes()),
+        );
         fill(
             &mut store,
             renderer,
@@ -854,54 +957,221 @@ pub fn export_video(
                 .map_err(ExportError::Engine)?;
         }
         let provider = FramesWithText::new(store.provider(), texts);
-        let lent = match (renderer, targets.as_deref_mut(), sink.lender()) {
-            (ExportRenderer::Gpu(gpu), Some(lending), Some(lender)) => Some(render_lent(
-                (snapshot, exporter, gpu, &provider, size),
-                lending,
-                lender,
-                &mut kept,
-            )?),
-            _ => None,
-        };
-        let (step, buffer) = match lent {
-            Some(LentStep::Drawn(step, buffer)) => (step, Some(buffer)),
-            refused => {
-                if matches!(refused, Some(LentStep::Refused)) {
-                    targets = None;
-                }
-                let step = render_readback(snapshot, exporter, renderer, &provider, &mut planes)?;
-                (step, None)
-            }
-        };
-        match step {
-            ExportPlaneStep::Rendered { index, time } => {
+        match output.draw(snapshot, exporter, &provider)? {
+            DrawStep::Drawn(drawn) => {
                 refills = 0;
                 store.unpin();
-                match buffer {
-                    Some(buffer) => write_lent(targets.as_deref_mut(), sink, index, time, buffer)?,
-                    None => sink
-                        .write_video(index, time, layout, &planes)
-                        .map_err(ExportError::Encode)?,
+                let done = output.finish(drawn)?;
+                host.report(done, exporter.progress().total);
+            }
+            DrawStep::Waiting { time, missing } => {
+                refills += 1;
+                if refills > MAX_EXPORT_REFILLS {
+                    return Err(ExportError::Stalled { time, missing });
                 }
-                let done = exporter.progress();
-                progress(done.completed, done.total);
+            }
+            DrawStep::Complete => return output.confirm(),
+        }
+    }
+}
+
+enum DrawStep {
+    Drawn(Drawn),
+    Waiting {
+        time: MediaTime,
+        missing: Vec<SourceId>,
+    },
+    Complete,
+}
+
+struct Drawn {
+    index: u64,
+    time: MediaTime,
+    picture: Picture,
+}
+
+enum Picture {
+    Lent(LentBuffer, wgpu::SubmissionIndex),
+    Readback(Box<Yuv420pReadback>),
+    InPlanes,
+}
+
+struct Output<'a, 't> {
+    renderer: ExportRenderer<'a>,
+    size: RenderSize,
+    targets: Option<&'a mut (dyn EncoderTargets + 't)>,
+    lending: bool,
+    kept: Option<LentBuffer>,
+    lent: bool,
+    layout: PixelLayout,
+    planes: Vec<PlaneBuffer>,
+    sink: &'a mut dyn VideoSink,
+}
+
+impl Output<'_, '_> {
+    fn draw(
+        &mut self,
+        snapshot: &EngineProject,
+        exporter: &mut Exporter,
+        provider: &dyn FrameProvider,
+    ) -> Result<DrawStep, ExportError> {
+        match self.renderer {
+            ExportRenderer::Gpu(renderer) => {
+                if self.lending {
+                    if let Some(step) = self.draw_lent(snapshot, exporter, renderer, provider)? {
+                        return Ok(step);
+                    }
+                    self.lending = false;
+                }
+                let step = exporter
+                    .render_next(snapshot, renderer, provider)
+                    .map_err(ExportError::Engine)?;
+                Ok(match step {
+                    ExportStep::Rendered {
+                        index,
+                        time,
+                        readback,
+                    } => DrawStep::Drawn(Drawn {
+                        index,
+                        time,
+                        picture: Picture::Readback(Box::new(readback)),
+                    }),
+                    ExportStep::Waiting {
+                        time,
+                        missing_sources: missing,
+                    } => DrawStep::Waiting { time, missing },
+                    ExportStep::Complete => DrawStep::Complete,
+                })
+            }
+            ExportRenderer::Cpu(renderer) => {
+                let mut targets = plane_targets(&mut self.planes);
+                let step = exporter
+                    .render_next_into_planes(snapshot, renderer, provider, &mut targets, None)
+                    .map_err(ExportError::Engine)?;
+                Ok(match step {
+                    ExportPlaneStep::Rendered { index, time } => DrawStep::Drawn(Drawn {
+                        index,
+                        time,
+                        picture: Picture::InPlanes,
+                    }),
+                    ExportPlaneStep::Waiting {
+                        time,
+                        missing_sources: missing,
+                    } => DrawStep::Waiting { time, missing },
+                    ExportPlaneStep::Complete => DrawStep::Complete,
+                })
+            }
+        }
+    }
+
+    fn draw_lent(
+        &mut self,
+        snapshot: &EngineProject,
+        exporter: &mut Exporter,
+        renderer: &Renderer,
+        provider: &dyn FrameProvider,
+    ) -> Result<Option<DrawStep>, ExportError> {
+        let (Some(targets), Some(lender)) = (self.targets.as_deref_mut(), self.sink.lender())
+        else {
+            return Ok(None);
+        };
+        let buffer = match self.kept.take() {
+            Some(buffer) => buffer,
+            None => lender.lend().map_err(ExportError::Encode)?,
+        };
+        let Ok(planes) = targets.planes(&buffer, self.size) else {
+            return Ok(None);
+        };
+        let step = exporter
+            .render_next_nv12_timed(
+                snapshot,
+                renderer,
+                provider,
+                Nv12PlaneTargets {
+                    luma: &planes.luma,
+                    chroma: &planes.chroma,
+                },
+                &mut ExportStepTimings::default(),
+            )
+            .map_err(ExportError::Engine)?;
+        Ok(Some(match step {
+            ExportPlaneStep::Rendered { index, time } => {
+                self.lent = true;
+                DrawStep::Drawn(Drawn {
+                    index,
+                    time,
+                    picture: Picture::Lent(buffer, targets.drawn()),
+                })
             }
             ExportPlaneStep::Waiting {
                 time,
-                missing_sources,
+                missing_sources: missing,
             } => {
-                kept = buffer;
-                refills += 1;
-                if refills > MAX_EXPORT_REFILLS {
-                    return Err(ExportError::Stalled {
-                        time,
-                        missing: missing_sources,
-                    });
-                }
+                self.kept = Some(buffer);
+                DrawStep::Waiting { time, missing }
             }
-            ExportPlaneStep::Complete => return Ok(()),
+            ExportPlaneStep::Complete => DrawStep::Complete,
+        }))
+    }
+
+    fn finish(&mut self, drawn: Drawn) -> Result<u64, ExportError> {
+        let Drawn {
+            index,
+            time,
+            picture,
+        } = drawn;
+        match picture {
+            Picture::Lent(buffer, mark) => {
+                let (Some(targets), Some(lender)) =
+                    (self.targets.as_deref_mut(), self.sink.lender())
+                else {
+                    return Err(ExportError::Render {
+                        code: ErrorCode::Internal,
+                        message: "a frame drawn into a lent buffer lost its lender".into(),
+                    });
+                };
+                targets
+                    .finished(&buffer, mark)
+                    .map_err(|(code, message)| ExportError::Render { code, message })?;
+                lender
+                    .write_lent(index, time, buffer)
+                    .map_err(ExportError::Encode)?;
+            }
+            Picture::Readback(readback) => {
+                readback
+                    .wait_ready()
+                    .and_then(|()| {
+                        readback.finish_into_planes(&mut plane_targets(&mut self.planes))
+                    })
+                    .map_err(|error| ExportError::Engine(EngineError::Render(error)))?;
+                self.write_planes(index, time)?;
+            }
+            Picture::InPlanes => self.write_planes(index, time)?,
+        }
+        Ok(index + 1)
+    }
+
+    fn write_planes(&mut self, index: u64, time: MediaTime) -> Result<(), ExportError> {
+        self.sink
+            .write_video(index, time, self.layout, &self.planes)
+            .map_err(ExportError::Encode)
+    }
+
+    fn confirm(&self) -> Result<(), ExportError> {
+        match self.renderer {
+            ExportRenderer::Gpu(renderer) if self.lent => renderer
+                .confirm_gpu_work()
+                .map_err(|error| ExportError::Engine(EngineError::Render(error))),
+            _ => Ok(()),
         }
     }
+}
+
+fn plane_targets(planes: &mut [PlaneBuffer]) -> Vec<PlaneTarget<'_>> {
+    planes
+        .iter_mut()
+        .map(|plane| PlaneTarget::new(&mut plane.bytes, plane.stride))
+        .collect()
 }
 
 fn plane_buffers(layout: PixelLayout, size: RenderSize) -> Vec<PlaneBuffer> {
@@ -918,88 +1188,6 @@ fn plane_buffers(layout: PixelLayout, size: RenderSize) -> Vec<PlaneBuffer> {
             }
         })
         .collect()
-}
-
-enum LentStep {
-    Drawn(ExportPlaneStep, LentBuffer),
-    Refused,
-}
-
-fn render_lent(
-    (snapshot, exporter, renderer, provider, size): (
-        &EngineProject,
-        &mut Exporter,
-        &Renderer,
-        &dyn FrameProvider,
-        RenderSize,
-    ),
-    targets: &mut (dyn EncoderTargets + '_),
-    lender: &mut dyn SinkLender,
-    kept: &mut Option<LentBuffer>,
-) -> Result<LentStep, ExportError> {
-    let buffer = match kept.take() {
-        Some(buffer) => buffer,
-        None => lender.lend().map_err(ExportError::Encode)?,
-    };
-    let Ok(planes) = targets.planes(&buffer, size) else {
-        return Ok(LentStep::Refused);
-    };
-    let step = exporter
-        .render_next_nv12_timed(
-            snapshot,
-            renderer,
-            provider,
-            Nv12PlaneTargets {
-                luma: &planes.luma,
-                chroma: &planes.chroma,
-            },
-            &mut ExportStepTimings::default(),
-        )
-        .map_err(ExportError::Engine)?;
-    Ok(LentStep::Drawn(step, buffer))
-}
-
-fn render_readback(
-    snapshot: &EngineProject,
-    exporter: &mut Exporter,
-    renderer: ExportRenderer<'_>,
-    provider: &dyn FrameProvider,
-    planes: &mut [PlaneBuffer],
-) -> Result<ExportPlaneStep, ExportError> {
-    let mut targets = planes
-        .iter_mut()
-        .map(|plane| PlaneTarget::new(&mut plane.bytes, plane.stride))
-        .collect::<Vec<_>>();
-    match renderer {
-        ExportRenderer::Gpu(renderer) => {
-            exporter.render_next_into_planes(snapshot, renderer, provider, &mut targets, None)
-        }
-        ExportRenderer::Cpu(renderer) => {
-            exporter.render_next_into_planes(snapshot, renderer, provider, &mut targets, None)
-        }
-    }
-    .map_err(ExportError::Engine)
-}
-
-fn write_lent(
-    targets: Option<&mut (dyn EncoderTargets + '_)>,
-    sink: &mut dyn VideoSink,
-    index: u64,
-    time: MediaTime,
-    buffer: LentBuffer,
-) -> Result<(), ExportError> {
-    let (Some(targets), Some(lender)) = (targets, sink.lender()) else {
-        return Err(ExportError::Render {
-            code: ErrorCode::Internal,
-            message: "a frame drawn into a lent buffer lost its lender".into(),
-        });
-    };
-    targets
-        .finished(&buffer)
-        .map_err(|(code, message)| ExportError::Render { code, message })?;
-    lender
-        .write_lent(index, time, buffer)
-        .map_err(ExportError::Encode)
 }
 
 /// Decodes and prepares every frame `needs` names that the store does not hold, pinning them.
@@ -1033,7 +1221,7 @@ fn fill(
                 over.limit
             )))
         };
-        let keeps_passed = store.passed.share > 0 && !need.following;
+        let keeps_passed = store.keeps_passed_for(need);
         if keeps_passed && store.answer_from_passed(&key).map_err(over)? {
             continue;
         }
@@ -1352,6 +1540,39 @@ impl<F> StreamSources<F>
 where
     F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
+    fn connect(
+        &mut self,
+        cursor: &DecodeCursorKey,
+        time: MediaTime,
+        index: u64,
+    ) -> Result<(), SourceError> {
+        if self.streams.contains_key(cursor) {
+            return Ok(());
+        }
+        let entry = if let Some(parked) = self.cheapest_parked(&cursor.0, time) {
+            self.handovers += 1;
+            let mut entry = self
+                .streams
+                .remove(&parked)
+                .ok_or_else(|| SourceError::Unusable("the parked stream is gone".into()))?;
+            entry.parked = false;
+            entry
+        } else {
+            Cursor {
+                stream: self.open_stream(&cursor.0, index)?,
+                last: None,
+                reached: false,
+                same_keyframe_until: None,
+                following: None,
+                used: index,
+                memory_fallback: false,
+                parked: false,
+            }
+        };
+        self.streams.insert(cursor.clone(), entry);
+        Ok(())
+    }
+
     fn frame_with(
         &mut self,
         need: &FrameNeed,
@@ -1374,30 +1595,7 @@ where
                 .map(|frame| Some(SourceFrame::Cpu(Arc::new(frame))))
                 .map_err(SourceError::from);
         }
-        if !self.streams.contains_key(&cursor) {
-            let entry = if let Some(parked) = self.cheapest_parked(&need.source_id, need.media_time)
-            {
-                self.handovers += 1;
-                let mut entry = self
-                    .streams
-                    .remove(&parked)
-                    .ok_or_else(|| SourceError::Unusable("the parked stream is gone".into()))?;
-                entry.parked = false;
-                entry
-            } else {
-                Cursor {
-                    stream: self.open_stream(&need.source_id, index)?,
-                    last: None,
-                    reached: false,
-                    same_keyframe_until: None,
-                    following: None,
-                    used: index,
-                    memory_fallback: false,
-                    parked: false,
-                }
-            };
-            self.streams.insert(cursor.clone(), entry);
-        }
+        self.connect(&cursor, need.media_time, index)?;
         let entry = self
             .streams
             .get_mut(&cursor)
@@ -1426,7 +1624,9 @@ where
             .as_mut()
             .map(|hand_on| hand_on as &mut dyn FnMut(StreamFrame, MediaTime));
         let same_keyframe = entry.same_keyframe_until.is_some_and(|until| time <= until);
+        let deadline = time.presentation_deadline(stream.presentation_slack());
         let decoded = match entry.last.take() {
+            Some((previous, frame)) if time < previous && frame.facts.pts <= deadline => Ok(frame),
             Some((previous, frame))
                 if crate::cursor::decodes_on(previous, time)
                     || (same_keyframe && previous <= time) =>
