@@ -754,7 +754,7 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
                         .enumerate()
                         .filter_map(move |(index, step)| match &step.op {
                             StepOp::Generator { generator, .. } => Some((
-                                generator,
+                                &**generator,
                                 step.op.clock()?.source_time(plan.step_time(index, time)),
                             )),
                             _ => None,

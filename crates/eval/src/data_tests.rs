@@ -561,8 +561,9 @@ fn words_mapped_through_a_long_loop_stop_at_the_word_limit() {
     assert_eq!(
         refused.err().map(|error| error.to_string()),
         Some(
-            "cannot index invalid project: track t-subs derives more than 65536 caption cues or \
-             maps more than 200000 words"
+            "cannot index invalid project: track t-subs derives more than 65536 caption cues, \
+             maps more than 200000 words, or brings the project's caption tracks past 400000 \
+             mapped words"
                 .to_owned()
         )
     );
@@ -1067,5 +1068,91 @@ fn a_word_speaker_of_one_to_the_most_bytes_labels_its_cue() {
             .map(|cue| cue.text.text().into_owned())
             .collect();
         assert_eq!(texts, [format!("{speaker}: hello.")]);
+    }
+}
+
+fn cut_talk(words: usize, clips: usize) -> Project {
+    let ticks = |value: usize| i64::try_from(value).expect("small");
+    let word = 48_000;
+    let length = ticks(words) * word;
+    let spoken = (0..ticks(words))
+        .map(|at| json!({ "start": at * word, "end": at * word + 40_000, "text": "word" }))
+        .collect::<Vec<_>>();
+    let edge = |at: usize| length / 4_000 * ticks(at) / ticks(clips) * 4_000;
+    let shown = (0..clips)
+        .map(|at| {
+            let range = json!({ "start": edge(at), "end": edge(at + 1) });
+            json!({ "id": format!("c{at}"), "source_id": "v", "timeline_range": range, "source_range": range })
+        })
+        .collect::<Vec<_>>();
+    let tracks = json!([
+        { "id": "t", "name": "T", "kind": "video", "clips": shown },
+        { "id": "s", "name": "S", "kind": "caption",
+          "captions": { "from_words": { "data": "speech", "track": "t", "max_chars": 40 } } }]);
+    let document = json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": [{ "id": "speech", "anchor": { "type": "source", "source_id": "v" }, "kind": "words", "words": spoken }],
+        "timeline": { "tracks": tracks }
+    });
+    Project::from_json(&document.to_string()).expect("valid")
+}
+
+#[test]
+fn deriving_captions_scales_with_the_words_and_the_clips() {
+    alpha2_scaling_support::assert_linear_shared(
+        "captions from words",
+        200,
+        |clips| cut_talk(clips * 8, clips),
+        |project| {
+            let track = &project.timeline.tracks[1];
+            crate::caption_cues(
+                project,
+                &track.id,
+                track.captions.as_ref().expect("captions"),
+            )
+            .expect("cues")
+        },
+    );
+}
+
+#[test]
+fn the_words_of_a_range_are_those_whose_middle_it_holds() {
+    let mut state = 1_u64;
+    let mut below = |limit: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        i64::try_from((state >> 33) % limit).expect("small")
+    };
+    for longest in [1, 50, 5_000] {
+        let mut words = (0..400)
+            .map(|_| {
+                let start = below(10_000);
+                alpha2_model::DataWord {
+                    start: MediaTime(start),
+                    end: MediaTime(start + 1 + below(longest)),
+                    ..serde_json::from_value(json!({ "start": 0, "end": 1, "text": "a" }))
+                        .expect("a word")
+                }
+            })
+            .collect::<Vec<_>>();
+        words.sort_by_key(|word| (word.start, word.end));
+        let by_middle = crate::captions::WordsByMiddle::new(&words);
+        for _ in 0..200 {
+            let start = below(12_000);
+            let range = TimeRange::new(MediaTime(start), MediaTime(start + 1 + below(800)))
+                .expect("a range");
+            let middle = |word: &alpha2_model::DataWord| {
+                MediaTime(i64::midpoint(word.start.ticks(), word.end.ticks()))
+            };
+            assert!(
+                by_middle
+                    .inside(range)
+                    .eq(words.iter().filter(|word| range.contains(middle(word)))),
+                "{range:?} of words up to {longest} ticks long"
+            );
+        }
     }
 }

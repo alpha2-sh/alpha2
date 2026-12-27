@@ -40,17 +40,16 @@ pub fn evaluate<'a>(
         .captions
         .iter()
         .filter_map(|track| {
-            let cues = &track.captions.cues;
+            let cues = &track.cues;
             // Cues are ordered and disjoint, so only the last one starting at or before `time` can
             // be active.
             let candidate = cues.partition_point(|cue| cue.timeline_range.start() <= time);
-            let index = candidate.checked_sub(1)?;
-            let cue = &cues[index];
+            let cue = &cues[candidate.checked_sub(1)?];
             cue.timeline_range.contains(time).then(|| ActiveCaption {
                 track_id: &track.track_id,
                 text: &cue.text,
                 local_time: MediaTime(time.ticks() - cue.timeline_range.start().ticks()),
-                style: &track.styles[track.cue_styles[index]],
+                style: track.style_of(cue),
                 layers_below: active
                     .iter()
                     .filter(|entry| {
@@ -142,7 +141,7 @@ fn active_clip<'a>(
         matte: entry.matte.as_ref(),
         is_matte: entry.is_matte,
         adjustment: entry.adjustment,
-        generator: entry.generator.as_ref(),
+        generator: entry.generator.as_deref(),
         plan: entry.plan.as_deref(),
         source_composition: active_source_composition(entry, source_time)?
             .map(|plan| plan.with_data(*context)),

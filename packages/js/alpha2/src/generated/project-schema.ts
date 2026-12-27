@@ -296,6 +296,9 @@ export const MAX_PITCH_CENTS = 2400;
 /** Mirrors `alpha2_model::MAX_POLYSTAR_POINTS`. */
 export const MAX_POLYSTAR_POINTS = 100;
 
+/** Mirrors `alpha2_model::MAX_PROJECT_DERIVED_WORDS`. */
+export const MAX_PROJECT_DERIVED_WORDS = 400000;
+
 /** Mirrors `alpha2_model::MAX_PROJECT_JSON_BYTES`. */
 export const MAX_PROJECT_JSON_BYTES = 67108864;
 

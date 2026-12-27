@@ -641,7 +641,7 @@ Severity `error`, level 1.
 
 ## model.too_many_derived_cues
 
-A caption track derives more than `MAX_DERIVED_CUES` cues from its words, or maps more than `MAX_DATA_WORDS` words through its clips.
+A caption track derives more than `MAX_DERIVED_CUES` cues from its words, maps more than `MAX_DATA_WORDS` words through its clips, or brings the project's caption tracks past `MAX_PROJECT_DERIVED_WORDS` mapped words.
 
 Severity `error`, level 1.
 

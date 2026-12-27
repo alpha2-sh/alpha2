@@ -633,7 +633,8 @@ pub enum ModelError {
         second: ClipId,
     },
     /// A caption track derives more than [`crate::MAX_DERIVED_CUES`] cues from its words, or maps
-    /// more than [`crate::MAX_DATA_WORDS`] words through its clips.
+    /// more than [`crate::MAX_DATA_WORDS`] words through its clips, or the words it maps bring the
+    /// project's caption tracks past [`crate::MAX_PROJECT_DERIVED_WORDS`].
     TooManyDerivedCues {
         /// The caption track.
         track: TrackId,
@@ -1280,9 +1281,11 @@ impl fmt::Display for ModelError {
             ),
             Self::TooManyDerivedCues { track } => write!(
                 formatter,
-                "track {track} derives more than {} caption cues or maps more than {} words",
+                "track {track} derives more than {} caption cues, maps more than {} words, or \
+                 brings the project's caption tracks past {} mapped words",
                 crate::MAX_DERIVED_CUES,
-                crate::MAX_DATA_WORDS
+                crate::MAX_DATA_WORDS,
+                crate::MAX_PROJECT_DERIVED_WORDS
             ),
             Self::UnwritableTime { ticks } => write!(
                 formatter,

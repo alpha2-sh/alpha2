@@ -926,7 +926,13 @@ fn in_u64(bytes: usize) -> u64 {
 }
 
 fn steps_bytes(plan: &CompositionPlan) -> u64 {
-    in_u64(plan.steps.iter().map(step_bytes).sum())
+    let shared = plan
+        .steps
+        .iter()
+        .filter_map(generator_bytes)
+        .map(|(generator, bytes)| (std::sync::Arc::as_ptr(generator), bytes))
+        .collect::<HashMap<_, _>>();
+    in_u64(plan.steps.iter().map(step_bytes).sum::<usize>() + shared.values().sum::<usize>())
 }
 
 #[test]
@@ -1002,6 +1008,46 @@ fn a_step_counts_every_keyframe_its_generator_holds() {
     assert!(
         counted.iter().all(|(_, bytes)| *bytes >= 1_000 * keyframe),
         "1,000 keyframes of {keyframe} bytes are counted as {counted:?}"
+    );
+}
+
+#[test]
+fn a_generated_source_counts_once_however_many_steps_draw_it() {
+    let [(_, shapes), _] = generators_with(1_000);
+    let source_id = SourceId::new("drawn").expect("id");
+    let sources = [MediaSource::generated(source_id.clone(), shapes)];
+    let held = |uses: usize| {
+        let mut nodes = (0..uses)
+            .map(|at| {
+                node(
+                    &format!("m{at}"),
+                    NodeOp::Media {
+                        source_id: source_id.clone(),
+                        start: MediaTime::ZERO,
+                        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                        time_map: None,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let layers = nodes
+            .iter()
+            .map(|node| MergeLayer::new(Some(node.id.clone())))
+            .collect();
+        nodes.push(node("merge", NodeOp::Merge { layers }));
+        let drawn = composition(nodes, "merge");
+        let mut budget = PlanBudget::new(u64::MAX);
+        plan_composition_within(&drawn, &Lookup::new(&[], &sources, (64, 36)), &mut budget)
+            .expect("plans");
+        u64::MAX - budget.left
+    };
+    let generator = in_u64(1_000 * size_of::<alpha2_model::Keyframe<f32>>());
+    assert!(held(1) > generator);
+    assert!(
+        held(50) < held(1) + generator,
+        "{} and {}",
+        held(1),
+        held(50)
     );
 }
 
