@@ -5,7 +5,8 @@
 //! before it (stepping back a keyframe at a time when every frame from that keyframe comes later);
 //! sequential reads keep one frame of lookahead; frames a session emits in decode order are put
 //! back in presentation order; a failing hardware session is replaced by a software one once, and
-//! a session the system takes away is reopened where the stream was.
+//! a session the system takes away is reopened where the stream was. Where the packets change to
+//! another sample description, the session is drained and one for that description goes on.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -381,6 +382,8 @@ enum Input {
     Open,
     /// The session refused the pending packet until it outputs.
     Full,
+    DrainingToJoin,
+    ReadyToJoin,
     /// Every packet is in; the session drains.
     Ended,
     /// The session gave its last picture.
@@ -440,10 +443,79 @@ fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<(SourceAlpha, D
     Some((alpha, dropped))
 }
 
+struct Coding {
+    description: u32,
+    track: TrackInfo,
+    crop: Option<CropWindow>,
+    bitstream: Bitstream,
+    leading: LeadingPictures,
+}
+
+impl Coding {
+    fn of(track: TrackInfo, description: u32) -> Result<Self, DecodeError> {
+        let Some(video) = &track.video else {
+            return Err(DecodeError::Unsupported(format!(
+                "track {} is not video",
+                track.id.0
+            )));
+        };
+        let sequence = match video.codec {
+            VideoCodec::H264 => sequence_facts(ParameterSetCodec::H264, &video.codec_private),
+            VideoCodec::Hevc => sequence_facts(ParameterSetCodec::Hevc, &video.codec_private),
+            _ => None,
+        };
+        Ok(Self {
+            description,
+            crop: sequence.map(|facts| facts.crop),
+            bitstream: Bitstream {
+                vui: sequence.map(|facts| facts.vui).unwrap_or_default(),
+                chroma_location: match video.codec {
+                    VideoCodec::Av1 => av1_chroma_location(&video.codec_private),
+                    _ => sequence.and_then(|facts| facts.chroma_location()),
+                },
+            },
+            leading: LeadingPictures::of(video),
+            track,
+        })
+    }
+}
+
+struct NoSession(BackendKind);
+
+impl NoSession {
+    fn error() -> BackendError {
+        BackendError::SessionLost("no decoder session is open".into())
+    }
+}
+
+impl VideoDecodeBackend for NoSession {
+    fn kind(&self) -> BackendKind {
+        self.0
+    }
+
+    fn submit(&mut self, _packet: &Packet) -> Result<Submit, BackendError> {
+        Err(Self::error())
+    }
+
+    fn receive(&mut self, _wait: bool) -> Result<Poll, BackendError> {
+        Err(Self::error())
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        Err(Self::error())
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        Err(Self::error())
+    }
+}
+
 /// A video track decoded frame-exactly.
 pub struct VideoStream {
     reader: Box<dyn ContainerReader>,
     track: TrackInfo,
+    coding: Coding,
+    next_coding: Option<Result<Coding, DecodeError>>,
     backends: Arc<dyn VideoBackends>,
     backend: Box<dyn VideoDecodeBackend>,
     options: StreamOptions,
@@ -457,6 +529,7 @@ pub struct VideoStream {
     pending: Option<Packet>,
     submitted: HashMap<i64, VecDeque<bool>>,
     input: Input,
+    fed: bool,
     /// The last frame handed out, which a replacement session decodes past.
     last_returned: Option<i64>,
     /// Frames at or before this time are dropped: they were handed out by a lost session.
@@ -464,11 +537,8 @@ pub struct VideoStream {
     /// The stream's first keyframe, where a seek cannot step back from.
     first_keyframe: Option<i64>,
     slack: MediaTime,
-    crop: Option<CropWindow>,
-    bitstream: Bitstream,
     info: Vec<StreamInfo>,
     dropped: Option<DroppedLayer>,
-    leading: LeadingPictures,
 }
 
 // ITU-T H.265 8.1.3: the first IRAP picture of a bitstream has NoRaslOutputFlag 1, and the RASL
@@ -544,25 +614,14 @@ impl VideoStream {
             reader.tracks().get(index).cloned().ok_or_else(|| {
                 DecodeError::Unsupported(format!("the file has no track {index}"))
             })?;
+        let coding = Coding::of(track.clone(), 0)?;
         let Some(video) = track.video.clone() else {
             return Err(DecodeError::Unsupported(format!(
                 "track {} is not video",
                 track.id.0
             )));
         };
-        let sequence = match video.codec {
-            VideoCodec::H264 => sequence_facts(ParameterSetCodec::H264, &video.codec_private),
-            VideoCodec::Hevc => sequence_facts(ParameterSetCodec::Hevc, &video.codec_private),
-            _ => None,
-        };
-        let crop = sequence.map(|facts| facts.crop);
-        let bitstream = Bitstream {
-            vui: sequence.map(|facts| facts.vui).unwrap_or_default(),
-            chroma_location: match video.codec {
-                VideoCodec::Av1 => av1_chroma_location(&video.codec_private),
-                _ => sequence.and_then(|facts| facts.chroma_location()),
-            },
-        };
+        let (crop, bitstream) = (coding.crop, coding.bitstream);
         let (backend, software_fallback_used) =
             open_backend(backends.as_ref(), &track, options.preference)?;
         let first_keyframe = reader.seek(track.id, i64::MIN)?;
@@ -605,6 +664,8 @@ impl VideoStream {
         }];
         Ok(Self {
             reader,
+            coding,
+            next_coding: None,
             backends,
             backend,
             options,
@@ -618,15 +679,13 @@ impl VideoStream {
             pending: None,
             submitted: HashMap::new(),
             input: Input::Open,
+            fed: false,
             last_returned: None,
             resume_after: None,
             first_keyframe,
             slack,
-            crop,
-            bitstream,
             info,
             dropped,
-            leading: LeadingPictures::of(&video),
             track,
         })
     }
@@ -862,6 +921,10 @@ impl VideoStream {
 
     /// One receive, or one packet in; `true` when a packet was read or accepted.
     fn step(&mut self) -> Result<bool, Interrupt> {
+        if self.input == Input::ReadyToJoin {
+            self.join()?;
+            return Ok(true);
+        }
         match self.backend.receive(self.input != Input::Open) {
             Ok(Poll::Frame(picture)) => {
                 if self.input == Input::Full {
@@ -874,7 +937,11 @@ impl VideoStream {
             }
             Ok(Poll::Drained) => {
                 self.reorder.drain();
-                self.input = Input::Drained;
+                self.input = if self.next_coding.is_some() {
+                    Input::ReadyToJoin
+                } else {
+                    Input::Drained
+                };
                 return Ok(false);
             }
             Ok(Poll::Pending) => {}
@@ -889,13 +956,27 @@ impl VideoStream {
             }
             Err(error) => return Err(Interrupt::Backend(error)),
         }
-        if matches!(self.input, Input::Ended | Input::Drained) {
+        if matches!(
+            self.input,
+            Input::DrainingToJoin | Input::Ended | Input::Drained
+        ) {
             return Ok(false);
         }
         let mut advanced = false;
         if self.pending.is_none() {
             if let Some(packet) = self.reader.next_packet(self.track.id)? {
-                if self.leading.skips_next(&packet) {
+                self.next_coding = self.other_coding(packet.description).transpose();
+                if self.next_coding.is_some() {
+                    self.pending = Some(packet);
+                    if self.fed {
+                        self.backend.finish_input().map_err(Interrupt::Backend)?;
+                        self.input = Input::DrainingToJoin;
+                    } else {
+                        self.input = Input::ReadyToJoin;
+                    }
+                    return Ok(true);
+                }
+                if self.coding.leading.skips_next(&packet) {
                     return Ok(true);
                 }
                 self.pending = Some(packet);
@@ -917,6 +998,7 @@ impl VideoStream {
                     .push_back(packet.hidden);
                 self.pending = None;
                 self.input = Input::Open;
+                self.fed = true;
                 advanced = true;
             }
             Ok(Submit::Busy) => self.input = Input::Full,
@@ -931,6 +1013,38 @@ impl VideoStream {
             Err(error) => return Err(Interrupt::Backend(error)),
         }
         Ok(advanced)
+    }
+
+    fn other_coding(&mut self, index: u32) -> Result<Option<Coding>, DecodeError> {
+        if index == self.coding.description {
+            return Ok(None);
+        }
+        let track = self.reader.description(self.track.id, index)?;
+        if track.video == self.coding.track.video {
+            self.coding.description = index;
+            return Ok(None);
+        }
+        Coding::of(track, index).map(Some)
+    }
+
+    fn join(&mut self) -> Result<(), Interrupt> {
+        match self.next_coding.take() {
+            Some(Ok(coding)) => self.coding = coding,
+            Some(Err(error)) => {
+                self.next_coding = Some(Err(error.clone()));
+                return Err(error.into());
+            }
+            None => {}
+        }
+        self.input = Input::Open;
+        self.open_session(self.backend.kind())
+            .map_err(Interrupt::Backend)?;
+        if let Some(packet) = &self.pending
+            && self.coding.leading.skips_next(packet)
+        {
+            self.pending = None;
+        }
+        Ok(())
     }
 
     fn hidden(&mut self, pts: i64) -> bool {
@@ -951,9 +1065,11 @@ impl VideoStream {
         self.lookahead = lookahead;
         self.passed = None;
         self.pending = None;
+        self.next_coding = None;
         self.input = Input::Open;
+        self.fed = false;
         self.recovery.reset_progress();
-        self.leading.flushed();
+        self.coding.leading.flushed();
         self.backend.flush().map_err(Interrupt::Backend)
     }
 
@@ -983,12 +1099,15 @@ impl VideoStream {
     }
 
     fn open_session(&mut self, kind: BackendKind) -> Result<(), BackendError> {
+        self.backend = Box::new(NoSession(kind));
+        self.fed = false;
+        let track = &self.coding.track;
         self.backend = if self.memory_only {
-            self.backends.open_memory(&self.track, kind)?
+            self.backends.open_memory(track, kind)?
         } else {
-            self.backends.open(&self.track, kind)?
+            self.backends.open(track, kind)?
         };
-        self.reorder = ReorderBuffer::new(reorder_depth(self.backend.as_ref(), &self.track));
+        self.reorder = ReorderBuffer::new(reorder_depth(self.backend.as_ref(), track));
         self.recovery
             .set_hardware(self.backend.kind() == BackendKind::Hardware);
         Ok(())
@@ -1028,7 +1147,7 @@ impl VideoStream {
     }
 
     fn facts(&self, picture: BackendFrame) -> StreamFrame {
-        let video = self.track.video.as_ref();
+        let video = self.coding.track.video.as_ref();
         let whole = Rect {
             x: 0,
             y: 0,
@@ -1038,7 +1157,7 @@ impl VideoStream {
         // A buffer of the SPS's coded size shows the SPS's window: some sessions report the whole
         // buffer as visible, and some apply no crop at all. A buffer of the window's size was
         // cropped already. Any other buffer (a stream whose SPS changed in band) is the session's.
-        let window = self.crop.and_then(|crop| {
+        let window = self.coding.crop.and_then(|crop| {
             let visible = crop.visible()?;
             if picture.coded == (crop.coded_width, crop.coded_height) {
                 Some(visible)
@@ -1051,7 +1170,7 @@ impl VideoStream {
         let visible = window.or(picture.visible).unwrap_or(whole);
         let chroma_location = picture
             .chroma_location
-            .or(self.bitstream.chroma_location)
+            .or(self.coding.bitstream.chroma_location)
             .unwrap_or(ChromaLocation::Unspecified);
         StreamFrame {
             facts: FrameFacts {
@@ -1060,7 +1179,7 @@ impl VideoStream {
                 orientation: video.map(|video| video.orientation).unwrap_or_default(),
                 sample_aspect_ratio: video
                     .and_then(|video| video.sample_aspect_ratio)
-                    .or(self.bitstream.vui.sample_aspect_ratio)
+                    .or(self.coding.bitstream.vui.sample_aspect_ratio)
                     .or(picture.sample_aspect_ratio)
                     .unwrap_or(SampleAspectRatio { num: 1, den: 1 }),
                 chroma_location,
@@ -1068,7 +1187,7 @@ impl VideoStream {
                     .options
                     .declared_color
                     .or_else(|| video.and_then(|video| video.color))
-                    .or(self.bitstream.vui.color)
+                    .or(self.coding.bitstream.vui.color)
                     .or(picture.color),
             },
             image: picture.image,
