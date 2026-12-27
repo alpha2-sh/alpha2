@@ -324,6 +324,13 @@ impl ExportError {
 pub struct SourceFrameCache {
     store: Store,
     passed: Passed,
+    reads: HashMap<DecodeCursorKey, CursorRead>,
+}
+
+#[derive(Clone, Copy)]
+struct CursorRead {
+    time: MediaTime,
+    backward: bool,
 }
 
 enum Store {
@@ -334,8 +341,16 @@ enum Store {
 #[derive(Default)]
 struct Passed {
     share: u64,
+    readers: PassedReaders,
     kept: Vec<KeptPassed>,
     frame_bytes: Option<u64>,
+}
+
+#[derive(Default)]
+enum PassedReaders {
+    #[default]
+    Every,
+    Backward,
 }
 
 struct KeptPassed {
@@ -364,6 +379,7 @@ impl SourceFrameCache {
         Self {
             store,
             passed: Passed::default(),
+            reads: HashMap::new(),
         }
     }
 
@@ -371,22 +387,65 @@ impl SourceFrameCache {
     /// to fit. It never goes below the last output frame's working set, so what the next frame
     /// shows again stays when memory pressure lowers the budget.
     pub fn follow(&mut self, budget: &FrameBudget, held: u64) {
-        let bytes = budget.bytes().saturating_sub(held);
+        let bytes = budget
+            .bytes()
+            .saturating_sub(held)
+            .max(self.last_working_set_bytes());
         match &mut self.store {
-            Store::Gpu(store) => {
-                store.set_video_byte_budget(bytes.max(store.last_working_set_bytes()));
-            }
-            Store::Cpu(store) => {
-                store.set_video_byte_budget(bytes.max(store.last_working_set_bytes()));
-            }
+            Store::Gpu(store) => store.set_video_byte_budget(bytes),
+            Store::Cpu(store) => store.set_video_byte_budget(bytes),
         }
     }
 
     /// Keeps up to `bytes` of the frames decoded on the way to those [`Self::fill`] asks for, and
     /// answers later needs from them; 0, the default, keeps none and drops those kept.
     pub fn keep_passed(&mut self, bytes: u64) {
+        self.passed.readers = PassedReaders::Every;
         self.passed.share = bytes;
         self.trim_passed(None, &[]);
+    }
+
+    /// As [`Self::keep_passed`], for the cursors of `needs` that read their source backward, and
+    /// nothing while none does. A cursor reads backward from the first time it is asked for an
+    /// earlier frame until it is asked for a later one.
+    pub fn keep_passed_backward(&mut self, needs: &[FrameNeed], bytes: u64) {
+        self.reads = needs
+            .iter()
+            .map(|need| {
+                let cursor = decode_cursor_key(need);
+                let time = need.media_time;
+                let backward = self
+                    .reads
+                    .get(&cursor)
+                    .is_some_and(|last| time < last.time || (time == last.time && last.backward));
+                (cursor, CursorRead { time, backward })
+            })
+            .collect();
+        let any = self.reads.values().any(|read| read.backward);
+        self.passed.readers = PassedReaders::Backward;
+        self.passed.share = if any { bytes } else { 0 };
+        self.trim_passed(None, &[]);
+    }
+
+    /// Bytes of the frames the last output frame showed.
+    #[must_use]
+    pub const fn last_working_set_bytes(&self) -> u64 {
+        match &self.store {
+            Store::Gpu(store) => store.last_working_set_bytes(),
+            Store::Cpu(store) => store.last_working_set_bytes(),
+        }
+    }
+
+    fn keeps_passed_for(&self, need: &FrameNeed) -> bool {
+        self.passed.share > 0
+            && !need.following
+            && match self.passed.readers {
+                PassedReaders::Every => true,
+                PassedReaders::Backward => self
+                    .reads
+                    .get(&decode_cursor_key(need))
+                    .is_some_and(|read| read.backward),
+            }
     }
 
     /// Bytes of the frames kept from those decoded on the way ([`Self::keep_passed`]).
@@ -814,7 +873,15 @@ pub fn export_video(
             return Ok(());
         };
         sources.release_finished(frame.time);
-        store.follow(budget, sources.held_bytes());
+        let held = sources.held_bytes();
+        store.follow(budget, held);
+        store.keep_passed_backward(
+            &frame.needs,
+            budget
+                .bytes()
+                .saturating_sub(held)
+                .saturating_sub(store.last_working_set_bytes()),
+        );
         fill(
             &mut store,
             renderer,
@@ -1013,7 +1080,7 @@ fn fill(
                 over.limit
             )))
         };
-        let keeps_passed = store.passed.share > 0 && !need.following;
+        let keeps_passed = store.keeps_passed_for(need);
         if keeps_passed && store.answer_from_passed(&key).map_err(over)? {
             continue;
         }
@@ -1332,6 +1399,39 @@ impl<F> StreamSources<F>
 where
     F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
+    fn connect(
+        &mut self,
+        cursor: &DecodeCursorKey,
+        time: MediaTime,
+        index: u64,
+    ) -> Result<(), SourceError> {
+        if self.streams.contains_key(cursor) {
+            return Ok(());
+        }
+        let entry = if let Some(parked) = self.cheapest_parked(&cursor.0, time) {
+            self.handovers += 1;
+            let mut entry = self
+                .streams
+                .remove(&parked)
+                .ok_or_else(|| SourceError::Unusable("the parked stream is gone".into()))?;
+            entry.parked = false;
+            entry
+        } else {
+            Cursor {
+                stream: self.open_stream(&cursor.0, index)?,
+                last: None,
+                reached: false,
+                same_keyframe_until: None,
+                following: None,
+                used: index,
+                memory_fallback: false,
+                parked: false,
+            }
+        };
+        self.streams.insert(cursor.clone(), entry);
+        Ok(())
+    }
+
     fn frame_with(
         &mut self,
         need: &FrameNeed,
@@ -1354,30 +1454,7 @@ where
                 .map(|frame| Some(SourceFrame::Cpu(Arc::new(frame))))
                 .map_err(SourceError::from);
         }
-        if !self.streams.contains_key(&cursor) {
-            let entry = if let Some(parked) = self.cheapest_parked(&need.source_id, need.media_time)
-            {
-                self.handovers += 1;
-                let mut entry = self
-                    .streams
-                    .remove(&parked)
-                    .ok_or_else(|| SourceError::Unusable("the parked stream is gone".into()))?;
-                entry.parked = false;
-                entry
-            } else {
-                Cursor {
-                    stream: self.open_stream(&need.source_id, index)?,
-                    last: None,
-                    reached: false,
-                    same_keyframe_until: None,
-                    following: None,
-                    used: index,
-                    memory_fallback: false,
-                    parked: false,
-                }
-            };
-            self.streams.insert(cursor.clone(), entry);
-        }
+        self.connect(&cursor, need.media_time, index)?;
         let entry = self
             .streams
             .get_mut(&cursor)
@@ -1406,7 +1483,9 @@ where
             .as_mut()
             .map(|hand_on| hand_on as &mut dyn FnMut(StreamFrame, MediaTime));
         let same_keyframe = entry.same_keyframe_until.is_some_and(|until| time <= until);
+        let deadline = time.presentation_deadline(stream.presentation_slack());
         let decoded = match entry.last.take() {
+            Some((previous, frame)) if time < previous && frame.facts.pts <= deadline => Ok(frame),
             Some((previous, frame))
                 if crate::cursor::decodes_on(previous, time)
                     || (same_keyframe && previous <= time) =>

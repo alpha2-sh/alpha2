@@ -3282,3 +3282,146 @@ fn an_export_uploads_every_video_frame_once() {
     assert_eq!(same_rate.2, 60, "control: one conversion for each frame");
     assert_eq!(held.2, 24);
 }
+
+fn reversed(frames: i64, output_rate: i64) -> Project {
+    let mut document = clips_project(&[(0, frames, 0)]).project().clone();
+    document.timeline.tracks[0].clips[0].time_map = alpha2_model::TimeMap::Reverse;
+    document.settings.frame_rate =
+        FrameRate::new(u32::try_from(output_rate).expect("small"), 1).expect("rate");
+    document
+}
+
+fn export_watched(document: Project, frames: i64, budget: u64) -> (Vec<(u64, u8)>, usize) {
+    let snapshot = EngineProject::new(document).expect("project");
+    let watched = Watched::default();
+    let mut sources = watched.sources(frames, 30, true);
+    let mut exporter = Exporter::for_project(
+        &snapshot,
+        QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut sink = Collect::default();
+    export_video(
+        &snapshot,
+        &mut exporter,
+        (ExportRenderer::Cpu(&CpuRenderer::new(2)), None),
+        &mut TextTextures::new(),
+        &mut sources,
+        &mut sink,
+        (&FrameBudget::new(budget), &CancelToken::default()),
+        &mut |_| Ok(()),
+        &mut |_, _| {},
+    )
+    .expect("export");
+    (sink.0, submitted(&watched.take_seen()).len())
+}
+
+#[test]
+fn a_reversed_clip_is_decoded_about_once_and_shows_the_same_frames() {
+    const FRAMES: i64 = 60;
+    let forward = clips_project(&[(0, FRAMES, 0)]).project().clone();
+    let (forward, forward_packets) = export_watched(forward, FRAMES, 1 << 30);
+    let (reversed, reversed_packets) = export_watched(reversed(FRAMES, 30), FRAMES, 1 << 30);
+    assert_eq!(
+        reversed
+            .iter()
+            .rev()
+            .map(|(_, luma)| *luma)
+            .collect::<Vec<_>>(),
+        forward.iter().map(|(_, luma)| *luma).collect::<Vec<_>>()
+    );
+    assert_eq!(forward_packets, 60);
+    assert!(reversed_packets <= 110, "{reversed_packets} packets");
+}
+
+#[test]
+fn a_reversed_clip_at_twice_its_rate_keeps_its_frames() {
+    const FRAMES: i64 = 60;
+    let (once, _) = export_watched(reversed(FRAMES, 30), FRAMES, 1 << 30);
+    let (twice, packets) = export_watched(reversed(FRAMES, 60), FRAMES, 1 << 30);
+    assert_eq!(twice.len(), 2 * once.len());
+    let mut shown = twice.iter().map(|(_, luma)| *luma).collect::<Vec<_>>();
+    shown.dedup();
+    assert_eq!(
+        shown,
+        once.iter().map(|(_, luma)| *luma).collect::<Vec<_>>()
+    );
+    assert!(packets <= 110, "{packets} packets");
+}
+
+#[test]
+fn a_forward_layer_beside_a_reversed_one_keeps_nothing_of_its_own() {
+    let renderer = CpuRenderer::new(1);
+    let mut sources = Watched::default().sources(120, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    let shown = |output: i64| {
+        let forward = FrameNeed {
+            clip_id: ClipId::new("forward").expect("id"),
+            ..v_need(frame_time(5 + 4 * output))
+        };
+        [v_need(frame_time(100 - output)), forward]
+    };
+    for output in 0..3 {
+        let needs = shown(output);
+        cache.keep_passed_backward(&needs, 1 << 24);
+        fill_needs(&mut cache, &renderer, &mut sources, &needs);
+    }
+    let kept = cache
+        .passed
+        .kept
+        .iter()
+        .map(|kept| kept.shown.start)
+        .collect::<Vec<_>>();
+    assert!(
+        kept.iter().any(|time| *time < frame_time(98).ticks()),
+        "{kept:?}"
+    );
+    assert!(
+        kept.iter().all(|time| *time > frame_time(80).ticks()),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn passed_frames_give_way_to_the_working_set() {
+    let renderer = CpuRenderer::new(1);
+    let mut sources = Watched::default().sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    for output in 0..2 {
+        let needs = [v_need(frame_time(50 - output))];
+        cache.keep_passed_backward(&needs, 1 << 24);
+        fill_needs(&mut cache, &renderer, &mut sources, &needs);
+    }
+    assert!(cache.passed_bytes() > 0);
+    let working_set = cache.last_working_set_bytes();
+    match &mut cache.store {
+        Store::Cpu(store) => store.set_video_byte_budget(2 * working_set),
+        Store::Gpu(_) => unreachable!("a CPU renderer"),
+    }
+    let needs = [0, 1].map(|clip| FrameNeed {
+        clip_id: ClipId::new(format!("new{clip}")).expect("id"),
+        ..v_need(frame_time(clip))
+    });
+    cache.keep_passed_backward(&needs, 1 << 24);
+    fill_needs(&mut cache, &renderer, &mut sources, &needs);
+    assert_eq!(cache.passed_bytes(), 0);
+    assert!((0..2).all(|clip| cache.holds("v", frame_time(clip).ticks())));
+}
+
+#[test]
+fn an_earlier_time_of_the_frame_answered_last_decodes_nothing() {
+    let watched = Watched::default();
+    let mut sources = watched.sources(60, 30, true);
+    let cancel = CancelToken::default();
+    let half = alpha2_time::TICKS_PER_SECOND / 60;
+    let late = MediaTime::from_ticks(frame_time(20).ticks() + half);
+    assert_eq!(answered(&mut sources, late, &cancel), Ok(20));
+    watched.take_seen();
+    assert_eq!(answered(&mut sources, frame_time(20), &cancel), Ok(20));
+    assert_eq!(watched.take_seen(), []);
+    assert_eq!(answered(&mut sources, frame_time(21), &cancel), Ok(21));
+    assert!(!watched.take_seen().contains(&Seen::Flush));
+    assert_eq!(answered(&mut sources, frame_time(19), &cancel), Ok(19));
+    assert!(watched.take_seen().contains(&Seen::Flush));
+}
