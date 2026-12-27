@@ -94,6 +94,10 @@ pub(crate) fn open(
     request: &DeviceRequest<'_>,
     import: bool,
 ) -> Result<(GpuContext, Option<GpuFrames>), GpuError> {
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    if let Some(devices) = crate::lossy::opening() {
+        return open_lossy(request, import, &devices);
+    }
     if !import {
         return Ok((request.plain()?, None));
     }
@@ -111,20 +115,45 @@ pub(crate) fn open(
     }
 }
 
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+fn open_lossy(
+    request: &DeviceRequest<'_>,
+    import: bool,
+    devices: &crate::lossy::LossyDevices,
+) -> Result<(GpuContext, Option<GpuFrames>), GpuError> {
+    #[cfg(target_os = "android")]
+    if import {
+        return android::open_by(request, |adapter, descriptor| {
+            let (opened, device, switch) =
+                alpha2_native_gpu::open_lossy_for_ahb_import(adapter, descriptor)?;
+            devices.opened(switch);
+            Ok((opened, device))
+        });
+    }
+    let _ = import;
+    let opened = request.opened(|adapter, descriptor| {
+        alpha2_gpu::lossy::open_lossy(adapter, descriptor).ok_or("no Vulkan 1.2 device")
+    })?;
+    if let Some(switch) = opened.accepted {
+        devices.opened(switch);
+    }
+    Ok((opened.context, None))
+}
+
 #[cfg(target_os = "android")]
 mod android {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use alpha2_android_media::{AndroidSurface, AndroidVideo, VideoOutput};
-    use alpha2_gpu::{GpuContext, GpuError};
+    use alpha2_gpu::{GpuContext, GpuError, OpenedDevice};
     use alpha2_host_media::video_stream::{FrameFacts, SurfaceLease};
     use alpha2_host_pipeline::export::{
         GpuSource, SurfaceImport, SurfaceImportError, prepare_gpu_planes,
     };
     use alpha2_media::YuvFormat;
     use alpha2_native_gpu::{
-        AhbImportError, AhbImporter, AhbPlanes, NativePlaneLayout, open_for_ahb_import,
+        AhbDevice, AhbImportError, AhbImporter, AhbPlanes, NativePlaneLayout, open_for_ahb_import,
     };
     use alpha2_render::{ColorPolicy, ExternalTextureLease, GpuVideoPlanes, RenderSize, Renderer};
 
@@ -133,7 +162,17 @@ mod android {
     pub(super) fn open(
         request: &DeviceRequest<'_>,
     ) -> Result<(GpuContext, Option<GpuFrames>), GpuError> {
-        let made = request.opened(open_for_ahb_import)?;
+        open_by(request, open_for_ahb_import)
+    }
+
+    pub(super) fn open_by(
+        request: &DeviceRequest<'_>,
+        open: impl FnMut(
+            &wgpu::Adapter,
+            &wgpu::DeviceDescriptor<'_>,
+        ) -> Result<(OpenedDevice, AhbDevice), AhbImportError>,
+    ) -> Result<(GpuContext, Option<GpuFrames>), GpuError> {
+        let made = request.opened(open)?;
         let gpu = made.context;
         let importer = made
             .accepted

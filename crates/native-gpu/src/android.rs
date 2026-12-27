@@ -324,6 +324,42 @@ pub fn open_for_ahb_import(
         descriptor.required_features,
         &descriptor.required_limits,
     )?;
+    adopt(adapter, descriptor, open, ten_bit)
+}
+
+/// [`open_for_ahb_import`] with the switch that loses the device.
+///
+/// # Errors
+/// As [`open_for_ahb_import`], and an adapter older than Vulkan 1.2.
+#[cfg(feature = "lossy-device")]
+#[doc(hidden)]
+pub fn open_lossy_for_ahb_import(
+    adapter: &wgpu::Adapter,
+    descriptor: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(OpenedDevice, AhbDevice, alpha2_gpu::lossy::LossSwitch), AhbImportError> {
+    let (features, limits) = (descriptor.required_features, &descriptor.required_limits);
+    let (open, ten_bit) = open_device(adapter, features, limits)?;
+    let (open, switch) = {
+        // SAFETY: the guard is only read, and dropped before the adapter is used again.
+        let hal = unsafe { adapter.as_hal::<wgpu_hal::api::Vulkan>() }
+            .filter(|hal| {
+                hal.physical_device_capabilities().properties().api_version >= vk::API_VERSION_1_2
+            })
+            .ok_or_else(|| AhbImportError::Other("the Vulkan device is older than 1.2".into()))?;
+        // SAFETY: `open` came from `hal` with these features and limits, on queue 0 of family 0.
+        unsafe { alpha2_gpu::lossy::make_lossy(&hal, open, features, limits) }
+            .map_err(|error| AhbImportError::Other(format!("wgpu-hal adoption: {error}")))?
+    };
+    let (opened, device) = adopt(adapter, descriptor, open, ten_bit)?;
+    Ok((opened, device, switch))
+}
+
+fn adopt(
+    adapter: &wgpu::Adapter,
+    descriptor: &wgpu::DeviceDescriptor<'_>,
+    open: wgpu_hal::OpenDevice<wgpu_hal::api::Vulkan>,
+    ten_bit: bool,
+) -> Result<(OpenedDevice, AhbDevice), AhbImportError> {
     let handle = open.device.raw_device().handle();
     // SAFETY: `open` was made from this adapter with exactly the descriptor's features.
     let (device, queue) = unsafe { adapter.create_device_from_hal(open, descriptor) }
