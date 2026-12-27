@@ -1313,3 +1313,96 @@ fn one_full_add_mask_and_an_unmasked_precomposition_report_nothing() {
     let (_, report) = registry.probe(&file).expect("claimed").expect("probe");
     assert_eq!(report.diagnostics, Vec::new());
 }
+
+#[cfg(feature = "lottie")]
+fn lottie_refused_for(file: Vec<u8>, reason: &str) {
+    match lottie_opened(file) {
+        Err(ExtensionError::Budget(message)) => assert!(message.contains(reason), "{message}"),
+        Err(error) => panic!("{error}"),
+        Ok(_) => panic!("opens"),
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_gradient_is_charged_for_the_stops_every_copy_takes() {
+    use super::hostile::lottie_tiny_gradient;
+    lottie_timed(lottie_tiny_gradient(8, &[1000]), (0, 0)).expect("opens");
+    for (stops, copies) in [(12_000, &[1000][..]), (10_000, &[1000, 49])] {
+        lottie_refused_for(lottie_tiny_gradient(stops, copies), "copies more than");
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_mask_path_is_charged_like_a_fill() {
+    use super::hostile::{lottie_dense_mask, lottie_dense_path};
+    lottie_timed(lottie_dense_mask(1_000), (0, 0)).expect("opens");
+    lottie_refused_for(lottie_dense_path(100_000, &[]), "paints more than");
+    lottie_refused_for(lottie_dense_mask(100_000), "paints more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_trim_is_charged_for_every_copy_of_a_repeater() {
+    use super::hostile::lottie_trimmed_path;
+    lottie_timed(lottie_trimmed_path(1_000, &[100], 1), (0, 0)).expect("opens");
+    lottie_refused_for(
+        lottie_trimmed_path(1_000, &[1000, 10], 1),
+        "copies more than",
+    );
+    lottie_refused_for(lottie_trimmed_path(2_000, &[], 1_000), "copies more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_trim_copies_the_paths_of_the_layer_before_its_list() {
+    use super::hostile::{lottie_group, lottie_zigzag};
+    let path = serde_json::json!({"ty": "sh", "ks": lottie_zigzag(10_000)});
+    let trimmed = serde_json::json!({"ty": "gr", "it": [
+        {"ty": "sh", "ks": lottie_zigzag(2)},
+        {"ty": "tm", "s": {"a": 0, "k": 0}, "e": {"a": 0, "k": 50}, "o": {"a": 0, "k": 0}},
+        {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]},
+         "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}, "o": {"a": 0, "k": 100}},
+    ]});
+    let group = |groups: usize| {
+        let mut items = vec![path.clone()];
+        items.extend(std::iter::repeat_n(trimmed.clone(), groups));
+        lottie_group(items)
+    };
+    lottie_timed(group(100), (0, 0)).expect("opens");
+    lottie_refused_for(group(500), "copies more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_path_that_nothing_paints_is_charged_for_its_evaluation() {
+    use super::hostile::lottie_unpainted_paths;
+    lottie_timed(lottie_unpainted_paths(1_000, 500), (0, 0)).expect("opens");
+    lottie_refused_for(lottie_unpainted_paths(10_000, 500), "copies more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_ellipse_is_charged_for_the_curves_its_size_takes() {
+    use super::hostile::lottie_huge_ellipse;
+    lottie_timed(lottie_huge_ellipse(1e6), (0, 0)).expect("opens");
+    lottie_refused_for(lottie_huge_ellipse(1e40), "copies more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_trim_of_an_unmeasurable_path_is_refused() {
+    use super::hostile::lottie_group;
+    let trimmed = |size: f64| {
+        lottie_group(vec![
+            serde_json::json!({"ty": "sh", "ks": {"a": 0, "k": {
+                "c": false, "v": [[0, 0], [size, size]], "i": [[0, 0], [size, 0]],
+                "o": [[size, 0], [0, 0]]}}}),
+            serde_json::json!({"ty": "tm", "s": {"a": 0, "k": 0}, "e": {"a": 0, "k": 50},
+                               "o": {"a": 0, "k": 0}}),
+        ])
+    };
+    lottie_timed(trimmed(1e6), (0, 0)).expect("opens");
+    lottie_refused_for(trimmed(1e15), "a Lottie trim measures a path larger than");
+}

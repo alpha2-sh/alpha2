@@ -96,15 +96,30 @@ fn svg_seeds() -> Seeds {
 
 #[cfg(feature = "lottie")]
 fn lottie_seeds() -> Seeds {
-    use hostile::{lottie_dense_path, lottie_image_layers, lottie_nested_precompositions};
+    use hostile::{
+        lottie_dense_mask, lottie_dense_path, lottie_huge_ellipse, lottie_image_layers,
+        lottie_nested_precompositions, lottie_tiny_gradient, lottie_trimmed_path,
+        lottie_unpainted_paths,
+    };
     vec![
+        ("dense-mask.json", lottie_dense_mask(100_000)),
         ("dense-path.json", lottie_dense_path(500_000, &[])),
         (
             "dense-repeated.json",
             lottie_dense_path(10_000, &[1000, 49]),
         ),
+        ("huge-ellipse.json", lottie_huge_ellipse(1e40)),
         ("image-layers.json", lottie_image_layers(190, 500)),
         ("nested.json", lottie_nested_precompositions(32)),
+        (
+            "tiny-gradient.json",
+            lottie_tiny_gradient(10_000, &[1000, 49]),
+        ),
+        (
+            "trimmed-path.json",
+            lottie_trimmed_path(1000, &[1000, 10], 1),
+        ),
+        ("unpainted-paths.json", lottie_unpainted_paths(10_000, 500)),
     ]
 }
 

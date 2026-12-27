@@ -741,33 +741,117 @@ pub(crate) fn lottie_transform() -> serde_json::Value {
     })
 }
 
-/// A Lottie animation of one filled path of `vertices` vertices in a 1 x 1 box, under repeaters
-/// of the given copies.
 #[cfg(feature = "lottie")]
-pub(crate) fn lottie_dense_path(vertices: usize, repeaters: &[u32]) -> Vec<u8> {
+fn lottie_repeater(copies: u32) -> serde_json::Value {
+    serde_json::json!({
+        "ty": "rp", "c": {"a": 0, "k": copies}, "o": {"a": 0, "k": 0}, "m": 1,
+        "tr": {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]},
+               "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0},
+               "so": {"a": 0, "k": 100}, "eo": {"a": 0, "k": 100}},
+    })
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_zigzag(vertices: usize) -> serde_json::Value {
     let points: Vec<[usize; 2]> = (0..vertices).map(|at| [at % 2, (at / 2) % 2]).collect();
     let zero = vec![[0, 0]; vertices];
-    let mut items = vec![
-        serde_json::json!({"ty": "sh", "ks": {"a": 0, "k": {"c": true, "v": points, "i": zero, "o": zero}}}),
-        serde_json::json!({"ty": "fl", "c": {"a": 0, "k": [1, 0, 0, 1]}, "o": {"a": 0, "k": 100}, "r": 1}),
-    ];
-    for copies in repeaters {
-        items.push(serde_json::json!({
-            "ty": "rp", "c": {"a": 0, "k": copies}, "o": {"a": 0, "k": 0}, "m": 1,
-            "tr": {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]},
-                   "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0},
-                   "so": {"a": 0, "k": 100}, "eo": {"a": 0, "k": 100}},
-        }));
-    }
+    serde_json::json!({"a": 0, "k": {"c": true, "v": points, "i": zero, "o": zero}})
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_group(mut items: Vec<serde_json::Value>) -> Vec<u8> {
     items.push(serde_json::json!({
         "ty": "tr", "p": {"a": 0, "k": [10, 10]}, "a": {"a": 0, "k": [0, 0]},
         "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}, "o": {"a": 0, "k": 100},
     }));
     let layer = serde_json::json!({
-        "ddd": 0, "ind": 1, "ty": 4, "nm": "dense", "sr": 1, "ks": lottie_transform(), "ao": 0,
+        "ddd": 0, "ind": 1, "ty": 4, "nm": "group", "sr": 1, "ks": lottie_transform(), "ao": 0,
         "shapes": [{"ty": "gr", "nm": "g", "it": items}], "ip": 0, "op": 30, "st": 0, "bm": 0,
     });
     lottie_root(&[layer], &[])
+}
+
+/// A Lottie animation of one filled path of `vertices` vertices in a 1 x 1 box, under repeaters
+/// of the given copies.
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_dense_path(vertices: usize, repeaters: &[u32]) -> Vec<u8> {
+    let mut items = vec![
+        serde_json::json!({"ty": "sh", "ks": lottie_zigzag(vertices)}),
+        serde_json::json!({"ty": "fl", "c": {"a": 0, "k": [1, 0, 0, 1]}, "o": {"a": 0, "k": 100}, "r": 1}),
+    ];
+    items.extend(repeaters.iter().copied().map(lottie_repeater));
+    lottie_group(items)
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_tiny_gradient(stops: u32, repeaters: &[u32]) -> Vec<u8> {
+    let values: Vec<f64> = (0..stops)
+        .flat_map(|at| {
+            let red = f64::from(at % 2);
+            [f64::from(at) / f64::from(stops - 1), red, 0.0, 1.0 - red]
+        })
+        .collect();
+    let mut items = vec![
+        serde_json::json!({"ty": "rc", "d": 1, "p": {"a": 0, "k": [0, 0]},
+                           "s": {"a": 0, "k": [0.01, 0.01]}, "r": {"a": 0, "k": 0}}),
+        serde_json::json!({"ty": "gf", "o": {"a": 0, "k": 100}, "r": 1, "t": 1,
+                           "s": {"a": 0, "k": [0, 0]}, "e": {"a": 0, "k": [0.01, 0]},
+                           "g": {"p": stops, "k": {"a": 0, "k": values}}}),
+    ];
+    items.extend(repeaters.iter().copied().map(lottie_repeater));
+    lottie_group(items)
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_trimmed_path(vertices: usize, repeaters: &[u32], trims: usize) -> Vec<u8> {
+    let mut items = vec![serde_json::json!({"ty": "sh", "ks": lottie_zigzag(vertices)})];
+    items.extend(repeaters.iter().copied().map(lottie_repeater));
+    let trim = serde_json::json!({"ty": "tm", "s": {"a": 0, "k": 0}, "e": {"a": 0, "k": 50},
+                                  "o": {"a": 0, "k": 0}, "m": 1});
+    items.extend(std::iter::repeat_n(trim, trims));
+    lottie_group(items)
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_unpainted_paths(vertices: usize, instances: usize) -> Vec<u8> {
+    let layers: Vec<_> = (1..=instances)
+        .map(|index| {
+            serde_json::json!({"ddd": 0, "ind": index, "ty": 0, "nm": "i", "refId": "path",
+                               "w": 100, "h": 100, "sr": 1, "ks": lottie_transform(), "ip": 0, "op": 30, "st": 0})
+        })
+        .collect();
+    let path = serde_json::json!({
+        "ddd": 0, "ind": 1, "ty": 4, "nm": "path", "sr": 1, "ks": lottie_transform(), "ao": 0,
+        "shapes": [{"ty": "sh", "ks": lottie_zigzag(vertices)}], "ip": 0, "op": 30, "st": 0, "bm": 0,
+    });
+    lottie_root(
+        &layers,
+        &[serde_json::json!({"id": "path", "layers": [path]})],
+    )
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_dense_mask(vertices: usize) -> Vec<u8> {
+    let layer = serde_json::json!({
+        "ddd": 0, "ind": 1, "ty": 4, "nm": "masked", "sr": 1, "ks": lottie_transform(), "ao": 0,
+        "hasMask": true, "masksProperties": [{
+            "mode": "a", "inv": false, "o": {"a": 0, "k": 100}, "x": {"a": 0, "k": 0},
+            "pt": lottie_zigzag(vertices),
+        }],
+        "shapes": [
+            {"ty": "rc", "d": 1, "p": {"a": 0, "k": [50, 50]}, "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}},
+            {"ty": "fl", "c": {"a": 0, "k": [1, 0, 0, 1]}, "o": {"a": 0, "k": 100}, "r": 1},
+        ],
+        "ip": 0, "op": 30, "st": 0, "bm": 0,
+    });
+    lottie_root(&[layer], &[])
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_huge_ellipse(size: f64) -> Vec<u8> {
+    lottie_group(vec![serde_json::json!({
+        "ty": "el", "d": 1, "p": {"a": 0, "k": [0, 0]}, "s": {"a": 0, "k": [size, size]},
+    })])
 }
 
 /// A Lottie animation of `comps` precomposition layers, each of `per_comp` image layers showing

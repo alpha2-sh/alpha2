@@ -32,6 +32,21 @@ pub(super) const MAX_NESTING: u64 = 64;
 /// mask, about 18 us at 1080p).
 const IMAGE_CLIP: f64 = 1.0 / 64.0;
 
+/// Most bytes of path elements and color stops velato writes for a frame.
+pub(super) const MAX_COPIED_BYTES: f64 = 268_435_456.0;
+#[expect(clippy::cast_precision_loss, reason = "a small size")]
+const ELEMENT_BYTES: f64 = size_of::<kurbo::PathEl>() as f64;
+#[expect(clippy::cast_precision_loss, reason = "a small size")]
+const STOP_BYTES: f64 = size_of::<peniko::ColorStop>() as f64;
+/// What kurbo 0.13 writes for a rounded rectangle besides its vertices.
+const UNCOUNTED_ELEMENTS: f64 = 12.0;
+/// velato 0.12 holds a trimmed path as elements, as segments, as the trimmed path and as the
+/// elements it leaves (`Batch::apply_trim`).
+const TRIM_COPIES: f64 = 4.0;
+/// The largest width plus height of a path a trim measures. Beyond about 1e15, kurbo 0.13 halves
+/// a curve 2^20 times, since its length never settles within the tolerance (`arclen_rec`).
+const MAX_TRIMMED_EXTENT: f64 = 1e9;
+
 /// What [`normalize`] found besides the rewritten document.
 pub(super) struct Normalized {
     pub(super) diagnostics: Vec<Diagnostic>,
@@ -327,6 +342,7 @@ struct Cost {
     offscreen: u64,
     /// Most offscreen layers (recursion levels) held at once.
     depth: u64,
+    elements: f64,
     paint: Paint,
 }
 
@@ -337,6 +353,7 @@ impl Cost {
             transforms: self.transforms.saturating_add(other.transforms),
             offscreen: self.offscreen.saturating_add(other.offscreen),
             depth: self.depth.max(other.depth),
+            elements: self.elements + other.elements,
             paint: self.paint.then(other.paint),
         }
     }
@@ -356,6 +373,7 @@ struct Paint {
     small: Draws,
     /// Edges and dashes, and the clips of image layers, in canvases of [`FLOOR_CANVAS`].
     geometry: f64,
+    stops: f64,
 }
 
 /// Geometry costs nothing per area, so it is kept apart and never capped at a canvas a draw.
@@ -427,6 +445,7 @@ impl Paint {
             large: self.large.then(other.large),
             small: self.small.then(other.small),
             geometry: self.geometry + other.geometry,
+            stops: self.stops + other.stops,
         }
     }
 
@@ -444,6 +463,7 @@ impl Paint {
             large: self.large.times(copies),
             small: self.small.times(copies),
             geometry: grown(self.geometry, copies),
+            stops: self.stops * copies,
         }
     }
 
@@ -472,6 +492,8 @@ struct Outline {
     count: f64,
     vertices: f64,
     length: f64,
+    elements: f64,
+    untransformed_extent: f64,
 }
 
 impl Outline {
@@ -482,6 +504,8 @@ impl Outline {
             count: 1.0,
             vertices: 4.0,
             length: 2.0 * (width + height),
+            elements: 4.0 + UNCOUNTED_ELEMENTS,
+            untransformed_extent: width + height,
         }
     }
 
@@ -490,6 +514,7 @@ impl Outline {
         Self {
             vertices,
             length,
+            elements: vertices + UNCOUNTED_ELEMENTS,
             ..self
         }
     }
@@ -506,6 +531,8 @@ impl Outline {
             count: self.count + other.count,
             vertices: self.vertices + other.vertices,
             length: self.length + other.length,
+            elements: self.elements + other.elements,
+            untransformed_extent: self.untransformed_extent.max(other.untransformed_extent),
         }
     }
 
@@ -526,6 +553,8 @@ impl Outline {
             count: each.count * copies,
             vertices: grown(each.vertices, copies),
             length: grown(each.length, copies),
+            elements: grown(each.elements, copies),
+            untransformed_extent: each.untransformed_extent,
         }
     }
 
@@ -729,6 +758,12 @@ impl Structure<'_> {
                 if let Some(mask) = mask.as_object_mut() {
                     self.easings(mask.get_mut("pt"), &format!("{path}/pt"));
                     self.scalars(mask, &["o", "x"], &path);
+                    let vertices = mask
+                        .get("pt")
+                        .map_or(0.0, |path| path_bounds(path).vertices);
+                    info.own.paint = info.own.paint.then(Paint::geometry(
+                        fill_geometry(vertices * vertices, vertices) / FLOOR_CANVAS,
+                    ));
                 }
             }
         }
@@ -768,7 +803,7 @@ impl Structure<'_> {
             }
             Some(4) => {
                 if let Some(shapes) = layer.get_mut("shapes") {
-                    let (shapes, _) = self.shapes(shapes, &format!("{path}/shapes"), false);
+                    let (shapes, _) = self.shapes(shapes, &format!("{path}/shapes"), false, 0.0);
                     if !hidden {
                         content = shapes;
                     }
@@ -779,7 +814,7 @@ impl Structure<'_> {
         info.own = Cost {
             drawn: 1_u64.saturating_add(info.masks),
             offscreen: info.masks,
-            ..Cost::default()
+            ..info.own
         }
         .then(content);
         info
@@ -787,7 +822,13 @@ impl Structure<'_> {
 
     /// Cost of a shape list (a layer's or group's) with repeats multiplied, and the bounds of its
     /// shapes, which a later style in an enclosing list also paints. Group bounds are transformed.
-    fn shapes(&mut self, shapes: &mut Value, path: &str, in_group: bool) -> (Cost, Outline) {
+    fn shapes(
+        &mut self,
+        shapes: &mut Value,
+        path: &str,
+        in_group: bool,
+        earlier_elements: f64,
+    ) -> (Cost, Outline) {
         let Some(items) = shapes.as_array_mut() else {
             return (Cost::default(), Outline::default());
         };
@@ -830,7 +871,9 @@ impl Structure<'_> {
             match kind.as_deref() {
                 Some("gr") => {
                     if let Some(group) = item.get_mut("it") {
-                        let (group, shapes) = self.shapes(group, &format!("{path}/it"), true);
+                        let earlier = earlier_elements + outline.elements;
+                        let (group, shapes) =
+                            self.shapes(group, &format!("{path}/it"), true, earlier);
                         cost = cost.then(group);
                         outline = outline.then(shapes);
                     }
@@ -842,32 +885,10 @@ impl Structure<'_> {
                     transform = Some(Scale::of(item));
                 }
                 Some("rp") => (cost, outline) = self.repeater(item, &path, cost, outline),
-                Some("sr") => {
-                    self.scalars(item, &["or", "os", "r", "pt", "ir", "is"], &path);
-                    if item.get("pt").map_or(0.0, reach) > MAX_POLYSTAR_POINTS {
-                        self.scan.fail(ExtensionError::Budget(format!(
-                            "a Lottie polystar has more than {MAX_POLYSTAR_POINTS} points (at {path})"
-                        )));
-                    }
-                    let points = item.get("pt").map_or(0.0, reach);
-                    let bounds = polystar_bounds(item);
-                    let length = std::f64::consts::PI * bounds.sides;
-                    outline = outline.then(bounds.with(2.0 * points, length));
-                    cost.drawn = cost.drawn.saturating_add(1);
-                }
-                Some("sh") => {
-                    self.easings(item.get_mut("ks"), &format!("{path}/ks"));
-                    outline =
-                        outline.then(item.get("ks").map_or_else(Outline::unknown, path_bounds));
-                    cost.drawn = cost.drawn.saturating_add(1);
-                }
-                Some("rc") => {
-                    self.scalars(item, &["r"], &path);
-                    outline = outline.then(size_bounds(item));
-                    cost.drawn = cost.drawn.saturating_add(1);
-                }
-                Some("el") => {
-                    outline = outline.then(size_bounds(item));
+                Some(kind @ ("sr" | "sh" | "rc" | "el")) => {
+                    let shape = self.geometry(item, &path, kind);
+                    outline = outline.then(shape);
+                    cost.elements += shape.elements;
                     cost.drawn = cost.drawn.saturating_add(1);
                 }
                 Some(style @ ("fl" | "st" | "gf" | "gs")) => {
@@ -876,7 +897,7 @@ impl Structure<'_> {
                     cost.paint = cost.paint.then(paint);
                     cost.drawn = cost.drawn.saturating_add(1);
                 }
-                Some("tm") => self.scalars(item, &["s", "e", "o"], &path),
+                Some("tm") => cost.elements += self.trim(item, &path, outline, earlier_elements),
                 Some("rd") => self.scalars(item, &["r"], &path),
                 Some("pb" | "tw") => self.scalars(item, &["a"], &path),
                 Some("op") => self.scalars(item, &["a", "ml"], &path),
@@ -888,6 +909,49 @@ impl Structure<'_> {
         (cost, outline.scaled(scale))
     }
 
+    fn geometry(&mut self, item: &mut Map<String, Value>, path: &str, kind: &str) -> Outline {
+        match kind {
+            "sr" => {
+                self.scalars(item, &["or", "os", "r", "pt", "ir", "is"], path);
+                let points = item.get("pt").map_or(0.0, reach);
+                if points > MAX_POLYSTAR_POINTS {
+                    self.scan.fail(ExtensionError::Budget(format!(
+                        "a Lottie polystar has more than {MAX_POLYSTAR_POINTS} points (at {path})"
+                    )));
+                }
+                let bounds = polystar_bounds(item);
+                let length = std::f64::consts::PI * bounds.sides;
+                bounds.with(2.0 * points, length)
+            }
+            "sh" => {
+                self.easings(item.get_mut("ks"), &format!("{path}/ks"));
+                item.get("ks").map_or_else(Outline::unknown, path_bounds)
+            }
+            "rc" => {
+                self.scalars(item, &["r"], path);
+                let radius = item.get("r").map_or(0.0, |radius| magnitude(radius, 0));
+                size_bounds(item, radius)
+            }
+            _ => size_bounds(item, f64::INFINITY),
+        }
+    }
+
+    fn trim(
+        &mut self,
+        item: &mut Map<String, Value>,
+        path: &str,
+        outline: Outline,
+        earlier_elements: f64,
+    ) -> f64 {
+        self.scalars(item, &["s", "e", "o"], path);
+        if outline.untransformed_extent > MAX_TRIMMED_EXTENT {
+            self.scan.fail(ExtensionError::Budget(format!(
+                "a Lottie trim measures a path larger than {MAX_TRIMMED_EXTENT} (at {path})"
+            )));
+        }
+        earlier_elements + TRIM_COPIES * outline.elements
+    }
+
     /// A fill or stroke, which paints every shape above it in its list (`outline`).
     fn style(
         &mut self,
@@ -897,12 +961,15 @@ impl Structure<'_> {
         outline: Outline,
     ) -> Paint {
         self.scalars(item, &["o", "w", "ml2", "h", "a"], path);
-        let mut weight = 1.0;
+        let (mut weight, mut held_stops) = (1.0, 0.0);
         if let Some(colors) = item.get_mut("g").and_then(Value::as_object_mut) {
             // velato reads gradient keyframes' easing as scalar handles.
             self.easings(colors.get_mut("k"), &format!("{path}/g/k"));
             let (stops, work) = gradient_stops(colors);
             weight = gradient_weight(stops);
+            #[expect(clippy::cast_precision_loss, reason = "a file holds fewer stops")]
+            let stops = stops as f64;
+            held_stops = stops;
             self.scan.gradient_work = self.scan.gradient_work.saturating_add(work);
         }
         if stroke && let Some(dashes) = item.get_mut("d").and_then(Value::as_array_mut) {
@@ -937,9 +1004,12 @@ impl Structure<'_> {
             };
             geometry += dash_geometry(count);
         }
-        Paint::draw(area / self.canvas)
-            .times(weight)
-            .then(Paint::geometry(geometry / FLOOR_CANVAS))
+        Paint {
+            stops: held_stops,
+            ..Paint::draw(area / self.canvas)
+                .times(weight)
+                .then(Paint::geometry(geometry / FLOOR_CANVAS))
+        }
     }
 
     /// A repeater multiplies what it copies, adding an offscreen layer per shape and copy when
@@ -1335,9 +1405,15 @@ fn magnitude(property: &Value, component: usize) -> f64 {
     span(property, component).map_or(f64::INFINITY, |(low, high)| low.abs().max(high.abs()))
 }
 
-fn size_bounds(item: &Map<String, Value>) -> Outline {
+fn size_bounds(item: &Map<String, Value>, radius: f64) -> Outline {
     item.get("s").map_or_else(Outline::unknown, |size| {
-        Outline::of(magnitude(size, 0), magnitude(size, 1))
+        let (width, height) = (magnitude(size, 0), magnitude(size, 1));
+        let bounds = Outline::of(width, height);
+        // kurbo 0.13 splits an ellipse into the sixth root of its larger radius in curves
+        // (`Arc::append_iter`), here at velato's tolerance of 0.1.
+        let radius = radius.min(width.max(height) / 2.0);
+        let curves = (1.1163 * radius / 0.1).powf(1.0 / 6.0).ceil();
+        bounds.with(curves.max(4.0), bounds.length)
     })
 }
 
@@ -1689,6 +1765,7 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
         transforms,
         offscreen,
         depth,
+        elements,
         paint,
     } = drawing.done(Node::Set(0));
     if drawn > MAX_DRAWN {
@@ -1710,6 +1787,12 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
     if depth > MAX_NESTING {
         return Err(ExtensionError::Budget(format!(
             "the Lottie animation's layers nest more than {MAX_NESTING} deep"
+        )));
+    }
+    if elements * ELEMENT_BYTES + paint.stops * STOP_BYTES > MAX_COPIED_BYTES {
+        return Err(ExtensionError::Budget(format!(
+            "a frame of the Lottie animation copies more than {MAX_COPIED_BYTES} bytes of paths \
+             and color stops"
         )));
     }
     if paint.canvases() > MAX_DRAWING {
