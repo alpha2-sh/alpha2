@@ -1575,7 +1575,11 @@ class CorrectionRef(TypedDict):
 
 
 class Dash(TypedDict):
-    """A dash pattern."""
+    """A dash pattern.
+
+    A pattern shorter than half a pixel, or with more than 100,000 dashes in one stroke or 200,000
+    in one picture, is drawn as an even stroke at the share of the line its dashes cover.
+    """
 
     offset: NotRequired[Animated[float]]
     """How far into the pattern the stroke starts.

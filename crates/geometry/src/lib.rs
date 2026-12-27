@@ -26,7 +26,7 @@ pub use far::{MAX_DEVICE, project_far};
 pub use hash::StableHash;
 pub use kurbo;
 pub use scene::{IRect, PaintKind, ScenePaint, SceneStop, VectorOp, VectorScene};
-pub use stroke::{StrokeStyle, stroke_outline};
+pub use stroke::{DashBudget, StrokeOutline, StrokeStyle, stroke_outline};
 pub use tree::{
     EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath, EvaluatedTransform,
     EvaluatedVertex, ItemPath, build_scene, build_scene_in, build_scene_with_items, item_paths,

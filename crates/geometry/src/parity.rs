@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use crate::raster::{RasterScratch, TILE_BYTES, TileCoverage, TileState, rasterize};
-use crate::{IRect, StableHash, StrokeStyle, shapes, stroke_outline};
+use crate::{DashBudget, IRect, StableHash, StrokeStyle, shapes, stroke_outline};
 use alpha2_model::{FillRule, LineCap, LineJoin};
 use kurbo::{Affine, BezPath, Point};
 
@@ -334,7 +334,7 @@ pub fn fill_of(draw: &Draw) -> (BezPath, FillRule) {
     match draw {
         Draw::Fill(path, rule) => (path.clone(), *rule),
         Draw::Stroke(path, style) => (
-            stroke_outline(path, style, Affine::IDENTITY),
+            stroke_outline(path, style, Affine::IDENTITY, &mut DashBudget::default()).path,
             FillRule::Nonzero,
         ),
     }

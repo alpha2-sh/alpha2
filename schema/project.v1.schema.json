@@ -2249,7 +2249,7 @@
     },
     "Dash": {
       "additionalProperties": false,
-      "description": "A dash pattern.",
+      "description": "A dash pattern.\n\nA pattern shorter than half a pixel, or with more than 100,000 dashes in one stroke or 200,000\nin one picture, is drawn as an even stroke at the share of the line its dashes cover.",
       "properties": {
         "offset": {
           "$ref": "#/$defs/Animated_float",

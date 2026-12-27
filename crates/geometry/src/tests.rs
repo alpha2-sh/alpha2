@@ -275,7 +275,13 @@ fn a_span_ending_on_a_segment_boundary_leaves_no_sliver_to_stroke() {
         dash: Vec::new(),
         dash_offset: 0.0,
     };
-    let outline = crate::stroke_outline(&piece, &style, Affine::IDENTITY);
+    let outline = crate::stroke_outline(
+        &piece,
+        &style,
+        Affine::IDENTITY,
+        &mut crate::DashBudget::default(),
+    )
+    .path;
     assert!(
         outline
             .elements()
@@ -588,7 +594,13 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
     let space = CanvasSize::new(40, 30);
     let alone = build_scene(&items, space);
     let canvas = CanvasSize::new(200, 100);
-    let moved = crate::build_scene_in(&items, space, Vec2::new(70.0, 20.0), canvas);
+    let moved = crate::build_scene_in(
+        &items,
+        space,
+        Vec2::new(70.0, 20.0),
+        canvas,
+        &mut crate::DashBudget::default(),
+    );
     assert_eq!(moved.len(), alone.ops.len());
     for (moved, alone) in moved.iter().zip(&alone.ops) {
         let (
@@ -624,7 +636,13 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
         );
     }
     // Clipped to the canvas, not the box: a scene past the canvas edge covers no more of it.
-    let past = crate::build_scene_in(&items, space, Vec2::new(190.0, 90.0), canvas);
+    let past = crate::build_scene_in(
+        &items,
+        space,
+        Vec2::new(190.0, 90.0),
+        canvas,
+        &mut crate::DashBudget::default(),
+    );
     for op in &past {
         if let VectorOp::Fill { bounds, .. } = op {
             assert!(bounds.x1 <= 200 && bounds.y1 <= 100, "{bounds:?}");
@@ -700,7 +718,13 @@ fn a_far_shape_in_a_box_covers_the_canvas_it_covers() {
     };
     for origin in [Vec2::new(70.0, 20.0), Vec2::ZERO] {
         for scale in [4_000.0, 10_000.0] {
-            let ops = crate::build_scene_in(&zoomed(scale), space, origin, canvas);
+            let ops = crate::build_scene_in(
+                &zoomed(scale),
+                space,
+                origin,
+                canvas,
+                &mut crate::DashBudget::default(),
+            );
             assert_eq!(covered(&ops), [true; 6], "box at {origin:?}, scale {scale}");
         }
     }
@@ -868,4 +892,105 @@ fn a_one_vertex_subpath_is_a_point_and_an_empty_one_is_skipped() {
     assert!((nearest.point.x - 0.2).abs() < 1e-9 && (nearest.point.y - 0.4).abs() < 1e-9);
     path.subpaths.remove(1);
     assert_eq!(nearest_point(&path, SQUARE, Point::new(0.5, 0.4)), None);
+}
+
+fn dashed_line(repeats: f64, strokes: usize) -> (Vec<EvaluatedItem>, CanvasSize) {
+    let size = CanvasSize::new(1920, 1080);
+    let line = line_path(&[(0.005, 0.5), (0.995, 0.5)], false);
+    let mut items = vec![EvaluatedItem::Geometry(EvaluatedGeometry::Path(Arc::new(
+        line,
+    )))];
+    let entry = 0.99 * 1920.0 / repeats / 16.0 / size.unit();
+    items.extend((0..strokes).map(|_| {
+        let mut item = stroke(0.002);
+        if let EvaluatedItem::Stroke { dash, .. } = &mut item {
+            *dash = vec![entry; 16];
+        }
+        item
+    }));
+    (items, size)
+}
+
+fn elements(scene: &crate::VectorScene) -> usize {
+    scene
+        .ops
+        .iter()
+        .map(|op| match op {
+            VectorOp::Fill { path, .. } => path.elements().len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn dashes_below_a_pixel_are_bounded_by_what_a_frame_shows() {
+    let (items, size) = dashed_line(16_000.0, 1);
+    let built = elements(&build_scene(&items, size));
+    assert!(built <= 100, "{built} path elements for one stroke");
+}
+
+#[test]
+fn a_scene_draws_a_bounded_number_of_dashes() {
+    let one = {
+        let (items, size) = dashed_line(125.0, 1);
+        elements(&build_scene(&items, size))
+    };
+    assert!(one >= 1_000 * 4, "1,000 dashes are {one} path elements");
+    let (items, size) = dashed_line(125.0, 300);
+    let scene = build_scene(&items, size);
+    let built = elements(&scene);
+    assert!(
+        (190 * one..=205 * one).contains(&built),
+        "300 strokes of 1,000 dashes are {built} path elements, one is {one}"
+    );
+    assert_eq!(scene.ops.len(), 300, "a stroke past the limit is drawn");
+}
+
+#[test]
+fn a_pattern_too_fine_to_draw_keeps_the_mean_coverage_of_its_dashes() {
+    let mean = |cap: LineCap, pattern: f64| {
+        let style = crate::StrokeStyle {
+            width: pattern / 6.0,
+            join: LineJoin::Miter,
+            miter_limit: 4.0,
+            cap,
+            dash: vec![pattern / 3.0, pattern * 2.0 / 3.0],
+            dash_offset: 0.0,
+        };
+        let mut line = BezPath::new();
+        line.move_to((8.0, 8.0));
+        line.line_to((248.0, 8.0));
+        let outline = crate::stroke_outline(
+            &line,
+            &style,
+            Affine::IDENTITY,
+            &mut crate::DashBudget::default(),
+        );
+        let area = kurbo::Shape::area(&outline.path).abs();
+        (
+            outline.path.elements().len(),
+            area * outline.coverage / (240.0 * style.width),
+        )
+    };
+    for cap in [LineCap::Butt, LineCap::Round, LineCap::Square] {
+        let (dashed_elements, dashed) = mean(cap, 0.6);
+        let (even_elements, even) = mean(cap, 0.4);
+        assert!(dashed_elements > 1_000 && even_elements < 100);
+        assert!(
+            (dashed - even).abs() < 0.03 && (0.3..0.6).contains(&even),
+            "{cap:?}: {dashed} dashed, {even} even"
+        );
+    }
+}
+
+#[test]
+fn an_even_stroke_takes_no_dashes_from_the_picture() {
+    let (mut items, size) = dashed_line(16_000.0, 300);
+    let (dashed, _) = dashed_line(125.0, 1);
+    items.extend(dashed.into_iter().skip(1));
+    let scene = build_scene(&items, size);
+    assert!(
+        elements(&scene) >= 1_000 * 4,
+        "the visible pattern is still dashed"
+    );
 }

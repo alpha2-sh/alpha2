@@ -398,6 +398,9 @@ How stroke segments meet at a vertex.
 
 A dash pattern.
 
+A pattern shorter than half a pixel, or with more than 100,000 dashes in one stroke or 200,000
+in one picture, is drawn as an even stroke at the share of the line its dashes cover.
+
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `offset` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How far into the pattern the stroke starts. |
