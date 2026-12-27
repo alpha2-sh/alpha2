@@ -122,7 +122,16 @@ fn two_pictures_child() {
             .lease
             .flush_submission()
             .expect("both pictures acquire");
-        gpu.submit([]);
+        gpu.submit_last(
+            [],
+            false,
+            || {
+                for source in &sources {
+                    source.lease.release_with_next_submission();
+                }
+            },
+            || (),
+        );
         drop(gate);
         for source in &sources {
             source.lease.submitted().expect("released");
@@ -226,7 +235,12 @@ fn download_child() {
         }
     });
     std::thread::sleep(Duration::from_millis(200));
-    context.gpu().submit([]);
+    context.gpu().submit_last(
+        [],
+        false,
+        || source.lease.release_with_next_submission(),
+        || (),
+    );
     drop(gate);
     source.lease.submitted().expect("released");
     let ended = downloaded.recv_timeout(Duration::from_secs(10));

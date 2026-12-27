@@ -133,6 +133,7 @@ pub(crate) mod inject {
         TicketPoll,
         TicketReset,
         Release,
+        Signal,
     }
 
     thread_local! {
@@ -154,10 +155,8 @@ pub(crate) mod inject {
     }
 
     thread_local! {
-        static COUNTDOWNS: [Cell<u32>; 4] =
-            const { [Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0)] };
-        static STATUSES: [Cell<i32>; 4] =
-            const { [Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0)] };
+        static COUNTDOWNS: [Cell<u32>; 5] = const { [const { Cell::new(0) }; 5] };
+        static STATUSES: [Cell<i32>; 5] = const { [const { Cell::new(0) }; 5] };
     }
 
     /// Fails the `nth` (1-based) next call of `hook` on this thread with a lost device.
@@ -264,6 +263,36 @@ unsafe fn ticket_poll(ticket: *const c_void, status: &mut i32) -> i32 {
     }
     // SAFETY: the caller's contract.
     unsafe { alpha2_native_gpu_vulkan_ticket_poll(ticket, status) }
+}
+
+/// Calls `alpha2_native_gpu_vulkan_signal`, or fails first where [`inject`] asks.
+///
+/// # Safety
+/// `signal.semaphore` is a live timeline of `lease.frame`'s device, and work already submitted
+/// takes it to `signal.acquired_value`.
+unsafe fn submit_signal(
+    lease: &mut LeaseAccess<'_>,
+    signal: &StagedSignal,
+    status: &mut i32,
+) -> i32 {
+    #[cfg(test)]
+    if let Some(step) = inject::fails(
+        inject::Hook::Signal,
+        crate::interop::ALPHA2_GPU_STEP_QUEUE_SUBMIT,
+        status,
+    ) {
+        return step;
+    }
+    // SAFETY: the caller's contract; the guard holds the frame's and the queue's locks.
+    unsafe {
+        alpha2_native_gpu_vulkan_signal(
+            lease.frame.access_mut(),
+            signal.semaphore,
+            signal.acquired_value,
+            signal.signal_value,
+            status,
+        )
+    }
 }
 
 /// Calls `alpha2_native_gpu_vulkan_ticket_reset`, or fails first where [`inject`] asks.
@@ -1178,7 +1207,7 @@ pub struct VulkanImportLease {
     batch: Arc<VulkanSubmissionBatch>,
     /// Taken only by the drop, which returns it to `tickets`; used only through [`Self::lock`].
     ticket: Option<PooledTicket>,
-    staged_signals: Mutex<Vec<StagedSignal>>,
+    promise: Mutex<Promise>,
     queued: AtomicBool,
     acquired: AtomicBool,
     released: AtomicBool,
@@ -1190,6 +1219,12 @@ struct StagedSignal {
     semaphore: u64,
     acquired_value: u64,
     signal_value: u64,
+}
+
+#[derive(Debug, Default)]
+struct Promise {
+    signals: Vec<StagedSignal>,
+    on_queue: bool,
 }
 
 #[derive(Default)]
@@ -1253,10 +1288,9 @@ fn flush_leases(
         }
         lease.acquired.store(true, Ordering::Release);
         access.frame.commit();
-        // SAFETY: staging records as the frame's timeline values the signals added to the
-        // renderer's next submission, which samples this frame; the layouts stay those the
-        // acquire recorded.
-        lease.stage_submission_signal(unsafe { access.frame.access_mut() })?;
+        // SAFETY: the recorded values are signalled by the last submission that samples this frame,
+        // or by the lease itself; the layouts stay those the acquire recorded.
+        lease.promise_signals(unsafe { access.frame.access_mut() })?;
         drop(access);
         #[cfg(test)]
         inject::acquired();
@@ -1302,50 +1336,51 @@ impl VulkanImportLease {
         self.retained_bytes
     }
 
-    /// Timeline signals this lease has staged on the wgpu queue: nonzero only between staging
-    /// the sampling submission and its completion. A nonzero count when the next frame starts
-    /// staging means a stale signal would ride on it.
-    #[must_use]
-    pub fn staged_signals(&self) -> usize {
-        self.staged_signals
+    fn promise(&self) -> std::sync::MutexGuard<'_, Promise> {
+        self.promise
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
     }
 
-    /// Queues this import for the next [`Self::flush_submission`], which acquires the frame and
-    /// adds its timeline signals to the sampling wgpu submission. Queuing twice is harmless.
+    /// Timeline signals this lease has staged on the wgpu queue: nonzero only between
+    /// [`Self::release_with_next_submission`] and the completion of that submission. A nonzero
+    /// count when the next frame starts staging means a stale signal would ride on it.
+    #[must_use]
+    pub fn staged_signals(&self) -> usize {
+        let promise = self.promise();
+        if promise.on_queue {
+            promise.signals.len()
+        } else {
+            0
+        }
+    }
+
+    /// Queues this import for the next [`Self::flush_submission`], which acquires the frame.
+    /// Queuing twice is harmless.
     pub fn prepare_submission(self: &Arc<Self>) {
         self.batch.enqueue(self);
     }
 
     /// Acquires every queued import of this context, one native submission per frame under that
-    /// frame's lock, and stages the signals of the sampling wgpu submission.
+    /// frame's lock, and records the timeline values its last sampling submission will signal.
     ///
-    /// No decoder of the device submits until the returned guard drops. Keep it until the sampling
-    /// submission is made, since a transfer that waits for a staged signal would stop the queue the
-    /// signal comes from.
+    /// No decoder of the device submits until the returned guard drops. Keep it until the last
+    /// sampling submission is made, since a transfer that waits for such a value would stop the
+    /// queue the signal comes from.
     ///
     /// # Errors
-    /// Returns an error if a frame cannot be locked, its acquire fails, or its signals cannot be
-    /// staged. Imports not yet acquired can be queued again for a retry.
+    /// Returns an error if a frame cannot be locked, its acquire fails, or it has no timeline.
+    /// Imports not yet acquired can be queued again for a retry.
     pub fn flush_submission(&self) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
         self.batch.flush()
     }
 
-    /// Stages the sampling submission's timeline signals and records them as the frame's values.
-    /// `access` is the frame's lock, held since the acquire.
-    fn stage_submission_signal(&self, access: &mut VulkanFrameAccess) -> Result<(), BridgeError> {
-        let mut staged = self
-            .staged_signals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn promise_signals(&self, access: &mut VulkanFrameAccess) -> Result<(), BridgeError> {
+        let mut promise = self.promise();
+        let staged = &mut promise.signals;
         if !staged.is_empty() || self.released.load(Ordering::Acquire) {
             return Ok(());
         }
-        // SAFETY: the queue was created from this context's Vulkan OpenDevice.
-        let queue = unsafe { self.gpu.queue().as_hal::<wgpu_hal::api::Vulkan>() }
-            .ok_or(BridgeError::InvalidInput("renderer queue is not Vulkan"))?;
         let descriptor = access.frame_mut();
         for index in 0..descriptor.images.len() {
             if descriptor.images[index] == 0 {
@@ -1371,10 +1406,6 @@ impl VulkanImportLease {
             }
         }
         for signal in &*staged {
-            queue.add_signal_semaphore(
-                vk::Semaphore::from_raw(signal.semaphore),
-                Some(signal.signal_value),
-            );
             for index in 0..descriptor.images.len() {
                 if descriptor.semaphores[index] == signal.semaphore {
                     descriptor.semaphore_values[index] = signal.signal_value;
@@ -1384,11 +1415,84 @@ impl VulkanImportLease {
         Ok(())
     }
 
-    /// Records that the wgpu submission sampling this import was made.
+    /// Has the next wgpu submission, the last that samples this import, signal the values that
+    /// [`Self::flush_submission`] recorded. Call it in that submission's hold of the queue lock.
+    pub fn release_with_next_submission(&self) {
+        let mut promise = self.promise();
+        if promise.on_queue || self.released.load(Ordering::Acquire) {
+            return;
+        }
+        // SAFETY: the queue belongs to the shared Vulkan device.
+        let Some(queue) = (unsafe { self.gpu.queue().as_hal::<wgpu_hal::api::Vulkan>() }) else {
+            return;
+        };
+        for signal in &promise.signals {
+            queue.add_signal_semaphore(
+                vk::Semaphore::from_raw(signal.semaphore),
+                Some(signal.signal_value),
+            );
+        }
+        promise.on_queue = !promise.signals.is_empty();
+    }
+
+    /// The driver did not take the submission of [`Self::release_with_next_submission`]: signals
+    /// the frame's values without it. Call it in the same hold of the queue lock, under the guard
+    /// of [`Self::flush_submission`].
+    pub fn submission_refused(&self) {
+        let Ok(mut access) = self.lock() else {
+            return;
+        };
+        if self.released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let promise = std::mem::take(&mut *self.promise());
+        for signal in &promise.signals {
+            self.take_off_queue(signal);
+            self.raise(&mut access, signal);
+        }
+    }
+
+    fn take_off_queue(&self, signal: &StagedSignal) -> bool {
+        // SAFETY: the queue belongs to the shared Vulkan device.
+        unsafe { self.gpu.queue().as_hal::<wgpu_hal::api::Vulkan>() }.is_some_and(|queue| {
+            queue.remove_signal_semaphore(vk::Semaphore::from_raw(signal.semaphore))
+        })
+    }
+
+    fn raise(&self, access: &mut LeaseAccess<'_>, signal: &StagedSignal) {
+        let mut status = 0;
+        // SAFETY: the guard holds the frame's and queue's locks; the semaphore is the frame's
+        // timeline, which the acquire takes to `acquired_value`.
+        if unsafe { submit_signal(access, signal, &mut status) } == 0 {
+            return;
+        }
+        // SAFETY: the shared device is always Vulkan.
+        let Some(device) = (unsafe { self.gpu.device().as_hal::<wgpu_hal::api::Vulkan>() }) else {
+            return;
+        };
+        let device = device.raw_device();
+        let semaphores = [vk::Semaphore::from_raw(signal.semaphore)];
+        let values = [signal.acquired_value];
+        let acquired = vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&values);
+        let timeout = u64::try_from(wait_timeout().as_nanos()).unwrap_or(u64::MAX);
+        // SAFETY: the frame's live timeline, which nothing else signals once its acquire has.
+        unsafe {
+            if device.wait_semaphores(&acquired, timeout).is_ok() {
+                let _ = device.signal_semaphore(
+                    &vk::SemaphoreSignalInfo::default()
+                        .semaphore(semaphores[0])
+                        .value(signal.signal_value),
+                );
+            }
+        }
+    }
+
+    /// Records that the last wgpu submission sampling this import was made.
     ///
-    /// If the frame's signals were staged on it, the frame already records its value and
-    /// layout. Otherwise the planes are returned to `FFmpeg`'s layout in a submission of their
-    /// own.
+    /// If that submission signals the frame's values, nothing is left to do. Otherwise they are
+    /// signalled, or the planes returned to `FFmpeg`'s layout, in a submission of its own.
     ///
     /// # Errors
     /// Returns an error if the frame can no longer be locked or submitted.
@@ -1396,18 +1500,21 @@ impl VulkanImportLease {
         if self.released.load(Ordering::Acquire) {
             return Ok(());
         }
-        if !self
-            .staged_signals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-        {
+        if self.promise().on_queue {
             self.released.store(true, Ordering::Release);
             return Ok(());
         }
         let mut access = self.lock()?;
         // Decided under the frame's lock, so a lease two callers reach is released once.
         if self.released.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let promise = std::mem::take(&mut *self.promise());
+        if !promise.signals.is_empty() {
+            for signal in &promise.signals {
+                self.raise(&mut access, signal);
+            }
+            self.released.store(true, Ordering::Release);
             return Ok(());
         }
         let mut status = 0;
@@ -1426,12 +1533,10 @@ impl VulkanImportLease {
 impl Drop for VulkanImportLease {
     /// Leaves the frame in a state `FFmpeg` can continue from, and returns the ticket.
     ///
-    /// An acquired lease whose sampling submission never released it still owes the frame its
-    /// signal. If the signal was staged, the frame records that value and a later decode may
-    /// already wait on it, so removing the signal alone would hang the decode queue. Under the
-    /// frame's lock (held by `FFmpeg` from reading the value to submitting its wait), an
-    /// unsubmitted signal is taken off wgpu's queue and raised by a submission of its own after
-    /// the acquire. A lease with nothing staged releases the frame from its current state.
+    /// An acquired lease that was never released still owes the frame the values it records, which
+    /// a later decode may already wait for, so it signals them itself. Signals no longer on wgpu's
+    /// queue went with a submission. A lease that promised nothing releases the frame from its
+    /// current state.
     ///
     /// The ticket goes back to the pool, which reuses it only after every fence it submitted
     /// has signalled, since an acquire may still be waiting on the decoder.
@@ -1439,47 +1544,26 @@ impl Drop for VulkanImportLease {
         let Some(pooled) = self.ticket.take() else {
             return;
         };
-        if self.acquired.load(Ordering::Acquire) && !self.released.load(Ordering::Acquire) {
-            let staged = std::mem::take(
-                self.staged_signals
-                    .get_mut()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
-            if let Ok(frame) = self.frame.lock_access() {
-                // The drop has the lease, and so its ticket, to itself.
-                let mut lease = LeaseAccess {
-                    frame,
-                    ticket: pooled.ticket,
-                };
-                if staged.is_empty() {
-                    let mut status = 0;
-                    // SAFETY: the ticket is this frame's and the guard holds its lock.
-                    if unsafe { release(&mut lease, &mut status) } == 0 {
-                        lease.frame.commit();
-                    }
-                } else {
-                    // SAFETY: the queue belongs to the shared Vulkan device.
-                    let queue = unsafe { self.gpu.queue().as_hal::<wgpu_hal::api::Vulkan>() };
-                    for signal in &staged {
-                        let unsubmitted = queue.as_ref().is_some_and(|queue| {
-                            queue.remove_signal_semaphore(vk::Semaphore::from_raw(signal.semaphore))
-                        });
-                        if unsubmitted {
-                            let mut status = 0;
-                            // SAFETY: the guard holds the frame's and queue's locks; the
-                            // semaphore is the frame's timeline, which the acquire takes to
-                            // `acquired_value`.
-                            let _ = unsafe {
-                                alpha2_native_gpu_vulkan_signal(
-                                    lease.frame.access_mut(),
-                                    signal.semaphore,
-                                    signal.acquired_value,
-                                    signal.signal_value,
-                                    &raw mut status,
-                                )
-                            };
-                        }
-                    }
+        if self.acquired.load(Ordering::Acquire)
+            && !self.released.load(Ordering::Acquire)
+            && let Ok(frame) = self.frame.lock_access()
+        {
+            // The drop has the lease, and so its ticket, to itself.
+            let mut lease = LeaseAccess {
+                frame,
+                ticket: pooled.ticket,
+            };
+            let promise = std::mem::take(&mut *self.promise());
+            if promise.signals.is_empty() {
+                let mut status = 0;
+                // SAFETY: the ticket is this frame's and the guard holds its lock.
+                if unsafe { release(&mut lease, &mut status) } == 0 {
+                    lease.frame.commit();
+                }
+            }
+            for signal in &promise.signals {
+                if !promise.on_queue || self.take_off_queue(signal) {
+                    self.raise(&mut lease, signal);
                 }
             }
         }
@@ -2149,7 +2233,7 @@ impl SharedVulkanContext {
             batch: Arc::clone(&self.submission_batch),
             tickets: Arc::clone(&self.import_tickets),
             ticket: Some(ticket),
-            staged_signals: Mutex::new(Vec::new()),
+            promise: Mutex::default(),
             queued: AtomicBool::new(false),
             acquired: AtomicBool::new(false),
             released: AtomicBool::new(false),

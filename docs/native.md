@@ -245,6 +245,14 @@ Because the runtime is LGPL, it ships no built-in software H.264 encoder. H.264 
 
 Selection order: hardware encoders, then `libx264` (source builds linked against system FFmpeg), then OpenH264. If no encoder accepts the frames, export fails with `INVALID_INPUT` explaining why and listing remedies (also reported upfront in `capabilities.encode.h264`: `available`, `gpu-only`, or `unavailable` with `reason` and `remedy`). Pinning a GPU-only encoder (`--video-encoder h264_vulkan` or `h264_d3d12va`) without its shared device fails with `GPU_OUTPUT_UNAVAILABLE`.
 
+### Hosts that share an NVIDIA GPU (Linux)
+
+When several processes use one NVIDIA GPU through Vulkan, the driver can hang the GPU as one of them encodes a smaller picture after a larger one (seen with driver 580.105.08). The kernel log then has an `NVRM: Xid` line, and the affected host answers `GPU_DEVICE_LOST` or `GPU_DEVICE_HUNG` and retires.
+
+- **What `serve` does**: before an export whose width or height is below what its GPU device has encoded with `h264_vulkan` or `hevc_vulkan`, it opens a new GPU device and releases the old one, so that one device does not encode a smaller picture after a larger one. That export starts about a second later and compiles its pipelines again. Exports with `inputPolicy: "cpu-readback"` or a pinned encoder that takes CPU frames keep the device. With `--max-running` above 1, requests that already run finish on the old device, and a second smaller export waits for them.
+- **To avoid the pattern**: run one host per GPU, or give each host one output size.
+- **After an `Xid` line**: render again whatever ran on that GPU at that time, in any process. Hardware-decoded pictures can be damaged without an error, since the driver reports those decodes as complete. Software video decode (`ALPHA2_VIDEO_DECODE=software`) does not use the GPU's decoder.
+
 ### OpenH264 (software H.264)
 
 On machines without a hardware H.264 encoder (CPU-only servers, serverless, arm64 servers, NVIDIA datacenter GPUs), install Cisco's OpenH264 binary directly from Cisco (opt-in; never redistributed by alpha2, as required by Cisco's patent license):

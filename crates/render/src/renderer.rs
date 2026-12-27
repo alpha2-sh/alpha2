@@ -367,6 +367,7 @@ struct SubmittedBuffers {
     timings: SubmitTimings,
     sequences: std::ops::Range<u64>,
     first: (web_time::Instant, crate::submission_clock::Recorded),
+    accepted: bool,
 }
 
 pub(crate) struct MeasuredSubmit {
@@ -670,7 +671,8 @@ impl Renderer {
         self.ensure_gpu_runs_work()
     }
 
-    /// Waits for every submitted NV12 pack and repack and checks that the GPU ran it.
+    /// Waits for every NV12 pack and repack submitted before this call and checks that the GPU ran
+    /// it. What another export submits meanwhile is not waited for.
     ///
     /// These submissions read nothing back, so a canary is the only proof the planes were written.
     /// Exports call this after the last frame. Safe while another thread polls the device (the
@@ -681,6 +683,7 @@ impl Renderer {
     /// when work or a mapping report does not arrive in time.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn confirm_gpu_work(&self) -> Result<(), RenderError> {
+        let later = self.submission_canaries.next();
         let deadline = web_time::Instant::now() + self.gpu_wait_timeout;
         self.gpu
             .poll(wgpu::PollType::Wait {
@@ -690,7 +693,7 @@ impl Renderer {
             .map_err(crate::error::poll_error)?;
         let settled = self.settle(&self.submission_canaries.reports, deadline, || {
             self.check_submitted_work()?;
-            Ok(self.submission_canaries.outstanding() == 0)
+            Ok(!self.submission_canaries.outstanding_before(later))
         })?;
         if settled {
             Ok(())
@@ -705,7 +708,8 @@ impl Renderer {
         self.gpu_wait_timeout
     }
 
-    /// Releases every native lease whose GPU work has finished, returning how many.
+    /// Waits for the native leases submitted before this call and releases every one whose GPU work
+    /// has finished, returning how many.
     ///
     /// A decoder surface returns only after the submission sampling it completes, so a caller out
     /// of surface budget can call this and retry. Unsubmitted work is not waited on.
@@ -715,6 +719,7 @@ impl Renderer {
     /// [`RenderError::GpuDeviceLost`] on a lost device, whose finished leases are released first.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn reclaim_external_leases(&self) -> Result<usize, RenderError> {
+        let later = self.retired_leases.next();
         let deadline = web_time::Instant::now() + self.gpu_wait_timeout;
         let finished = self
             .gpu
@@ -725,7 +730,7 @@ impl Renderer {
             .map_err(crate::error::poll_error)
             .and_then(|_| {
                 self.settle(&self.retired_leases.parks, deadline, || {
-                    Ok(self.retired_leases.awaited() == 0)
+                    Ok(!self.retired_leases.awaited_before(later))
                 })
             });
         if finished == Err(RenderError::GpuDeviceLost) {
@@ -816,7 +821,8 @@ impl Renderer {
         let mut scopes = Vec::new();
         let mut frames = Vec::new();
         let mut planners = Vec::new();
-        let mut held = Vec::new();
+        let mut holds = Vec::new();
+        let mut leases = Vec::new();
         for commands in commands {
             command_buffers.extend(
                 commands
@@ -839,13 +845,15 @@ impl Renderer {
             errors.push(commands.errors);
             scopes.push(commands.scope);
             frames.push(commands.frame);
-            held.push(commands.held);
+            holds.push(commands.held.holds);
+            leases.extend(commands.held.leases);
         }
         let watch_previous = planners
             .iter()
             .any(|planner| planner.is_frame() && planner.is_planned());
-        let submitted = self.submit_buffers(command_buffers, measure, watch_previous);
-        drop(held);
+        let submitted = self.submit_buffers(command_buffers, &leases, measure, watch_previous);
+        drop(holds);
+        drop(leases);
         self.note_frame_submissions(&planners, &submitted);
         let SubmittedBuffers {
             index,
@@ -853,6 +861,7 @@ impl Renderer {
             timings,
             sequences,
             first: (_, first),
+            accepted,
         } = submitted;
         let queue_idle = first.queue_idle;
         // Scopes close after the submit, in reverse order.
@@ -867,9 +876,13 @@ impl Renderer {
         drop(frames);
         let drain_started = measure.then(web_time::Instant::now);
         self.retired_leases.drain();
-        if let Some(kind) = caught {
+        if caught.is_some() {
             self.forget_untrusted_resources();
-            return Err(RenderError::Gpu { kind });
+        }
+        match caught {
+            Some(kind) if accepted || !self.gpu.is_lost() => return Err(RenderError::Gpu { kind }),
+            None if accepted => {}
+            _ => return Err(RenderError::GpuDeviceLost),
         }
         Ok(MeasuredSubmit {
             submission: crate::submission_clock::ClockedSubmission::new(
@@ -890,14 +903,34 @@ impl Renderer {
     fn submit_buffers(
         &self,
         buffers: Vec<(wgpu::CommandBuffer, Option<f64>, Vec<String>)>,
+        leases: &[Arc<dyn crate::ExternalTextureLease>],
         measure: bool,
         watch_previous: bool,
     ) -> SubmittedBuffers {
-        let submit = |buffers: Vec<wgpu::CommandBuffer>,
-                      predicted_ms: Option<f64>,
-                      effects: Vec<String>,
-                      watch_previous: bool| {
-            let (index, timings) = if measure {
+        let mut accepted = true;
+        let mut submit = |buffers: Vec<wgpu::CommandBuffer>,
+                          predicted_ms: Option<f64>,
+                          effects: Vec<String>,
+                          watch_previous: bool,
+                          last: bool| {
+            let (index, timings) = if last && !leases.is_empty() {
+                let submitted = self.gpu.submit_last(
+                    buffers,
+                    measure,
+                    || {
+                        for lease in leases {
+                            lease.release_with_next_submission();
+                        }
+                    },
+                    || {
+                        for lease in leases {
+                            lease.submission_refused();
+                        }
+                    },
+                );
+                accepted = submitted.accepted;
+                (submitted.index, submitted.timings)
+            } else if measure {
                 self.gpu.submit_timed(buffers)
             } else {
                 (self.gpu.submit(buffers), SubmitTimings::default())
@@ -930,6 +963,7 @@ impl Renderer {
                 predicted_ms,
                 effects,
                 watch_previous,
+                true,
             );
             return SubmittedBuffers {
                 index,
@@ -937,18 +971,21 @@ impl Renderer {
                 timings,
                 sequences: sequence..sequence + 1,
                 first,
+                accepted,
             };
         }
         let mut total = SubmitTimings::default();
         let mut last: Option<(wgpu::SubmissionIndex, u64)> = None;
         let mut earlier = Vec::new();
         let mut first = None;
-        for (buffer, predicted_ms, effects) in buffers {
+        let last_buffer = buffers.len() - 1;
+        for (position, (buffer, predicted_ms, effects)) in buffers.into_iter().enumerate() {
             let (index, timings, sequence, started) = submit(
                 vec![buffer],
                 predicted_ms,
                 effects,
                 watch_previous && first.is_none(),
+                position == last_buffer,
             );
             total.queue_lock_wait = total
                 .queue_lock_wait
@@ -965,6 +1002,7 @@ impl Renderer {
             timings: total,
             sequences: first_sequence..last_sequence + 1,
             first,
+            accepted,
         }
     }
 

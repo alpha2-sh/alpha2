@@ -38,7 +38,7 @@ The host answers each request with one response carrying its `requestId` and `ho
 - Request limits: header <= 128 MiB, `project` <= 64 MiB, attachments <= 256 MiB. No request or acknowledgement accepts attachments: a request with attachments returns `INVALID_REQUEST`, and an `extract.ack` with attachments fails its running extraction with `INVALID_REQUEST` (an ack for no running extraction is dropped).
 - Response limits: header <= 256 MiB (`MAX_RESPONSE_HEADER_BYTES`). Oversized responses fail with `RESOURCE_LIMIT` (`details`: `{ "headerBytes", "limit" }`) while the host keeps serving. Responses may carry binary attachments (such as a [`still`](#still) without `output`).
 - `--max-running <count>` (default `1`) sets concurrent request threads sharing one GPU device; responses arrive in completion order. Higher counts do not divide budgets or codec threads (the renderer result cache sums running budgets), and GPU timing counters (`gpuSubmissions`, `gpuRenderMsPerFrame`, `gpuPackMsPerFrame`, `pipelineCompileMs`) span concurrent GPU work.
-- Concurrent requests leave the renderer cache and pools intact; once the last running request ends, the host releases them. Requests past `--max-running` wait. A request whose runtime effect `id`@`version` or effect resource ID conflicts with a running request waits until that request ends or the waiting request is cancelled (`CANCELLED`, also when the host terminates or retires); identical definitions are shared. The export memory watchdog stops the newest export first.
+- Concurrent requests leave the renderer cache and pools intact; once the last running request ends, the host releases them. Requests past `--max-running` wait. A smaller export can also wait for the running requests on [a shared NVIDIA GPU](native.md#hosts-that-share-an-nvidia-gpu-linux). A request whose runtime effect `id`@`version` or effect resource ID conflicts with a running request waits until that request ends or the waiting request is cancelled (`CANCELLED`, also when the host terminates or retires); identical definitions are shared. The export memory watchdog stops the newest export first.
 
 ### Progress, stalls, fatal errors, and exit codes
 
@@ -69,7 +69,7 @@ After each request, the host checks its soft limits configured by `serve` flags 
 | Reason | Flag | Default | Drains when |
 | --- | --- | --- | --- |
 | `memory` | `--max-memory-share <fraction>` | `0.5` | Footprint (`RssAnon + RssShmem` on Linux, physical footprint on macOS, private bytes on Windows) exceeds this share of usable memory (minimum of cgroup/job limit and physical RAM) |
-| `memory-growth` | `--max-memory-growth <bytes>` | 1 GiB | Footprint grows by more than this above baseline (captured at first idle response, and recaptured at first idle response after renderer initialization) |
+| `memory-growth` | `--max-memory-growth <bytes>` | 1 GiB | Footprint grows by more than this above baseline (captured at first idle response, and recaptured at first idle response after the first renderer initialization) |
 | `requests` | `--max-requests <count>` | `100000` | Answered request count reaches this limit |
 | `handles` | `--max-handles <count>` | `4096` (capped at half the open-file limit on Linux/macOS) | Open file descriptors (Linux/macOS) or kernel handles (Windows) exceed this limit |
 | `degraded` | none | | Process lost a capability a fresh host would have (e.g., disabled hardware encoder, or abandoned render cache directory); named in `details.degradations` |

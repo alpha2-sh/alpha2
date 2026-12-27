@@ -72,9 +72,17 @@ pub struct HostDevice {
     pub(crate) registrations: crate::registrations::Registrations,
     plugin_gpu: alpha2_host_plugins::GpuProbe,
     plugin_worker_pool: alpha2_host_plugins::WorkerPool,
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    vulkan_encoded: std::sync::Mutex<Option<crate::smaller_export::LargestEncoded>>,
     /// Blocks this device's drop forever when a test asks, as on a device that never goes idle.
     #[cfg(test)]
     _drop_stall: crate::teardown::injected::DropStall,
+}
+
+#[derive(Clone)]
+pub(crate) struct PluginState {
+    gpu: alpha2_host_plugins::GpuProbe,
+    pub(crate) workers: alpha2_host_plugins::WorkerPool,
 }
 
 fn default_plugin_gpu_probe() -> alpha2_host_plugins::GpuProbe {
@@ -103,6 +111,36 @@ impl HostDevice {
     #[must_use]
     pub fn plugin_worker_pool(&self) -> alpha2_host_plugins::WorkerPool {
         self.plugin_worker_pool.clone()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    pub(crate) fn plugins(&self) -> PluginState {
+        PluginState {
+            gpu: self.plugin_gpu_probe(),
+            workers: self.plugin_worker_pool(),
+        }
+    }
+
+    pub(crate) fn adopt_plugins(&mut self, plugins: PluginState) {
+        self.plugin_gpu = plugins.gpu;
+        self.plugin_worker_pool = plugins.workers;
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    pub(crate) fn vulkan_encoded(&self) -> Option<crate::smaller_export::LargestEncoded> {
+        *self
+            .vulkan_encoded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    pub(crate) fn note_vulkan_encoded(&self, encoded: crate::smaller_export::LargestEncoded) {
+        let mut largest = self
+            .vulkan_encoded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *largest = Some(encoded.and(*largest));
     }
 
     /// Stops and reaps every idle native plugin worker held by this device.
@@ -263,6 +301,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 
@@ -291,6 +331,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 
@@ -319,6 +361,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 
@@ -347,6 +391,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 
@@ -388,6 +434,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu,
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 

@@ -352,6 +352,14 @@ impl Host {
                 }
             })?;
         let encoder_open = open_started.elapsed();
+        #[cfg(target_os = "linux")]
+        if let Some(shared) = &self.shared_vulkan {
+            self.note_vulkan_encoded(crate::smaller_export::LargestEncoded {
+                vendor: shared.gpu().adapter().get_info().vendor,
+                width: size.width,
+                height: size.height,
+            });
+        }
         let gpu_selection = session.selection().clone();
         self.failure.note(
             "videoPipeline",
