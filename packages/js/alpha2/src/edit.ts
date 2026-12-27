@@ -1347,8 +1347,7 @@ function pulledOnto(track: Track): {
 
 /** Moves a clip to start at `to`. Refused while in a transition. */
 export function move(project: Project, clipId: string, to: number): EditResult {
-  const moved = relocate(project, { clip: clipId, to });
-  return moved.ok ? finish(moved.project) : moved;
+  return moveClips(project, [{ clip: clipId, to }]);
 }
 
 /**
@@ -1361,8 +1360,7 @@ export function moveToTrack(
   trackId: string,
   to?: number,
 ): EditResult {
-  const moved = relocate(project, { clip: clipId, track: trackId, to });
-  return moved.ok ? finish(moved.project) : moved;
+  return moveClips(project, [{ clip: clipId, track: trackId, to }]);
 }
 
 export interface ClipMove {
@@ -1381,74 +1379,64 @@ export function moveClips(
   project: Project,
   moves: readonly ClipMove[],
 ): EditResult {
-  const moved = new Set<string>();
-  let edited = project;
-  for (const entry of moves) {
-    if (moved.has(entry.clip)) {
-      return failure("duplicate_id", `clip ${entry.clip} is moved twice`);
-    }
-    moved.add(entry.clip);
-    const result = relocate(edited, entry);
-    if (!result.ok) return result;
-    edited = result.project;
+  const { tracks } = project.timeline;
+  const targets = new Map(tracks.map((track) => [track.id, track]));
+  const kinds = new Map(project.sources.map(({ id, kind }) => [id, kind]));
+  const places = new Map<string, { track: Track; clip: Clip }>();
+  const joined = new Set<string>();
+  for (const track of tracks) {
+    for (const clip of track.clips ?? [])
+      if (!places.has(clip.id)) places.set(clip.id, { track, clip });
+    for (const { from_clip, to_clip } of track.transitions ?? [])
+      joined.add(from_clip).add(to_clip);
   }
-  return finish(edited);
-}
-
-/** Moves one clip without validating the whole project. */
-function relocate(
-  project: Project,
-  { clip: clipId, to, track: trackId }: ClipMove,
-):
-  | { readonly ok: true; readonly project: Project }
-  | { readonly ok: false; readonly error: EditError } {
-  const time = notTicks(to, "the move target");
-  if (time) return time;
-  const found = locate(project, clipId);
-  if (!found.ok) return found;
-  const { track, clip } = found;
-  if (transitionsOf(track, clipId).length > 0) {
-    return failure("in_transition", `clip ${clipId} is in a transition`);
+  const moved = new Map<string, Clip>();
+  const left = new Set<string>();
+  const arrivals = new Map<string, Clip[]>();
+  for (const { clip: clipId, to, track: trackId } of moves) {
+    if (moved.has(clipId))
+      return failure("duplicate_id", `clip ${clipId} is moved twice`);
+    const time = notTicks(to, "the move target");
+    if (time) return time;
+    const place = places.get(clipId);
+    if (!place) return failure("unknown_clip", `no clip ${clipId}`);
+    if (joined.has(clipId))
+      return failure("in_transition", `clip ${clipId} is in a transition`);
+    const { track, clip } = place;
+    const start = clip.timeline_range.start;
+    const shifted = shiftClip(clip, (to ?? start) - start);
+    moved.set(clipId, shifted);
+    if (trackId === undefined || trackId === track.id) continue;
+    const target = targets.get(trackId);
+    if (!target) return failure("unknown_track", `no track ${trackId}`);
+    const sound = kinds.get(clip.source_id) === "audio";
+    if (target.kind === "caption" || (target.kind === "audio") !== sound)
+      return failure(
+        "incompatible_track",
+        `clip ${clipId} cannot sit on ${target.kind} track ${trackId}`,
+      );
+    left.add(clipId);
+    const arriving = arrivals.get(trackId) ?? [];
+    arriving.push(shifted);
+    arrivals.set(trackId, arriving);
   }
-  const moved = shiftClip(
-    clip,
-    (to ?? clip.timeline_range.start) - clip.timeline_range.start,
-  );
-  if (trackId === undefined || trackId === track.id) {
-    return { ok: true, project: replaceClip(project, track, moved) };
-  }
-  const target = project.timeline.tracks.find(
-    (candidate) => candidate.id === trackId,
-  );
-  if (target === undefined) {
-    return failure("unknown_track", `no track ${trackId}`);
-  }
-  const source = project.sources.find(
-    (candidate) => candidate.id === clip.source_id,
-  );
-  const audioSource = source?.kind === "audio";
-  if (target.kind === "caption" || (target.kind === "audio") !== audioSource) {
-    return failure(
-      "incompatible_track",
-      `clip ${clipId} cannot sit on ${target.kind} track ${trackId}`,
-    );
-  }
-  const tracks = project.timeline.tracks.map((candidate) => {
-    if (candidate.id === track.id) {
-      return {
-        ...candidate,
-        clips: (candidate.clips ?? []).filter((other) => other.id !== clipId),
-      };
-    }
-    if (candidate.id === trackId) {
-      return { ...candidate, clips: [...(candidate.clips ?? []), moved] };
-    }
-    return candidate;
+  return finish({
+    ...project,
+    timeline: {
+      ...project.timeline,
+      tracks: tracks.map((track) => {
+        const clips = track.clips ?? [];
+        const arriving = arrivals.get(track.id) ?? [];
+        if (!arriving.length && !clips.some((c) => moved.has(c.id)))
+          return track;
+        const stay = clips.filter((c) => !left.has(c.id));
+        return {
+          ...track,
+          clips: [...stay.map((c) => moved.get(c.id) ?? c), ...arriving],
+        };
+      }),
+    },
   });
-  return {
-    ok: true,
-    project: { ...project, timeline: { ...project.timeline, tracks } },
-  };
 }
 
 type Located =

@@ -1870,3 +1870,141 @@ test("an end trim that opens time under content of its own track is refused", ()
   assert.equal(alone.ok, true, JSON.stringify(alone.error));
   assert.equal(rangeOf(alone.project, "V").start, 260_000);
 });
+
+function visited(run) {
+  const names = [
+    "find",
+    "filter",
+    "map",
+    "some",
+    "every",
+    "flatMap",
+    "forEach",
+  ];
+  const kept = names.map((name) => Array.prototype[name]);
+  let steps = 0;
+  names.forEach((name, i) => {
+    Array.prototype[name] = function (callback, ...rest) {
+      return kept[i].call(
+        this,
+        function (...args) {
+          steps += 1;
+          return callback.apply(this, args);
+        },
+        ...rest,
+      );
+    };
+  });
+  try {
+    run();
+  } finally {
+    for (let i = 0; i < names.length; i += 1)
+      Array.prototype[names[i]] = kept[i];
+  }
+  return steps;
+}
+
+test("moving many clips together visits each clip a few times", () => {
+  const S = 120_000;
+  const steps = (count, selected) => {
+    const { project } = corpus.find((entry) => entry.name === "move-a-clip");
+    const cuts = {
+      ...project,
+      timeline: {
+        tracks: [
+          {
+            ...project.timeline.tracks[0],
+            transitions: [],
+            clips: Array.from({ length: count }, (_, i) => ({
+              ...project.timeline.tracks[0].clips[0],
+              id: `c${i}`,
+              timeline_range: { start: i * S, end: (i + 1) * S },
+            })),
+          },
+        ],
+      },
+    };
+    const moves = Array.from({ length: selected }, (_, k) => ({
+      clip: `c${count - selected + k}`,
+      to: (count - selected + k) * S + 100,
+    }));
+    return visited(() =>
+      edit.deferValidation(() => {
+        const result = edit.moveClips(cuts, moves);
+        assert.equal(result.ok, true, JSON.stringify(result.error));
+        assert.equal(
+          result.project.timeline.tracks[0].clips.at(-1).timeline_range.start,
+          (count - 1) * S + 100,
+        );
+      }),
+    );
+  };
+  const one = steps(1000, 1);
+  assert.ok(one < 5 * 1000, `control: moving one clip takes ${one} steps`);
+  const half = steps(1000, 500);
+  const doubled = steps(2000, 1000);
+  assert.ok(
+    doubled < 3 * half,
+    `500 of 1000 clips take ${half} steps, 1000 of 2000 take ${doubled}`,
+  );
+  assert.ok(half < 20 * 1000, `500 of 1000 clips take ${half} steps`);
+});
+
+test("a batch of moves refuses each move with the answer a single one gets", () => {
+  const project = faded();
+  project.timeline.tracks.push({
+    id: "words",
+    name: "Words",
+    kind: "caption",
+    captions: { cues: [] },
+  });
+  const joined = accepted(
+    edit.addTransition(project, "a", "b", second / 2, fade),
+  );
+  const other = { clip: "c", to: 10 * second };
+  for (const [entry, code, message] of [
+    [{ clip: "t", to: 0.5 }, "invalid_time", /the move target 0.5/],
+    [{ clip: "none", to: 0.5 }, "invalid_time", /the move target 0.5/],
+    [{ clip: "none", to: 0 }, "unknown_clip", /no clip none/],
+    [{ clip: "a", to: 0 }, "in_transition", /clip a is in a transition/],
+    [{ clip: "t", track: "no" }, "unknown_track", /no track no/],
+    [
+      { clip: "t", track: "words" },
+      "incompatible_track",
+      /clip t cannot sit on caption track words/,
+    ],
+    [
+      { clip: "t", track: "sound" },
+      "incompatible_track",
+      /clip t cannot sit on audio track sound/,
+    ],
+    [
+      { clip: "m1", track: "over" },
+      "incompatible_track",
+      /clip m1 cannot sit on video track over/,
+    ],
+    [{ clip: "t", to: -1 }, "invalid_result", /timeline/],
+  ]) {
+    const single = entry.track
+      ? moveToTrack(joined, entry.clip, entry.track, entry.to)
+      : move(joined, entry.clip, entry.to);
+    const batch = edit.moveClips(joined, [other, entry]);
+    assert.equal(single.error?.code, code);
+    assert.match(single.error.message, message);
+    assert.equal(batch.error?.code, code);
+    assert.equal(batch.error.message, single.error.message);
+  }
+  const arrived = accepted(
+    edit.moveClips(project, [
+      { clip: "c", track: "over", to: 6 * second },
+      { clip: "a", track: "over" },
+      { clip: "b", track: "main", to: 0 },
+    ]),
+  );
+  assert.deepEqual(spans(arrived, "over"), [
+    ["t", 3, 5],
+    ["c", 6, 8],
+    ["a", 0, 2],
+  ]);
+  assert.deepEqual(spans(arrived, "main"), [["b", 0, 2]]);
+});
