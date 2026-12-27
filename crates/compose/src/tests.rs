@@ -3905,3 +3905,142 @@ fn joined_pictures_compile_in_time_linear_in_their_count() {
         |spec| compile_json(spec, "{}", &[]).expect("compiles"),
     );
 }
+
+fn seconds_the_matted_picture_shows(compiled: &Value) -> (f64, f64) {
+    let clip = visual_clips(compiled)
+        .into_iter()
+        .find(|clip| !clip["matte"].is_null())
+        .expect("a matted clip");
+    let range = |side: &str| clip["timeline_range"][side].as_i64().expect("ticks");
+    let project = &compiled["project"];
+    let source = project["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["id"] == clip["source_id"])
+        .expect("its source");
+    let opacity = project["compositions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|composition| composition["id"] == source["composition"])
+        .and_then(|composition| {
+            composition["nodes"]
+                .as_array()?
+                .iter()
+                .find(|node| node["op"]["type"] == "transform")
+                .map(|node| node["op"]["transform"]["opacity"].clone())
+        })
+        .map(|opacity| {
+            serde_json::from_value::<alpha2_model::Animated<f32>>(opacity).expect("an opacity")
+        });
+    let shown = (0..=20_i64)
+        .map(|half| half * SECOND / 2)
+        .filter(|time| (range("start")..range("end")).contains(time))
+        .filter(|time| {
+            opacity.as_ref().is_none_or(|opacity| {
+                alpha2_eval::sample_scalar(
+                    opacity,
+                    alpha2_time::MediaTime::from_ticks(time - range("start")),
+                    &alpha2_eval::SampleContext::NONE,
+                ) > 0.0
+            })
+        })
+        .collect::<Vec<_>>();
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = |ticks: i64| ticks as f64 / SECOND as f64;
+    (
+        seconds(*shown.first().expect("it shows")),
+        seconds(*shown.last().expect("it shows")) + 0.5,
+    )
+}
+
+#[test]
+fn the_content_of_a_mask_keeps_its_own_start_and_length() {
+    let red = json!({"type": "color", "color": "#ff0000", "at": 1, "duration": 2});
+    let two = json!({"type": "stack", "at": 1, "duration": 2, "children": [
+        {"type": "color", "color": "#00ff00"}, {"type": "color", "color": "#ff0000"}]});
+    let mask = |content: &Value| {
+        seconds_the_matted_picture_shows(&compile(&json!({"duration": 4, "body": {"type": "mask",
+            "shapes": [{"shape": "ellipse"}], "content": content}})))
+    };
+    assert_eq!(mask(&two), (1.0, 3.0), "two pictures, drawn as one first");
+    assert_eq!(mask(&red), (1.0, 3.0), "one picture");
+}
+
+#[test]
+fn a_rounded_place_in_a_box_starts_once() {
+    let two = json!({"type": "stack", "at": 1, "children": [
+        {"type": "color", "color": "#00ff00"}, {"type": "color", "color": "#ff0000"}]});
+    let compiled = compile(&json!({"duration": 4, "body": {"type": "box", "children": [
+        {"box": {"width": "300px", "height": "300px", "border_radius": "16px"}, "node": two}]}}));
+    assert_eq!(seconds_the_matted_picture_shows(&compiled), (1.0, 4.0));
+}
+
+#[test]
+fn every_place_a_node_can_stand_in_applies_its_start() {
+    let red = json!({"type": "color", "color": "#ff0000", "at": 1, "duration": 1});
+    let green = json!({"type": "color", "color": "#00ff00"});
+    let over = |body: &Value| json!({"duration": 3, "body": body});
+    let clip_range = |clip: &Value| {
+        [
+            &clip["timeline_range"]["start"],
+            &clip["timeline_range"]["end"],
+        ]
+        .map(|ticks| ticks.as_i64().expect("ticks") / SECOND)
+    };
+    let red_clip = |spec: &Value| {
+        let compiled = compile(spec);
+        let red_source = compiled["project"]["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["generator"]["paint"]["color"]["red"] == 1.0)
+            .expect("the red color")
+            .clone();
+        let clip = visual_clips(&compiled)
+            .into_iter()
+            .find(|clip| clip["source_id"] == red_source["id"])
+            .expect("the red clip");
+        clip_range(&clip)
+    };
+    let shown = [1, 2];
+    let stack = json!({"type": "stack", "children": [green, red]});
+    assert_eq!(red_clip(&over(&stack)), shown, "control: a stack");
+    assert_eq!(red_clip(&over(&red)), shown, "the body");
+    assert_eq!(red_clip(&json!({"body": red})), shown, "the body alone");
+    let overlaid = json!({"duration": 3, "body": green, "overlays": [red]});
+    assert_eq!(red_clip(&overlaid), shown, "an overlay");
+    let matte = json!({"type": "matte", "content": green, "by": red});
+    assert_eq!(red_clip(&over(&matte)), shown, "a matte's `by`");
+
+    let adjusted = compile(&over(&json!({"type": "stack", "children": [green,
+        {"type": "mask", "shapes": [{"shape": "ellipse"}], "content":
+            {"type": "adjustment", "at": 1, "duration": 1,
+             "effects": [{"effect": "gaussian-blur", "radius": 0.01}]}}]})));
+    let adjustment = visual_clips(&adjusted)
+        .into_iter()
+        .find(|clip| !clip["composition"].is_null())
+        .expect("the adjustment");
+    assert_eq!(clip_range(&adjustment), shown, "a masked adjustment");
+
+    let effect = compile(&over(&json!({"type": "group", "children": [green],
+        "effects": [{"effect": "displacement-map", "map": red}]})));
+    let opacity = effect["project"]["compositions"][0]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .filter(|node| node["op"]["type"] == "transform")
+        .map(|node| node["op"]["transform"]["opacity"].clone())
+        .find(|opacity| opacity["mode"] == "keyframes")
+        .expect("the map shows for a part of the group");
+    let opacity = serde_json::from_value::<alpha2_model::Animated<f32>>(opacity).expect("opacity");
+    let visible = [0.5, 1.5, 2.5].map(|seconds| {
+        alpha2_eval::sample_scalar(
+            &opacity,
+            alpha2_time::MediaTime::from_ticks(crate::lower::seconds_to_ticks(seconds)),
+            &alpha2_eval::SampleContext::NONE,
+        ) > 0.0
+    });
+    assert_eq!(visible, [false, true, false], "an effect's image input");
+}

@@ -172,7 +172,7 @@ export interface ComposeSpec {
    */
   readonly compose_version?: 1;
   /**
-   * The video's length in seconds. Default: the body's.
+   * The video's length in seconds. Default: to the end of the body.
    */
   readonly duration?: number | null;
   /**
@@ -3299,7 +3299,7 @@ export type Node =
        */
       readonly content: Node;
       /**
-       * Length in seconds. Default: the content's.
+       * Length in seconds. Default: to the end of the content.
        */
       readonly duration?: number | null;
       /**
@@ -3333,7 +3333,7 @@ export type Node =
        */
       readonly content: Node;
       /**
-       * Length in seconds. Default: the content's.
+       * Length in seconds. Default: to the end of the content.
        */
       readonly duration?: number | null;
       /**

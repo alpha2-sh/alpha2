@@ -464,8 +464,6 @@ impl Context<'_> {
             Prim::Coverage(Box::new(CoveragePrim {
                 head: Head {
                     path: place.path.clone(),
-                    at: place.prim.head().at,
-                    duration: place.prim.head().duration,
                     ..Head::default()
                 },
                 inset: [0.0; 4],

@@ -2278,7 +2278,7 @@ class NodeMatte(TypedDict):
     content: Node
     """What is shown."""
     duration: NotRequired[float | None]
-    """Length in seconds. Default: the content's."""
+    """Length in seconds. Default: to the end of the content."""
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset | None]
@@ -2298,7 +2298,7 @@ class NodeMask(TypedDict):
     content: Node
     """What is shown."""
     duration: NotRequired[float | None]
-    """Length in seconds. Default: the content's."""
+    """Length in seconds. Default: to the end of the content."""
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset | None]

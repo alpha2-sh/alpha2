@@ -10248,7 +10248,7 @@
               "description": "What is shown."
             },
             "duration": {
-              "description": "Length in seconds. Default: the content's.",
+              "description": "Length in seconds. Default: to the end of the content.",
               "format": "double",
               "type": [
                 "number",
@@ -10317,7 +10317,7 @@
               "description": "What is shown."
             },
             "duration": {
-              "description": "Length in seconds. Default: the content's.",
+              "description": "Length in seconds. Default: to the end of the content.",
               "format": "double",
               "type": [
                 "number",
@@ -12699,7 +12699,7 @@
       "type": "integer"
     },
     "duration": {
-      "description": "The video's length in seconds. Default: the body's.",
+      "description": "The video's length in seconds. Default: to the end of the body.",
       "format": "double",
       "type": [
         "number",

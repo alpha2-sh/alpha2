@@ -190,21 +190,13 @@ impl Context<'_> {
             ..slot.clone()
         };
         if let Prim::Adjustment(adjustment) = &coverage.content {
-            let Coverage::Mask(shapes) = &coverage.by else {
-                return Err(ComposeError::new(path, ADJUSTMENT_TAKES_NO_MATTE));
-            };
-            let whole = range(inner.start, inner.start + inner.len);
-            let masks = self.placed_masks(shapes, rect, whole, path)?;
-            let mut inner = inner;
-            inner.owners.extend(adjustment.head.id.clone());
-            self.resolve_motion(&adjustment.head, &mut inner);
-            self.here.push(adjustment.head.path.clone());
-            let emitted = self.emit_adjustment(adjustment, &inner, masks, out);
-            self.here.pop();
-            return emitted;
+            return self.emit_masked_adjustment(coverage, adjustment, &inner, out);
         }
+        let Some(placed) = self.place(&coverage.content, &inner, "its parent")? else {
+            return Ok(());
+        };
         let mut content = Lanes::default();
-        self.emit(&coverage.content, &inner, &mut content)?;
+        self.emit(&coverage.content, &placed, &mut content)?;
         if !Self::takes_one_matte(&content, path)? {
             content = self.isolate(&coverage.content, &inner)?;
         }
@@ -224,8 +216,12 @@ impl Context<'_> {
         };
         let (matte, mode) = match &coverage.by {
             Coverage::Matte { by, mode } => {
+                let Some(placed) = self.place(by, &still, "its parent")? else {
+                    self.move_sound(&content, 0, out);
+                    return Ok(());
+                };
                 let mut lanes = Lanes::default();
-                self.emit(by, &still, &mut lanes)?;
+                self.emit(by, &placed, &mut lanes)?;
                 if !Self::one_picture(&lanes) {
                     lanes = self.isolate(by, &still)?;
                 }
@@ -284,6 +280,30 @@ impl Context<'_> {
         }
         out.stack(content);
         Ok(())
+    }
+
+    fn emit_masked_adjustment(
+        &mut self,
+        coverage: &CoveragePrim,
+        adjustment: &AdjustmentPrim,
+        slot: &Slot,
+        out: &mut Lanes,
+    ) -> Result<(), ComposeError> {
+        let path = &coverage.head.path;
+        let Coverage::Mask(shapes) = &coverage.by else {
+            return Err(ComposeError::new(path, ADJUSTMENT_TAKES_NO_MATTE));
+        };
+        let whole = range(slot.start, slot.start + slot.len);
+        let masks = self.placed_masks(shapes, slot.rect, whole, path)?;
+        let Some(mut placed) = self.place(&coverage.content, slot, "its parent")? else {
+            return Ok(());
+        };
+        placed.owners.extend(adjustment.head.id.clone());
+        self.resolve_motion(&adjustment.head, &mut placed);
+        self.here.push(adjustment.head.path.clone());
+        let emitted = self.emit_adjustment(adjustment, &placed, masks, out);
+        self.here.pop();
+        emitted
     }
 
     fn placed_masks(
@@ -703,7 +723,9 @@ impl Context<'_> {
                 delay: 0,
             };
             let mut lanes = Lanes::default();
-            self.emit(prim, &slot, &mut lanes)?;
+            if let Some(placed) = self.place(prim, &slot, "its parent")? {
+                self.emit(prim, &placed, &mut lanes)?;
+            }
             let picture =
                 self.group_picture(graph, &lanes, len, &format!("{}.{name}", effect.path))?;
             inputs.insert(name.clone(), Some(picture));

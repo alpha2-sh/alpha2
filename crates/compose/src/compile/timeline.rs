@@ -47,7 +47,7 @@ impl Context<'_> {
             Prim::Adjustment(_) => {
                 Length::Flexible(crate::lower::seconds_to_ticks(self.theme.text_seconds))
             }
-            Prim::Coverage(coverage) => self.length(&coverage.content)?,
+            Prim::Coverage(coverage) => self.end_in_parent(&coverage.content)?,
             Prim::Box(node) => self.stack_length(&StackPrim {
                 head: Head::default(),
                 children: box_prims(&node.tree),
@@ -85,14 +85,22 @@ impl Context<'_> {
         })
     }
 
+    /// When `child` ends, from its parent's start.
+    pub(super) fn end_in_parent(&self, child: &Prim) -> Result<Length, ComposeError> {
+        let head = child.head();
+        let end = |ticks| add_ticks(head.at.unwrap_or(0), ticks, &head.path);
+        Ok(match self.length(child)? {
+            Length::Fixed(ticks) => Length::Fixed(end(ticks)?),
+            Length::Flexible(ticks) => Length::Flexible(end(ticks)?),
+        })
+    }
+
     /// A stack's own length, or the one it takes by default.
     fn stack_length(&self, stack: &StackPrim) -> Result<Length, ComposeError> {
         let mut lengths = Vec::with_capacity(stack.children.len());
         for child in &stack.children {
-            let length = self.length(child)?;
-            let at = child.head().at.unwrap_or(0);
-            let end = add_ticks(at, length.resolve(), &child.head().path)?;
-            lengths.push((end, matches!(length, Length::Fixed(_))));
+            let end = self.end_in_parent(child)?;
+            lengths.push((end.resolve(), matches!(end, Length::Fixed(_))));
         }
         let fixed = lengths
             .iter()
@@ -110,6 +118,35 @@ impl Context<'_> {
             || Length::Flexible(lengths.iter().map(|(end, _)| *end).max().unwrap_or(0)),
             Length::Fixed,
         ))
+    }
+
+    /// The part of its parent's `area` that `child` takes: from its own start, for its own length
+    /// where it has one. `None`, with a warning, when it starts after `parent` ends.
+    pub(super) fn place(
+        &mut self,
+        child: &Prim,
+        area: &Slot,
+        parent: &str,
+    ) -> Result<Option<Slot>, ComposeError> {
+        let at = child.head().at.unwrap_or(0);
+        if at >= area.len {
+            self.warn(
+                &crate::diagnose::LINT_STARTS_AFTER_END,
+                &child.head().path,
+                format!("it starts after {parent} ends, so it is not shown"),
+            );
+            return Ok(None);
+        }
+        let remaining = area.len - at;
+        let len = match self.length(child)? {
+            Length::Fixed(ticks) if area.hold == Hold::None => ticks.min(remaining),
+            Length::Fixed(_) | Length::Flexible(_) => remaining,
+        };
+        Ok(Some(Slot {
+            start: area.start + at,
+            len,
+            ..area.clone()
+        }))
     }
 
     /// Places `prim` in `slot`, adding its lanes to `out`.
@@ -418,39 +455,22 @@ impl Context<'_> {
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
         let rect = slot.rect.inset(stack.inset);
-        let (cells, hold) = match stack.grid {
-            None => (None, slot.hold),
-            Some(grid) => (
-                Some(grid_cells(rect, grid, stack.children.len())),
-                match grid.length {
-                    GridLength::Shortest => Hold::None,
-                    GridLength::LongestFreeze => Hold::Freeze,
-                    GridLength::LongestLoop => Hold::Loop,
-                },
-            ),
-        };
+        let cells = stack
+            .grid
+            .map(|grid| grid_cells(rect, grid, stack.children.len()));
+        let mut area = slot.clone();
+        area.hold = stack.grid.map_or(slot.hold, |grid| match grid.length {
+            GridLength::Shortest => Hold::None,
+            GridLength::LongestFreeze => Hold::Freeze,
+            GridLength::LongestLoop => Hold::Loop,
+        });
         for (index, child) in stack.children.iter().enumerate() {
-            let at = child.head().at.unwrap_or(0);
-            if at >= slot.len {
-                self.warn(
-                    &crate::diagnose::LINT_STARTS_AFTER_END,
-                    &child.head().path,
-                    "it starts after its parent ends, so it is not shown",
-                );
+            area.rect = cells.as_ref().map_or(rect, |cells| cells[index]);
+            let Some(placed) = self.place(child, &area, "its parent")? else {
                 continue;
-            }
-            let remaining = slot.len - at;
-            let len = match self.length(child)? {
-                Length::Fixed(_) if hold != Hold::None => remaining,
-                Length::Fixed(ticks) => ticks.min(remaining),
-                Length::Flexible(_) => remaining,
             };
             let staggered = stack.head.stagger > 0;
             let child_slot = Slot {
-                start: slot.start + at,
-                len,
-                rect: cells.as_ref().map_or(rect, |cells| cells[index]),
-                hold,
                 pending: if staggered {
                     stack.head.motion.as_deref().cloned().into_iter().collect()
                 } else {
@@ -463,7 +483,7 @@ impl Context<'_> {
                 } else {
                     0
                 },
-                ..slot.clone()
+                ..placed
             };
             let mut lanes = Lanes::default();
             self.emit(child, &child_slot, &mut lanes)?;

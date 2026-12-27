@@ -59,7 +59,7 @@ A node shown only where another node's picture is.
 | `at` | `number \| null` | optional |  | Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence. |
 | `by` | [`Node`](spec.md#node) | required |  | Where it is shown. One picture: not a sequence. |
 | `content` | [`Node`](spec.md#node) | required |  | What is shown. |
-| `duration` | `number \| null` | optional |  | Length in seconds. Default: the content's. |
+| `duration` | `number \| null` | optional |  | Length in seconds. Default: to the end of the content. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset)` \| null` | optional |  | Pixels kept clear inside the parent's area. |
 | `invert` | `boolean` | optional |  | Shows `content` where `by` is not instead. |
@@ -73,7 +73,7 @@ A node shown only inside outlines.
 |---|---|---|---|---|
 | `at` | `number \| null` | optional |  | Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence. |
 | `content` | [`Node`](spec.md#node) | required |  | What is shown. |
-| `duration` | `number \| null` | optional |  | Length in seconds. Default: the content's. |
+| `duration` | `number \| null` | optional |  | Length in seconds. Default: to the end of the content. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset)` \| null` | optional |  | Pixels kept clear inside the parent's area. |
 | `shapes` | [`MaskShape`](#maskshape)`[]` | required |  | The outlines, at least one. |

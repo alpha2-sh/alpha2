@@ -49,7 +49,7 @@ pub struct VideoSpec {
     /// Sound beside the body's: `audio` and `music_bed` nodes, placed as overlays are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio: Vec<Node>,
-    /// The video's length in seconds. Default: the body's.
+    /// The video's length in seconds. Default: to the end of the body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     /// The loudness an export normalizes the mix to. Returned as an export option, not stored
@@ -978,7 +978,7 @@ pub struct Matte {
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
-    /// Length in seconds. Default: the content's.
+    /// Length in seconds. Default: to the end of the content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     /// Pixels kept clear inside the parent's area.
@@ -1014,7 +1014,7 @@ pub struct Mask {
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
-    /// Length in seconds. Default: the content's.
+    /// Length in seconds. Default: to the end of the content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     /// Pixels kept clear inside the parent's area.

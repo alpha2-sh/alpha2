@@ -10,7 +10,7 @@ use crate::lower::Prim;
 use crate::spec::{Loudness, VideoSpec};
 use crate::{Compiled, ComposeError, Facts, LoudnessTarget};
 
-use super::{Context, Hold, Lane, Lanes, Length, Slot};
+use super::{Context, Hold, Lane, Lanes, Slot};
 
 /// A generator's problem as text: where in its tree, and what.
 pub(crate) fn issue_text(issue: &alpha2_model::GeneratorIssue) -> String {
@@ -106,7 +106,7 @@ pub(crate) fn compile(
         .collect::<Result<Vec<_>, _>>()?;
     let total = match spec.duration {
         Some(seconds) => Context::time("spec", "duration", seconds)?,
-        None => context.length(&body)?.resolve(),
+        None => context.end_in_parent(&body)?.resolve(),
     };
     if total <= 0 {
         return Err(ComposeError::new(
@@ -126,9 +126,16 @@ pub(crate) fn compile(
         delay: 0,
     };
     let mut lanes = Lanes::default();
-    let mut body = body;
-    body.head_mut().at = None;
-    context.emit(&body, &root, &mut lanes)?;
+    if let Some(mut placed) = context.place(&body, &root, "the video")? {
+        if body.head().duration.is_none() {
+            placed.len = total - placed.start;
+        }
+        context.emit(&body, &placed, &mut lanes)?;
+    }
+    let unnamed = Slot {
+        owners: BTreeSet::new(),
+        ..root
+    };
     let mut raw_assets = BTreeMap::new();
     let mut raw_sources = Vec::new();
     let mut raw_compositions = Vec::new();
@@ -164,25 +171,8 @@ pub(crate) fn compile(
             raw_assets.extend(raw.assets.clone());
             continue;
         }
-        let at = prim.head().at.unwrap_or(0);
-        if at >= total {
-            context.warn(
-                &crate::diagnose::LINT_STARTS_AFTER_END,
-                &prim.head().path,
-                "it starts after the video ends, so it is not shown",
-            );
+        let Some(slot) = context.place(prim, &unnamed, "the video")? else {
             continue;
-        }
-        let remaining = total - at;
-        let len = match context.length(prim)? {
-            Length::Fixed(ticks) => ticks.min(remaining),
-            Length::Flexible(_) => remaining,
-        };
-        let slot = Slot {
-            start: at,
-            len,
-            owners: BTreeSet::new(),
-            ..root.clone()
         };
         let mut placed = Lanes::default();
         context.emit(prim, &slot, &mut placed)?;
