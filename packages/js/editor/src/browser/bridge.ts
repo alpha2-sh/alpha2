@@ -52,6 +52,7 @@ import {
 import type { TrackDecodeFacts } from "alpha2/hdr-frames";
 import type { RetryPolicyOptions } from "alpha2/export-retry";
 import { drawnEffectResources, shownSources } from "../core/compositions.js";
+import { fontsByName, sourcesById } from "./asset-lookup.js";
 import { ResourceRegistry } from "./resources.js";
 import type { Lease } from "./resources.js";
 import {
@@ -779,7 +780,7 @@ export function createBrowserBridge(
     document: EditorDocument,
     id: string,
   ): BridgeRuntime | null {
-    const source = document.project.sources.find((each) => each.id === id);
+    const source = sourcesById(document.project.sources).get(id);
     if (!source || readsMediaFile(source)) return null;
     const provider = providerOfSource(source);
     if (!provider) return null;
@@ -1259,9 +1260,7 @@ export function createBrowserBridge(
         : "sans-serif";
     return fontFamily.split(",").map((name) => {
       const plain = name.trim().replace(/^["']|["']$/g, "");
-      const font = Object.values(document.assets).find(
-        (a) => a.kind === "font" && a.name.replace(/\.[^.]+$/, "") === plain,
-      );
+      const font = fontsByName(document.assets).get(plain);
       return (font && ownerOf(document, font)?.lease.value.family) ?? plain;
     });
   }
@@ -1328,7 +1327,7 @@ export function createBrowserBridge(
   ): BridgeRuntime | null {
     if (!runtime?.provider) return runtime ?? null;
     const provider = providerOfSource(
-      document.project.sources.find((source) => source.id === id),
+      sourcesById(document.project.sources).get(id),
     );
     if (!provider || sameProviderSettings(provider, runtime.provider))
       return runtime;

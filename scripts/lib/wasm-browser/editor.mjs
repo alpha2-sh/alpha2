@@ -822,6 +822,86 @@ report({
 `;
 }
 
+export function editorDragTitleLookups() {
+  return `${prelude}${workerPreview}
+const STEPS = 20;
+const { TEXT_DEFAULTS } = await import("/packages/js/editor/dist/index.js");
+const FRAME = 4000;
+const SECOND = 120000;
+const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+const clipBytes = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).arrayBuffer();
+const fontBytes = await (await fetch("/tests/fonts/Alpha2Fixture.ttf")).arrayBuffer();
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [media, titles] of [[40, 15], [120, 50]]) {
+  /** @type {string[]} */
+  const errors = [];
+  requests.length = 0;
+  replies.length = 0;
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, resourceLimit: 256, runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker },
+    onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+  const canvas = document.createElement("canvas");
+  document.body.replaceChildren(canvas);
+  await bridge.importFiles(["Brand", "Inter"].map((name) => new File([fontBytes], name + ".ttf")));
+  const { assetIds } = await bridge.importFiles(Array.from({ length: media }, (_, index) =>
+    new File([clipBytes], "clip " + index + ".mp4", { type: "video/mp4" })), { contentHash: false, thumbnail: false });
+  const clip = (/** @type {string} */ id, /** @type {string} */ source, /** @type {number} */ at) => ({ id, source_id: source,
+    timeline_range: { start: at * SECOND, end: at * SECOND + SECOND }, source_range: { start: 0, end: SECOND } });
+  const texts = Array.from({ length: titles }, (_, index) => "title" + index);
+  const made = editor.dispatch({ type: "transaction", commands: [
+    ...texts.map((id, index) => ({ type: "asset.put",
+      asset: { id, kind: "text", name: "Title " + index, contentRevision: 0,
+        authoring: { text: { ...TEXT_DEFAULTS, content: "Title number " + index, fontSize: 60 } } },
+      source: { id, kind: "image", locator: "browser://" + id } })),
+    { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: assetIds.map((id, index) => clip("v" + index, id, index)) } },
+    { type: "track.add", track: { id: "t", kind: "video", name: "T", clips: texts.map((id, index) => clip("t" + index, id, index)) } },
+  ] });
+  if (made.ok === false) throw made.error;
+  await bridge.bindPreview(canvas);
+  await bridge.seek(0);
+  const drag = async () => {
+    const gesture = editor.beginGesture();
+    for (let step = 1; step <= STEPS; step += 1) {
+      const moved = gesture.update({ type: "clip.move", id: "v" + (media - 1), at: media * SECOND + step * FRAME });
+      if (moved.ok === false) throw moved.error;
+      await frame();
+    }
+    gesture.cancel();
+    await bridge.seek(0);
+  };
+  await drag();
+  const lists = [Object.keys(editor.document.assets).length, editor.document.project.sources.length];
+  const walks = { searches: 0, visited: 0 };
+  const find = Array.prototype.find;
+  Array.prototype.find = /** @type {any} */ (function (/** @type {any} */ matches, /** @type {any} */ self) {
+    if (!lists.includes(this.length)) return find.call(this, matches, self);
+    walks.searches += 1;
+    return find.call(this, (/** @type {any} */ ...values) => {
+      walks.visited += 1;
+      return matches.apply(self, values);
+    });
+  });
+  const counted = requests.length;
+  await drag();
+  const refreshes = (requests.length - counted) / 2;
+  const dragged = { ...walks };
+  Object.assign(walks, { searches: 0, visited: 0 });
+  for (let step = 1; step <= 20; step += 1) await bridge.seek(step * FRAME);
+  Array.prototype.find = find;
+  seen[media + " media, " + titles + " titles"] = {
+    assets: lists[0], refreshes,
+    walksPerRefresh: { searches: Math.round(dragged.searches / refreshes), visited: Math.round(dragged.visited / refreshes) },
+    walksPerSeek: { searches: Math.round(walks.searches / 20), visited: Math.round(walks.visited / 20) },
+    errors: errors.slice(0, 2),
+  };
+  await bridge.dispose();
+  editor.dispose();
+}
+report({ ok: Object.values(seen).every(({ walksPerRefresh, assets, errors }) => walksPerRefresh.visited <= 10 * assets && errors.length === 0), steps: STEPS, seen });
+`;
+}
+
 export function editorRangeCacheAndCancel() {
   return `${prelude}${workerPreview}
 const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
