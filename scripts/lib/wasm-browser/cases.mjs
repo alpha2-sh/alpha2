@@ -151,6 +151,8 @@ import {
   videoStreamColor,
   yuvAnamorphic,
 } from "./video.mjs";
+import { cpuWorkingSet, cpuWorkingSetEditor } from "./cpu-working-set.mjs";
+import { manyPictures } from "./many-pictures.mjs";
 import { shiftedClipRead } from "./time-offset.mjs";
 import { slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
@@ -231,6 +233,13 @@ export const cases = {
   "export-working-set": exportWorkingSet,
   "preview-working-set": previewWorkingSet,
   "hold-frame-refusal": holdFrameRefusal,
+  "many-pictures": () => manyPictures(),
+  "many-pictures-cpu": () =>
+    manyPictures({ renderer: "cpu", w: "1920", h: "1080" }),
+  "many-pictures-extract": () =>
+    manyPictures({ n: "6", extract: "1", export: "0" }),
+  "cpu-working-set": cpuWorkingSet,
+  "cpu-working-set-editor": () => cpuWorkingSetEditor(),
   "audio-seek-state": audioSeekState,
   "audio-continuity": audioContinuity,
   "audio-load-project-follow": audioLoadProjectFollow,
@@ -367,6 +376,9 @@ export const caseLaunch = {
   // A 1080p export on the CPU renderer takes about a minute on a two-core machine.
   "cpu-worker-host-1080p": { timeoutMs: 180_000 },
   "cpu-grid-1080p": { timeoutMs: 180_000 },
+  "many-pictures": { timeoutMs: 180_000 },
+  "cpu-working-set": { timeoutMs: 180_000 },
+  "cpu-working-set-editor": { timeoutMs: 180_000 },
   "editor-export-perf": { timeoutMs: 600_000 },
 };
 
@@ -419,9 +431,15 @@ export const serialCases = new Set([
   "audio-worklet-high-rate",
   "audio-store-capacity",
   "export-cancel-during-finish",
+  "many-pictures",
+  "cpu-working-set",
+  "cpu-working-set-editor",
 ]);
 
 export const fastTierExcluded = new Set([
+  "many-pictures",
+  "cpu-working-set",
+  "cpu-working-set-editor",
   "cpu-worker-host-1080p",
   "cpu-grid-1080p",
   "safari-sim-quality-silent",

@@ -93,6 +93,7 @@ export interface PlanarYuvEngine {
     outputHeight: number,
     rotationDegrees: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
 }
 
@@ -470,7 +471,10 @@ export async function readPlanarYuvFrame(
   };
 }
 
-/** Uploads a planar frame, shown upright at `outputWidth` by `outputHeight`. */
+/**
+ * Uploads a planar frame, shown upright at `outputWidth` by `outputHeight` and stored `reduction`
+ * times smaller per axis (`FrameNeed.reduction`).
+ */
 export function uploadPlanarYuvFrame(
   engine: PlanarYuvEngine,
   sourceId: string,
@@ -478,6 +482,7 @@ export function uploadPlanarYuvFrame(
   frame: PlanarYuvFrame,
   outputWidth: number,
   outputHeight: number,
+  reduction = 1,
 ): FrameUploadReceipt {
   return engine.uploadYuvFrame(
     sourceId,
@@ -496,6 +501,7 @@ export function uploadPlanarYuvFrame(
     outputHeight,
     frame.rotation ?? 0,
     frame.mirror ?? false,
+    reduction,
   );
 }
 

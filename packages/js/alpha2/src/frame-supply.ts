@@ -55,6 +55,11 @@ export interface FrameNeed {
    * weighted sum of the two.
    */
   readonly following?: true;
+  /**
+   * How many times smaller than the output, per axis, the picture may be stored: 2, 4, 8 or 16.
+   * Absent means 1. The same for every need of a source.
+   */
+  readonly reduction?: number;
 }
 
 /** A source read that starts later on the timeline; see {@link FrameSupply.upcomingNeeds}. */
@@ -484,6 +489,11 @@ export interface FrameSupplyEngine {
   readonly deviceLost: boolean;
   readonly supportsExternalVideoFrame: boolean;
   frameNeeds(timeTicks: bigint): string;
+  /**
+   * `frameNeeds`, and keeps the frame's sources from eviction until it is drawn or another frame
+   * is held. Throws `RESOURCE_LIMIT` when they do not fit the engine's limit for one frame.
+   */
+  holdFrame(timeTicks: bigint): string;
   uploadRgbaImage(
     sourceId: string,
     width: number,
@@ -505,6 +515,7 @@ export interface FrameSupplyEngine {
     height: number,
     rotation: number | undefined,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
   /** Presents a frame through the browser's conversion and marks its source degraded. */
   uploadDegradedVideoFrame?(
@@ -515,6 +526,7 @@ export interface FrameSupplyEngine {
     height: number,
     rotation: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
   /** Converts planar YUV with the project's color pipeline; used for all HDR frames. */
   uploadYuvFrame?: PlanarYuvEngine["uploadYuvFrame"];
@@ -528,6 +540,7 @@ export interface FrameSupplyEngine {
     premultiplied: boolean,
     outputWidth: number,
     outputHeight: number,
+    reduction?: number,
   ) => FrameUploadReceipt;
   /** Like `uploadPresentedRgbaFrame`, for a still shown at every time. */
   uploadPresentedRgbaImage?: (
@@ -538,6 +551,7 @@ export interface FrameSupplyEngine {
     premultiplied: boolean,
     outputWidth: number,
     outputHeight: number,
+    reduction?: number,
   ) => FrameUploadReceipt;
   /** Presents a premultiplied linear-light RGBA half-float frame at its own size. */
   uploadPresentedLinearFrame?: (
@@ -548,6 +562,7 @@ export interface FrameSupplyEngine {
     pixels: Uint16Array,
     outputWidth: number,
     outputHeight: number,
+    reduction?: number,
   ) => FrameUploadReceipt;
   /** Like `uploadPresentedLinearFrame`, for a still shown at every time. */
   uploadPresentedLinearImage?: (
@@ -557,6 +572,7 @@ export interface FrameSupplyEngine {
     pixels: Uint16Array,
     outputWidth: number,
     outputHeight: number,
+    reduction?: number,
   ) => FrameUploadReceipt;
   /** Whether the loaded project declares `sourceId` HDR. */
   hdrSource?(sourceId: string): boolean;
@@ -616,6 +632,7 @@ interface CachedImage {
   readonly still: Still;
   readonly width: number;
   readonly height: number;
+  readonly reduction: number;
   lastUsed: bigint;
 }
 
@@ -823,7 +840,7 @@ export class FrameSupply {
       error.fatal = true;
       throw error;
     }
-    const needs = JSON.parse(this.#engine.frameNeeds(timeTicks)) as FrameNeed[];
+    const needs = JSON.parse(this.#engine.holdFrame(timeTicks)) as FrameNeed[];
     await retainVideoConsumers?.(new Set(needs.map(consumerOf)));
     if (!isCurrent()) return null;
     for (const [id, entry] of this.#images) {
@@ -865,6 +882,7 @@ export class FrameSupply {
         let degraded = entry.degraded === true;
         const sourceTicks = BigInt(need.mediaTimeTicks);
         const content = epochs.get(need.sourceId) ?? 0;
+        const reduction = need.reduction ?? 1;
         let videoFrame: FrameSupplyVideoFrame | null = null;
         let rgbaFrame: FrameSupplyRgbaFrame | null = null;
         let rasterFrame: FrameSupplyRasterFrame | null = null;
@@ -883,7 +901,7 @@ export class FrameSupply {
           if (!still)
             throw new Error(`image source decoded no pixels: ${need.sourceId}`);
           stills.set(need.sourceId, still);
-          this.#supplyImage(need.sourceId, still, width, height);
+          this.#supplyImage(need.sourceId, still, width, height, reduction);
         } else if (rasterFrame) {
           const identity = rasterIdentity(
             need.sourceId,
@@ -891,6 +909,7 @@ export class FrameSupply {
             rasterFrame,
             width,
             height,
+            reduction,
           );
           const exact = {
             sourceId: need.sourceId,
@@ -913,6 +932,7 @@ export class FrameSupply {
             rasterFrame,
             width,
             height,
+            reduction,
           );
           validateUploadReceipt(upload);
           uploaded.push(upload);
@@ -924,6 +944,7 @@ export class FrameSupply {
             videoFrame,
             width,
             height,
+            reduction,
           );
           const exact = {
             sourceId: need.sourceId,
@@ -964,6 +985,7 @@ export class FrameSupply {
                   copied,
                   width,
                   height,
+                  reduction,
                 );
               } finally {
                 // The upload has already copied the planes into the engine.
@@ -985,6 +1007,7 @@ export class FrameSupply {
               height,
               videoFrame.rotation ?? 0,
               videoFrame.mirror ?? false,
+              reduction,
             );
           }
           if (upload === undefined) {
@@ -996,6 +1019,7 @@ export class FrameSupply {
               height,
               videoFrame.rotation ?? 0,
               videoFrame.mirror ?? false,
+              reduction,
             );
           }
           validateUploadReceipt(upload);
@@ -1044,7 +1068,6 @@ export class FrameSupply {
         }
       }
       if (follows !== undefined) this.#linkFollowing(follows);
-      this.#keepStillsHeld(stills, width, height);
     } catch (error) {
       closeDecodedNeeds(decoded.slice(decodedIndex));
       this.retire(uploaded);
@@ -1481,6 +1504,7 @@ export class FrameSupply {
         raster: FrameSupplyRasterFrame,
         width: number,
         height: number,
+        reduction: number,
       ) =>
         raster.precision === "linear_f16"
           ? required(engine.uploadPresentedLinearFrame).call(
@@ -1492,6 +1516,7 @@ export class FrameSupply {
               raster.pixels,
               width,
               height,
+              reduction,
             )
           : required(engine.uploadPresentedRgbaFrame).call(
               engine,
@@ -1503,12 +1528,14 @@ export class FrameSupply {
               raster.alpha !== "straight",
               width,
               height,
+              reduction,
             ),
       image: (
         sourceId: string,
         raster: FrameSupplyRasterFrame,
         width: number,
         height: number,
+        reduction: number,
       ) =>
         raster.precision === "linear_f16"
           ? required(engine.uploadPresentedLinearImage).call(
@@ -1519,6 +1546,7 @@ export class FrameSupply {
               raster.pixels,
               width,
               height,
+              reduction,
             )
           : required(engine.uploadPresentedRgbaImage).call(
               engine,
@@ -1529,6 +1557,7 @@ export class FrameSupply {
               raster.alpha !== "straight",
               width,
               height,
+              reduction,
             ),
     };
   }
@@ -1601,21 +1630,35 @@ export class FrameSupply {
     return true;
   }
 
-  /** Uploads a still unless the cache holds this picture at this output size. */
-  #supplyImage(id: string, still: Still, width: number, height: number): void {
-    const cached = this.#images.get(id);
+  /** Uploads a still unless the engine holds this picture at this output size and reduction. */
+  #supplyImage(
+    id: string,
+    still: Still,
+    width: number,
+    height: number,
+    reduction: number,
+  ): void {
+    let cached = this.#images.get(id);
+    if (
+      cached !== undefined &&
+      !this.#engine.holdsImage(id, cached.upload.generation)
+    ) {
+      this.#forgetImage(id, cached);
+      cached = undefined;
+    }
     if (
       cached !== undefined &&
       sameStill(cached.still, still) &&
       cached.width === width &&
-      cached.height === height
+      cached.height === height &&
+      cached.reduction === reduction
     ) {
       cached.lastUsed = this.#nextImageUse();
       return;
     }
     const upload =
       "kind" in still
-        ? this.#presenter().image(id, still, width, height)
+        ? this.#presenter().image(id, still, width, height, reduction)
         : this.#engine.uploadRgbaImage(id, width, height, still);
     validateUploadReceipt(upload);
     if (cached) this.#removeImage(id, cached);
@@ -1624,35 +1667,10 @@ export class FrameSupply {
       still,
       width,
       height,
+      reduction,
       lastUsed: this.#nextImageUse(),
     });
     this.#cachedImageBytes += upload.retainedBytes;
-  }
-
-  /**
-   * Re-uploads stills this timestamp shows that the engine silently evicted (oldest first, by its
-   * own budget). One upload can evict another, so this repeats while it makes progress.
-   */
-  #keepStillsHeld(
-    stills: ReadonlyMap<string, Still>,
-    width: number,
-    height: number,
-  ): void {
-    for (let pass = 0; pass <= stills.size; pass += 1) {
-      let dropped = false;
-      for (const [id, still] of stills) {
-        const cached = this.#images.get(id);
-        if (
-          cached !== undefined &&
-          this.#engine.holdsImage(id, cached.upload.generation)
-        )
-          continue;
-        if (cached !== undefined) this.#forgetImage(id, cached);
-        dropped = true;
-        this.#supplyImage(id, still, width, height);
-      }
-      if (!dropped) return;
-    }
   }
 
   /**
@@ -1732,6 +1750,7 @@ export class FrameSupply {
     const engine = this.#engine;
     const { sourceId } = need;
     const ticks = BigInt(need.mediaTimeTicks);
+    const reduction = need.reduction ?? 1;
     if (source === null) return null;
     if (layer.kind === "image") {
       const still =
@@ -1739,12 +1758,19 @@ export class FrameSupply {
           ? source.pixels
           : source;
       if ("kind" in still && still.kind !== "raster-frame") return null;
-      this.#supplyImage(sourceId, still, width, height);
+      this.#supplyImage(sourceId, still, width, height, reduction);
       return undefined;
     }
     if (!("kind" in source)) return null;
     if (source.kind === "raster-frame")
-      return this.#presenter().frame(sourceId, ticks, source, width, height);
+      return this.#presenter().frame(
+        sourceId,
+        ticks,
+        source,
+        width,
+        height,
+        reduction,
+      );
     if (source.kind === "rgba-frame")
       return engine.uploadRgbaFrame(
         sourceId,
@@ -1761,6 +1787,7 @@ export class FrameSupply {
       height,
       source.rotation ?? 0,
       source.mirror ?? false,
+      reduction,
     ] as const;
     if (degraded === true)
       return engine.uploadDegradedVideoFrame?.(...shown) ?? null;
@@ -1784,6 +1811,7 @@ export class FrameSupply {
             intake.planar,
             width,
             height,
+            reduction,
           );
         } finally {
           this.#planarCopies.release(intake.planar.data);
@@ -1840,10 +1868,13 @@ export class FrameSupply {
         const missing = needs.filter((need) =>
           playback.missingSources.includes(need.sourceId),
         );
-        throw new Error(
-          `missing frames at timeline ${timeTicks}: ${missing
-            .map((need) => `${need.sourceId}@${need.mediaTimeTicks}`)
-            .join(", ")}`,
+        throw Object.assign(
+          new Error(
+            `missing frames at timeline ${timeTicks}: ${missing
+              .map((need) => `${need.sourceId}@${need.mediaTimeTicks}`)
+              .join(", ")}`,
+          ),
+          { code: "MISSING_INPUT" },
         );
       }
       return playback;
@@ -1859,6 +1890,7 @@ function videoIdentity(
   source: FrameSupplyVideoFrame,
   outputWidth: number,
   outputHeight: number,
+  reduction: number,
 ): PhysicalFrameIdentity {
   const frame = source.frame;
   return {
@@ -1878,6 +1910,7 @@ function videoIdentity(
     sourceHeight: frame.displayHeight,
     outputWidth,
     outputHeight,
+    reduction,
     rotation: source.rotation ?? 0,
     mirror: source.mirror ?? false,
   };
@@ -1889,6 +1922,7 @@ function rasterIdentity(
   source: FrameSupplyRasterFrame,
   outputWidth: number,
   outputHeight: number,
+  reduction: number,
 ): PhysicalFrameIdentity {
   return {
     sourceId,
@@ -1910,6 +1944,7 @@ function rasterIdentity(
     sourceHeight: source.height,
     outputWidth,
     outputHeight,
+    reduction,
     rotation: 0,
     mirror: false,
   };
@@ -1939,6 +1974,7 @@ function rgbaIdentity(
     sourceHeight: source.sourceHeight,
     outputWidth,
     outputHeight,
+    reduction: 1,
     rotation: source.rotation ?? 0,
     mirror: false,
   };

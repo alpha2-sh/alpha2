@@ -59,6 +59,9 @@ function frameStoreRenderer({ sources, receiptBytes = 64 }) {
     setResultCacheBudget() {},
     loadProject() {},
     resetPlayer() {},
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: (ticks) => JSON.stringify(needsAt(ticks)),
     uploadRgbaFrame: (id, ticks) => insert(frames, `${id}@${ticks}`),
     uploadRgbaImage: (id) => insert(images, id),

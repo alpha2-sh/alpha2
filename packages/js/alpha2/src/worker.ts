@@ -445,6 +445,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
   readonly #outputSize: { readonly width: number; readonly height: number };
   readonly #uploadedFrames: FrameGenerationRetainer;
   readonly #physicalFrames = new PhysicalFrameAliases();
+  readonly #reductions = new Map<string, number>();
   readonly #videoConversion: VideoConversion;
   readonly #unreadableFrames: "redecode" | "present";
   readonly #readback = readbackCounters();
@@ -581,12 +582,14 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
   async #uploadVideoFrame(frame: DecodedVideoFrame): Promise<void> {
     const rotation = frame.rotationDegrees ?? 0;
     const mirror = frame.mirror ?? false;
+    const reduction = this.#reductions.get(frame.sourceId) ?? 1;
     const identity = workerFrameIdentity(
       frame,
       this.#outputSize.width,
       this.#outputSize.height,
       rotation,
       mirror,
+      reduction,
     );
     const exact = {
       sourceId: frame.sourceId,
@@ -672,6 +675,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
               planar,
               this.#outputSize.width,
               this.#outputSize.height,
+              reduction,
             ),
           );
         } finally {
@@ -691,6 +695,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         this.#outputSize.height,
         rotation,
         mirror,
+        reduction,
       ),
     );
     this.#physicalFrames.record(identity, exact);
@@ -716,7 +721,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
           ? undefined
           : BigInt(result.presentedTimeTicks),
       missingSources: result.missingSources,
-      missingFrames: result.missingFrames.map(missingFrame),
+      missingFrames: this.#missingFrames(result.missingFrames),
       repeated: result.repeated,
       unchanged: result.unchanged,
     };
@@ -733,7 +738,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
       return {
         kind: "waiting",
         missingSources: ticket.missingSources,
-        missingFrames: ticket.missingFrames.map(missingFrame),
+        missingFrames: this.#missingFrames(ticket.missingFrames),
       };
     this.#retirePendingUploads();
     const readback = ticket.readback.then((result) =>
@@ -825,6 +830,13 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
     this.#registry = undefined;
   }
 
+  #missingFrames(frames: readonly WasmMissingFrame[]): MissingFrame[] {
+    return frames.map((frame) => {
+      this.#reductions.set(frame.sourceId, frame.reduction ?? 1);
+      return missingFrame(frame);
+    });
+  }
+
   #retirePendingUploads(): void {
     this.#uploadedFrames.retire(this.#pendingUploads);
     this.#pendingUploads = [];
@@ -874,6 +886,7 @@ function workerFrameIdentity(
   outputHeight: number,
   rotation: 0 | 90 | 180 | 270,
   mirror: boolean,
+  reduction: number,
 ): PhysicalFrameIdentity {
   return {
     sourceId: source.sourceId,
@@ -886,6 +899,7 @@ function workerFrameIdentity(
     outputHeight,
     rotation,
     mirror,
+    reduction,
   };
 }
 
