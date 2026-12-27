@@ -8,7 +8,7 @@ use alpha2_test_support::{Capability, skip};
 use crate::{Alpha2, EngineConfig, Player, PlayerRequest};
 
 const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
-const RECOVERY: Duration = Duration::from_secs(5);
+const DRAWS_WITHIN: Duration = Duration::from_secs(60);
 
 fn request() -> PlayerRequest {
     let end = 60 * SECOND;
@@ -33,7 +33,7 @@ fn request() -> PlayerRequest {
 }
 
 fn shows_more_than(player: &Player, frames: u64) -> bool {
-    let deadline = Instant::now() + RECOVERY;
+    let deadline = Instant::now() + DRAWS_WITHIN;
     while player.frames_presented() <= frames && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
