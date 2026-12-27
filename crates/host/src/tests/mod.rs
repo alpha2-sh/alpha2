@@ -80,6 +80,8 @@ mod rendering;
 mod request_isolation;
 mod request_watch;
 mod requests;
+#[cfg(all(target_os = "linux", feature = "hwencode"))]
+mod smaller_export;
 mod stalls;
 mod stills;
 mod time_offset;

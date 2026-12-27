@@ -359,11 +359,13 @@ impl Lifecycle {
         self.lock().draining
     }
 
-    /// Records the renderer. Making it grows the process, so the memory baseline is taken again.
+    /// Records the renderer. Making the first grows the process, so the memory baseline is taken
+    /// again. What a replacement leaves behind counts as growth.
     pub(crate) fn set_renderer(&self, facts: RendererFacts) {
         let mut life = self.lock();
-        life.renderer = Some(facts);
-        life.baseline_footprint = None;
+        if life.renderer.replace(facts).is_none() {
+            life.baseline_footprint = None;
+        }
     }
 
     pub(crate) fn record_defect(&self) {

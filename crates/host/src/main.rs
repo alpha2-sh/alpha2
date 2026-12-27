@@ -62,6 +62,8 @@ mod render_cache;
 mod renderer_backend;
 mod request_inputs;
 mod serve_io;
+#[cfg(all(target_os = "linux", feature = "hwencode"))]
+mod smaller_export;
 mod still;
 mod teardown;
 mod termination;
@@ -1497,10 +1499,9 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
     let mut serving = Serving::with_lifecycle(policy, lifecycle, options.max_running);
     serving.extract = options.extract;
     let served = serve_requests(&mut serving, &requests, &out, &unusable_reason);
-    if let Some(device) = &serving.device {
-        device.shutdown_plugin_workers();
-    }
+    serving.shutdown_plugin_workers();
     exit_if_retired(&served);
+    let _ = serving.release_replaced();
     // Released by `main` once the outcome is out.
     *host = serving.device.take().map(Host::for_request);
     served.map(|_| ())
@@ -1534,6 +1535,10 @@ fn fatal_error(error: HostError) -> HostError {
 struct Serving {
     policy: VideoDecodePolicy,
     device: Option<Arc<HostDevice>>,
+    /// The NVIDIA driver (580.105.08) can deadlock between `vkDestroyDevice` and the creation of
+    /// another device or its image views.
+    replaced: Option<Arc<HostDevice>>,
+    plugins: Option<crate::host::PluginState>,
     create: fn(VideoDecodePolicy) -> Result<Host, HostError>,
     lifecycle: Arc<Lifecycle>,
     /// How many requests run at once at most.
@@ -1562,6 +1567,8 @@ impl Serving {
         Self {
             policy,
             device: None,
+            replaced: None,
+            plugins: None,
             create: create_host,
             lifecycle,
             max_running,
@@ -1611,11 +1618,60 @@ impl Serving {
         Err(std::io::Error::other("no thread in this test"))
     }
 
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    fn leave_device_for(&mut self, export: &crate::protocol::ExportRequest, slots: &Slots) -> bool {
+        let Some(size) = self
+            .device
+            .as_ref()
+            .and_then(|device| smaller_export::size_needing_a_new_device(device, export))
+        else {
+            return true;
+        };
+        if self.replaced.is_some() {
+            let alone = slots.wait_until_alone(&|| {
+                heartbeat::request_thread_left() || self.lifecycle.draining_since().is_some()
+            });
+            if !alone || !self.release_replaced() {
+                return !heartbeat::worker_threads_abandoned();
+            }
+        }
+        alpha2_os::diagnostic!(
+            "alpha2-host: opening a new GPU device for an export of {}x{}, which is smaller than \
+             what this one encoded",
+            size.0,
+            size.1
+        );
+        self.plugins = self.device.as_ref().map(|device| device.plugins());
+        self.replaced = self.device.take();
+        !slots.alone() || self.release_replaced()
+    }
+
+    fn release_replaced(&mut self) -> bool {
+        match self.replaced.take().map(Arc::try_unwrap) {
+            None => true,
+            Some(Ok(device)) => teardown::release_replaced(device),
+            Some(Err(held)) => {
+                self.replaced = Some(held);
+                true
+            }
+        }
+    }
+
+    fn shutdown_plugin_workers(&self) {
+        if let Some(device) = &self.device {
+            device.shutdown_plugin_workers();
+        }
+        if let Some(plugins) = &self.plugins {
+            plugins.workers.shutdown();
+        }
+    }
+
     fn device(&mut self) -> Result<Arc<HostDevice>, DeviceError> {
         if let Some(device) = &self.device {
             return Ok(Arc::clone(device));
         }
         let (create, policy) = (self.create, self.policy);
+        let plugins = self.plugins.clone();
         let probe_plugin_gpu = self.extract.plugins.allows_gpu();
         let made = self
             .may_start_a_thread()
@@ -1623,7 +1679,7 @@ impl Serving {
                 std::thread::Builder::new()
                     .name("alpha2-device".to_owned())
                     .stack_size(COMMAND_STACK_BYTES)
-                    .spawn(move || made_device(create, policy, probe_plugin_gpu))
+                    .spawn(move || made_device(create, policy, plugins, probe_plugin_gpu))
             })
             .map_err(|error| {
                 DeviceError::NotStarted(thread_not_started("the GPU device", &error))
@@ -1637,6 +1693,7 @@ impl Serving {
         match heartbeat::join_or_leave(made, &[], limit, Some(limit)) {
             heartbeat::Joined::Finished(Ok((device, facts))) => {
                 self.lifecycle.set_renderer(facts);
+                self.plugins = None;
                 self.device = Some(Arc::clone(&device));
                 Ok(device)
             }
@@ -1664,17 +1721,21 @@ type MadeDevice = (Arc<HostDevice>, lifecycle::RendererFacts);
 fn made_device(
     create: fn(VideoDecodePolicy) -> Result<Host, HostError>,
     policy: VideoDecodePolicy,
+    plugins: Option<crate::host::PluginState>,
     probe_plugin_gpu: bool,
 ) -> Result<MadeDevice, HostError> {
-    std::panic::catch_unwind(move || {
-        let host = create(policy)?;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let mut host = create(policy)?;
+        if let Some(plugins) = plugins {
+            host.device_mut().adopt_plugins(plugins);
+        }
         let facts = renderer_facts(&host);
         let device = Arc::clone(host.device());
         if probe_plugin_gpu && host.adapter_choice.is_some() {
             let _ = device.plugin_gpu();
         }
         Ok((device, facts))
-    })
+    }))
     .unwrap_or_else(|payload| {
         Err(HostError::new(
             "INTERNAL",
@@ -1765,6 +1826,9 @@ fn dispatch<'scope>(
         if let Some(error) = failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
             return Err(error);
         }
+        if idle.is_some() && !serving.release_replaced() {
+            lifecycle.drain(DrainReason::ThreadsAbandoned, out)?;
+        }
         if let Some((reason, _)) = lifecycle.draining_since() {
             return retire(requests, out, &lifecycle, reason, slots);
         }
@@ -1836,6 +1900,12 @@ fn dispatch<'scope>(
                 .map_or(DrainReason::InputClosed, |(reason, _)| reason);
             refuse_retiring(out, &request_id, is_export, reason, &lifecycle)?;
             continue;
+        }
+        #[cfg(all(target_os = "linux", feature = "hwencode"))]
+        if let Ok(crate::protocol::Request::Export(export)) = &envelope
+            && !serving.leave_device_for(export, slots)
+        {
+            lifecycle.drain(DrainReason::ThreadsAbandoned, out)?;
         }
         if let Some((reason, _)) = lifecycle.draining_since() {
             slots.release();
@@ -2325,6 +2395,27 @@ impl Slots {
         }
         drop(state);
         self.freed.notify_all();
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    fn alone(&self) -> bool {
+        self.lock().0 <= 1
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    fn wait_until_alone(&self, stop: &dyn Fn() -> bool) -> bool {
+        let mut state = self.lock();
+        while state.0 > 1 {
+            if stop() {
+                return false;
+            }
+            state = self
+                .freed
+                .wait_timeout(state, DISPATCH_POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        true
     }
 
     /// How long nothing has run; `None` while a request runs.
