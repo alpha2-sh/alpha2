@@ -446,7 +446,7 @@ fn a_composition_source_repeating_the_id_its_composition_shows_is_reported() {
     assert!(report.valid, "control: {report:#?}");
     let (sender, receiver) = mpsc::channel();
     let text = card_shown_by("logo");
-    thread::spawn(move || sender.send(diagnose_project(&text, &all())));
+    thread::spawn(move || sender.send(diagnose_project(&text, &all())).ok());
     let report = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("an answer within two seconds");
@@ -457,4 +457,35 @@ fn a_composition_source_repeating_the_id_its_composition_shows_is_reported() {
             .any(|found| found.code == "model.duplicate_source_id"),
         "{report:#?}"
     );
+}
+
+fn two_master_delays(time_ms: &str) -> String {
+    let delay = format!(
+        r#"{{"type":"delay","time_ms":{time_ms},
+            "feedback":{{"mode":"constant","value":0.4}},"mix":{{"mode":"constant","value":0.25}}}}"#
+    );
+    format!(
+        r#"{{"schema_version":1,"id":"p","name":"P",
+            "settings":{{"width":64,"height":36,"frame_rate":{{"num":30,"den":1}},"sample_rate":48000}},
+            "sources":[],"timeline":{{"tracks":[]}},
+            "audio":{{"effects":[{delay},{delay}]}}}}"#
+    )
+}
+
+#[test]
+fn effect_times_past_what_ticks_hold_are_reported_like_any_other_out_of_range() {
+    let report = diagnose_project(&two_master_delays("1000"), &all());
+    assert!(report.valid, "control: {report:#?}");
+    let (sum_below_2_pow_64_ticks, sum_above) = ("7.6e16", "7.7e16");
+    for time_ms in [sum_below_2_pow_64_ticks, sum_above, "1e18"] {
+        let report = diagnose_project(&two_master_delays(time_ms), &all());
+        assert!(!report.valid, "{time_ms}");
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|found| found.code == "model.invalid_master_audio"),
+            "{time_ms}: {report:#?}"
+        );
+    }
 }

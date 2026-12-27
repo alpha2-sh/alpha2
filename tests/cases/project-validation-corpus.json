@@ -57246,6 +57246,95 @@
     }
   },
   {
+    "name": "audio-delay-times-past-what-ticks-hold",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "delay",
+            "time_ms": 1000000000000000000,
+            "feedback": {
+              "mode": "constant",
+              "value": 0.4
+            },
+            "mix": {
+              "mode": "constant",
+              "value": 0.25
+            }
+          },
+          {
+            "type": "delay",
+            "time_ms": 1000000000000000000,
+            "feedback": {
+              "mode": "constant",
+              "value": 0.4
+            },
+            "mix": {
+              "mode": "constant",
+              "value": 0.25
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "audio-delay-time-too-short",
     "valid": false,
     "rejected_by": "model",
