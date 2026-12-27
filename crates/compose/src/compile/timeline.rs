@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use alpha2_model::{ClipEffect, ClipId, ClipTransition, TimeMap};
+use alpha2_model::{ClipEffect, ClipId, ClipTransition, MediaSource, TimeMap};
 use alpha2_time::{MediaTime, TimeRange};
 
 use crate::ComposeError;
@@ -381,8 +381,8 @@ impl Context<'_> {
                 && !matches!(clip.time_map, TimeMap::Freeze { .. })
                 && self
                     .sources
-                    .iter()
-                    .any(|source| source.id == clip.source_id && source.is_audible());
+                    .get(&clip.source_id)
+                    .is_some_and(MediaSource::is_audible);
             if !sounds {
                 continue;
             }

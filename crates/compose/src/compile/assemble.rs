@@ -271,8 +271,8 @@ fn assemble(
                     !clip.audio.muted
                         && context
                             .sources
-                            .iter()
-                            .any(|source| source.id == clip.source_id && source.is_audible())
+                            .get(&clip.source_id)
+                            .is_some_and(MediaSource::is_audible)
                 })
             };
             let found = ordered
@@ -313,7 +313,7 @@ fn assemble(
     }
     let name = spec.name.clone().unwrap_or_else(|| "video".to_owned());
     let settings = context.settings.clone();
-    let mut sources = std::mem::take(&mut context.sources);
+    let mut sources = std::mem::take(&mut context.sources).into_vec();
     if let Some(adjustment) = &context.adjustment_source
         && !tracks
             .iter()
@@ -323,7 +323,7 @@ fn assemble(
         sources.retain(|source| &source.id != adjustment);
     }
     sources.extend(raw_sources);
-    let mut compositions = std::mem::take(&mut context.compositions);
+    let mut compositions = std::mem::take(&mut context.compositions).into_vec();
     compositions.extend(raw_compositions);
     let project = Project {
         data: Vec::new(),

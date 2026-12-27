@@ -3875,3 +3875,33 @@ fn animated_discrete_parameters_hold_between_their_keys() {
         .expect("the generator");
     holds(&source["generator"]["effect"]["params"], "on");
 }
+
+#[test]
+fn groups_compile_in_time_linear_in_their_count() {
+    alpha2_scaling_support::assert_linear_shared(
+        "compiling groups",
+        500,
+        |groups| {
+            let group = json!({"type": "group", "duration": 0.1, "children": [
+                {"type": "color", "color": "#ff0000"}, {"type": "color", "color": "#00ff00"},
+                {"type": "color", "color": "#0000ff"}, {"type": "color", "color": "#ffffff"}]});
+            json!({"body": {"type": "sequence", "children": vec![group; groups]}}).to_string()
+        },
+        |spec| compile_json(spec, "{}", &[]).expect("compiles"),
+    );
+}
+
+#[test]
+fn joined_pictures_compile_in_time_linear_in_their_count() {
+    alpha2_scaling_support::assert_linear_shared(
+        "compiling pictures joined by crossfades",
+        500,
+        |pictures| {
+            let picture = json!({"type": "color", "color": "#ff0000", "duration": 0.4});
+            json!({"body": {"type": "sequence", "children": vec![picture; pictures],
+                "transition": {"type": "crossfade", "duration": 0.1}}})
+            .to_string()
+        },
+        |spec| compile_json(spec, "{}", &[]).expect("compiles"),
+    );
+}

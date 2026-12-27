@@ -41,7 +41,7 @@ impl Context<'_> {
                 &input.still_image_and_size
             {
                 let source = self.media_source(file, ModelKind::Image, false);
-                if let Some(record) = self.sources.iter_mut().find(|known| known.id == source) {
+                if let Some(record) = self.sources.get_mut(&source) {
                     record.fingerprint.get_or_insert_default().streams =
                         Some(alpha2_model::StreamTopology {
                             video: Some(alpha2_model::VideoStreamShape::new(
@@ -112,11 +112,11 @@ impl Context<'_> {
         let mut composition = Composition::new(id.clone());
         composition.nodes = graph.nodes;
         composition.output = Some(output);
-        self.compositions.push(composition);
+        self.add_composition(composition);
         let source = self.source_id();
         let mut shown = MediaSource::new(source.clone(), "", ModelKind::Composition);
         shown.composition = Some(id);
-        self.sources.push(shown);
+        self.add_source(shown);
         Ok(source)
     }
 

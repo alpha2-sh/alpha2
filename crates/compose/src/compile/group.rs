@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use alpha2_model::{
     AnimatedPoint, Clip, ClipComposition, ClipEffect, Composition, CompositionNode, Generator,
@@ -72,11 +72,11 @@ impl Context<'_> {
         let mut composition = Composition::new(id.clone());
         composition.nodes = graph.nodes;
         composition.output = Some(node);
-        self.compositions.push(composition);
+        self.add_composition(composition);
         let source = self.source_id();
         let mut shown = MediaSource::new(source.clone(), "", ModelKind::Composition);
         shown.composition = Some(id);
-        self.sources.push(shown);
+        self.add_source(shown);
         let (start, end) = (slot.start, slot.start + len);
         let mut clip = Clip::new(self.clip_id(), source, range(start, end), range(0, len));
         clip.blend_mode = group.blend;
@@ -151,7 +151,7 @@ impl Context<'_> {
             let mut composition = Composition::new(id.clone());
             composition.nodes = graph.nodes;
             composition.output = Some(node);
-            self.compositions.push(composition);
+            self.add_composition(composition);
             clip.composition = Some(ClipComposition::new(id));
         }
         clip.blend_mode = adjustment.blend;
@@ -314,8 +314,8 @@ impl Context<'_> {
 
     fn is_adjustment(&self, clip: &Clip) -> bool {
         self.sources
-            .iter()
-            .any(|source| source.id == clip.source_id && source.kind == ModelKind::Adjustment)
+            .get(&clip.source_id)
+            .is_some_and(|source| source.kind == ModelKind::Adjustment)
     }
 
     /// Whether every visual clip of `lanes` can take the same matte with the result the whole
@@ -445,13 +445,18 @@ impl Context<'_> {
             .iter()
             .flat_map(|lane| &lane.clips)
             .collect::<Vec<_>>();
+        let named = clips
+            .iter()
+            .filter_map(|clip| clip.matte.as_ref().map(|matte| &matte.source))
+            .collect::<HashSet<_>>();
         let mattes = clips
             .iter()
-            .filter_map(|clip| clip.matte.as_ref().map(|matte| matte.source.clone()))
-            .collect::<HashSet<_>>();
+            .filter(|clip| named.contains(&clip.id))
+            .map(|clip| (&clip.id, *clip))
+            .collect::<HashMap<_, _>>();
         let mut layers = Vec::with_capacity(clips.len());
         for clip in &clips {
-            if mattes.contains(&clip.id) {
+            if mattes.contains_key(&clip.id) {
                 continue;
             }
             if self.is_adjustment(clip) {
@@ -464,9 +469,8 @@ impl Context<'_> {
             }
             let mut node = self.group_layer(graph, clip, len, path)?;
             if let Some(matte) = &clip.matte {
-                let matte_clip = clips
-                    .iter()
-                    .find(|other| other.id == matte.source)
+                let matte_clip = mattes
+                    .get(&matte.source)
                     .expect("a matte names a clip of the same lanes");
                 let coverage = self.group_layer(graph, matte_clip, len, path)?;
                 node = graph.add(NodeOp::Matte {
@@ -507,8 +511,7 @@ impl Context<'_> {
         };
         let composition = self
             .compositions
-            .iter()
-            .find(|composition| composition.id == used.id)
+            .get(&used.id)
             .expect("a clip's composition is in the project");
         let (start, end) = (
             clip.timeline_range.start().ticks(),
@@ -567,8 +570,7 @@ impl Context<'_> {
     ) -> Result<NodeId, ComposeError> {
         let source = self
             .sources
-            .iter()
-            .find(|source| source.id == clip.source_id)
+            .get(&clip.source_id)
             .expect("a clip's source is in the project");
         let (start, end) = (
             clip.timeline_range.start().ticks(),
@@ -611,8 +613,7 @@ impl Context<'_> {
         if let Some(used) = &clip.composition {
             let composition = self
                 .compositions
-                .iter()
-                .find(|composition| composition.id == used.id)
+                .get(&used.id)
                 .expect("a clip's composition is in the project");
             if used.offset != MediaTime::ZERO || used.scale != TimeScale::ONE {
                 return Err(ComposeError::new(
@@ -654,8 +655,8 @@ impl Context<'_> {
         for clip in lanes.visual.iter().flat_map(|lane| &lane.clips) {
             let Some(file) = self
                 .sources
-                .iter()
-                .find(|source| source.id == clip.source_id && source.has_audio)
+                .get(&clip.source_id)
+                .filter(|source| source.has_audio)
                 .map(|source| source.locator.clone())
             else {
                 continue;

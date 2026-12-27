@@ -8,6 +8,7 @@ mod assemble;
 mod group;
 mod layout;
 mod motion;
+mod table;
 mod timeline;
 mod visual;
 
@@ -35,6 +36,7 @@ use crate::theme::Resolved;
 use crate::{ComposeError, Facts};
 
 use motion::Ramp;
+use table::Table;
 
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn seconds(ticks: i64) -> f64 {
@@ -257,10 +259,10 @@ pub(crate) struct Context<'a> {
     pub(crate) rate: FrameRate,
     settings: ProjectSettings,
     measurer: Option<TextRasterizer>,
-    sources: Vec<MediaSource>,
+    sources: Table<SourceId, MediaSource>,
     media_sources: BTreeMap<(String, &'static str), SourceId>,
     assets: BTreeMap<String, String>,
-    compositions: Vec<Composition>,
+    compositions: Table<CompositionId, Composition>,
     blur_compositions: BTreeMap<u32, CompositionId>,
     adjustment_source: Option<SourceId>,
     reserved: HashSet<String>,
@@ -411,10 +413,10 @@ impl<'a> Context<'a> {
             rate,
             settings,
             measurer,
-            sources: Vec::new(),
+            sources: Table::default(),
             media_sources: BTreeMap::new(),
             assets: BTreeMap::new(),
-            compositions: Vec::new(),
+            compositions: Table::default(),
             blur_compositions: BTreeMap::new(),
             adjustment_source: None,
             reserved,
@@ -521,17 +523,24 @@ impl<'a> Context<'a> {
         let id = self.source_id();
         let mut source = MediaSource::new(id.clone(), path, kind);
         source.has_audio = has_audio && kind == ModelKind::Video;
-        self.sources.push(source);
+        self.add_source(source);
         self.media_sources
             .insert((path.to_owned(), name), id.clone());
         self.assets.insert(id.to_string(), path.to_owned());
         id
     }
 
+    fn add_source(&mut self, source: MediaSource) {
+        self.sources.push(source.id.clone(), source);
+    }
+
+    fn add_composition(&mut self, composition: Composition) {
+        self.compositions.push(composition.id.clone(), composition);
+    }
+
     fn generated_source(&mut self, generator: Generator) -> SourceId {
         let id = self.source_id();
-        self.sources
-            .push(MediaSource::generated(id.clone(), generator));
+        self.add_source(MediaSource::generated(id.clone(), generator));
         id
     }
 
@@ -540,7 +549,7 @@ impl<'a> Context<'a> {
             return id.clone();
         }
         let id = self.source_id();
-        self.sources.push(MediaSource::adjustment(id.clone()));
+        self.add_source(MediaSource::adjustment(id.clone()));
         self.adjustment_source = Some(id.clone());
         id
     }
@@ -574,7 +583,7 @@ impl<'a> Context<'a> {
             ),
         ];
         composition.output = Some(blur);
-        self.compositions.push(composition);
+        self.add_composition(composition);
         self.blur_compositions.insert(radius.to_bits(), id.clone());
         id
     }
