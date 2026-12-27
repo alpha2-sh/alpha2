@@ -412,6 +412,7 @@ dependencies = [
 name = "alpha2-golden-support"
 version = "0.14.0"
 dependencies = [
+ "alpha2-test-support",
  "png",
  "serde_json",
 ]
