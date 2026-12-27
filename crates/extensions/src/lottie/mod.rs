@@ -107,7 +107,7 @@ impl LottieSource {
                 .ok_or_else(|| ExtensionError::Mismatch("not a Lottie animation".into()))?;
             (json, None, Format::Lottie)
         };
-        let (mut report, depth, sanitized) = inspect(json, format)?;
+        let (mut report, held, sanitized) = inspect(json, format)?;
         if let Some(package) = &package {
             report.items.clone_from(&package.ids);
             report.item = Some(item.unwrap_or(&package.ids[0]).to_owned());
@@ -118,7 +118,6 @@ impl LottieSource {
         drop(sanitized);
         let composition = Composition::from_slice(&text)
             .map_err(|error| ExtensionError::Malformed(format!("{error:?}")))?;
-        let composition_bytes = text.len();
         drop(text);
         // Each asset is sized from its header and counted before it is decoded; assets naming one
         // file share one decode and count once.
@@ -160,8 +159,8 @@ impl LottieSource {
         }
         Ok(Self {
             composition,
-            composition_bytes,
-            depth,
+            composition_bytes: held.composition,
+            depth: held.depth,
             renderer: Renderer::new(),
             images,
             report,
@@ -532,8 +531,14 @@ impl<'a> Package<'a> {
     }
 }
 
-/// The animation's report, the most offscreen layers a frame holds, and its normalized JSON.
-fn inspect(json: Value, format: Format) -> Result<(ProbeReport, u64, Value), ExtensionError> {
+struct Held {
+    /// Most offscreen layers a frame holds, each the size drawn.
+    depth: u64,
+    composition: usize,
+}
+
+/// The animation's report, what it holds, and its normalized JSON.
+fn inspect(json: Value, format: Format) -> Result<(ProbeReport, Held, Value), ExtensionError> {
     let root = json
         .as_object()
         .ok_or_else(|| ExtensionError::Malformed("the animation is not an object".into()))?;
@@ -555,7 +560,11 @@ fn inspect(json: Value, format: Format) -> Result<(ProbeReport, u64, Value), Ext
     );
     check_canvas(width, height)?;
     let (normalized, sanitized) = normalize::normalize(json)?;
-    let normalize::Normalized { diagnostics, depth } = normalized;
+    let normalize::Normalized {
+        diagnostics,
+        depth,
+        held,
+    } = normalized;
     check_held(depth, width, height)?;
     Ok((
         ProbeReport {
@@ -574,7 +583,10 @@ fn inspect(json: Value, format: Format) -> Result<(ProbeReport, u64, Value), Ext
             color: None,
             diagnostics,
         },
-        depth,
+        Held {
+            depth,
+            composition: held,
+        },
         sanitized,
     ))
 }
@@ -662,7 +674,6 @@ fn short(name: &str) -> String {
 /// An open Lottie animation; PNG assets are decoded once at open.
 struct LottieSource {
     composition: Composition,
-    /// The normalized text velato parsed, standing for the size of the composition.
     composition_bytes: usize,
     /// Most offscreen layers a frame holds, each the size drawn.
     depth: u64,

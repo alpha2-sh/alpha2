@@ -1445,3 +1445,50 @@ fn a_filter_of_ten_thousand_results_is_checked_in_time() {
     let took = started.elapsed();
     assert!(took.as_secs_f64() < 0.1, "{took:?}");
 }
+
+#[cfg(feature = "svg")]
+fn svg_of_paths(paths: usize) -> Arc<[u8]> {
+    let path = r#"<path d="M0 0 l1 0 l0 1 l1 0 l0 1 l1 0 l0 1 l1 0" fill="red"/>"#;
+    Arc::from(svg_document(100, 100, &path.repeat(paths)).as_bytes())
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_reports_more_for_more_paths() {
+    let held = |paths: usize| {
+        Registry::with_defaults()
+            .open(
+                &ProviderSource::Svg,
+                Some(svg_of_paths(paths)),
+                Arc::new(NoResources),
+            )
+            .expect("opens")
+            .resident_bytes()
+    };
+    assert!(held(1) < 100_000);
+    assert!(held(100_000) >= 30_000_000);
+}
+
+#[cfg(all(feature = "svg", target_os = "linux"))]
+#[test]
+#[ignore = "measures the process: run alone in release"]
+fn an_svg_reports_the_tree_it_holds() {
+    let resident_kib = || {
+        let status = std::fs::read_to_string("/proc/self/status").expect("status");
+        let line = status.lines().find(|line| line.starts_with("VmRSS:"));
+        let kib = line.and_then(|line| line.split_whitespace().nth(1));
+        kib.and_then(|kib| kib.parse::<usize>().ok()).expect("kib")
+    };
+    let file = svg_of_paths(100_000);
+    let before = resident_kib();
+    let mut source = Registry::with_defaults()
+        .open(&ProviderSource::Svg, Some(file), Arc::new(NoResources))
+        .expect("opens");
+    source.render(ms(0), (100, 100)).expect("draws");
+    let grew = resident_kib().saturating_sub(before);
+    let reported = source.resident_bytes() / 1024;
+    assert!(
+        reported * 2 > grew && reported < 2 * grew + 10_000,
+        "{reported} KiB reported, {grew} KiB held"
+    );
+}

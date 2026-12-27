@@ -384,7 +384,8 @@ pub trait VisualSource: Send {
         Vec::new()
     }
 
-    /// Bytes the source holds between renders (cached frames, images, and file bytes).
+    /// Bytes the source holds between renders (cached frames, images, converted documents, and file
+    /// bytes).
     fn resident_bytes(&self) -> usize;
 
     /// Another independently positioned reader sharing this source's decoded data and frame

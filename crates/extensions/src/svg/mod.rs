@@ -65,7 +65,7 @@ impl VisualProvider for SvgProvider {
                         MAX_SOURCE_IMAGE_BYTES,
                     )
                 })
-                .map(|(_, report)| report),
+                .map(|(_, report, _)| report),
         )
     }
 
@@ -111,7 +111,7 @@ pub(crate) fn open_document_within(
     text: usize,
     images: u64,
 ) -> Result<SvgSource, ExtensionError> {
-    let (tree, report) = parse(bytes, resolver, text, images)?;
+    let (tree, report, held) = parse(bytes, resolver, text, images)?;
     let size = tree.size();
     let images = held_image_bytes(tree.root(), &mut HashSet::new());
     Ok(SvgSource {
@@ -121,6 +121,7 @@ pub(crate) fn open_document_within(
         report,
         background: None,
         opacity: u8::MAX,
+        held,
         images,
         last: None,
     })
@@ -364,7 +365,7 @@ fn parse(
     resolver: &dyn ResourceResolver,
     text: usize,
     images: u64,
-) -> Result<(Tree, ProbeReport), ExtensionError> {
+) -> Result<(Tree, ProbeReport, usize), ExtensionError> {
     let registered_fonts = resolver.fonts();
     let missing_fonts = Mutex::new(Vec::<String>::new());
     let image_reports = Mutex::new(Vec::<Diagnostic>::new());
@@ -414,7 +415,8 @@ fn parse(
         color: None,
         diagnostics,
     };
-    Ok((tree, report))
+    let held = MAX_CONVERTED_BYTES - reading.held_bytes.load(Ordering::Relaxed);
+    Ok((tree, report, usize::try_from(held).unwrap_or(usize::MAX)))
 }
 
 /// Selects fonts from `registered`, loading them on the first request, and records unmatched
@@ -727,6 +729,8 @@ pub(crate) struct SvgSource {
     background: Option<[u8; 4]>,
     /// Coverage the finished picture is scaled by, out of 255.
     opacity: u8,
+    /// Bytes of the tree, without its raster images.
+    held: usize,
     /// Bytes of the distinct raster images the tree holds.
     images: usize,
     /// The last rasterization, reused while the size holds.
@@ -874,6 +878,7 @@ impl VisualSource for SvgSource {
         self.last
             .as_ref()
             .map_or(0, |last| last.pixels.byte_len())
+            .saturating_add(self.held)
             .saturating_add(self.images)
     }
 }

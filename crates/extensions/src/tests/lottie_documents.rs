@@ -53,13 +53,25 @@ fn a_lottie_source_reports_its_composition_as_held() {
             Arc::new(NoResources),
         )
         .expect("open");
-    // The normalized text velato parsed, before any frame is drawn.
-    assert!(
-        source.resident_bytes() > file.len() / 2,
-        "{} for a {}-byte file",
-        source.resident_bytes(),
-        file.len()
-    );
+    let held = source.resident_bytes();
+    assert!((2_000..10_000).contains(&held), "{held}");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_reports_more_for_more_values() {
+    let held = |vertices: usize| {
+        Registry::with_defaults()
+            .open(
+                &ProviderSource::Lottie { animation: None },
+                Some(Arc::from(super::hostile::lottie_dense_path(vertices, &[]))),
+                Arc::new(NoResources),
+            )
+            .expect("opens")
+            .resident_bytes()
+    };
+    assert!(held(1) < 10_000);
+    assert_eq!(held(16_667) - held(1), 16_666 * 6 * 8);
 }
 
 #[cfg(feature = "lottie")]

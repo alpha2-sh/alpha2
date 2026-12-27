@@ -37,6 +37,8 @@ pub(super) struct Normalized {
     pub(super) diagnostics: Vec<Diagnostic>,
     /// Most offscreen layers one frame holds at once, each the size of the output.
     pub(super) depth: u64,
+    /// Bytes velato's composition takes, about.
+    pub(super) held: usize,
 }
 
 /// Rewrites the animation in place for velato and returns what it leaves out. In place because a
@@ -72,7 +74,45 @@ pub(super) fn normalize(mut json: Value) -> Result<(Normalized, Value), Extensio
             count,
         })
         .collect();
-    Ok((Normalized { diagnostics, depth }, json))
+    let held = composition_bytes(&json);
+    Ok((
+        Normalized {
+            diagnostics,
+            depth,
+            held,
+        },
+        json,
+    ))
+}
+
+/// Bytes velato 0.12 holds for a number, a keyframe besides its numbers, and any other object (a
+/// layer, a shape, or one of their properties), measured in release.
+const NUMBER_BYTES: usize = 8;
+const KEYFRAME_BYTES: usize = 48;
+const OBJECT_BYTES: usize = 120;
+
+fn composition_bytes(json: &Value) -> usize {
+    let within = |values: &mut dyn Iterator<Item = &Value>| {
+        values.fold(0, |held: usize, value| {
+            held.saturating_add(composition_bytes(value))
+        })
+    };
+    match json {
+        Value::Null | Value::Bool(_) => 0,
+        Value::Number(_) => NUMBER_BYTES,
+        Value::String(text) => text.len(),
+        Value::Array(items) => within(&mut items.iter()),
+        Value::Object(object) => {
+            let own = if object.get("t").is_some_and(Value::is_number) {
+                KEYFRAME_BYTES
+            } else if object.contains_key("x") && object.contains_key("y") {
+                0
+            } else {
+                OBJECT_BYTES
+            };
+            within(&mut object.values()).saturating_add(own)
+        }
+    }
 }
 
 #[derive(Default)]
