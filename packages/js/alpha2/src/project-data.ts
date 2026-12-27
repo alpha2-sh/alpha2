@@ -1460,9 +1460,13 @@ export function bindableProperties(
                     ]?.type
                   : undefined;
               const accepts = acceptsSlot({ kind: "param", type });
-              return accepts === undefined
-                ? []
-                : [{ property: `controls.${String(control.name)}`, accepts }];
+              if (accepts === undefined) return [];
+              const name = String(control.name);
+              const property = `controls.${name}`;
+              const held = isRecord(op.controls)
+                ? op.controls[name]
+                : undefined;
+              return [{ property, accepts }, ...partsOf(property, held)];
             },
           );
         }
