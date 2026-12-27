@@ -47,7 +47,7 @@ const project = {
             id: "b",
             source_id: "s",
             timeline_range: { start: 360000, end: 720000 },
-            source_range: { start: 0, end: 360000 },
+            source_range: { start: 120000, end: 480000 },
             audio: {
               gain: {
                 mode: "keyframes",
@@ -63,7 +63,7 @@ const project = {
     ],
   },
 };
-test("transition creation, resizing, removal move animation atomically and preserve identity through undo", async () => {
+test("transition creation, resizing and removal leave animation in place and preserve identity through undo", async () => {
   const editor = createEditor({ document: createDocument(project) });
   const original = editor.document;
   const result = editor.dispatch({
@@ -77,7 +77,10 @@ test("transition creation, resizing, removal move animation atomically and prese
   assert.equal(result.ok, true, result.error?.message);
   let track = editor.document.project.timeline.tracks[0];
   assert.equal(track.clips[1].timeline_range.start, 300000);
-  assert.equal(track.clips[1].audio.gain.keyframes[0].time, 300000);
+  assert.deepEqual(
+    track.clips[1].audio,
+    original.project.timeline.tracks[0].clips[1].audio,
+  );
   const id = editor.document.metadata.instanceIds["t/transitions"][0];
   assert.equal(
     editor.dispatch({
@@ -126,7 +129,7 @@ test("transition creation, resizing, removal move animation atomically and prese
   await editor.dispose();
 });
 
-test("a transition moves a time-curved clip's curve with the clip, so it shows the same frames", async () => {
+test("a transition keeps a time-curved clip's curve, so every moment shows the same frame", async () => {
   const rate = project.settings.frame_rate;
   const curved = structuredClone(project);
   const b = curved.timeline.tracks[0].clips[1];
@@ -134,10 +137,10 @@ test("a transition moves a time-curved clip's curve with the clip, so it shows t
   b.time_map = {
     type: "curve",
     keyframes: [
-      { time: 360000, source_time: 0, interpolation: { type: "linear" } },
+      { time: 360000, source_time: 120000, interpolation: { type: "linear" } },
       {
         time: 720000,
-        source_time: 360000,
+        source_time: 480000,
         interpolation: { type: "linear" },
       },
     ],
@@ -157,10 +160,10 @@ test("a transition moves a time-curved clip's curve with the clip, so it shows t
   assert.equal(after.timeline_range.start, 300000);
   assert.deepEqual(
     after.time_map.keyframes.map((key) => key.time),
-    [300000, 660000],
+    [360000, 720000],
   );
   assert.equal(
-    clipSourceTime(after, 420000, rate),
+    clipSourceTime(after, 480000, rate),
     clipSourceTime(before, 480000, rate),
   );
   await editor.dispose();

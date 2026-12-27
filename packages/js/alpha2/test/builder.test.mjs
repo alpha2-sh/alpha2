@@ -488,3 +488,90 @@ test("the builder sets the shutter and a clip takes motion blur", () => {
     /the shutter samples must be a power of two from 2 to 64/,
   );
 });
+
+function slideshow(total, count, time = (seconds) => seconds) {
+  const builder = new ProjectBuilder({
+    name: "Slideshow",
+    width: 640,
+    height: 360,
+    frameRate: 30,
+  });
+  const image = builder.source("image", "slide.png");
+  const track = builder.videoTrack();
+  const captions = builder.captionTrack();
+  const each = total / count;
+  for (let i = 0; i < count; i += 1) {
+    const placed = { at: time(i * each), duration: time(each) };
+    track.clip({ source: image, ...placed });
+    captions.cue({ text: `Part ${i}`, ...placed });
+  }
+  return builder.build();
+}
+
+const gapsOf = (parts) =>
+  parts
+    .slice(1)
+    .map((part, i) => part.timeline_range.start - parts[i].timeline_range.end);
+const cuts = (project) => gapsOf(project.timeline.tracks[0].clips);
+const cueGaps = (project) => gapsOf(project.timeline.tracks[1].captions.cues);
+
+test("clips laid end to end in whole ticks meet", () => {
+  assert.deepEqual(cuts(slideshow(10, 8)), Array(7).fill(0));
+  assert.deepEqual(
+    cuts(slideshow(9, 3, (seconds) => ticks(Math.round(seconds * 120_000)))),
+    [0, 0],
+  );
+});
+
+test("ten seconds split over seven clips builds, each clip ending where the next starts", () => {
+  const project = slideshow(10, 7);
+  assert.deepEqual(cuts(project), Array(6).fill(0));
+  assert.deepEqual(cueGaps(project), Array(6).fill(0));
+});
+
+test("sixty seconds split over seven clips leaves no hole between them", () => {
+  const project = slideshow(60, 7);
+  assert.deepEqual(cuts(project), Array(6).fill(0));
+  assert.deepEqual(cueGaps(project), Array(6).fill(0));
+});
+
+test("clips placed at the sum of measured durations meet", () => {
+  // Durations of 44.1 kHz AAC files as ffprobe prints them.
+  const durations = [5.410249, 6.385488, 2.089796];
+  const builder = new ProjectBuilder({
+    name: "Narration",
+    width: 640,
+    height: 360,
+    frameRate: 30,
+  });
+  const image = builder.source("image", "slide.png");
+  const track = builder.videoTrack();
+  let at = 0;
+  for (const duration of durations) {
+    track.clip({ source: image, at, duration });
+    at += duration;
+  }
+  assert.deepEqual(cuts(builder.build()), [0, 0]);
+});
+
+test("a clip at normal speed has equally long ranges", () => {
+  for (const sourceDuration of [undefined, 10 / 7]) {
+    const builder = new ProjectBuilder({
+      name: "P",
+      width: 640,
+      height: 360,
+      frameRate: 30,
+    });
+    const source = builder.source("video", "a.mp4");
+    builder.videoTrack().clip({
+      source,
+      at: 10 / 7,
+      duration: 10 / 7,
+      sourceIn: 0.1,
+      sourceDuration,
+    });
+    const { timeline_range: shown, source_range: read } =
+      builder.build().timeline.tracks[0].clips[0];
+    assert.equal(shown.end - shown.start, read.end - read.start);
+  }
+});
