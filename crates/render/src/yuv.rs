@@ -147,7 +147,8 @@ pub(crate) struct RetiredLeases {
 #[derive(Debug, Default)]
 struct LeaseState {
     parked: Vec<Arc<dyn ExternalTextureLease>>,
-    awaited: usize,
+    awaited: std::collections::BTreeSet<u64>,
+    next: u64,
 }
 
 impl RetiredLeases {
@@ -157,22 +158,34 @@ impl RetiredLeases {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn await_completion(&self) {
-        self.lock().awaited += 1;
+    fn await_completion(&self) -> u64 {
+        let mut state = self.lock();
+        let ticket = state.next;
+        state.next += 1;
+        state.awaited.insert(ticket);
+        ticket
     }
 
-    fn park(&self, leases: Vec<Arc<dyn ExternalTextureLease>>) {
+    fn park(&self, ticket: u64, leases: Vec<Arc<dyn ExternalTextureLease>>) {
         {
             let mut state = self.lock();
             state.parked.extend(leases);
-            state.awaited = state.awaited.saturating_sub(1);
+            state.awaited.remove(&ticket);
         }
         self.parks.notify();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn awaited(&self) -> usize {
-        self.lock().awaited
+    pub(crate) fn next(&self) -> u64 {
+        self.lock().next
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn awaited_before(&self, ticket: u64) -> bool {
+        self.lock()
+            .awaited
+            .first()
+            .is_some_and(|oldest| *oldest < ticket)
     }
 
     /// Drops every parked lease and returns the count. Never call inside a queue submission.
@@ -364,7 +377,7 @@ impl SourceWorkTicket<'_> {
             // Runs inside `wgpu`'s submit: only park here, since dropping inverts `FFmpeg`'s lock
             // order.
             let retired = Arc::clone(&renderer.retired_leases);
-            retired.await_completion();
+            let ticket = retired.await_completion();
             #[cfg(test)]
             let elsewhere = *retired
                 .park_elsewhere_after
@@ -375,11 +388,11 @@ impl SourceWorkTicket<'_> {
                 if let Some(delay) = elsewhere {
                     std::thread::spawn(move || {
                         std::thread::sleep(delay);
-                        retired.park(leases);
+                        retired.park(ticket, leases);
                     });
                     return;
                 }
-                retired.park(leases);
+                retired.park(ticket, leases);
             });
         }
         self.owner.submitted.store(true, Ordering::Release);
@@ -1769,7 +1782,8 @@ mod tests {
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let retired = RetiredLeases::default();
         let lease: Arc<dyn ExternalTextureLease> = Arc::new(CountingLease(Arc::clone(&drops)));
-        retired.park(vec![lease]);
+        let ticket = retired.await_completion();
+        retired.park(ticket, vec![lease]);
         assert_eq!(drops.load(Ordering::Acquire), 0, "parking must not release");
         retired.drain();
         assert_eq!(drops.load(Ordering::Acquire), 1, "drain must release");

@@ -671,7 +671,8 @@ impl Renderer {
         self.ensure_gpu_runs_work()
     }
 
-    /// Waits for every submitted NV12 pack and repack and checks that the GPU ran it.
+    /// Waits for every NV12 pack and repack submitted before this call and checks that the GPU ran
+    /// it. What another export submits meanwhile is not waited for.
     ///
     /// These submissions read nothing back, so a canary is the only proof the planes were written.
     /// Exports call this after the last frame. Safe while another thread polls the device (the
@@ -682,6 +683,7 @@ impl Renderer {
     /// when work or a mapping report does not arrive in time.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn confirm_gpu_work(&self) -> Result<(), RenderError> {
+        let later = self.submission_canaries.next();
         let deadline = web_time::Instant::now() + self.gpu_wait_timeout;
         self.gpu
             .poll(wgpu::PollType::Wait {
@@ -691,7 +693,7 @@ impl Renderer {
             .map_err(crate::error::poll_error)?;
         let settled = self.settle(&self.submission_canaries.reports, deadline, || {
             self.check_submitted_work()?;
-            Ok(self.submission_canaries.outstanding() == 0)
+            Ok(!self.submission_canaries.outstanding_before(later))
         })?;
         if settled {
             Ok(())
@@ -706,7 +708,8 @@ impl Renderer {
         self.gpu_wait_timeout
     }
 
-    /// Releases every native lease whose GPU work has finished, returning how many.
+    /// Waits for the native leases submitted before this call and releases every one whose GPU work
+    /// has finished, returning how many.
     ///
     /// A decoder surface returns only after the submission sampling it completes, so a caller out
     /// of surface budget can call this and retry. Unsubmitted work is not waited on.
@@ -716,6 +719,7 @@ impl Renderer {
     /// [`RenderError::GpuDeviceLost`] on a lost device, whose finished leases are released first.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn reclaim_external_leases(&self) -> Result<usize, RenderError> {
+        let later = self.retired_leases.next();
         let deadline = web_time::Instant::now() + self.gpu_wait_timeout;
         let finished = self
             .gpu
@@ -726,7 +730,7 @@ impl Renderer {
             .map_err(crate::error::poll_error)
             .and_then(|_| {
                 self.settle(&self.retired_leases.parks, deadline, || {
-                    Ok(self.retired_leases.awaited() == 0)
+                    Ok(!self.retired_leases.awaited_before(later))
                 })
             });
         if finished == Err(RenderError::GpuDeviceLost) {
