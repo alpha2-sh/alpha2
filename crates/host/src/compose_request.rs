@@ -1,7 +1,6 @@
 //! The `compose` operation, answered with the functions the browser and Python bindings use.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -13,18 +12,10 @@ pub(crate) fn refused(error: &alpha2_compose::ComposeError) -> HostError {
         .with_details(json!({"path": error.path, "problem": error.message}))
 }
 
-pub(crate) fn read_fonts(paths: &[PathBuf]) -> Result<Vec<Arc<[u8]>>, HostError> {
-    paths
-        .iter()
-        .map(|path| {
-            std::fs::read(path).map(Arc::<[u8]>::from).map_err(|error| {
-                HostError::new(
-                    "INVALID_INPUT",
-                    format!("cannot read font {}: {error}", path.display()),
-                )
-            })
-        })
-        .collect()
+pub(crate) fn read_fonts(paths: &[PathBuf]) -> Result<Vec<alpha2_compose::TextFont>, HostError> {
+    alpha2_layout::fonts_from_files(paths)
+        .map(|fonts| fonts.faces.iter().map(|face| face.font().clone()).collect())
+        .map_err(|error| HostError::new("INVALID_INPUT", error.to_string()))
 }
 
 fn required<'a>(value: Option<&'a Value>, field: &str) -> Result<&'a Value, HostError> {

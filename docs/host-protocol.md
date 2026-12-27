@@ -34,25 +34,25 @@ The host answers each request with one response carrying its `requestId` and `ho
 
 - Requests may be pipelined. Match responses by `requestId` and keep IDs unique (the host does not reject reused IDs). Unreadable requests without a usable `requestId` are answered with `"requestId": "unknown"`.
 - Unknown fields on any operation are refused with `INVALID_REQUEST`.
-- Drain stdout and stderr while writing requests; a full pipe blocks the host.
+- Drain stdout and stderr while writing requests; a full pipe blocks the host. When the client does not read a frame for the single-step stall limit (120 seconds by default; time the machine sleeps does not count), the host stops its running requests and ends with exit code `1`. Unanswered requests are lost.
 - Request limits: header <= 128 MiB, `project` <= 64 MiB, attachments <= 256 MiB. No request or acknowledgement accepts attachments: a request with attachments returns `INVALID_REQUEST`, and an `extract.ack` with attachments fails its running extraction with `INVALID_REQUEST` (an ack for no running extraction is dropped).
 - Response limits: header <= 256 MiB (`MAX_RESPONSE_HEADER_BYTES`). Oversized responses fail with `RESOURCE_LIMIT` (`details`: `{ "headerBytes", "limit" }`) while the host keeps serving. Responses may carry binary attachments (such as a [`still`](#still) without `output`).
 - `--max-running <count>` (default `1`) sets concurrent request threads sharing one GPU device; responses arrive in completion order. Higher counts do not divide budgets or codec threads (the renderer result cache sums running budgets), and GPU timing counters (`gpuSubmissions`, `gpuRenderMsPerFrame`, `gpuPackMsPerFrame`, `pipelineCompileMs`) span concurrent GPU work.
-- Concurrent requests leave the renderer cache and pools intact; once the last running request ends, the host releases them. Requests past `--max-running` wait. A request whose runtime effect `id`@`version` or effect resource ID conflicts with a running request waits until that request ends or the waiting request is cancelled (`CANCELLED`, also when the host terminates or retires); identical definitions are shared. The export memory watchdog stops the newest export first.
+- Concurrent requests leave the renderer cache and pools intact; once the last running request ends, the host releases them. Requests past `--max-running` wait. A smaller export can also wait for the running requests on [a shared NVIDIA GPU](native.md#hosts-that-share-an-nvidia-gpu-linux). A request whose runtime effect `id`@`version` or effect resource ID conflicts with a running request waits until that request ends or the waiting request is cancelled (`CANCELLED`, also when the host terminates or retires); identical definitions are shared. The export memory watchdog stops the newest export first.
 
 ### Progress, stalls, fatal errors, and exit codes
 
 - **Progress frames**: during `export`, the host emits `{"protocolVersion":2,"type":"progress","requestId":"...","phase":"frames","completed":12,"total":30}`. `phase` is `frames` while encoding video, `finalizing` during drain/mux/publish, or `samples` (samples per channel) when `includeVideo: false`. A video export with `stems` reports `samples` while the stems are mixed, then `frames` from 0. A frame with `"restarted": true` and `completed: 0` indicates fallback from GPU-resident encode to readback (`gpuOutputPathFallback` in the result). An export finishes only when its response arrives.
 - **Fatal startup errors**: if the host cannot initialize its GPU device (or hardware decode device under `hardware-required`) on the first request needing it, or receives an invalid setting (`ALPHA2_VIDEO_DECODE` after `ready`, `ALPHA2_RENDERER`, or an unmatched `ALPHA2_GPU_ADAPTER` at first GPU request), it emits `{"protocolVersion":2,"type":"fatal","error":{...}}` and exits without answering pending requests. Making the device is bounded by the single-step stall limit: a device not made within it is `fatal` `GPU_INIT_FAILED`. `conform`, `compose`, `edit`, `diagnose`, and audio-only `export` (`includeVideo: false`) do not need a GPU, and neither does refusing a request the host cannot read (`INVALID_REQUEST`).
-- **Device loss and stuck threads**: on `device-lost` or `threads-abandoned`, the host enters `draining`, answers queued unstarted requests with `HOST_RETIRING`, stops running requests (`details.hostRetiring`, see [Stopped requests](#stopped-requests)), waits up to the stall limit + 5 seconds for answers, and exits.
-- **Single-step stalls**: if a request thread stays in one step for 3x the stall limit, `3 * (10 s + ALPHA2_GPU_TIMEOUT_MS)` (120 seconds by default), the host answers with the step's code (`DECODE_STALLED` for media/conform/audio/loudness reads, `GPU_TIMEOUT` for render/readback, `ENCODE_STALLED` for encoder probe/open/encode/publish/answer, `PLUGIN_LIMIT` for in-process native plugins, `INTERNAL` otherwise), includes a `failure` report for exports, and retires as `threads-abandoned`. Client waits (`extract`) and bounded plugin calls (wasm or worker-isolated native) do not count.
+- **Device loss and stuck threads**: on `device-lost` or `threads-abandoned`, the host enters `draining`, answers queued unstarted requests with `HOST_RETIRING`, stops running requests (`details.hostRetiring`, see [Stopped requests](#stopped-requests)), and exits once every request is answered, at the latest after the stall limit + 5 seconds.
+- **Single-step stalls**: if a request thread stays in one step for 3x the stall limit, `3 * (10 s + ALPHA2_GPU_TIMEOUT_MS)` (120 seconds by default), the host answers with the step's code (`DECODE_STALLED` for media/conform/audio/loudness reads, `GPU_TIMEOUT` for render/readback, `ENCODE_STALLED` for encoder probe/open/encode/publish, `PLUGIN_LIMIT` for in-process native plugins, `INTERNAL` otherwise), includes a `failure` report for exports, and retires as `threads-abandoned`. Client waits (`extract`, or a client that does not read) and bounded plugin calls (wasm or worker-isolated native) do not count.
 - **Standard input close/error**: stdin EOF finishes all read requests and exits cleanly. A stdin read error emits `fatal` (`IO_ERROR`) once running requests finish; requests written after the error receive no response. Clients that may cancel keep stdin open until the response arrives.
 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Drained cleanly or stdin reached EOF |
 | `70` | `fatal` with `GPU_INIT_FAILED` |
-| `1` | Any other `fatal`, or retirement after `device-lost` / `threads-abandoned` |
+| `1` | Any other `fatal`, retirement after `device-lost` / `threads-abandoned`, or a client that stopped reading |
 | Signal status | Exited due to a termination signal (see [Canceling](#canceling)) |
 | `101` | Uncaught defect outside any request |
 
@@ -69,8 +69,8 @@ After each request, the host checks its soft limits configured by `serve` flags 
 | Reason | Flag | Default | Drains when |
 | --- | --- | --- | --- |
 | `memory` | `--max-memory-share <fraction>` | `0.5` | Footprint (`RssAnon + RssShmem` on Linux, physical footprint on macOS, private bytes on Windows) exceeds this share of usable memory (minimum of cgroup/job limit and physical RAM) |
-| `memory-growth` | `--max-memory-growth <bytes>` | 1 GiB | Footprint grows by more than this above baseline (captured at first idle response, and recaptured at first idle response after renderer initialization) |
-| `requests` | `--max-requests <count>` | `1000` | Answered request count reaches this limit |
+| `memory-growth` | `--max-memory-growth <bytes>` | 1 GiB | Footprint grows by more than this above baseline (captured at first idle response, and recaptured at first idle response after the first renderer initialization) |
+| `requests` | `--max-requests <count>` | `100000` | Answered request count reaches this limit |
 | `handles` | `--max-handles <count>` | `4096` (capped at half the open-file limit on Linux/macOS) | Open file descriptors (Linux/macOS) or kernel handles (Windows) exceed this limit |
 | `degraded` | none | | Process lost a capability a fresh host would have (e.g., disabled hardware encoder, or abandoned render cache directory); named in `details.degradations` |
 | `idle` | `--idle-timeout <ms>` | `120000` | No request ran for this duration |
@@ -80,7 +80,7 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 - Soft limits are checked between requests; during an export, the memory watchdog still enforces memory exhaustion.
 - Plugin worker memory is outside host limits and export budgets and returns to the OS when the worker exits. Shared video-frame memory (one frame per video plugin run, e.g. 8 MiB at 1920x1080 RGBA) counts toward host RSS (and Linux `RssShmem`) until the run ends.
 - The response that triggers draining carries `"hostState": "draining"` after the `state` frame (concurrent responses may carry `"hostState": "draining"` before the `state` frame arrives). Requests read while `draining`, or queued when draining starts, are answered `HOST_RETIRING` without running.
-- A draining host waits indefinitely for running requests, then exits once idle and either stdin closes or 5 seconds elapse. For `device-lost` and `threads-abandoned`, it answers queued requests, stops running ones (`details.hostRetiring`), and exits after answers finish or stall limit + 5 seconds.
+- A draining host waits indefinitely for running requests, then exits once idle and either stdin closes or 5 seconds elapse. For `device-lost` and `threads-abandoned`, it answers queued requests, stops running ones (`details.hostRetiring`), and exits once every request is answered, at the latest after the stall limit + 5 seconds.
 
 `details` is observational and may add fields; only `hostVersion` is for client compatibility checks ([Releases](#releases)):
 
@@ -326,7 +326,7 @@ Renders 1 to 256 project frames to 8-bit sRGB RGBA PNGs (straight alpha, SDR BT.
 
 - File outputs use the same partial-file, atomic-publish, and `OUTPUT_PUBLISH_FAILED` rules as `export`. Each still is published as it is rendered; a request that fails or is cancelled after publishing some leaves them in place and names them in its error message (`; already in place: <paths>`) and in `details.outputsInPlace` (absolute paths). An output matching any input fails with `INVALID_REQUEST`. Empty lists, > 256 entries, negative times, or out-of-range sizes fail with `INVALID_INPUT` before rendering.
 - Result: `{ "stills": [{ "output", "frameTime", "width", "height", "publish" }], "renderer", "renderMs", "timings": { "decodeMs", "renderMs", "writeMs" }, "media", "decodeDiagnostics", "unmatchedFontFamilies" }` in request order.
-- Stills without `output` have `"output": null`, no `publish`, and `"attachment": <index>` pointing to an `image/png` attachment. Total attachment PNG bytes are capped at 4 GiB (`RESOURCE_LIMIT`). Stills emit no progress frames.
+- Stills without `output` have `"output": null`, no `publish`, and `"attachment": <index>` pointing to an `image/png` attachment. Total attachment PNG bytes are capped at 4 GiB (`RESOURCE_LIMIT`). Attached PNGs stay in the host's memory until the answer is written, so give a large batch an `output`. Stills emit no progress frames.
 
 ## `compose`
 
@@ -355,15 +355,15 @@ Applies one structural edit to a project without a GPU or media reads (same as `
 
 ### Edit semantics
 
-- **Preservation**: kept moments render identically for clip video/audio, clip keyframes, captions, timeline-anchored data, and track/master automation. Split clips preserve source offsets and time curves (retaining relevant keyframes); timeline keyframes and data cut and shift; captions trim; transitions move with keyed parameters or are dropped if their cut is removed.
-- **`split_at` vs `remove_ranges`**: track mattes and `via` read-through bindings follow their cut clip part when unambiguous. `split_at` skips cuts inside transitions/fades, loop parts starting inside a transition, or unsynchronized matte/read-through cuts (listed in `report.skipped`). `remove_ranges` refuses those situations instead. Negative `padding` widens ranges (clamped at tick `0`).
+- **Preservation**: kept moments render identically for clip video/audio, clip keyframes, captions, timeline-anchored data, and track/master automation. Split clips preserve source offsets and time curves (retaining relevant keyframes); timeline keyframes and data cut and shift; captions trim; transitions move with keyed parameters or are dropped if a removed range crosses them, and their clips then change over at the first such range.
+- **`split_at` vs `remove_ranges`**: track mattes and `via` read-through bindings follow their cut clip part when unambiguous. `split_at` skips cuts inside transitions/fades, loop parts starting inside a transition, or unsynchronized matte/read-through cuts (listed in `report.skipped`). `remove_ranges` drops a transition a removed range crosses (listed in `report.transitions`) and refuses the other situations instead. Negative `padding` widens ranges (clamped at tick `0`).
 - **Ripple automation**: preserves track, bus, and master curve shapes by keying both sides of each cut, subdividing `cubic_bezier`/`value_bezier` (converting flat-ended `cubic_bezier` segments to `value_bezier`), and expanding `steps`/`points` as needed. Repeating `before`/`after` (and affected `linear` extrapolation) is materialized over the old timeline and switched to `hold`. Generated keys stay in property bounds with boundary crossings keyed; exceeding `MAX_KEYFRAMES` fails with `result_too_large`.
 - **`bake`**: clamps baked values to property bounds (keying linear boundary crossings). Mask paths following per-vertex `points` channels bake to straight-vertex path keyframes. Linear source-anchored sets read through a clip preserve interpolation toward the next sample across clip ends, loop passes, and reversed frames.
 - **Current limitations**: parts of reversed clips with edges off the frame grid, and audio at loop wraps turned into part boundaries (the 5 ms wrap fade is not kept), are not sample-exact.
 
 ### Result and refusals
 
-Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`), and when an operation removed caption cues, `cues` (`{track, removed}`, ascending indexes into the track's old cue list). Validation failure on the output is `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
+Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`), when an operation removed caption cues, `cues` (`{track, removed}`, ascending indexes into the track's old cue list), and when it dropped transitions, `transitions` (`{track, from, to}`, the old clip ids). Validation failure on the output is `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
 
 | `details.refusal` | Meaning |
 | --- | --- |
@@ -375,8 +375,10 @@ Returns `{projectJson, report}` where `projectJson` is canonical project JSON an
 | `unbounded_parameter` | Baking a host effect parameter whose bounds only the renderer knows |
 | `no_single_reader` | Baking a composition value read via its clip node when clip count != 1 |
 | `matte_source`, `read_through` | Cut that no single part of a matte source or `via` clip can follow |
-| `in_transition`, `in_fade` | Removed range edge (or loop part boundary) inside a clip transition or fade |
-| `too_many_clips`, `too_many_cues` | Caption bake exceeds limits (> 4,096 cues on a track, or > 65,536 cues / 200,000 mapped words) |
+| `in_transition` | Loop part boundary the removal makes inside a clip transition (a removed range that crosses a transition drops it) |
+| `in_fade` | Removed range edge, or loop part boundary the removal makes, inside a clip fade |
+| `too_many_clips` | The result holds more clips on a track than a track holds (4,096) |
+| `too_many_cues` | Caption bake exceeds limits (> 4,096 cues on a track, or > 65,536 cues / 200,000 mapped words) |
 | `result_too_large` | Output exceeds 64 MiB project limit, or ripple automation or a baked property exceeds `MAX_KEYFRAMES` |
 
 ## `diagnose`
@@ -516,7 +518,7 @@ Additional control and signal rules:
 
 - Missing `target` returns `INVALID_REQUEST`. `cancel`/`status` headers > 64 KiB wait in the normal queue and fail with `INVALID_REQUEST`. Responses wait behind any frame currently being written.
 - If queued request bytes exceed 256 MiB, arriving requests fail immediately with `RESOURCE_LIMIT` so control frames (`extract.ack`, `cancel`, `status`) stay responsive.
-- `SIGTERM`, `SIGINT`, `SIGHUP` (Windows console control events) cancel running work and exit with the signal's status (idle hosts exit immediately). Parent process exit cancels running work and exits with status `143`.
+- `SIGTERM`, `SIGINT`, `SIGHUP` (Windows console control events) cancel running work and exit with the signal's status. An idle host first sends `draining` with reason `terminating`, waiting at most 1 second for a client that does not read, then exits. Parent process exit cancels running work and exits with status `143`.
 - Forced exit bounds: stall limit + 5 seconds (45 s default) after a signal, or 5 seconds after parent exit (leaving partial files behind). Stdin EOF cancels extractions waiting on `extract.ack`. A second signal of the same kind (or `SIGKILL`) exits immediately with no response and leaves partial files.
 
 ## Errors
@@ -545,7 +547,7 @@ Additional control and signal rules:
 | `OUTPUT_IN_USE` | Another running export is writing the same `output`. |
 | `OUTPUT_PUBLISH_FAILED` | Render completed but move into place failed; `details.keptPath` is the kept file's absolute path. |
 | `CANCELLED` | Request canceled via `cancel` or a termination signal. |
-| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory). |
+| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory), or the system let the host start no thread for the request. The host keeps serving, so the request may be sent again. |
 | `INVALID_EMIT` | Extractor or processor emitted a value or media record refused by the session (`details`: `{ "index", "reason" }`). |
 | `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted no blocks for a requested `audio` output or no frames for a `video_matte` output, or failed client-side emit checks. |
 | `EXTRACTOR_TIMEOUT` | Client did not acknowledge a step within `--extract-step-timeout`. |

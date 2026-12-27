@@ -54,6 +54,8 @@ mod decode_handover;
 mod decode_plan;
 mod decoder_sessions;
 mod device_hung;
+#[cfg(all(target_os = "linux", feature = "hwencode"))]
+mod device_lost;
 mod diagnose;
 mod edit;
 mod encoder_refusal;
@@ -78,6 +80,8 @@ mod rendering;
 mod request_isolation;
 mod request_watch;
 mod requests;
+#[cfg(all(target_os = "linux", feature = "hwencode"))]
+mod smaller_export;
 mod stalls;
 mod stills;
 mod time_offset;
@@ -235,7 +239,7 @@ fn host_on_shared_device(seed: &SharedHostDevice) -> Result<Host, HostError> {
         .map_err(|diagnostics| {
             HostError::new(
                 "EFFECT_ERROR",
-                format!("built-in effect registration failed: {diagnostics:?}"),
+                format!("built-in effect registration failed: {diagnostics}"),
             )
         })?
         .into_iter()

@@ -422,7 +422,6 @@ impl crate::Renderer {
     ) -> Result<(), crate::RenderError> {
         #[cfg(not(target_arch = "wasm32"))]
         self.gpu
-            .device()
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(self.gpu_wait_timeout),

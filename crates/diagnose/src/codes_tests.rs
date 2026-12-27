@@ -115,6 +115,7 @@ fn emitted() -> BTreeSet<String> {
     for tree in &trees {
         codes.extend(
             check(&schema, tree, &root, &CheckOptions::default())
+                .into_kept()
                 .into_iter()
                 .map(|finding| finding.diagnostic.code),
         );

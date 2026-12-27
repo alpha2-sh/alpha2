@@ -844,7 +844,7 @@ fn validate_mask_emit(
         return Err(format!("output {name}: mask frame time is negative"));
     }
     if stepper.is_video() {
-        if !stepper.delivered_pts().contains(&time) {
+        if !stepper.delivered_frame(time) {
             return Err(format!(
                 "output {name}: mask frame time {} does not match a delivered frame",
                 time.ticks()

@@ -4,9 +4,9 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use super::hostile::{
-    PDF_RECTANGLE, j2k_codestream, jbig2_page, pdf_coded_image, pdf_content_bomb, pdf_far_path,
-    pdf_forms, pdf_image_draws, pdf_one_page, pdf_self_invoking_form, pdf_stream as stream,
-    pdf_type3_glyphs,
+    PDF_RECTANGLE, j2k_codestream, jbig2_page, jbig2_segment, pdf_coded_image, pdf_content_bomb,
+    pdf_far_path, pdf_forms, pdf_image_draws, pdf_named_forms, pdf_one_page, pdf_page,
+    pdf_self_invoking_form, pdf_stream as stream, pdf_type3_glyphs,
 };
 use super::*;
 
@@ -583,12 +583,24 @@ fn an_lzw_stream_is_decoded_with_the_early_change_hayro_reads() {
     );
 }
 
-fn jpeg_header(width: u16, height: u16) -> Vec<u8> {
-    let mut jpeg = vec![0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08];
+fn jpeg_after(before: &[u8], width: u16, height: u16) -> Vec<u8> {
+    let mut jpeg = vec![0xff, 0xd8];
+    jpeg.extend(before);
+    jpeg.extend([0xff, 0xc0, 0x00, 0x0b, 0x08]);
     jpeg.extend(height.to_be_bytes());
     jpeg.extend(width.to_be_bytes());
-    jpeg.extend([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]);
+    jpeg.extend([1, 1, 0x11, 0]);
+    jpeg.extend([0xff, 0xda, 0x00, 0x08, 1, 1, 0, 0, 63, 0]);
     jpeg
+}
+
+/// A JPEG that zune-jpeg reads at `side` x `side`, and whose frame header hayro-syntax takes for
+/// a 1 x 1 one, so it does not cut the size to what the page declares: zune-jpeg skips the bytes
+/// after a TEM marker, and hayro-syntax reads them.
+fn jpeg_of_two_sizes(side: u16) -> Vec<u8> {
+    let hidden = &jpeg_after(&[], 1, 1)[2..15];
+    let segment = [&[0xff, 0x01, 0x00, 0x0f], hidden].concat();
+    jpeg_after(&segment, side, side)
 }
 
 fn flate(data: &[u8]) -> Vec<u8> {
@@ -600,7 +612,7 @@ fn flate(data: &[u8]) -> Vec<u8> {
 #[test]
 fn an_inline_image_and_a_soft_mask_are_sized_from_their_decoded_codec_bytes() {
     let mut content = b"q 60 0 0 30 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F [/Fl /DCT] ID ".to_vec();
-    content.extend(flate(&jpeg_header(60_000, 60_000)));
+    content.extend(flate(&jpeg_of_two_sizes(60_000)));
     content.extend(b" EI Q");
     refused_saying(pdf_one_page("<< >>", &content, &[]), "decode to more than");
 
@@ -610,7 +622,7 @@ fn an_inline_image_and_a_soft_mask_are_sized_from_their_decoded_codec_bytes() {
     );
     let mask = stream(
         "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]",
-        &flate(&jpeg_header(60_000, 60_000)),
+        &flate(&jpeg_of_two_sizes(60_000)),
     );
     refused_saying(
         pdf_one_page(
@@ -653,7 +665,7 @@ fn what_filters_decode_before_an_image_codec_counts_for_every_image() {
 fn an_image_codec_followed_by_another_filter_is_refused() {
     let file = pdf_coded_image(
         "/Height 1 /BitsPerComponent 8 /Filter [/DCTDecode /ASCIIHexDecode]",
-        &jpeg_header(1, 1),
+        &jpeg_after(&[], 1, 1),
         1,
     );
     assert!(matches!(
@@ -663,14 +675,473 @@ fn an_image_codec_followed_by_another_filter_is_refused() {
 }
 
 #[test]
-fn a_flated_jpeg_is_sized_from_its_coded_size() {
-    let jpeg = |draws| {
+fn a_jpeg_is_sized_as_hayro_decodes_it() {
+    let page = |jpeg: &[u8], draws| {
         pdf_coded_image(
             "/Height 1 /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]",
-            &flate(&jpeg_header(4000, 4000)),
+            &flate(jpeg),
             draws,
         )
     };
-    open(jpeg(1).into(), &pdf_source(1, WHITE)).expect("one draw opens");
-    refused_saying(jpeg(10), "image draws decode more than");
+    open(
+        page(&jpeg_of_two_sizes(4000), 1).into(),
+        &pdf_source(1, WHITE),
+    )
+    .expect("one draw opens");
+    refused_saying(
+        page(&jpeg_of_two_sizes(4000), 10),
+        "image draws decode more than",
+    );
+    // hayro writes the declared 1 x 1 into a header that codes more.
+    open(
+        page(&jpeg_after(&[], 60_000, 60_000), 10).into(),
+        &pdf_source(1, WHITE),
+    )
+    .expect("a JPEG cut to one pixel opens");
+}
+
+const TOO_MANY_DRAWS: &str = "the page draws more than 262144";
+
+#[test]
+fn a_form_named_like_a_page_key_is_counted_per_invocation() {
+    for name in [
+        "F1", "A", "B", "P", "AA", "Dest", "Parent", "Metadata", "Thumb",
+    ] {
+        refused_saying(
+            pdf_named_forms(|_| name.to_owned(), 2, 18, PDF_RECTANGLE),
+            TOO_MANY_DRAWS,
+        );
+    }
+}
+
+#[test]
+fn a_resource_dictionary_that_says_type_page_is_walked() {
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 30]",
+        &b"0 0 1 1 re f ".repeat(3000),
+    );
+    for entry in ["", "/Type /Page"] {
+        refused_saying(
+            pdf_one_page(
+                &format!("<< /XObject << {entry} /F1 5 0 R >> >>"),
+                &b"/F1 Do ".repeat(100),
+                std::slice::from_ref(&form),
+            ),
+            TOO_MANY_DRAWS,
+        );
+    }
+}
+
+#[test]
+fn a_content_stream_that_is_also_a_color_space_entry_is_counted() {
+    let content = b"0 0 1 1 re f ".repeat(300_000);
+    for resources in ["<< >>", "<< /ColorSpace << /X 4 0 R >> >>"] {
+        refused_saying(pdf_one_page(resources, &content, &[]), TOO_MANY_DRAWS);
+    }
+}
+
+#[test]
+fn a_soft_mask_group_without_a_subtype_is_counted() {
+    for subtype in ["/Subtype /Form", ""] {
+        let group = stream(
+            &format!(
+                "/Type /XObject {subtype} /Group << /S /Transparency /CS /DeviceGray >> /BBox [0 0 60 30]"
+            ),
+            &b"0 0 1 1 re f ".repeat(300_000),
+        );
+        refused_saying(
+            pdf_one_page(
+                "<< /ExtGState << /G0 << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>",
+                b"/G0 gs 0 0 60 30 re f",
+                &[group],
+            ),
+            TOO_MANY_DRAWS,
+        );
+    }
+}
+
+#[test]
+fn a_pattern_without_a_pattern_type_is_counted() {
+    for kind in ["/PatternType 1", ""] {
+        let pattern = stream(
+            &format!(
+                "{kind} /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>"
+            ),
+            &b"0 0 1 1 re f ".repeat(300_000),
+        );
+        refused_saying(
+            pdf_one_page(
+                "<< /Pattern << /P1 5 0 R >> >>",
+                b"/Pattern cs /P1 scn 0 0 60 30 re f",
+                &[pattern],
+            ),
+            TOO_MANY_DRAWS,
+        );
+    }
+}
+
+#[test]
+fn a_type3_font_set_by_a_graphics_state_is_counted() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] >>".to_vec();
+    let glyph = stream(
+        "",
+        &[b"1 0 d0 ".as_slice(), &b"0 0 1 1 re f ".repeat(1000)].concat(),
+    );
+    let text = [b"BT /G0 gs (".as_slice(), &b"a".repeat(1000), b") Tj ET"].concat();
+    refused_saying(
+        pdf_one_page(
+            "<< /ExtGState << /G0 << /Font [5 0 R 1] >> >> >>",
+            &text,
+            &[font, glyph],
+        ),
+        TOO_MANY_DRAWS,
+    );
+}
+
+#[test]
+fn text_after_a_form_that_restores_its_callers_state_counts_as_any_glyph() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] >>".to_vec();
+    let glyph = stream(
+        "",
+        &[b"1 0 d0 ".as_slice(), &b"0 0 1 1 re f ".repeat(1000)].concat(),
+    );
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 30] /Resources << >>",
+        b"Q Q",
+    );
+    let text = [
+        b"/T 1 Tf q /H 1 Tf /F1 Do BT (".as_slice(),
+        &b"a".repeat(1000),
+        b") Tj ET",
+    ]
+    .concat();
+    refused_saying(
+        pdf_one_page(
+            "<< /Font << /T 5 0 R /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /XObject << /F1 7 0 R >> >>",
+            &text,
+            &[font, glyph, form],
+        ),
+        TOO_MANY_DRAWS,
+    );
+}
+
+#[test]
+fn a_content_stream_counts_each_time_the_page_lists_it() {
+    let listed = |megabytes: usize, times: usize| {
+        pdf_page(
+            &format!("/Contents [{}]", "4 0 R ".repeat(times)),
+            &[stream("", &vec![b' '; megabytes << 20])],
+        )
+    };
+    open(listed(1, 20).into(), &pdf_source(1, WHITE)).expect("20 MiB open");
+    for page in [listed(40, 1), listed(1, 40)] {
+        refused_saying(page, "content streams decode to more than 33554432");
+    }
+}
+
+#[test]
+fn an_appearance_shared_by_annotations_counts_for_each() {
+    let page = |annotations: usize| {
+        let appearance = stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 60 30]",
+            &b"0 0 1 1 re f ".repeat(1000),
+        );
+        let annotation = b"<< /Type /Annot /Subtype /Stamp /Rect [0 0 60 30] /AP << /N 4 0 R >> >>";
+        pdf_page(
+            &format!("/Annots [{}]", "5 0 R ".repeat(annotations)),
+            &[appearance, annotation.to_vec()],
+        )
+    };
+    open(page(20).into(), &pdf_source(1, WHITE)).expect("20 stamps open");
+    refused_saying(page(300), TOO_MANY_DRAWS);
+}
+
+#[test]
+fn an_operator_split_over_two_content_streams_is_counted() {
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 30]",
+        &b"0 0 1 1 re f ".repeat(300_000),
+    );
+    refused_saying(
+        pdf_page(
+            "/Resources << /XObject << /F1 6 0 R >> >> /Contents [4 0 R 5 0 R]",
+            &[stream("", b"/F1"), stream("", b"Do"), form],
+        ),
+        TOO_MANY_DRAWS,
+    );
+}
+
+#[test]
+fn a_page_of_several_streams_with_a_dangling_name_and_optional_content_opens() {
+    let page = pdf_page(
+        "/Resources << /XObject << /Gone 90 0 R >> /Properties << /Layer 7 0 R >> >> /Contents [4 0 R 5 0 R 6 0 R]",
+        &[
+            stream("", b"/OC /Layer BDC 1 0 0 rg 0 0"),
+            stream("", b"60 30 re f"),
+            stream("", b"/Gone Do EMC"),
+            b"<< /Type /OCG /Name (Layer) >>".to_vec(),
+        ],
+    );
+    let frame = open(page.into(), &pdf_source(1, WHITE))
+        .expect("opens")
+        .render(MediaTime::ZERO, (0, 0))
+        .expect("renders");
+    assert_eq!(pixel(&frame, 10, 10), [255, 0, 0, 255]);
+}
+
+fn page_of_masked_images(key: &str, mask: &[u8], draws: usize) -> Vec<u8> {
+    let image = stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /{key} 6 0 R"
+        ),
+        b"\x00",
+    );
+    page_of_image_draws(&[image, mask.to_vec()], draws)
+}
+
+fn page_of_image_draws(objects: &[Vec<u8>], draws: usize) -> Vec<u8> {
+    pdf_one_page(
+        "<< /XObject << /Im 5 0 R >> >>",
+        &b"q 60 0 0 30 0 0 cm /Im Do Q\n".repeat(draws),
+        objects,
+    )
+}
+
+fn bilevel_mask(entries: &str, side: u64, data: &[u8]) -> Vec<u8> {
+    stream(
+        &format!(
+            "{entries} /ImageMask true /Width {side} /Height {side} /BitsPerComponent 1 \
+             /Filter /FlateDecode"
+        ),
+        &flate(data),
+    )
+}
+
+#[test]
+fn an_explicit_mask_is_charged_for_every_draw_like_a_soft_mask() {
+    let mask = bilevel_mask("/Type /XObject /Subtype /Image", 2000, &vec![0; 250 * 2000]);
+    for key in ["SMask", "Mask"] {
+        open(
+            page_of_masked_images(key, &mask, 1).into(),
+            &pdf_source(1, WHITE),
+        )
+        .expect("one draw opens");
+        refused_saying(
+            page_of_masked_images(key, &mask, 40),
+            "image draws decode more than",
+        );
+    }
+    let matte = bilevel_mask("/Matte [0]", 2000, &vec![0; 250 * 2000]);
+    refused_saying(
+        page_of_masked_images("SMask", &matte, 20),
+        "image draws decode more than",
+    );
+}
+
+#[test]
+fn an_explicit_mask_without_a_subtype_is_sized_as_an_image() {
+    for entries in ["/Type /XObject /Subtype /Image", ""] {
+        let mask = bilevel_mask(entries, 50_000, b"\0");
+        refused_saying(
+            page_of_masked_images("Mask", &mask, 1),
+            "decode to more than",
+        );
+    }
+}
+
+#[test]
+fn a_mask_of_nine_exapixels_is_refused_without_reserving_it() {
+    let mask = bilevel_mask("", 3_000_000_000, b"\0");
+    refused_saying(
+        page_of_masked_images("Mask", &mask, 1),
+        "images decode to more than",
+    );
+}
+
+#[test]
+fn jbig2_globals_count_against_the_page() {
+    let page = |globals: usize| {
+        let image = stream(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 1 \
+             /ColorSpace /DeviceGray /Filter /JBIG2Decode \
+             /DecodeParms << /JBIG2Globals 6 0 R >>",
+            &jbig2_page(8),
+        );
+        let globals = stream("/Filter /FlateDecode", &flate(&vec![0; globals]));
+        page_of_image_draws(&[image, globals], 1)
+    };
+    open(page(1 << 10).into(), &pdf_source(1, WHITE)).expect("1 KB of globals opens");
+    refused_saying(page(300 << 20), "streams decode to more than 268435456");
+}
+
+#[test]
+fn a_jbig2_image_is_charged_for_the_regions_larger_than_its_page() {
+    let page = |kind: u8, side: u32, grid: u32, unknown_length: bool| {
+        let mut region = Vec::new();
+        for word in [side, side, 0, 0] {
+            region.extend_from_slice(&word.to_be_bytes());
+        }
+        if grid > 0 {
+            region.extend_from_slice(&[0, 1]);
+            region.extend_from_slice(&[grid.to_be_bytes(), grid.to_be_bytes()].concat());
+            region.extend_from_slice(&[0; 12]);
+        } else {
+            // T.88 7.4.6: MMR coding, which ends at once.
+            region.extend_from_slice(&[0, 1, 0, 0x10, 1, 0, 0x10, 1]);
+        }
+        let mut coded = jbig2_page(8);
+        coded.extend(jbig2_segment(1, 48 + 14, b"note"));
+        let mut segment = jbig2_segment(2, kind, &region);
+        if unknown_length {
+            segment[7..11].copy_from_slice(&[0xff; 4]);
+            segment.extend_from_slice(&[0; 6]);
+        }
+        coded.extend(segment);
+        coded.extend(jbig2_segment(3, 49, &[]));
+        pdf_coded_image(
+            "/Height 1 /BitsPerComponent 1 /Filter /JBIG2Decode",
+            &coded,
+            1,
+        )
+    };
+    let (generic, intermediate, halftone) = (38, 36, 22);
+    open(page(generic, 8, 0, false).into(), &pdf_source(1, WHITE)).expect("a region opens");
+    for hostile in [
+        page(generic, 65_535, 0, false),
+        page(generic, 65_535, 0, true),
+        page(intermediate, 65_535, 0, false),
+        page(halftone, 8, 65_535, false),
+    ] {
+        refused_saying(hostile, "images decode to more than");
+    }
+}
+
+/// A JP2 file (ITU-T T.800 Annex I) with a palette box and `components` in its SIZ marker.
+fn jp2_with_palette(side: u32, components: u16) -> Vec<u8> {
+    let box_of = |tag: &[u8; 4], data: &[u8]| {
+        let mut b = u32::try_from(8 + data.len())
+            .expect("small")
+            .to_be_bytes()
+            .to_vec();
+        b.extend_from_slice(tag);
+        b.extend_from_slice(data);
+        b
+    };
+    let mut siz = (38 + 3 * u32::from(components)).to_be_bytes()[2..].to_vec();
+    siz.extend_from_slice(&[0, 0]);
+    for value in [side, side, 0, 0, side, side, 0, 0] {
+        siz.extend_from_slice(&value.to_be_bytes());
+    }
+    siz.extend_from_slice(&components.to_be_bytes());
+    for _ in 0..components {
+        siz.extend_from_slice(&[7, 1, 1]);
+    }
+    let mut codestream = vec![0xff, 0x4f, 0xff, 0x51];
+    codestream.extend_from_slice(&siz);
+    codestream.extend_from_slice(&[0xff, 0x52, 0x00, 0x0c, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
+    codestream.extend_from_slice(&[0xff, 0x5c, 0x00, 0x04, 0x40, 0x40]);
+    codestream.extend_from_slice(&[0xff, 0x90, 0x00, 0x0a, 0, 0, 0, 0, 0, 0x0f, 0, 1]);
+    codestream.extend_from_slice(&[0xff, 0x93, 0xff, 0xd9]);
+    let mut file = box_of(b"jP  ", &[0x0d, 0x0a, 0x87, 0x0a]);
+    file.extend(box_of(b"ftyp", b"jp2 \x00\x00\x00\x00jp2 "));
+    let mut ihdr = side.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&side.to_be_bytes());
+    ihdr.extend_from_slice(&components.to_be_bytes());
+    ihdr.extend_from_slice(&[7, 0, 0, 0]);
+    let colr = {
+        let mut c = vec![1, 0, 0];
+        c.extend_from_slice(&16_u32.to_be_bytes());
+        c
+    };
+    let pclr = vec![0, 1, 1, 7, 0];
+    let mut jp2h = box_of(b"ihdr", &ihdr);
+    jp2h.extend(box_of(b"colr", &colr));
+    jp2h.extend(box_of(b"pclr", &pclr));
+    file.extend(box_of(b"jp2h", &jp2h));
+    file.extend(box_of(b"jp2c", &codestream));
+    file
+}
+
+#[test]
+fn a_jpeg_2000_palette_is_charged_for_every_plane() {
+    let page = |components| {
+        let image = stream(
+            "/Type /XObject /Subtype /Image /Width 1000 /Height 1000 /BitsPerComponent 8 \
+             /ColorSpace /DeviceRGB /Filter /JPXDecode",
+            &jp2_with_palette(1000, components),
+        );
+        page_of_image_draws(&[image], 1)
+    };
+    open(page(3).into(), &pdf_source(1, WHITE)).expect("3 planes open");
+    refused_saying(page(400), "streams decode to more than 268435456");
+}
+
+#[test]
+fn an_image_of_many_components_is_charged_for_each() {
+    let page = |names: usize| {
+        let space = format!(
+            "[/DeviceN [{}] /DeviceGray << /FunctionType 4 /Domain [{}] /Range [0 1] >>]",
+            "/A ".repeat(names),
+            "0 1 ".repeat(names),
+        );
+        let inline = "q 60 0 0 30 0 0 cm BI /W 5000 /H 3000 /BPC 1 /CS /Wide ID \0 EI Q";
+        pdf_one_page(
+            &format!("<< /ColorSpace << /Wide {space} >> >>"),
+            inline.as_bytes(),
+            &[],
+        )
+    };
+    open(page(4).into(), &pdf_source(1, WHITE)).expect("4 components open");
+    refused_saying(page(32), "streams decode to more than 268435456");
+}
+
+fn scan(
+    width: usize,
+    height: usize,
+    bits: usize,
+    space: &str,
+    filter: &str,
+    data: &[u8],
+) -> Vec<u8> {
+    let image = stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {width} /Height {height} \
+             /BitsPerComponent {bits} /ColorSpace /{space} {filter}"
+        ),
+        data,
+    );
+    page_of_image_draws(&[image], 1)
+}
+
+fn flate_scan(width: usize, height: usize, bits: usize, space: &str) -> Vec<u8> {
+    let components = if space == "DeviceRGB" { 3 } else { 1 };
+    let row = (width * bits * components).div_ceil(8);
+    let data = flate(&vec![0; row * height]);
+    scan(width, height, bits, space, "/Filter /FlateDecode", &data)
+}
+
+#[test]
+fn a_600_dpi_scan_opens_and_is_drawn() {
+    let letter = (5100, 6600);
+    let a4 = (4961, 7016);
+    for (page, (width, height), bits, space) in [
+        ("bilevel letter", letter, 1, "DeviceGray"),
+        ("bilevel A4", a4, 1, "DeviceGray"),
+        ("color letter", letter, 8, "DeviceRGB"),
+        ("color A4", a4, 8, "DeviceRGB"),
+    ] {
+        let mut source = open(
+            flate_scan(width, height, bits, space).into(),
+            &pdf_source(1, WHITE),
+        )
+        .unwrap_or_else(|error| panic!("{page}: {error}"));
+        assert_eq!(source.report().diagnostics, [], "{page}");
+        let frame = source.render(MediaTime::ZERO, (0, 0)).expect("frame");
+        assert_eq!(pixel(&frame, 40, 20), [0, 0, 0, 255], "{page}");
+    }
+    refused_saying(
+        flate_scan(9921, 14033, 1, "DeviceGray"),
+        "images decode to more than",
+    );
 }

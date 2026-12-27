@@ -118,12 +118,10 @@ fn main() {
         "adapter: {} on {} ({} {})",
         adapter.adapter_name, adapter.backend, adapter.driver, adapter.driver_info
     );
-    let device = gpu.device().clone();
-    let renderer = Renderer::new(gpu);
+    let renderer = Renderer::new(gpu.clone());
     let tint = pollster::block_on(renderer.register_effect(tint_effect())).expect("tint compiles");
     let idle = || {
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
+        gpu.poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU idle");
     };
     for (width, height) in [(1_920, 1_080), (3_840, 2_160)] {

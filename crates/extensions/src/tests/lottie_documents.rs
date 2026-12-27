@@ -53,13 +53,25 @@ fn a_lottie_source_reports_its_composition_as_held() {
             Arc::new(NoResources),
         )
         .expect("open");
-    // The normalized text velato parsed, before any frame is drawn.
-    assert!(
-        source.resident_bytes() > file.len() / 2,
-        "{} for a {}-byte file",
-        source.resident_bytes(),
-        file.len()
-    );
+    let held = source.resident_bytes();
+    assert!((2_000..10_000).contains(&held), "{held}");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_reports_more_for_more_values() {
+    let held = |vertices: usize| {
+        Registry::with_defaults()
+            .open(
+                &ProviderSource::Lottie { animation: None },
+                Some(Arc::from(super::hostile::lottie_dense_path(vertices, &[]))),
+                Arc::new(NoResources),
+            )
+            .expect("opens")
+            .resident_bytes()
+    };
+    assert!(held(1) < 10_000);
+    assert_eq!(held(16_667) - held(1), 16_666 * 6 * 8);
 }
 
 #[cfg(feature = "lottie")]
@@ -1300,4 +1312,231 @@ fn one_full_add_mask_and_an_unmasked_precomposition_report_nothing() {
     let file: Arc<[u8]> = serde_json::to_vec(&json).expect("json").into();
     let (_, report) = registry.probe(&file).expect("claimed").expect("probe");
     assert_eq!(report.diagnostics, Vec::new());
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_refused_for(file: Vec<u8>, reason: &str) {
+    match lottie_opened(file) {
+        Err(ExtensionError::Budget(message)) => assert!(message.contains(reason), "{message}"),
+        Err(error) => panic!("{error}"),
+        Ok(_) => panic!("opens"),
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_gradient_is_charged_for_the_stops_every_copy_takes() {
+    use super::hostile::lottie_tiny_gradient;
+    lottie_timed(lottie_tiny_gradient(8, &[1000]), (0, 0)).expect("opens");
+    for (stops, copies) in [(12_000, &[1000][..]), (10_000, &[1000, 49])] {
+        lottie_refused_for(lottie_tiny_gradient(stops, copies), "copies more than");
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_mask_path_is_charged_like_a_fill() {
+    use super::hostile::{lottie_dense_mask, lottie_dense_path};
+    lottie_timed(lottie_dense_mask(1_000), (0, 0)).expect("opens");
+    lottie_refused_for(lottie_dense_path(100_000, &[]), "paints more than");
+    lottie_refused_for(lottie_dense_mask(100_000), "paints more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_trim_is_charged_for_every_copy_of_a_repeater() {
+    use super::hostile::lottie_trimmed_path;
+    lottie_timed(lottie_trimmed_path(1_000, &[100], 1), (0, 0)).expect("opens");
+    lottie_refused_for(
+        lottie_trimmed_path(1_000, &[1000, 10], 1),
+        "copies more than",
+    );
+    lottie_refused_for(lottie_trimmed_path(2_000, &[], 1_000), "copies more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_trim_copies_the_paths_of_the_layer_before_its_list() {
+    use super::hostile::{lottie_group, lottie_zigzag};
+    let path = serde_json::json!({"ty": "sh", "ks": lottie_zigzag(10_000)});
+    let trimmed = serde_json::json!({"ty": "gr", "it": [
+        {"ty": "sh", "ks": lottie_zigzag(2)},
+        {"ty": "tm", "s": {"a": 0, "k": 0}, "e": {"a": 0, "k": 50}, "o": {"a": 0, "k": 0}},
+        {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]},
+         "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}, "o": {"a": 0, "k": 100}},
+    ]});
+    let group = |groups: usize| {
+        let mut items = vec![path.clone()];
+        items.extend(std::iter::repeat_n(trimmed.clone(), groups));
+        lottie_group(items)
+    };
+    lottie_timed(group(100), (0, 0)).expect("opens");
+    lottie_refused_for(group(500), "copies more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_path_that_nothing_paints_is_charged_for_its_evaluation() {
+    use super::hostile::lottie_unpainted_paths;
+    lottie_timed(lottie_unpainted_paths(1_000, 500), (0, 0)).expect("opens");
+    lottie_refused_for(lottie_unpainted_paths(10_000, 500), "copies more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_ellipse_is_charged_for_the_curves_its_size_takes() {
+    use super::hostile::lottie_huge_ellipse;
+    lottie_timed(lottie_huge_ellipse(1e6), (0, 0)).expect("opens");
+    lottie_refused_for(lottie_huge_ellipse(1e40), "copies more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_trim_of_an_unmeasurable_path_is_refused() {
+    use super::hostile::lottie_group;
+    let trimmed = |size: f64| {
+        lottie_group(vec![
+            serde_json::json!({"ty": "sh", "ks": {"a": 0, "k": {
+                "c": false, "v": [[0, 0], [size, size]], "i": [[0, 0], [size, 0]],
+                "o": [[size, 0], [0, 0]]}}}),
+            serde_json::json!({"ty": "tm", "s": {"a": 0, "k": 0}, "e": {"a": 0, "k": 50},
+                               "o": {"a": 0, "k": 0}}),
+        ])
+    };
+    lottie_timed(trimmed(1e6), (0, 0)).expect("opens");
+    lottie_refused_for(trimmed(1e15), "a Lottie trim measures a path larger than");
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_solid(frames: &serde_json::Value) -> serde_json::Value {
+    let mut layer = serde_json::json!({
+        "ddd": 0, "ty": 1, "nm": "solid", "sr": 1, "sw": 1920, "sh": 1080, "sc": "#ff0000",
+        "ks": super::hostile::lottie_transform(), "st": 0, "bm": 0,
+        "ip": frames[0], "op": frames[1],
+    });
+    if let Some(matte) = frames.get(2) {
+        layer[matte.as_str().expect("key")] = serde_json::json!(1);
+    }
+    layer
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_scenes(scenes: usize, solids: usize) -> Vec<serde_json::Value> {
+    let length = 30 / scenes;
+    (0..scenes)
+        .flat_map(|scene| {
+            let frames = serde_json::json!([scene * length, (scene + 1) * length]);
+            std::iter::repeat_n(lottie_solid(&frames), solids)
+        })
+        .collect()
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn layers_that_are_never_shown_together_do_not_add_up() {
+    use super::hostile::{lottie_root, lottie_transform};
+    let inside = |layers: &[serde_json::Value]| {
+        let instance = serde_json::json!({"ddd": 0, "ind": 1, "ty": 0, "refId": "c", "sr": 1,
+            "w": 1920, "h": 1080, "ks": lottie_transform(), "ip": 0, "op": 30, "st": 0});
+        lottie_root(
+            &[instance],
+            &[serde_json::json!({"id": "c", "layers": layers})],
+        )
+    };
+    let (spread, together) = (lottie_scenes(10, 30), lottie_scenes(1, 300));
+    for file in [lottie_root(&spread, &[]), inside(&spread)] {
+        lottie_opened(file).expect("opens");
+    }
+    for file in [lottie_root(&together, &[]), inside(&together)] {
+        lottie_refused_for(file, "paints more than");
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_matte_is_charged_while_its_layer_is_shown() {
+    use super::hostile::lottie_root;
+    let pairs = |scenes: usize| {
+        let length = 30 / scenes;
+        let layers: Vec<_> = (0..scenes)
+            .flat_map(|scene| {
+                let (from, to) = (scene * length, (scene + 1) * length);
+                let matte = lottie_solid(&serde_json::json!([0, 30, "td"]));
+                let matted = lottie_solid(&serde_json::json!([from, to, "tt"]));
+                std::iter::repeat_n([matte, matted], 150 / scenes)
+            })
+            .flatten()
+            .collect();
+        lottie_root(&layers, &[])
+    };
+    lottie_opened(pairs(10)).expect("opens");
+    lottie_refused_for(pairs(1), "paints more than");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn the_layer_named_as_the_dearest_is_shown_at_the_worst_frame() {
+    use super::hostile::lottie_root;
+    let mut layers = vec![lottie_solid(&serde_json::json!([0, 10]))];
+    layers.extend(std::iter::repeat_n(
+        lottie_solid(&serde_json::json!([10, 30])),
+        300,
+    ));
+    let Err(ExtensionError::Budget(message)) = lottie_opened(lottie_root(&layers, &[])) else {
+        panic!("opens");
+    };
+    assert!(!message.contains("/layers/0)"), "{message}");
+    layers.truncate(200);
+    lottie_opened(lottie_root(&layers, &[])).expect("opens");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_dotlottie_that_lists_too_many_animations_is_refused() {
+    let registry = Registry::with_defaults();
+    let probed = |listed: usize| {
+        let animations: Vec<_> = (0..listed)
+            .map(|index| serde_json::json!({"id": format!("{index:07}")}))
+            .collect();
+        let manifest = serde_json::json!({"version": "1.0.0", "animations": animations});
+        let animation = super::hostile::lottie_root(&[], &[]);
+        let last = format!("animations/{:07}.json", listed - 1);
+        registry
+            .probe(&zip_of(&[
+                (
+                    "manifest.json",
+                    serde_json::to_vec(&manifest).expect("json"),
+                ),
+                (last.as_str(), animation),
+            ]))
+            .expect("claimed")
+    };
+    let (_, report) = probed(1_024).expect("opens");
+    assert_eq!(report.item.as_deref(), Some("0001023"));
+    assert_eq!(report.diagnostics.len(), 1_023);
+    assert!(
+        matches!(probed(1_025), Err(ExtensionError::Budget(reason)) if reason.contains("lists more than 1024 animations"))
+    );
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn missing_lottie_images_are_reported_in_the_order_of_their_ids() {
+    let mut expected: Vec<_> = (0..32)
+        .map(|index| format!("images/image_{index}.png"))
+        .collect();
+    expected.sort();
+    for _ in 0..32 {
+        let source = lottie_opened(super::hostile::lottie_missing_images(32)).expect("opens");
+        let reported: Vec<_> = source
+            .report()
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| match diagnostic {
+                Diagnostic::MissingImage { href } => Some(href.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reported, expected);
+    }
 }

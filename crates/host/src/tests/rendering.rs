@@ -1115,6 +1115,46 @@ fn each_export_renders_the_runtime_effects_its_own_request_defines() {
     std::fs::remove_dir_all(&directory).ok();
 }
 
+#[test]
+fn a_refused_runtime_effect_answers_with_the_compilers_reason() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("refused-effect");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let answers = [
+        (
+            "fn effect(uv: vec2f, src: vec4f) -> vec4f { return nonsense; }",
+            "nonsense",
+        ),
+        (
+            "fn effect(uv: vec2f, src: vec4f) -> vec4f { while (true) { } return src; }",
+            "while",
+        ),
+    ]
+    .map(|(body, reason)| {
+        let error = export_tinted(
+            &mut host,
+            &json!([tint(body)]),
+            &directory.join("refused.mp4"),
+        )
+        .expect_err("a body the compiler refuses");
+        assert_eq!(error.code, "EFFECT_ERROR", "{}", error.message);
+        (error, reason)
+    });
+    std::fs::remove_dir_all(&directory).ok();
+    for (error, reason) in answers {
+        assert!(
+            !error.message.contains("ShaderDiagnostic"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains(reason),
+            "the answer does not name `{reason}`: {}",
+            error.message
+        );
+    }
+}
+
 fn export_generated(
     renderer: crate::config::RendererPolicy,
     generator: &Value,

@@ -398,7 +398,8 @@ fn sample(
         .map_async(&read.slice(..), wgpu::MapMode::Read, |result| {
             result.expect("map");
         });
-    device
+    context
+        .gpu
         .poll(wgpu::PollType::Wait {
             submission_index: Some(submitted),
             timeout: Some(std::time::Duration::from_secs(10)),
@@ -632,7 +633,8 @@ fn clear_planes(
         });
     }
     let submitted = context.gpu.submit([encoder.finish()]);
-    device
+    context
+        .gpu
         .poll(wgpu::PollType::Wait {
             submission_index: Some(submitted),
             timeout: Some(std::time::Duration::from_secs(10)),

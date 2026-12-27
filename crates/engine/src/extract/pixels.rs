@@ -8,6 +8,7 @@ use alpha2_render::{
     BlendMode, ColorPolicy, CpuRenderer, GraphLayer, LayerTransform, RenderGraph, RenderSize,
     SourceView,
 };
+use alpha2_time::MediaTime;
 
 use super::{FramePlace, SuppliedFrame};
 
@@ -86,16 +87,18 @@ pub fn displayed_size(frame: &DecodedVideoFrame) -> (u32, u32) {
 
 /// A decoded frame presented on the CPU renderer as an extraction delivery: display-oriented,
 /// contain-fit to at most `size` on the long edge, straight-alpha sRGB RGBA8. HDR is tone-mapped
-/// with the default tone map.
+/// with the default tone map. `slack` is the [`alpha2_time::presentation_slack`] of the frame's
+/// stream, zero for exact times.
 ///
 /// # Errors
 /// A frame the renderer cannot present.
 pub fn present_for_extraction(
     renderer: &CpuRenderer,
     frame: Arc<DecodedVideoFrame>,
+    slack: MediaTime,
     size: u32,
 ) -> Result<SuppliedFrame, String> {
-    present(renderer, frame, size, None)
+    present(renderer, frame, slack, size, None)
 }
 
 /// [`present_for_extraction`], writing the pixels into the memory `place` gives when it gives
@@ -106,21 +109,24 @@ pub fn present_for_extraction(
 pub fn present_for_extraction_into(
     renderer: &CpuRenderer,
     frame: Arc<DecodedVideoFrame>,
+    slack: MediaTime,
     size: u32,
     place: &mut FramePlace<'_>,
 ) -> Result<SuppliedFrame, String> {
-    present(renderer, frame, size, Some(place))
+    present(renderer, frame, slack, size, Some(place))
 }
 
 fn present(
     renderer: &CpuRenderer,
     frame: Arc<DecodedVideoFrame>,
+    slack: MediaTime,
     size: u32,
     place: Option<&mut FramePlace<'_>>,
 ) -> Result<SuppliedFrame, String> {
     let (width, height) = delivered_size(displayed_size(&frame), size);
     let target = RenderSize::new(width, height).map_err(|error| error.to_string())?;
     let pts = frame.pts;
+    let shown_from = MediaTime(pts.ticks().saturating_sub(slack.ticks()));
     let source = alpha2_render::decoded::present_decoded(
         renderer,
         target.into(),
@@ -169,6 +175,7 @@ fn present(
     };
     Ok(SuppliedFrame {
         pts,
+        shown_from,
         width,
         height,
         rgba,

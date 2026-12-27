@@ -1,4 +1,5 @@
-use crate::{EvaluatedVisual, FrameShutter, SampleContext, sample_visual};
+use crate::animation::{path_measure, sample_measured};
+use crate::{EvaluatedVisual, FrameShutter, SampleContext};
 use alpha2_model::VisualProperties;
 use alpha2_time::MediaTime;
 
@@ -6,7 +7,7 @@ use alpha2_time::MediaTime;
 ///
 /// `time` is in the clock `properties` is keyed in: timeline time for a clip, composition time
 /// for a transform step. Keyframes and data bindings are read at each sample's own instant, as
-/// [`sample_visual`] reads them at one.
+/// [`crate::sample_visual`] reads them at one.
 pub fn sample_shutter(
     properties: &VisualProperties,
     shutter: &FrameShutter,
@@ -16,10 +17,12 @@ pub fn sample_shutter(
     context: &SampleContext<'_>,
     out: &mut Vec<EvaluatedVisual>,
 ) {
+    let measure = path_measure(&properties.position, aspect, context);
     out.clear();
     out.extend((0..count).map(|index| {
-        sample_visual(
+        sample_measured(
             properties,
+            measure.as_deref(),
             shutter.sample_time(time, index, count),
             aspect,
             context,

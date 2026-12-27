@@ -44,6 +44,7 @@ export interface WasmStepSession {
   sourceColorMetadata(sourceId: string): string | undefined;
   supplyYuvFrame(
     ptsTicks: bigint,
+    slackTicks: bigint,
     format: string,
     codedWidth: number,
     codedHeight: number,

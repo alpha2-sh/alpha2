@@ -21,7 +21,7 @@ import {
   sharedSourceAssetPath,
   sharedSourceProjectPath,
 } from "./fixtures.mjs";
-import { packagedWasm, run, runJson, runSubcheck } from "./processes.mjs";
+import { packagedWasm, run, runJson } from "./processes.mjs";
 
 async function overlappingProviderChecks(scratch) {
   const project = JSON.parse(await readFile(extensionsProjectPath, "utf8"));
@@ -188,8 +188,14 @@ async function audioOnlyChecks(scratch) {
   );
 }
 
-/** Returns the one-shot CLI's export for the browser half to compare with the golden. */
-export async function nativeOutputChecks(scratch, project) {
+/**
+ * Returns the one-shot CLI's export, written by `native-pipelined-sync`.
+ *
+ * @param {import("./processes.mjs").ParityChecks} checks
+ * @param {string} scratch
+ * @param {any} project
+ */
+export async function nativeOutputChecks(checks, scratch, project) {
   const cliOutput = join(scratch, "cli.mp4");
   const synchronousOutput = join(scratch, "synchronous.mp4");
   const serveOutput = join(scratch, "serve.mp4");
@@ -204,7 +210,7 @@ export async function nativeOutputChecks(scratch, project) {
       join(scratch, `shared-source-concurrency-${concurrency}.mp4`),
     ]),
   );
-  await runSubcheck("native-pipelined-sync", async () => {
+  await checks.run("native-pipelined-sync", async () => {
     await run(executable, [
       "export",
       "--project",
@@ -243,7 +249,7 @@ export async function nativeOutputChecks(scratch, project) {
     console.log("verified byte-identical pipelined/synchronous output");
   });
 
-  await runSubcheck("native-shared-source-concurrency", async () => {
+  await checks.run("native-shared-source-concurrency", async () => {
     const sharedSourceArguments = [
       "export",
       "--project",
@@ -286,35 +292,39 @@ export async function nativeOutputChecks(scratch, project) {
     console.log("verified independent decoder cursors at concurrency 1/2/4");
   });
 
-  await runSubcheck("native-overlapping-providers", () =>
+  await checks.run("native-overlapping-providers", () =>
     overlappingProviderChecks(scratch),
   );
 
-  await runSubcheck("native-serve-export", async () => {
-    await servedExport({
-      project,
-      assets: { "image-source": assetPath },
-      effects: [],
-      startTicks: 0,
-      endTicks: 5_000,
-      frameRate: { num: 24, den: 1 },
-      includeAudio: false,
-      videoCodec: "mpeg4-part2",
-      videoQuality: PINNED_RATE,
-      audioCodec: "aac",
-      output: serveOutput,
-    });
-    assert.deepEqual(
-      await readFile(serveOutput),
-      await readFile(cliOutput),
-      "serve and one-shot CLI must produce byte-identical output",
-    );
-    console.log("verified byte-identical alpha2-host serve/export output");
-  });
+  await checks.run(
+    "native-serve-export",
+    async () => {
+      await servedExport({
+        project,
+        assets: { "image-source": assetPath },
+        effects: [],
+        startTicks: 0,
+        endTicks: 5_000,
+        frameRate: { num: 24, den: 1 },
+        includeAudio: false,
+        videoCodec: "mpeg4-part2",
+        videoQuality: PINNED_RATE,
+        audioCodec: "aac",
+        output: serveOutput,
+      });
+      assert.deepEqual(
+        await readFile(serveOutput),
+        await readFile(cliOutput),
+        "serve and one-shot CLI must produce byte-identical output",
+      );
+      console.log("verified byte-identical alpha2-host serve/export output");
+    },
+    ["native-pipelined-sync"],
+  );
 
-  await runSubcheck("native-audio-only", () => audioOnlyChecks(scratch));
+  await checks.run("native-audio-only", () => audioOnlyChecks(scratch));
 
-  await runSubcheck("native-quality-level", async () => {
+  await checks.run("native-quality-level", async () => {
     // Naming the resolved rate back must reproduce the file byte for byte.
     const levelArguments = [
       "export",

@@ -29,7 +29,7 @@ then decides whether a well-shaped document is valid.
 
 A stable project identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## ProjectSettings
 
@@ -99,7 +99,7 @@ A host-resolved media resource.
 
 A stable media-source identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## MediaKind
 
@@ -278,7 +278,7 @@ Host-resolved, non-media data consumed by one or more visual effects.
 
 A stable effect-resource identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## EffectResourceKind
 

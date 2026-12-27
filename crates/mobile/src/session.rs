@@ -7,6 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use alpha2_engine::frame_store::DEFAULT_VIDEO_FRAME_BYTES;
 use alpha2_host_pipeline::export::FrameBudget;
 use alpha2_media::CancelToken;
+use alpha2_text::{CheckedFont, TextFont};
 use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
@@ -122,8 +123,7 @@ pub struct StillSize {
 /// A font set with [`Alpha2::set_fonts`], with the family names text finds it by.
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedFont {
-    pub bytes: Arc<[u8]>,
-    pub face_index: u32,
+    pub face: CheckedFont,
     pub families: Vec<String>,
 }
 
@@ -435,7 +435,7 @@ impl Alpha2 {
     /// Sets the fonts text may use, in fallback order, and returns each one's family names.
     ///
     /// # Errors
-    /// [`Alpha2Error::InvalidInput`] naming a font that does not parse.
+    /// [`Alpha2Error::InvalidInput`] naming a font that does not parse or passes a limit.
     pub fn set_fonts(&self, fonts: Vec<FontFile>) -> Result<Vec<Vec<String>>, Alpha2Error> {
         let mut families = Vec::with_capacity(fonts.len());
         let mut kept = Vec::with_capacity(fonts.len());
@@ -447,9 +447,14 @@ impl Alpha2 {
                     font.face_index
                 )));
             }
-            kept.push(LoadedFont {
+            let face = CheckedFont::new(TextFont {
+                family: names[0].clone(),
                 bytes: Arc::from(font.bytes),
                 face_index: font.face_index,
+            })
+            .map_err(|error| Alpha2Error::invalid(format!("font {index}: {error}")))?;
+            kept.push(LoadedFont {
+                face,
                 families: names.clone(),
             });
             families.push(names);

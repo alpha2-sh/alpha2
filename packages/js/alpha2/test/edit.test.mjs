@@ -334,6 +334,29 @@ test("a split clip's right part draws its own copies of the groups in its compos
   );
 });
 
+test("a copied composition's id fits the limit whatever ids it is made of", () => {
+  const { project } = corpus.find(
+    (entry) => entry.name === "split-numbers-a-taken-composition-copy",
+  );
+  const root = "\u20ac".repeat(85) + "r";
+  const clip = "\u{1f600}".repeat(64);
+  const composition = { id: root, nodes: [{ id: "n", op: { type: "clip" } }] };
+  let copied = { ...project, compositions: [composition] };
+  const ids = new Set([root]);
+  for (let n = 1; n <= 11; n += 1) {
+    const result = edit.copyComposition(copied, root, clip);
+    copied = result.project;
+    ids.add(result.id);
+    assert.ok(Buffer.byteLength(result.id) <= 256, result.id);
+    assert.ok(result.id.isWellFormed(), result.id);
+  }
+  assert.equal(ids.size, 12);
+  assert.equal(
+    edit.copyComposition(copied, root, "c").id,
+    `${"\u20ac".repeat(84)}~c`,
+  );
+});
+
 test("a time that is not a whole number of ticks is refused, never thrown", () => {
   const { project } = corpus.find(
     (entry) => entry.name === "roll-before-the-source-start",
@@ -723,6 +746,108 @@ test(
   },
 );
 
+test(
+  "a split and a trim cut a slowed source where the engine cuts it",
+  { skip: noWasm },
+  async () => {
+    const wasm = await import(
+      pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+    );
+    wasm.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+    });
+    const LENGTH = 120_000;
+    const HALF = LENGTH / 2;
+    const FRAME = 2_002;
+    const shown = ({ num, den }, type, start, end) => {
+      const at = (elapsed) => (elapsed * num) / den;
+      const clip = {
+        ...span("A", "v", start, end),
+        source_range:
+          type === "forward"
+            ? { start: at(start), end: at(end) }
+            : { start: at(LENGTH - end), end: at(LENGTH - start) },
+        time_map: { type },
+        composition: { id: "look", scale: { num, den } },
+      };
+      const project = tracksProject([
+        { id: "t", name: "Video", kind: "video", clips: [clip] },
+      ]);
+      return {
+        ...project,
+        settings: {
+          ...project.settings,
+          frame_rate: { num: 60_000, den: 1_001 },
+        },
+        compositions: [
+          {
+            id: "look",
+            output: "clip",
+            nodes: [{ id: "clip", op: { type: "clip" } }],
+          },
+        ],
+      };
+    };
+    const cuts = (result) =>
+      result.timeline.tracks[0].clips.map((clip) => ({
+        timeline: clip.timeline_range,
+        source: clip.source_range,
+        offset: clip.composition.offset ?? 0,
+      }));
+    const taken = (result) => {
+      assert.equal(result.ok, true, JSON.stringify(result.error));
+      return cuts(result.project);
+    };
+    for (const speed of [
+      { num: 1, den: 3 },
+      { num: 2, den: 3 },
+      { num: 3, den: 4 },
+    ]) {
+      for (const type of ["forward", "reverse"]) {
+        const whole = shown(speed, type, 0, LENGTH);
+        assert.deepEqual(validateProject(whole), []);
+        for (const at of [1, 2, 5, 20, 35, 55, 59].map((n) => n * FRAME)) {
+          const name = `${speed.num}/${speed.den} ${type} at ${at}`;
+          const engine = cuts(
+            applyEdit(wasm, structuredClone(whole), {
+              op: "split_at",
+              times: { list: [at], anchor: { type: "timeline" } },
+              target: { clips: ["A"] },
+            }).project,
+          );
+          assert.equal(engine.length, 2, name);
+          assert.deepEqual(taken(split(whole, "A", at, "B")), engine, name);
+          assert.deepEqual(
+            taken(trim(whole, "A", "start", at)),
+            [engine[1]],
+            `${name}: start`,
+          );
+          assert.deepEqual(
+            taken(trim(whole, "A", "end", at)),
+            [engine[0]],
+            `${name}: end`,
+          );
+          if (at > HALF) {
+            const first = shown(speed, type, 0, HALF);
+            assert.deepEqual(
+              taken(trim(first, "A", "end", at)),
+              [engine[0]],
+              `${name}: a longer end`,
+            );
+          } else {
+            const second = shown(speed, type, HALF, LENGTH);
+            assert.deepEqual(
+              taken(trim(second, "A", "start", at)).map((cut) => cut.source),
+              [engine[1].source],
+              `${name}: an earlier start`,
+            );
+          }
+        }
+      }
+    }
+  },
+);
+
 const tracksProject = (tracks) => ({
   schema_version: 1,
   id: "edit",
@@ -877,9 +1002,9 @@ test("slide limits reach as far as a slow neighbour's recorded source lets slide
   assert.deepEqual(validateProject(project), []);
   const limits = slideLimits(project, "C");
   assert.equal(limits.ok, true, JSON.stringify(limits.error));
-  assert.equal(slide(project, "C", 3).ok, true);
-  assert.equal(slide(project, "C", 4).ok, false);
-  assert.equal(limits.max, 3);
+  assert.equal(slide(project, "C", 2).ok, true);
+  assert.equal(slide(project, "C", 3).ok, false);
+  assert.equal(limits.max, 2);
 });
 
 test("slide limits at unit speed and of a slow reversed neighbour", () => {
@@ -919,9 +1044,9 @@ test("slide limits at unit speed and of a slow reversed neighbour", () => {
   assert.deepEqual(validateProject(reversed), []);
   const limits = slideLimits(reversed, "C");
   assert.equal(limits.ok, true, JSON.stringify(limits.error));
-  assert.equal(slide(reversed, "C", -3).ok, true);
-  assert.equal(slide(reversed, "C", -4).ok, false);
-  assert.equal(limits.min, -3);
+  assert.equal(slide(reversed, "C", -2).ok, true);
+  assert.equal(slide(reversed, "C", -3).ok, false);
+  assert.equal(limits.min, -2);
 });
 
 test("a split keeps a transition on the part that covers it", async () => {

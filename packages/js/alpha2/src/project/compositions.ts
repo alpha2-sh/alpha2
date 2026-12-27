@@ -7,6 +7,7 @@ import {
   MAX_INLINED_NODES,
   MAX_KEYFRAMES,
   MAX_MERGE_LAYERS,
+  MAX_ID_BYTES,
 } from "../generated/project-schema.js";
 import {
   isRecord,
@@ -16,6 +17,7 @@ import {
   validRange,
   validScalarAnimation,
   type Canvas,
+  exceedsBytes,
 } from "./primitives.js";
 import {
   acceptsBuiltinParam,
@@ -551,6 +553,7 @@ export function compositionProblems(
     settings.add(setting);
     return (
       name.length > 0 &&
+      !exceedsBytes(name, MAX_ID_BYTES) &&
       param.length > 0 &&
       fresh &&
       isRecord(target) &&
@@ -561,7 +564,9 @@ export function compositionProblems(
   if (
     ports.length > MAX_GROUP_INPUTS ||
     portNames.size !== ports.length ||
-    [...portNames].some((name) => name.length === 0) ||
+    [...portNames].some(
+      (name) => name.length === 0 || exceedsBytes(name, MAX_ID_BYTES),
+    ) ||
     controls.length > MAX_COMPOSITION_CONTROLS ||
     !controlsValid
   )

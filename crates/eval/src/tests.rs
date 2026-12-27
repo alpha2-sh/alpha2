@@ -1831,3 +1831,201 @@ fn a_media_node_that_mixes_asks_with_its_step_as_reader() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+fn peak_growth<T>(work: impl FnOnce() -> T) -> (u64, T) {
+    let peak = || {
+        std::fs::read_to_string("/proc/self/status")
+            .expect("status")
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|line| line.trim().trim_end_matches(" kB").parse::<u64>().ok())
+            .expect("VmHWM")
+    };
+    let before = peak();
+    let kept = work();
+    ((peak() - before) / 1024, kept)
+}
+
+fn indexed_document(
+    sources: &serde_json::Value,
+    data: &serde_json::Value,
+    tracks: &[serde_json::Value],
+) -> Project {
+    let document = serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": sources, "data": data, "timeline": { "tracks": tracks }
+    });
+    Project::from_json(&document.to_string()).expect("valid")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "reads the peak memory of the whole process"]
+fn an_index_holds_one_copy_of_a_generated_source_however_many_clips_show_it() {
+    let half = serde_json::json!({ "mode": "constant", "value": { "x": 0.5, "y": 0.5 } });
+    let keyframes = (0..10_000)
+        .map(|time| serde_json::json!({ "time": time, "value": 0.5, "interpolation": { "type": "linear" } }))
+        .collect::<Vec<_>>();
+    let generator = serde_json::json!({ "type": "shapes", "items": [
+        { "type": "rectangle", "center": half, "size": half },
+        { "type": "fill", "opacity": { "mode": "keyframes", "keyframes": keyframes },
+          "paint": { "mode": "constant", "value": { "type": "solid",
+              "color": { "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0 } } } }] });
+    let project = |clips: i64| {
+        let clips = (0..clips)
+            .map(|at| {
+                serde_json::json!({ "id": format!("c{at}"), "source_id": "s",
+                "timeline_range": { "start": at * 4_000, "end": (at + 1) * 4_000 },
+                "source_range": { "start": 0, "end": 4_000 } })
+            })
+            .collect::<Vec<_>>();
+        indexed_document(
+            &serde_json::json!([{ "id": "s", "kind": "generated", "generator": generator }]),
+            &serde_json::json!([]),
+            &[serde_json::json!({ "id": "t", "name": "T", "kind": "video", "clips": clips })],
+        )
+    };
+    let (one, many) = (project(1), project(500));
+    let (single, _index) = peak_growth(|| ActiveIndex::build(&one).expect("index"));
+    let (grown, _index) = peak_growth(|| ActiveIndex::build(&many).expect("index"));
+    assert!(
+        grown < 32,
+        "an index of 500 clips of one 0.5 MB source takes {grown} MiB, of one clip {single} MiB"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "reads the peak memory of the whole process"]
+fn an_index_of_many_caption_tracks_that_follow_one_words_set_is_bounded() {
+    let words = (0..10_000)
+        .map(|at| serde_json::json!({ "start": at * 4_000, "end": (at + 1) * 4_000, "text": "a" }))
+        .collect::<Vec<_>>();
+    let project = |tracks: usize| {
+        indexed_document(
+            &serde_json::json!([]),
+            &serde_json::json!([{ "id": "speech", "anchor": { "type": "timeline" }, "kind": "words", "words": words }]),
+            &(0..tracks)
+                .map(|at| {
+                    serde_json::json!({ "id": format!("s{at}"), "name": "S", "kind": "caption",
+                    "captions": { "from_words": { "data": "speech", "max_chars": 40 } } })
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (one, many) = (project(1), project(100));
+    let (single, _index) = peak_growth(|| ActiveIndex::build(&one).expect("index"));
+    let (grown, _index) = peak_growth(|| ActiveIndex::build(&many).expect("index"));
+    assert!(
+        grown < 32,
+        "an index of 100 tracks that follow one set of 10,000 words takes {grown} MiB, of one track {single} MiB"
+    );
+}
+
+#[test]
+fn clips_of_one_source_share_its_generator() {
+    let clip = |id: &str, start: i64| {
+        serde_json::json!({ "id": id, "source_id": "s",
+            "timeline_range": { "start": start, "end": start + 4_000 },
+            "source_range": { "start": 0, "end": 4_000 } })
+    };
+    let mut project = indexed_document(
+        &serde_json::json!([{ "id": "s", "kind": "generated", "generator":
+            { "type": "shapes", "items": [{ "type": "rectangle",
+                "center": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } },
+                "size": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } } }] } }]),
+        &serde_json::json!([]),
+        &[serde_json::json!({ "id": "t", "name": "T", "kind": "video",
+            "clips": [clip("a", 0), clip("b", 4_000)] })],
+    );
+    project.compositions = serde_json::from_value(serde_json::json!([
+        { "id": "look", "output": "m",
+          "nodes": [{ "id": "m", "op": { "type": "media", "source_id": "s" } }] }]))
+    .expect("compositions");
+    project.timeline.tracks[0].clips[1].composition =
+        serde_json::from_value(serde_json::json!({ "id": "look" })).expect("a reference");
+    let index = ActiveIndex::build(&project).expect("index");
+    let held = |at: usize| {
+        index.nodes[at]
+            .entry()
+            .generator
+            .clone()
+            .expect("generator")
+    };
+    let planned = |at: usize| index.nodes[at].entry().plan.clone().expect("a plan");
+    assert!(std::sync::Arc::ptr_eq(&held(0), &held(1)));
+    assert!(std::sync::Arc::ptr_eq(&planned(0), &planned(1)));
+    let slot = index
+        .nodes
+        .iter()
+        .find_map(|node| node.entry().composition.clone())
+        .expect("a composition");
+    let steps = &slot.plan.as_ref().as_ref().expect("plans").steps;
+    let StepOp::Generator {
+        generator, plan, ..
+    } = &steps[0].op
+    else {
+        panic!("a generator step");
+    };
+    assert!(std::sync::Arc::ptr_eq(generator, &held(0)));
+    assert!(std::sync::Arc::ptr_eq(
+        plan.as_ref().expect("a plan"),
+        &planned(0)
+    ));
+}
+
+fn captions_of_words(count: i64, asked: &[serde_json::Value]) -> Project {
+    let words = (0..count)
+        .map(|at| {
+            serde_json::json!({ "start": at * 4_000, "end": (at + 1) * 4_000, "text": "a",
+                                "speaker": "ann" })
+        })
+        .collect::<Vec<_>>();
+    indexed_document(
+        &serde_json::json!([]),
+        &serde_json::json!([{ "id": "speech", "anchor": { "type": "timeline" }, "kind": "words",
+                             "words": words }]),
+        &asked
+            .iter()
+            .enumerate()
+            .map(|(at, captions)| {
+                serde_json::json!({ "id": format!("s{at}"), "name": "S", "kind": "caption",
+                    "captions": captions })
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn at_most(max_chars: usize) -> serde_json::Value {
+    serde_json::json!({ "from_words": { "data": "speech", "max_chars": max_chars } })
+}
+
+#[test]
+fn tracks_with_one_derivation_share_its_cues() {
+    let mut named = at_most(40);
+    named["speaker_label"] = serde_json::json!({});
+    let project = captions_of_words(100, &[at_most(40), at_most(40), at_most(20), named]);
+    let index = ActiveIndex::build(&project).expect("index");
+    let shared = |left: usize, right: usize| {
+        std::sync::Arc::ptr_eq(&index.captions[left].cues, &index.captions[right].cues)
+    };
+    assert!(shared(0, 1));
+    assert!(!shared(0, 2));
+    assert!(!shared(0, 3), "a labeled cue has another text");
+}
+
+#[test]
+fn a_project_that_derives_too_many_words_in_all_is_refused() {
+    let words = i64::try_from(alpha2_model::MAX_DATA_WORDS).expect("small");
+    let within = captions_of_words(words, &[at_most(100), at_most(101), at_most(100)]);
+    assert!(ActiveIndex::build(&within).is_ok());
+    let past = captions_of_words(words, &[at_most(100), at_most(101), at_most(102)]);
+    assert!(matches!(
+        ActiveIndex::build(&past),
+        Err(EvalError::InvalidProject(
+            alpha2_model::ModelError::TooManyDerivedCues { track }
+        )) if track.as_str() == "s2"
+    ));
+}

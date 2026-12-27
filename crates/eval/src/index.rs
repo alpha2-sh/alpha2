@@ -112,13 +112,12 @@ impl ActiveIndex {
             .iter()
             .map(|source| (&source.id, source))
             .collect::<std::collections::HashMap<_, _>>();
-        let generators = generator_plans(project);
         for (track_order, track) in project.timeline.tracks.iter().enumerate() {
             for (clip_order, clip) in track.clips.iter().enumerate() {
                 // Validation guarantees the source exists.
                 let source = sources.get(&clip.source_id).copied();
                 let source_is_audible = source.is_some_and(alpha2_model::MediaSource::is_audible);
-                let generator = source.and_then(|source| source.generator.clone());
+                let generated = lookup.generator(&clip.source_id);
                 // A composition source is planned only if the clip's own composition draws the clip.
                 let drawn = clip
                     .composition
@@ -160,8 +159,8 @@ impl ActiveIndex {
                         .is_some_and(|source| source.kind == alpha2_model::MediaKind::Adjustment),
                     audio: clip.audio.clone(),
                     source_is_audible,
-                    generator,
-                    plan: generators.get(&clip.source_id).cloned(),
+                    generator: generated.map(|shared| std::sync::Arc::clone(&shared.generator)),
+                    plan: generated.and_then(|shared| shared.plan.clone()),
                     source_composition,
                     track_order,
                     clip_order,
@@ -179,6 +178,7 @@ impl ActiveIndex {
                 },
             ));
         }
+        let mut shared_cues = crate::captions::SharedCues::default();
         let captions = project
             .timeline
             .tracks
@@ -186,12 +186,15 @@ impl ActiveIndex {
             .enumerate()
             .filter_map(|(track_order, track)| {
                 track.captions.as_ref().map(|captions| {
-                    let mut shown = captions.clone();
-                    if shown.from_words.is_some() {
-                        shown.cues = crate::caption_cues(project, &track.id, captions)
-                            .map_err(EvalError::InvalidProject)?;
-                    }
-                    Ok(IndexedCaptions::new(track.id.clone(), track_order, shown))
+                    let cues = shared_cues
+                        .of_track(project, &track.id, captions)
+                        .map_err(EvalError::InvalidProject)?;
+                    Ok(IndexedCaptions::new(
+                        track.id.clone(),
+                        track_order,
+                        captions,
+                        cues,
+                    ))
                 })
             })
             .collect::<Result<_, EvalError>>()?;
@@ -480,7 +483,7 @@ pub struct SourceRead {
 }
 
 fn drawn_generator_effect(entry: &IndexedClip) -> Option<&alpha2_model::ClipEffect> {
-    let Some(alpha2_model::Generator::Effect { effect }) = &entry.generator else {
+    let Some(alpha2_model::Generator::Effect { effect }) = entry.generator.as_deref() else {
         return None;
     };
     let [composition, _] = clip_plans(entry);
@@ -606,21 +609,4 @@ fn deepest_overlap(entries: &[IndexedClip]) -> usize {
         deepest = deepest.max(depth);
     }
     deepest
-}
-
-/// Plans each shapes or layout source once, however many clips show it.
-fn generator_plans(
-    project: &Project,
-) -> std::collections::HashMap<&SourceId, std::sync::Arc<crate::GeneratorPlan>> {
-    project
-        .sources
-        .iter()
-        .filter_map(|source| {
-            let plan = crate::GeneratorPlan::new(
-                source.generator.as_ref()?,
-                (project.settings.width, project.settings.height),
-            )?;
-            Some((&source.id, std::sync::Arc::new(plan)))
-        })
-        .collect()
 }

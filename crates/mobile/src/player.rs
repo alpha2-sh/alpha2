@@ -37,7 +37,7 @@ use crate::error::Alpha2Error;
 use crate::player_events::{AudioLevels, Notifier, PlayerEvent, PlayerListener};
 use crate::session::{Alpha2, LoadedFont, PauseGate};
 use crate::surface::NativeWindow;
-use crate::zero_copy::GpuFrames;
+use crate::zero_copy::{DeviceRequest, GpuFrames};
 
 /// How [`Player::last_error`] begins when the GPU refuses the attached window.
 pub(crate) const PRESENT_REFUSED: &str = "the GPU cannot present to this window";
@@ -312,8 +312,10 @@ struct Shared {
     shortfall: AtomicU64,
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
     rendered: Mutex<Option<(u32, u32)>>,
-    #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+    #[cfg(all(test, target_os = "ios"))]
     lose_device: AtomicBool,
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    lossy: crate::lossy::LossyDevices,
     error: Mutex<Option<String>>,
     events: Notifier,
     /// Set when the player ends: work stops at its next check and no further command runs.
@@ -736,9 +738,14 @@ impl Player {
         }))
     }
 
-    #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+    #[cfg(all(test, target_os = "ios"))]
     pub(crate) fn lose_device(&self) {
         self.shared.lose_device.store(true, Ordering::Release);
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    pub(crate) fn lossy_devices(&self) -> &crate::lossy::LossyDevices {
+        &self.shared.lossy
     }
 
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
@@ -910,9 +917,7 @@ fn providers_changed(previous: &Showing, next: &Showing, stale: &HashSet<SourceI
 fn same_fonts(before: &[LoadedFont], after: &[LoadedFont]) -> bool {
     before.len() == after.len()
         && before.iter().zip(after).all(|(before, after)| {
-            Arc::ptr_eq(&before.bytes, &after.bytes)
-                && before.face_index == after.face_index
-                && before.families == after.families
+            before.face.is_same_face(&after.face) && before.families == after.families
         })
 }
 
@@ -929,7 +934,10 @@ struct Output {
         wgpu::SurfaceConfiguration,
         NativeWindow,
     )>,
-    device_lost: Arc<AtomicBool>,
+}
+
+fn drop_contained<T>(value: T) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(value)));
 }
 
 /// Configures `surface`, or says why the device cannot present to it.
@@ -961,30 +969,22 @@ impl Output {
         };
         let instance = crate::surface::window_instance(backends);
         let surface = window.surface(&instance)?;
-        let gpu = pollster::block_on(alpha2_gpu::GpuContext::request_compatible(
-            &instance,
-            Some(&surface),
-        ))
-        .map_err(|error| error.to_string())?;
-        let (gpu, frames) = crate::zero_copy::open(gpu, gpu_frames);
-        let device_lost = Arc::new(AtomicBool::new(false));
-        let lost = Arc::clone(&device_lost);
+        let request = DeviceRequest::Window(&instance, &surface);
+        let open = || crate::zero_copy::open(&request, gpu_frames);
+        #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+        let open = || errors.lossy.during(open);
+        let (gpu, frames) = open().map_err(|error| error.to_string())?;
         // A window that goes away or a driver that refuses it reports here, not as a crash.
-        gpu.set_diagnostic_handler(move |diagnostic| {
-            if matches!(diagnostic, alpha2_gpu::GpuDiagnostic::DeviceLost { .. }) {
-                lost.store(true, Ordering::Release);
-            }
-            record(&errors, diagnostic.to_string());
-        });
+        gpu.set_diagnostic_handler(move |diagnostic| record(&errors, diagnostic.to_string()));
         let config = gpu
             .surface_config(&surface, width.max(1), height.max(1))
             .ok_or_else(|| PRESENT_REFUSED.to_owned())?;
         configure(&gpu, &surface, &config)?;
         let presenter = SurfacePresenter::new(gpu.device(), config.format);
         let mut renderer = Renderer::new(gpu.clone());
-        renderer.register_builtins().map_err(|diagnostics| {
-            format!("built-in effects failed to compile: {diagnostics:?}")
-        })?;
+        renderer
+            .register_builtins()
+            .map_err(|diagnostics| format!("built-in effects failed to compile: {diagnostics}"))?;
         Ok(Self {
             renderer,
             gpu,
@@ -992,13 +992,24 @@ impl Output {
             instance,
             presenter,
             surface: Some((surface, config, window)),
-            device_lost,
         })
     }
 
     fn is_lost(&self) -> bool {
-        let _ = self.gpu.device().poll(wgpu::PollType::Poll);
-        self.device_lost.load(Ordering::Acquire) || self.renderer.gpu_lost().is_some()
+        self.renderer.poll_gpu_lost().is_some()
+    }
+
+    fn release_surface(&mut self) -> Option<(NativeWindow, (u32, u32))> {
+        let (surface, config, window) = self.surface.take()?;
+        // wgpu-hal panics when a swapchain goes whose acquired image a lost device never presented.
+        drop_contained(surface);
+        Some((window, (config.width, config.height)))
+    }
+
+    fn close(mut self) -> Option<(NativeWindow, (u32, u32))> {
+        let window = self.release_surface();
+        drop_contained(self);
+        window
     }
 
     /// Presents to `window` from now on, on the same device.
@@ -1008,7 +1019,7 @@ impl Output {
         width: u32,
         height: u32,
     ) -> Result<(), (String, NativeWindow)> {
-        self.surface = None;
+        self.release_surface();
         let surface = match window.surface(&self.instance) {
             Ok(surface) => surface,
             Err(error) => return Err((error, window)),
@@ -1038,23 +1049,31 @@ impl Output {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
-        if let Some((surface, config, _)) = self.surface.as_mut() {
+        if let Some((_, config, _)) = self.surface.as_mut() {
             config.width = width.max(1);
             config.height = height.max(1);
+            self.reconfigure_unless_lost();
+        }
+    }
+
+    fn reconfigure_unless_lost(&self) {
+        if let Some((surface, config, _)) = self.surface.as_ref()
+            && !self.is_lost()
+        {
             surface.configure(self.gpu.device(), config);
         }
     }
 
     /// Draws `texture` on the window; `false` when it cannot take a frame now.
     fn present(&self, texture: &RenderedTexture) -> Result<bool, String> {
-        let Some((surface, config, _)) = self.surface.as_ref() else {
+        let Some((surface, ..)) = self.surface.as_ref() else {
             return Ok(false);
         };
         let current = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                surface.configure(self.gpu.device(), config);
+                self.reconfigure_unless_lost();
                 return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
@@ -1371,6 +1390,14 @@ struct Deferred {
     size: Option<(u32, u32)>,
 }
 
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some(output) = self.output.take() {
+            output.close();
+        }
+    }
+}
+
 impl State {
     fn new(session: &Session, showing: Showing, shared: &Shared) -> Self {
         let providers = Arc::new(showing.providers());
@@ -1412,7 +1439,7 @@ impl State {
             deferred.window = None;
         }
         if let Some(output) = self.output.as_mut() {
-            output.surface = None;
+            output.release_surface();
         }
         #[cfg(test)]
         {
@@ -1589,11 +1616,7 @@ impl State {
         self.effects = RuntimeEffects::default();
         self.cache = None;
         self.sources = sources(session, &self.showing, Arc::clone(&self.providers), None);
-        let mut output = self.output.take()?;
-        let (surface, config, window) = output.surface.take()?;
-        drop(surface);
-        drop(output);
-        Some((window, (config.width, config.height)))
+        self.output.take()?.close()
     }
 
     fn reopen_output(&mut self, session: &Session, shared: &Arc<Shared>) -> bool {
@@ -1906,20 +1929,18 @@ impl State {
         if self.defer(session).is_some() {
             return;
         }
-        #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+        #[cfg(all(test, target_os = "ios"))]
         if shared.lose_device.swap(false, Ordering::AcqRel)
             && let Some(output) = self.output.as_ref()
         {
-            let device = output.gpu.device();
-            device.destroy();
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            output.gpu.device().destroy();
+            let _ = output.gpu.poll(wgpu::PollType::wait_indefinitely());
         }
         let lost = |state: &Self| state.output.as_ref().is_some_and(Output::is_lost);
         let reopened = lost(self) && self.reopen_output(session, shared);
         let mut rendered = self.render(session, shared, cancel);
         let sources_lost_device = std::mem::take(&mut self.sources_lost_device);
-        if rendered.is_err()
-            && !cancel.is_cancelled()
+        if !cancel.is_cancelled()
             && !reopened
             && (sources_lost_device || lost(self))
             && self.reopen_output(session, shared)

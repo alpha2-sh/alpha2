@@ -210,8 +210,8 @@ function binding(needs, supplied) {
       sourceColorMetadata() {
         return undefined;
       }
-      supplyYuvFrame(pts, format) {
-        supplied.push({ pts: Number(pts), format });
+      supplyYuvFrame(pts, slack, format) {
+        supplied.push({ pts: Number(pts), slack: Number(slack), format });
       }
       supplyEnd() {
         supplied.push("end");
@@ -273,7 +273,11 @@ async function run(needs = forwardPass) {
 }
 
 const frames = (order, format) => [
-  ...order.map((frame) => ({ pts: frame * TICKS_PER_FRAME, format })),
+  ...order.map((frame) => ({
+    pts: frame * TICKS_PER_FRAME,
+    slack: 61,
+    format,
+  })),
   "end",
 ];
 const ascending = Array.from({ length: FRAMES }, (_, frame) => frame);

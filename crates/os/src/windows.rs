@@ -6,15 +6,17 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION,
     ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION, HANDLE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FileIdInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO,
+    FileBasicInfo, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVEFILE_WRITE_THROUGH,
+    MoveFileExW,
 };
 use windows_sys::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
@@ -125,6 +127,38 @@ pub(crate) type FileIdentity = (u64, [u8; 16]);
 
 pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     identity(file)
+}
+
+/// FAT stores none, which reads as 0.
+pub(crate) fn change_time(file: &File, _: &std::fs::Metadata) -> io::Result<Option<SystemTime>> {
+    const UNIX_EPOCH_SECONDS: u64 = 11_644_473_600;
+    const TICKS_PER_SECOND: u64 = 10_000_000;
+    // SAFETY: an all-zero `FILE_BASIC_INFO` is valid, and is overwritten.
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let size = u32::try_from(std::mem::size_of::<FILE_BASIC_INFO>()).unwrap_or(u32::MAX);
+    // SAFETY: the handle is open and `info` is a writable `FILE_BASIC_INFO` of `size` bytes.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let ticks = u64::try_from(info.ChangeTime).unwrap_or(0);
+    if ticks == 0 {
+        return Ok(None);
+    }
+    let since_1601 = Duration::new(
+        ticks / TICKS_PER_SECOND,
+        u32::try_from(ticks % TICKS_PER_SECOND * 100).unwrap_or(0),
+    );
+    Ok(SystemTime::UNIX_EPOCH
+        .checked_sub(Duration::from_secs(UNIX_EPOCH_SECONDS))
+        .and_then(|epoch| epoch.checked_add(since_1601)))
 }
 
 pub(crate) fn path_identity(path: &Path) -> io::Result<Option<FileIdentity>> {

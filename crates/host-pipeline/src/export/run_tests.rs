@@ -3,6 +3,10 @@ use std::collections::VecDeque;
 use alpha2_container::{
     ContainerReader, DemuxError, Packet, TrackId, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
+use alpha2_engine::extract::{
+    AudioInput, Descriptor, Emitter, ExtractRequest, Extractor, ExtractorError, PassInfo,
+    RunContext, VideoInput,
+};
 use alpha2_engine::{EngineProject, Exporter, QualityProfile, TextTextures};
 use alpha2_media::{Orientation, Plane, YuvFormat};
 use alpha2_model::{
@@ -681,8 +685,15 @@ fn cursor_picks(path: &std::path::Path, frames: &[i64], times: &[MediaTime]) -> 
         .collect()
 }
 
-#[test]
-fn the_stream_cursor_shows_the_frames_of_the_frame_selection_table() {
+struct RoundedSource {
+    name: String,
+    path: std::path::PathBuf,
+    frames: Vec<i64>,
+    slack: i64,
+    rates: Vec<(FrameRate, Vec<usize>)>,
+}
+
+fn frame_selection_table() -> Vec<RoundedSource> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let table: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root.join("tests/golden/frame-selection-corpus.json"))
@@ -690,58 +701,193 @@ fn the_stream_cursor_shows_the_frames_of_the_frame_selection_table() {
     )
     .expect("json");
     let int = |value: &serde_json::Value| value.as_i64().expect("an integer");
-    let mut replayed = 0;
-    for source in table["sources"].as_array().expect("sources") {
-        let name = source["file"].as_str().expect("file");
+    let list = |value: &serde_json::Value| value.as_array().expect("an array").clone();
+    list(&table["sources"])
+        .iter()
+        .map(|source| (source["file"].as_str().expect("file").to_owned(), source))
         // No in-house reader opens MPEG-TS.
-        if name == "frame-rounding-23976.ts" {
-            continue;
-        }
-        let path = root.join("tests/corpus").join(name);
-        let frames = source["frameTicks"]
-            .as_array()
-            .expect("frameTicks")
-            .iter()
-            .map(int)
-            .collect::<Vec<_>>();
+        .filter(|(name, _)| name != "frame-rounding-23976.ts")
+        .map(|(name, source)| RoundedSource {
+            path: root.join("tests/corpus").join(&name),
+            name,
+            frames: list(&source["frameTicks"]).iter().map(int).collect(),
+            slack: int(&source["slackTicks"]),
+            rates: list(&source["rates"])
+                .iter()
+                .map(|rate| {
+                    let part = |name: &str| u32::try_from(int(&rate["rate"][name])).expect(name);
+                    let shown = list(&rate["frames"])
+                        .iter()
+                        .map(|index| usize::try_from(int(index)).expect("index"))
+                        .collect();
+                    (
+                        FrameRate::new(part("num"), part("den")).expect("rate"),
+                        shown,
+                    )
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn first_frame_times(rate: FrameRate, count: usize) -> Vec<MediaTime> {
+    (0..count)
+        .map(|index| {
+            rate.frame_start(i64::try_from(index).expect("index"))
+                .expect("time")
+        })
+        .collect()
+}
+
+#[test]
+fn the_stream_cursor_shows_the_frames_of_the_frame_selection_table() {
+    let mut replayed = 0;
+    for source in frame_selection_table() {
+        let RoundedSource {
+            name, path, frames, ..
+        } = &source;
         assert_eq!(
-            corpus_stream(&path).presentation_slack().ticks(),
-            int(&source["slackTicks"]),
+            corpus_stream(path).presentation_slack().ticks(),
+            source.slack,
             "{name}: slack"
         );
-        for rate in source["rates"].as_array().expect("rates") {
-            let frame_rate = FrameRate::new(
-                u32::try_from(int(&rate["rate"]["num"])).expect("num"),
-                u32::try_from(int(&rate["rate"]["den"])).expect("den"),
-            )
-            .expect("rate");
-            let expected = rate["frames"]
-                .as_array()
-                .expect("frames")
-                .iter()
-                .map(|index| usize::try_from(int(index)).expect("index"))
-                .collect::<Vec<_>>();
-            let times = (0..expected.len())
-                .map(|index| {
-                    frame_rate
-                        .frame_start(i64::try_from(index).expect("index"))
-                        .expect("time")
-                })
-                .collect::<Vec<_>>();
+        for (frame_rate, expected) in &source.rates {
+            let times = first_frame_times(*frame_rate, expected.len());
             let label = format!("{name} at {frame_rate:?}");
             assert_eq!(
-                cursor_picks(&path, &frames, &times),
+                &cursor_picks(path, frames, &times),
                 expected,
                 "{label}, in order"
             );
             let reversed = times.iter().rev().copied().collect::<Vec<_>>();
-            let mut sought = cursor_picks(&path, &frames, &reversed);
+            let mut sought = cursor_picks(path, frames, &reversed);
             sought.reverse();
-            assert_eq!(sought, expected, "{label}, in reverse");
+            assert_eq!(&sought, expected, "{label}, in reverse");
             replayed += 1;
         }
     }
     assert_eq!(replayed, 13 * 5);
+}
+
+struct CountsFrames {
+    descriptor: Descriptor,
+    count: f32,
+}
+
+impl Extractor for CountsFrames {
+    fn describe(&self) -> &Descriptor {
+        &self.descriptor
+    }
+
+    fn begin(&mut self, _context: &RunContext) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+
+    fn pass(&mut self, _pass: &PassInfo) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+
+    fn audio(&mut self, _block: &AudioInput, _out: &mut Emitter) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+
+    fn video(&mut self, frame: &VideoInput, out: &mut Emitter) -> Result<(), ExtractorError> {
+        out.sample("frames", frame.time, &[Some(self.count)]);
+        self.count += 1.0;
+        Ok(())
+    }
+
+    fn end(&mut self, _out: &mut Emitter) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+}
+
+fn held_frame_numbers(
+    project: &Project,
+    path: &std::path::Path,
+    end: i64,
+) -> alpha2_model::DataSet {
+    let mut extractor = CountsFrames {
+        descriptor: serde_json::from_value(serde_json::json!({
+            "id": "test.frames", "version": 1,
+            "input": { "media": "video", "from": ["source"], "format": "luma8" },
+            "outputs": [{ "name": "frames", "kind": "scalars", "interpolation": "hold",
+                          "channels": ["n"] }]
+        }))
+        .expect("a descriptor"),
+        count: 0.0,
+    };
+    let request: ExtractRequest = serde_json::from_value(serde_json::json!({
+        "extractor": "test.frames", "version": 1,
+        "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": end } },
+        "outputs": { "frames": "frames" }
+    }))
+    .expect("a request");
+    let stream = corpus_stream(path);
+    let slack = stream.presentation_slack();
+    let reader = crate::extract::VideoReader::new(
+        stream,
+        SourceId::new("v").expect("id"),
+        slack,
+        CancelToken::default(),
+    );
+    let renderer = alpha2_render::CpuRenderer::new(1);
+    let mut supplier =
+        crate::extract::ReaderSupplier::<_, VideoStream>::new(&renderer, Some(reader), None);
+    crate::extract::run(project, request, &mut extractor, &mut supplier, None)
+        .expect("extracts")
+        .remove(0)
+}
+
+#[test]
+fn a_held_value_is_that_of_the_frame_the_cursor_shows() {
+    let mut wrong = Vec::new();
+    for source in frame_selection_table() {
+        let last_frame = *source.frames.last().expect("frames");
+        for (rate, expected) in &source.rates {
+            let times = first_frame_times(*rate, expected.len());
+            let end = times.last().expect("frames").ticks() + 1;
+            let mut project = Project::from_json(
+                &serde_json::json!({
+                    "schema_version": 1, "id": "p", "name": "P",
+                    "settings": { "width": 640, "height": 360, "sample_rate": 48_000,
+                                  "frame_rate": { "num": rate.numerator(),
+                                                  "den": rate.denominator() } },
+                    "sources": [{ "id": "v", "kind": "video", "locator": source.name }],
+                    "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [
+                        { "id": "c", "source_id": "v",
+                          "timeline_range": { "start": 0, "end": end },
+                          "source_range": { "start": 0, "end": end } }] }] }
+                })
+                .to_string(),
+            )
+            .expect("a project");
+            let numbers = held_frame_numbers(&project, &source.path, last_frame + 1);
+            project.data = vec![numbers];
+            let turn = serde_json::from_value(serde_json::json!({
+                "mode": "data", "data": "frames", "channel": "n", "via": { "clip": "c" } }))
+            .expect("a binding");
+            let index = alpha2_eval::ActiveIndex::build(&project).expect("index");
+            let context = index.sample_context(&project);
+            let behind = expected
+                .iter()
+                .zip(&times)
+                .filter(|(shown, time)| {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let read = alpha2_eval::sample_scalar(&turn, **time, &context) as usize;
+                    read != **shown
+                })
+                .count();
+            if behind > 0 {
+                wrong.push(format!(
+                    "{} at {rate:?}: {behind} of {}",
+                    source.name,
+                    times.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "values of another frame: {wrong:#?}");
 }
 
 /// Software sessions over [`Session`] that count how many are alive.
@@ -1412,7 +1558,6 @@ impl EncoderTargets for Targets {
                 result.expect("map");
             });
         self.gpu
-            .device()
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submitted),
                 timeout: Some(std::time::Duration::from_secs(10)),

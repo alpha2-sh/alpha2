@@ -430,19 +430,49 @@ await encoder.flush();
 encoder.close();
 if (chunks.length === 0) throw new Error("the encoder gave no chunk");
 /** @type {VideoDecoderConfig} */
-const decoding = { codec, codedWidth: width, codedHeight: height, colorSpace, hardwareAcceleration: "prefer-hardware" };
-const hardware = (await VideoDecoder.isConfigSupported(decoding)).supported === true;
-if (!hardware) decoding.hardwareAcceleration = "no-preference";
-/** @type {VideoFrame[]} */
-const decoded = [];
-const decoder = new VideoDecoder({ output: (frame) => decoded.push(frame), error: () => {} });
-decoder.configure(decoding);
-decoder.decode(chunks[0]);
-await decoder.flush();
-decoder.close();
-const frame = decoded.shift();
-for (const extra of decoded) extra.close();
-if (frame === undefined) throw new Error("the decoder gave no frame");
+const decoding = { codec, codedWidth: width, codedHeight: height, colorSpace };
+/** @param {HardwareAcceleration} hardwareAcceleration */
+const decodeWith = async (hardwareAcceleration) => {
+  /** @type {VideoFrame[]} */
+  const decoded = [];
+  /** @type {unknown} */
+  let failure;
+  const decoder = new VideoDecoder({ output: (frame) => decoded.push(frame), error: (error) => { failure ??= error; } });
+  try {
+    decoder.configure({ ...decoding, hardwareAcceleration });
+    decoder.decode(chunks[0]);
+    await decoder.flush();
+  } catch (error) {
+    failure ??= error;
+  }
+  if (decoder.state !== "closed") decoder.close();
+  if (failure === undefined && decoded.length === 0) failure = new Error("the decoder gave no frame");
+  for (const extra of failure === undefined ? decoded.slice(1) : decoded) extra.close();
+  if (failure !== undefined) throw failure;
+  return decoded[0];
+};
+/** @type {HardwareAcceleration[]} */
+const modes = ["prefer-hardware", "no-preference", "prefer-software"];
+/** @type {HardwareAcceleration[]} */
+const claimed = [];
+/** @type {string[]} */
+const failed = [];
+/** @type {{ frame: VideoFrame, mode: HardwareAcceleration } | null} */
+let shot = null;
+for (const mode of modes) {
+  if ((await VideoDecoder.isConfigSupported({ ...decoding, hardwareAcceleration: mode })).supported !== true) continue;
+  claimed.push(mode);
+  try {
+    shot = { frame: await decodeWith(mode), mode };
+    break;
+  } catch (error) {
+    failed.push(mode + ": " + error);
+  }
+}
+if (claimed.length === 0) skip("webcodecs-video", "this browser decodes no H.264");
+if (shot === null) throw new Error("no claimed decoder gave a frame: " + failed.join("; "));
+const { frame, mode } = shot;
+const hardware = claimed.includes("prefer-hardware");
 const format = frame.format;
 if (format !== "I420" && format !== "NV12") {
   frame.close();
@@ -480,7 +510,7 @@ const planar = await lumaAtBands((engine) => engine.uploadYuvFrame("s", 0n, form
   Uint32Array.from([0, 0, width, height]), width, height, sdr, "left", width, height, 0, false));
 const presented = await lumaAtBands((engine) => engine.uploadPresentedVideoFrame("s", 0n, frame, width, height, 0, false));
 const worst = Math.max(...presented.luma.map((value, index) => Math.abs(value - planar.luma[index])));
-report({ adapter: presented.adapter, ok: worst <= 2, worst, format, hardware, planar: planar.luma, presented: presented.luma });
+report({ adapter: presented.adapter, ok: worst <= 2, worst, format, hardware, mode, failed, planar: planar.luma, presented: presented.luma });
 `;
 }
 

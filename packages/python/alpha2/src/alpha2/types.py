@@ -217,6 +217,9 @@ MAX_HIGHLIGHT_TRANSITION = 1200000
 MAX_HOLD_MS = 10000
 """Mirrors `alpha2_model::MAX_HOLD_MS`."""
 
+MAX_ID_BYTES = 256
+"""Mirrors `alpha2_model::MAX_ID_BYTES`."""
+
 MAX_INLINED_NODES = 65536
 """Mirrors `alpha2_model::MAX_INLINED_NODES`."""
 
@@ -303,6 +306,9 @@ MAX_PITCH_CENTS = 2400
 
 MAX_POLYSTAR_POINTS = 100
 """Mirrors `alpha2_model::MAX_POLYSTAR_POINTS`."""
+
+MAX_PROJECT_DERIVED_WORDS = 400000
+"""Mirrors `alpha2_model::MAX_PROJECT_DERIVED_WORDS`."""
 
 MAX_PROJECT_JSON_BYTES = 67108864
 """Mirrors `alpha2_model::MAX_PROJECT_JSON_BYTES`."""
@@ -1418,10 +1424,11 @@ class ClipEffect(TypedDict):
     id: str
     """Stable effect definition identifier. Ids under `alpha2.` name built-ins
     (`schema/effects.v1.json`): validation checks such an invocation's version, kind,
-    parameters, inputs and resources against its definition.
+    parameters, inputs and resources against its definition. At most 256 bytes.
     """
     params: NotRequired[dict[str, Animated[EffectValue]]]
     """Named parameter values, constant or keyframed. Omitted entries use definition defaults.
+    A name has at most 256 bytes.
 
     Keyframe times are composition times in a composition node, timeline times in a
     timeline transition and picture times in a generator, whose parameters take no data. A
@@ -1432,7 +1439,8 @@ class ClipEffect(TypedDict):
     Default: `{}`.
     """
     resources: NotRequired[dict[str, EffectResourceId]]
-    """Named external resources matched against the effect definition.
+    """Named external resources matched against the effect definition. A name has at most 256
+    bytes.
 
     Default: `{}`.
     """
@@ -1520,7 +1528,7 @@ class Composition(TypedDict):
     """Stable composition identity."""
     inputs: NotRequired[list[str]]
     """The images a group node gives it, by name, in port order; its `NodeOp::GroupInput`
-    nodes read them.
+    nodes read them. A name has at most 256 bytes.
     """
     nodes: NotRequired[list[CompositionNode]]
     """The graph's nodes. Order has no meaning; a node may name a later node as its input.
@@ -1541,7 +1549,7 @@ class CompositionControl(TypedDict):
     """
 
     name: str
-    """The name a group node sets it by; unique in the composition."""
+    """The name a group node sets it by; unique in the composition, at most 256 bytes."""
     node: NodeId
     """The effect or transition node."""
     param: str
@@ -1575,7 +1583,11 @@ class CorrectionRef(TypedDict):
 
 
 class Dash(TypedDict):
-    """A dash pattern."""
+    """A dash pattern.
+
+    A pattern shorter than half a pixel, or with more than 100,000 dashes in one stroke or 200,000
+    in one picture, is drawn as an even stroke at the share of the line its dashes cover.
+    """
 
     offset: NotRequired[Animated[float]]
     """How far into the pattern the stroke starts.
@@ -1661,7 +1673,9 @@ class DataSetPoints(TypedDict):
     Default: `null`.
     """
     times: list[MediaTime]
-    """Sample times in ticks on the anchor's clock, strictly ascending."""
+    """Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+    read from its time on, so one taken from a frame starts when that frame is first shown.
+    """
     values: list[float | None]
     """`times.len() * channels.len() * 2` numbers, sample after sample, channel after channel."""
 
@@ -1689,7 +1703,9 @@ class DataSetScalars(TypedDict):
     Default: `null`.
     """
     times: list[MediaTime]
-    """Sample times in ticks on the anchor's clock, strictly ascending."""
+    """Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+    read from its time on, so one taken from a frame starts when that frame is first shown.
+    """
     values: list[float | None]
     """`times.len() * channels.len()` numbers, sample after sample, channel after channel."""
 
@@ -1717,7 +1733,9 @@ class DataSetSimilarity(TypedDict):
     Default: `null`.
     """
     times: list[MediaTime]
-    """Sample times in ticks on the anchor's clock, strictly ascending."""
+    """Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+    read from its time on, so one taken from a frame starts when that frame is first shown.
+    """
     values: list[float | None]
     """`times.len() * 4` numbers: `tx`, `ty`, rotation, scale per sample."""
 
@@ -4478,8 +4496,10 @@ class TextStyle(TypedDict):
     """
     font_family: NotRequired[str | None]
     """The family, as the font's name table gives it (typographic family, else family), matched
-    ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts
-    in order; `None` uses the fallback order alone. Non-empty, at most
+    ASCII case-insensitively. Among the faces of the family, those that carry this name
+    themselves come first (`Foo Condensed` in the family `Foo`), then those nearest to the
+    normal width, then the style and the weight decide. Missing glyphs and unknown families fall
+    back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most
     `MAX_FONT_FAMILY_BYTES` bytes.
     """
     font_size: NotRequired[float]

@@ -27,6 +27,7 @@ use crate::budget::{
     DEFAULT_FRAME_BUDGET, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS, MAX_CANVAS_PIXELS,
     check_canvas,
 };
+use crate::raster::webp_picture_size;
 use compositor::{Blend, Compositor, Dispose, PartialFrame};
 
 /// Reads GIF, animated WebP, and APNG. Still files of those formats are left to the host.
@@ -798,6 +799,16 @@ impl WebpCursor {
         let alpha = wanted(b"ALPH");
         let lossy = wanted(b"VP8 ");
         let lossless = wanted(b"VP8L");
+        // image-webp allocates a lossy picture by its own header before it compares the sizes.
+        if let Some((kind, range)) = lossless.or(lossy)
+            && let Some((width, height)) = webp_picture_size(kind, &self.bytes[range.clone()])
+            && (width, height) != (frame.width, frame.height)
+        {
+            return Err(ExtensionError::Malformed(format!(
+                "a frame declares {}x{} and its picture is {width}x{height}",
+                frame.width, frame.height
+            )));
+        }
         let mut body = Vec::new();
         let mut push = |kind: &[u8; 4], payload: &[u8]| {
             body.extend_from_slice(kind);
@@ -842,14 +853,6 @@ impl WebpCursor {
         file.extend_from_slice(b"WEBP");
         file.extend_from_slice(&body);
         let mut decoder = image_webp::WebPDecoder::new(Cursor::new(file)).map_err(malformed)?;
-        // A lossless bitstream carries its own size, which must match the frame rectangle.
-        if decoder.dimensions() != (frame.width, frame.height) {
-            let (width, height) = decoder.dimensions();
-            return Err(ExtensionError::Malformed(format!(
-                "a frame declares {}x{} and its picture is {width}x{height}",
-                frame.width, frame.height
-            )));
-        }
         let mut buffer =
             vec![
                 0;

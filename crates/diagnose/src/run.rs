@@ -3,6 +3,7 @@
 
 use crate::advise::{self, Advisor};
 use crate::diagnostic::{Collector, Diagnostic, Edit, Fix};
+use crate::findings::Findings;
 use crate::fix;
 use crate::path::Path;
 use crate::read;
@@ -40,7 +41,7 @@ pub trait Pack {
 
     /// Runs the engine's own parser and checks on the written tree, adds what the engine says
     /// and the walk did not, and answers the engine's verdict.
-    fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool;
+    fn judge(&self, judged: &Judged<'_>, out: &mut Findings) -> bool;
 }
 
 /// What a judge is handed.
@@ -91,7 +92,7 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
     }
     let read = read::json(text, &root);
     let recovered = read.recovered();
-    let dropped = read.dropped;
+    let mut dropped = read.dropped;
     let mut findings: Vec<Finding> = read.diagnostics.into_iter().map(Finding::bare).collect();
     let Some(tree) = read.tree else {
         return Pass {
@@ -120,12 +121,15 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
     if let Some(schema) = schema {
         let options = CheckOptions {
             incomplete: read.incomplete.as_ref(),
+            text_length: text.len(),
             ..CheckOptions::default()
         };
-        findings.extend(shape::check(schema, &tree, &root, &options));
+        let shape = shape::check(schema, &tree, &root, &options);
+        dropped += shape.dropped();
+        findings.extend(shape.into_kept());
     }
     let (written, placement) = write::json(&tree, &root);
-    let mut judged_findings = Vec::new();
+    let mut judged_findings = Findings::for_text(text.len());
     let accepted = pack.judge(
         &Judged {
             tree: &tree,
@@ -137,7 +141,8 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
         },
         &mut judged_findings,
     );
-    findings.extend(judged_findings);
+    dropped += judged_findings.dropped();
+    findings.extend(judged_findings.into_kept());
     let advisors = pack.advisors();
     let diagnostics = advise::run(findings, schema, &tree, &advisors);
     Pass {
@@ -192,34 +197,29 @@ fn fix_round(current: &str, pass: &Pass, room: usize) -> Option<(String, Vec<Fix
             .all(|edit| matches!(edit, Edit::Text { .. }))
     });
     let tree = pass.tree.as_ref();
-    let chosen = tree.map_or_else(Vec::new, |tree| fix::apply(tree, &path_fixes).applied);
-    if let Some(path_edits) = tree.and_then(|tree| fix::as_text_edits(tree, &chosen)) {
+    let result = tree.map(|tree| fix::apply(tree, &path_fixes));
+    if let (Some(tree), Some(fix::Applied { applied, .. })) = (tree, &result)
+        && let Some(path_edits) = fix::as_text_edits(tree, applied)
+    {
         let edits: Vec<&Edit> = text_fixes
             .iter()
             .flat_map(|fix| &fix.edits)
             .chain(&path_edits)
             .collect();
         if let Ok(next) = fix::apply_text(current, edits) {
-            let done: Vec<Fix> = text_fixes.into_iter().chain(chosen).collect();
+            let done: Vec<Fix> = text_fixes
+                .into_iter()
+                .chain(applied.iter().cloned())
+                .collect();
             return (next != current && !done.is_empty()).then_some((next, done));
         }
     }
     if !text_fixes.is_empty() {
-        let mut next = current.to_owned();
-        let mut done = Vec::new();
-        let mut taken: Vec<&Edit> = Vec::new();
-        for fix in &text_fixes {
-            let trial: Vec<&Edit> = taken.iter().copied().chain(&fix.edits).collect();
-            if let Ok(text) = fix::apply_text(current, trial.iter().copied()) {
-                next = text;
-                taken = trial;
-                done.push(fix.clone());
-            }
-        }
+        let done = fix::compatible(current, text_fixes);
+        let next = fix::apply_text(current, done.iter().flat_map(|fix| &fix.edits)).ok()?;
         return (!done.is_empty()).then_some((next, done));
     }
-    let tree = tree?;
-    let result = fix::apply(tree, &path_fixes);
+    let result = result?;
     if result.applied.is_empty() {
         return None;
     }

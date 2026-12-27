@@ -369,8 +369,7 @@ fn the_android_api_level_comes_from_the_toolchain() {
     );
 }
 
-/// The `include` directory of each cached SDK release whose tag starts with `prefix`.
-fn cached_sdk_includes(prefix: &str) -> Vec<PathBuf> {
+fn cached_sdk_includes(tag: &str) -> Vec<PathBuf> {
     let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cache = std::env::var_os("ALPHA2_FFMPEG_CACHE")
         .map_or_else(|| workspace.join("target/ffmpeg-sdk-cache"), PathBuf::from);
@@ -379,7 +378,7 @@ fn cached_sdk_includes(prefix: &str) -> Vec<PathBuf> {
     };
     releases
         .flatten()
-        .filter(|release| release.file_name().to_string_lossy().starts_with(prefix))
+        .filter(|release| release.file_name() == tag)
         .filter_map(|release| std::fs::read_dir(release.path().join("sdk")).ok())
         .flat_map(|targets| {
             targets
@@ -390,14 +389,41 @@ fn cached_sdk_includes(prefix: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+fn written_sdk_include(
+    scratch: &std::path::Path,
+    avutil: (u32, u32, u32),
+    avcodec_major: u32,
+) -> PathBuf {
+    let (major, minor, micro) = avutil;
+    let include = scratch.join(format!("{major}.{minor}.{micro}-{avcodec_major}"));
+    for (header, text) in [
+        (
+            "libavutil/version.h",
+            format!(
+                "#define AV_VERSION_INT(a, b, c) ((a) << 16 | (b) << 8 | (c))\n\
+                 #define LIBAVUTIL_VERSION_MAJOR {major}\n\
+                 #define LIBAVUTIL_VERSION_INT AV_VERSION_INT({major}, {minor}, {micro})\n"
+            ),
+        ),
+        (
+            "libavcodec/version_major.h",
+            format!("#define LIBAVCODEC_VERSION_MAJOR {avcodec_major}\n"),
+        ),
+    ] {
+        let header = include.join(header);
+        std::fs::create_dir_all(header.parent().expect("a library")).expect("directory");
+        std::fs::write(header, text).expect("header");
+    }
+    include
+}
+
 /// Whether the shim version guard compiles against `include`, or `None` without a C compiler.
-fn guard_compiles(include: &std::path::Path) -> Option<bool> {
-    let source =
-        std::env::temp_dir().join(format!("alpha2-version-guard-{}.c", std::process::id()));
+fn guard_compiles(scratch: &std::path::Path, include: &std::path::Path) -> Option<bool> {
+    let source = scratch.join("guard.c");
     std::fs::write(&source, "#include \"alpha2_ffmpeg_version.h\"\n").expect("source");
     let guard = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ffmpeg-bridge/include");
     let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".to_owned());
-    let status = std::process::Command::new(compiler)
+    std::process::Command::new(compiler)
         .arg("-fsyntax-only")
         .arg(format!(
             "-DALPHA2_FFMPEG_AVUTIL_MAJOR={FFMPEG_AVUTIL_MAJOR}"
@@ -411,29 +437,36 @@ fn guard_compiles(include: &std::path::Path) -> Option<bool> {
         .arg(include)
         .arg(&source)
         .stderr(std::process::Stdio::null())
-        .status();
-    std::fs::remove_file(&source).expect("cleanup");
-    status.ok().map(|status| status.success())
+        .status()
+        .ok()
+        .map(|status| status.success())
 }
 
 #[test]
-fn the_version_guard_refuses_ffmpeg_8_0_headers_and_takes_the_pinned_ones() {
-    let previous = cached_sdk_includes("ffmpeg-8.0.");
-    let Some(include) = previous.first() else {
-        alpha2_test_support::skip!(
-            alpha2_test_support::Capability::PreviousFfmpegSdk,
-            "no FFmpeg 8.0 SDK in the SDK cache"
-        );
-        return;
-    };
-    let Some(compiled) = guard_compiles(include) else {
-        alpha2_test_support::skip!(
-            alpha2_test_support::Capability::CCompiler,
-            "no C compiler for the version guard"
-        );
-        return;
-    };
-    assert!(!compiled, "{} passed the guard", include.display());
+fn the_version_guard_takes_only_headers_of_the_pinned_majors() {
+    let scratch = alpha2_test_support::scratch_dir("version-guard");
+    let first_with_the_layouts = (FFMPEG_AVUTIL_MAJOR, 13, 100);
+    let of_ffmpeg_8_0 = (60, 8, 100);
+    for (avutil, avcodec_major, taken) in [
+        (first_with_the_layouts, FFMPEG_AVCODEC_MAJOR, true),
+        (of_ffmpeg_8_0, FFMPEG_AVCODEC_MAJOR, false),
+        (
+            (FFMPEG_AVUTIL_MAJOR + 1, 13, 100),
+            FFMPEG_AVCODEC_MAJOR,
+            false,
+        ),
+        (first_with_the_layouts, FFMPEG_AVCODEC_MAJOR + 1, false),
+    ] {
+        let include = written_sdk_include(&scratch, avutil, avcodec_major);
+        let Some(compiled) = guard_compiles(&scratch, &include) else {
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::CCompiler,
+                "no C compiler for the version guard"
+            );
+            return;
+        };
+        assert_eq!(compiled, taken, "{}", include.display());
+    }
     let manifest = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../release/ffmpeg-lgpl/manifest.toml"),
@@ -446,7 +479,7 @@ fn the_version_guard_refuses_ffmpeg_8_0_headers_and_takes_the_pinned_ones() {
         .expect("a release tag");
     for include in cached_sdk_includes(pinned) {
         assert_eq!(
-            guard_compiles(&include),
+            guard_compiles(&scratch, &include),
             Some(true),
             "{}",
             include.display()

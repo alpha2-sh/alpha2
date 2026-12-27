@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use alpha2_media::{
     AudioBlock, AudioBlockSink, BitrateMode, CancelToken, ChromaLocation, ColorMatrix,
@@ -9,6 +10,7 @@ use alpha2_media::{
     EncodeError, EncodeEvent, EncodeSink, Orientation, PixelFormat, Plane, Rect, Rotation,
     SampleAspectRatio, Speaker, StreamKind, VideoRateControl, YuvFormat,
 };
+use alpha2_test_support::{ScratchDir, scratch_dir};
 use alpha2_time::{FrameRate, MediaTime};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext};
 use rsmpeg::avutil::{AVChannelLayout, AVDictionary, AVFrame, ra};
@@ -92,8 +94,14 @@ mod remote;
 mod seeking;
 mod stills;
 
-/// A scratch file named for `label` and the running test, with characters Windows refuses (such as
-/// `:` in the thread name) replaced by `-`.
+thread_local! {
+    static OUTPUTS: ScratchDir = {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        scratch_dir(&format!("native-{}", NEXT.fetch_add(1, Ordering::Relaxed)))
+    };
+}
+
+/// Windows refuses some characters of a thread name in a file name, such as `:`.
 fn output_path(label: &str) -> PathBuf {
     crate::require_pinned_ffmpeg_for_tests();
     let stem = format!(
@@ -105,7 +113,30 @@ fn output_path(label: &str) -> PathBuf {
         |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_',
         "-",
     );
-    std::env::temp_dir().join(format!("{stem}.mp4"))
+    OUTPUTS.with(|directory| directory.join(format!("{stem}.mp4")))
+}
+
+#[test]
+fn a_tests_output_files_go_when_its_thread_ends() {
+    let written_by = |fails: bool| {
+        let (written, receiver) = std::sync::mpsc::channel();
+        let ended = std::thread::spawn(move || {
+            let paths = ["first", "second"].map(output_path);
+            for path in &paths {
+                fs::write(path, "").expect("file");
+            }
+            assert_ne!(paths[0], paths[1]);
+            assert_eq!(paths[0].parent(), paths[1].parent());
+            written.send(paths).expect("receiver");
+            assert!(!fails, "ends in a panic");
+        })
+        .join();
+        assert_eq!(ended.is_err(), fails);
+        receiver.recv().expect("paths")
+    };
+    for path in written_by(false).into_iter().chain(written_by(true)) {
+        assert!(!path.exists(), "{}", path.display());
+    }
 }
 
 fn rgba_frame(pts: MediaTime, color: [u8; 4]) -> DecodedVideoFrame {

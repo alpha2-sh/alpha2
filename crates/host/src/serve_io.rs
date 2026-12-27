@@ -3,7 +3,8 @@
 //! The `alpha2-requests` thread owns stdin: it answers each `cancel` and `status` request at once
 //! and queues every other frame for the request thread, so a cancel reaches a running export
 //! without waiting. Every frame `serve` writes goes through one [`Responder`], which writes it
-//! whole, its header as UTF-8 JSON.
+//! whole, its header as UTF-8 JSON and each attachment from its own buffer
+//! ([`crate::frame_output`]).
 
 use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -11,12 +12,13 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use alpha2_host_protocol::host_frames::{
-    Attachment, FrameLimits, MAGIC, ReadFrame, frame_bytes, read_frame, split_attachments,
+    Attachment, FrameLimits, MAGIC, ReadFrame, frame_head, read_frame, split_attachments,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::PROTOCOL_VERSION;
+use crate::frame_output::{Frame, FrameOutput, Output, UnsentAttachment};
 use crate::lifecycle::Lifecycle;
 use crate::protocol::{
     HostError, MAX_CONTROL_HEADER_BYTES, MAX_REQUEST_ATTACHMENT_BYTES, MAX_REQUEST_HEADER_BYTES,
@@ -68,21 +70,18 @@ impl serde_json::ser::Formatter for AsciiFormatter {
 
 /// The protocol stream, or a test's stand-in, shared by every thread that writes a frame.
 pub(crate) struct Responder {
-    output: Mutex<Box<dyn Write + Send>>,
+    output: FrameOutput,
     header_limit: usize,
 }
 
 impl Responder {
-    pub(crate) fn new(output: Box<dyn Write + Send>) -> Self {
+    pub(crate) fn new(output: Output) -> Self {
         Self::with_header_limit(output, MAX_RESPONSE_HEADER_BYTES as usize)
     }
 
-    pub(crate) const fn with_header_limit(
-        output: Box<dyn Write + Send>,
-        header_limit: usize,
-    ) -> Self {
+    pub(crate) fn with_header_limit(output: Output, header_limit: usize) -> Self {
         Self {
-            output: Mutex::new(output),
+            output: FrameOutput::new(output),
             header_limit,
         }
     }
@@ -123,17 +122,20 @@ impl Responder {
     /// # Errors
     /// When the output refuses it.
     pub(crate) fn start(&self) -> Result<(), HostError> {
-        self.write(&MAGIC)
+        self.write(Frame {
+            head: MAGIC.to_vec(),
+            attachments: Vec::new(),
+        })
     }
 
     /// # Errors
     /// When the output refuses the frame (a client that closed the pipe).
     pub(crate) fn send(&self, header: &Value) -> Result<(), HostError> {
-        self.send_with(header, &[])
+        self.send_with(header, Vec::new())
     }
 
-    /// Lists `attachments` in the header and writes the frame in one piece, so another thread's
-    /// frame never lands inside it.
+    /// Lists `attachments` in the header and writes the frame whole, so another thread's frame
+    /// never lands inside it.
     ///
     /// # Errors
     /// When the output refuses the frame, or the attachments exceed a frame. `RESOURCE_LIMIT`,
@@ -141,53 +143,58 @@ impl Responder {
     pub(crate) fn send_with(
         &self,
         header: &Value,
-        attachments: &[Attachment],
+        attachments: Vec<UnsentAttachment>,
     ) -> Result<(), HostError> {
-        let frame = if attachments.is_empty() {
-            frame_bytes(&self.header_bytes(header)?, &[])
+        let header = if attachments.is_empty() {
+            self.header_bytes(header)?
         } else {
             let mut header = header.clone();
             header["attachments"] = attachments
                 .iter()
-                .map(|attachment| json!({"type": attachment.kind, "bytes": attachment.bytes.len()}))
+                .map(|attachment| json!({"type": attachment.kind(), "bytes": attachment.length()}))
                 .collect();
-            let parts = attachments
-                .iter()
-                .map(|attachment| attachment.bytes.as_slice())
-                .collect::<Vec<_>>();
-            frame_bytes(&self.header_bytes(&header)?, &parts)
+            self.header_bytes(&header)?
         };
-        self.write(&frame.map_err(HostError::io)?)
+        self.write(framed(&header, attachments)?)
     }
 
-    /// [`Self::send`], or `None` without writing when another thread holds the output.
-    pub(crate) fn try_send(&self, header: &Value) -> Option<Result<(), HostError>> {
-        let mut output = match self.output.try_lock() {
-            Ok(output) => output,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        };
-        let frame = match self.header_bytes(header) {
-            Ok(line) => frame_bytes(&line, &[]).map_err(HostError::io),
-            Err(error) => Err(error),
-        };
-        let frame = match frame {
-            Ok(frame) => frame,
-            Err(error) => return Some(Err(error)),
-        };
-        Some(
-            output
-                .write_all(&frame)
-                .and_then(|()| output.flush())
-                .map_err(HostError::io),
-        )
+    /// [`Self::send`], or `None` when the client did not take the frame, and those on their way
+    /// before it, within `limit`.
+    pub(crate) fn send_within(
+        &self,
+        header: &Value,
+        limit: Duration,
+    ) -> Option<Result<(), HostError>> {
+        let frame = self
+            .header_bytes(header)
+            .and_then(|header| framed(&header, Vec::new()));
+        match frame {
+            Ok(frame) => Some(
+                self.output
+                    .write_within(frame, limit)?
+                    .map_err(HostError::io),
+            ),
+            Err(error) => Some(Err(error)),
+        }
     }
 
-    fn write(&self, bytes: &[u8]) -> Result<(), HostError> {
-        let mut output = self.output.lock().unwrap_or_else(PoisonError::into_inner);
-        output.write_all(bytes).map_err(HostError::io)?;
-        output.flush().map_err(HostError::io)
+    fn write(&self, frame: Frame) -> Result<(), HostError> {
+        self.output.write(frame).map_err(HostError::io)
     }
+
+    pub(crate) fn stuck_past(&self, limit: Duration) -> Option<Duration> {
+        self.output.stuck_past(limit)
+    }
+
+    pub(crate) fn abandon(&self) {
+        self.output.abandon();
+    }
+}
+
+fn framed(header: &[u8], attachments: Vec<UnsentAttachment>) -> Result<Frame, HostError> {
+    let head = frame_head(header, attachments.iter().map(UnsentAttachment::length))
+        .map_err(HostError::io)?;
+    Ok(Frame { head, attachments })
 }
 
 /// What `serve` writes first, [`MAGIC`] and its `ready` state, before anything that can take long.
@@ -531,14 +538,13 @@ fn status_answer(header: &str, lifecycle: &Lifecycle) -> Value {
 pub(crate) fn start_reader(
     out: Arc<Responder>,
     lifecycle: Arc<Lifecycle>,
-) -> Result<Requests, HostError> {
+) -> std::io::Result<Requests> {
     let (sender, requests) = request_queue();
     std::thread::Builder::new()
         .name("alpha2-requests".to_owned())
         .spawn(move || {
             read_requests_guarded(&mut std::io::stdin().lock(), &sender, &out, &lifecycle);
-        })
-        .map_err(HostError::io)?;
+        })?;
     Ok(requests)
 }
 
@@ -590,7 +596,7 @@ pub(crate) fn frames_of_lines(lines: &[u8]) -> Vec<u8> {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        frames.extend(frame_bytes(line, &[]).expect("a test frame"));
+        frames.extend(frame_head(line, []).expect("a test frame"));
     }
     frames
 }
@@ -656,6 +662,7 @@ impl Write for Captured {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alpha2_host_protocol::host_frames::frame_bytes;
     use std::collections::VecDeque;
     use std::sync::mpsc;
 
@@ -678,6 +685,31 @@ mod tests {
             }
             Ok(count)
         }
+    }
+
+    #[test]
+    fn an_answer_lists_its_attachments_and_carries_their_bytes() {
+        let parts = [vec![7_u8; 1 << 20], vec![9_u8; 100_000]];
+        let attachments = parts
+            .iter()
+            .map(|bytes| {
+                UnsentAttachment::from(Attachment {
+                    kind: "image/png".to_owned(),
+                    bytes: bytes.clone(),
+                })
+            })
+            .collect();
+        let captured = Captured::default();
+        captured
+            .responder()
+            .send_with(&json!({"requestId": "1"}), attachments)
+            .expect("send");
+        let written = captured.bytes();
+        let messages = messages_of(&written);
+        assert_eq!(messages.len(), 1);
+        let header = serde_json::to_vec(&messages[0].0).expect("header");
+        let frame = frame_bytes(&header, &[&parts[0], &parts[1]]).expect("frame");
+        assert!(written.iter().eq(&frame), "the frame changed on its way");
     }
 
     #[test]

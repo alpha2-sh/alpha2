@@ -35,8 +35,8 @@ fn main() -> std::io::Result<()> {
 fn svg_seeds() -> Seeds {
     use hostile::{
         SvgLink, svg_dashed_copies, svg_dense_zigzag, svg_doubling_masks, svg_entity_attribute,
-        svg_entity_elements, svg_nested_entity_elements, svg_nested_images, svg_outline,
-        svg_reference_chain,
+        svg_entity_elements, svg_mask_chain, svg_nested_entity_elements, svg_nested_images,
+        svg_nested_patterns, svg_outline, svg_reference_chain, svg_self_referencing_pattern,
     };
     let rings = SvgLink::ALL.map(|link| {
         let name = match link {
@@ -54,6 +54,15 @@ fn svg_seeds() -> Seeds {
         (
             "mask-chain.svg",
             svg_reference_chain(SvgLink::Mask, 400, false).into(),
+        ),
+        (
+            "quoted-mask-chain.svg",
+            svg_mask_chain(5000, |mask| format!(r#"mask="url(' #m{mask}')""#)).into(),
+        ),
+        ("nested-patterns.svg", svg_nested_patterns(20).into()),
+        (
+            "self-referencing-pattern.svg",
+            svg_self_referencing_pattern(100).into(),
         ),
         ("doubling-masks.svg", svg_doubling_masks(22).into()),
         ("dashed-copies.svg", svg_dashed_copies(100, 100).into()),
@@ -87,15 +96,31 @@ fn svg_seeds() -> Seeds {
 
 #[cfg(feature = "lottie")]
 fn lottie_seeds() -> Seeds {
-    use hostile::{lottie_dense_path, lottie_image_layers, lottie_nested_precompositions};
+    use hostile::{
+        lottie_dense_mask, lottie_dense_path, lottie_huge_ellipse, lottie_image_layers,
+        lottie_missing_images, lottie_nested_precompositions, lottie_tiny_gradient,
+        lottie_trimmed_path, lottie_unpainted_paths,
+    };
     vec![
+        ("dense-mask.json", lottie_dense_mask(100_000)),
         ("dense-path.json", lottie_dense_path(500_000, &[])),
         (
             "dense-repeated.json",
             lottie_dense_path(10_000, &[1000, 49]),
         ),
+        ("huge-ellipse.json", lottie_huge_ellipse(1e40)),
         ("image-layers.json", lottie_image_layers(190, 500)),
+        ("missing-images.json", lottie_missing_images(32)),
         ("nested.json", lottie_nested_precompositions(32)),
+        (
+            "tiny-gradient.json",
+            lottie_tiny_gradient(10_000, &[1000, 49]),
+        ),
+        (
+            "trimmed-path.json",
+            lottie_trimmed_path(1000, &[1000, 10], 1),
+        ),
+        ("unpainted-paths.json", lottie_unpainted_paths(10_000, 500)),
     ]
 }
 

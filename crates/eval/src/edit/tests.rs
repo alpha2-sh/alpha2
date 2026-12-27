@@ -118,7 +118,8 @@ pub(super) fn corpus() -> Value {
         { "time": 30 * FRAME, "value": { "type": "float", "value": 0.0 }, "interpolation": linear },
         { "time": 40 * FRAME, "value": { "type": "float", "value": 90.0 }, "interpolation": linear } ] });
     let mut audio = clip("au", "a", (0, 90), (0, 90), &json!({ "type": "forward" }));
-    audio["audio"] = json!({ "gain": keyed(&[(0, 0.5), (90, 1.0)], &linear) });
+    audio["audio"] = json!({ "gain": keyed(&[(0, 0.5), (90, 1.0)], &linear),
+                             "fade_out": 2 * FRAME });
     json!({
         "schema_version": 1, "id": "p", "name": "P",
         "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
@@ -157,6 +158,26 @@ pub(super) fn corpus() -> Value {
 
 pub(super) fn load(document: &Value) -> Project {
     Project::from_json(&document.to_string()).expect("valid project")
+}
+
+pub(super) fn fade_gain(clip: &alpha2_model::Clip, time: MediaTime) -> f32 {
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a short clip")]
+    let ratio = |value: MediaTime, span: MediaTime| {
+        (value.ticks().max(0) as f32 / span.ticks() as f32).clamp(0.0, 1.0)
+    };
+    let audio = &clip.audio;
+    let elapsed = MediaTime(time.ticks() - clip.timeline_range.start().ticks());
+    let remaining = MediaTime(clip.timeline_range.end().ticks() - time.ticks());
+    let mut gain = 1.0;
+    if elapsed < audio.fade_in {
+        gain *= audio.fade_in_shape.amplitude(ratio(elapsed, audio.fade_in));
+    }
+    if remaining < audio.fade_out {
+        gain *= audio
+            .fade_out_shape
+            .amplitude(ratio(remaining, audio.fade_out));
+    }
+    gain
 }
 
 /// What a frame shows at `time`, without clip ids (split parts have new ones).
@@ -217,10 +238,11 @@ pub(super) fn state(project: &Project, time: i64) -> Vec<String> {
             .find(|candidate| &candidate.id == clip.clip_id)
             .expect("clip");
         out.push(format!(
-            "audio {} {} {}",
+            "audio {} {} {} fade {}",
             clip.source_id,
             clip.source_time.ticks(),
-            crate::sample_scalar(&original.audio.gain, MediaTime(time), &context)
+            crate::sample_scalar(&original.audio.gain, MediaTime(time), &context),
+            fade_gain(original, MediaTime(time))
         ));
     }
     for transition in &frame.transitions {
@@ -549,6 +571,60 @@ fn no_ripple_keeps_a_transition_partners_second_transition() {
             time: MediaTime(72 * FRAME),
         }
     );
+}
+
+#[test]
+fn two_removed_ranges_inside_one_transition_leave_no_hole_between_its_clips() {
+    let project = load(&corpus());
+    let shown = |ranges: &[(i64, i64)]| {
+        let (edited, report) = remove(
+            &project,
+            timeline_list(ranges),
+            Target::Track(alpha2_model::TrackId::new("t-mix").expect("id")),
+            Ripple::Timeline,
+        );
+        assert_eq!(edited.timeline.tracks[6].transitions.len(), 0);
+        let mut clips = edited.timeline.tracks[6]
+            .clips
+            .iter()
+            .map(|clip| {
+                (
+                    clip.timeline_range.start().ticks() / FRAME,
+                    clip.timeline_range.end().ticks() / FRAME,
+                )
+            })
+            .collect::<Vec<_>>();
+        clips.sort_unstable();
+        (clips, report.moved.len())
+    };
+    assert_eq!(shown(&[(31, 38)]).0, [(0, 31), (31, 73)]);
+    let (clips, _) = shown(&[(31, 33), (36, 38)]);
+    let holes = clips
+        .windows(2)
+        .filter(|pair| pair[0].1 < pair[1].0)
+        .map(|pair| (pair[0].1, pair[1].0))
+        .collect::<Vec<_>>();
+    assert_eq!(holes, [], "{clips:?}");
+}
+
+#[test]
+fn a_dropped_transition_is_in_the_report() {
+    let project = load(&corpus());
+    let mix = || Target::Track(alpha2_model::TrackId::new("t-mix").expect("id"));
+    let dropped = |ranges: &[(i64, i64)], ripple: Ripple| {
+        let (edited, report) = remove(&project, timeline_list(ranges), mix(), ripple);
+        assert_eq!(
+            edited.timeline.tracks[6].transitions.is_empty(),
+            !report.transitions.is_empty()
+        );
+        serde_json::to_value(&report).expect("json")["transitions"].clone()
+    };
+    let named = json!([{ "track": "t-mix", "from": "ta", "to": "tb" }]);
+    for ripple in [Ripple::None, Ripple::Track, Ripple::Timeline] {
+        assert_eq!(dropped(&[(31, 33)], ripple), named);
+        assert_eq!(dropped(&[(20, 50)], ripple), named);
+        assert_eq!(dropped(&[(5, 8), (50, 52)], ripple), Value::Null);
+    }
 }
 
 fn captioned() -> Project {
@@ -1239,6 +1315,75 @@ fn a_timeline_sample_set_reads_as_before_at_every_kept_tick() {
 }
 
 #[test]
+fn a_linear_set_with_lost_samples_reads_as_before_at_every_kept_tick() {
+    let lost = json!([1.0, 2.0, null, 4.0, null, 3.0, 5.0, 1.0]);
+    let lost_last = json!([1.0, 2.0, 7.0, 4.0, null, null, 5.0, null]);
+    let lost_first = json!([null, 2.0, 7.0, null, 3.0, null, 5.0, 6.0]);
+    let known = json!([1.0, 2.0, 1.0, 4.0, 1.0, 3.0, 5.0, 1.0]);
+    let mut wrong = Vec::new();
+    for (name, values) in [
+        ("lost", &lost),
+        ("lost last", &lost_last),
+        ("lost first", &lost_first),
+        ("known", &known),
+    ] {
+        for interpolation in ["linear", "hold"] {
+            for cut in [
+                (65, 75),
+                (30, 60),
+                (40, 60),
+                (20, 40),
+                (20, 70),
+                (100, 110),
+                (0, 40),
+                (5, 8),
+                (5, 40),
+            ] {
+                let project = load(&json!({
+                    "schema_version": 1, "id": "p", "name": "P",
+                    "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+                    "sources": [{ "id": "a", "kind": "audio", "locator": "a.m4a" }],
+                    "timeline": { "tracks": [
+                        { "id": "t-audio", "name": "A", "kind": "audio",
+                          "clips": [clip("au", "a", (0, 120), (0, 120), &json!({ "type": "forward" }))] }
+                    ] },
+                    "data": [{ "id": "s", "anchor": { "type": "timeline" }, "kind": "scalars",
+                               "interpolation": interpolation, "channels": ["x", "y"],
+                               "times": [10 * FRAME, 30 * FRAME, 60 * FRAME, 90 * FRAME],
+                               "values": values }]
+                }));
+                let read = |project: &Project, channel: usize, tick: i64| {
+                    let samples = project.data[0].values.samples().expect("samples");
+                    crate::sample_channel(samples, channel, 1, MediaTime(tick))
+                };
+                let target = Target::Track(alpha2_model::TrackId::new("t-audio").expect("id"));
+                let (edited, _) = remove(&project, timeline_list(&[cut]), target, Ripple::Timeline);
+                let removed = [(cut.0 * FRAME, cut.1 * FRAME)];
+                for tick in (0..120 * FRAME)
+                    .step_by(usize::try_from(FRAME / 4).expect("a step"))
+                    .chain([cut.0 * FRAME - 1, cut.1 * FRAME + 1])
+                {
+                    let Some(at) = new_time(tick, &removed).filter(|_| tick >= 0) else {
+                        continue;
+                    };
+                    for channel in [0, 1] {
+                        let before = read(&project, channel, tick).expect("a value")[0];
+                        let after = read(&edited, channel, at).expect("a value")[0];
+                        if (before - after).abs() > 1e-4 {
+                            wrong.push(format!(
+                                "{name} {interpolation} {cut:?} {channel} at {tick}: {after}, was {before}"
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+#[test]
 fn parts_of_a_time_curve_clip_show_what_the_clip_showed() {
     let project = load(&corpus());
     let curves = || {
@@ -1311,6 +1456,34 @@ fn parts_of_a_time_curve_clip_show_what_the_clip_showed() {
         [30, 41],
         "a part keeps only the keys that decide it"
     );
+}
+
+#[test]
+fn a_part_shorter_than_a_source_tick_shows_the_tick_it_showed_before() {
+    let project = load(&json!({
+        "schema_version": 1, "id": "edit", "name": "Edit",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 },
+                      "sample_rate": 48000 },
+        "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+        "timeline": { "tracks": [{ "id": "t1", "name": "Video", "kind": "video", "clips": [
+            { "id": "A", "source_id": "v1", "timeline_range": { "start": 0, "end": 12_000 },
+              "source_range": { "start": 0, "end": 4_000 } }] }] }
+    }));
+    let clip = &project.timeline.tracks[0].clips[0];
+    for (window, shown) in [
+        ((0, 1), (0, 1)),
+        ((1, 2), (0, 1)),
+        ((11_998, 12_000), (3_999, 4_000)),
+        ((11_999, 12_000), (3_999, 4_000)),
+    ] {
+        let parts = split::pieces(clip, window);
+        let source = parts[0].source_range;
+        assert_eq!(
+            (source.start().ticks(), source.end().ticks()),
+            shown,
+            "{window:?}"
+        );
+    }
 }
 
 #[test]
@@ -1476,4 +1649,39 @@ fn a_split_without_motion_blur_keeps_only_the_keys_of_its_window() {
         split_keys(true),
         (vec![0, 120_000, 240_000], vec![119_000, 240_000])
     );
+}
+
+#[test]
+fn the_parts_of_a_clip_with_an_id_at_the_limit_have_ids_a_document_takes() {
+    let limit = alpha2_model::MAX_ID_BYTES;
+    let long = format!("{}x", "\u{20ac}".repeat(limit / 3));
+    let mut document = corpus();
+    for track in document["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+    {
+        if track["id"] == "t-fwd" {
+            track["clips"][0]["id"] = json!(long);
+        }
+    }
+    let project = load(&document);
+    let (edited, report) = apply(
+        &project,
+        &EditRequest::SplitAt {
+            times: Times::List(TimeList {
+                list: (1..14).map(|at| MediaTime(at * FRAME)).collect(),
+                anchor: Some(alpha2_model::DataAnchor::Timeline),
+            }),
+            target: Target::Track(alpha2_model::TrackId::new("t-fwd").expect("id")),
+        },
+    )
+    .expect("split");
+    let parts = report
+        .created
+        .iter()
+        .filter(|created| created.from.as_str() == long)
+        .count();
+    assert_eq!((long.len(), parts), (limit, 13));
+    let json = edited.to_json().expect("valid");
+    Project::from_json(&json).expect("the project loads");
 }

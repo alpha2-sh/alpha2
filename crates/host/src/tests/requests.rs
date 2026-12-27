@@ -102,6 +102,8 @@ fn a_closed_stderr_does_not_end_the_host() {
     );
 }
 
+const EXPORT_DIRECTORY: &str = "ALPHA2_TEST_EXPORT_DIRECTORY";
+
 /// Runs a child whose GPU waits are 1 s. Its exit status is `None` when it hung and was killed.
 fn run_with_a_hung_release(test: &str, input: &str) -> (Option<i32>, String, String) {
     run_with_a_hung_release_in(test, input, &[])
@@ -181,8 +183,12 @@ fn assert_reported_before_the_release(stderr: &str, outcome: &str) {
 #[test]
 fn a_cli_export_whose_device_never_goes_idle_reports_its_error_and_exits() {
     let _gpu = gpu_test_lock();
-    let (status, _, stderr) =
-        run_with_a_hung_release("tests::requests::export_on_the_cli_with_a_hung_release", "");
+    let directory = scratch_directory("hung-release-export");
+    let (status, _, stderr) = run_with_a_hung_release_in(
+        "tests::requests::export_on_the_cli_with_a_hung_release",
+        "",
+        &[(EXPORT_DIRECTORY, directory.as_os_str())],
+    );
     assert_eq!(status, Some(1), "{stderr}");
     assert_reported_before_the_release(
         &stderr,
@@ -194,7 +200,8 @@ fn a_cli_export_whose_device_never_goes_idle_reports_its_error_and_exits() {
 #[ignore = "run by a_cli_export_whose_device_never_goes_idle_reports_its_error_and_exits"]
 fn export_on_the_cli_with_a_hung_release() {
     crate::teardown::injected::stall_host_drops();
-    let directory = scratch_directory("hung-release-export");
+    let directory = std::env::var_os(EXPORT_DIRECTORY).expect("the parent's directory");
+    let directory = Path::new(&directory);
     let project = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/cases/host-video-export-project.json")
         .display()
@@ -236,10 +243,12 @@ fn auto_on_a_pinned_software_adapter_makes_no_gpu_host_it_would_drop() {
         );
         return;
     };
+    let directory = scratch_directory("hung-release-software-export");
     let (status, _, stderr) = run_with_a_hung_release_in(
         "tests::requests::export_on_the_cli_with_a_hung_release",
         "",
         &[
+            (EXPORT_DIRECTORY, directory.as_os_str()),
             ("VK_ICD_FILENAMES", lavapipe.as_os_str()),
             ("WGPU_BACKEND", "vulkan".as_ref()),
             ("ALPHA2_GPU_ADAPTER", "llvmpipe".as_ref()),
@@ -1939,7 +1948,6 @@ impl ServeChild {
         stdin.flush().expect("flush");
     }
 
-    #[cfg(unix)]
     /// The exit status if the child ends within `limit`.
     pub(super) fn exited_within(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
         let started = Instant::now();
@@ -2053,6 +2061,9 @@ fn serve_standard_input() {
     *crate::encode::SERVE_EXPORT_HOOKS.lock().expect("hooks") = hooks;
     let mut host = None;
     serve(&mut host, test_serve_limits()).expect("serve");
+    if let Some(termination) = crate::termination::requested() {
+        alpha2_os::exit_without_handlers(termination.exit_code());
+    }
 }
 
 pub(super) const SERVE_CHILD: &str = "tests::requests::serve_standard_input";
@@ -2147,7 +2158,7 @@ fn each_soft_limit_drains_the_host_and_later_requests_are_retired() {
     }
 }
 
-fn slow_export(id: &str, output: &Path, seconds: i64) -> String {
+pub(super) fn slow_export(id: &str, output: &Path, seconds: i64) -> String {
     let end = seconds * alpha2_time::TICKS_PER_SECOND;
     json!({
         "protocolVersion": 2, "operation": "export", "requestId": id,
@@ -2173,7 +2184,7 @@ fn slow_export(id: &str, output: &Path, seconds: i64) -> String {
 }
 
 /// Reads up to the answer to `id`, returning it and the `state` messages before it.
-fn answer_and_states(serving: &ServeChild, id: &str) -> (Value, Vec<Value>) {
+pub(super) fn answer_and_states(serving: &ServeChild, id: &str) -> (Value, Vec<Value>) {
     let mut states = Vec::new();
     loop {
         let message = serving.message(Duration::from_secs(120));
@@ -2916,16 +2927,28 @@ fn only_a_caught_panic_retires_the_host_not_a_returned_internal_error() {
     let out = output.responder();
     let internal = || Err(HostError::new("INTERNAL", "returned as a value"));
     lifecycle.begin_request();
-    answer(&lifecycle, None, &out, "returned", internal(), &[], &|_| {
-        None
-    })
+    answer(
+        &lifecycle,
+        None,
+        &out,
+        "returned",
+        internal(),
+        Vec::new(),
+        &|_| None,
+    )
     .expect("answer");
     assert_eq!(lifecycle.state(), crate::lifecycle::HostState::Ready);
     lifecycle.begin_request();
     lifecycle.record_defect();
-    answer(&lifecycle, None, &out, "panicked", internal(), &[], &|_| {
-        None
-    })
+    answer(
+        &lifecycle,
+        None,
+        &out,
+        "panicked",
+        internal(),
+        Vec::new(),
+        &|_| None,
+    )
     .expect("answer");
     assert_eq!(
         lifecycle.draining_since().map(|(reason, _)| reason),
@@ -3101,12 +3124,8 @@ fn a_terminated_host_whose_request_never_returns_exits_at_its_deadline() {
     assert_eq!(status.code(), Some(143));
 }
 
-/// A client that stops reading cannot hold the exit: the deadline writes nothing.
-#[cfg(unix)]
-#[test]
-fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
-    use std::io::Write as _;
-    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+pub(super) fn host_with_unread_output(env: &[(&str, &str)]) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
             SERVE_CHILD,
@@ -3114,25 +3133,56 @@ fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
             "--nocapture",
             "--test-threads=1",
         ])
-        .env("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000")
+        .envs(env.iter().copied())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .expect("child");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let frame = alpha2_host_protocol::host_frames::frame_bytes(
-        br#"{"protocolVersion":2,"requestId":"st","operation":"status"}"#,
-        &[],
-    )
-    .expect("frame");
-    // Under a pipe's worth of requests, whose answers are far more than a pipe holds.
-    for _ in 0..800 {
-        if stdin.write_all(&frame).is_err() {
+        .expect("child")
+}
+
+pub(super) const MORE_STATUSES_THAN_A_PIPE_HOLDS: usize = 800;
+
+pub(super) fn write_requests(input: &mut impl std::io::Write, requests: &[String]) {
+    for request in requests {
+        let frame =
+            alpha2_host_protocol::host_frames::frame_bytes(request.as_bytes(), &[]).expect("frame");
+        if input.write_all(&frame).is_err() {
             break;
         }
     }
-    let _ = stdin.flush();
+    let _ = input.flush();
+}
+
+pub(super) fn statuses_no_pipe_holds() -> Vec<String> {
+    vec![
+        r#"{"protocolVersion":2,"requestId":"st","operation":"status"}"#.to_owned();
+        MORE_STATUSES_THAN_A_PIPE_HOLDS
+    ]
+}
+
+pub(super) fn exit_code_within(child: &mut std::process::Child, limit: Duration) -> Option<i32> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("child status") {
+            return status.code();
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A client that stops reading cannot hold the exit: the deadline writes nothing.
+#[cfg(unix)]
+#[test]
+fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
+    let mut child = host_with_unread_output(&[("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000")]);
+    let mut stdin = child.stdin.take().expect("stdin");
+    write_requests(&mut stdin, &statuses_no_pipe_holds());
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         std::process::Command::new("kill")
@@ -3141,20 +3191,9 @@ fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
             .expect("kill")
             .success()
     );
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("child status") {
-            break Some(status);
-        }
-        if started.elapsed() > Duration::from_secs(10) {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let code = exit_code_within(&mut child, Duration::from_secs(10));
     drop(stdin);
-    assert_eq!(status.and_then(|status| status.code()), Some(143));
+    assert_eq!(code, Some(143));
 }
 
 fn conform_media_line(asset: &str) -> Result<Value, HostError> {
@@ -3360,6 +3399,67 @@ fn a_device_made_within_the_limit_serves_the_request() {
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert_eq!(answers[0]["requestId"], "caps");
     assert_eq!(answers[0]["ok"], true, "{}", answers[0]);
+}
+
+#[test]
+fn a_device_whose_thread_cannot_start_does_not_end_the_host() {
+    let _gpu = gpu_test_lock();
+    let input = ["first", "second"]
+        .map(|id| json!({"protocolVersion": 2, "requestId": id, "operation": "capabilities"}))
+        .map(|request| format!("{request}\n"))
+        .concat();
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.refuse_threads = 1;
+    let (served, output) = serve_input(&mut serving, input.as_bytes(), &|_| None);
+    served.expect("the host serves on");
+    let answers = answers_of(&output);
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0]["requestId"], "first");
+    assert_eq!(answers[0]["error"]["code"], "RESOURCE_LIMIT");
+    assert_eq!(answers[0]["hostState"], "ready");
+    assert_eq!(answers[1]["requestId"], "second");
+    assert_eq!(answers[1]["ok"], true, "{}", answers[1]);
+}
+
+#[test]
+fn a_request_whose_thread_cannot_start_is_answered_and_the_host_serves_the_next() {
+    let directory = scratch_directory("no-request-thread");
+    let mut export: Value =
+        serde_json::from_str(&slow_export("export", &directory.join("out.m4a"), 1)).expect("JSON");
+    export["includeVideo"] = json!(false);
+    export["includeAudio"] = json!(true);
+    export.as_object_mut().expect("object").remove("videoCodec");
+    let input = format!(
+        "{}\n{export}\n{}\n",
+        templates("compose"),
+        templates("next")
+    );
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = no_gpu;
+    serving.refuse_threads = 2;
+    let (served, output) = serve_input(&mut serving, input.as_bytes(), &|_| None);
+    served.expect("the host serves on");
+    let answers = answers_of(&output);
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    for (answer, id) in answers.iter().zip(["compose", "export"]) {
+        assert_eq!(answer["requestId"], id, "{answer}");
+        assert_eq!(answer["error"]["code"], "RESOURCE_LIMIT", "{answer}");
+        assert_eq!(answer["hostState"], "ready", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("could not start a thread")),
+            "{answer}"
+        );
+    }
+    assert!(answers[0]["error"].get("failure").is_none());
+    assert_eq!(
+        answers[1]["error"]["failure"]["hostCode"], "RESOURCE_LIMIT",
+        "{}",
+        answers[1]
+    );
+    assert_eq!(answers[2]["requestId"], "next");
+    assert_eq!(answers[2]["ok"], true, "{}", answers[2]);
 }
 
 #[test]

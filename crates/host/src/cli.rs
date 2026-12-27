@@ -127,7 +127,7 @@ pub fn export_cli(args: Vec<String>, host: &mut Option<Host>) -> Result<(), Host
     let (request, output) = export_request(options)?;
     crate::install_termination();
     crate::termination::terminations().hold_busy();
-    crate::heartbeat::supervise_requests(crate::request_stalled);
+    crate::heartbeat::supervise_requests(|_| {}, crate::request_stalled);
     let _watch = crate::heartbeat::watch_request(
         "cli-export",
         None,

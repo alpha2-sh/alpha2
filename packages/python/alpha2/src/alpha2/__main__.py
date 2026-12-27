@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import warnings
 from collections.abc import Sequence
@@ -21,6 +22,13 @@ from .install import (
     install_openh264,
 )
 from .results import AudioExportResult, ExportResult
+
+_TERMINAL_COMMANDS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _report(message: str) -> None:
+    clean = _TERMINAL_COMMANDS.sub(lambda found: f"\\u{ord(found[0]):04x}", message)
+    print(clean.replace("\n", "\n  "), file=sys.stderr)
 
 
 def _install(arguments: argparse.Namespace) -> int:
@@ -47,12 +55,12 @@ def _install(arguments: argparse.Namespace) -> int:
     except Alpha2HostInstallError as error:
         if shown >= 0:
             sys.stderr.write("\n")
-        print(f"python -m alpha2 install: {error}", file=sys.stderr)
+        _report(f"python -m alpha2 install: {error}")
         return 1
     if shown >= 0:
         sys.stderr.write("\n")
     for warning in caught:
-        print(f"python -m alpha2 install: {warning.message}", file=sys.stderr)
+        _report(f"python -m alpha2 install: {warning.message}")
     if isinstance(result, OpenH264InstallResult):
         print(
             f"installed OpenH264 {result.version}: {result.library_path}"
@@ -95,16 +103,14 @@ def _read_project(path: str, command: str) -> Any:
     try:
         return json.loads(read_user_text(path, "project file"))
     except OSError as error:
-        print(
-            f"python -m alpha2 {command}: IO_ERROR: cannot read the project file {path}: {error}",
-            file=sys.stderr,
+        _report(
+            f"python -m alpha2 {command}: IO_ERROR: cannot read the project file {path}: {error}"
         )
     except UserTextError as error:
-        print(f"python -m alpha2 {command}: INVALID_INPUT: {error}", file=sys.stderr)
+        _report(f"python -m alpha2 {command}: INVALID_INPUT: {error}")
     except json.JSONDecodeError as error:
-        print(
-            f"python -m alpha2 {command}: INVALID_INPUT: project file {path} is not JSON: {error}",
-            file=sys.stderr,
+        _report(
+            f"python -m alpha2 {command}: INVALID_INPUT: project file {path} is not JSON: {error}"
         )
     return None
 
@@ -125,10 +131,9 @@ def _export(arguments: argparse.Namespace) -> int:
             if given
         ]
         if video_only:
-            print(
+            _report(
                 f"python -m alpha2 export: INVALID_INPUT: {video_only[0]} does not go with"
-                " --no-video, which writes the export's audio alone",
-                file=sys.stderr,
+                " --no-video, which writes the export's audio alone"
             )
             return 1
     shown = -1
@@ -172,7 +177,7 @@ def _export(arguments: argparse.Namespace) -> int:
     except Alpha2HostError as error:
         if shown >= 0:
             sys.stderr.write("\n")
-        print(f"python -m alpha2 export: {error.code}: {error}", file=sys.stderr)
+        _report(f"python -m alpha2 export: {error.code}: {error}")
         return 1
     if shown >= 0:
         sys.stderr.write("\n")
@@ -198,7 +203,7 @@ def _still(arguments: argparse.Namespace) -> int:
             overwrite=arguments.overwrite,
         )
     except Alpha2HostError as error:
-        print(f"python -m alpha2 still: {error.code}: {error}", file=sys.stderr)
+        _report(f"python -m alpha2 still: {error.code}: {error}")
         return 1
     if arguments.json:
         print(json.dumps(result, indent=2))
@@ -215,7 +220,7 @@ def _capabilities(arguments: argparse.Namespace) -> int:
     try:
         report = HostClient(host_path=arguments.host).capabilities()
     except Alpha2HostError as error:
-        print(f"python -m alpha2 capabilities: {error.code}: {error}", file=sys.stderr)
+        _report(f"python -m alpha2 capabilities: {error.code}: {error}")
         return 1
     print(json.dumps(report, indent=2))
     return 0
@@ -230,7 +235,7 @@ def _diagnose(arguments: argparse.Namespace) -> int:
 
     command = "python -m alpha2 diagnose"
     if arguments.output is not None and not arguments.fix:
-        print(f"{command}: --output writes the fixed document; add --fix", file=sys.stderr)
+        _report(f"{command}: --output writes the fixed document; add --fix")
         return _DIAGNOSE_FAILED
     try:
         text = read_user_text(arguments.file, "document")
@@ -240,10 +245,10 @@ def _diagnose(arguments: argparse.Namespace) -> int:
             else json.loads(read_user_text(arguments.facts, "facts file"))
         )
     except OSError as error:
-        print(f"{command}: IO_ERROR: {error}", file=sys.stderr)
+        _report(f"{command}: IO_ERROR: {error}")
         return _DIAGNOSE_FAILED
     except (UserTextError, json.JSONDecodeError) as error:
-        print(f"{command}: INVALID_INPUT: {error}", file=sys.stderr)
+        _report(f"{command}: INVALID_INPUT: {error}")
         return _DIAGNOSE_FAILED
     kind = arguments.kind or document_kind(text)
     options: dict[str, Any] = {
@@ -255,12 +260,12 @@ def _diagnose(arguments: argparse.Namespace) -> int:
     try:
         if kind == "project":
             if facts is not None or arguments.font:
-                print(f"{command}: --facts and --font are a spec's", file=sys.stderr)
+                _report(f"{command}: --facts and --font are a spec's")
                 return _DIAGNOSE_FAILED
             report = diagnose_project(text, **options)
         elif kind == "plugin_manifest":
             if facts is not None or arguments.font:
-                print(f"{command}: --facts and --font are a spec's", file=sys.stderr)
+                _report(f"{command}: --facts and --font are a spec's")
                 return _DIAGNOSE_FAILED
             report = diagnose_plugin_manifest(text, **options)
         elif kind == "spec":
@@ -270,7 +275,7 @@ def _diagnose(arguments: argparse.Namespace) -> int:
         else:
             report = compose.diagnose(text, kind="template", **options)
     except (ValueError, OSError) as error:
-        print(f"{command}: INVALID_INPUT: {error}", file=sys.stderr)
+        _report(f"{command}: INVALID_INPUT: {error}")
         return _DIAGNOSE_FAILED
     if arguments.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -281,7 +286,7 @@ def _diagnose(arguments: argparse.Namespace) -> int:
             with open(arguments.output, "w", encoding="utf-8", newline="") as file:
                 file.write(report.get("fixed", text))
         except OSError as error:
-            print(f"{command}: IO_ERROR: cannot write {arguments.output}: {error}", file=sys.stderr)
+            _report(f"{command}: IO_ERROR: cannot write {arguments.output}: {error}")
             return _DIAGNOSE_FAILED
     errors = any(diagnostic["severity"] == "error" for diagnostic in report["diagnostics"])
     return 1 if errors or not report["valid"] else 0

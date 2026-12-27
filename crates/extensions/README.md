@@ -16,22 +16,25 @@ Every provider refuses a source past a limit with a typed error before it does t
 | Every source | canvas at most 16,384 a side and 7680x4320 in all | `Budget` |
 | Every source | drawing one frame costs at most 256 canvases of blended fill (a canvas counts as at least 1920x1080), counting area, path edges, edges that share rows, dashes and gradient stops (a fill or stroke with a gradient of `n` stops, `n` above 2, costs `1 + n / 12` fills) | `Budget`, naming the costliest part |
 | Every source | images one source decodes: 4 canvases of pixels and 256 MiB of image bytes | `Budget` |
+| SVG, PDF | one raster image: 16,384 a side and 2^26 pixels, at the size its decoder reads (a 600 dpi page is 33.7 million); decoding it at every draw counts towards the drawing cost | left out and reported as `MissingImage` |
 | Every source | pixels held at once (filter results, offscreen layers): 2^28 | `Budget` |
 | Animated images | 10,000 frames and 2^31 pixels in all | `Budget` |
 | Files a native host reads (image sequence frames, files a document names) | 256 MiB each, and a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
 | SVG | 32 MiB of text with its nested SVG images and expanded entities; entities 10 deep | `Budget`; an entity loop is `Malformed` |
 | SVG | 4,000,000 parsed nodes, 1,000,000 converted elements, 256 levels deep (a paint server, mask, clip path or filter reference counts 4) | `Budget` |
-| SVG | 2^27 reading steps (ancestry, `use` copies, markers, arcs, text layout, style matching, and the path points and gradient stops of every `use` copy and every element painted with a gradient), a selector reaching at most 512 elements | `Budget` |
-| SVG | 256 MiB of converted path points and gradient stops, every `use` copy and every element's copy of a gradient counted | `Budget` |
-| SVG | a paint server, mask, clip path, filter or template that refers to itself, or a `use` that copies itself through another element | `Malformed` |
+| SVG | 2^27 reading steps (ancestry, `use` copies, markers, references, arcs, text layout with the text a `tref` copies, reading and matching styles, and the path points, gradient stops, and dash and font lists of every copy and every element that uses them; and the pairs of gradients, patterns, clip paths, masks or filters with their uses, of filter inputs with primitives, and of text spans with the characters beside them), a selector reaching at most 512 elements | `Budget` |
+| SVG | 256 MiB of converted elements, path points, gradient stops, and dash and font lists, about 512 bytes a shape; every `use` copy counts, every element's copy of a gradient or list, and every pattern, mask, clip path or filter an element does not share because one of its units is the element's bounding box | `Budget` |
+| SVG | 256 MiB of style rules, each selector of a list with its own copy of the declarations, and as much of elements with their attributes and the text of the styles on each, every `use` copy counted | `Budget` |
+| SVG | a paint server, mask, clip path, filter or template that refers to itself, also from an element that paints nothing, or a `use` that copies itself through another element | `Malformed` |
 | SVG | 4,000,000 drawn nodes; coordinates within 262,144 px of what they are drawn onto (2^25 along an axis, 2^30 for layers and filter regions) | `Budget` |
-| Lottie | 16 MiB animation; a dotLottie package of 256 MiB, 1,024 files and a 1 MiB directory | `Budget` |
-| Lottie | 100,000 draws, 512 offscreen layers, 64 levels, 1,000 repeater copies and polystar points; nested layers holding at most 2^28 pixels at the size drawn | `Budget` |
+| Lottie | 16 MiB animation; a dotLottie package of 256 MiB, 1,024 files, 1,024 listed animations and a 1 MiB directory | `Budget` |
+| Lottie | 100,000 draws, 512 offscreen layers, 64 levels, 1,000 repeater copies and polystar points; nested layers holding at most 2^28 pixels at the size drawn; one frame counts the layers shown at it, a precomposition its own worst frame | `Budget` |
 | Lottie | 2,000,000 layer transform evaluations per frame (each layer counts its parent chain again) | `Budget` |
+| Lottie | 256 MiB of paths and color stops copied per frame: each path as it is evaluated, each trim's paths four times with those of the layer before it, each gradient's stops for every draw and repeater copy; a trimmed path 10^9 units large | `Budget` |
 | Lottie | gradients whose import takes more than 2^24 steps (each color stop against each alpha stop, per value and keyframe) | `Budget` |
 | Lottie | a shape whose type is not a name | `Malformed` |
-| PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask and Type 3 glyph invocation counted; content streams inflating to 32 MiB together and all streams to 256 MiB, counting what the filters before an image codec decode; streams 256 deep | `Budget`; a form that invokes itself is `Budget` |
-| PDF | image size from the codec's own header (JPEG, JPEG 2000, JBIG2, CCITT); 256 MiB of image data per draw | `Budget`; a CCITT image without a row count is `Budget` |
+| PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask, annotation appearance and Type 3 glyph invocation counted; content streams inflating to 32 MiB together (a stream the page lists twice counts twice) and all streams to 256 MiB, counting what the filters before an image codec decode; streams 256 deep | `Budget`; a form that invokes itself is `Budget` |
+| PDF | images decode to 132,710,400 pixels, counted for each object and for each draw, masks and JBIG2 regions included, at the size the codec's own header gives (JPEG, JPEG 2000, JBIG2, CCITT); their samples and the picture made from them count towards the 256 MiB of the streams, 4 bytes a pixel for a bilevel scan and 6 for 8-bit color, JPEG 2000 planes at 4 bytes and JBIG2 globals besides; 256 MiB of image data per page | `Budget`; a CCITT image without a row count is `Budget` |
 | PDF | an image codec followed by another filter | `Unsupported` |
 | OpenEXR | the largest block of a part at most 256 MiB; all blocks of a part, every channel counted, at most 1 GiB | `Budget` |
 | OpenEXR | a second channel list | `Malformed` |

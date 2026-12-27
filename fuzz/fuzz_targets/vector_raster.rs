@@ -77,7 +77,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let scale = [1.0, 10.0, 1.0e3, 1.0e6][usize::from((flags >> 1) & 3)];
     let clip = IRect::new(0, 0, 64, 48);
-    let path = project_far(&path(&mut reader, scale), 64, 48);
+    let path = project_far(path(&mut reader, scale), 64, 48);
     let mut scratch = RasterScratch::default();
     let coverage = rasterize(&path, rule, clip, &mut scratch);
     assert_eq!(

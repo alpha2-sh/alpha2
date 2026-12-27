@@ -44,6 +44,7 @@ const DECODE_ON_TICKS: i64 = 240_000;
 pub struct VideoReader<D> {
     decoder: D,
     source: SourceId,
+    slack: MediaTime,
     cancel: CancelToken,
     generation: u64,
     /// Frames before the last backward answer, by pts.
@@ -54,11 +55,13 @@ pub struct VideoReader<D> {
 }
 
 impl<D: Decoder> VideoReader<D> {
-    /// A reader of `source` from `decoder`, stopping at `cancel`.
-    pub const fn new(decoder: D, source: SourceId, cancel: CancelToken) -> Self {
+    /// A reader of `source` from `decoder`, whose stream has the presentation slack `slack`,
+    /// stopping at `cancel`.
+    pub const fn new(decoder: D, source: SourceId, slack: MediaTime, cancel: CancelToken) -> Self {
         Self {
             decoder,
             source,
+            slack,
             cancel,
             generation: 0,
             window: ReverseWindow::new(REVERSE_WINDOW_BYTES),
@@ -463,12 +466,15 @@ impl<V: Decoder, A: Decoder> ReaderSupplier<'_, V, A> {
             .video
             .as_mut()
             .ok_or_else(|| "no video reader".to_owned())?;
+        let slack = reader.slack;
         reader
             .frame(*from, *direction)
             .map_err(|error| error.to_string())?
             .map(|frame| match place {
-                Some(place) => present_for_extraction_into(self.renderer, frame, *size, place),
-                None => present_for_extraction(self.renderer, frame, *size),
+                Some(place) => {
+                    present_for_extraction_into(self.renderer, frame, slack, *size, place)
+                }
+                None => present_for_extraction(self.renderer, frame, slack, *size),
             })
             .transpose()
     }

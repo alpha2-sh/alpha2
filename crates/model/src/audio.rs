@@ -1252,12 +1252,14 @@ fn full_range() -> Animated<f32> {
     }
 }
 
+const OVER_THE_DELAY_LIMIT_TICKS: u64 = (MAX_AUDIO_DELAY_MS as u64 + 1) * TICKS_PER_MS as u64;
+
 fn ms_ticks(milliseconds: f32) -> u64 {
     if milliseconds > 0.0 {
         // A 32-bit value times 120 is exact in 64 bits, so rounding it up is too.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let ticks = (f64::from(milliseconds) * f64::from(TICKS_PER_MS)).ceil() as u64;
-        ticks
+        ticks.min(OVER_THE_DELAY_LIMIT_TICKS)
     } else {
         0
     }

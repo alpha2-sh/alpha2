@@ -78,7 +78,9 @@ impl PendingVideoReadback {
         if let Some((mapped, _)) = self.mapping_ready {
             return mapping_error(mapped).map(|()| true);
         }
-        self.readback.poll();
+        self.readback
+            .poll()
+            .map_err(HostPipelineError::from_error)?;
         match self.mapping.try_recv() {
             Ok(mapping) => {
                 self.mapping_ready = Some(mapping);

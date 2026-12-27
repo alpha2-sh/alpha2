@@ -1654,6 +1654,80 @@ mod path_keys {
     }
 
     #[test]
+    fn keys_go_round_a_loop_that_ends_where_it_starts() {
+        let distance = keyed(&[
+            (0, 0.0, Interpolation::Linear),
+            (END, 1.0, Interpolation::Hold),
+        ]);
+        let along = |vertices: Vec<PathVertex>| {
+            let mut path = motion(false, distance.clone());
+            path.path.subpaths[0].vertices = vertices;
+            path
+        };
+        traced(
+            "an open petal",
+            &along(vec![
+                vertex((0.5, 0.5), (0.0, 0.0), (-0.3, -0.5)),
+                vertex((0.501, 0.5), (0.3, -0.5), (0.0, 0.0)),
+            ]),
+            whole(),
+        );
+        traced(
+            "a loop in a line",
+            &along(vec![
+                vertex((0.2, 0.5), (0.0, 0.0), (0.1, 0.0)),
+                vertex((0.5, 0.5), (-0.1, 0.0), (0.3, -0.5)),
+                vertex((0.5, 0.5), (-0.3, -0.5), (0.1, 0.0)),
+                vertex((0.8, 0.5), (-0.1, 0.0), (0.0, 0.0)),
+            ]),
+            whole(),
+        );
+        traced(
+            "a petal",
+            &along(vec![
+                vertex((0.5, 0.5), (0.0, 0.0), (-0.3, -0.5)),
+                vertex((0.5, 0.5), (0.3, -0.5), (0.0, 0.0)),
+            ]),
+            whole(),
+        );
+    }
+
+    #[test]
+    fn keys_stay_where_the_path_or_the_distance_stands_still() {
+        let still = motion(
+            false,
+            keyed(&[
+                (0, 0.25, Interpolation::Linear),
+                (END / 2, 0.25, Interpolation::Linear),
+                (END, 0.5, Interpolation::Hold),
+            ]),
+        );
+        let AnimatedPoint::Keyframes { keyframes, .. } =
+            path_to_keys(&still, whole(), ASPECT).expect("keys")
+        else {
+            panic!("keyed");
+        };
+        assert_eq!(keyframes[0].interpolation, Interpolation::Hold);
+
+        let mut point = motion(
+            false,
+            keyed(&[
+                (0, 0.0, Interpolation::Linear),
+                (END, 1.0, Interpolation::Hold),
+            ]),
+        );
+        point.path.subpaths[0].vertices = vec![
+            vertex((0.5, 0.5), (0.0, 0.0), (0.0, 0.0)),
+            vertex((0.5, 0.5), (0.0, 0.0), (0.0, 0.0)),
+        ];
+        let keys = path_to_keys(&point, whole(), ASPECT).expect("keys");
+        for tick in (0..=END).step_by(997) {
+            let at = sample_point(&keys, MediaTime(tick), ASPECT, &NONE);
+            assert_eq!(at, Vec2::new(0.5, 0.5), "{tick}");
+        }
+    }
+
+    #[test]
     fn keys_trace_the_path_at_its_speed() {
         let overshoot = CubicBezier::new(0.3, -0.6, 0.7, 1.6);
         let distances = [

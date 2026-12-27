@@ -230,7 +230,7 @@ pub(super) fn open(
     Ok((
         VideoToolboxEncodeSession {
             context,
-            device: metal.gpu().device().clone(),
+            gpu: metal.gpu().clone(),
             time_base,
             muxer,
             stages: EncodeStageTimings::default(),
@@ -391,7 +391,7 @@ fn pixel_buffer(frame: &AVFrame) -> Result<usize, EncodeError> {
 /// before a surface reaches the encoder.
 pub(super) struct VideoToolboxEncodeSession {
     context: AVCodecContext,
-    device: wgpu::Device,
+    gpu: alpha2_gpu::GpuContext,
     time_base: AVRational,
     muxer: Muxer,
     stages: EncodeStageTimings,
@@ -552,7 +552,7 @@ impl VideoToolboxEncodeSession {
         })?;
         let timeout = alpha2_native_gpu::metal_wait_timeout();
         let ready = timed(&mut self.stages.video_input_ready_wait, || {
-            self.device.poll(wgpu::PollType::Wait {
+            self.gpu.poll(wgpu::PollType::Wait {
                 submission_index: Some(packed),
                 timeout: Some(timeout),
             })
@@ -560,10 +560,18 @@ impl VideoToolboxEncodeSession {
         match ready {
             Ok(wgpu::PollStatus::WaitSucceeded | wgpu::PollStatus::QueueEmpty) => {}
             // The renderer's wait timed out: a hung GPU, not an encoder failure.
-            Ok(wgpu::PollStatus::Poll) | Err(wgpu::PollError::Timeout) => {
+            Ok(wgpu::PollStatus::Poll) | Err(alpha2_gpu::GpuPollError::Timeout) => {
                 return Err(EncodeError::gpu_timeout(format_args!(
                     "the render packing an encoder surface, after {timeout:?}"
                 )));
+            }
+            Err(alpha2_gpu::GpuPollError::DeviceLost) => {
+                return Err(EncodeError::Gpu {
+                    fault: alpha2_media::GpuFault::DeviceLost,
+                    message: "waiting for the render packing an encoder surface: the GPU device \
+                              is lost"
+                        .into(),
+                });
             }
             Err(error) => {
                 return Err(EncodeError::Adapter(format!(

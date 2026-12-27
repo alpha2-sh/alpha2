@@ -122,6 +122,7 @@ impl Supplier for MovingPatch {
         };
         Ok((0..FRAMES).contains(&index).then(|| SuppliedFrame {
             pts: MediaTime(index * FRAME_TICKS),
+            shown_from: MediaTime(index * FRAME_TICKS),
             width: WIDTH,
             height: HEIGHT,
             rgba: grey_rgba_frame(index),

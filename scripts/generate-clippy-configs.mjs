@@ -31,6 +31,15 @@ const WGPU_BANS = [
     reason:
       "use `GpuContext::map_async`: wgpu flushes the buffer's pending writes there, which is a queue submission",
   },
+  {
+    path: "wgpu::Device::poll",
+    reason: "use `GpuContext::poll`: wgpu panics there when the device is lost",
+  },
+  {
+    path: "wgpu::util::DeviceExt::create_buffer_init",
+    reason:
+      "use a buffer mapped at creation and check its range: wgpu panics here when the device is lost",
+  },
 ];
 
 function mathBansFor(ty, suffix) {

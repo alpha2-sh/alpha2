@@ -20,7 +20,7 @@ Named channels of normalized `(x, y)` points, each pair `null` when lost.
 | `interpolation` | [`DataInterpolation`](#datainterpolation) | required |  | How the values read between samples. |
 | `made_by` | [`MadeBy`](#madeby)` \| null` | default `null` |  | Which extractor made it. |
 | `made_from` | [`MediaFingerprint`](document.md#mediafingerprint)` \| null` | default `null` |  | The original source's fingerprint when it was made. |
-| `times` | [`MediaTime`](timeline.md#mediatime)`[]` | required | items <= 4000000 | Sample times in ticks on the anchor's clock, strictly ascending. |
+| `times` | [`MediaTime`](timeline.md#mediatime)`[]` | required | items <= 4000000 | Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is read from its time on, so one taken from a frame starts when that frame is first shown. |
 | `values` | `(number \| null)[]` | required | items <= 4000000 | `times.len() * channels.len() * 2` numbers, sample after sample, channel after channel. |
 
 ### kind: "scalars"
@@ -35,7 +35,7 @@ Named channels of numbers, each `null` when lost.
 | `interpolation` | [`DataInterpolation`](#datainterpolation) | required |  | How the values read between samples. |
 | `made_by` | [`MadeBy`](#madeby)` \| null` | default `null` |  | Which extractor made it. |
 | `made_from` | [`MediaFingerprint`](document.md#mediafingerprint)` \| null` | default `null` |  | The original source's fingerprint when it was made. |
-| `times` | [`MediaTime`](timeline.md#mediatime)`[]` | required | items <= 4000000 | Sample times in ticks on the anchor's clock, strictly ascending. |
+| `times` | [`MediaTime`](timeline.md#mediatime)`[]` | required | items <= 4000000 | Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is read from its time on, so one taken from a frame starts when that frame is first shown. |
 | `values` | `(number \| null)[]` | required | items <= 4000000 | `times.len() * channels.len()` numbers, sample after sample, channel after channel. |
 
 ### kind: "similarity"
@@ -50,7 +50,7 @@ center, per sample; four `null`s when lost.
 | `interpolation` | [`DataInterpolation`](#datainterpolation) | required |  | How the values read between samples. |
 | `made_by` | [`MadeBy`](#madeby)` \| null` | default `null` |  | Which extractor made it. |
 | `made_from` | [`MediaFingerprint`](document.md#mediafingerprint)` \| null` | default `null` |  | The original source's fingerprint when it was made. |
-| `times` | [`MediaTime`](timeline.md#mediatime)`[]` | required | items <= 4000000 | Sample times in ticks on the anchor's clock, strictly ascending. |
+| `times` | [`MediaTime`](timeline.md#mediatime)`[]` | required | items <= 4000000 | Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is read from its time on, so one taken from a frame starts when that frame is first shown. |
 | `values` | `(number \| null)[]` | required | items <= 4000000 | `times.len() * 4` numbers: `tx`, `ty`, rotation, scale per sample. |
 
 ### kind: "words"
@@ -81,7 +81,7 @@ Timed ranges.
 
 A stable data-set identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## DataAnchor
 

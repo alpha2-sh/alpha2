@@ -303,6 +303,7 @@ impl Supplier for Frames {
         };
         Ok(pts(index).map(|pts| SuppliedFrame {
             pts: MediaTime(pts),
+            shown_from: MediaTime(pts),
             width: 4,
             height: 2,
             rgba: (0..32_u8)
@@ -1402,6 +1403,21 @@ fn bounded_text_cuts_at_a_character_boundary() {
     assert_eq!(
         budget.line(&line).map(|line| line.len()),
         Some(MAX_LOG_BYTES)
+    );
+}
+
+#[test]
+fn a_log_line_holds_no_escape_sequence_and_no_line_break() {
+    let logged = "a\u{1b}[31m\u{9b}31m\u{7}\nalpha2-host: a line the host never wrote";
+    let line = LogBudget::default()
+        .line(logged.as_bytes())
+        .expect("within the budget");
+    assert!(!line.contains(char::is_control), "{line:?}");
+    assert_eq!(
+        LogBudget::default()
+            .line("caf\u{e9} 3 %".as_bytes())
+            .as_deref(),
+        Some("caf\u{e9} 3 %")
     );
 }
 
@@ -2766,6 +2782,7 @@ impl Supplier for TimelineTestSupplier {
         };
         Ok(Some(SuppliedFrame {
             pts: *time,
+            shown_from: *time,
             width: 32,
             height: 32,
             rgba: vec![200; 32 * 32 * 4],

@@ -37,11 +37,8 @@ fn assets() -> HashMap<String, String> {
     )])
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let directory =
-        std::env::temp_dir().join(format!("alpha2-frames-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&directory).expect("directory");
-    directory
+fn scratch(name: &str) -> alpha2_test_support::ScratchDir {
+    alpha2_test_support::scratch_dir(&format!("frames-{name}"))
 }
 
 fn request(size: u32, entries: Vec<FrameEntry>) -> FramesRequest {
@@ -194,7 +191,6 @@ fn a_frame_is_the_still_of_its_time_at_the_size() {
         matches!(&heard[0], Heard::Frame(frame) if (frame.width, frame.height) == (192, 108)),
         "a canvas smaller than the size keeps its size"
     );
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -223,7 +219,6 @@ fn a_still_at_a_size_draws_the_project_at_that_canvas() {
             "{refused:?}"
         );
     }
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 struct Holding {
@@ -299,7 +294,6 @@ fn a_frame_that_fails_reports_its_index_and_the_rest_go_on() {
     assert_ne!(told[1].1, "");
     assert_eq!(told[2], (2, String::new()));
     assert_eq!(std::fs::read(&taken).expect("file"), b"already here");
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -466,6 +460,7 @@ fn a_source_picture_is_close_to_the_picture_an_extractor_is_given() {
     let given = alpha2_host_pipeline::extract::present_for_extraction(
         &alpha2_render::CpuRenderer::new(1),
         Arc::new(still.into_video_frame()),
+        MediaTime::ZERO,
         32,
     )
     .expect("presented");
@@ -622,7 +617,6 @@ fn stills_are_checked_as_the_host_checks_them_before_any_render() {
             std::fs::remove_file(file.expect("entry").path()).expect("remove");
         }
     }
-    let _ = std::fs::remove_dir_all(&directory);
     assert!(unchecked.is_empty(), "{unchecked:#?}");
 }
 
@@ -654,5 +648,4 @@ fn two_stills_at_two_times_to_two_files_render() {
         .expect("stills");
     assert!(directory.join("first.png").is_file());
     assert!(directory.join("second.png").is_file());
-    let _ = std::fs::remove_dir_all(&directory);
 }

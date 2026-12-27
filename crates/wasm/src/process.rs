@@ -155,6 +155,7 @@ impl WebProcessSession {
     pub fn supply_yuv_frame(
         &mut self,
         pts_ticks: i64,
+        slack_ticks: i64,
         format: &str,
         coded_width: u32,
         coded_height: u32,
@@ -170,6 +171,7 @@ impl WebProcessSession {
     ) -> Result<(), JsValue> {
         self.driver.supply_yuv_frame(
             pts_ticks,
+            slack_ticks,
             format,
             coded_width,
             coded_height,

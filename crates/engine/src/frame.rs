@@ -1098,10 +1098,8 @@ fn attach_texts<'t>(
                 };
                 match &step.op {
                     StepOp::Generator {
-                        generator: Generator::Layout { .. },
-                        plan,
-                        ..
-                    } => {
+                        generator, plan, ..
+                    } if matches!(**generator, Generator::Layout { .. }) => {
                         *slot = laid_out(plan.as_deref(), time).map(StepFrame::Layout);
                     }
                     StepOp::Generator { generator, .. } => {
@@ -1845,27 +1843,28 @@ fn plan_node<'a>(
                 Some(StepFrame::Media(frame)) => frame.add_to(graph)?,
                 _ => return Err(RenderError::InvalidGraph),
             },
-            StepOp::Generator {
-                generator: Generator::Text { .. },
-                ..
-            } => match media.get(index).and_then(Option::as_ref) {
-                Some(StepFrame::Text(text)) => text.add_to(graph)?,
-                _ => return Err(RenderError::MissingText),
-            },
-            StepOp::Generator {
-                generator: Generator::Layout { .. },
-                inputs,
-                ..
-            } => match media.get(index).and_then(Option::as_ref) {
-                Some(StepFrame::Layout(layout)) => {
-                    let inputs = inputs
-                        .iter()
-                        .map(|(name, step)| Ok((name.clone(), step_input(&built, *step)?)))
-                        .collect::<Result<Vec<_>, RenderError>>()?;
-                    layout.add_to(graph, &inputs)?
+            StepOp::Generator { generator, .. }
+                if matches!(**generator, Generator::Text { .. }) =>
+            {
+                match media.get(index).and_then(Option::as_ref) {
+                    Some(StepFrame::Text(text)) => text.add_to(graph)?,
+                    _ => return Err(RenderError::MissingText),
                 }
-                _ => return Err(RenderError::MissingText),
-            },
+            }
+            StepOp::Generator {
+                generator, inputs, ..
+            } if matches!(**generator, Generator::Layout { .. }) => {
+                match media.get(index).and_then(Option::as_ref) {
+                    Some(StepFrame::Layout(layout)) => {
+                        let inputs = inputs
+                            .iter()
+                            .map(|(name, step)| Ok((name.clone(), step_input(&built, *step)?)))
+                            .collect::<Result<Vec<_>, RenderError>>()?;
+                        layout.add_to(graph, &inputs)?
+                    }
+                    _ => return Err(RenderError::MissingText),
+                }
+            }
             StepOp::Transform {
                 input,
                 transform,
@@ -1919,42 +1918,33 @@ fn step_node<'a>(
 ) -> Result<RenderNodeId, RenderError> {
     let input = |step: usize| step_input(built, step);
     let node = match op {
-        StepOp::Clip
-        | StepOp::ShiftedClip { .. }
-        | StepOp::Media { .. }
-        | StepOp::Generator {
-            generator: Generator::Text { .. } | Generator::Layout { .. },
-            ..
-        } => return Err(RenderError::InvalidGraph),
-        StepOp::Generator {
-            generator: Generator::Shapes { .. },
-            plan,
-            ..
-        } => {
-            let plan = plan
-                .as_deref()
-                .and_then(GeneratorPlan::shapes)
-                .ok_or(RenderError::InvalidGraph)?;
-            let at = op
-                .clock()
-                .ok_or(RenderError::InvalidGraph)?
-                .source_time(time);
-            shapes_node(graph, plan, at)
+        StepOp::Clip | StepOp::ShiftedClip { .. } | StepOp::Media { .. } => {
+            return Err(RenderError::InvalidGraph);
         }
         StepOp::Generator {
-            generator: Generator::Effect { effect },
-            ..
+            generator, plan, ..
         } => {
             let at = op
                 .clock()
                 .ok_or(RenderError::InvalidGraph)?
                 .source_time(time);
-            generator_effect_node(renderer, graph, effect, at, context, runtime)?
+            match &**generator {
+                Generator::Text { .. } | Generator::Layout { .. } => {
+                    return Err(RenderError::InvalidGraph);
+                }
+                Generator::Shapes { .. } => {
+                    let plan = plan
+                        .as_deref()
+                        .and_then(GeneratorPlan::shapes)
+                        .ok_or(RenderError::InvalidGraph)?;
+                    shapes_node(graph, plan, at)
+                }
+                Generator::Effect { effect } => {
+                    generator_effect_node(renderer, graph, effect, at, context, runtime)?
+                }
+                Generator::Fill { paint } => fill_node(graph, paint, runtime),
+            }
         }
-        StepOp::Generator {
-            generator: Generator::Fill { paint },
-            ..
-        } => fill_node(graph, paint, runtime),
         StepOp::Effect {
             input: from,
             inputs,

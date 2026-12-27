@@ -224,6 +224,52 @@ pub(crate) fn svg_doubling_masks(levels: usize) -> String {
     )
 }
 
+#[cfg(feature = "svg")]
+pub(crate) fn svg_self_referencing_pattern(groups: usize) -> String {
+    format!(
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>"#,
+            r#"<pattern id="p" width="1" height="1" patternUnits="userSpaceOnUse">{}</pattern>"#,
+            r#"</defs><rect width="100" height="100" fill="url(#p)"/></svg>"#
+        ),
+        r#"<g fill="url(#p)"/>"#.repeat(groups)
+    )
+}
+
+#[cfg(feature = "svg")]
+pub(crate) fn svg_nested_patterns(levels: usize) -> String {
+    use std::fmt::Write as _;
+    let mut defs = String::new();
+    for level in 0..levels {
+        let next = level + 1;
+        let _ = write!(
+            defs,
+            r#"<pattern id="p{level}" width="1" height="1"><rect width="1" height="1" fill="url(#p{next})"/><rect width="1" height="1" fill="url(#p{next})"/></pattern>"#
+        );
+    }
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>{defs}<pattern id="p{levels}" width="1" height="1"><rect width="1" height="1" fill="red"/></pattern></defs><rect width="100" height="100" fill="url(#p0)"/></svg>"#
+    )
+}
+
+#[cfg(feature = "svg")]
+pub(crate) fn svg_mask_chain(levels: usize, reference: impl Fn(usize) -> String) -> String {
+    use std::fmt::Write as _;
+    let mut body =
+        String::from(r##"<mask id="m0"><rect width="9" height="9" fill="#fff"/></mask>"##);
+    for level in 1..=levels {
+        let _ = write!(
+            body,
+            r##"<mask id="m{level}"><rect width="9" height="9" fill="#fff" {}/></mask>"##,
+            reference(level - 1)
+        );
+    }
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:z="urn:z" width="10" height="10">{body}<rect width="9" height="9" {}/></svg>"#,
+        reference(levels)
+    )
+}
+
 /// What the chunks of an [`ExrPart`] hold.
 #[cfg(feature = "exr")]
 #[derive(Clone, Copy)]
@@ -411,13 +457,19 @@ fn zlib_zeros(length: usize) -> Vec<u8> {
 /// A one-page document of `content` with `resources` and `extra` objects numbered from 5.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_one_page(resources: &str, content: &[u8], extra: &[Vec<u8>]) -> Vec<u8> {
+    let mut objects = vec![pdf_stream("", content)];
+    objects.extend_from_slice(extra);
+    pdf_page(&format!("/Resources {resources} /Contents 4 0 R"), &objects)
+}
+
+/// A one-page document with `entries` in the page dictionary and `extra` objects numbered from 4.
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_page(entries: &str, extra: &[Vec<u8>]) -> Vec<u8> {
     use std::io::Write as _;
     let mut objects = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Resources {resources} /Contents 4 0 R >>")
-            .into_bytes(),
-        pdf_stream("", content),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] {entries} >>").into_bytes(),
     ];
     objects.extend_from_slice(extra);
     let mut out = b"%PDF-1.4\n".to_vec();
@@ -466,12 +518,23 @@ pub(crate) const PDF_RECTANGLE: &[u8] = b"0 0 1 1 re f";
 /// deep; the last has the content `leaf`.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_forms(fan: usize, levels: usize, leaf: &[u8]) -> Vec<u8> {
-    let invoke = |form: usize| format!("/F{form} Do\n").repeat(fan).into_bytes();
+    pdf_named_forms(|level| format!("F{level}"), fan, levels, leaf)
+}
+
+/// [`pdf_forms`] with the names `name` gives the form of each level.
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_named_forms(
+    name: impl Fn(usize) -> String,
+    fan: usize,
+    levels: usize,
+    leaf: &[u8],
+) -> Vec<u8> {
+    let invoke = |form: usize| format!("/{} Do\n", name(form)).repeat(fan).into_bytes();
     let forms: Vec<Vec<u8>> = (1..=levels)
         .map(|level| {
             let (resources, content) = if level < levels {
                 (
-                    format!("<< /XObject << /F{} {} 0 R >> >>", level + 1, level + 5),
+                    format!("<< /XObject << /{} {} 0 R >> >>", name(level + 1), level + 5),
                     invoke(level + 1),
                 )
             } else {
@@ -485,7 +548,11 @@ pub(crate) fn pdf_forms(fan: usize, levels: usize, leaf: &[u8]) -> Vec<u8> {
             )
         })
         .collect();
-    pdf_one_page("<< /XObject << /F1 5 0 R >> >>", &invoke(1), &forms)
+    pdf_one_page(
+        &format!("<< /XObject << /{} 5 0 R >> >>", name(1)),
+        &invoke(1),
+        &forms,
+    )
 }
 
 /// A page whose form invokes itself.
@@ -580,11 +647,15 @@ pub(crate) fn jbig2_page(side: u32) -> Vec<u8> {
         info.extend_from_slice(&word.to_be_bytes());
     }
     info.extend_from_slice(&[0, 0, 0]);
-    // Segment number, type 48 (page information), no referred segments, page 1, data length.
-    let mut segment = 0_u32.to_be_bytes().to_vec();
-    segment.extend_from_slice(&[48, 0, 1]);
-    segment.extend_from_slice(&u32::try_from(info.len()).expect("small").to_be_bytes());
-    segment.extend_from_slice(&info);
+    jbig2_segment(0, 48, &info)
+}
+
+/// A segment of ITU-T T.88 7.2 on page 1 that refers to no other.
+#[cfg(feature = "pdf")]
+pub(crate) fn jbig2_segment(number: u8, kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut segment = vec![0, 0, 0, number, kind, 0, 1];
+    segment.extend_from_slice(&u32::try_from(data.len()).expect("small").to_be_bytes());
+    segment.extend_from_slice(data);
     segment
 }
 
@@ -690,33 +761,135 @@ pub(crate) fn lottie_transform() -> serde_json::Value {
     })
 }
 
-/// A Lottie animation of one filled path of `vertices` vertices in a 1 x 1 box, under repeaters
-/// of the given copies.
 #[cfg(feature = "lottie")]
-pub(crate) fn lottie_dense_path(vertices: usize, repeaters: &[u32]) -> Vec<u8> {
+fn lottie_repeater(copies: u32) -> serde_json::Value {
+    serde_json::json!({
+        "ty": "rp", "c": {"a": 0, "k": copies}, "o": {"a": 0, "k": 0}, "m": 1,
+        "tr": {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]},
+               "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0},
+               "so": {"a": 0, "k": 100}, "eo": {"a": 0, "k": 100}},
+    })
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_zigzag(vertices: usize) -> serde_json::Value {
     let points: Vec<[usize; 2]> = (0..vertices).map(|at| [at % 2, (at / 2) % 2]).collect();
     let zero = vec![[0, 0]; vertices];
-    let mut items = vec![
-        serde_json::json!({"ty": "sh", "ks": {"a": 0, "k": {"c": true, "v": points, "i": zero, "o": zero}}}),
-        serde_json::json!({"ty": "fl", "c": {"a": 0, "k": [1, 0, 0, 1]}, "o": {"a": 0, "k": 100}, "r": 1}),
-    ];
-    for copies in repeaters {
-        items.push(serde_json::json!({
-            "ty": "rp", "c": {"a": 0, "k": copies}, "o": {"a": 0, "k": 0}, "m": 1,
-            "tr": {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]},
-                   "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0},
-                   "so": {"a": 0, "k": 100}, "eo": {"a": 0, "k": 100}},
-        }));
-    }
+    serde_json::json!({"a": 0, "k": {"c": true, "v": points, "i": zero, "o": zero}})
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_group(mut items: Vec<serde_json::Value>) -> Vec<u8> {
     items.push(serde_json::json!({
         "ty": "tr", "p": {"a": 0, "k": [10, 10]}, "a": {"a": 0, "k": [0, 0]},
         "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}, "o": {"a": 0, "k": 100},
     }));
     let layer = serde_json::json!({
-        "ddd": 0, "ind": 1, "ty": 4, "nm": "dense", "sr": 1, "ks": lottie_transform(), "ao": 0,
+        "ddd": 0, "ind": 1, "ty": 4, "nm": "group", "sr": 1, "ks": lottie_transform(), "ao": 0,
         "shapes": [{"ty": "gr", "nm": "g", "it": items}], "ip": 0, "op": 30, "st": 0, "bm": 0,
     });
     lottie_root(&[layer], &[])
+}
+
+/// A Lottie animation of one filled path of `vertices` vertices in a 1 x 1 box, under repeaters
+/// of the given copies.
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_dense_path(vertices: usize, repeaters: &[u32]) -> Vec<u8> {
+    let mut items = vec![
+        serde_json::json!({"ty": "sh", "ks": lottie_zigzag(vertices)}),
+        serde_json::json!({"ty": "fl", "c": {"a": 0, "k": [1, 0, 0, 1]}, "o": {"a": 0, "k": 100}, "r": 1}),
+    ];
+    items.extend(repeaters.iter().copied().map(lottie_repeater));
+    lottie_group(items)
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_tiny_gradient(stops: u32, repeaters: &[u32]) -> Vec<u8> {
+    let values: Vec<f64> = (0..stops)
+        .flat_map(|at| {
+            let red = f64::from(at % 2);
+            [f64::from(at) / f64::from(stops - 1), red, 0.0, 1.0 - red]
+        })
+        .collect();
+    let mut items = vec![
+        serde_json::json!({"ty": "rc", "d": 1, "p": {"a": 0, "k": [0, 0]},
+                           "s": {"a": 0, "k": [0.01, 0.01]}, "r": {"a": 0, "k": 0}}),
+        serde_json::json!({"ty": "gf", "o": {"a": 0, "k": 100}, "r": 1, "t": 1,
+                           "s": {"a": 0, "k": [0, 0]}, "e": {"a": 0, "k": [0.01, 0]},
+                           "g": {"p": stops, "k": {"a": 0, "k": values}}}),
+    ];
+    items.extend(repeaters.iter().copied().map(lottie_repeater));
+    lottie_group(items)
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_trimmed_path(vertices: usize, repeaters: &[u32], trims: usize) -> Vec<u8> {
+    let mut items = vec![serde_json::json!({"ty": "sh", "ks": lottie_zigzag(vertices)})];
+    items.extend(repeaters.iter().copied().map(lottie_repeater));
+    let trim = serde_json::json!({"ty": "tm", "s": {"a": 0, "k": 0}, "e": {"a": 0, "k": 50},
+                                  "o": {"a": 0, "k": 0}, "m": 1});
+    items.extend(std::iter::repeat_n(trim, trims));
+    lottie_group(items)
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_unpainted_paths(vertices: usize, instances: usize) -> Vec<u8> {
+    let layers: Vec<_> = (1..=instances)
+        .map(|index| {
+            serde_json::json!({"ddd": 0, "ind": index, "ty": 0, "nm": "i", "refId": "path",
+                               "w": 100, "h": 100, "sr": 1, "ks": lottie_transform(), "ip": 0, "op": 30, "st": 0})
+        })
+        .collect();
+    let path = serde_json::json!({
+        "ddd": 0, "ind": 1, "ty": 4, "nm": "path", "sr": 1, "ks": lottie_transform(), "ao": 0,
+        "shapes": [{"ty": "sh", "ks": lottie_zigzag(vertices)}], "ip": 0, "op": 30, "st": 0, "bm": 0,
+    });
+    lottie_root(
+        &layers,
+        &[serde_json::json!({"id": "path", "layers": [path]})],
+    )
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_dense_mask(vertices: usize) -> Vec<u8> {
+    let layer = serde_json::json!({
+        "ddd": 0, "ind": 1, "ty": 4, "nm": "masked", "sr": 1, "ks": lottie_transform(), "ao": 0,
+        "hasMask": true, "masksProperties": [{
+            "mode": "a", "inv": false, "o": {"a": 0, "k": 100}, "x": {"a": 0, "k": 0},
+            "pt": lottie_zigzag(vertices),
+        }],
+        "shapes": [
+            {"ty": "rc", "d": 1, "p": {"a": 0, "k": [50, 50]}, "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}},
+            {"ty": "fl", "c": {"a": 0, "k": [1, 0, 0, 1]}, "o": {"a": 0, "k": 100}, "r": 1},
+        ],
+        "ip": 0, "op": 30, "st": 0, "bm": 0,
+    });
+    lottie_root(&[layer], &[])
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_huge_ellipse(size: f64) -> Vec<u8> {
+    lottie_group(vec![serde_json::json!({
+        "ty": "el", "d": 1, "p": {"a": 0, "k": [0, 0]}, "s": {"a": 0, "k": [size, size]},
+    })])
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_missing_images(count: usize) -> Vec<u8> {
+    let named = |index: usize| format!("image_{index}");
+    let assets: Vec<_> = (0..count)
+        .map(|index| {
+            serde_json::json!({"id": named(index), "w": 10, "h": 10, "e": 0, "u": "images/",
+                               "p": format!("{}.png", named(index))})
+        })
+        .collect();
+    let layers: Vec<_> = (0..count)
+        .map(|index| {
+            serde_json::json!({"ddd": 0, "ind": index + 1, "ty": 2, "refId": named(index),
+                               "sr": 1, "ks": lottie_transform(), "ip": 0, "op": 30, "st": 0})
+        })
+        .collect();
+    lottie_root(&layers, &assets)
 }
 
 /// A Lottie animation of `comps` precomposition layers, each of `per_comp` image layers showing

@@ -54,7 +54,7 @@ impl crate::readback_wait::MappingWait for WebGlWait<'_> {
     }
 
     fn poll(&mut self) {
-        self.readback.poll();
+        let _ = self.readback.poll();
     }
 
     fn done(&self) -> bool {
@@ -1079,25 +1079,14 @@ pub(crate) fn renderer_with_builtins(
     let mut renderer = Renderer::new(gpu).with_gpu_error_reports(health.reports.clone());
     renderer
         .register_builtins()
-        .map_err(|diagnostics| diagnostics_to_js(Code::ALPHA2_ERROR, diagnostics))?;
+        .map_err(|diagnostics| diagnostics_to_js(Code::ALPHA2_ERROR, &diagnostics))?;
     Ok(renderer)
 }
 
 /// The shader diagnostics as one error; `code` says whether the caller's effect or the
 /// binding's own shader failed.
-pub(crate) fn diagnostics_to_js(code: Code, diagnostics: ShaderDiagnostics) -> JsValue {
-    let message = diagnostics
-        .messages
-        .into_iter()
-        .map(|diagnostic| match (diagnostic.line, diagnostic.column) {
-            (Some(line), Some(column)) => {
-                format!("{line}:{column}: {}", diagnostic.message)
-            }
-            _ => diagnostic.message,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    coded_error(code, message)
+pub(crate) fn diagnostics_to_js(code: Code, diagnostics: &ShaderDiagnostics) -> JsValue {
+    coded_error(code, diagnostics.to_string())
 }
 
 /// Converts an absolute sample window into the timeline span it covers.

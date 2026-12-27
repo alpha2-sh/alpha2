@@ -8,7 +8,7 @@ use crate::{
     MediaKind, MediaSource, ModelError, NodeOp, Project, TrackKind, VisualProperties,
 };
 use alpha2_media::SourceId;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// The clock a value's keyframes are on.
@@ -48,7 +48,7 @@ struct Places<'a> {
     compositions: HashMap<&'a CompositionId, &'a Composition>,
     follows: Vec<Follow<'a>>,
     project: &'a Project,
-    shown_by: OnceLock<HashMap<&'a CompositionId, Vec<&'a Clip>>>,
+    shown_by: OnceLock<HashMap<&'a CompositionId, Witnesses<'a>>>,
 }
 
 /// Checks every data set, then every binding, correction and caption words reference.
@@ -580,9 +580,7 @@ impl<'a> Places<'a> {
                         if let Some(clip) = self
                             .shown_by()
                             .get(&composition.id)
-                            .into_iter()
-                            .flatten()
-                            .find(|clip| &clip.source_id != source)
+                            .and_then(|shown| shown.other_than(source))
                         {
                             return Err(refuse(BindingProblem::ClipShowsOtherSource(
                                 clip.id.clone(),
@@ -600,9 +598,9 @@ impl<'a> Places<'a> {
         }
     }
 
-    fn shown_by(&self) -> &HashMap<&'a CompositionId, Vec<&'a Clip>> {
+    fn shown_by(&self) -> &HashMap<&'a CompositionId, Witnesses<'a>> {
         self.shown_by
-            .get_or_init(|| compute_shown_by(self.project, |_| {}))
+            .get_or_init(|| compute_shown_by(self.project, || {}))
     }
 
     fn check_correction(
@@ -792,17 +790,45 @@ impl FollowGraph {
     }
 }
 
+pub(crate) struct Witnesses<'a> {
+    first: &'a Clip,
+    other: Option<&'a Clip>,
+}
+
+impl<'a> Witnesses<'a> {
+    pub(crate) fn other_than(&self, source: &SourceId) -> Option<&'a Clip> {
+        if &self.first.source_id == source {
+            self.other
+        } else {
+            Some(self.first)
+        }
+    }
+}
+
+fn takes_witness<'a>(slot: &mut Option<Witnesses<'a>>, clip: &'a Clip) -> bool {
+    match slot {
+        None => {
+            *slot = Some(Witnesses {
+                first: clip,
+                other: None,
+            });
+            true
+        }
+        Some(Witnesses {
+            first,
+            other: other @ None,
+        }) if first.source_id != clip.source_id => {
+            *other = Some(clip);
+            true
+        }
+        Some(_) => false,
+    }
+}
+
 pub(crate) fn compute_shown_by(
     project: &Project,
-    mut on_extend: impl FnMut(usize),
-) -> HashMap<&CompositionId, Vec<&Clip>> {
-    let clips: Vec<&Clip> = project
-        .timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .collect();
-    let count = project.compositions.len();
+    mut on_visit: impl FnMut(),
+) -> HashMap<&CompositionId, Witnesses<'_>> {
     let comp_index: HashMap<&CompositionId, usize> = project
         .compositions
         .iter()
@@ -826,39 +852,21 @@ pub(crate) fn compute_shown_by(
             children
         })
         .collect();
-    let mut shown: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
-    let mut queue = VecDeque::new();
-    let mut queued = vec![false; count];
-    for (index, clip) in clips.iter().enumerate() {
-        if let Some(composition) = &clip.composition
-            && let Some(&target) = comp_index.get(&composition.id)
-        {
-            shown[target].insert(index);
-            if !queued[target] {
-                queued[target] = true;
-                queue.push_back(target);
-            }
+    let mut shown: Vec<Option<Witnesses<'_>>> = targets.iter().map(|_| None).collect();
+    let mut open = Vec::<usize>::new();
+    for clip in project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+    {
+        if let Some(composition) = &clip.composition {
+            open.extend(comp_index.get(&composition.id));
         }
-    }
-    while let Some(parent) = queue.pop_front() {
-        queued[parent] = false;
-        for &child in &targets[parent] {
-            if child == parent {
-                continue;
-            }
-            let (outer, inner) = if parent < child {
-                let (left, right) = shown.split_at_mut(child);
-                (&left[parent], &mut right[0])
-            } else {
-                let (left, right) = shown.split_at_mut(parent);
-                (&right[0], &mut left[child])
-            };
-            on_extend(outer.len());
-            let before = inner.len();
-            inner.extend(outer.iter().copied());
-            if inner.len() > before && !queued[child] {
-                queued[child] = true;
-                queue.push_back(child);
+        while let Some(index) = open.pop() {
+            on_visit();
+            if takes_witness(&mut shown[index], clip) {
+                open.extend(&targets[index]);
             }
         }
     }
@@ -866,12 +874,6 @@ pub(crate) fn compute_shown_by(
         .compositions
         .iter()
         .zip(shown)
-        .filter(|(_, indices)| !indices.is_empty())
-        .map(|(composition, indices)| {
-            (
-                &composition.id,
-                indices.into_iter().map(|index| clips[index]).collect(),
-            )
-        })
+        .filter_map(|(composition, witnesses)| Some((&composition.id, witnesses?)))
         .collect()
 }

@@ -66,8 +66,6 @@ pub enum Capability {
     Openh264,
     /// The pinned `ffmpeg` and `ffprobe` executables (`ALPHA2_FFMPEG`, `ALPHA2_FFPROBE`).
     FfmpegTools,
-    /// An `FFmpeg` 8.0 SDK in the SDK cache beside the pinned one.
-    PreviousFfmpegSdk,
     /// A GPU that is not a software rasterizer.
     HardwareGpu,
     /// A GPU that presents to the platform's native windows (an app's surface or layer).
@@ -183,7 +181,6 @@ impl Capability {
         Self::HardwareH264Encode,
         Self::Openh264,
         Self::FfmpegTools,
-        Self::PreviousFfmpegSdk,
         Self::HardwareGpu,
         Self::WindowPresent,
         Self::AudioOutput,
@@ -256,7 +253,6 @@ impl Capability {
             Self::HardwareH264Encode => "hardware-h264-encode",
             Self::Openh264 => "openh264",
             Self::FfmpegTools => "ffmpeg-tools",
-            Self::PreviousFfmpegSdk => "previous-ffmpeg-sdk",
             Self::HardwareGpu => "hardware-gpu",
             Self::WindowPresent => "window-present",
             Self::AudioOutput => "audio-output",

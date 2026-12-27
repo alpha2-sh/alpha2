@@ -2,7 +2,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::prepared_frame::FramePack;
-use crate::yuv::SourceWorkTicket;
+use crate::yuv::{SourceHolds, SourceWorkTicket};
 use crate::{
     GraphError, PendingSourceWork, RenderError, RenderGraph, RenderedTexture, Renderer,
     Yuv420pReadback,
@@ -98,10 +98,11 @@ impl Renderer {
         let graph_work = self
             .encode_graph(start, graph, &mut command_encoder, &source_work, None)
             .map_err(GraphError::into_render_error)?;
-        stage_source_submissions(&source_work)?;
         graph_work.flush_uniforms(self.gpu.queue());
+        let command_buffer = command_encoder.finish();
+        let held = stage_source_submissions(&source_work)?;
         // A rejected submission returns before anything of the frame is kept.
-        self.submit([command_encoder.finish()])?;
+        self.submit([command_buffer.holding(held)])?;
         let combined_submission = !source_work.is_empty();
         for work in source_work {
             work.complete(self, false);
@@ -225,14 +226,13 @@ impl Renderer {
         }
         // No readback, so the canary goes in a buffer of its own.
         let (canary_buffer, canary) = self.canaries.encode_own(&self.gpu, &mut command_encoder)?;
-        collected.command_encode = clock.lap();
-        stage_source_submissions(&source_work)?;
-        collected.source_acquire = clock.lap();
         graph_work.flush_uniforms(self.gpu.queue());
         let command_buffer = command_encoder.finish();
-        collected.command_encode = collected.command_encode.saturating_add(clock.lap());
+        collected.command_encode = clock.lap();
+        let held = stage_source_submissions(&source_work)?;
+        collected.source_acquire = clock.lap();
         // A rejected submission wrote nothing, so the frame fails here untracked.
-        let submitted = self.submit_measured([command_buffer], true)?;
+        let submitted = self.submit_measured([command_buffer.holding(held)], true)?;
         if let Some(sample) = sample {
             sample.submitted(&self.gpu);
         }
@@ -315,14 +315,12 @@ impl Renderer {
         if let Some(sample) = &sample {
             sample.pack_end(&mut command_encoder);
         }
-        collected.command_encode = clock.lap();
-        stage_source_submissions(&source_work)?;
-        collected.source_acquire = clock.lap();
         graph_work.flush_uniforms(self.gpu.queue());
         let command_buffer = command_encoder.finish();
-        // Finishing the encoder and flushing uniforms count as command encoding.
-        collected.command_encode = collected.command_encode.saturating_add(clock.lap());
-        let submitted = self.submit_measured([command_buffer], measure)?;
+        collected.command_encode = clock.lap();
+        let held = stage_source_submissions(&source_work)?;
+        collected.source_acquire = clock.lap();
+        let submitted = self.submit_measured([command_buffer.holding(held)], measure)?;
         if let Some(sample) = sample {
             sample.submitted(&self.gpu);
         }
@@ -372,10 +370,11 @@ enum EncodedReadback {
 /// Stages external textures' native waits and signals on the submission about to sample them.
 ///
 /// Every graph submission must run this before `queue.submit`, or a decoder surface could be
-/// sampled before it is waited on and transitioned out of its decode layout.
+/// sampled before it is waited on and transitioned out of its decode layout. Decoders may stand
+/// still until the returned holds go with the commands.
 pub(crate) fn stage_source_submissions(
     source_work: &[SourceWorkTicket<'_>],
-) -> Result<(), RenderError> {
+) -> Result<SourceHolds, RenderError> {
     debug_assert!(
         source_work
             .iter()
@@ -388,10 +387,11 @@ pub(crate) fn stage_source_submissions(
         }
     }
     // Staging is separate from flushing so one native submission carries every source.
+    let mut held = SourceHolds::default();
     for work in source_work {
-        work.flush_submission()?;
+        work.flush_submission(&mut held)?;
     }
-    Ok(())
+    Ok(held)
 }
 
 /// Takes the pending work of `sources` no other frame has taken.

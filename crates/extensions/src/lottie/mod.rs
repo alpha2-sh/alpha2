@@ -8,7 +8,7 @@ mod device;
 mod normalize;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -107,7 +107,7 @@ impl LottieSource {
                 .ok_or_else(|| ExtensionError::Mismatch("not a Lottie animation".into()))?;
             (json, None, Format::Lottie)
         };
-        let (mut report, depth, sanitized) = inspect(json, format)?;
+        let (mut report, held, sanitized) = inspect(json, format)?;
         if let Some(package) = &package {
             report.items.clone_from(&package.ids);
             report.item = Some(item.unwrap_or(&package.ids[0]).to_owned());
@@ -118,14 +118,13 @@ impl LottieSource {
         drop(sanitized);
         let composition = Composition::from_slice(&text)
             .map_err(|error| ExtensionError::Malformed(format!("{error:?}")))?;
-        let composition_bytes = text.len();
         drop(text);
         // Each asset is sized from its header and counted before it is decoded; assets naming one
         // file share one decode and count once.
         let mut images = HashMap::new();
         let mut decoded = HashMap::<String, Option<Arc<Pixmap>>>::new();
         let mut pixels = 0_u64;
-        for (id, asset) in &composition.images {
+        for (id, asset) in composition.images.iter().collect::<BTreeMap<_, _>>() {
             let key = asset_key(asset);
             let pixmap = if let Some(known) = decoded.get(&key) {
                 known.clone()
@@ -160,8 +159,8 @@ impl LottieSource {
         }
         Ok(Self {
             composition,
-            composition_bytes,
-            depth,
+            composition_bytes: held.composition,
+            depth: held.depth,
             renderer: Renderer::new(),
             images,
             report,
@@ -401,6 +400,11 @@ impl<'a> Package<'a> {
                 "dotLottie: the manifest lists no animation".into(),
             ));
         }
+        if ids.len() > MAX_DOTLOTTIE_FILES {
+            return Err(ExtensionError::Budget(format!(
+                "the dotLottie manifest lists more than {MAX_DOTLOTTIE_FILES} animations"
+            )));
+        }
         Ok(Self { ids, ..package })
     }
 
@@ -447,17 +451,17 @@ impl<'a> Package<'a> {
         Ok(Some(contents))
     }
 
-    /// An animation's JSON, under `a/` (version 2) or `animations/` (version 1).
     fn animation(&self, id: Option<&str>) -> Result<Value, ExtensionError> {
-        let id = match id {
-            Some(id) if self.ids.iter().any(|known| known == id) => id,
-            Some(id) => {
-                return Err(ExtensionError::Mismatch(format!(
-                    "the dotLottie package has no animation {id}"
-                )));
-            }
-            None => &self.ids[0],
-        };
+        match id {
+            Some(id) if !self.ids.iter().any(|known| known == id) => Err(ExtensionError::Mismatch(
+                format!("the dotLottie package has no animation {id}"),
+            )),
+            id => self.listed_animation(id.unwrap_or(&self.ids[0])),
+        }
+    }
+
+    /// An animation's JSON, under `a/` (version 2) or `animations/` (version 1).
+    fn listed_animation(&self, id: &str) -> Result<Value, ExtensionError> {
         let bytes = self
             .first_file(
                 &[format!("a/{id}.json"), format!("animations/{id}.json")],
@@ -478,7 +482,7 @@ impl<'a> Package<'a> {
         let mut first = None;
         for id in &self.ids {
             match self
-                .animation(Some(id))
+                .listed_animation(id)
                 .and_then(|json| inspect(json, Format::DotLottie))
             {
                 Ok((report, _, _)) => {
@@ -532,8 +536,14 @@ impl<'a> Package<'a> {
     }
 }
 
-/// The animation's report, the most offscreen layers a frame holds, and its normalized JSON.
-fn inspect(json: Value, format: Format) -> Result<(ProbeReport, u64, Value), ExtensionError> {
+struct Held {
+    /// Most offscreen layers a frame holds, each the size drawn.
+    depth: u64,
+    composition: usize,
+}
+
+/// The animation's report, what it holds, and its normalized JSON.
+fn inspect(json: Value, format: Format) -> Result<(ProbeReport, Held, Value), ExtensionError> {
     let root = json
         .as_object()
         .ok_or_else(|| ExtensionError::Malformed("the animation is not an object".into()))?;
@@ -555,7 +565,11 @@ fn inspect(json: Value, format: Format) -> Result<(ProbeReport, u64, Value), Ext
     );
     check_canvas(width, height)?;
     let (normalized, sanitized) = normalize::normalize(json)?;
-    let normalize::Normalized { diagnostics, depth } = normalized;
+    let normalize::Normalized {
+        diagnostics,
+        depth,
+        held,
+    } = normalized;
     check_held(depth, width, height)?;
     Ok((
         ProbeReport {
@@ -574,7 +588,10 @@ fn inspect(json: Value, format: Format) -> Result<(ProbeReport, u64, Value), Ext
             color: None,
             diagnostics,
         },
-        depth,
+        Held {
+            depth,
+            composition: held,
+        },
         sanitized,
     ))
 }
@@ -662,7 +679,6 @@ fn short(name: &str) -> String {
 /// An open Lottie animation; PNG assets are decoded once at open.
 struct LottieSource {
     composition: Composition,
-    /// The normalized text velato parsed, standing for the size of the composition.
     composition_bytes: usize,
     /// Most offscreen layers a frame holds, each the size drawn.
     depth: u64,

@@ -91,8 +91,10 @@ pub const FONT_SIZE_FIT_STEPS: f32 = 8_192.0;
 #[serde(deny_unknown_fields)]
 pub struct TextStyle {
     /// The family, as the font's name table gives it (typographic family, else family), matched
-    /// ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts
-    /// in order; `None` uses the fallback order alone. Non-empty, at most
+    /// ASCII case-insensitively. Among the faces of the family, those that carry this name
+    /// themselves come first (`Foo Condensed` in the family `Foo`), then those nearest to the
+    /// normal width, then the style and the weight decide. Missing glyphs and unknown families fall
+    /// back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most
     /// [`MAX_FONT_FAMILY_BYTES`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,

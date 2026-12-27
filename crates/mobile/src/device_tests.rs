@@ -710,6 +710,25 @@ fn the_surface_table_source_digests_hash_as_pinned() {
 }
 
 #[test]
+fn a_hold_sample_starts_when_its_frame_is_shown_on_this_device() {
+    use crate::extract_cases::{Digest, case, request, settled, table};
+    let table = table();
+    let case = case(&table, "digest-source-h264-bt709-copy");
+    let mut asked = request(&table, &case);
+    let file = tests_dir().join("corpus/frame-rounding-2997-remux.mp4");
+    for path in asked.assets.values_mut() {
+        *path = file.to_string_lossy().into_owned();
+    }
+    let handle = cpu_engine()
+        .extract(asked, Arc::new(Digest::new(&case)))
+        .expect("started");
+    let sets: Value = serde_json::from_str(&settled(handle, 120).expect("extracts")).expect("json");
+    let times = sets[0]["times"].as_array().expect("times");
+    // The file rounds the times of its 29.97 fps frames to milliseconds: 0, 33, 67 and 100 ms.
+    assert_eq!(times[..4], [0, 3_899, 7_979, 11_939]);
+}
+
+#[test]
 fn a_cancel_during_a_source_extraction_aborts_it() {
     use crate::extract_cases::{Digest, case, request, settled, table};
     let table = table();
@@ -2227,11 +2246,15 @@ fn update_shortening_the_timeline(player: &crate::Player, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn a_lost_device_is_replaced_on_the_next_frame(player: &crate::Player, wait: Wait<'_>) {
+fn a_lost_device_is_replaced_on_the_next_frame(
+    player: &crate::Player,
+    wait: Wait<'_>,
+    lose_device: &dyn Fn(),
+) {
     player.seek(30_000);
     assert!(wait(10, &|| player.position_ticks() == 30_000));
     let presented = player.frames_presented();
-    player.lose_device();
+    lose_device();
     player.seek(60_000);
     assert!(wait(10, &|| player.position_ticks() == 60_000));
     player.seek(90_000);
@@ -3838,12 +3861,19 @@ mod reader_window {
         test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
     ) {
         let player = crate::Player::new(engine, request).expect("player");
+        player_on_window(&player, test);
+    }
+
+    fn player_on_window(
+        player: &Arc<crate::Player>,
+        test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
+    ) {
         let reader = WindowReader::new(64, 48);
-        if !attached(&player, &reader, 64, 48) {
+        if !attached(player, &reader, 64, 48) {
             return;
         }
         test(
-            &player,
+            player,
             &|seconds, done| wait_for(Some(&reader), seconds, done),
             &|| reader.latest_mean(),
         );
@@ -3975,11 +4005,25 @@ mod reader_window {
 
     #[test]
     fn a_lost_device_is_replaced_on_the_next_frame() {
-        on_window(
-            Alpha2::new(EngineConfig::default()),
-            super::video_request(120_000, None),
-            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
-        );
+        for submissions in 0..=4 {
+            let engine = Alpha2::new(EngineConfig::default());
+            let player =
+                crate::Player::new(engine, super::video_request(120_000, None)).expect("player");
+            player.lossy_devices().enable();
+            player_on_window(&player, |player, wait, _| {
+                let Some(switch) = player.lossy_devices().newest() else {
+                    alpha2_test_support::skip!(
+                        alpha2_test_support::Capability::Vulkan,
+                        "no Vulkan 1.2 device"
+                    );
+                    return;
+                };
+                super::a_lost_device_is_replaced_on_the_next_frame(player, wait, &|| {
+                    switch.lose_after_submissions(submissions);
+                });
+                assert_eq!(player.lossy_devices().count(), 2);
+            });
+        }
     }
 
     #[test]
@@ -4493,7 +4537,11 @@ mod metal_layer {
         on_layer(
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
-            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
+            |player, wait, _| {
+                super::a_lost_device_is_replaced_on_the_next_frame(player, wait, &|| {
+                    player.lose_device();
+                });
+            },
         );
     }
 
@@ -4799,12 +4847,13 @@ mod gpu_frames {
     };
     use alpha2_host_pipeline::export::{ExportRenderer, StreamSources, VideoSink, export_video};
     use alpha2_media::{CancelToken, EncodeError, PixelLayout, SourceId};
-    use alpha2_native_gpu::{AhbImporter, reopen_for_ahb_import};
+    use alpha2_native_gpu::{AhbImporter, open_for_ahb_import};
     use alpha2_render::Renderer;
     use alpha2_test_support::{Capability, skip};
     use alpha2_time::MediaTime;
 
     use super::tests_dir;
+    use crate::zero_copy::{DeviceRequest, GpuFrames};
 
     const CONVERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -4852,20 +4901,41 @@ mod gpu_frames {
     }
 
     fn importer() -> Option<(GpuContext, AhbImporter)> {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
+        let request = alpha2_gpu::ProductRequest::default();
+        let request = GpuContext::request_product_opened(&request, open_for_ahb_import);
+        let opened = match pollster::block_on(request) {
+            Ok(opened) => opened,
             Err(error) => {
                 skip!(Capability::AhbImport, "no GPU device: {error}");
                 return None;
             }
         };
-        match reopen_for_ahb_import(gpu) {
-            Ok(opened) => Some(opened),
-            Err((_, reason)) => {
-                skip!(Capability::AhbImport, "{reason}");
-                None
+        let Some(device) = opened.accepted else {
+            skip!(Capability::AhbImport, "{}", opened.refusals);
+            return None;
+        };
+        let importer = device
+            .importer(opened.context.clone())
+            .expect("an importer");
+        Some((opened.context, importer))
+    }
+
+    fn importing() -> Option<(GpuContext, GpuFrames)> {
+        let (gpu, frames) = match crate::zero_copy::open(&DeviceRequest::Product, true) {
+            Ok(opened) => opened,
+            Err(error) => {
+                skip!(Capability::AhbImport, "no GPU device: {error}");
+                return None;
             }
-        }
+        };
+        let Some(frames) = frames else {
+            skip!(
+                Capability::AhbImport,
+                "the GPU device does not import decoder buffers"
+            );
+            return None;
+        };
+        Some((gpu, frames))
     }
 
     /// Whether `name` decodes on the emulator's host-backed decoder, recorded as a skip. Those
@@ -4961,12 +5031,11 @@ mod gpu_frames {
         gpu.map_async(&buffer.slice(..), wgpu::MapMode::Read, |result| {
             result.expect("mapped");
         });
-        gpu.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })
-            .expect("readback finishes");
+        gpu.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .expect("readback finishes");
         let mapped = buffer.slice(..).get_mapped_range().expect("mapped range");
         let packed = mapped
             .chunks(padded)
@@ -5245,18 +5314,7 @@ mod gpu_frames {
 
     #[test]
     fn a_dropped_plane_lease_lets_its_decoder_buffer_go_without_another_import() {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                skip!(Capability::AhbImport, "no GPU device: {error}");
-                return;
-            }
-        };
-        let (gpu, Some(frames)) = crate::zero_copy::open(gpu, true) else {
-            skip!(
-                Capability::AhbImport,
-                "the GPU device does not import decoder buffers"
-            );
+        let Some((gpu, frames)) = importing() else {
             return;
         };
         let name = "h264-padded.mp4";
@@ -5298,12 +5356,11 @@ mod gpu_frames {
                     lease,
                 )
                 .unwrap_or_else(|error| panic!("frame {index}: {error}"));
-            gpu.device()
-                .poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(std::time::Duration::from_secs(10)),
-                })
-                .expect("the renderer's work finishes");
+            gpu.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .expect("the renderer's work finishes");
             drop(prepared);
         }
         drop(stream);
@@ -5323,18 +5380,7 @@ mod gpu_frames {
 
     #[test]
     fn rendered_frames_match_between_the_memory_and_gpu_paths() {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                skip!(Capability::AhbImport, "no GPU device: {error}");
-                return;
-            }
-        };
-        let (gpu, Some(frames)) = crate::zero_copy::open(gpu, true) else {
-            skip!(
-                Capability::AhbImport,
-                "the GPU device does not import decoder buffers"
-            );
+        let Some((gpu, frames)) = importing() else {
             return;
         };
         let mut renderer = Renderer::new(gpu);

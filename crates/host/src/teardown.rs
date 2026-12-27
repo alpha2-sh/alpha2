@@ -11,7 +11,8 @@ use std::thread;
 use std::time::Duration;
 
 use crate::config::configured_gpu_wait_timeout;
-use crate::host::Host;
+use crate::heartbeat::{self, Joined};
+use crate::host::{Host, HostDevice};
 
 /// Ends the process with `code` when the drop takes longer than [`configured_gpu_wait_timeout`].
 pub(crate) fn release(host: Option<Host>, code: u8) {
@@ -19,6 +20,24 @@ pub(crate) fn release(host: Option<Host>, code: u8) {
         return;
     };
     release_within(host, configured_gpu_wait_timeout(), code);
+}
+
+pub(crate) fn release_replaced(device: HostDevice) -> bool {
+    let deadline = configured_gpu_wait_timeout();
+    let Ok(release) = thread::Builder::new()
+        .name("alpha2 teardown".to_owned())
+        .spawn(move || drop(device))
+    else {
+        return true;
+    };
+    let failed = match heartbeat::join_or_leave(release, &[], deadline, Some(deadline)) {
+        Joined::Finished(()) => return true,
+        Joined::Panicked => "panicked".to_owned(),
+        Joined::Left => format!("took longer than {} ms", deadline.as_millis()),
+    };
+    heartbeat::mark_threads_abandoned();
+    alpha2_os::diagnostic!("alpha2-host: releasing the replaced GPU device {failed}; retiring");
+    false
 }
 
 fn release_within<T>(value: T, deadline: Duration, code: u8) {

@@ -15,6 +15,7 @@
 | `Alpha2HostileComposite.ttf`   | `8edcf3e6ce18795035b1b9e3fd20687b427a49d2f826460c939227537a799c32` | "A" a composite chain 24 deep naming each level twice (`font-hostile.py`) |
 | `Alpha2HostilePaint.ttf`       | `1f2610b9a2e25f382debb596da4b4c3d006b41b7a81661b908fe91c8b7d862c4` | "A" a COLR v1 painting of 255^4 paints over shared layers (`font-hostile.py`) |
 | `Alpha2HostileStrike.ttf`      | `4dd9b599b8b098c4ca213ad2960b0948d5e4ee6fb75341214a8c096bfe107595` | "A" a 20 ppem sbix strike of a 4096 x 4096 PNG (`font-hostile.py`)        |
+| `Alpha2HostileCharstring.otf`  | `0141da0cddf30ff570ad77fa051667739d78f23cf882a9a76cae0b7fc41ab8d3` | "A" CFF subroutines nested 10 deep, 100 calls each (`font-hostile.py`)    |
 | `Alpha2HostileCollection.ttc`  | `79d14f03ec708bba74b82a441116a7038c7c2282a6154a78b9d39976a3e29833` | 1,000 faces of one face with "A" (`font-hostile.py`)                      |
 
 The text golden (`tests/golden/text_raster.json`) registers them all in this order, the DejaVu fixture first, and pins exact layout metrics and a pixel hash for each case; `npm run test:wasm-parity` and the browser `text-raster-parity` page hold the wasm build to the same pins.

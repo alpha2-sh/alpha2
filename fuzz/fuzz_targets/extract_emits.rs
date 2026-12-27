@@ -101,6 +101,7 @@ impl Supplier for Frames {
         let (width, height) = delivered_size((32, 18), size);
         Ok(pts.map(|pts| SuppliedFrame {
             pts,
+            shown_from: pts,
             width,
             height,
             rgba: vec![128; (width * height * 4) as usize],

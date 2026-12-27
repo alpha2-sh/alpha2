@@ -159,7 +159,6 @@ fn polled_frame(
         .expect("the graph renders");
     renderer
         .gpu
-        .device()
         .poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(renderer.gpu_wait_timeout()),
@@ -322,7 +321,6 @@ fn a_frame_predicted_past_its_most_submissions_still_lowers_the_rate() {
         let result = renderer.execute_graph(&graph).expect("the graph renders");
         renderer
             .gpu
-            .device()
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(renderer.gpu_wait_timeout()),
@@ -1221,4 +1219,146 @@ fn a_wait_on_a_split_frame_finds_its_completions_late_only_before_the_ones_it_sa
         stamps[first_seen..].iter().all(|seen| *seen == Some(true)),
         "a completion delivered after one the wait saw was late: {stamps:?}"
     );
+}
+
+#[derive(Debug)]
+struct NotingLease {
+    clock: Arc<crate::submission_clock::SubmissionClock>,
+    given_back_after: Mutex<Vec<usize>>,
+    refused: AtomicUsize,
+}
+
+impl NotingLease {
+    fn new(renderer: &Renderer) -> Arc<Self> {
+        Arc::new(Self {
+            clock: Arc::clone(&renderer.submission_clock),
+            given_back_after: Mutex::default(),
+            refused: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl ExternalTextureLease for NotingLease {
+    fn retained_bytes(&self) -> u64 {
+        6
+    }
+
+    fn release_with_next_submission(&self) {
+        self.given_back_after
+            .lock()
+            .expect("the notes")
+            .push(self.clock.kept_effects().len());
+    }
+
+    fn submission_refused(&self) {
+        self.refused.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+fn draw_imported(
+    renderer: &Renderer,
+    side: u32,
+    lease: &Arc<NotingLease>,
+) -> Result<(), RenderError> {
+    let source = RenderSize::new(side, side).expect("size");
+    let texels = (side * side) as usize;
+    let (y, uv) = nv12_test_planes(
+        renderer,
+        side,
+        side,
+        &vec![90; texels],
+        &vec![128; texels / 2],
+    );
+    let y_view = y.create_view(&wgpu::TextureViewDescriptor::default());
+    let uv_view = uv.create_view(&wgpu::TextureViewDescriptor::default());
+    let (prepared, _) = renderer
+        .prepare_gpu_yuv_presented(
+            GpuVideoPlanes {
+                y: &y_view,
+                chroma: &uv_view,
+                v: None,
+                format: alpha2_media::YuvFormat::NV12,
+                size: source,
+                alpha: 1.0,
+                color: Some(ColorMetadata::default()),
+            },
+            SourcePresentation::identity(source),
+            ColorPolicy::RejectHdr,
+            Arc::clone(lease) as Arc<dyn ExternalTextureLease>,
+            None,
+        )
+        .expect("the NV12 source prepares");
+    let (texture, pending) = prepared.into_parts();
+    let pending = pending.expect("the conversion is pending");
+    let mut graph = RenderGraph::new(RenderSize::new(512, 512).expect("size"));
+    let input = graph.add_source(SourceView::from_wgpu(texture.view()));
+    let composite = graph
+        .add_composite(vec![GraphLayer {
+            source: input,
+            visual: visual([1.0, 1.0], 1.0),
+            blend_mode: BlendMode::Normal,
+        }])
+        .expect("source exists");
+    graph.set_output(composite).expect("output exists");
+    renderer.render_graph(&graph, &[&pending]).map(drop)
+}
+
+#[test]
+fn an_imported_picture_is_released_by_the_last_submission_that_samples_it() {
+    let _lock = gpu_test_lock();
+    let gpu = own_device();
+    let renderer = Renderer::new(gpu.clone());
+    let draw = || {
+        let lease = NotingLease::new(&renderer);
+        draw_imported(&renderer, 2048, &lease).expect("the frame renders");
+        let frame = renderer.take_frame_submissions().expect("a frame");
+        assert_eq!(lease.refused.load(Ordering::Acquire), 0);
+        let given_back = lease.given_back_after.lock().expect("the notes");
+        let made = renderer.submission_clock.kept_effects().len();
+        let later = given_back.iter().map(|before| made - before - 1);
+        (frame, later.collect::<Vec<_>>())
+    };
+    let (whole, later) = with_watchdog(UNSPLIT_WATCHDOG_MS, draw);
+    assert_eq!((whole.submissions, later), (1, vec![0]));
+    let (split, _, later) = planned_at(&gpu, &renderer, 8.0, draw);
+    assert!(split.submissions >= 8, "{split:?}");
+    assert_eq!(later, [0], "{split:?}");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_refused_submission_is_told_to_its_leases_and_fails_the_frame_at_once() {
+    const VK_ERROR_OUT_OF_DEVICE_MEMORY: i32 = -2;
+    let _lock = gpu_test_lock();
+    let adapters = pollster::block_on(GpuContext::adapters_by_preference_on(
+        wgpu::Backends::VULKAN,
+    ));
+    let opened = adapters
+        .into_iter()
+        .find_map(|(_, adapter)| alpha2_gpu::lossy::lossy_vulkan(adapter));
+    let Some((gpu, switch)) = alpha2_test_support::available!(
+        alpha2_test_support::Capability::Vulkan,
+        opened.ok_or("no Vulkan 1.2 device")
+    ) else {
+        return;
+    };
+    gpu.set_diagnostic_handler(|_| ());
+    let renderer = Renderer::new(gpu.clone());
+    let lease = NotingLease::new(&renderer);
+    draw_imported(&renderer, 64, &lease).expect("the frame renders");
+    assert_eq!(lease.refused.load(Ordering::Acquire), 0);
+
+    switch.refuse_next_submission(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    let lease = NotingLease::new(&renderer);
+    let started = std::time::Instant::now();
+    let error = draw_imported(&renderer, 64, &lease).expect_err("the driver refused the frame");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(error, RenderError::GpuDeviceLost);
+    assert_eq!(
+        lease.given_back_after.lock().expect("the notes").len(),
+        1,
+        "{lease:?}"
+    );
+    assert_eq!(lease.refused.load(Ordering::Acquire), 1);
+    assert_eq!(renderer.gpu_lost(), Some(RenderError::GpuDeviceLost));
 }

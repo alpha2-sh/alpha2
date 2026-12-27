@@ -11,12 +11,12 @@ use super::pixels::{luma8_from_rgba8, luma8_into};
 use crate::AudioTap;
 use alpha2_media::SourceId;
 use alpha2_model::{
-    AudioNodeRef, DataAnchor, DataInterval, DataKind, DataSamples, DataSet, DataSetId, DataValues,
-    DataWord, MadeBy, MediaKind, Project,
+    AudioNodeRef, DataAnchor, DataInterpolation, DataInterval, DataKind, DataSamples, DataSet,
+    DataSetId, DataValues, DataWord, MadeBy, MediaKind, Project,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 /// Where a source frame is asked for, relative to what the pass has seen.
@@ -91,6 +91,10 @@ pub enum Need {
 pub struct SuppliedFrame {
     /// The frame's presentation time on the input's clock.
     pub pts: MediaTime,
+    /// The first time a player shows the frame at, `pts` or earlier: a source's frame is shown
+    /// from [`alpha2_time::presentation_slack`] before its rounded `pts`. A `hold` value emitted
+    /// at `pts` starts here.
+    pub shown_from: MediaTime,
     /// Width in pixels.
     pub width: u32,
     /// Height in pixels.
@@ -590,7 +594,7 @@ pub(crate) struct InputStepper {
     progress: Vec<PassProgress>,
     delivered: Option<MediaTime>,
     delivered_audio: Option<(i64, i64, u32)>,
-    delivered_pts: HashSet<MediaTime>,
+    shown_from: HashMap<MediaTime, MediaTime>,
     delivered_audio_channels: Option<u32>,
 }
 
@@ -923,7 +927,7 @@ impl InputStepper {
             phase: Phase::BeforePass(0),
             delivered: None,
             delivered_audio: None,
-            delivered_pts: HashSet::new(),
+            shown_from: HashMap::new(),
             delivered_audio_channels: None,
         };
         stepper.progress = (0..stepper.passes.len())
@@ -1016,8 +1020,8 @@ impl InputStepper {
         self.delivered_audio
     }
 
-    pub(crate) const fn delivered_pts(&self) -> &HashSet<MediaTime> {
-        &self.delivered_pts
+    pub(crate) fn delivered_frame(&self, pts: MediaTime) -> bool {
+        self.shown_from.contains_key(&pts)
     }
 
     pub(crate) const fn delivered_audio_channels(&self) -> Option<u32> {
@@ -1304,6 +1308,11 @@ impl InputStepper {
                 "the frame is not the asked time".to_owned(),
             ));
         }
+        if frame.shown_from > frame.pts {
+            return Err(SessionError::UnexpectedSupply(
+                "the frame is shown only after its own time".to_owned(),
+            ));
+        }
         let Pass { direction, .. } = self.passes[cursor.pass];
         if let Some(FrameFrom::After(previous)) = from {
             let ordered = match direction {
@@ -1325,7 +1334,7 @@ impl InputStepper {
             return Ok(());
         }
         self.delivered = Some(frame.pts);
-        self.delivered_pts.insert(frame.pts);
+        self.shown_from.insert(frame.pts, frame.shown_from);
         let bytes = match (placement, format) {
             (Placement::Placed, _) => Vec::new(),
             (Placement::Into(buffer), VideoFormat::Rgba8) => {
@@ -1738,7 +1747,7 @@ impl ExtractSession {
                         }
                     }
                 }
-                let inside = (range.contains(*time) || self.stepper.delivered_pts().contains(time))
+                let inside = (range.contains(*time) || self.stepper.delivered_frame(*time))
                     && time.ticks() >= 0;
                 if !inside {
                     return Err("the time is outside the range".to_owned());
@@ -1831,7 +1840,7 @@ impl ExtractSession {
                 .cloned()
                 .ok_or_else(|| SessionError::InvalidResult(format!("undeclared output {name}")))?;
             let gathered = self.gathered.remove(name).unwrap_or_default();
-            let values = Self::values_of(&output, id, gathered)?;
+            let values = self.values_of(&output, id, gathered)?;
             let set = DataSet {
                 id: id.clone(),
                 anchor: self.anchor.clone(),
@@ -1847,7 +1856,18 @@ impl ExtractSession {
         Ok(sets)
     }
 
+    fn hold_starts(&self, samples: &mut [(MediaTime, Vec<Option<f32>>)]) {
+        let mut earliest = MediaTime::ZERO;
+        for (time, _) in samples {
+            if let Some(shown_from) = self.stepper.shown_from.get(time) {
+                *time = (*shown_from).max(earliest);
+            }
+            earliest = MediaTime(time.ticks().saturating_add(1));
+        }
+    }
+
     fn values_of(
+        &self,
         output: &DataOutputSpec,
         id: &DataSetId,
         mut gathered: Gathered,
@@ -1866,8 +1886,12 @@ impl ExtractSession {
                         pair[0].0.ticks()
                     )));
                 }
+                let interpolation = output.interpolation.unwrap_or_default();
+                if interpolation == DataInterpolation::Hold {
+                    self.hold_starts(&mut gathered.samples);
+                }
                 let samples = DataSamples {
-                    interpolation: output.interpolation.unwrap_or_default(),
+                    interpolation,
                     channels: output.channels.clone(),
                     times: gathered.samples.iter().map(|(time, _)| *time).collect(),
                     values: gathered

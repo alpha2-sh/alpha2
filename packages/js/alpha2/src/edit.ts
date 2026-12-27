@@ -9,18 +9,20 @@
  *   timeline-anchored data sets, reporting changes in `timeline`.
  */
 
-import type {
-  Clip,
-  Extrapolation,
-  ClipComposition,
-  ClipTransition,
-  Composition,
-  Project,
-  TimeRange,
-  Track,
+import {
+  MAX_ID_BYTES,
+  type Clip,
+  type Extrapolation,
+  type ClipComposition,
+  type ClipTransition,
+  type Composition,
+  type Project,
+  type TimeRange,
+  type Track,
 } from "./generated/project-schema.js";
 import { MAX_GAIN, MAX_KEYFRAMES, validateProject } from "./project.js";
 import { projectEnd } from "./project/extent.js";
+import { exceedsBytes, utf8Bytes } from "./project/primitives.js";
 import { withEffectParams } from "./project/audio.js";
 import {
   dataReferences,
@@ -1389,7 +1391,7 @@ function extensionRoom(
   if (available <= 0) return 0;
   const length = BigInt(timeline.end - timeline.start);
   const span = BigInt(source.end - source.start);
-  if (readsStart) return Number((BigInt(available) * length) / span);
+  if (!readsStart) return Number((BigInt(available) * length) / span);
   return Number(((BigInt(available) + 1n) * length - 1n) / span);
 }
 
@@ -1785,6 +1787,18 @@ function stretched(elapsed: number, source: number, timeline: number): number {
   return Number(numerator % denominator < 0n ? quotient - 1n : quotient);
 }
 
+function stretchedUp(
+  elapsed: number,
+  source: number,
+  timeline: number,
+): number {
+  return 0 - stretched(-elapsed, source, timeline);
+}
+
+function sourceSpan(start: number, end: number): TimeRange {
+  return { start: Math.min(start, end - 1), end };
+}
+
 function timeCurveWithin(
   clip: Clip,
   start: number,
@@ -1826,19 +1840,19 @@ function splitSource(
   const map = clip.time_map ?? { type: "forward" };
   switch (map.type) {
     case "forward": {
-      const cut = source.start + stretched(elapsed, sourceLength, length);
+      const cut = source.start + stretchedUp(elapsed, sourceLength, length);
       return {
-        left: { start: source.start, end: cut },
-        right: { start: cut, end: source.end },
+        left: sourceSpan(source.start, cut),
+        right: sourceSpan(cut, source.end),
       };
     }
     case "reverse": {
       // The left half plays the end of the source.
       const cut =
-        source.start + stretched(length - elapsed, sourceLength, length);
+        source.start + stretchedUp(length - elapsed, sourceLength, length);
       return {
-        left: { start: cut, end: source.end },
-        right: { start: source.start, end: cut },
+        left: sourceSpan(cut, source.end),
+        right: sourceSpan(source.start, cut),
       };
     }
     case "freeze":
@@ -1920,20 +1934,42 @@ function trimmedClip(
   };
 }
 
-/** Advances a composition offset by `delta * scale`, rounded down as the engine does. */
+/** Advances a composition offset by `delta * scale`, rounded up as the engine does. */
 function advance(reference: ClipComposition, delta: number): ClipComposition {
   if (delta === 0) return reference;
   const scale = reference.scale ?? { num: 1, den: 1 };
   const offset =
-    (reference.offset ?? 0) + stretched(delta, scale.num, scale.den);
+    (reference.offset ?? 0) + stretchedUp(delta, scale.num, scale.den);
   return { ...reference, offset };
+}
+
+function cutToBytes(id: string, maximum: number): string {
+  if (!exceedsBytes(id, maximum)) return id;
+  let end = 0;
+  let bytes = 0;
+  for (const character of id) {
+    bytes += utf8Bytes(character);
+    if (bytes > maximum) break;
+    end += character.length;
+  }
+  return id.slice(0, end);
+}
+
+function copyId(root: string, clipId: string, copy: number): string {
+  const suffix = copy === 1 ? "" : `~${copy}`;
+  const room = MAX_ID_BYTES - 1 - suffix.length;
+  const clip = cutToBytes(
+    clipId,
+    Math.max(room - utf8Bytes(root), Math.ceil(room / 2)),
+  );
+  return `${cutToBytes(root, room - utf8Bytes(clip))}~${clip}${suffix}`;
 }
 
 /**
  * Copies composition `id` and every group definition it draws (recursively) so clip `clipId` can
  * be edited independently. Copies take the first free id of `<root>~<clipId>`, `<root>~<clipId>~2`
  * and so on, where `<root>` is the original's id up to its first `~` after the first character, so
- * repeated splits do not grow ids. Composition sources stay shared. `from` supplies the
+ * repeated splits do not grow ids; both parts are shortened where the copy's id would not fit. Composition sources stay shared. `from` supplies the
  * compositions to copy (default: the project's), for pasting a clip whose composition was removed.
  * Returns the copy's id and a map from original to copy ids.
  */
@@ -1959,8 +1995,8 @@ export function copyComposition(
     if (copies.has(original) || !originals.has(original)) continue;
     const cut = original.indexOf("~", 1);
     const root = cut < 0 ? original : original.slice(0, cut);
-    let copy = `${root}~${clipId}`;
-    for (let n = 2; taken.has(copy); n += 1) copy = `${root}~${clipId}~${n}`;
+    let copy = copyId(root, clipId, 1);
+    for (let n = 2; taken.has(copy); n += 1) copy = copyId(root, clipId, n);
     taken.add(copy);
     copies.set(original, copy);
     for (const node of originals.get(original)!.nodes ?? []) {
@@ -2008,16 +2044,13 @@ function trimmedSource(
   const sourceLength = source.end - source.start;
   const map = clip.time_map ?? { type: "forward" };
   const at = (elapsed: number) =>
-    source.start + stretched(elapsed, sourceLength, length);
+    source.start + stretchedUp(elapsed, sourceLength, length);
   switch (map.type) {
     case "forward":
-      return {
-        start: at(start - timeline.start),
-        end: at(end - timeline.start),
-      };
+      return sourceSpan(at(start - timeline.start), at(end - timeline.start));
     case "reverse":
       // Reversed: the timeline end plays the source start.
-      return { start: at(timeline.end - end), end: at(timeline.end - start) };
+      return sourceSpan(at(timeline.end - end), at(timeline.end - start));
     case "freeze":
     case "curve":
       return source;

@@ -2,10 +2,11 @@
 //! recorded as the `videotoolbox-encode` capability.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use alpha2_media::{BitrateMode, DecodeEvent, Decoder, VideoRateControl};
 use alpha2_native_gpu::SharedMetalContext;
+use alpha2_test_support::{ScratchDir, scratch_dir};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
 
 use super::super::{HardwareEncodeDevice, HardwareEncodeOpenError, HardwareEncodeRequest};
@@ -38,12 +39,8 @@ fn device() -> Option<(SharedMetalContext, HardwareEncodeDevice)> {
     )
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let directory =
-        std::env::temp_dir().join(format!("alpha2-videotoolbox-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("scratch directory");
-    directory
+fn scratch(name: &str) -> ScratchDir {
+    scratch_dir(&format!("videotoolbox-{name}"))
 }
 
 fn request(output: &OutputTarget, rate_control: VideoRateControl) -> HardwareEncodeRequest<'_> {
@@ -204,7 +201,6 @@ fn without_a_constant_bit_rate_cbr_is_not_claimed_and_its_refusal_says_why() {
     };
     assert!(reason.contains("macOS 13"), "{reason}");
     assert!(!output.exists());
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -243,7 +239,6 @@ fn a_session_encodes_what_the_renderer_drew_into_its_surfaces() {
             "frame {index}: drew {luma}, decoded a mean of {mean}"
         );
     }
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -285,7 +280,6 @@ fn a_surface_is_encoded_only_by_its_own_session_and_only_once_packed() {
         .map(|entry| entry.expect("entry").file_name())
         .collect::<Vec<_>>();
     assert!(left.is_empty(), "left behind: {left:?}");
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -308,5 +302,4 @@ fn a_quality_level_runs_as_videotoolbox_quality() {
         "{selection:?}"
     );
     assert_eq!(selection.quantizer_refused, None);
-    let _ = std::fs::remove_dir_all(directory);
 }

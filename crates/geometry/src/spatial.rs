@@ -79,75 +79,114 @@ fn direction_at(curve: &CubicBez, t: f64) -> Vec2 {
         .map_or(Vec2::ZERO, |(leg, length)| leg / length)
 }
 
-/// The point `fraction` of the arc length along `segments`, which join end to end, and the
-/// path's unit direction there. `fraction` is taken modulo 1 when `closed`, else clamped to
-/// `0..=1`. A path of no length gives its first point and no direction (zero).
+/// Segments that join end to end, with their arc lengths measured once for many reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathMeasure {
+    segments: Vec<PathSeg>,
+    closed: bool,
+    lengths: Vec<f64>,
+    total: f64,
+    tolerance: f64,
+}
+
+impl PathMeasure {
+    /// Measures `segments`, a loop when `closed`.
+    #[must_use]
+    pub fn new(segments: Vec<PathSeg>, closed: bool) -> Self {
+        let scale: f64 = segments
+            .iter()
+            .map(|segment| arclen::gauss(segment, 0.0, 1.0))
+            .sum();
+        let tolerance = 1e-7 * scale;
+        let lengths: Vec<f64> = segments
+            .iter()
+            .map(|segment| arclen::length_within(segment, 0.0, 1.0, tolerance))
+            .collect();
+        Self {
+            segments,
+            closed,
+            total: lengths.iter().sum(),
+            lengths,
+            tolerance,
+        }
+    }
+
+    /// The segments measured.
+    #[must_use]
+    pub fn segments(&self) -> &[PathSeg] {
+        &self.segments
+    }
+
+    /// Whether the path is a loop.
+    #[must_use]
+    pub const fn closed(&self) -> bool {
+        self.closed
+    }
+
+    fn has_length(&self) -> bool {
+        self.total.partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater)
+    }
+
+    /// The point `fraction` of the arc length along the path, and the path's unit direction
+    /// there. `fraction` is taken modulo 1 when closed, else clamped to `0..=1`. A path of no
+    /// length gives its first point and no direction (zero).
+    #[must_use]
+    pub fn at(&self, fraction: f64) -> (Point, Vec2) {
+        let Some(first) = self.segments.first() else {
+            return (Point::ZERO, Vec2::ZERO);
+        };
+        let start = kurbo::ParamCurve::eval(first, 0.0);
+        if !self.has_length() || !fraction.is_finite() {
+            return (start, Vec2::ZERO);
+        }
+        let fraction = if self.closed {
+            fraction.rem_euclid(1.0)
+        } else {
+            fraction.clamp(0.0, 1.0)
+        };
+        let mut target = fraction * self.total;
+        let last = self
+            .lengths
+            .iter()
+            .rposition(|length| *length > 0.0)
+            .unwrap_or(0);
+        for (index, (segment, length)) in self.segments.iter().zip(&self.lengths).enumerate() {
+            if *length <= 0.0 || (target > *length && index < last) {
+                target -= *length;
+                continue;
+            }
+            let t = arclen::parameter_within(segment, target.min(*length), *length, self.tolerance);
+            let cubic = segment.to_cubic();
+            return (arclen::point_at(segment, t), direction_at(&cubic, t));
+        }
+        (start, Vec2::ZERO)
+    }
+
+    /// Where each segment starts and where the last ends, as fractions of the arc length
+    /// [`Self::at`] measures: one more value than segments, from 0 to 1. Empty for a path of no
+    /// length.
+    #[must_use]
+    pub fn segment_fractions(&self) -> Vec<f64> {
+        if !self.has_length() {
+            return Vec::new();
+        }
+        let mut travelled = 0.0;
+        let mut fractions = vec![0.0];
+        for length in &self.lengths {
+            travelled += length;
+            fractions.push((travelled / self.total).min(1.0));
+        }
+        if let Some(last) = fractions.last_mut() {
+            *last = 1.0;
+        }
+        fractions
+    }
+}
+
+/// [`PathMeasure::at`] of `segments` measured for this one read.
 #[must_use]
 pub fn along_path(segments: &[PathSeg], closed: bool, fraction: f64) -> (Point, Vec2) {
-    let Some(first) = segments.first() else {
-        return (Point::ZERO, Vec2::ZERO);
-    };
-    let start = kurbo::ParamCurve::eval(first, 0.0);
-    let (lengths, tolerance) = path_lengths(segments);
-    let total: f64 = lengths.iter().sum();
-    if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !fraction.is_finite() {
-        return (start, Vec2::ZERO);
-    }
-    let fraction = if closed {
-        fraction.rem_euclid(1.0)
-    } else {
-        fraction.clamp(0.0, 1.0)
-    };
-    let mut target = fraction * total;
-    let last = lengths
-        .iter()
-        .rposition(|length| *length > 0.0)
-        .unwrap_or(0);
-    for (index, (segment, length)) in segments.iter().zip(&lengths).enumerate() {
-        if *length <= 0.0 || (target > *length && index < last) {
-            target -= *length;
-            continue;
-        }
-        let t = arclen::parameter_within(segment, target.min(*length), *length, tolerance);
-        let cubic = segment.to_cubic();
-        return (arclen::point_at(segment, t), direction_at(&cubic, t));
-    }
-    (start, Vec2::ZERO)
-}
-
-fn path_lengths(segments: &[PathSeg]) -> (Vec<f64>, f64) {
-    let scale: f64 = segments
-        .iter()
-        .map(|segment| arclen::gauss(segment, 0.0, 1.0))
-        .sum();
-    let tolerance = 1e-7 * scale;
-    let lengths = segments
-        .iter()
-        .map(|segment| arclen::length_within(segment, 0.0, 1.0, tolerance))
-        .collect();
-    (lengths, tolerance)
-}
-
-/// Where each of `segments`, which join end to end, starts and where the last ends, as fractions
-/// of the arc length [`along_path`] measures: one more value than segments, from 0 to 1. Empty
-/// for a path of no length.
-#[must_use]
-pub fn segment_fractions(segments: &[PathSeg]) -> Vec<f64> {
-    let (lengths, _) = path_lengths(segments);
-    let total: f64 = lengths.iter().sum();
-    if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return Vec::new();
-    }
-    let mut travelled = 0.0;
-    let mut fractions = vec![0.0];
-    for length in &lengths {
-        travelled += length;
-        fractions.push((travelled / total).min(1.0));
-    }
-    if let Some(last) = fractions.last_mut() {
-        *last = 1.0;
-    }
-    fractions
+    PathMeasure::new(segments.to_vec(), closed).at(fraction)
 }
 
 /// The two halves of a spatial segment cut at one point.

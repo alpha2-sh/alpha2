@@ -12,11 +12,13 @@ pub mod edit;
 mod error;
 mod evaluate;
 mod frame;
+mod held_bytes;
 mod index;
 mod interval_tree;
 mod keyed;
 mod knots;
 mod layout;
+mod path_measures;
 mod reduction;
 #[cfg(test)]
 mod reduction_tests;

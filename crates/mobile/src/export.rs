@@ -37,7 +37,7 @@ use crate::export_audio;
 use crate::export_options;
 use crate::platform::ExportJob;
 use crate::session::{ExportOutcome, ExportProgressEvent, RendererMode, VideoFrameMode};
-use crate::zero_copy::GpuFrames;
+use crate::zero_copy::{DeviceRequest, GpuFrames};
 
 /// A platform's codec factories.
 pub(crate) struct MediaBackends {
@@ -161,7 +161,7 @@ pub(crate) fn text_textures(
     for font in fonts {
         for family in &font.families {
             texts
-                .add_font(family.clone(), Arc::clone(&font.bytes), font.face_index)
+                .add_checked_font(font.face.with_family(family.clone()))
                 .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         }
     }
@@ -188,9 +188,9 @@ impl Drawing {
         if mode == RendererMode::Cpu {
             return Ok(cpu(None));
         }
-        match pollster::block_on(alpha2_gpu::GpuContext::request_product()) {
-            Ok(gpu) => {
-                let (gpu, frames) = crate::zero_copy::open(gpu, frames == VideoFrameMode::Auto);
+        let import = frames == VideoFrameMode::Auto;
+        match crate::zero_copy::open(&DeviceRequest::Product, import) {
+            Ok((gpu, frames)) => {
                 let log = log.cloned();
                 gpu.set_diagnostic_handler(move |diagnostic| {
                     alpha2_os::diagnostic!("alpha2 export: GPU: {diagnostic}");
@@ -203,7 +203,7 @@ impl Drawing {
                 renderer.register_builtins().map_err(|diagnostics| {
                     failed(
                         "INTERNAL",
-                        format!("built-in effects failed to compile: {diagnostics:?}"),
+                        format!("built-in effects failed to compile: {diagnostics}"),
                     )
                 })?;
                 Ok(Self::Gpu(Box::new(renderer), frames))
@@ -281,7 +281,7 @@ impl Drawing {
 
     pub(crate) fn gpu_lost(&self) -> bool {
         match self {
-            Self::Gpu(renderer, _) => renderer.gpu_lost().is_some(),
+            Self::Gpu(renderer, _) => renderer.poll_gpu_lost().is_some(),
             Self::Cpu(..) => false,
         }
     }
@@ -729,7 +729,10 @@ pub(crate) fn files_of(
                 (id.clone(), paths)
             })
             .collect(),
-        fonts: fonts.iter().map(|font| Arc::clone(&font.bytes)).collect(),
+        fonts: fonts
+            .iter()
+            .map(|font| Arc::clone(&font.face.font().bytes))
+            .collect(),
         resources: resources
             .iter()
             .map(|(id, files)| {
@@ -1555,6 +1558,39 @@ mod tests {
             "{outcome:?}"
         );
         assert!(!written);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn an_export_whose_device_is_lost_says_so() {
+        for submissions in [1, 5] {
+            let devices = crate::lossy::LossyDevices::default();
+            devices.lose_next_after(submissions);
+            let export = || {
+                export_generated(
+                    &format!("lost-{submissions}"),
+                    "alpha2.generator.grid",
+                    None,
+                    crate::RendererMode::Gpu,
+                )
+            };
+            let Some((outcome, written)) = on_a_gpu(devices.during(export)) else {
+                return;
+            };
+            if devices.count() == 0 {
+                alpha2_test_support::skip!(
+                    alpha2_test_support::Capability::Vulkan,
+                    "no Vulkan 1.2 device"
+                );
+                return;
+            }
+            assert!(
+                matches!(&outcome, Err(Alpha2Error::Failed { code, .. })
+                    if code == "GPU_DEVICE_LOST"),
+                "lost after {submissions} submissions: {outcome:?}"
+            );
+            assert!(!written);
+        }
     }
 
     #[test]

@@ -35,6 +35,7 @@ import {
   videoDecodeRefusal,
   videoTrackFacts,
 } from "./mediabunny.js";
+import { trackPresentationSlack } from "./mediabunny/shared.js";
 import type {
   TimelineAudio,
   TimelineFrame,
@@ -55,6 +56,7 @@ export class SourceFrames {
   readonly #chromaSiting: ChromaSiting;
   readonly #streamColor: VideoColorSpaceInit;
   readonly #sampleAspect: SampleAspect | undefined;
+  readonly #slack: bigint;
   #sink: VideoSampleSink;
   #acceleration: ExtractSourceDecode["hardwareAcceleration"];
   #softwareRefusal: string | undefined;
@@ -71,6 +73,7 @@ export class SourceFrames {
     chromaSiting: ChromaSiting,
     streamColor: VideoColorSpaceInit,
     sampleAspect: SampleAspect | undefined,
+    slack: bigint,
   ) {
     this.#id = id;
     this.#input = input;
@@ -85,6 +88,7 @@ export class SourceFrames {
     this.#chromaSiting = chromaSiting;
     this.#streamColor = streamColor;
     this.#sampleAspect = sampleAspect;
+    this.#slack = slack;
   }
 
   static async open(
@@ -132,6 +136,7 @@ export class SourceFrames {
         await streamChromaSiting(track, packets),
         await track.getColorSpace(),
         await streamSampleAspect(track, packets),
+        await trackPresentationSlack(track, packets),
       );
     } catch (error) {
       input.dispose();
@@ -259,6 +264,7 @@ export class SourceFrames {
     this.#frameFormat ??= planes.format;
     session.supplyYuvFrame(
       microsecondsToTicks(planes.physicalTimeMicroseconds),
+      this.#slack,
       planes.format,
       planes.codedWidth,
       planes.codedHeight,

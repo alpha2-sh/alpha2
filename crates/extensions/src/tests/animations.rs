@@ -364,3 +364,27 @@ fn a_lossy_animated_webp_matches_libwebp_frame_for_frame() {
         assert_eq!(wrong, 0, "frame {index}: {wrong} pixels differ");
     }
 }
+
+#[cfg(feature = "animated-image")]
+#[test]
+fn a_webp_frame_larger_than_it_declares_is_refused() {
+    let mut file = bytes("lossy.webp").to_vec();
+    let picture = file
+        .windows(4)
+        .position(|kind| kind == b"VP8 ")
+        .expect("a lossy frame")
+        + 8;
+    // RFC 6386 9.1: the size follows the 3-byte frame tag and the 3-byte start code.
+    file[picture + 6..picture + 8].copy_from_slice(&16_000_u16.to_le_bytes());
+    file[picture + 8..picture + 10].copy_from_slice(&16_000_u16.to_le_bytes());
+    let opened = Registry::with_defaults().open(
+        &ProviderSource::AnimatedImage,
+        Some(file.into()),
+        Arc::new(NoResources),
+    );
+    assert!(
+        matches!(&opened, Err(ExtensionError::Malformed(says)) if says.contains("its picture is 16000x16000")),
+        "{:?}",
+        opened.err()
+    );
+}

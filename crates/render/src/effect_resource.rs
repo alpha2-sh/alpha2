@@ -266,14 +266,12 @@ impl Renderer {
         ] {
             metadata_bytes.extend_from_slice(&value.to_le_bytes());
         }
-        let metadata = self
-            .gpu
-            .device()
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&format!("alpha2 LUT metadata {id}")),
-                contents: &metadata_bytes,
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+        let metadata = crate::pool::buffer_with_contents(
+            self.gpu.device(),
+            &format!("alpha2 LUT metadata {id}"),
+            &metadata_bytes,
+            wgpu::BufferUsages::UNIFORM,
+        );
         let bind_groups = &self.retirement.bind_groups;
         bind_groups.adopt_texture(&texture);
         bind_groups.adopt_buffer(&metadata);

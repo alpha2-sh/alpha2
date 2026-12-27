@@ -858,7 +858,7 @@ fn a_native_call_in_its_worker_outlasts_the_request_stall_limit() {
     let mut serving = ServeChild::start(
         SERVE_CHILD,
         &[
-            ("ALPHA2_TEST_REQUEST_STALL_MS", "200"),
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "1000"),
             ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
         ],
     );

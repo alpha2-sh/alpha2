@@ -5,28 +5,29 @@
 //!
 //! usvg and resvg do not bound their own work, so costs are counted first and an over-budget
 //! document is refused: nesting depth ([`markup`], [`MAX_NESTING`]), conversion steps
-//! ([`document`], [`MAX_READING`]), path points and gradient stops held
+//! ([`document`], [`MAX_READING`]), the elements, points, stops and lists held
 //! ([`MAX_CONVERTED_BYTES`]), total SVG text including nested images
 //! ([`MAX_SVG_DOCUMENT_BYTES`]), and drawing cost at each render size ([`render_cost`]).
 
 mod document;
 mod markup;
+mod names;
 mod path_data;
+mod rasters;
 mod render_cost;
+mod styles;
 
 #[cfg(test)]
 pub(crate) use document::REFERENCE_LEVELS;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use alpha2_time::MediaTime;
 use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg::{
-    self, FontResolver, ImageHrefResolver, ImageKind, Node, Options, Tree, roxmltree,
-};
+use resvg::usvg::{self, FontResolver, ImageHrefResolver, ImageKind, Options, Tree, roxmltree};
 
 #[cfg(feature = "pdf")]
 use alpha2_model::Rgba;
@@ -37,9 +38,13 @@ use crate::api::{
     VisualFrame, VisualProvider, VisualSource,
 };
 use crate::budget::{
-    MAX_SOURCE_IMAGE_BYTES, MAX_SOURCE_IMAGE_PIXELS, check_canvas, check_document_size,
-    check_image_pixels,
+    MAX_CANVAS_SIDE, MAX_IMAGE_PIXELS, MAX_SOURCE_IMAGE_BYTES, MAX_SOURCE_IMAGE_PIXELS,
+    check_canvas, check_document_size, check_image_pixels,
 };
+
+#[cfg(feature = "pdf")]
+pub(crate) use rasters::jpeg_size;
+use rasters::{Raster, Rasters};
 
 /// Reads static SVG documents.
 pub struct SvgProvider;
@@ -63,7 +68,7 @@ impl VisualProvider for SvgProvider {
                         MAX_SOURCE_IMAGE_BYTES,
                     )
                 })
-                .map(|(_, report)| report),
+                .map(|(_, _, report, _)| report),
         )
     }
 
@@ -109,9 +114,8 @@ pub(crate) fn open_document_within(
     text: usize,
     images: u64,
 ) -> Result<SvgSource, ExtensionError> {
-    let (tree, report) = parse(bytes, resolver, text, images)?;
+    let (tree, rasters, report, held) = parse(bytes, resolver, text, images)?;
     let size = tree.size();
-    let images = held_image_bytes(tree.root(), &mut HashSet::new());
     Ok(SvgSource {
         view: (0.0, 0.0, size.width(), size.height()),
         scale: 1.0,
@@ -119,7 +123,8 @@ pub(crate) fn open_document_within(
         report,
         background: None,
         opacity: u8::MAX,
-        images,
+        rasters,
+        held,
         last: None,
     })
 }
@@ -194,8 +199,8 @@ pub(crate) const MAX_NESTING: usize = 256;
 /// ancestry walks at about 18 ns each). About a second natively.
 pub(crate) const MAX_READING: u64 = 1 << 27;
 
-/// Most bytes of path points and gradient stops usvg's trees for one SVG and its nested images
-/// may hold, each `<use>` copy and each path's copy of a gradient counted.
+/// Most bytes of elements, points, stops and lists usvg's trees for one SVG and its nested images
+/// may hold, every copy counted.
 pub(crate) const MAX_CONVERTED_BYTES: u64 = 256 << 20;
 
 /// Most XML nodes one SVG parses to, entities expanded. Text runs, comments, and processing
@@ -362,7 +367,7 @@ fn parse(
     resolver: &dyn ResourceResolver,
     text: usize,
     images: u64,
-) -> Result<(Tree, ProbeReport), ExtensionError> {
+) -> Result<(Tree, Rasters, ProbeReport, usize), ExtensionError> {
     let registered_fonts = resolver.fonts();
     let missing_fonts = Mutex::new(Vec::<String>::new());
     let image_reports = Mutex::new(Vec::<Diagnostic>::new());
@@ -382,8 +387,15 @@ fn parse(
     let tree = tree?;
     let size = tree.size().to_int_size();
     check_canvas(size.width(), size.height())?;
-    check_image_pixels(image_pixels(tree.root()))?;
-    render_cost::check(&tree, Transform::default(), size.width(), size.height())?;
+    let rasters = Rasters::of(tree.root());
+    check_image_pixels(rasters.drawn_pixels(tree.root()))?;
+    render_cost::check(
+        &tree,
+        &rasters,
+        Transform::default(),
+        size.width(),
+        size.height(),
+    )?;
     let mut diagnostics = Vec::new();
     let missing_fonts = missing_fonts
         .into_inner()
@@ -412,7 +424,13 @@ fn parse(
         color: None,
         diagnostics,
     };
-    Ok((tree, report))
+    let held = MAX_CONVERTED_BYTES - reading.held_bytes.load(Ordering::Relaxed);
+    Ok((
+        tree,
+        rasters,
+        report,
+        usize::try_from(held).unwrap_or(usize::MAX),
+    ))
 }
 
 /// Selects fonts from `registered`, loading them on the first request, and records unmatched
@@ -460,6 +478,7 @@ fn image_resolver<'a>(
 ) -> ImageHrefResolver<'a> {
     let default_data = ImageHrefResolver::default_data_resolver();
     let by_locator = Mutex::new(HashMap::<String, Option<Arc<Vec<u8>>>>::new());
+    let sized = Mutex::new(HashMap::<String, Option<Raster>>::new());
     let report = move |diagnostic| {
         reports
             .lock()
@@ -479,9 +498,15 @@ fn image_resolver<'a>(
                 return nested_svg(&data, options, reading);
             }
             let kind = default_data(mime, data, options)?;
-            // usvg decodes a `data:` URL again for every element that draws it.
-            within_canvas(kind, || format!("data:{mime}"), reports)
-                .filter(|kind| charge(kind, true, reading))
+            let Some(data) = rasters::encoded(&kind) else {
+                return Some(kind);
+            };
+            let raster = within_image(&kind, || format!("data:{mime}"), reports)?;
+            // usvg decodes a `data:` URL again for every element that draws it, into a buffer
+            // that can be up to twice its length.
+            reading
+                .take_image(data.capacity(), raster.pixels())
+                .then_some(kind)
         }),
         resolve_string: Box::new(move |href, options| {
             if reading.is_refused() {
@@ -526,8 +551,13 @@ fn image_resolver<'a>(
                 }
                 None => return unreadable("not a PNG, JPEG, GIF, WebP, or SVG image"),
             };
-            within_canvas(raster, || href.to_owned(), reports)
-                .filter(|kind| charge(kind, fresh, reading))
+            let size = *sized
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(href.to_owned())
+                .or_insert_with(|| within_image(&raster, || href.to_owned(), reports));
+            let held = if fresh { bytes.capacity() } else { 0 };
+            reading.take_image(held, size?.pixels()).then_some(raster)
         }),
     }
 }
@@ -592,100 +622,21 @@ fn nested_svg(data: &[u8], options: &Options, reading: &Reading) -> Option<Image
     }
 }
 
-/// Drops and reports as missing a raster image whose declared size exceeds the canvas limit,
-/// since resvg would decode it at that size on every render.
-fn within_canvas(
-    kind: ImageKind,
+/// resvg decodes a raster image at its own size on every render.
+fn within_image(
+    kind: &ImageKind,
     href: impl FnOnce() -> String,
     reports: &Mutex<Vec<Diagnostic>>,
-) -> Option<ImageKind> {
-    let (ImageKind::JPEG(data)
-    | ImageKind::PNG(data)
-    | ImageKind::GIF(data)
-    | ImageKind::WEBP(data)) = &kind
-    else {
-        return Some(kind);
-    };
-    // A header usvg cannot size is left out by usvg itself.
-    let declared = imagesize::blob_size(data).ok()?;
-    let side = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-    if check_canvas(side(declared.width), side(declared.height)).is_err() {
+) -> Option<Raster> {
+    let raster = Raster::of(kind)?;
+    if raster.width.max(raster.height) > MAX_CANVAS_SIDE || raster.pixels() > MAX_IMAGE_PIXELS {
         reports
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Diagnostic::MissingImage { href: href() });
         return None;
     }
-    Some(kind)
-}
-
-/// Charges a raster image to `reading`: its bytes when `fresh`, and its declared pixels always.
-/// False once the document is refused.
-fn charge(kind: &ImageKind, fresh: bool, reading: &Reading) -> bool {
-    let (ImageKind::JPEG(data)
-    | ImageKind::PNG(data)
-    | ImageKind::GIF(data)
-    | ImageKind::WEBP(data)) = kind
-    else {
-        return true;
-    };
-    // A decoded `data:` URL grows into its buffer, which can be up to twice its length.
-    let bytes = if fresh { data.capacity() } else { 0 };
-    reading.take_image(bytes, raster_pixels(kind))
-}
-
-/// Bytes of the distinct raster images `group` holds, nested SVG images and subroots included.
-fn held_image_bytes(group: &usvg::Group, seen: &mut HashSet<usize>) -> usize {
-    let mut bytes = 0_usize;
-    for node in group.children() {
-        match node {
-            Node::Group(inner) => bytes = bytes.saturating_add(held_image_bytes(inner, seen)),
-            Node::Image(image) => match image.kind() {
-                ImageKind::JPEG(data)
-                | ImageKind::PNG(data)
-                | ImageKind::GIF(data)
-                | ImageKind::WEBP(data) => {
-                    if seen.insert(Arc::as_ptr(data) as usize) {
-                        bytes = bytes.saturating_add(data.capacity());
-                    }
-                }
-                ImageKind::SVG(_) => {}
-            },
-            Node::Path(_) | Node::Text(_) => {}
-        }
-        node.subroots(|root| bytes = bytes.saturating_add(held_image_bytes(root, seen)));
-    }
-    bytes
-}
-
-/// Decoded raster pixels `group` draws, counted per draw since resvg decodes on every draw.
-fn image_pixels(group: &usvg::Group) -> u64 {
-    let mut pixels = 0_u64;
-    for node in group.children() {
-        match node {
-            Node::Group(inner) => pixels = pixels.saturating_add(image_pixels(inner)),
-            Node::Image(image) => pixels = pixels.saturating_add(raster_pixels(image.kind())),
-            Node::Path(_) | Node::Text(_) => {}
-        }
-        // Clip paths, masks, filter images, patterns, and a nested SVG's own tree.
-        node.subroots(|root| pixels = pixels.saturating_add(image_pixels(root)));
-    }
-    pixels
-}
-
-/// Declared raster pixels; zero for a nested SVG, whose images are counted where drawn.
-fn raster_pixels(kind: &ImageKind) -> u64 {
-    match kind {
-        ImageKind::JPEG(data)
-        | ImageKind::PNG(data)
-        | ImageKind::GIF(data)
-        | ImageKind::WEBP(data) => imagesize::blob_size(data).map_or(0, |size| {
-            u64::try_from(size.width)
-                .unwrap_or(u64::MAX)
-                .saturating_mul(u64::try_from(size.height).unwrap_or(u64::MAX))
-        }),
-        ImageKind::SVG(_) => 0,
-    }
+    Some(raster)
 }
 
 enum Registered {
@@ -725,8 +676,8 @@ pub(crate) struct SvgSource {
     background: Option<[u8; 4]>,
     /// Coverage the finished picture is scaled by, out of 255.
     opacity: u8,
-    /// Bytes of the distinct raster images the tree holds.
-    images: usize,
+    rasters: Rasters,
+    held: usize,
     /// The last rasterization, reused while the size holds.
     last: Option<VisualFrame>,
 }
@@ -787,7 +738,13 @@ impl SvgSource {
         let (width, height) = self.own_size();
         let (width, height) = fitted(width, height, (0, 0));
         check_canvas(width, height)?;
-        render_cost::check(&self.tree, self.transform(width, height), width, height)?;
+        render_cost::check(
+            &self.tree,
+            &self.rasters,
+            self.transform(width, height),
+            width,
+            height,
+        )?;
         self.report.width = width;
         self.report.height = height;
         Ok(self)
@@ -838,7 +795,7 @@ impl VisualSource for SvgSource {
             return Ok(last.clone());
         }
         let transform = self.transform(width, height);
-        render_cost::check(&self.tree, transform, width, height)?;
+        render_cost::check(&self.tree, &self.rasters, transform, width, height)?;
         let mut pixmap = Pixmap::new(width, height).ok_or_else(|| {
             ExtensionError::Budget(format!("cannot rasterize at {width}x{height}"))
         })?;
@@ -872,7 +829,8 @@ impl VisualSource for SvgSource {
         self.last
             .as_ref()
             .map_or(0, |last| last.pixels.byte_len())
-            .saturating_add(self.images)
+            .saturating_add(self.rasters.bytes)
+            .saturating_add(self.held)
     }
 }
 

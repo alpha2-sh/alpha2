@@ -240,6 +240,62 @@ fn an_else_if_chain_at_the_nesting_limit_registers_from_a_small_stack() {
 }
 
 #[test]
+fn a_diagnostic_counts_lines_in_the_effects_body() {
+    let _lock = gpu_test_lock();
+    let renderer = Renderer::new(gpu());
+    let refusal = |params: usize, body: &str| {
+        let mut definition = runtime_tint_effect(body);
+        let tint = definition.params.remove(0);
+        definition.params = (0..params)
+            .map(|index| ParamSpec {
+                name: format!("tint{index}"),
+                ..tint.clone()
+            })
+            .collect();
+        pollster::block_on(renderer.register_effect(definition)).expect_err("a refused body")
+    };
+    for params in [0, 4] {
+        let refused = refusal(
+            params,
+            "fn effect(uv: vec2f, src: vec4f) -> vec4f {\n  for (var i = 0; i < 2; i++) { }\n  return \
+             nonsense;\n}",
+        );
+        let [message] = &refused.messages[..] else {
+            panic!("one error, told once: {refused:?}");
+        };
+        assert_eq!((message.line, message.column), (Some(3), Some(10)));
+        let text = refused.to_string();
+        assert!(text.starts_with("3:10: "), "{text}");
+        assert!(text.contains("nonsense"), "{text}");
+        assert!(
+            text.contains(":3:10"),
+            "the compiler's own position: {text}"
+        );
+    }
+    let refused = refusal(0, "fn other() -> f32 { return 1.0; }");
+    assert_eq!(refused.messages[0].line, None, "{refused:?}");
+    assert!(refused.to_string().contains("effect"), "{refused}");
+}
+
+#[test]
+fn a_body_cannot_hold_a_directive() {
+    let _lock = gpu_test_lock();
+    let renderer = Renderer::new(gpu());
+    for directive in [
+        "enable f16;",
+        "requires readonly_and_readwrite_storage_textures;",
+        "diagnostic(off, derivative_uniformity);",
+    ] {
+        let definition = runtime_tint_effect(&format!(
+            "{directive}\nfn effect(uv: vec2f, src: vec4f) -> vec4f {{ return src; }}"
+        ));
+        let refused = pollster::block_on(renderer.register_effect(definition))
+            .expect_err("a directive is refused");
+        assert!(refused.to_string().contains("is not allowed"), "{refused}");
+    }
+}
+
+#[test]
 fn runtime_effect_registration_returns_shader_diagnostics() {
     let _lock = gpu_test_lock();
     let renderer = Renderer::new(gpu());

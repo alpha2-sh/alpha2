@@ -1,4 +1,4 @@
-use alpha2_model::{Animated, Extrapolation, Interpolation, Keyframe};
+use alpha2_model::{Animated, CubicBezier, Extrapolation, Interpolation, Keyframe};
 use alpha2_time::MediaTime;
 
 use super::windowed;
@@ -144,4 +144,24 @@ fn a_constant_opacity_ending_early_steps_on_and_off() {
     assert_eq!(times(&shown), [0, 100, 500]);
     assert!(close(at(&shown, 499), 1.0));
     assert!(close(at(&shown, 500), 0.0));
+}
+
+#[test]
+fn an_eased_segment_crossing_a_window_keeps_its_curve() {
+    let curve = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
+    let opacity = Animated::keyed(vec![
+        key(0, 0.0, Interpolation::CubicBezier(curve)),
+        key(1_000, 1.0, Interpolation::Linear),
+    ]);
+    let shown = windowed(&opacity, 200, 700, 1_000);
+    for time in [200, 300, 450, 600, 699] {
+        assert!(
+            close(at(&shown, time), at(&opacity, time)),
+            "{} at {time}, not {}",
+            at(&shown, time),
+            at(&opacity, time)
+        );
+    }
+    assert!(close(at(&shown, 199), 0.0));
+    assert!(close(at(&shown, 700), 0.0));
 }

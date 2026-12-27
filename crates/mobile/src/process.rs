@@ -1892,14 +1892,8 @@ pub(crate) mod tests {
 
     use super::*;
 
-    fn scratch_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "alpha2-mobile-process-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
-        dir
+    fn scratch_dir(name: &str) -> alpha2_test_support::ScratchDir {
+        alpha2_test_support::scratch_dir(&format!("mobile-process-{name}"))
     }
 
     fn read_wav_f32(path: &Path) -> (u16, u16, u32, Vec<f32>) {
@@ -1954,7 +1948,6 @@ pub(crate) mod tests {
                 0.25, -0.25, 0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.75, -0.75
             ]
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2003,7 +1996,6 @@ pub(crate) mod tests {
             .filter_map(Result::ok)
             .collect();
         assert!(leftover.is_empty(), "leftover files: {leftover:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2038,7 +2030,6 @@ pub(crate) mod tests {
             Err(EncodeError::Cancelled)
         ));
         assert!(!cancelled_path.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[derive(Clone, Debug)]
@@ -2223,7 +2214,6 @@ pub(crate) mod tests {
             count += 1;
         }
         assert_eq!(count, 16);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2261,7 +2251,6 @@ pub(crate) mod tests {
             .filter_map(Result::ok)
             .collect();
         assert!(leftover.is_empty(), "leftover files: {leftover:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2374,7 +2363,6 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
         assert!(!second.exists());
         assert_eq!(partial_files(&dir).len(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2438,7 +2426,6 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
         assert!(!second.exists());
         assert_eq!(partial_files(&dir).len(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2506,7 +2493,6 @@ pub(crate) mod tests {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.contains("a2partial"))
         }));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     struct SilentProcessor(Descriptor);
@@ -2631,7 +2617,6 @@ pub(crate) mod tests {
         assert_eq!(err.code(), "EXTRACTOR_FAILED");
         assert!(!out_wav.exists());
         assert_eq!(partial_files(&dir).len(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2697,7 +2682,6 @@ pub(crate) mod tests {
                 .iter()
                 .all(|&sample| (sample - 0.5).abs() < 1e-6)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2747,7 +2731,6 @@ pub(crate) mod tests {
             .publish_all(&matte_summaries)
             .expect("publish matte");
         assert_eq!(matte_entries["matte"]["codec"], json!("h264"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2805,6 +2788,5 @@ pub(crate) mod tests {
         let clean_out = dir.join("derived.wav");
         let outputs = BTreeMap::from([("audio".to_owned(), clean_out)]);
         refuse_input_outputs(&outputs, &request, &supplied).expect("distinct output accepted");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

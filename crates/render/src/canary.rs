@@ -368,12 +368,18 @@ impl Canary {
 /// Canaries of submitted work without a readback, oldest first, each mapping as submitted.
 #[derive(Debug, Default)]
 pub(crate) struct SubmissionCanaries {
-    pending: Mutex<VecDeque<PendingCanary>>,
+    pending: Mutex<PendingCanaries>,
     /// Notified by each mapping callback, on whatever thread runs it.
     pub(crate) reports: Arc<crate::settle::CallbackSignal>,
     /// Test-only: report each mapping from another thread after this delay.
     #[cfg(test)]
     pub(crate) report_elsewhere_after: Mutex<Option<std::time::Duration>>,
+}
+
+#[derive(Debug, Default)]
+struct PendingCanaries {
+    queue: VecDeque<PendingCanary>,
+    checked: u64,
 }
 
 #[derive(Debug)]
@@ -414,7 +420,7 @@ impl SubmissionCanaries {
                 report();
             },
         );
-        self.lock().push_back(PendingCanary {
+        self.lock().queue.push_back(PendingCanary {
             buffer,
             canary,
             mapped,
@@ -428,7 +434,7 @@ impl SubmissionCanaries {
     /// [`RenderError::GpuWorkDropped`] for a missing canary.
     pub(crate) fn check_mapped(&self) -> Result<(), RenderError> {
         let mut pending = self.lock();
-        while let Some(front) = pending.front() {
+        while let Some(front) = pending.queue.front() {
             let state = *front
                 .mapped
                 .lock()
@@ -437,7 +443,8 @@ impl SubmissionCanaries {
                 break;
             };
             let PendingCanary { buffer, canary, .. } =
-                pending.pop_front().expect("the front entry exists");
+                pending.queue.pop_front().expect("the front entry exists");
+            pending.checked += 1;
             let checked = match mapped.then(|| buffer.buffer().slice(..).get_mapped_range()) {
                 Some(Ok(bytes)) => canary.check(&bytes),
                 _ => canary.check(&[]),
@@ -451,12 +458,23 @@ impl SubmissionCanaries {
         Ok(())
     }
 
-    #[cfg(any(test, not(target_arch = "wasm32")))]
+    #[cfg(test)]
     pub(crate) fn outstanding(&self) -> usize {
-        self.lock().len()
+        self.lock().queue.len()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<PendingCanary>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn next(&self) -> u64 {
+        let pending = self.lock();
+        pending.checked + pending.queue.len() as u64
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn outstanding_before(&self, number: u64) -> bool {
+        self.lock().checked < number
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PendingCanaries> {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

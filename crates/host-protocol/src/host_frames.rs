@@ -102,11 +102,11 @@ fn read_whole(input: &mut impl Read, buffer: &mut [u8]) -> io::Result<bool> {
     }
 }
 
-/// One frame's bytes, preamble included, so it is written in one piece.
+/// A frame's preamble and header; the attachments of these `lengths` follow it, in order.
 ///
 /// # Errors
 /// `InvalidInput` when the header or the attachments together exceed 4 GiB.
-pub fn frame_bytes(header: &[u8], attachments: &[&[u8]]) -> io::Result<Vec<u8>> {
+pub fn frame_head(header: &[u8], lengths: impl IntoIterator<Item = usize>) -> io::Result<Vec<u8>> {
     let too_large = |what: &str| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -114,18 +114,28 @@ pub fn frame_bytes(header: &[u8], attachments: &[&[u8]]) -> io::Result<Vec<u8>> 
         )
     };
     let header_bytes = u32::try_from(header.len()).map_err(|_| too_large("header"))?;
-    let total = attachments
-        .iter()
-        .try_fold(0_u32, |total, attachment| {
-            u32::try_from(attachment.len())
+    let total = lengths
+        .into_iter()
+        .try_fold(0_u32, |total, length| {
+            u32::try_from(length)
                 .ok()
                 .and_then(|bytes| total.checked_add(bytes))
         })
         .ok_or_else(|| too_large("attachments"))?;
-    let mut frame = Vec::with_capacity(PREAMBLE_BYTES + header.len() + total as usize);
-    frame.extend_from_slice(&header_bytes.to_le_bytes());
-    frame.extend_from_slice(&total.to_le_bytes());
-    frame.extend_from_slice(header);
+    let mut head = Vec::with_capacity(PREAMBLE_BYTES + header.len());
+    head.extend_from_slice(&header_bytes.to_le_bytes());
+    head.extend_from_slice(&total.to_le_bytes());
+    head.extend_from_slice(header);
+    Ok(head)
+}
+
+/// One frame's bytes, preamble included.
+///
+/// # Errors
+/// As [`frame_head`].
+pub fn frame_bytes(header: &[u8], attachments: &[&[u8]]) -> io::Result<Vec<u8>> {
+    let mut frame = frame_head(header, attachments.iter().map(|bytes| bytes.len()))?;
+    frame.reserve_exact(attachments.iter().map(|bytes| bytes.len()).sum());
     for attachment in attachments {
         frame.extend_from_slice(attachment);
     }
@@ -141,7 +151,13 @@ pub fn write_frame(
     header: &[u8],
     attachments: &[&[u8]],
 ) -> io::Result<()> {
-    output.write_all(&frame_bytes(header, attachments)?)?;
+    output.write_all(&frame_head(
+        header,
+        attachments.iter().map(|bytes| bytes.len()),
+    )?)?;
+    for attachment in attachments {
+        output.write_all(attachment)?;
+    }
     output.flush()
 }
 
@@ -264,6 +280,17 @@ mod tests {
             read_frame(&mut input, LIMITS).expect("read"),
             ReadFrame::End
         );
+    }
+
+    #[test]
+    fn a_frame_head_refuses_what_a_frame_cannot_carry() {
+        let most = u32::MAX as usize;
+        let head = frame_head(b"{}", [most - 1, 1]).expect("exactly 4 GiB less one byte");
+        assert_eq!(head, b"\x02\0\0\0\xff\xff\xff\xff{}");
+        for lengths in [vec![most, 1], vec![most + 1], vec![usize::MAX, usize::MAX]] {
+            let refused = frame_head(b"{}", lengths.iter().copied()).expect_err("over 4 GiB");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{lengths:?}");
+        }
     }
 
     #[test]

@@ -1044,3 +1044,53 @@ fn an_image_box_is_sized_as_a_replaced_element_from_its_natural_size() {
     let [left, top, right, bottom] = layout.nodes[2].border;
     assert_eq!((right - left, bottom - top), (200.0, 200.0));
 }
+
+fn moving_bar_with_texts(texts: usize) -> LayoutNode {
+    let bar = json!({ "width": { "mode": "keyframes", "keyframes": [
+        { "time": 0, "value": 0.0, "interpolation": { "type": "linear" } },
+        { "time": 120_000, "value": 0.4, "interpolation": { "type": "linear" } },
+    ] }, "height": length(0.05) });
+    let mut children = vec![bar];
+    children.extend((0..texts).map(|index| text(&format!("line {index}"), 0.05)));
+    node(json!({ "flex_direction": "column", "children": children }))
+}
+
+#[test]
+fn a_moving_box_shapes_each_text_once() {
+    let rasterizer = fixture();
+    let root = moving_bar_with_texts(5);
+    let picture = size(1000, 1000);
+    let mut measurer = LayoutMeasurer::new(&rasterizer, &root, picture, (1000, 1000));
+    let mut shaped = 0;
+    let mut widths = Vec::new();
+    for step in 0..100 {
+        let (_, resolved) = measurer
+            .shaping
+            .lay_out(MediaTime(step * 1_200), |request| {
+                shaped += 1;
+                rasterizer.shape(request)
+            })
+            .expect("lays out");
+        widths.push(resolved.nodes[1].border[2] - resolved.nodes[1].border[0]);
+    }
+    assert_eq!(shaped, 5);
+    assert!(widths[99] > widths[0], "{widths:?}");
+}
+
+#[test]
+fn a_measurer_holds_a_bounded_number_of_shapes() {
+    let rasterizer = fixture();
+    let root = node(json!({ "children": [{
+        "text": constant(json!("grows")),
+        "font_size": { "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": 0.01, "interpolation": { "type": "linear" } },
+            { "time": 120_000, "value": 0.1, "interpolation": { "type": "linear" } },
+        ] },
+    }] }));
+    let mut measurer = LayoutMeasurer::new(&rasterizer, &root, size(1000, 1000), (1000, 1000));
+    let steps = i64::try_from(KEPT_SHAPES).expect("a count") + 100;
+    for step in 0..steps {
+        measurer.borders(MediaTime(step * 20)).expect("measures");
+        assert!(measurer.shaping.shapes.len() <= KEPT_SHAPES);
+    }
+}

@@ -111,6 +111,8 @@ pub(crate) struct KeptSlot {
     slot: Mutex<Slot>,
     freed: Condvar,
     opened: AtomicU64,
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    pub(crate) lossy: crate::lossy::LossyDevices,
 }
 
 impl KeptSlot {
@@ -184,18 +186,23 @@ impl KeptSlot {
         }
         slot.busy = true;
         slot.discard = false;
-        let renderer = slot.renderer.take().filter(|renderer| !renderer.lost());
+        let renderer = slot.renderer.take();
         drop(slot);
-        Ok(Lease {
+        let mut lease = Lease {
             kept: self,
             renderer,
-        })
+        };
+        lease.drop_lost();
+        Ok(lease)
     }
 
     fn open(&self, config: &EngineConfig) -> Result<KeptRenderer, Alpha2Error> {
         let log = Arc::new(GpuDiagnosticLog::default());
         let started = Instant::now();
-        let drawing = Drawing::open(config.renderer, config.video_frames, Some(&log))?;
+        let open = || Drawing::open(config.renderer, config.video_frames, Some(&log));
+        #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+        let open = || self.lossy.during(open);
+        let drawing = open()?;
         self.opened.fetch_add(1, Ordering::AcqRel);
         Ok(KeptRenderer {
             drawing,
@@ -217,8 +224,15 @@ struct Lease<'a> {
     renderer: Option<KeptRenderer>,
 }
 
+impl Lease<'_> {
+    fn drop_lost(&mut self) {
+        self.renderer.take_if(|renderer| renderer.lost());
+    }
+}
+
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
+        self.drop_lost();
         let renderer = self.renderer.take();
         #[cfg(target_vendor = "apple")]
         let renderer = renderer.map(|mut renderer| {
@@ -230,7 +244,7 @@ impl Drop for Lease<'_> {
             let discard = std::mem::take(&mut slot.discard);
             slot.busy = false;
             match renderer {
-                Some(renderer) if !discard && !renderer.lost() => slot.renderer.replace(renderer),
+                Some(renderer) if !discard => slot.renderer.replace(renderer),
                 other => other,
             }
         };
@@ -257,11 +271,8 @@ mod tests {
         crate::extract_cases::tests_dir().join(name)
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let directory =
-            std::env::temp_dir().join(format!("alpha2-kept-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("directory");
-        directory
+    fn scratch(name: &str) -> alpha2_test_support::ScratchDir {
+        alpha2_test_support::scratch_dir(&format!("kept-{name}"))
     }
 
     fn session(config: EngineConfig) -> Arc<Alpha2> {
@@ -331,7 +342,6 @@ mod tests {
             std::fs::read(directory.join("still.png")).expect("png"),
             first_png
         );
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -347,7 +357,6 @@ mod tests {
         engine.resume();
         still(&engine, &directory);
         assert_eq!(engine.kept().opened(), 3);
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -368,7 +377,7 @@ mod tests {
         let (release, holder) = hold(&engine.kept());
         let (done, finished) = std::sync::mpsc::channel();
         let second = {
-            let (engine, directory) = (Arc::clone(&engine), directory.clone());
+            let (engine, directory) = (Arc::clone(&engine), directory.to_path_buf());
             std::thread::spawn(move || {
                 let answer = still(&engine, &directory);
                 let _ = done.send(());
@@ -386,7 +395,6 @@ mod tests {
             .expect("the still runs once the renderer is free");
         assert_eq!(second.join().expect("still")["renderer"], "cpu");
         assert_eq!(engine.kept().opened(), 1);
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -409,7 +417,28 @@ mod tests {
         engine.kept().lose_device();
         still(&engine, &directory);
         assert_eq!(engine.kept().opened(), 2);
-        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_device_lost_between_two_jobs_is_replaced_before_the_second() {
+        let directory = scratch("lost-between");
+        let engine = session(EngineConfig {
+            renderer: RendererMode::Gpu,
+            ..EngineConfig::default()
+        });
+        engine.kept().lossy.enable();
+        still(&engine, &directory);
+        let Some(switch) = engine.kept().lossy.newest() else {
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::Vulkan,
+                "no Vulkan 1.2 device"
+            );
+            return;
+        };
+        switch.lose_now();
+        still(&engine, &directory);
+        assert_eq!(engine.kept().opened(), 2);
     }
 
     #[test]
@@ -476,7 +505,6 @@ mod tests {
             matches!(&refused, Err(Alpha2Error::InvalidInput { .. })),
             "{refused:?}"
         );
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

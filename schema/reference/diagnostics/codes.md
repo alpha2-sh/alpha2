@@ -357,6 +357,12 @@ The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition no
 
 Severity `error`, level 1.
 
+## model.identifier_too_long
+
+An ID is longer than an ID may be.
+
+Severity `error`, level 1.
+
 ## model.incompatible_clip_source
 
 A source cannot be placed on the selected track kind.
@@ -641,7 +647,7 @@ Severity `error`, level 1.
 
 ## model.too_many_derived_cues
 
-A caption track derives more than `MAX_DERIVED_CUES` cues from its words, or maps more than `MAX_DATA_WORDS` words through its clips.
+A caption track derives more than `MAX_DERIVED_CUES` cues from its words, maps more than `MAX_DATA_WORDS` words through its clips, or brings the project's caption tracks past `MAX_PROJECT_DERIVED_WORDS` mapped words.
 
 Severity `error`, level 1.
 
@@ -801,6 +807,12 @@ A text animator that sets no property, which changes nothing.
 
 Severity `warning`, level 2.
 
+## lint.field_without_effect
+
+A field of a video on a node that shows a still, where it changes nothing.
+
+Severity `warning`, level 2.
+
 ## lint.hdr_source
 
 A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails.
@@ -833,7 +845,7 @@ Severity `warning`, level 2.
 
 ## lint.off_frame_boundary
 
-A boundary that is not where a project frame starts, so the change shows at the next frame.
+A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame.
 
 Severity `warning`, level 2.
 
@@ -875,7 +887,13 @@ Severity `warning`, level 2.
 
 ## lint.sub_frame_clip
 
-A clip on the timeline for less than one project frame.
+A clip of a video track on the timeline for less than one project frame.
+
+Severity `warning`, level 2.
+
+## lint.trim_past_end
+
+A trim ends after the file does, so it ends with the file.
 
 Severity `warning`, level 2.
 

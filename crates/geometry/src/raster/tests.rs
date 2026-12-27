@@ -226,7 +226,7 @@ fn a_path_far_past_the_canvas_fills_it_as_it_would_nearby() {
     far.line_to((64.0 + 1.0e6, -1.0e6 / 2.0));
     far.line_to((-1.0e6, -1.0e6));
     far.close_path();
-    let projected = project_far(&far, 64, 64);
+    let projected = project_far(far.clone(), 64, 64);
     let clip = canvas(64, 64);
     let (bytes, w, _) = coverage_bytes(&projected, FillRule::Nonzero, clip);
     let mut near = BezPath::new();

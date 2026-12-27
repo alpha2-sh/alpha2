@@ -1627,14 +1627,23 @@ impl ExternalTextureLease for HostVulkanLease {
         self.import.prepare_submission();
         true
     }
-    fn flush_submission(&self) -> Result<(), alpha2_render::RenderError> {
-        self.import.flush_submission().map_err(|error| {
+    fn flush_submission(
+        &self,
+    ) -> Result<alpha2_render::SubmissionHold, alpha2_render::RenderError> {
+        let hold = self.import.flush_submission().map_err(|error| {
             // The call and its VkResult are in the log.
             alpha2_os::diagnostic!(
                 "alpha2 native: decoded surface synchronization failed: {error}"
             );
             alpha2_render::RenderError::ExternalTextureSync(error.gpu_fault())
-        })
+        })?;
+        Ok(alpha2_render::SubmissionHold::of(hold))
+    }
+    fn release_with_next_submission(&self) {
+        self.import.release_with_next_submission();
+    }
+    fn submission_refused(&self) {
+        self.import.submission_refused();
     }
     fn submitted(&self) {
         let _ = self.import.submitted();

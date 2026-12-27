@@ -50,6 +50,7 @@ mod time_offset;
 mod timeline;
 mod timeline_values;
 
+pub use alpha2_media::MAX_ID_BYTES;
 pub use animation::{
     Animated, AnimatedPoint, AnimatedValue, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
     MAX_MOTION_PATH_VERTICES, MotionPath, Orient, PointKeyframe, SegmentShape, Vec2,
@@ -71,8 +72,9 @@ pub use audio_routing::{
 };
 pub use caption::{
     CaptionCue, Captions, LabelPlacement, LabelWhen, MAX_CAPTION_FONT_SIZE, MAX_CAPTION_NAME_BYTES,
-    MAX_CAPTION_STYLES, MAX_DERIVED_CUES, MAX_SPEAKER_LABEL_BYTES, SpeakerLabel, TextStylePatch,
-    WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts, group_words,
+    MAX_CAPTION_STYLES, MAX_DERIVED_CUES, MAX_PROJECT_DERIVED_WORDS, MAX_SPEAKER_LABEL_BYTES,
+    SpeakerLabel, TextStylePatch, WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts,
+    group_words,
 };
 pub use caption_import::{
     CaptionImportError, ImportNotes, ImportedCaptions, MAX_CAPTION_FILE_BYTES,

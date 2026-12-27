@@ -5,6 +5,30 @@ use std::fmt;
 #[derive(Debug)]
 pub struct GpuError(Cause, Vec<(String, String)>);
 
+/// Why [`GpuContext::poll`](crate::GpuContext::poll) did not finish.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum GpuPollError {
+    /// The awaited work did not finish within the poll's timeout.
+    Timeout,
+    /// The awaited submission is not one this device accepted.
+    SubmissionMismatch,
+    /// The device is lost and finishes no more work.
+    DeviceLost,
+}
+
+impl fmt::Display for GpuPollError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Timeout => "the GPU work did not finish in time",
+            Self::SubmissionMismatch => "the device did not accept the awaited submission",
+            Self::DeviceLost => "the GPU device is lost",
+        })
+    }
+}
+
+impl std::error::Error for GpuPollError {}
+
 /// The step of acquiring a GPU context that failed.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]

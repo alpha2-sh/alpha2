@@ -7,9 +7,6 @@ name = "ab_glyph_rasterizer"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
-dependencies = [
- "libm",
-]
 
 [[package]]
 name = "addr2line"
@@ -338,6 +335,7 @@ dependencies = [
  "usvg",
  "velato",
  "zip",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -412,6 +410,7 @@ dependencies = [
 name = "alpha2-golden-support"
 version = "0.14.0"
 dependencies = [
+ "alpha2-test-support",
  "png",
  "serde_json",
 ]
@@ -428,6 +427,7 @@ dependencies = [
  "serde_json",
  "web-time",
  "wgpu",
+ "wgpu-hal",
  "windows",
 ]
 
@@ -612,6 +612,7 @@ dependencies = [
  "alpha2-time",
  "bytes",
  "jni 0.21.1",
+ "libloading",
  "ndk-context",
  "ndk-sys",
  "objc2",
@@ -677,6 +678,7 @@ dependencies = [
  "alpha2-ffmpeg-bridge",
  "alpha2-gpu",
  "alpha2-media",
+ "alpha2-native-gpu",
  "alpha2-render",
  "alpha2-test-support",
  "ash",
@@ -818,6 +820,7 @@ dependencies = [
  "png",
  "rustybuzz",
  "serde_json",
+ "sha2 0.11.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-normalization",

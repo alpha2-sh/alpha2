@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::PROTOCOL_VERSION;
+use crate::frame_output::unsent_attachment_bytes;
 use crate::serve_io::Responder;
 
 /// How long a draining host keeps answering `HOST_RETIRING` for a client that has not closed its
@@ -18,7 +19,7 @@ pub(crate) const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 const DEFAULT_MAX_MEMORY_SHARE: f64 = 0.5;
 const DEFAULT_MAX_MEMORY_GROWTH_BYTES: u64 = 1 << 30;
-const DEFAULT_MAX_REQUESTS: u64 = 1000;
+const DEFAULT_MAX_REQUESTS: u64 = 100_000;
 const DEFAULT_MAX_HANDLES: u64 = 4096;
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_MAX_RUNNING: usize = 1;
@@ -358,11 +359,13 @@ impl Lifecycle {
         self.lock().draining
     }
 
-    /// Records the renderer. Making it grows the process, so the memory baseline is taken again.
+    /// Records the renderer. Making the first grows the process, so the memory baseline is taken
+    /// again. What a replacement leaves behind counts as growth.
     pub(crate) fn set_renderer(&self, facts: RendererFacts) {
         let mut life = self.lock();
-        life.renderer = Some(facts);
-        life.baseline_footprint = None;
+        if life.renderer.replace(facts).is_none() {
+            life.baseline_footprint = None;
+        }
     }
 
     pub(crate) fn record_defect(&self) {
@@ -475,12 +478,16 @@ struct Usage {
 impl Usage {
     fn now() -> Self {
         Self {
-            footprint: footprint_bytes(),
+            footprint: kept_bytes(footprint_bytes()),
             capacity: alpha2_os::memory_capacity().effective_limit(),
             handles: alpha2_os::open_handles(),
             degraded: !degradations().is_empty(),
         }
     }
+}
+
+fn kept_bytes(footprint: Option<u64>) -> Option<u64> {
+    footprint.map(|bytes| bytes.saturating_sub(unsent_attachment_bytes()))
 }
 
 /// The footprint, else resident memory where the system reports no footprint.
@@ -510,8 +517,10 @@ pub(crate) fn served() -> Option<&'static (Arc<Lifecycle>, Arc<Responder>)> {
     ANNOUNCED.get()
 }
 
-/// Writes the `terminating` state message, when `serve` installed one and no other thread holds
-/// the output. Nothing may depend on it: the client may have closed the pipe or stopped reading.
+const LAST_STATE_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes the `terminating` state message, when `serve` installed one. Nothing may depend on it:
+/// the client may have closed the pipe or stopped reading.
 pub(crate) fn announce_termination() {
     if let Some((lifecycle, out)) = ANNOUNCED.get() {
         {
@@ -521,7 +530,7 @@ pub(crate) fn announce_termination() {
             }
             life.draining = Some((DrainReason::Terminating, Instant::now()));
         }
-        let _ = out.try_send(&lifecycle.state_message());
+        let _ = out.send_within(&lifecycle.state_message(), LAST_STATE_WAIT);
     }
 }
 
@@ -776,6 +785,24 @@ mod tests {
     }
 
     #[test]
+    fn by_default_a_host_serves_a_hundred_thousand_requests() {
+        let options = ServeOptions::from_args(args("")).expect("no flags");
+        let lifecycle = Lifecycle::new(options.limits);
+        let usage = Usage {
+            footprint: Some(1 << 20),
+            capacity: Some(1 << 30),
+            handles: Some(1),
+            degraded: false,
+        };
+        for served in 1..100_000 {
+            lifecycle.begin_request();
+            assert_eq!(lifecycle.end_with(&usage), None, "after {served}");
+        }
+        lifecycle.begin_request();
+        assert_eq!(lifecycle.end_with(&usage), Some(DrainReason::Requests));
+    }
+
+    #[test]
     fn memory_and_handles_are_compared_only_when_nothing_runs() {
         const MIB: u64 = 1 << 20;
         let usage = |footprint: u64, handles: u64| Usage {
@@ -853,6 +880,36 @@ mod tests {
         lifecycle.begin_request();
         assert_eq!(
             lifecycle.end_with(&usage(501)),
+            Some(DrainReason::MemoryGrowth)
+        );
+    }
+
+    #[test]
+    fn a_reply_that_waits_for_its_client_is_no_memory_growth() {
+        const MIB: u64 = 1 << 20;
+        let usage = |footprint: u64| Usage {
+            footprint: kept_bytes(Some(footprint * MIB)),
+            capacity: None,
+            handles: None,
+            degraded: false,
+        };
+        let lifecycle = Lifecycle::new(SoftLimits {
+            max_memory_growth_bytes: Some(300 * MIB),
+            ..SoftLimits::OFF
+        });
+        lifecycle.lock().baseline_footprint = Some(200 * MIB);
+        let reply = crate::frame_output::UnsentAttachment::from(
+            alpha2_host_protocol::host_frames::Attachment {
+                kind: "image/png".to_owned(),
+                bytes: vec![0; 600 << 20],
+            },
+        );
+        lifecycle.begin_request();
+        assert_eq!(lifecycle.end_with(&usage(900)), None);
+        drop(reply);
+        lifecycle.begin_request();
+        assert_eq!(
+            lifecycle.end_with(&usage(900)),
             Some(DrainReason::MemoryGrowth)
         );
     }

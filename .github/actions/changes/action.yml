@@ -63,6 +63,8 @@ runs:
       run: |
         if [ "$EVENT" = pull_request ]; then
           out="$(git diff --no-renames --name-only "$BASE...HEAD" | node scripts/lib/changes-classifier.mjs)"
+        elif [ "$EVENT" = push ] && [[ "$REF" == refs/heads/release/v* ]]; then
+          out="$(node scripts/lib/changes-classifier.mjs --all)"
         elif [ "$EVENT" = push ] && [[ "$REF" == refs/heads/* ]] &&
           [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "$BEFORE^{commit}" 2> /dev/null; then
           out="$(git diff --no-renames --name-only "$BEFORE" "$SHA" | node scripts/lib/changes-classifier.mjs)"

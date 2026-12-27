@@ -68,6 +68,28 @@ pub(crate) struct SourceWork {
 
 pub(crate) const SOURCE_TEXTURES: usize = 4;
 
+/// Keeps the decoder away from acquired surfaces until the submission that samples them is made.
+/// Dropped on the thread that acquired them.
+#[derive(Default)]
+#[must_use]
+pub struct SubmissionHold(Option<Box<dyn std::any::Any>>);
+
+impl SubmissionHold {
+    /// Holds `guard` until the submission.
+    pub fn of(guard: impl std::any::Any) -> Self {
+        Self(Some(Box::new(guard)))
+    }
+}
+
+impl Debug for SubmissionHold {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("SubmissionHold")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
 /// Keeps an imported native texture and its decoder surface alive until the submission that
 /// samples it completes.
 pub trait ExternalTextureLease: Debug + Send + Sync + 'static {
@@ -79,13 +101,24 @@ pub trait ExternalTextureLease: Debug + Send + Sync + 'static {
         true
     }
 
-    /// Flushes native work staged by `prepare_submission`.
+    /// Flushes native work staged by `prepare_submission`. The renderer keeps the hold until it has
+    /// submitted the frame.
     ///
     /// # Errors
     /// The frame's error, normally [`RenderError::ExternalTextureSync`].
-    fn flush_submission(&self) -> Result<(), RenderError> {
-        Ok(())
+    fn flush_submission(&self) -> Result<SubmissionHold, RenderError> {
+        Ok(SubmissionHold::default())
     }
+
+    /// Gives the resource back on the renderer's next queue submission, the last that uses it.
+    ///
+    /// Called in that submission's hold of the queue lock, under the holds of
+    /// [`Self::flush_submission`].
+    fn release_with_next_submission(&self) {}
+
+    /// The driver did not take that submission, so nothing gives the resource back. Called in the
+    /// same hold of the queue lock.
+    fn submission_refused(&self) {}
 
     /// Called right after the command buffer using the resource is submitted.
     fn submitted(&self) {}
@@ -114,7 +147,8 @@ pub(crate) struct RetiredLeases {
 #[derive(Debug, Default)]
 struct LeaseState {
     parked: Vec<Arc<dyn ExternalTextureLease>>,
-    awaited: usize,
+    awaited: std::collections::BTreeSet<u64>,
+    next: u64,
 }
 
 impl RetiredLeases {
@@ -124,22 +158,34 @@ impl RetiredLeases {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn await_completion(&self) {
-        self.lock().awaited += 1;
+    fn await_completion(&self) -> u64 {
+        let mut state = self.lock();
+        let ticket = state.next;
+        state.next += 1;
+        state.awaited.insert(ticket);
+        ticket
     }
 
-    fn park(&self, leases: Vec<Arc<dyn ExternalTextureLease>>) {
+    fn park(&self, ticket: u64, leases: Vec<Arc<dyn ExternalTextureLease>>) {
         {
             let mut state = self.lock();
             state.parked.extend(leases);
-            state.awaited = state.awaited.saturating_sub(1);
+            state.awaited.remove(&ticket);
         }
         self.parks.notify();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn awaited(&self) -> usize {
-        self.lock().awaited
+    pub(crate) fn next(&self) -> u64 {
+        self.lock().next
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn awaited_before(&self, ticket: u64) -> bool {
+        self.lock()
+            .awaited
+            .first()
+            .is_some_and(|oldest| *oldest < ticket)
     }
 
     /// Drops every parked lease and returns the count. Never call inside a queue submission.
@@ -149,6 +195,13 @@ impl RetiredLeases {
         drop(leases);
         released
     }
+}
+
+#[derive(Debug, Default)]
+#[must_use]
+pub(crate) struct SourceHolds {
+    pub(crate) holds: Vec<SubmissionHold>,
+    pub(crate) leases: Vec<Arc<dyn ExternalTextureLease>>,
 }
 
 pub(crate) struct SourceWorkTicket<'a> {
@@ -303,11 +356,13 @@ impl SourceWorkTicket<'_> {
             .all(|lease| lease.prepare_submission())
     }
 
-    pub(crate) fn flush_submission(&self) -> Result<(), RenderError> {
+    pub(crate) fn flush_submission(&self, held: &mut SourceHolds) -> Result<(), RenderError> {
         let work = self.work.as_ref().expect("live source work ticket");
-        work.external_leases
-            .iter()
-            .try_for_each(|lease| lease.flush_submission())
+        for lease in &work.external_leases {
+            held.holds.push(lease.flush_submission()?);
+            held.leases.push(Arc::clone(lease));
+        }
+        Ok(())
     }
 
     pub(crate) fn complete(mut self, renderer: &Renderer, standalone_submission: bool) {
@@ -322,7 +377,7 @@ impl SourceWorkTicket<'_> {
             // Runs inside `wgpu`'s submit: only park here, since dropping inverts `FFmpeg`'s lock
             // order.
             let retired = Arc::clone(&renderer.retired_leases);
-            retired.await_completion();
+            let ticket = retired.await_completion();
             #[cfg(test)]
             let elsewhere = *retired
                 .park_elsewhere_after
@@ -333,11 +388,11 @@ impl SourceWorkTicket<'_> {
                 if let Some(delay) = elsewhere {
                     std::thread::spawn(move || {
                         std::thread::sleep(delay);
-                        retired.park(leases);
+                        retired.park(ticket, leases);
                     });
                     return;
                 }
-                retired.park(leases);
+                retired.park(ticket, leases);
             });
         }
         self.owner.submitted.store(true, Ordering::Release);
@@ -760,10 +815,12 @@ impl Renderer {
             return false;
         }
         uniforms.flush(self.gpu.queue());
-        if !ticket.prepare_submission() || ticket.flush_submission().is_err() {
+        let commands = encoder.finish();
+        let Ok(held) = crate::graph_submit::stage_source_submissions(std::slice::from_ref(&ticket))
+        else {
             return false;
-        }
-        if self.submit([encoder.finish()]).is_err() {
+        };
+        if self.submit([commands.holding(held)]).is_err() {
             return false;
         }
         uniforms.recycle();
@@ -1798,7 +1855,8 @@ mod tests {
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let retired = RetiredLeases::default();
         let lease: Arc<dyn ExternalTextureLease> = Arc::new(CountingLease(Arc::clone(&drops)));
-        retired.park(vec![lease]);
+        let ticket = retired.await_completion();
+        retired.park(ticket, vec![lease]);
         assert_eq!(drops.load(Ordering::Acquire), 0, "parking must not release");
         retired.drain();
         assert_eq!(drops.load(Ordering::Acquire), 1, "drain must release");

@@ -7,9 +7,12 @@
 //! [`MAX_HELD_PIXELS`], and node draws past [`MAX_DRAWN`]. Areas are clipped bounds, never less
 //! than resvg touches.
 
+use std::collections::HashMap;
+
 use resvg::tiny_skia::{PathSegment, Rect, Transform};
 use resvg::usvg::{self, Group, Node, Paint, filter};
 
+use super::rasters::Rasters;
 use crate::api::ExtensionError;
 use crate::budget::{
     FLOOR_CANVAS, MAX_DASHES, MAX_DRAWING, MAX_HELD_PIXELS, dash_geometry, fill_geometry,
@@ -75,12 +78,14 @@ mod weights {
 /// Refuses drawing `tree` at `width` x `height` if it exceeds a budget.
 pub(super) fn check(
     tree: &usvg::Tree,
+    rasters: &Rasters,
     ts: Transform,
     width: u32,
     height: u32,
 ) -> Result<(), ExtensionError> {
     let (w, h) = (f64::from(width), f64::from(height));
     let mut walk = Walk {
+        rasters,
         canvas: (w * h).max(FLOOR_CANVAS),
         // resvg keeps a layer within five canvases a side, two outside each edge.
         bounds: Bounds::new(-2.0 * w, -2.0 * h, 3.0 * w, 3.0 * h),
@@ -291,7 +296,8 @@ impl Bounds {
     }
 }
 
-struct Walk {
+struct Walk<'a> {
+    rasters: &'a Rasters,
     canvas: f64,
     /// Where resvg clamps a layer, around the corner of the canvas the layer is drawn on.
     bounds: Bounds,
@@ -312,7 +318,7 @@ struct Walk {
     over: bool,
 }
 
-impl Walk {
+impl Walk<'_> {
     fn spend(&mut self, pixels: f64, weight: f64, what: impl FnOnce() -> String) {
         let cost = pixels * weight;
         self.work += cost;
@@ -627,10 +633,19 @@ impl Walk {
             (self.bounds, self.origin) = parent;
             self.release(pixels);
         } else {
-            let bounds = Bounds::through(image.bounding_box(), ts);
+            let raster = self.rasters.get(image.kind());
+            #[expect(clippy::cast_precision_loss, reason = "a cost estimate")]
+            let decoded = raster.pixels() as f64;
+            self.hold(decoded, name);
+            self.spend(raster.decode_fills, weights::DRAW, name);
+            // resvg fills the size it decoded, which can be another than usvg placed.
+            #[expect(clippy::cast_precision_loss, reason = "at most 65,535")]
+            let drawn = Rect::from_xywh(0.0, 0.0, raster.width as f32, raster.height as f32);
+            let bounds = drawn.and_then(|drawn| Bounds::through(drawn, ts));
             self.reach(bounds, target, MAX_REACH, name);
             let pixels = bounds.map_or(0.0, |b| b.whole(1.0).within(target).area());
             self.spend(pixels, weights::DRAW, name);
+            self.release(decoded);
         }
     }
 
@@ -733,13 +748,9 @@ impl Walk {
         let (sx, sy) = ts.get_scale();
         let scale = (f64::from(sx), f64::from(sy));
         // Result sizes by name; a later result replaces an earlier one of the same name.
-        let mut results: Vec<(&str, (f64, f64))> = Vec::new();
-        let size_of = |results: &[(&str, (f64, f64))], input: &Input| match input {
-            Input::Reference(name) => results
-                .iter()
-                .rev()
-                .find(|(result, _)| *result == name.as_str())
-                .map_or(source, |(_, size)| *size),
+        let mut results: HashMap<&str, (f64, f64)> = HashMap::new();
+        let size_of = |results: &HashMap<&str, (f64, f64)>, input: &Input| match input {
+            Input::Reference(name) => results.get(name.as_str()).copied().unwrap_or(source),
             Input::SourceGraphic | Input::SourceAlpha => source,
         };
         let mut held = 0.0;
@@ -769,7 +780,7 @@ impl Walk {
             self.hold(pixels, what);
             held += pixels;
             self.spend(pixels, weight, what);
-            results.push((primitive.result(), size));
+            results.insert(primitive.result(), size);
         }
         self.release(held);
     }

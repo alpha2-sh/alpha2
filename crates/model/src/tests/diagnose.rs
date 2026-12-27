@@ -4,6 +4,7 @@ use alpha2_diagnose::fix;
 use alpha2_diagnose::{Applicability, Diagnostic, Edit, Fix, Path, Report, read, write};
 
 use super::shared_corpora::expand_repeats;
+use super::{ClipId, MediaTime, SourceId, TimeRange};
 use crate::diagnose::{DiagnoseOptions, diagnose_project, project_shape};
 
 fn repository() -> std::path::PathBuf {
@@ -425,5 +426,159 @@ fn a_text_report_is_ascii_without_control_characters() {
             .chars()
             .all(|character| character == '\n' || (' '..='~').contains(&character)),
         "{rendered:?}"
+    );
+}
+
+#[test]
+fn a_composition_source_repeating_the_id_its_composition_shows_is_reported() {
+    use std::{sync::mpsc, thread, time::Duration};
+    let card_shown_by = |id: &str| {
+        format!(
+            r#"{{"schema_version":1,"id":"p","name":"P",
+                "settings":{{"width":64,"height":36,"frame_rate":{{"num":30,"den":1}},"sample_rate":48000}},
+                "sources":[{{"id":"logo","kind":"image","locator":"logo.png"}},
+                    {{"id":"{id}","kind":"composition","composition":"logo-card"}}],
+                "compositions":[{{"id":"logo-card","output":"picture",
+                    "nodes":[{{"id":"picture","op":{{"type":"media","source_id":"logo"}}}}]}}],
+                "timeline":{{"tracks":[]}}}}"#
+        )
+    };
+    let report = diagnose_project(&card_shown_by("card"), &all());
+    assert!(report.valid, "control: {report:#?}");
+    let (sender, receiver) = mpsc::channel();
+    let text = card_shown_by("logo");
+    thread::spawn(move || sender.send(diagnose_project(&text, &all())).ok());
+    let report = receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("an answer within two seconds");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|found| found.code == "model.duplicate_source_id"),
+        "{report:#?}"
+    );
+}
+
+fn two_master_delays(time_ms: &str) -> String {
+    let delay = format!(
+        r#"{{"type":"delay","time_ms":{time_ms},
+            "feedback":{{"mode":"constant","value":0.4}},"mix":{{"mode":"constant","value":0.25}}}}"#
+    );
+    format!(
+        r#"{{"schema_version":1,"id":"p","name":"P",
+            "settings":{{"width":64,"height":36,"frame_rate":{{"num":30,"den":1}},"sample_rate":48000}},
+            "sources":[],"timeline":{{"tracks":[]}},
+            "audio":{{"effects":[{delay},{delay}]}}}}"#
+    )
+}
+
+#[test]
+fn effect_times_past_what_ticks_hold_are_reported_like_any_other_out_of_range() {
+    let report = diagnose_project(&two_master_delays("1000"), &all());
+    assert!(report.valid, "control: {report:#?}");
+    let (sum_below_2_pow_64_ticks, sum_above) = ("7.6e16", "7.7e16");
+    for time_ms in [sum_below_2_pow_64_ticks, sum_above, "1e18"] {
+        let report = diagnose_project(&two_master_delays(time_ms), &all());
+        assert!(!report.valid, "{time_ms}");
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|found| found.code == "model.invalid_master_audio"),
+            "{time_ms}: {report:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_certain_fix_never_changes_another_copy_of_a_repeated_parameter() {
+    let keyed = |time: &str, value: i32| {
+        format!(
+            r#"{{"mode": "keyframes", "keyframes": [{{"time": {time}, "value": {{"type": "float", "value": {value}}}, "interpolation": {{"type": "linear"}}}}]}}"#
+        )
+    };
+    let base = read_repository("tests/cases/host-parity-project.json");
+    let mut base: serde_json::Value = serde_json::from_str(&base).expect("the base is JSON");
+    base["compositions"][0]["nodes"][1]["op"]["effect"]["params"] = "@".into();
+    let project = |params: String| base.to_string().replace("\"@\"", &params);
+    let last_time = |text: &str| {
+        let project: serde_json::Value = serde_json::from_str(text).expect("JSON");
+        project["compositions"][0]["nodes"][1]["op"]["effect"]["params"]["exposure"]["keyframes"][0]
+            ["time"]
+            .clone()
+    };
+
+    let control = project(format!(r#"{{"exposure": {}}}"#, keyed("1000.0", 1)));
+    let fixed = diagnose_project(&control, &DiagnoseOptions { fix: true, ..all() });
+    assert!(fixed.valid, "{fixed:#?}");
+    assert_eq!(last_time(fixed.fixed.as_deref().expect("fixed text")), 1000);
+
+    let repeated = project(format!(
+        r#"{{"exposure": {}, "exposure": {}}}"#,
+        keyed("1000.0", 1),
+        keyed("2500", -1)
+    ));
+    assert_eq!(last_time(&repeated), 2500);
+    let fixed = diagnose_project(&repeated, &DiagnoseOptions { fix: true, ..all() });
+    assert_eq!(
+        last_time(fixed.fixed.as_deref().expect("fixed text")),
+        2500,
+        "applied {:?}",
+        fixed.applied
+    );
+}
+
+#[test]
+fn the_first_unknown_ids_get_a_close_name_and_all_get_the_same_spelling() {
+    let mut project = super::project();
+    let clip = project.timeline.tracks[0].clips[0].clone();
+    project.timeline.tracks[0].clips = (0..70_i64)
+        .map(|index| {
+            let mut clip = clip.clone();
+            clip.id = ClipId::new(format!("c{index}")).expect("an id");
+            clip.timeline_range =
+                TimeRange::new(MediaTime(index * 4_004), MediaTime((index + 1) * 4_004))
+                    .expect("a range");
+            let wanted = match index {
+                0 | 64 => format!("sourcee-{index:02}"),
+                69 => "SOURCE_00".to_owned(),
+                _ => format!("nothing like it {index}"),
+            };
+            clip.source_id = SourceId::new(wanted).expect("an id");
+            clip
+        })
+        .collect();
+    project.sources = (0..70)
+        .map(|index| {
+            let mut source = project.sources[0].clone();
+            source.id = SourceId::new(format!("source-{index:02}")).expect("an id");
+            source
+        })
+        .collect();
+    let text = serde_json::to_string(&project).expect("JSON");
+    let report = diagnose_project(&text, &all());
+    let help = |clip: usize| {
+        let place = format!("project.timeline.tracks[0].clips[{clip}]");
+        let of_clip = report.diagnostics.iter().find(|diagnostic| {
+            let path = diagnostic.path.to_string();
+            path == place || path.starts_with(&format!("{place}."))
+        });
+        of_clip.expect("the clip is named").help.join("\n")
+    };
+    assert!(
+        help(0).contains("did you mean the source \"source-00\"?"),
+        "{}",
+        help(0)
+    );
+    assert!(
+        help(64).contains("the source ids are \"source-00\""),
+        "{}",
+        help(64)
+    );
+    assert!(
+        help(69).contains("did you mean the source \"source-00\"?"),
+        "{}",
+        help(69)
     );
 }

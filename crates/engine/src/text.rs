@@ -20,7 +20,10 @@ use alpha2_render::{
     CpuImage, CpuRenderer, CpuSource, RenderCacheKey, RenderError, RenderSize, Renderer,
     SourceView, UploadTexture,
 };
-use alpha2_text::{ShapedText, TextFont, TextRasterError, TextRasterRequest, TextRasterizer};
+use alpha2_text::{
+    CheckedFont, ClusterState, ShapedText, TextFont, TextLayout, TextRasterError,
+    TextRasterRequest, TextRasterizer,
+};
 
 use crate::layout::PreparedLayout;
 
@@ -38,11 +41,12 @@ static NEXT_FONT_SET: AtomicU64 = AtomicU64::new(1);
 /// Rasterized texts kept between frames, beyond those of the current frame.
 const RETAINED_TEXTS: usize = 16;
 
+const RETAINED_TEXT_BYTES: usize = 64 << 20;
+
 /// Resolved layouts kept between frames, beyond those of the current frame.
 const RETAINED_LAYOUTS: usize = 8;
 
-/// Shaped texts kept for layout (LRU).
-const RETAINED_SHAPED: usize = 4 * alpha2_model::MAX_LAYOUT_TEXTS;
+const RECENTLY_USED_KEPT: usize = 4 * alpha2_model::MAX_LAYOUT_TEXTS;
 
 /// Where [`TextTextures`] keeps rasterized pixels: a GPU texture or CPU memory.
 pub trait TextUpload {
@@ -239,9 +243,55 @@ struct LayoutEntry {
     last_used: u64,
 }
 
-struct ShapedEntry {
-    shaped: Arc<ShapedText>,
-    last_used: u64,
+impl TextEntry {
+    fn planes(&self) -> impl Iterator<Item = &Arc<TextPixels>> {
+        std::iter::once(&self.texture)
+            .chain(&self.background)
+            .chain(&self.casters)
+    }
+
+    const fn bytes_of_one_plane(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+}
+
+struct Recent<T> {
+    held: HashMap<u64, (Arc<T>, u64)>,
+    made: u64,
+}
+
+impl<T> Recent<T> {
+    fn new() -> Self {
+        Self {
+            held: HashMap::new(),
+            made: 0,
+        }
+    }
+
+    fn get_or_make<E>(
+        &mut self,
+        key: u64,
+        frame: u64,
+        make: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
+        if let Some((held, last_used)) = self.held.get_mut(&key) {
+            *last_used = frame;
+            return Ok(Arc::clone(held));
+        }
+        self.made += 1;
+        let value = Arc::new(make()?);
+        if self.held.len() >= RECENTLY_USED_KEPT
+            && let Some(oldest) = self
+                .held
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(key, _)| *key)
+        {
+            self.held.remove(&oldest);
+        }
+        self.held.insert(key, (Arc::clone(&value), frame));
+        Ok(value)
+    }
 }
 
 /// Fonts and the texts rasterized with them, keyed by content and render size.
@@ -253,10 +303,10 @@ pub struct TextTextures {
     /// Resolved layouts by [`layout_key`].
     layouts: HashMap<u128, LayoutEntry>,
     /// Texts shaped for layout, by [`shaped_key`].
-    shaped: HashMap<u64, ShapedEntry>,
+    shaped: Recent<ShapedText>,
+    laid_out: Recent<TextLayout>,
     /// Layout resolutions so far (a static layout resolves once).
     resolves: u64,
-    shapings: u64,
     frame: u64,
 }
 
@@ -286,9 +336,9 @@ impl TextTextures {
             font_set: NEXT_FONT_SET.fetch_add(1, Ordering::Relaxed),
             entries: HashMap::new(),
             layouts: HashMap::new(),
-            shaped: HashMap::new(),
+            shaped: Recent::new(),
+            laid_out: Recent::new(),
             resolves: 0,
-            shapings: 0,
             frame: 0,
         }
     }
@@ -303,16 +353,27 @@ impl TextTextures {
         bytes: impl Into<Arc<[u8]>>,
         face_index: u32,
     ) -> Result<(), TextError> {
+        let font = CheckedFont::new(TextFont {
+            family: family.into(),
+            bytes: bytes.into(),
+            face_index,
+        })
+        .map_err(TextError::Raster)?;
+        self.add_checked_font(font)
+    }
+
+    /// As [`Self::add_font`], for a face that has been checked.
+    ///
+    /// # Errors
+    /// Returns [`TextError::Raster`] when the face cannot be opened.
+    pub fn add_checked_font(&mut self, font: CheckedFont) -> Result<(), TextError> {
         self.rasterizer
-            .add_font(TextFont {
-                family: family.into(),
-                bytes: bytes.into(),
-                face_index,
-            })
+            .add_checked_font(font)
             .map_err(TextError::Raster)?;
         self.entries.clear();
         self.layouts.clear();
-        self.shaped.clear();
+        self.shaped.held.clear();
+        self.laid_out.held.clear();
         self.font_set = NEXT_FONT_SET.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -381,7 +442,7 @@ impl TextTextures {
             };
             self.layouts.remove(&oldest);
         }
-        while self.entries.len() > RETAINED_TEXTS {
+        while self.entries.len() > RETAINED_TEXTS || self.held_text_bytes() > RETAINED_TEXT_BYTES {
             let Some(oldest) = self
                 .entries
                 .iter()
@@ -396,6 +457,37 @@ impl TextTextures {
         Ok(())
     }
 
+    pub(crate) fn held_text_bytes(&self) -> usize {
+        self.entries
+            .values()
+            .flat_map(|entry| {
+                entry
+                    .planes()
+                    .map(|plane| (Arc::as_ptr(plane), entry.bytes_of_one_plane()))
+            })
+            .collect::<HashMap<_, _>>()
+            .into_values()
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_texts(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn states(&mut self, draw: &TextDraw) -> Result<Option<(Vec<ClusterState>, u64)>, TextError> {
+        if draw.animation.is_none() {
+            return Ok(None);
+        }
+        let layout = self
+            .laid_out
+            .get_or_make(text_key_of(&draw.request), self.frame, || {
+                self.rasterizer.layout(&draw.request)
+            })
+            .map_err(TextError::Raster)?;
+        Ok(draw.states(&layout))
+    }
+
     fn rasterize(
         &mut self,
         renderer: &dyn TextUpload,
@@ -403,7 +495,7 @@ impl TextTextures {
         draw: &TextDraw,
     ) -> Result<(), TextError> {
         let request = &draw.request;
-        let states = draw.states(&self.rasterizer).map_err(TextError::Raster)?;
+        let states = self.states(draw)?;
         let content = match &states {
             // Identical animation moments share pixels; an all-identity state (hash 0) matches the
             // static text.
@@ -581,30 +673,9 @@ impl TextTextures {
         request: &TextRasterRequest,
         frame: u64,
     ) -> Result<Arc<ShapedText>, TextRasterError> {
-        let key = shaped_key(request);
-        if let Some(entry) = self.shaped.get_mut(&key) {
-            entry.last_used = frame;
-            return Ok(Arc::clone(&entry.shaped));
-        }
-        self.shapings += 1;
-        let shaped = Arc::new(self.rasterizer.shape(request)?);
-        if self.shaped.len() >= RETAINED_SHAPED
-            && let Some(oldest) = self
-                .shaped
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| *key)
-        {
-            self.shaped.remove(&oldest);
-        }
-        self.shaped.insert(
-            key,
-            ShapedEntry {
-                shaped: Arc::clone(&shaped),
-                last_used: frame,
-            },
-        );
-        Ok(shaped)
+        self.shaped.get_or_make(shaped_key(request), frame, || {
+            self.rasterizer.shape(request)
+        })
     }
 
     /// Layout resolutions so far, held or not.
@@ -617,7 +688,13 @@ impl TextTextures {
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn layout_shapings(&self) -> u64 {
-        self.shapings
+        self.shaped.made
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn text_layouts(&self) -> u64 {
+        self.laid_out.made
     }
 
     /// The prepared layout with `key`, as [`layout_key`] names it.
@@ -754,7 +831,7 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
                         .enumerate()
                         .filter_map(move |(index, step)| match &step.op {
                             StepOp::Generator { generator, .. } => Some((
-                                generator,
+                                &**generator,
                                 step.op.clock()?.source_time(plan.step_time(index, time)),
                             )),
                             _ => None,

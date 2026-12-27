@@ -587,6 +587,10 @@ pub const WORD_PAUSE_TICKS: i64 = 72_000;
 /// Most cues a caption track derives from words, as many as one subtitle file holds.
 pub const MAX_DERIVED_CUES: usize = crate::MAX_CAPTION_FILE_CUES;
 
+/// Most words the caption tracks of one project map to the timeline together. Tracks that ask for
+/// the same words, track, line length and speaker label count once.
+pub const MAX_PROJECT_DERIVED_WORDS: usize = 2 * crate::MAX_DATA_WORDS;
+
 /// Groups start-ordered `words` into ordered, disjoint [`CaptionCue`]s with one timed run per word.
 ///
 /// Breaks cues at `max_chars`, sentence boundaries, pauses over [`WORD_PAUSE_TICKS`], speaker

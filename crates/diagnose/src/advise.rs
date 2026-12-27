@@ -716,9 +716,13 @@ fn unknown_field_refusal(
     field: &str,
     expected: &[String],
 ) -> Diagnostic {
-    let Some((path, key_span)) = tree
-        .at(&diagnostic.path)
-        .and_then(|object| below(object, &diagnostic.path, |key, _| key == Some(field)))
+    let object = if diagnostic.path.last_key() == Some(field) {
+        diagnostic.path.parent()
+    } else {
+        Some(diagnostic.path.clone())
+    };
+    let Some((path, key_span)) =
+        object.and_then(|at| below(tree.at(&at)?, &at, |key, _| key == Some(field)))
     else {
         return diagnostic;
     };
@@ -772,10 +776,14 @@ fn unknown_variant_refusal(
     value: &str,
     expected: &[String],
 ) -> Diagnostic {
-    let Some((path, _)) = tree.at(&diagnostic.path).and_then(|object| {
-        below(object, &diagnostic.path, |_, node| {
+    let Some(path) = tree.at(&diagnostic.path).and_then(|written| {
+        if written.as_str() == Some(value) {
+            return Some(diagnostic.path.clone());
+        }
+        below(written, &diagnostic.path, |_, node| {
             node.as_str() == Some(value)
         })
+        .map(|(path, _)| path)
     }) else {
         return diagnostic;
     };

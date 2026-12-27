@@ -676,8 +676,8 @@ export class ExtensionSource {
   }
 
   /**
-   * Module memory the source holds between renders (decoded frames, last output, file bytes). 0 for
-   * stale or released sources.
+   * Module memory the source holds between renders (decoded frames, converted documents, last
+   * output, file bytes). 0 for stale or released sources.
    */
   get residentBytes(): number {
     const handle = this.#handle;

@@ -179,6 +179,8 @@ pub enum ModelError {
     },
     /// At least one ID was empty.
     EmptyIdentifier,
+    /// An ID is longer than [`crate::MAX_ID_BYTES`].
+    IdentifierTooLong,
     /// Two sources share one ID.
     DuplicateSourceId(SourceId),
     /// Two effect resources share one ID.
@@ -633,7 +635,8 @@ pub enum ModelError {
         second: ClipId,
     },
     /// A caption track derives more than [`crate::MAX_DERIVED_CUES`] cues from its words, or maps
-    /// more than [`crate::MAX_DATA_WORDS`] words through its clips.
+    /// more than [`crate::MAX_DATA_WORDS`] words through its clips, or the words it maps bring the
+    /// project's caption tracks past [`crate::MAX_PROJECT_DERIVED_WORDS`].
     TooManyDerivedCues {
         /// The caption track.
         track: TrackId,
@@ -792,6 +795,7 @@ impl ModelError {
             Self::UnsupportedSchemaVersion { .. }
             | Self::TooManyDataSets { .. }
             | Self::EmptyIdentifier
+            | Self::IdentifierTooLong
             | Self::InvalidMasterAudio
             | Self::TooManyInlinedNodes { .. }
             | Self::TooManyCompositions { .. }
@@ -919,6 +923,11 @@ impl fmt::Display for ModelError {
                 write!(formatter, "unsupported schema version {found}")
             }
             Self::EmptyIdentifier => formatter.write_str("document contains an empty identifier"),
+            Self::IdentifierTooLong => write!(
+                formatter,
+                "document contains an identifier longer than {} bytes",
+                crate::MAX_ID_BYTES
+            ),
             Self::DuplicateSourceId(id) => write!(formatter, "duplicate source ID {id}"),
             Self::DuplicateEffectResourceId(id) => {
                 write!(formatter, "duplicate effect resource ID {id}")
@@ -1280,9 +1289,11 @@ impl fmt::Display for ModelError {
             ),
             Self::TooManyDerivedCues { track } => write!(
                 formatter,
-                "track {track} derives more than {} caption cues or maps more than {} words",
+                "track {track} derives more than {} caption cues, maps more than {} words, or \
+                 brings the project's caption tracks past {} mapped words",
                 crate::MAX_DERIVED_CUES,
-                crate::MAX_DATA_WORDS
+                crate::MAX_DATA_WORDS,
+                crate::MAX_PROJECT_DERIVED_WORDS
             ),
             Self::UnwritableTime { ticks } => write!(
                 formatter,

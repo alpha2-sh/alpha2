@@ -60,7 +60,7 @@ impl Host {
         for face in faces {
             crate::heartbeat::request_step(crate::heartbeat::RequestSide::Compute, "fonts");
             texts
-                .add_font(face.family, face.bytes, face.face_index)
+                .add_checked_font(face)
                 .map_err(|error| HostPipelineError::coded("INVALID_INPUT", error.to_string()))?;
         }
         *self
@@ -188,14 +188,16 @@ impl Host {
                     (Ok(effect), Some(renderer)) => {
                         pollster::block_on(renderer.register_effect(effect))
                             .err()
-                            .map(|diagnostics| HostPipelineError::new(format!("{diagnostics:?}")))
+                            .map(|diagnostics| HostPipelineError::new(diagnostics.to_string()))
                     }
                     (Ok(_), None) => Some(HostPipelineError::new(CPU_RUNTIME_EFFECT)),
                     (Err(error), _) => Some(HostPipelineError::new(error)),
                 };
                 if let Some(reason) = &refused {
                     alpha2_os::diagnostic!(
-                        "alpha2 native web host skipped runtime effect {id}@{version}: {reason}"
+                        "alpha2 native web host skipped runtime effect {}@{version}: {}",
+                        alpha2_os::one_line(id),
+                        alpha2_os::one_line(&reason.to_string())
                     );
                 }
                 refused
@@ -326,10 +328,11 @@ impl Host {
                          once ALPHA2_GPU_ADAPTER pins it)"
                     ),
                 )),
-                Some(_) => Err(HostPipelineError::coded(
+                Some(reason) => Err(HostPipelineError::coded(
                     "EFFECT_ERROR",
                     format!(
-                        "project requires effect {id}@{version}, but its shader registration failed"
+                        "project requires effect {id}@{version}, but its shader registration \
+                         failed: {reason}"
                     ),
                 )),
             };

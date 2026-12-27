@@ -188,6 +188,7 @@ In `alpha2-plugin-sdk`, native plugins combine optional `params.device` (`"auto"
 | `log` | `level` (`0` debug, `1` info, `2` warn), `message` | Emits UTF-8 diagnostic (2,048 bytes/line, 64 KiB/run, then one truncation notice). |
 
 - Resource read failures (post-load pinned hash change -> `PLUGIN_HASH_MISMATCH`, mid-run supplied file change -> `PLUGIN_FETCH_FAILED`, directory file > `max_bytes` -> `PLUGIN_RESOURCE_INVALID`, timeout/cancel) return nothing and fail the call regardless of plugin return code. Reading and hashing count against the call deadline.
+- Emit a frame's result at that frame's `time`. The session stores a sample of a `hold` output emitted at a frame's `time` from the first tick at which a player shows that frame, which lies before it by up to half the time unit of the file plus a tick; samples of `linear` outputs keep the frame's `time`. Do not subtract a tolerance in the plugin.
 - In-pass emits may not exceed the pass's delivered timestamp (or delivered sample end for `audio_block`); `end` may emit anywhere in the range. All standard extraction validation rules apply. Every requested processor output must receive at least one frame or non-empty audio block, or the run fails with `EXTRACTOR_FAILED`.
 
 ## Native artifacts

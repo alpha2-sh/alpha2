@@ -203,7 +203,7 @@ impl Client<'_> {
     fn step(
         &mut self,
         mut step: Value,
-        attachments: &[Attachment],
+        attachments: Vec<Attachment>,
         timed: bool,
     ) -> Result<Vec<Emit>, HostError> {
         self.seq += 1;
@@ -211,6 +211,7 @@ impl Client<'_> {
         step["type"] = json!("extract.step");
         step["requestId"] = json!(self.request_id);
         step["seq"] = json!(self.seq);
+        let attachments = attachments.into_iter().map(Into::into).collect();
         self.out.send_with(&step, attachments)?;
         let started = Instant::now();
         let deadline = timed
@@ -298,12 +299,12 @@ fn progress_message(request_id: &str, session: &ExtractSession) -> Value {
     message
 }
 
-fn video_step(frame: &VideoInput) -> (Value, Vec<Attachment>) {
+fn video_step(frame: VideoInput) -> (Value, Vec<Attachment>) {
     (
         json!({ "step": "video", "time": frame.time.ticks(), "width": frame.width, "height": frame.height, "format": frame.format }),
         vec![Attachment {
             kind: "application/octet-stream".to_owned(),
-            bytes: frame.bytes.clone(),
+            bytes: frame.bytes,
         }],
     )
 }
@@ -346,7 +347,7 @@ fn run_client(
     out.send(&progress_message(request_id, &session))?;
     let begin = client.step(
         json!({ "step": "begin", "context": alpha2_engine::extract::client_context_json(&session.context()) }),
-        &[],
+        Vec::new(),
         false,
     )?;
     emit_into(&mut session, &begin)?;
@@ -388,17 +389,17 @@ fn run_client(
                 };
                 let emits = client.step(
                     json!({ "step": "pass", "pass": pass, "direction": direction }),
-                    &[],
+                    Vec::new(),
                     true,
                 )?;
                 emit_into(&mut session, &emits)?;
             }
             Step::Deliver(delivery) => {
-                let (step, attachments) = match &delivery {
+                let (step, attachments) = match delivery {
                     Delivery::Video(frame) => video_step(frame),
-                    Delivery::Audio(block) => audio_step(block),
+                    Delivery::Audio(block) => audio_step(&block),
                 };
-                let emits = client.step(step, &attachments, true)?;
+                let emits = client.step(step, attachments, true)?;
                 emit_into(&mut session, &emits)?;
                 out.send(&progress_message(request_id, &session))?;
             }
@@ -406,7 +407,7 @@ fn run_client(
         }
     }
     out.send(&progress_message(request_id, &session))?;
-    let end = client.step(json!({ "step": "end" }), &[], false)?;
+    let end = client.step(json!({ "step": "end" }), Vec::new(), false)?;
     emit_into(&mut session, &end)?;
     let sets = session
         .finish()
@@ -517,6 +518,7 @@ impl TimelineFrames<'_> {
                 .map_err(|error| HostPipelineError::new(error.to_string()))?;
             return Ok(SuppliedFrame {
                 pts: time,
+                shown_from: time,
                 width,
                 height,
                 rgba: Vec::new(),
@@ -529,6 +531,7 @@ impl TimelineFrames<'_> {
         rgba.truncate(info.buffer_size());
         Ok(SuppliedFrame {
             pts: time,
+            shown_from: time,
             width,
             height,
             rgba,
@@ -593,9 +596,11 @@ pub(crate) fn source_video_reader(
     let mut decoder = alpha2_native::NativeDecoder::open(location)
         .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
     decoder.declare_color(project.declared_video_color(id));
+    let slack = decoder.presentation_slack();
     Ok(alpha2_host_pipeline::extract::VideoReader::new(
         decoder,
         id.clone(),
+        slack,
         cancel.clone(),
     ))
 }
