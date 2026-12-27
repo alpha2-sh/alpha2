@@ -1939,7 +1939,6 @@ impl ServeChild {
         stdin.flush().expect("flush");
     }
 
-    #[cfg(unix)]
     /// The exit status if the child ends within `limit`.
     pub(super) fn exited_within(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
         let started = Instant::now();
@@ -2147,7 +2146,7 @@ fn each_soft_limit_drains_the_host_and_later_requests_are_retired() {
     }
 }
 
-fn slow_export(id: &str, output: &Path, seconds: i64) -> String {
+pub(super) fn slow_export(id: &str, output: &Path, seconds: i64) -> String {
     let end = seconds * alpha2_time::TICKS_PER_SECOND;
     json!({
         "protocolVersion": 2, "operation": "export", "requestId": id,
@@ -2173,7 +2172,7 @@ fn slow_export(id: &str, output: &Path, seconds: i64) -> String {
 }
 
 /// Reads up to the answer to `id`, returning it and the `state` messages before it.
-fn answer_and_states(serving: &ServeChild, id: &str) -> (Value, Vec<Value>) {
+pub(super) fn answer_and_states(serving: &ServeChild, id: &str) -> (Value, Vec<Value>) {
     let mut states = Vec::new();
     loop {
         let message = serving.message(Duration::from_secs(120));
@@ -2916,16 +2915,28 @@ fn only_a_caught_panic_retires_the_host_not_a_returned_internal_error() {
     let out = output.responder();
     let internal = || Err(HostError::new("INTERNAL", "returned as a value"));
     lifecycle.begin_request();
-    answer(&lifecycle, None, &out, "returned", internal(), Vec::new(), &|_| {
-        None
-    })
+    answer(
+        &lifecycle,
+        None,
+        &out,
+        "returned",
+        internal(),
+        Vec::new(),
+        &|_| None,
+    )
     .expect("answer");
     assert_eq!(lifecycle.state(), crate::lifecycle::HostState::Ready);
     lifecycle.begin_request();
     lifecycle.record_defect();
-    answer(&lifecycle, None, &out, "panicked", internal(), Vec::new(), &|_| {
-        None
-    })
+    answer(
+        &lifecycle,
+        None,
+        &out,
+        "panicked",
+        internal(),
+        Vec::new(),
+        &|_| None,
+    )
     .expect("answer");
     assert_eq!(
         lifecycle.draining_since().map(|(reason, _)| reason),

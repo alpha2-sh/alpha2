@@ -241,8 +241,18 @@ fn exit_if_retired(served: &Result<Served, HostError>) {
     if let Ok(Served::Drained(reason)) = served
         && reason.exits_at_once()
     {
-        exit_now(termination::requested().map_or(1, alpha2_os::Termination::exit_code));
+        exit_now(retired_exit_code());
     }
+}
+
+fn exit_if_a_request_thread_was_left() {
+    if heartbeat::request_thread_left() {
+        exit_now(retired_exit_code());
+    }
+}
+
+fn retired_exit_code() -> u8 {
+    termination::requested().map_or(1, alpha2_os::Termination::exit_code)
 }
 
 /// Exits without exit handlers, which can wait on threads inside the GPU driver.
@@ -1723,6 +1733,7 @@ fn dispatch<'scope>(
         let (request_id, envelope, refused_export) = match input {
             InputFrame::End => {
                 slots.wait_idle(None);
+                exit_if_a_request_thread_was_left();
                 if let Some((reason, _)) = lifecycle.draining_since()
                     && reason.exits_at_once()
                 {
@@ -1734,7 +1745,9 @@ fn dispatch<'scope>(
             // The running requests answer; those written after the failure are lost.
             InputFrame::Failed(error) => {
                 slots.wait_idle(None);
-                return Err(write_fatal(error, out)?);
+                let error = write_fatal(error, out)?;
+                exit_if_a_request_thread_was_left();
+                return Err(error);
             }
             input => envelope_of(input),
         };
@@ -2048,7 +2061,7 @@ fn request_stalled(watch: &heartbeat::RequestWatch, stalled_for: Duration) {
         stalled_for.as_millis(),
         heartbeat::request_stall_limit().as_millis()
     );
-    let code = termination::requested().map_or(1, alpha2_os::Termination::exit_code);
+    let code = retired_exit_code();
     let Some((lifecycle, out)) = lifecycle::served() else {
         alpha2_os::diagnostic!("alpha2-host: {message}");
         alpha2_os::exit_without_handlers(code);
@@ -2070,6 +2083,7 @@ fn request_stalled(watch: &heartbeat::RequestWatch, stalled_for: Duration) {
     }
     let _ = lifecycle.drain(DrainReason::ThreadsAbandoned, out);
     let _ = write_answer(out, &watch.id, Err(error), Vec::new(), lifecycle);
+    watch.leave();
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2206,11 +2220,12 @@ impl Slots {
         (state.0 == 0).then(|| state.1.elapsed())
     }
 
-    /// Waits until nothing runs, or `limit` passed. Returns whether nothing runs.
+    /// Waits until nothing runs but threads left behind ([`heartbeat::left_requests`]), or `limit`
+    /// passed. Returns whether nothing runs.
     fn wait_idle(&self, limit: Option<Duration>) -> bool {
         let deadline = limit.map(|limit| std::time::Instant::now() + limit);
         let mut state = self.lock();
-        while state.0 > 0 {
+        while state.0 > heartbeat::left_requests() {
             let left = match deadline {
                 Some(deadline) => deadline.saturating_duration_since(std::time::Instant::now()),
                 None => DISPATCH_POLL,
@@ -2352,7 +2367,6 @@ fn retire(
             }
         }
         let served = Ok(Served::Drained(reason));
-        // A request stuck past the wait would hold the worker threads' scope open.
         exit_if_retired(&served);
         return served;
     }
@@ -2374,6 +2388,7 @@ fn retire(
     while !slots.wait_idle(Some(DISPATCH_POLL)) {
         refuse_queued(requests, out, reason, lifecycle)?;
     }
+    exit_if_a_request_thread_was_left();
     Ok(Served::Drained(reason))
 }
 

@@ -1,4 +1,4 @@
-use super::requests::{SERVE_CHILD, ServeChild};
+use super::requests::{SERVE_CHILD, ServeChild, answer_and_states, slow_export};
 use super::*;
 
 /// An image over a 6 s tone, with its audio, optionally normalized.
@@ -123,4 +123,69 @@ fn a_slow_step_that_keeps_beating_is_not_stalled() {
         "hashing took {took:?}, too short to prove the step beats"
     );
     assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn a_host_that_answered_its_only_stuck_request_ends_at_once() {
+    for close_input in [false, true] {
+        let _gpu = gpu_test_lock();
+        let directory = scratch_directory("request-stuck-exit");
+        let mut serving = ServeChild::start(
+            SERVE_CHILD,
+            &[
+                ("ALPHA2_TEST_REQUEST_STALL_MS", "1000"),
+                ("ALPHA2_TEST_REQUEST_STALL_AT", "audio windows"),
+                ("ALPHA2_TEST_TERMINATION_GRACE_MS", "10000"),
+            ],
+        );
+        assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+        serving.write(&tone_export("stuck", &directory, false));
+        let state = serving.message(Duration::from_secs(60));
+        assert_eq!(state["reason"], "threads-abandoned", "{state}");
+        let answer = serving.message(Duration::from_secs(10));
+        assert_eq!(answer["requestId"], "stuck", "{answer}");
+        let answered = Instant::now();
+        if close_input {
+            drop(serving.stdin.take());
+        }
+        let status = serving
+            .exited_within(Duration::from_secs(30))
+            .expect("the host outlived its only request");
+        let waited = answered.elapsed();
+        assert!(
+            waited < Duration::from_secs(3),
+            "input closed {close_input}: ended after {waited:?}"
+        );
+        assert_eq!(status.code(), Some(1));
+    }
+}
+
+#[test]
+fn a_retiring_host_still_waits_for_its_running_request() {
+    let _gpu = gpu_test_lock();
+    let stuck = scratch_directory("retire-waits-stuck");
+    let slow = scratch_directory("retire-waits-slow");
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "3000"),
+            ("ALPHA2_TEST_REQUEST_STALL_AT", "audio windows"),
+            ("ALPHA2_TEST_SLOW_ENCODE_MS", "1500"),
+            ("ALPHA2_TEST_SERVE_ARGS", "--max-running 2"),
+        ],
+    );
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    serving.write(&slow_export("slow", &slow.join("out.mp4"), 5));
+    let progress = serving.message(Duration::from_secs(60));
+    assert_eq!(progress["requestId"], "slow", "{progress}");
+    serving.write(&tone_export("stuck", &stuck, false));
+    let (answer, states) = answer_and_states(&serving, "stuck");
+    assert_eq!(answer["error"]["code"], "DECODE_STALLED", "{answer}");
+    assert_eq!(states.len(), 1, "{states:?}");
+    assert_eq!(states[0]["reason"], "threads-abandoned", "{states:?}");
+    let (answer, _) = answer_and_states(&serving, "slow");
+    assert_eq!(answer["error"]["code"], "HOST_STALLED", "{answer}");
+    let answered = Instant::now();
+    assert_eq!(serving.finish(), Some(1));
+    assert!(answered.elapsed() < Duration::from_secs(10));
 }

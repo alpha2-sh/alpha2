@@ -607,6 +607,7 @@ pub struct RequestWatch {
     step: Mutex<&'static str>,
     phase: std::sync::atomic::AtomicU8,
     answered: AtomicBool,
+    left: AtomicBool,
 }
 
 impl RequestWatch {
@@ -628,6 +629,10 @@ impl RequestWatch {
     /// True for the one caller that may answer the request: its thread or the supervisor.
     pub fn claim_answer(&self) -> bool {
         !self.answered.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn leave(&self) {
+        self.left.store(true, Ordering::Release);
     }
 
     fn set(&self, side: RequestSide, step: &'static str) {
@@ -669,6 +674,7 @@ pub fn watch_request(
         step: Mutex::new(step),
         phase: std::sync::atomic::AtomicU8::new(0),
         answered: AtomicBool::new(false),
+        left: AtomicBool::new(false),
     });
     let work = watch.heartbeat.begin_work();
     request_watches().push(Arc::clone(&watch));
@@ -811,6 +817,13 @@ pub fn leave_request_thread() {
 
 pub fn request_thread_left() -> bool {
     REQUEST_THREAD_LEFT.load(Ordering::Acquire)
+}
+
+pub fn left_requests() -> usize {
+    request_watches()
+        .iter()
+        .filter(|watch| watch.left.load(Ordering::Acquire))
+        .count()
 }
 
 /// Once per process: a thread that looks every [`STALL_POLL`] for a request in one step past
