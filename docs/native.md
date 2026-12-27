@@ -76,7 +76,7 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
 - `alpha2-host probe-gpu-encode [<width> [<height>]]`: diagnostic checking whether the GPU-resident encode path opens and encodes a test frame (default `1920x1080`; tests every adapter on Windows).
 - `alpha2-host serve`: runs the length-prefixed stdio [host protocol](host-protocol.md). On Linux with glibc, caps the allocator at 2 arenas unless `MALLOC_ARENA_MAX` is set. The CPU renderer reuses frame buffers within a request and frees them when the request ends.
 
-Project (`--project`), effects (`--effects`), and `.cube` LUT files are read as UTF-8 (with or without BOM) or UTF-16 with BOM (such as Windows PowerShell 5.1 `Out-File`). Legacy code-page files fail with `INVALID_INPUT` naming the file and first non-UTF-8 byte; unreadable files fail with `IO_ERROR`. `python -m alpha2` and the editor apply the same rule to project and caption files.
+Project (`--project`), effects (`--effects`), and `.cube` LUT files are read as UTF-8 (with or without BOM) or UTF-16 with BOM (such as Windows PowerShell 5.1 `Out-File`). Legacy code-page files fail with `INVALID_INPUT` naming the file and first non-UTF-8 byte; unreadable files fail with `IO_ERROR`. `python -m alpha2`, its MCP server, `alpha2-node diagnose` and the editor apply the same rule to the JSON and caption files they read.
 
 ### `export` flags
 

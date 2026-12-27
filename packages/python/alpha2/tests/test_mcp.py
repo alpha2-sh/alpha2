@@ -15,7 +15,7 @@ import pytest
 from conftest import lines_in, project_document
 
 from alpha2 import mcp
-from alpha2.mcp import PROTOCOL_VERSIONS, Server, load_templates, serve
+from alpha2.mcp import PROTOCOL_VERSIONS, Server, ToolError, load_templates, serve
 
 FakeHost = Callable[[Path, str], str]
 
@@ -890,3 +890,29 @@ def test_an_argument_of_several_types_takes_each_and_refuses_others(tmp_path: Pa
     assert refusal(refused) == "project is an object or a string"
     seconds = answer(server, "render_frame", {"spec": SPEC, "seconds": True})
     assert refusal(seconds) == "seconds is a number"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"])
+def test_files_are_read_as_utf_8_or_as_marked_utf_16(encoding: str, tmp_path: Path) -> None:
+    def write(path: Path, value: object) -> None:
+        mark = "\ufeff" if encoding.startswith("utf-16") else ""
+        path.write_bytes((mark + json.dumps(value, ensure_ascii=False)).encode(encoding))
+
+    write(tmp_path / "project.json", {**project_document(), "name": "\u00e9\ud55c"})
+    server = Server(roots=[str(tmp_path)])
+    arguments = {"project": str(tmp_path / "project.json")}
+    described = answer(server, "describe_project", arguments)["structuredContent"]
+    assert described["valid"] is True
+    assert described["summary"]["name"] == "\u00e9\ud55c"
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    write(templates / "t.json", CARD)
+    [template] = load_templates([str(templates)])
+    assert template == CARD
+
+
+def test_a_latin_1_file_is_refused_naming_its_first_bad_byte(tmp_path: Path) -> None:
+    path = tmp_path / "project.json"
+    path.write_bytes('{"name": "\u00e9"}'.encode("latin-1"))
+    with pytest.raises(ToolError, match=r"is not UTF-8 text \(invalid byte at offset 10\)"):
+        Server(roots=[str(tmp_path)]).describe_project({"project": str(path)})

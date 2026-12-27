@@ -35,6 +35,7 @@ from . import compose as _compose
 from . import reference as _reference
 from . import schemas as _schemas
 from ._project import project_text
+from ._text import decode_user_text
 from .builder import TICKS_PER_SECOND, seconds_to_ticks, ticks
 from .client import _URL_SCHEME, ExportProgress, HostClient, _absolute
 from .diagnostics import Report, diagnose_project
@@ -255,9 +256,12 @@ def _read_text(path: str, what: str, shown: str | None = None) -> str:
     if len(data) > limit:
         raise ToolError(f"the {what} {shown} is larger than {limit} bytes")
     try:
-        return data.decode("utf-8")
+        return decode_user_text(data)
     except UnicodeDecodeError as error:
-        raise ToolError(f"the {what} {shown} is not JSON: {error}") from None
+        raise ToolError(
+            f"the {what} {shown} is not UTF-8 text (invalid byte at offset {error.start}); "
+            "save it as UTF-8"
+        ) from None
 
 
 def _read_json(path: str, what: str, shown: str | None = None) -> Any:

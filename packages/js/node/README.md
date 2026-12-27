@@ -144,7 +144,7 @@ Kept moments render as before for clip picture and sound, clip keyframes, captio
 
 `client.diagnose({ document, text, options })` reports every problem in a project, compose spec, template or plugin manifest, in the host and without a GPU: the same report as `diagnoseProject` in `alpha2`, with a `code`, `path`, `span`, `message`, `help` and `fixes` per problem, and the engine's verdict in `valid`. `text` need not be JSON. `options` takes `fix`, `text`, `excerpt` and `limit`, and for a spec `facts`, `templates` and `theme`; `fonts` lists a spec's font files. A document with problems resolves.
 
-`alpha2-node diagnose FILE` prints the same report as text and exits 1 when the document has an error: `--kind` names the document kind (taken from the document otherwise), `--fix` applies the fixes that cannot change its meaning, `--output PATH` writes the fixed document, and `--json` prints the report as JSON.
+`alpha2-node diagnose FILE` prints the same report as text and exits 1 when the document has an error: `--kind` names the document kind (taken from the document otherwise), `--fix` applies the fixes that cannot change its meaning, `--output PATH` writes the fixed document, `--json` prints the report as JSON, and `--limit N` bounds the diagnostics. A spec also takes `--facts FILE` and a repeatable `--font FILE`. The files are UTF-8, or UTF-16 with a byte order mark. It exits 2 when the document cannot be diagnosed or the output not written.
 
 ## Software H.264 (OpenH264)
 
