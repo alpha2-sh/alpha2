@@ -484,24 +484,8 @@ impl GpuContext {
         adapter: wgpu::Adapter,
         withheld: wgpu::Features,
     ) -> Result<Self, GpuError> {
-        // 16-bit norm formats hold CoreVideo's 10-bit planes as R16/RG16 textures; NV12/P010 are
-        // only needed for bi-planar decoder resources.
-        let optional_features = wgpu::Features::TIMESTAMP_QUERY
-            | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
-            | if cfg!(target_os = "windows") {
-                wgpu::Features::TEXTURE_FORMAT_NV12 | wgpu::Features::TEXTURE_FORMAT_P010
-            } else {
-                wgpu::Features::empty()
-            };
-        let required_features = adapter.features() & optional_features & !withheld;
-        let required_limits =
-            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_features,
-                required_limits,
-                ..wgpu::DeviceDescriptor::default()
-            })
+            .request_device(&device_descriptor(&adapter, withheld))
             .await
             .map_err(GpuError::device)?;
         let capabilities = Arc::new(Capabilities::from_device(&adapter, &device));
@@ -895,6 +879,27 @@ fn fallback_rank(device_type: wgpu::DeviceType, preference: wgpu::PowerPreferenc
         .position(|kind| *kind == device_type)
         .and_then(|rank| u8::try_from(rank).ok())
         .unwrap_or(u8::MAX)
+}
+
+pub(crate) fn device_descriptor(
+    adapter: &wgpu::Adapter,
+    withheld: wgpu::Features,
+) -> wgpu::DeviceDescriptor<'static> {
+    // 16-bit norm formats hold CoreVideo's 10-bit planes as R16/RG16 textures; NV12/P010 are
+    // only needed for bi-planar decoder resources.
+    let optional_features = wgpu::Features::TIMESTAMP_QUERY
+        | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+        | if cfg!(target_os = "windows") {
+            wgpu::Features::TEXTURE_FORMAT_NV12 | wgpu::Features::TEXTURE_FORMAT_P010
+        } else {
+            wgpu::Features::empty()
+        };
+    wgpu::DeviceDescriptor {
+        required_features: adapter.features() & optional_features & !withheld,
+        required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+            .using_resolution(adapter.limits()),
+        ..wgpu::DeviceDescriptor::default()
+    }
 }
 
 // A library must not write to stderr, so device events go through the opt-in hook.

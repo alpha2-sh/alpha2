@@ -428,6 +428,7 @@ dependencies = [
  "serde_json",
  "web-time",
  "wgpu",
+ "wgpu-hal",
  "windows",
 ]
 
