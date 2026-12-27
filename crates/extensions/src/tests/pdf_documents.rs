@@ -583,12 +583,24 @@ fn an_lzw_stream_is_decoded_with_the_early_change_hayro_reads() {
     );
 }
 
-fn jpeg_header(width: u16, height: u16) -> Vec<u8> {
-    let mut jpeg = vec![0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08];
+fn jpeg_after(before: &[u8], width: u16, height: u16) -> Vec<u8> {
+    let mut jpeg = vec![0xff, 0xd8];
+    jpeg.extend(before);
+    jpeg.extend([0xff, 0xc0, 0x00, 0x0b, 0x08]);
     jpeg.extend(height.to_be_bytes());
     jpeg.extend(width.to_be_bytes());
-    jpeg.extend([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]);
+    jpeg.extend([1, 1, 0x11, 0]);
+    jpeg.extend([0xff, 0xda, 0x00, 0x08, 1, 1, 0, 0, 63, 0]);
     jpeg
+}
+
+/// A JPEG that zune-jpeg reads at `side` x `side`, and whose frame header hayro-syntax takes for
+/// a 1 x 1 one, so it does not cut the size to what the page declares: zune-jpeg skips the bytes
+/// after a TEM marker, and hayro-syntax reads them.
+fn jpeg_of_two_sizes(side: u16) -> Vec<u8> {
+    let hidden = &jpeg_after(&[], 1, 1)[2..15];
+    let segment = [&[0xff, 0x01, 0x00, 0x0f], hidden].concat();
+    jpeg_after(&segment, side, side)
 }
 
 fn flate(data: &[u8]) -> Vec<u8> {
@@ -600,7 +612,7 @@ fn flate(data: &[u8]) -> Vec<u8> {
 #[test]
 fn an_inline_image_and_a_soft_mask_are_sized_from_their_decoded_codec_bytes() {
     let mut content = b"q 60 0 0 30 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F [/Fl /DCT] ID ".to_vec();
-    content.extend(flate(&jpeg_header(60_000, 60_000)));
+    content.extend(flate(&jpeg_of_two_sizes(60_000)));
     content.extend(b" EI Q");
     refused_saying(pdf_one_page("<< >>", &content, &[]), "decode to more than");
 
@@ -610,7 +622,7 @@ fn an_inline_image_and_a_soft_mask_are_sized_from_their_decoded_codec_bytes() {
     );
     let mask = stream(
         "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]",
-        &flate(&jpeg_header(60_000, 60_000)),
+        &flate(&jpeg_of_two_sizes(60_000)),
     );
     refused_saying(
         pdf_one_page(
@@ -653,7 +665,7 @@ fn what_filters_decode_before_an_image_codec_counts_for_every_image() {
 fn an_image_codec_followed_by_another_filter_is_refused() {
     let file = pdf_coded_image(
         "/Height 1 /BitsPerComponent 8 /Filter [/DCTDecode /ASCIIHexDecode]",
-        &jpeg_header(1, 1),
+        &jpeg_after(&[], 1, 1),
         1,
     );
     assert!(matches!(
@@ -663,16 +675,29 @@ fn an_image_codec_followed_by_another_filter_is_refused() {
 }
 
 #[test]
-fn a_flated_jpeg_is_sized_from_its_coded_size() {
-    let jpeg = |draws| {
+fn a_jpeg_is_sized_as_hayro_decodes_it() {
+    let page = |jpeg: &[u8], draws| {
         pdf_coded_image(
             "/Height 1 /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]",
-            &flate(&jpeg_header(4000, 4000)),
+            &flate(jpeg),
             draws,
         )
     };
-    open(jpeg(1).into(), &pdf_source(1, WHITE)).expect("one draw opens");
-    refused_saying(jpeg(10), "image draws decode more than");
+    open(
+        page(&jpeg_of_two_sizes(4000), 1).into(),
+        &pdf_source(1, WHITE),
+    )
+    .expect("one draw opens");
+    refused_saying(
+        page(&jpeg_of_two_sizes(4000), 10),
+        "image draws decode more than",
+    );
+    // hayro writes the declared 1 x 1 into a header that codes more.
+    open(
+        page(&jpeg_after(&[], 60_000, 60_000), 10).into(),
+        &pdf_source(1, WHITE),
+    )
+    .expect("a JPEG cut to one pixel opens");
 }
 
 const TOO_MANY_DRAWS: &str = "the page draws more than 262144";

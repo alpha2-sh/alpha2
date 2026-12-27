@@ -19,6 +19,7 @@ use hayro_svg::hayro_syntax::xref::XRef;
 use super::MAX_IMAGE_DATA_BYTES;
 use crate::api::ExtensionError;
 use crate::budget::MAX_SOURCE_IMAGE_PIXELS;
+use crate::svg::jpeg_size;
 
 /// Most bytes the streams one page reaches may decode to together.
 pub(super) const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
@@ -1166,9 +1167,7 @@ fn image_size(
     let area = |width: u32, height: u32| u64::from(width) * u64::from(height);
     let (coded, per_pixel) = match filter {
         Filter::DctDecode => (
-            imagesize::blob_size(data).map_or(0, |coded| {
-                u64::try_from(coded.width.saturating_mul(coded.height)).unwrap_or(u64::MAX)
-            }),
+            jpeg_drawn_size(data, width, height).map_or(0, |(width, height)| area(width, height)),
             0,
         ),
         Filter::JpxDecode => {
@@ -1222,6 +1221,51 @@ fn image_size(
         pixels,
         codec_bytes: coded.saturating_mul(per_pixel),
     })
+}
+
+/// The size hayro-syntax 0.9.0 decodes a JPEG at: as `maybe_patch_jpeg_dimensions` does, one that
+/// codes more pixels than its dictionary declares gets the declared size written into its header.
+fn jpeg_drawn_size(data: &[u8], width: u32, height: u32) -> Option<(u32, u32)> {
+    let (Ok(declared_width), Ok(declared_height)) = (u16::try_from(width), u16::try_from(height))
+    else {
+        return None;
+    };
+    let frame = jpeg_frame_header(data)?;
+    let side = |at: usize| {
+        Some(u32::from(u16::from_be_bytes([
+            *data.get(at)?,
+            *data.get(at + 1)?,
+        ])))
+    };
+    let coded = u64::from(side(frame + 7)?) * u64::from(side(frame + 5)?);
+    if coded <= u64::from(width) * u64::from(height) {
+        return jpeg_size(data);
+    }
+    let mut patched = data.to_vec();
+    patched[frame + 5..frame + 7].copy_from_slice(&declared_height.to_be_bytes());
+    patched[frame + 7..frame + 9].copy_from_slice(&declared_width.to_be_bytes());
+    jpeg_size(&patched)
+}
+
+/// Where hayro-syntax 0.9.0 (`find_sof_marker`) finds the frame header.
+fn jpeg_frame_header(data: &[u8]) -> Option<usize> {
+    let mut at = 0_usize;
+    while at + 1 < data.len() {
+        if data[at] != 0xff {
+            at += 1;
+            continue;
+        }
+        match data[at + 1] {
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => return Some(at),
+            0xff => at += 1,
+            0xd8 | 0xd9 | 0x01 | 0x00 => at += 2,
+            _ => {
+                let length = [*data.get(at + 2)?, *data.get(at + 3)?];
+                at += 2 + usize::from(u16::from_be_bytes(length));
+            }
+        }
+    }
+    None
 }
 
 /// The filters of a stream with the decode parameters of each, as hayro-syntax 0.9.0 reads them

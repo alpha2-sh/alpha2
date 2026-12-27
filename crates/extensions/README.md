@@ -16,6 +16,7 @@ Every provider refuses a source past a limit with a typed error before it does t
 | Every source | canvas at most 16,384 a side and 7680x4320 in all | `Budget` |
 | Every source | drawing one frame costs at most 256 canvases of blended fill (a canvas counts as at least 1920x1080), counting area, path edges, edges that share rows, dashes and gradient stops (a fill or stroke with a gradient of `n` stops, `n` above 2, costs `1 + n / 12` fills) | `Budget`, naming the costliest part |
 | Every source | images one source decodes: 4 canvases of pixels and 256 MiB of image bytes | `Budget` |
+| SVG, PDF | one raster image: 16,384 a side and 2^26 pixels, at the size its decoder reads (a 600 dpi page is 33.7 million); decoding it at every draw counts towards the drawing cost | left out and reported as `MissingImage` |
 | Every source | pixels held at once (filter results, offscreen layers): 2^28 | `Budget` |
 | Animated images | 10,000 frames and 2^31 pixels in all | `Budget` |
 | Files a native host reads (image sequence frames, files a document names) | 256 MiB each, and a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
