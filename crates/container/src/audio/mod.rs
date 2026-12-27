@@ -303,6 +303,11 @@ pub(crate) trait Framer: Send + 'static {
         Ok(None)
     }
 
+    /// The end a packet count in the header gives, when the file's size bears the count out.
+    fn counted_end(&self) -> Option<i64> {
+        None
+    }
+
     /// A state at a packet around byte `from`, from which packets get the times a walk from the
     /// start gives them; `None` when the format has none there.
     fn resume_near(
@@ -341,12 +346,6 @@ impl<F: Framer> ScanReader<F> {
             index: Vec::new(),
             since_index: 0,
         }
-    }
-
-    /// Seeds the seek index with `(pts, state)` pairs in rising `pts` order.
-    pub(crate) fn with_index(mut self, index: Vec<(i64, F::State)>) -> Self {
-        self.index = index;
-        self
     }
 
     fn next_frame(&mut self, data: bool) -> Result<Option<Frame>, DemuxError> {
@@ -465,6 +464,9 @@ impl<F: Framer> ContainerReader for ScanReader<F> {
     fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
         if track != TRACK {
             return Err(DemuxError::NoSuchTrack(track.0));
+        }
+        if let Some(end) = self.framer.counted_end() {
+            return Ok(Some(end));
         }
         self.input.load_tail()?;
         let len = self.input.len();

@@ -196,7 +196,8 @@ pub struct TrackInfo {
     pub kind: TrackKind,
     /// Units per second of its timestamps.
     pub timescale: u32,
-    /// Presentation duration in `timescale` units, after edits, when known.
+    /// Presentation duration in `timescale` units, after edits, when the file states it.
+    /// [`ContainerReader::presented_end`] measures it from the packets.
     pub duration: Option<i64>,
     /// ISO 639-2 language, when tagged and not `und`.
     pub language: Option<String>,

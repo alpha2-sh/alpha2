@@ -183,7 +183,16 @@ fn audio_files_demux_like_ffmpeg() {
         }
 
         let packets = read_all(reader.as_mut());
-        let rows = packets.iter().map(row).collect::<Vec<_>>();
+        let mut rows = packets.iter().map(row).collect::<Vec<_>>();
+        if name == "audio-adts-rate-change.aac" {
+            // FFmpeg times every ADTS packet at the first frame's rate.
+            for (index, row) in rows.iter_mut().enumerate() {
+                let time = Value::from(index * 655_360);
+                row[0] = time.clone();
+                row[1] = time;
+                row[2] = Value::from(655_360);
+            }
+        }
         let spelled = want["packets"].as_array().expect("packets");
         for (index, (ours, theirs)) in rows.iter().zip(spelled).enumerate() {
             assert_eq!(ours, theirs, "{name}: packet {index}");
@@ -195,22 +204,13 @@ fn audio_files_demux_like_ffmpeg() {
             "{name}: packet stream"
         );
 
-        if codec == "aac" {
-            // FFmpeg estimates an ADTS stream's duration from the bit rate of the frames it
-            // probes; the reader counts frames.
-            let frames = i64::try_from(packets.len()).expect("count");
-            assert_eq!(
-                track.duration,
-                Some(frames * packets[0].duration),
-                "{name}: duration"
-            );
+        // FFmpeg estimates the duration of ADTS and of MP3 without a frame count from the bit rate.
+        let stated = if codec == "aac" || name == "audio-mp3-mpeg2-id3v1.mp3" {
+            None
         } else {
-            assert_eq!(
-                track.duration,
-                want["duration"].as_i64(),
-                "{name}: duration"
-            );
-        }
+            want["duration"].as_i64()
+        };
+        assert_eq!(track.duration, stated, "{name}: duration");
 
         // FFmpeg signals MP3 gapless playback only through the first packet's skip samples.
         let priming = if codec == "mp3" {
@@ -386,6 +386,97 @@ fn mp3_streams_skip_junk_before_the_first_frame() {
     let mut plain = open_bytes(original).expect("open");
     let expected = read_all(plain.as_mut());
     assert_eq!(packets, expected);
+}
+
+fn end_ticks(data: Vec<u8>) -> Option<i64> {
+    let mut reader = open_bytes(data).expect("open");
+    let end = reader.presented_end(TRACK).expect("end")?;
+    Some(rescale(
+        end,
+        120_000,
+        i64::from(reader.tracks()[0].timescale),
+    ))
+}
+
+fn read(name: &str) -> Vec<u8> {
+    std::fs::read(corpus().join(name)).expect(name)
+}
+
+#[test]
+fn a_raw_aac_file_is_as_long_as_its_frames() {
+    // 23 frames at 44.1 kHz, then 25 at 48 kHz.
+    let expected = rescale(23 * 1024, 120_000, 44_100) + 25 * 1024 * 120_000 / 48_000;
+    let found = end_ticks(read("audio-adts-rate-change.aac")).expect("end");
+    assert_eq!((found, expected), (128_087, 128_087));
+    assert_eq!(end_ticks(read("audio-adts.aac")), Some(51_200));
+}
+
+#[test]
+fn opening_a_raw_aac_file_reads_its_first_frames() {
+    let data = read("audio-adts.aac").repeat(1_000);
+    let (source, read) = CountedReads::of(data);
+    let reader = crate::open_source(Box::new(source)).expect("open");
+    assert_eq!(reader.tracks()[0].duration, None);
+    let read = read.load(Ordering::Relaxed);
+    assert!(read < 1 << 20, "{read} bytes read");
+}
+
+/// Frames of silence: MPEG-1 Layer III, 44.1 kHz stereo, at the bit rates of `indices`.
+fn mp3_frames(indices: impl IntoIterator<Item = u8>) -> Vec<u8> {
+    let mut data = Vec::new();
+    for index in indices {
+        let header = [0xff, 0xfb, index << 4, 0x44];
+        let size = mpeg::frame_size(u32::from_be_bytes(header)).expect("header");
+        let at = data.len();
+        data.extend(header);
+        data.resize(at + size, 0);
+    }
+    data
+}
+
+#[test]
+fn an_mp3_without_a_frame_count_is_counted() {
+    let data = mp3_frames((0..200).map(|frame| if frame < 20 { 1 } else { 14 }));
+    assert_eq!(
+        open_bytes(data.clone()).expect("open").tracks()[0].duration,
+        None
+    );
+    assert_eq!(end_ticks(data), Some(rescale(200 * 1152, 120_000, 44_100)));
+}
+
+#[test]
+fn an_mp3_whose_frame_count_disagrees_is_counted() {
+    let once = read("audio-mp3-lame.mp3");
+    assert_eq!(end_ticks(once.clone()), Some(63_007));
+    let stated = open_bytes(once.clone()).expect("open").tracks()[0].duration;
+    assert!(stated.is_some());
+    let twice = [once.clone(), once.clone()].concat();
+    let doubled = open_bytes(twice.clone()).expect("open").tracks()[0].duration;
+    assert_eq!(doubled, None);
+    // The second copy adds its 21 frames and its tag frame.
+    assert_eq!(end_ticks(twice), Some(rescale(43 * 1152, 120_000, 44_100)));
+    let half = once[..once.len() / 2].to_vec();
+    assert!(end_ticks(half).expect("end") < 40_000);
+}
+
+#[test]
+fn tags_after_the_audio_do_not_count_against_the_frame_count() {
+    let mut data = read("audio-mp3-lame.mp3");
+    let mut ape = b"APETAGEX".to_vec();
+    ape.extend(2000_u32.to_le_bytes());
+    ape.extend(32_u32.to_le_bytes());
+    ape.extend(1_u32.to_le_bytes());
+    ape.extend((1_u32 << 31).to_le_bytes());
+    ape.extend([0; 8]);
+    data.extend(&ape);
+    data.extend(&ape);
+    data.extend(b"TAG");
+    data.resize(data.len() + 125, 0);
+    assert!(
+        open_bytes(data).expect("open").tracks()[0]
+            .duration
+            .is_some()
+    );
 }
 
 /// A WAVE file with an extensible `fmt ` chunk, a padded odd chunk and `data`.

@@ -50,7 +50,6 @@ pub(crate) struct Header {
     size: u64,
     /// Samples per frame.
     pub(crate) samples: i64,
-    bit_rate: u32,
 }
 
 /// Decodes `header` as `avpriv_mpegaudio_decode_header` does; `None` if invalid or free-format.
@@ -95,8 +94,12 @@ pub(crate) fn decode(header: u32) -> Option<Header> {
         channels: if (header >> 6) & 3 == 3 { 1 } else { 2 },
         size,
         samples,
-        bit_rate: kbps * 1000,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn frame_size(header: u32) -> Option<usize> {
+    usize::try_from(decode(header)?.size).ok()
 }
 
 fn be32(bytes: &[u8]) -> u32 {
@@ -197,6 +200,32 @@ fn parse_vbr_tags(input: &mut Input, base: u64, info: &mut VbrInfo) -> Result<u6
     Ok(header.size)
 }
 
+/// Where the audio ends: before an `ID3v1` tag and the `APEv2` tag it may follow.
+fn audio_end(input: &mut Input) -> Result<u64, DemuxError> {
+    const ID3V1: u64 = 128;
+    const APE_FOOTER: u64 = 32;
+    const APE_HAS_HEADER: u32 = 1 << 31;
+    let mut end = input.len();
+    if end >= ID3V1 && input.peek(end - ID3V1, 3)? == b"TAG" {
+        end -= ID3V1;
+    }
+    if end >= APE_FOOTER {
+        let footer = input.peek(end - APE_FOOTER, 32)?;
+        if footer.starts_with(b"APETAGEX") && footer.len() == 32 {
+            let field = |at: usize| {
+                u32::from_le_bytes([footer[at], footer[at + 1], footer[at + 2], footer[at + 3]])
+            };
+            let header = if field(20) & APE_HAS_HEADER == 0 {
+                0
+            } else {
+                APE_FOOTER
+            };
+            end = end.saturating_sub(u64::from(field(12)) + header);
+        }
+    }
+    Ok(end)
+}
+
 pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerReader>, DemuxError> {
     let mut info = VbrInfo::default();
     let tag_size = parse_vbr_tags(&mut input, start, &mut info)?;
@@ -241,16 +270,29 @@ pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerRead
     } else {
         (0, 0)
     };
-    let duration = if frame_count > 0 {
-        Some(rescale(
+    let counted = if frame_count > 0 && info.stream_size > 0 {
+        // Encoders count the bytes from the tag frame on, some without that frame.
+        let audio = audio_end(&mut input)?.saturating_sub(start);
+        (audio.saturating_sub(tag_size)..=audio).contains(&u64::from(info.stream_size))
+    } else {
+        false
+    };
+    let duration = counted.then(|| {
+        rescale(
             frame_count * header.samples - info.start_pad - info.end_pad,
             TIMESCALE,
             rate,
-        ))
-    } else {
-        let size = i64::try_from(input.len().saturating_sub(data)).unwrap_or(i64::MAX);
-        (size > 0).then(|| rescale(size, 8 * TIMESCALE, i64::from(header.bit_rate)))
-    };
+        )
+    });
+    let counted_end = counted.then(|| {
+        let total = frame_count * header.samples;
+        let shown = if first_discard > 0 {
+            total.min(first_discard)
+        } else {
+            total
+        };
+        rescale(shown, TIMESCALE, rate)
+    });
     let audio = AudioTrack {
         codec: AudioCodec::Mp3,
         codec_private: Bytes::new(),
@@ -266,6 +308,7 @@ pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerRead
         start_skip,
         first_discard,
         last_discard,
+        counted_end,
         state: MpegState {
             pos: data,
             pts: 0,
@@ -303,6 +346,7 @@ struct MpegFramer {
     start_skip: i64,
     first_discard: i64,
     last_discard: i64,
+    counted_end: Option<i64>,
     state: MpegState,
 }
 
@@ -339,6 +383,10 @@ impl Framer for MpegFramer {
 
     fn restore(&mut self, state: MpegState) {
         self.state = state;
+    }
+
+    fn counted_end(&self) -> Option<i64> {
+        self.counted_end
     }
 
     fn next(&mut self, input: &mut Input, data: bool) -> Result<Option<Frame>, DemuxError> {
