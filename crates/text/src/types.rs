@@ -534,6 +534,7 @@ pub struct TextRasterResult {
     /// Pixels between the layout box and each raster edge, `[left, top, right, bottom]`; the
     /// left and top are [`TextTexture::layout_x`] and [`TextTexture::layout_y`].
     pub margins: [u32; 4],
+    pub(crate) clusters: usize,
 }
 
 /// Text geometry from [`crate::TextRasterizer::measure`]. Rectangles are

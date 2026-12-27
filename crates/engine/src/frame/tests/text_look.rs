@@ -620,6 +620,45 @@ fn the_texts_of_the_frame_stay_past_the_limit() {
 }
 
 #[test]
+fn an_animation_at_rest_is_laid_out_once() {
+    let project = |text: &str, font_size: &str| {
+        let style = format!(
+            r#"{{ "font_size": {font_size}, "position": {{ "x": 0.5, "y": 0.5 }},
+                "anchor": {{ "x": 0.5, "y": 0.5 }},
+                "animators": [ {{ "selector": {{ "type": "range",
+                    "start": {{ "mode": "constant", "value": 0 }}, "end": {} }},
+                    "properties": {{ "opacity": {{ "mode": "constant", "value": 0 }} }} }} ] }}"#,
+            keyed_to("100", "0", 60_000)
+        );
+        text_project("", "", &caption_track(&style, text))
+    };
+    let renderer = alpha2_render::CpuRenderer::new(2);
+    let mut texts = fixture_texts();
+    let layouts_after_30_frames = |texts: &mut crate::TextTextures, project| {
+        for frame in 0..30 {
+            texts
+                .prepare_at(
+                    &renderer,
+                    project,
+                    MediaTime(120_000 + frame * 4_000),
+                    size(),
+                )
+                .expect("text");
+        }
+        texts.text_layouts()
+    };
+    let first = project("The intro ended a while ago", "0.1");
+    assert_eq!(layouts_after_30_frames(&mut texts, &first), 1);
+    let larger = project("The intro ended a while ago", "0.2");
+    assert_eq!(layouts_after_30_frames(&mut texts, &larger), 2);
+    let another = project("The outro has not begun", "0.2");
+    assert_eq!(layouts_after_30_frames(&mut texts, &another), 3);
+    let font = std::fs::read("../../tests/fonts/Alpha2Fixture.ttf").expect("fixture font");
+    texts.add_font("Another", font, 0).expect("font");
+    assert_eq!(layouts_after_30_frames(&mut texts, &another), 4);
+}
+
+#[test]
 fn a_caption_style_patch_keys_its_values_on_the_cue_clock() {
     let renderer = alpha2_render::CpuRenderer::new(2);
     let track = |width: &str| {

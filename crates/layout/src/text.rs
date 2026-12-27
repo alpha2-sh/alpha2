@@ -1347,25 +1347,21 @@ pub struct TextAnimation {
 
 impl TextDraw {
     /// Each cluster's state and the states' hash
-    /// ([`crate::text_animation::cluster_states`]), `None` without animators.
-    ///
-    /// # Errors
-    /// Returns the text host's refusal to lay the text out.
+    /// ([`crate::text_animation::cluster_states`]), `None` without animators. `layout` is the
+    /// request's ([`TextRasterizer::layout`]).
+    #[must_use]
     pub fn states(
         &self,
-        rasterizer: &TextRasterizer,
-    ) -> Result<Option<(Vec<alpha2_text::ClusterState>, u64)>, TextRasterError> {
-        let Some(animation) = &self.animation else {
-            return Ok(None);
-        };
-        let layout = rasterizer.layout(&self.request)?;
-        Ok(Some(crate::text_animation::cluster_states(
-            &layout,
+        layout: &alpha2_text::TextLayout,
+    ) -> Option<(Vec<alpha2_text::ClusterState>, u64)> {
+        let animation = self.animation.as_ref()?;
+        Some(crate::text_animation::cluster_states(
+            layout,
             &animation.runs,
             &animation.animators,
             animation.time,
             self.request.font_size,
-        )))
+        ))
     }
 }
 

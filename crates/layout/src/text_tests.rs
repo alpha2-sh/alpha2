@@ -745,8 +745,7 @@ fn a_pushed_line_fits_its_box_at_every_sampled_time() {
             time,
         });
         let (states, _) = draw
-            .states(&rasterizer)
-            .expect("lays out")
+            .states(&rasterizer.layout(&draw.request).expect("lays out"))
             .expect("animated");
         let drawn = rasterizer
             .rasterize_animated(&draw.request, &states)

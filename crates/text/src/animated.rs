@@ -719,8 +719,7 @@ impl TextRasterizer {
         }
         if states.iter().all(ClusterState::is_identity) {
             let result = self.rasterize(request)?;
-            let clusters = self.layout(request)?.clusters.len();
-            return if states.len() == clusters {
+            return if states.len() == result.clusters {
                 Ok(result)
             } else {
                 Err(TextRasterError::InvalidRequest)
@@ -1291,6 +1290,7 @@ impl TextRasterizer {
             casters,
             bleed: super::bleed_boxes(request, margins, &line_boxes),
             margins: [margin_left, margin_top, margin_right, margin_bottom],
+            clusters: layout.clusters.len(),
         })
     }
 }
