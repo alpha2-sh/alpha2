@@ -115,6 +115,15 @@ const dataSets = () => [
     times: [0, at(150)],
     values: [0.2, 0.2, 0.8, 0.8],
   },
+  {
+    id: "lost",
+    kind: "scalars",
+    anchor: { type: "timeline" },
+    channels: ["now", "later"],
+    interpolation: "linear",
+    times: [at(20), at(50), at(66), at(130)],
+    values: [0.1, null, null, 0.4, 0.7, null, 0.9, 0.25],
+  },
 ];
 
 const project = () => ({
@@ -661,3 +670,85 @@ test("track and master bindings read through clips on hidden audio and video tra
   ).project.timeline.tracks.find((t) => t.id === "a1");
   assert.deepEqual(track.audio, { muted: true });
 });
+
+const readLinear = ({ times, values }, tick) => {
+  const next = times.findIndex((time) => time > tick);
+  const current = (next < 0 ? times.length : next) - 1;
+  if (values[current] !== null) {
+    const right = next < 0 ? null : values[next];
+    if (right === null) return values[current];
+    const amount = (tick - times[current]) / (times[next] - times[current]);
+    return values[current] + (right - values[current]) * amount;
+  }
+  return values.slice(0, current).findLast((value) => value !== null);
+};
+
+for (const [what, values] of [
+  ["with lost samples", [1, null, null, 5]],
+  ["with every sample known", [1, 1, 1, 5]],
+])
+  for (const [how, command, moved] of [
+    [
+      "a ripple delete",
+      { type: "clip.delete", id: "cut", ripple: true },
+      (frame) => (frame < 65 ? frame : frame < 75 ? undefined : frame - 10),
+    ],
+    [
+      "an insert",
+      {
+        type: "clip.place",
+        mode: "insert",
+        trackId: "v1",
+        clip: clip("new", 0, 10),
+        at: at(75),
+      },
+      (frame) => (frame < 75 ? frame : frame + 10),
+    ],
+  ])
+    test(`${how} keeps every kept moment of a linear set ${what}`, () => {
+      const base = project();
+      const set = {
+        id: "drive",
+        kind: "scalars",
+        anchor: { type: "timeline" },
+        channels: ["x"],
+        interpolation: "linear",
+        times: [at(0), at(30), at(60), at(90)],
+        values,
+      };
+      const session = createEditor({
+        document: createDocument({
+          ...base,
+          timeline: {
+            tracks: [
+              {
+                ...base.timeline.tracks[0],
+                clips: [
+                  clip("a", 0, 65),
+                  clip("cut", 65, 75),
+                  clip("c", 75, 150),
+                ],
+              },
+            ],
+          },
+          data: [set],
+        }),
+      });
+      const result = session.dispatch(command);
+      assert.ok(result.ok, result.error?.message);
+      const after = result.value.project.data[0];
+      const wrong = [];
+      for (let frame = 0; frame < 120; frame++) {
+        const now = moved(frame);
+        if (now === undefined) continue;
+        const [was, is] = [
+          readLinear(set, at(frame)),
+          readLinear(after, at(now)),
+        ];
+        if (Math.abs(was - is) > 1e-4)
+          wrong.push(
+            `old frame ${frame}: ${is.toFixed(2)}, was ${was.toFixed(2)}`,
+          );
+      }
+      assert.deepEqual(wrong, []);
+    });

@@ -1261,6 +1261,75 @@ fn a_timeline_sample_set_reads_as_before_at_every_kept_tick() {
 }
 
 #[test]
+fn a_linear_set_with_lost_samples_reads_as_before_at_every_kept_tick() {
+    let lost = json!([1.0, 2.0, null, 4.0, null, 3.0, 5.0, 1.0]);
+    let lost_last = json!([1.0, 2.0, 7.0, 4.0, null, null, 5.0, null]);
+    let lost_first = json!([null, 2.0, 7.0, null, 3.0, null, 5.0, 6.0]);
+    let known = json!([1.0, 2.0, 1.0, 4.0, 1.0, 3.0, 5.0, 1.0]);
+    let mut wrong = Vec::new();
+    for (name, values) in [
+        ("lost", &lost),
+        ("lost last", &lost_last),
+        ("lost first", &lost_first),
+        ("known", &known),
+    ] {
+        for interpolation in ["linear", "hold"] {
+            for cut in [
+                (65, 75),
+                (30, 60),
+                (40, 60),
+                (20, 40),
+                (20, 70),
+                (100, 110),
+                (0, 40),
+                (5, 8),
+                (5, 40),
+            ] {
+                let project = load(&json!({
+                    "schema_version": 1, "id": "p", "name": "P",
+                    "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+                    "sources": [{ "id": "a", "kind": "audio", "locator": "a.m4a" }],
+                    "timeline": { "tracks": [
+                        { "id": "t-audio", "name": "A", "kind": "audio",
+                          "clips": [clip("au", "a", (0, 120), (0, 120), &json!({ "type": "forward" }))] }
+                    ] },
+                    "data": [{ "id": "s", "anchor": { "type": "timeline" }, "kind": "scalars",
+                               "interpolation": interpolation, "channels": ["x", "y"],
+                               "times": [10 * FRAME, 30 * FRAME, 60 * FRAME, 90 * FRAME],
+                               "values": values }]
+                }));
+                let read = |project: &Project, channel: usize, tick: i64| {
+                    let samples = project.data[0].values.samples().expect("samples");
+                    crate::sample_channel(samples, channel, 1, MediaTime(tick))
+                };
+                let target = Target::Track(alpha2_model::TrackId::new("t-audio").expect("id"));
+                let (edited, _) = remove(&project, timeline_list(&[cut]), target, Ripple::Timeline);
+                let removed = [(cut.0 * FRAME, cut.1 * FRAME)];
+                for tick in (0..120 * FRAME)
+                    .step_by(usize::try_from(FRAME / 4).expect("a step"))
+                    .chain([cut.0 * FRAME - 1, cut.1 * FRAME + 1])
+                {
+                    let Some(at) = new_time(tick, &removed).filter(|_| tick >= 0) else {
+                        continue;
+                    };
+                    for channel in [0, 1] {
+                        let before = read(&project, channel, tick).expect("a value")[0];
+                        let after = read(&edited, channel, at).expect("a value")[0];
+                        if (before - after).abs() > 1e-4 {
+                            wrong.push(format!(
+                                "{name} {interpolation} {cut:?} {channel} at {tick}: {after}, was {before}"
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+#[test]
 fn parts_of_a_time_curve_clip_show_what_the_clip_showed() {
     let project = load(&corpus());
     let curves = || {
