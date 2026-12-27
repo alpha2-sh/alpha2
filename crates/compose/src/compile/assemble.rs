@@ -54,12 +54,8 @@ fn project_id(name: &str) -> ProjectId {
         .map(str::to_lowercase)
         .collect::<Vec<_>>()
         .join("-");
-    ProjectId::new(if slug.is_empty() {
-        "video".to_owned()
-    } else {
-        slug
-    })
-    .expect("not empty")
+    let slug = slug[..slug.floor_char_boundary(alpha2_model::MAX_ID_BYTES)].trim_end_matches('-');
+    ProjectId::new(if slug.is_empty() { "video" } else { slug }).expect("not empty")
 }
 
 #[allow(clippy::too_many_lines)]

@@ -11,9 +11,9 @@ transition, or an effect generator.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `id` | `string` | required |  | Stable effect definition identifier. Ids under `alpha2.` name built-ins (`schema/effects.v1.json`): validation checks such an invocation's version, kind, parameters, inputs and resources against its definition. |
-| `params` | `Record<string, `[`Animated`](animation.md#animated)`<`[`EffectValue`](#effectvalue)`>>` | default `{}` |  | Named parameter values, constant or keyframed. Omitted entries use definition defaults.<br>Keyframe times are composition times in a composition node, timeline times in a timeline transition and picture times in a generator, whose parameters take no data. A parameter's keyframes share one value type, and `enum` and `bool` keyframes only hold. Interpolated overshoot is clamped to the parameter's range; an authored value outside it is an error. |
-| `resources` | `Record<string, `[`EffectResourceId`](document.md#effectresourceid)`>` | default `{}` |  | Named external resources matched against the effect definition. |
+| `id` | `string` | required |  | Stable effect definition identifier. Ids under `alpha2.` name built-ins (`schema/effects.v1.json`): validation checks such an invocation's version, kind, parameters, inputs and resources against its definition. At most 256 bytes. |
+| `params` | `Record<string, `[`Animated`](animation.md#animated)`<`[`EffectValue`](#effectvalue)`>>` | default `{}` |  | Named parameter values, constant or keyframed. Omitted entries use definition defaults. A name has at most 256 bytes.<br>Keyframe times are composition times in a composition node, timeline times in a timeline transition and picture times in a generator, whose parameters take no data. A parameter's keyframes share one value type, and `enum` and `bool` keyframes only hold. Interpolated overshoot is clamped to the parameter's range; an authored value outside it is an error. |
+| `resources` | `Record<string, `[`EffectResourceId`](document.md#effectresourceid)`>` | default `{}` |  | Named external resources matched against the effect definition. A name has at most 256 bytes. |
 | `version` | `integer` | required | format uint32 | Exact effect definition version required by the project. |
 
 ## EffectValue
@@ -92,7 +92,7 @@ An acyclic graph of image operations with one selected output.
 |---|---|---|---|---|
 | `controls` | [`CompositionControl`](#compositioncontrol)`[]` | optional | items <= 64 | The node settings a group node may set, by name. |
 | `id` | [`CompositionId`](#compositionid) | required |  | Stable composition identity. |
-| `inputs` | `string[]` | optional | items <= 16 | The images a group node gives it, by name, in port order; its `NodeOp::GroupInput` nodes read them. |
+| `inputs` | `string[]` | optional | items <= 16 | The images a group node gives it, by name, in port order; its `NodeOp::GroupInput` nodes read them. A name has at most 256 bytes. |
 | `nodes` | [`CompositionNode`](#compositionnode)`[]` | default `[]` | items <= 256 | The graph's nodes. Order has no meaning; a node may name a later node as its input. |
 | `output` | [`NodeId`](#nodeid)` \| null` | default `null` |  | The node whose image is the composition's picture. A composition without one saves but cannot be rendered. |
 
@@ -100,7 +100,7 @@ An acyclic graph of image operations with one selected output.
 
 A stable composition-graph identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## CompositionControl
 
@@ -109,7 +109,7 @@ one of its nodes.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `name` | `string` | required |  | The name a group node sets it by; unique in the composition. |
+| `name` | `string` | required |  | The name a group node sets it by; unique in the composition, at most 256 bytes. |
 | `node` | [`NodeId`](#nodeid) | required |  | The effect or transition node. |
 | `param` | `string` | required |  | The parameter of its effect. |
 
@@ -127,7 +127,7 @@ One image operation in a `Composition`.
 
 A stable identifier of a node within one composition graph. It has no `/`, which joins the IDs of the group and media nodes a step was drawn through.
 
-Type: `string`; length >= 1, pattern `^[^/]*$`.
+Type: `string`; length >= 1, length <= 256, pattern `^[^/]*$`.
 
 ## NodeOp
 

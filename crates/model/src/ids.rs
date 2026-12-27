@@ -1,6 +1,6 @@
 //! Identifiers of the items a project document names.
 
-use alpha2_media::IdError;
+use alpha2_media::{IdError, MAX_ID_BYTES};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::fmt;
 
@@ -26,12 +26,18 @@ macro_rules! define_id {
                         $forbidden
                     )));
                 })?
+                if value.len() > MAX_ID_BYTES {
+                    return Err(D::Error::custom(IdError::TooLong));
+                }
                 Self::new(value).map_err(D::Error::custom)
             }
         }
 
         impl $name {
             /// Creates an identifier from a non-empty, stable external value (a UUID or ULID).
+            ///
+            /// A document's identifiers have at most [`MAX_ID_BYTES`] bytes; a longer value is
+            /// refused where a document is read or validated, not here.
             ///
             /// # Errors
             ///
@@ -64,6 +70,7 @@ macro_rules! define_id {
                     "description": $description,
                     "type": "string",
                     "minLength": 1,
+                    "maxLength": MAX_ID_BYTES,
                 });
                 $(schema.insert("pattern".into(), $pattern.into());)?
                 schema

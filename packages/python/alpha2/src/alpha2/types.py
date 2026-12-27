@@ -217,6 +217,9 @@ MAX_HIGHLIGHT_TRANSITION = 1200000
 MAX_HOLD_MS = 10000
 """Mirrors `alpha2_model::MAX_HOLD_MS`."""
 
+MAX_ID_BYTES = 256
+"""Mirrors `alpha2_model::MAX_ID_BYTES`."""
+
 MAX_INLINED_NODES = 65536
 """Mirrors `alpha2_model::MAX_INLINED_NODES`."""
 
@@ -1418,10 +1421,11 @@ class ClipEffect(TypedDict):
     id: str
     """Stable effect definition identifier. Ids under `alpha2.` name built-ins
     (`schema/effects.v1.json`): validation checks such an invocation's version, kind,
-    parameters, inputs and resources against its definition.
+    parameters, inputs and resources against its definition. At most 256 bytes.
     """
     params: NotRequired[dict[str, Animated[EffectValue]]]
     """Named parameter values, constant or keyframed. Omitted entries use definition defaults.
+    A name has at most 256 bytes.
 
     Keyframe times are composition times in a composition node, timeline times in a
     timeline transition and picture times in a generator, whose parameters take no data. A
@@ -1432,7 +1436,8 @@ class ClipEffect(TypedDict):
     Default: `{}`.
     """
     resources: NotRequired[dict[str, EffectResourceId]]
-    """Named external resources matched against the effect definition.
+    """Named external resources matched against the effect definition. A name has at most 256
+    bytes.
 
     Default: `{}`.
     """
@@ -1520,7 +1525,7 @@ class Composition(TypedDict):
     """Stable composition identity."""
     inputs: NotRequired[list[str]]
     """The images a group node gives it, by name, in port order; its `NodeOp::GroupInput`
-    nodes read them.
+    nodes read them. A name has at most 256 bytes.
     """
     nodes: NotRequired[list[CompositionNode]]
     """The graph's nodes. Order has no meaning; a node may name a later node as its input.
@@ -1541,7 +1546,7 @@ class CompositionControl(TypedDict):
     """
 
     name: str
-    """The name a group node sets it by; unique in the composition."""
+    """The name a group node sets it by; unique in the composition, at most 256 bytes."""
     node: NodeId
     """The effect or transition node."""
     param: str

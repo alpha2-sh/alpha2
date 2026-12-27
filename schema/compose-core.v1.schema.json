@@ -749,6 +749,7 @@
     },
     "ClipId": {
       "description": "A stable timeline-clip identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -903,6 +904,7 @@
     },
     "DataSetId": {
       "description": "A stable data-set identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -12862,6 +12864,7 @@
     },
     "NodeId": {
       "description": "A stable identifier of a node within one composition graph. It has no `/`, which joins the IDs of the group and media nodes a step was drawn through.",
+      "maxLength": 256,
       "minLength": 1,
       "pattern": "^[^/]*$",
       "type": "string"

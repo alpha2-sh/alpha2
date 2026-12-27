@@ -334,6 +334,29 @@ test("a split clip's right part draws its own copies of the groups in its compos
   );
 });
 
+test("a copied composition's id fits the limit whatever ids it is made of", () => {
+  const { project } = corpus.find(
+    (entry) => entry.name === "split-numbers-a-taken-composition-copy",
+  );
+  const root = "\u20ac".repeat(85) + "r";
+  const clip = "\u{1f600}".repeat(64);
+  const composition = { id: root, nodes: [{ id: "n", op: { type: "clip" } }] };
+  let copied = { ...project, compositions: [composition] };
+  const ids = new Set([root]);
+  for (let n = 1; n <= 11; n += 1) {
+    const result = edit.copyComposition(copied, root, clip);
+    copied = result.project;
+    ids.add(result.id);
+    assert.ok(Buffer.byteLength(result.id) <= 256, result.id);
+    assert.ok(result.id.isWellFormed(), result.id);
+  }
+  assert.equal(ids.size, 12);
+  assert.equal(
+    edit.copyComposition(copied, root, "c").id,
+    `${"\u20ac".repeat(84)}~c`,
+  );
+});
+
 test("a time that is not a whole number of ticks is refused, never thrown", () => {
   const { project } = corpus.find(
     (entry) => entry.name === "roll-before-the-source-start",

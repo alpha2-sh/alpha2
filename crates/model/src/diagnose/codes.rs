@@ -71,6 +71,8 @@ variant_codes! {
         "A data binding, correction or caption words reference is unusable where it sits.";
     EmptyIdentifier: MODEL_EMPTY_IDENTIFIER = "model.empty_identifier",
         "At least one ID was empty.";
+    IdentifierTooLong: MODEL_IDENTIFIER_TOO_LONG = "model.identifier_too_long",
+        "An ID is longer than an ID may be.";
     DuplicateSourceId: MODEL_DUPLICATE_SOURCE_ID = "model.duplicate_source_id",
         "Two sources share one ID.";
     DuplicateEffectResourceId: MODEL_DUPLICATE_EFFECT_RESOURCE_ID = "model.duplicate_effect_resource_id",

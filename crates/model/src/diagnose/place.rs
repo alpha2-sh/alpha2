@@ -274,9 +274,14 @@ impl<'a> Locator<'a> {
         if let Some(locus) = self.repeated(error) {
             return locus;
         }
-        if matches!(error, ModelError::EmptyIdentifier) {
+        let refused: Option<fn(&str) -> bool> = match error {
+            ModelError::EmptyIdentifier => Some(str::is_empty),
+            ModelError::IdentifierTooLong => Some(|id| id.len() > crate::MAX_ID_BYTES),
+            _ => None,
+        };
+        if let Some(refused) = refused {
             return Locus {
-                path: first_empty_id(self.tree, self.root),
+                path: first_id(self.tree, self.root, refused),
                 subject: None,
                 related: None,
             };
@@ -410,13 +415,15 @@ fn find_text(tree: &Node, base: &Path, value: &str) -> Option<Path> {
     walk(tree.at(base)?, &mut path, value).then_some(path)
 }
 
-fn first_empty_id(tree: &Node, root: &Path) -> Path {
-    fn walk(node: &Node, path: &mut Path) -> bool {
+fn first_id(tree: &Node, root: &Path, refused: fn(&str) -> bool) -> Path {
+    fn walk(node: &Node, path: &mut Path, refused: fn(&str) -> bool) -> bool {
         if let Some(entries) = node.as_map() {
             for entry in entries {
                 path.push(Segment::Key(entry.key.clone()));
                 let names_id = entry.key == "id" || entry.key.ends_with("_id");
-                if (names_id && entry.value.as_str() == Some("")) || walk(&entry.value, path) {
+                if (names_id && entry.value.as_str().is_some_and(refused))
+                    || walk(&entry.value, path, refused)
+                {
                     return true;
                 }
                 path.pop();
@@ -424,7 +431,7 @@ fn first_empty_id(tree: &Node, root: &Path) -> Path {
         } else if let Some(items) = node.as_list() {
             for (index, item) in items.iter().enumerate() {
                 path.push(Segment::Index(index));
-                if walk(item, path) {
+                if walk(item, path, refused) {
                     return true;
                 }
                 path.pop();
@@ -433,7 +440,7 @@ fn first_empty_id(tree: &Node, root: &Path) -> Path {
         false
     }
     let mut path = root.clone();
-    if walk(tree, &mut path) {
+    if walk(tree, &mut path, refused) {
         path
     } else {
         root.clone()
@@ -548,7 +555,7 @@ fn error_place<'a>(
             };
             (data_anchor(owner), inner)
         }
-        E::EmptyIdentifier => (Anchor::Root, Inner::Here),
+        E::EmptyIdentifier | E::IdentifierTooLong => (Anchor::Root, Inner::Here),
         E::DuplicateSourceId(id)
         | E::InvalidCompositionSource { source: id }
         | E::InvalidAdjustmentSource { source: id } => (Anchor::Source(id.as_str()), Inner::Here),

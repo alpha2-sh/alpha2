@@ -58,7 +58,7 @@ pub struct Composition {
     #[serde(default)]
     pub output: Option<NodeId>,
     /// The images a group node gives it, by name, in port order; its [`NodeOp::GroupInput`]
-    /// nodes read them.
+    /// nodes read them. A name has at most 256 bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_GROUP_INPUTS }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_GROUP_INPUTS)))]
@@ -76,7 +76,7 @@ pub struct Composition {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompositionControl {
-    /// The name a group node sets it by; unique in the composition.
+    /// The name a group node sets it by; unique in the composition, at most 256 bytes.
     pub name: String,
     /// The effect or transition node.
     pub node: NodeId,
@@ -717,6 +717,13 @@ pub(crate) fn check_compositions<'a>(
         })?;
         return Ok(None);
     }
+    if let Err(error) = compositions
+        .iter()
+        .try_for_each(|composition| crate::project::ensure_id(composition.id.as_str()))
+    {
+        problems.report(error)?;
+        return Ok(Some(CompositionTable::broken()));
+    }
     let mut ids = HashSet::with_capacity(compositions.len());
     if let Some(composition) = compositions
         .iter()
@@ -804,6 +811,7 @@ fn check_composition(
     }
     let mut positions = HashMap::with_capacity(composition.nodes.len());
     for (position, node) in composition.nodes.iter().enumerate() {
+        crate::project::ensure_id(node.id.as_str())?;
         if node.id.as_str().contains('/') {
             return Err(ModelError::InvalidNodeId {
                 composition: composition.id.clone(),
@@ -950,7 +958,7 @@ fn validate_ports(
         || composition
             .inputs
             .iter()
-            .any(|name| name.is_empty() || !names.insert(name))
+            .any(|name| name.is_empty() || name.len() > crate::MAX_ID_BYTES || !names.insert(name))
     {
         return Err(invalid());
     }
@@ -964,6 +972,7 @@ fn validate_ports(
             .get(&control.node)
             .map(|position| &composition.nodes[*position]);
         if control.name.is_empty()
+            || control.name.len() > crate::MAX_ID_BYTES
             || control.param.is_empty()
             || !controls.insert(&control.name)
             || !settings.insert((&control.node, &control.param))

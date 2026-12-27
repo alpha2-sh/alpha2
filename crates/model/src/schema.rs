@@ -467,6 +467,7 @@ pub fn project_limits_json() -> Value {
         ("MAX_DATA_WORDS", json!(crate::MAX_DATA_WORDS)),
         ("MAX_DATA_INTERVALS", json!(crate::MAX_DATA_INTERVALS)),
         ("MAX_DATA_LABEL_BYTES", json!(crate::MAX_DATA_LABEL_BYTES)),
+        ("MAX_ID_BYTES", json!(crate::MAX_ID_BYTES)),
         ("MAX_DATA_ID_BYTES", json!(crate::MAX_DATA_ID_BYTES)),
         ("MAX_SUPPLIED_FILES", json!(crate::MAX_SUPPLIED_FILES)),
         (

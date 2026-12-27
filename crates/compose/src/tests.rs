@@ -6355,3 +6355,12 @@ fn a_file_without_a_font_is_refused_at_the_fonts() {
     let error = crate::font_faces([std::sync::Arc::from(&b"wOF2...."[..])]).expect_err("no font");
     assert_eq!(error.path, "fonts");
 }
+
+#[test]
+fn a_long_name_gives_a_project_id_that_a_document_takes() {
+    let mut spec = slideshow();
+    spec["name"] = json!(format!("{} b", "\u{e9}".repeat(127) + "a"));
+    let project = compile(&spec)["project"].clone();
+    assert_eq!(project["id"], json!("\u{e9}".repeat(127) + "a"));
+    alpha2_model::Project::from_json(&project.to_string()).expect("the project loads");
+}

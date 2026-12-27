@@ -668,6 +668,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.empty_identifier`](diagnostics/codes.md#modelempty_identifier): At least one ID was empty.
 - [`model.empty_locator`](diagnostics/codes.md#modelempty_locator): A source locator was empty.
 - [`model.frame_draws_too_many_nodes`](diagnostics/codes.md#modelframe_draws_too_many_nodes): The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition nodes together.
+- [`model.identifier_too_long`](diagnostics/codes.md#modelidentifier_too_long): An ID is longer than an ID may be.
 - [`model.incompatible_clip_source`](diagnostics/codes.md#modelincompatible_clip_source): A source cannot be placed on the selected track kind.
 - [`model.invalid_adjustment_source`](diagnostics/codes.md#modelinvalid_adjustment_source): An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider, `made_by` or audio.
 - [`model.invalid_adjustment_transition`](diagnostics/codes.md#modelinvalid_adjustment_transition): A transition from or to an adjustment clip is not `alpha2.transition.fade`.

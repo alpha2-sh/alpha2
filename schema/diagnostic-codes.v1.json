@@ -254,6 +254,11 @@
     "severity": "error",
     "summary": "The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition nodes together."
   },
+  "model.identifier_too_long": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An ID is longer than an ID may be."
+  },
   "model.incompatible_clip_source": {
     "level": 1,
     "severity": "error",

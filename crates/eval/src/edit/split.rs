@@ -28,7 +28,10 @@ impl IdPool {
     fn fresh(&mut self, base: &ClipId) -> ClipId {
         let mut index = 1_u64;
         loop {
-            let id = format!("{base}.{index}");
+            let suffix = format!(".{index}");
+            let given = base.as_str();
+            let end = given.floor_char_boundary(alpha2_model::MAX_ID_BYTES - suffix.len());
+            let id = format!("{}{suffix}", &given[..end]);
             if self.taken.insert(id.clone()) {
                 return ClipId::new(id).unwrap_or_else(|_| base.clone());
             }

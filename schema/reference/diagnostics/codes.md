@@ -357,6 +357,12 @@ The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition no
 
 Severity `error`, level 1.
 
+## model.identifier_too_long
+
+An ID is longer than an ID may be.
+
+Severity `error`, level 1.
+
 ## model.incompatible_clip_source
 
 A source cannot be placed on the selected track kind.
