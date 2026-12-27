@@ -880,6 +880,85 @@ report({
 `;
 }
 
+export function webcodecsDecoderQueue() {
+  return `
+const NativeDecoder = globalThis.VideoDecoder;
+if (NativeDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
+const query = new URL(location.href).searchParams;
+const count = { chunks: 0, queue: 0, outputs: 0, open: 0 };
+const pictures = new WeakMap();
+const follow = (/** @type {VideoFrame} */ frame, /** @type {any} */ picture) => {
+  if (picture === undefined) return frame;
+  pictures.set(frame, picture);
+  if (picture.open === 0) count.open += 1;
+  picture.open += 1;
+  return frame;
+};
+const { close, clone } = VideoFrame.prototype;
+VideoFrame.prototype.close = function () {
+  const picture = pictures.get(this);
+  if (picture !== undefined) {
+    pictures.delete(this);
+    picture.open -= 1;
+    if (picture.open === 0) count.open -= 1;
+  }
+  return close.call(this);
+};
+VideoFrame.prototype.clone = function () {
+  return follow(clone.call(this), pictures.get(this));
+};
+globalThis.VideoDecoder = class extends NativeDecoder {
+  constructor(/** @type {VideoDecoderInit} */ init) {
+    super({ ...init, output: (frame) => {
+      count.outputs += 1;
+      init.output(follow(frame, { open: 0 }));
+    } });
+  }
+  decode(/** @type {EncodedVideoChunk} */ chunk) {
+    super.decode(chunk);
+    count.chunks += 1;
+    count.queue = Math.max(count.queue, this.decodeQueueSize);
+  }
+};
+const { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } = await import("mediabunny");
+const { WebCodecsVideoDecoder } = await import(query.get("media") ?? "/packages/js/alpha2/dist/media.js");
+const file = await (await fetch(query.get("file") ?? "/tests/corpus/h264-4k-long-gop.mp4")).blob();
+const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+const track = await input.getPrimaryVideoTrack();
+const packets = new EncodedPacketSink(track);
+const key = Number(query.get("key") ?? 0);
+const all = [];
+for await (const packet of packets.packets(await packets.getKeyPacket(key / 30))) all.push(packet.toEncodedVideoChunk());
+const decoder = new WebCodecsVideoDecoder("clip", {
+  config: await track.getDecoderConfig(),
+  async *chunksFrom() {
+    yield* all;
+  },
+}, { maxReadyFrameBytes: 64 * 1024 * 1024 });
+const megabytes = (track.codedWidth * track.codedHeight * 1.5) / 1e6;
+const seen = [];
+for (const distance of (query.get("distances") ?? "0,10,20,40,80,140").split(",").map(Number)) {
+  Object.assign(count, { chunks: 0, queue: 0, outputs: 0 });
+  const started = performance.now();
+  const answer = await decoder.refill({ sourceId: "clip", mediaTimeTicks: BigInt(key + distance) * 4000n, reason: "seek", generation: 0 });
+  const ms = Math.round(performance.now() - started);
+  const shown = Math.round(Number(answer.decodedTimeTicks) / 4000);
+  answer.frame.close();
+  const answered = { chunks: count.chunks, outputs: count.outputs };
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  seen.push({ distance, shown, needed: distance + 1, chunksWhenAnswered: answered.chunks, outputsWhenAnswered: answered.outputs, longestQueue: count.queue,
+    openLater: count.open, megabytes: Math.round(count.open * megabytes), ms });
+}
+decoder.close();
+await new Promise((resolve) => setTimeout(resolve, 200));
+input.dispose();
+report({
+  ok: seen.every(({ shown, distance, longestQueue }) => shown === key + distance && longestQueue <= 12),
+  size: [track.displayWidth, track.displayHeight], chunks: all.length, seen, openAfterClose: count.open,
+});
+`;
+}
+
 // Phone HDR video (HEVC Main 10, HLG) through the SDK and the editor's import: either it renders on
 // every route, or both refuse it at import, typed. With `degraded`, a source decoded only to frames
 // without planes is previewed through the browser's tone mapping and its export refused.

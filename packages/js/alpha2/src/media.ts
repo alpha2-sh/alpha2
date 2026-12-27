@@ -212,6 +212,7 @@ export function presentationSlackTicks(
     ? slack
     : PRESENTATION_SLACK_TICKS;
 }
+const MAX_QUEUED_CHUNKS = 8;
 const DEFAULT_MAX_DECODED_FRAME_BYTES = 64 * 1024 * 1024;
 // The presented frame and the one after. Each holds a hardware decoder surface from a small fixed
 // pool, and holding more stalls some Windows decoders.
@@ -766,7 +767,10 @@ export interface BrowserVideoDecoder {
 export interface BrowserVideoDecoderOptions {
   /** Bytes of decoded frames cached (default 64 MiB). Never evicts below two frames. */
   readonly maxCachedFrameBytes?: number;
-  /** Bytes of decoded frames queued ahead of the cursor (default 64 MiB). */
+  /**
+   * Bytes of decoded frames queued ahead of the cursor, those still in the decoder's queue included
+   * (default 64 MiB). The queue holds at least one chunk and at most eight before feeding waits.
+   */
   readonly maxReadyFrameBytes?: number;
   /** Frames cached at most (default 2, at least 2). Each holds a decoder surface. */
   readonly maxCachedFrames?: number;
@@ -868,6 +872,8 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
   #cursorTicks?: bigint;
   #leadTicks?: bigint;
   #firstSinceSeek = false;
+  #ended = false;
+  #frameBytes = 1;
   #decoderError?: Error;
   readonly #cache: VideoFrameWindow;
   readonly #maxReadyFrameBytes: number;
@@ -1061,31 +1067,8 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       if (this.#decoderError !== undefined) throw this.#decoderError;
       const kept = this.#cache.after(shown) ?? this.#ready[0]?.clone();
       if (kept !== undefined) return kept;
-      const iterator = this.#iterator;
-      if (iterator === undefined) return null;
-      const next = await nextOrAbort(iterator, signal);
-      if (next.done) {
-        this.#iterator = undefined;
-        await this.#flushAtEnd(decoder, signal);
-        if (this.#ready.length === 0) this.#cache.markEnd();
-        continue;
-      }
-      this.#readSitingFrom(next.value);
-      decoder.decode(next.value);
-      if (decoder.decodeQueueSize > 8) {
-        if (
-          !(await this.#waitForOutput(signal)) &&
-          this.#cache.releaseAllButPresentedAt(shown) === 0
-        )
-          throw decoderStalled(
-            `video decoder ${this.#sourceId} stalled: no output for ` +
-              `${this.#stallTimeoutMs} ms with ${decoder.decodeQueueSize} chunks queued; ` +
-              "its surfaces are held by frames that were never closed",
-            "video-decoder-stalled",
-          );
-      } else {
-        await Promise.resolve();
-      }
+      if (this.#iterator === undefined) return null;
+      await this.#feed(decoder, this.#iterator, shown, signal);
     }
   }
 
@@ -1108,26 +1091,17 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     const cached = this.#cache.presentedAt(target);
     if (cached !== undefined) {
       this.#reverseCacheHits += 1;
-      return {
-        sourceId: this.#sourceId,
-        requestedTimeTicks: request.mediaTimeTicks,
-        decodedTimeTicks: microsecondsToTicks(cached.timestamp),
-        generation: request.generation,
-        frame: cached,
-        rotationDegrees: this.#source.rotationDegrees,
-        mirror: this.#source.mirror ?? false,
-        chromaSiting: this.#chromaSiting,
-        streamColor: this.#source.config.colorSpace,
-      };
+      return this.#answer(request, cached);
     }
     const mustSeek =
       request.reason === "seek" ||
       request.reason === "device-recovery" ||
-      this.#iterator === undefined ||
+      (this.#iterator === undefined && !this.#ended) ||
       this.#generation !== request.generation ||
       this.#cursorTicks === undefined ||
       target <= this.#cursorTicks ||
-      target - this.#cursorTicks > MAX_SEQUENTIAL_DECODE_GAP_TICKS;
+      (!this.#ended &&
+        target - this.#cursorTicks > MAX_SEQUENTIAL_DECODE_GAP_TICKS);
     if (mustSeek) {
       this.#resetCursor();
       this.#cache.clear();
@@ -1159,61 +1133,71 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       throwIfAborted(signal);
       if (this.#decoderError !== undefined) throw this.#decoderError;
       const ready = this.#takeReady(target);
-      if (ready !== undefined) {
-        return {
-          sourceId: this.#sourceId,
-          requestedTimeTicks: request.mediaTimeTicks,
-          decodedTimeTicks: microsecondsToTicks(ready.timestamp),
-          generation: request.generation,
-          frame: ready,
-          rotationDegrees: this.#source.rotationDegrees,
-          mirror: this.#source.mirror ?? false,
-          chromaSiting: this.#chromaSiting,
-          streamColor: this.#source.config.colorSpace,
-        };
-      }
-      const iterator = this.#iterator;
-      if (iterator === undefined) {
+      if (ready !== undefined) return this.#answer(request, ready);
+      if (this.#iterator === undefined)
         throw new RangeError("encoded source ended before the requested frame");
-      }
-      const next = await nextOrAbort(iterator, signal);
-      if (next.done) {
-        this.#iterator = undefined;
-        await this.#flushAtEnd(decoder, signal);
-        const finalFrame = this.#takeReady(target, true);
-        if (this.#ready.length === 0) this.#cache.markEnd();
-        if (finalFrame !== undefined) {
-          return {
-            sourceId: this.#sourceId,
-            requestedTimeTicks: request.mediaTimeTicks,
-            decodedTimeTicks: microsecondsToTicks(finalFrame.timestamp),
-            generation: request.generation,
-            frame: finalFrame,
-            rotationDegrees: this.#source.rotationDegrees,
-            mirror: this.#source.mirror ?? false,
-            chromaSiting: this.#chromaSiting,
-            streamColor: this.#source.config.colorSpace,
-          };
-        }
-        throw new RangeError("encoded source ended before the requested frame");
-      }
-      this.#readSitingFrom(next.value);
-      decoder.decode(next.value);
-      if (decoder.decodeQueueSize > 8) {
-        if (!(await this.#waitForOutput(signal))) {
-          // Every surface is held. Closing queued frames would answer with a later frame.
-          if (this.#cache.releaseAllButPresentedAt(target) === 0)
-            throw decoderStalled(
-              `video decoder ${this.#sourceId} stalled: no output for ` +
-                `${this.#stallTimeoutMs} ms with ${decoder.decodeQueueSize} chunks queued; ` +
-                "its surfaces are held by frames that were never closed",
-              "video-decoder-stalled",
-            );
-        }
-      } else {
-        await Promise.resolve();
-      }
+      await this.#feed(decoder, this.#iterator, target, signal);
     }
+  }
+
+  async #feed(
+    decoder: VideoDecoder,
+    iterator: AsyncIterator<EncodedVideoChunk>,
+    target: bigint,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const next = await nextOrAbort(iterator, signal);
+    if (next.done) {
+      this.#iterator = undefined;
+      await this.#flushAtEnd(decoder, signal);
+      this.#ended = true;
+      if (this.#ready.length === 0) this.#cache.markEnd();
+      return;
+    }
+    this.#readSitingFrom(next.value);
+    decoder.decode(next.value);
+    await Promise.resolve();
+    while (
+      this.#decoder === decoder &&
+      this.#decoderError === undefined &&
+      decoder.decodeQueueSize > this.#mostQueued() &&
+      !this.#ready.some(
+        (frame) => microsecondsToTicks(frame.timestamp) >= target,
+      )
+    ) {
+      if (
+        !(await this.#waitForOutput(signal)) &&
+        this.#cache.releaseAllButPresentedAt(target) === 0
+      )
+        throw decoderStalled(
+          `video decoder ${this.#sourceId} stalled: no output for ` +
+            `${this.#stallTimeoutMs} ms with ${decoder.decodeQueueSize} chunks queued; ` +
+            "its surfaces are held by frames that were never closed",
+          "video-decoder-stalled",
+        );
+    }
+  }
+
+  #mostQueued(): number {
+    const fit = Math.floor(this.#maxReadyFrameBytes / this.#frameBytes);
+    return Math.min(MAX_QUEUED_CHUNKS, Math.max(1, fit));
+  }
+
+  #answer(
+    request: DecoderRefillRequest,
+    frame: VideoFrame,
+  ): BrowserDecodedFrame {
+    return {
+      sourceId: this.#sourceId,
+      requestedTimeTicks: request.mediaTimeTicks,
+      decodedTimeTicks: microsecondsToTicks(frame.timestamp),
+      generation: request.generation,
+      frame,
+      rotationDegrees: this.#source.rotationDegrees,
+      mirror: this.#source.mirror ?? false,
+      chromaSiting: this.#chromaSiting,
+      streamColor: this.#source.config.colorSpace,
+    };
   }
 
   flush(): Promise<void> {
@@ -1286,6 +1270,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
 
   #admit(frame: VideoFrame): void {
     this.#ready.push(frame);
+    this.#frameBytes = videoFrameBytes(frame);
     this.#readyBytes += videoFrameBytes(frame);
     this.#ready.sort((left, right) => left.timestamp - right.timestamp);
     while (
@@ -1316,6 +1301,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     this.#generation = undefined;
     this.#cursorTicks = undefined;
     this.#firstSinceSeek = false;
+    this.#ended = false;
     this.#decoderError = undefined;
     this.#activeTargetTicks = undefined;
   }
@@ -1355,7 +1341,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
    * The last frame at or before the target plus the slack; deciding it needs the next frame, which
    * stays queued. A first frame after a seek that is later than the target is the stream's start.
    */
-  #takeReady(targetTicks: bigint, ended = false): VideoFrame | undefined {
+  #takeReady(targetTicks: bigint): VideoFrame | undefined {
     const deadline = targetTicks + this.#slack;
     while (this.#ready.length > 0) {
       const frame = this.#ready[0];
@@ -1371,7 +1357,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       if (ticks >= targetTicks) return taken;
       taken?.close();
     }
-    return ended ? this.#cache.presentedAt(targetTicks, true) : undefined;
+    return this.#ended ? this.#cache.presentedAt(targetTicks, true) : undefined;
   }
 
   #takeFront(): VideoFrame | undefined {
@@ -1380,6 +1366,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       this.#readyBytes -= videoFrameBytes(frame);
       this.#cache.add(frame);
       this.#firstSinceSeek = false;
+      if (this.#ended && this.#ready.length === 0) this.#cache.markEnd();
     }
     return frame;
   }
