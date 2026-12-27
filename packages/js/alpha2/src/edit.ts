@@ -295,8 +295,8 @@ export function trim(
  * keeps the clip's start in place, so `to` may be before the timeline start. The clip's own track,
  * sync tracks and timeline data close or open time at the same place: the trimmed edge, which for
  * a start trim is the clip's start, and for a start trim that shortens the clip the span from its
- * start to `to`. Content of the track in the time that closes, or across the clip's start when a
- * start trim opens time, is refused (`sync_conflict`).
+ * start to `to`. Other content of the track in the time that closes, or across the place where time
+ * opens, is refused (`sync_conflict`) for either edge.
  */
 export function rippleTrim(
   project: Project,
@@ -325,37 +325,12 @@ export function rippleTrim(
     pivot = before.start;
   }
   const ownPivot = edge === "end" ? before.end : delta < 0 ? to : before.start;
-  if (delta < 0 && pullsOnto(track, [[ownPivot + delta, ownPivot]], clipId))
-    return pulledOnto(track);
-  if (edge === "start" && delta < 0) {
-    const others = {
-      ...track,
-      clips: (track.clips ?? []).filter((c) => c.id !== clipId),
-    };
-    for (const other of [
-      others,
-      ...syncTracksOf(project, options.syncTracks, track.id),
-    ])
+  const conflict = ownConflict(track, clipId, ownPivot, delta, "trim");
+  if (conflict) return conflict;
+  if (edge === "start" && delta < 0)
+    for (const other of syncTracksOf(project, options.syncTracks, track.id))
       if (occupies(other, [[before.start, to]]))
-        return failure(
-          "sync_conflict",
-          `track ${other.id} has content in the time the trim closes`,
-        );
-  }
-  if (edge === "start" && delta > 0) {
-    const across = (r: TimeRange) =>
-      r.start < before.start && r.end > before.start;
-    if (
-      (track.clips ?? []).some(
-        (c) => c.id !== clipId && across(c.timeline_range),
-      ) ||
-      (track.transitions ?? []).some((t) => across(t.timeline_range))
-    )
-      return failure(
-        "sync_conflict",
-        `track ${track.id} has content across ${before.start}`,
-      );
-  }
+        return closedOver(other, "trim");
   const shifted = (track.clips ?? []).map((candidate) => {
     if (candidate.id === clipId) return edited;
     return candidate.timeline_range.start >= ownPivot
@@ -426,11 +401,7 @@ export function deleteClips(
   for (const track of tracks) {
     const removal = synced.has(track.id) ? everySpan : left.get(track.id);
     if (!removal?.length) continue;
-    if (occupies(track, removal))
-      return failure(
-        "sync_conflict",
-        `track ${track.id} has content in the time the delete closes`,
-      );
+    if (occupies(track, removal)) return closedOver(track, "delete");
     closed.set(track.id, removal);
   }
   const moved = closeTracks(kept, closed);
@@ -903,7 +874,8 @@ export interface RetimeOptions extends RippleOptions {
  * same source window; frozen clips hold longer or shorter; loops play more or fewer passes. A
  * time curve's keyframes are scaled from the clip's start whatever `keyframes` says, so the clip
  * plays the same source in its new length (`collapsed_time_map` when two would share a tick).
- * Refused when the clip's end is in a transition.
+ * Refused when the clip's end is in a transition, and with `ripple` for other content of the track in
+ * the time that closes or across the place where time opens (`sync_conflict`).
  */
 export function retime(
   project: Project,
@@ -993,8 +965,8 @@ export function retime(
   }
   if (!options.ripple || delta === 0)
     return finish(replaceClip(project, track, edited));
-  if (delta < 0 && pullsOnto(track, [[end, range.end]], clipId))
-    return pulledOnto(track);
+  const conflict = ownConflict(track, clipId, range.end, delta, "retime");
+  if (conflict) return conflict;
   const clips = (track.clips ?? []).map((candidate) =>
     candidate.id === clipId
       ? edited
@@ -1213,9 +1185,38 @@ function syncTracksOf(
   return project.timeline.tracks.filter((t) => wanted.has(t.id));
 }
 
-function spansOf(track: Track, except?: string): TimeRange[] {
+function closedOver(track: Track, edit: "delete" | "retime" | "trim") {
+  return failure(
+    "sync_conflict",
+    `track ${track.id} has content in the time the ${edit} closes`,
+  );
+}
+
+function ownConflict(
+  track: Track,
+  clipId: string,
+  pivot: number,
+  delta: number,
+  edit: "retime" | "trim",
+): { readonly ok: false; readonly error: EditError } | undefined {
+  const others = {
+    ...track,
+    clips: (track.clips ?? []).filter((c) => c.id !== clipId),
+  };
+  if (delta < 0) {
+    const removal = [[pivot + delta, pivot]] as const;
+    if (occupies(others, removal)) return closedOver(track, edit);
+    return pullsOnto(others, removal) ? pulledOnto(track) : undefined;
+  }
+  return delta > 0 &&
+    spansOf(others).some((r) => r.start < pivot && r.end > pivot)
+    ? acrossFailure(track, pivot)
+    : undefined;
+}
+
+function spansOf(track: Track): TimeRange[] {
   return [
-    ...(track.clips ?? []).filter((c) => c.id !== except),
+    ...(track.clips ?? []),
     ...(track.transitions ?? []),
     ...(track.captions?.cues ?? []),
   ].map((item) => item.timeline_range);
@@ -1239,10 +1240,6 @@ function acrossFailure(track: Track, pivot: number) {
   );
 }
 
-/**
- * Closes on each track of `closed` its ranges: content that starts at or after one moves left by
- * its length. Refuses content across the end of a range, and a move onto content that stays.
- */
 function closeTracks(
   project: Project,
   closed: ReadonlyMap<string, Removal>,
@@ -1267,7 +1264,6 @@ function closeTracks(
   };
 }
 
-/** Moves content from `at` on by `length` on tracks `ids`; refuses content across `at`. */
 function openTracks(
   project: Project,
   ids: ReadonlySet<string>,
@@ -1321,10 +1317,10 @@ function shiftedTrack(track: Track, by: (start: number) => number): Track {
 
 /**
  * Whether closing `removal` would make previously separate content overlap or reorder. Pre-existing
- * overlaps are ignored; `except` is the edited clip.
+ * overlaps are ignored.
  */
-function pullsOnto(track: Track, removal: Removal, except?: string): boolean {
-  const spans = spansOf(track, except);
+function pullsOnto(track: Track, removal: Removal): boolean {
+  const spans = spansOf(track);
   const moved = (span: TimeRange, tick: number) =>
     tick - closedBefore(span.start, removal);
   const byEnd = [...spans].sort((a, b) => a.end - b.end);
@@ -1761,7 +1757,6 @@ function isMatteSource(project: Project, clipId: string): boolean {
   );
 }
 
-/** Refuses to remove clips `ids` while a clip or binding that stays needs one of them. */
 function usedByOthers(
   project: Project,
   ids: ReadonlySet<string>,
@@ -1879,14 +1874,13 @@ interface TimeOpening {
   readonly length: number;
 }
 
-/** What a ripple does to the time of the tracks it reaches, by id. */
 type TimeShift =
   | { readonly closed: ReadonlyMap<string, Removal> }
   | { readonly opened: TimeOpening; readonly tracks: ReadonlySet<string> };
 
 /**
  * Finishes a ripple at one place whose edited track `trackId` is already in `project`: sync tracks
- * shift (or refuse), and keys and data follow ({@link withMovedTime}).
+ * shift (or refuse), and keys and data follow.
  */
 function rippled(
   project: Project,
@@ -1915,11 +1909,6 @@ function rippled(
   return withMovedTime(moved.project, { opened, tracks }, end);
 }
 
-/**
- * Finishes a ripple whose tracks have moved: the bus keys of every track it reached move, and where
- * it moved the same time on every track the master bus keys and timeline data move too. The one
- * place a ripple changes time beyond a track's content.
- */
 function withMovedTime(
   project: Project,
   change: TimeShift,

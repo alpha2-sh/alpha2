@@ -1,5 +1,3 @@
-// Ranges of timeline time an edit removes, mirroring `alpha2_eval::edit`.
-
 /** Sorted, disjoint, non-empty `[start, end)` tick ranges. */
 export type Removal = readonly (readonly [start: number, end: number])[];
 

@@ -1802,3 +1802,71 @@ test("deleting a selection leaves what deleting its clips one by one from the en
     assert.deepEqual(together.data, inTurn.data, chosen.join());
   }
 });
+
+const layered = (soundTracks) =>
+  tracksProject([
+    ...soundTracks,
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [span("V", "v", 240_000, 360_000)],
+    },
+  ]);
+const sound = (id, ...clips) => ({ id, name: id, kind: "audio", clips });
+const A = span("A", "au", 0, 240_000);
+const B = span("B", "au", 200_000, 400_000);
+
+test("content of a sync track in the time an end trim closes is refused", () => {
+  const project = layered([sound("a1", A), sound("a2", B)]);
+  assert.deepEqual(validateProject(project), []);
+  const result = rippleTrim(project, "A", "end", 220_000, {
+    syncTracks: ["a2", "v1"],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "sync_conflict");
+});
+
+test("with nothing in the time it closes, an end trim moves the sync tracks", () => {
+  const project = layered([sound("a1", A)]);
+  const result = rippleTrim(project, "A", "end", 220_000, {
+    syncTracks: ["v1"],
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.error));
+  assert.equal(rangeOf(result.project, "V").start, 220_000);
+});
+
+test("content of the clip's own track in the time an end trim closes is refused", () => {
+  const project = layered([sound("a1", A, B)]);
+  assert.deepEqual(validateProject(project), []);
+  const result = rippleTrim(project, "A", "end", 220_000, {
+    syncTracks: ["v1"],
+  });
+  assert.equal(
+    result.ok,
+    false,
+    `V starts at ${result.ok && rangeOf(result.project, "V").start}, ` +
+      `B at ${result.ok && rangeOf(result.project, "B").start}`,
+  );
+  assert.equal(result.error.code, "sync_conflict");
+});
+
+test("a ripple retime that closes time under own-track content is refused", () => {
+  const project = layered([sound("a1", A, B)]);
+  const result = retime(project, "A", 220_000, {
+    ripple: true,
+    syncTracks: ["v1"],
+  });
+  assert.equal(result.error?.code, "sync_conflict");
+});
+
+test("an end trim that opens time under content of its own track is refused", () => {
+  const lengthen = (...clips) =>
+    rippleTrim(layered([sound("a1", ...clips)]), "A", "end", 260_000, {
+      syncTracks: ["v1"],
+    });
+  assert.equal(lengthen(A, B).error?.code, "sync_conflict");
+  const alone = lengthen(A);
+  assert.equal(alone.ok, true, JSON.stringify(alone.error));
+  assert.equal(rangeOf(alone.project, "V").start, 260_000);
+});
