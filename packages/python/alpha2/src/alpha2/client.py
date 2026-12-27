@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import collections
 import contextlib
-import hashlib
 import itertools
 import json
 import math
@@ -26,7 +25,7 @@ import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NotRequired, TypedDict
 
 from . import _host_start, _native, _wire
 from ._quarantine import quarantine_refusal
@@ -935,6 +934,8 @@ class HostClient:
 
     - Resolves the host binary at construction (:func:`resolve_host_binary`); ``close()`` or
       leaving a ``with`` block terminates pooled hosts.
+    - Copies ``os.environ`` at construction and starts every host with that copy, so a later change
+      reaches only new clients.
     - ``video_decode`` and ``renderer`` (:data:`RendererMode`) set per-client defaults.
     - ``plugins`` (:class:`PluginHostPolicy`): defaults to wasm-only from local or ``https:``
       manifests.
@@ -985,8 +986,10 @@ class HostClient:
         self.video_decode: VideoDecodeMode | None = video_decode
         self.renderer: RendererMode | None = renderer
         self.host_start_timeout: float | None = host_start_timeout
-        self._pool = _Pool(self.host_path, concurrency, self.cache_directory, serve_flags)
-        self._probes: dict[str, _Probe] = {}
+        self._pool = _Pool(
+            self.host_path, concurrency, _client_environment(self.cache_directory), serve_flags
+        )
+        self._probes: dict[_HostKey, _Probe] = {}
         self._probes_lock = threading.Lock()
         _clients.add(self)
 
@@ -1000,7 +1003,7 @@ class HostClient:
         """What the host can decode, render and encode, for the client's modes or these.
 
         Concurrent calls for a pair of modes share one probe, and a successful report is cached on
-        this client for those modes and the environment it ran in. ``cancel`` withdraws this call
+        this client for those modes. ``cancel`` withdraws this call
         (:class:`~alpha2.Alpha2AbortError`); the probe continues while another call waits for it.
         """
         _check_video_decode("video_decode", video_decode)
@@ -1009,13 +1012,16 @@ class HostClient:
             raise Alpha2AbortError()
         mode = video_decode if video_decode is not None else self.video_decode
         drawn_by = renderer if renderer is not None else self.renderer
-        key = _HostModes(mode, drawn_by).key(self.cache_directory)
+        key = _HostModes(mode, drawn_by).key(self._pool.environment)
         with self._probes_lock:
             probe = self._probes.get(key)
             if probe is None:
                 # Reports from before an OpenH264 install go once a newer one is asked for.
-                generation = ":" + key.rsplit(":", 1)[1]
-                for stale in [known for known in self._probes if not known.endswith(generation)]:
+                for stale in [
+                    known
+                    for known in self._probes
+                    if known.openh264_generation != key.openh264_generation
+                ]:
                     del self._probes[stale]
                 probe = _Probe()
                 self._probes[key] = probe
@@ -1048,7 +1054,7 @@ class HostClient:
 
     def _run_probe(
         self,
-        key: str,
+        key: _HostKey,
         probe: _Probe,
         mode: VideoDecodeMode | None,
         renderer: RendererMode | None,
@@ -1287,7 +1293,8 @@ class HostClient:
             if (
                 stall.code != "DECODE_STALLED"
                 or stall.failure.get("resource") != "gpu"
-                or (mode or os.environ.get("ALPHA2_VIDEO_DECODE")) == "hardware-required"
+                or (mode or self._pool.environment.get("ALPHA2_VIDEO_DECODE"))
+                == "hardware-required"
             ):
                 raise
             try:
@@ -1752,13 +1759,27 @@ def _ended(returncode: int | None) -> tuple[int | None, str | None]:
     return returncode, None
 
 
+def _client_environment(cache_directory: str | None) -> dict[str, str]:
+    environment = dict(os.environ)
+    cache = cache_directory or environment.get("ALPHA2_HOST_CACHE_DIR", "")
+    if cache.strip():
+        environment["ALPHA2_HOST_CACHE_DIR"] = os.path.abspath(cache)
+    return environment
+
+
+class _HostKey(NamedTuple):
+    video_decode: str | None
+    renderer: str | None
+    openh264_generation: int
+
+
 @dataclass(frozen=True)
 class _HostModes:
     video_decode: str | None
     renderer: str | None
     start_timeout: float | None = _host_start.DEFAULT_HOST_START_TIMEOUT
 
-    def environment(self, cache_directory: str | None = None) -> dict[str, str]:
+    def environment(self, base: Mapping[str, str]) -> dict[str, str]:
         named = {
             variable: value
             for variable, value in (
@@ -1767,21 +1788,15 @@ class _HostModes:
             )
             if value is not None
         }
-        environment = {**os.environ, **named}
-        cache = cache_directory or environment.get("ALPHA2_HOST_CACHE_DIR", "")
-        if cache.strip():
-            environment["ALPHA2_HOST_CACHE_DIR"] = os.path.abspath(cache)
-        return environment
+        return {**base, **named}
 
-    def key(self, cache_directory: str | None = None) -> str:
-        return _environment_key(self.environment(cache_directory))
-
-
-def _environment_key(environment: Mapping[str, str]) -> str:
-    digest = hashlib.sha256()
-    for name, value in sorted(environment.items()):
-        digest.update(f"{name}={value}".encode("utf-8", "surrogateescape") + b"\0")
-    return f"{digest.hexdigest()}:{openh264_install_generation()}"
+    def key(self, base: Mapping[str, str]) -> _HostKey:
+        environment = self.environment(base)
+        return _HostKey(
+            environment.get("ALPHA2_VIDEO_DECODE"),
+            environment.get("ALPHA2_RENDERER"),
+            openh264_install_generation(),
+        )
 
 
 class _Host:
@@ -1790,7 +1805,7 @@ class _Host:
         pool: _Pool,
         binary: Path,
         environment: dict[str, str],
-        key: str,
+        key: _HostKey,
         holder: list[_Host],
     ) -> None:
         self.pool = pool
@@ -2023,12 +2038,12 @@ class _Pool:
         self,
         binary: Path,
         limit: int,
-        cache_directory: str | None = None,
+        environment: Mapping[str, str],
         serve_flags: Sequence[str] = (),
     ) -> None:
         self.binary = binary
         self.limit = limit
-        self.cache_directory = cache_directory
+        self.environment = environment
         self.serve_flags = tuple(serve_flags)
         self._condition = threading.Condition()
         self._hosts: list[_Host] = []
@@ -2107,8 +2122,7 @@ class _Pool:
         events: queue.Queue[tuple[str, Any]],
         cancel: threading.Event | None,
     ) -> Iterator[tuple[_Host, bool]]:
-        environment = modes.environment(self.cache_directory)
-        key = _environment_key(environment)
+        key = modes.key(self.environment)
         ticket = object()
         host: _Host | None = None
         spawned: list[_Host] = []
@@ -2145,7 +2159,7 @@ class _Pool:
                     self._condition.notify_all()
             if host is None:
                 fresh = True
-                host = self._spawn(environment, key, spawned)
+                host = self._spawn(modes.environment(self.environment), key, spawned)
                 with self._condition:
                     self._starting -= 1
                     starting = False
@@ -2173,7 +2187,7 @@ class _Pool:
                 else:
                     self._release(host)
 
-    def _spawn(self, environment: dict[str, str], key: str, holder: list[_Host]) -> _Host:
+    def _spawn(self, environment: dict[str, str], key: _HostKey, holder: list[_Host]) -> _Host:
         binary = self.binary
         # Windows starts a batch file only through a shell, which this never asks for.
         if sys.platform == "win32" and binary.suffix.lower() in (".bat", ".cmd"):
@@ -2185,7 +2199,7 @@ class _Pool:
             raise Alpha2HostError("HOST_NOT_EXECUTABLE", f"cannot execute alpha2-host: {binary}")
         # macOS would hold a quarantined host on an approval prompt nobody may answer.
         if sys.platform == "darwin":
-            refusal = _quarantine_check(binary)
+            refusal = _quarantine_check(binary, environment.get("ALPHA2_OPENH264_LIBRARY"))
             if refusal is not None:
                 raise Alpha2HostError("HOST_QUARANTINED", refusal)
         try:
@@ -2576,7 +2590,9 @@ class _Pool:
             and not sent
             and (start_timed_out or (outcome is None and signal_name == "SIGKILL"))
         ):
-            refusal = _quarantine_check(binary, again=True)
+            refusal = _quarantine_check(
+                binary, self.environment.get("ALPHA2_OPENH264_LIBRARY"), again=True
+            )
             if refusal is not None:
                 raise Alpha2HostError("HOST_QUARANTINED", refusal)
         if outcome is not None and outcome[0]:
@@ -2746,13 +2762,15 @@ _quarantine_passes: set[tuple[str, str | None]] = set()
 _quarantine_lock = threading.Lock()
 
 
-def _quarantine_check(binary: Path, *, again: bool = False) -> str | None:
-    key = (str(binary), os.environ.get("ALPHA2_OPENH264_LIBRARY"))
+def _quarantine_check(
+    binary: Path, openh264_library: str | None, *, again: bool = False
+) -> str | None:
+    key = (str(binary), openh264_library)
     with _quarantine_lock:
         if not again and key in _quarantine_passes:
             return None
     try:
-        refusal = quarantine_refusal(binary)
+        refusal = quarantine_refusal(binary, openh264_library)
     except OSError:
         refusal = None
     with _quarantine_lock:

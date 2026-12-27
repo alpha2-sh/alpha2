@@ -1553,15 +1553,15 @@ def test_one_probe_answers_every_capability_call_for_a_renderer_and_the_environm
     software = client.capabilities(video_decode="software")
     assert software is not cpu
     assert software["renderer"] == "cpu"
-    # Unset, the renderer comes from the environment when the probe starts.
     unset = HostClient(host_path=host_path)
     host = unset.capabilities()
     assert host["renderer"] == "unset"
     assert unset.capabilities() is host
     monkeypatch.setenv("ALPHA2_RENDERER", "cpu")
-    environment = unset.capabilities()
+    named = HostClient(host_path=host_path)
+    environment = named.capabilities()
     assert environment["renderer"] == "cpu"
-    assert environment is not host
+    assert named.capabilities(renderer="cpu") is environment
     assert lines_in(log) == [
         "capabilities unset cpu",
         "capabilities unset gpu",
@@ -2360,20 +2360,46 @@ def test_close_ends_the_hosts_and_a_later_request_starts_a_new_one(
     assert pid_exited(started_pids[2])
 
 
-def test_a_change_to_the_environment_starts_a_new_host_and_no_change_reuses_one(
+def test_a_client_keeps_the_environment_it_was_made_with(
     tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log = tmp_path / "log"
     answer = """send(request, ok=True, result={"pid": os.getpid(), "flag": os.environ.get("ALPHA2_TEST_FLAG")})"""
+    host_path = fake_host(tmp_path, pooled_host(log, answer))
     monkeypatch.setenv("ALPHA2_TEST_FLAG", "one")
-    client = HostClient(host_path=fake_host(tmp_path, pooled_host(log, answer)), concurrency=2)
-    first = client.export(**export_args("a.mp4"))
-    same = client.export(**export_args("b.mp4"))
+    client = HostClient(host_path=host_path, concurrency=2)
     monkeypatch.setenv("ALPHA2_TEST_FLAG", "two")
-    changed = client.export(**export_args("c.mp4"))
-    assert first["pid"] == same["pid"] != changed["pid"]
-    assert (first["flag"], changed["flag"]) == ("one", "two")
-    assert len(starts_in(log)) == 2
+    first = client.export(**export_args("a.mp4"))
+    monkeypatch.setenv("ALPHA2_TEST_FLAG", "three")
+    second = client.export(**export_args("b.mp4"))
+    assert second == first
+    assert first["flag"] == "one"
+    assert len(starts_in(log)) == 1
+    assert HostClient(host_path=host_path).export(**export_args("c.mp4"))["flag"] == "three"
+
+
+def test_a_capability_report_outlives_a_change_of_an_unrelated_variable(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, pooled_host(log)))
+    monkeypatch.setenv("ALPHA2_TEST_FLAG", "one")
+    report = client.capabilities()
+    monkeypatch.setenv("ALPHA2_TEST_FLAG", "two")
+    assert client.capabilities() is report
+    assert len(starts_in(log)) == 1
+
+
+def test_a_relative_cache_directory_is_resolved_where_the_client_was_made(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_path = fake_host(tmp_path / "started", CACHE_HOST)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ALPHA2_HOST_CACHE_DIR", "some/cache")
+    client = HostClient(host_path=host_path)
+    monkeypatch.chdir(tmp_path / "started")
+    cache = client.export(**export_args("out.mp4"))["cache"]
+    assert Path(cache) == tmp_path / "some" / "cache"
 
 
 def test_a_relative_output_is_written_in_the_directory_the_call_was_made_from(

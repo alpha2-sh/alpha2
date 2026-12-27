@@ -1,5 +1,4 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -45,24 +44,30 @@ import type {
   VideoDecodeMode,
 } from "./types.js";
 
-/** Modes a request sets over this process's environment. */
+/** Modes a request sets over its client's environment. */
 export interface HostModes {
   readonly videoDecode?: VideoDecodeMode | undefined;
   readonly renderer?: RendererMode | undefined;
-  /** The client's absolute cache directory, when it names one. */
-  readonly cacheDirectory?: string | undefined;
 }
 
 /**
- * The environment a host would start with now. The host reads its modes and every `ALPHA2_*`
- * setting at startup, so the modes go in the environment.
+ * A copy of this process's environment, with `ALPHA2_HOST_CACHE_DIR` absolute and naming
+ * `cacheDirectory` when given.
  */
-export function hostEnvironment(modes: HostModes): NodeJS.ProcessEnv {
-  // A host resolves a relative cache directory against its own working directory.
-  const cache = modes.cacheDirectory ?? process.env.ALPHA2_HOST_CACHE_DIR;
+export function clientEnvironment(cacheDirectory?: string): NodeJS.ProcessEnv {
+  const cache = cacheDirectory ?? process.env.ALPHA2_HOST_CACHE_DIR;
   return {
     ...process.env,
     ...(cache?.trim() ? { ALPHA2_HOST_CACHE_DIR: resolve(cache) } : {}),
+  };
+}
+
+function hostEnvironment(
+  base: NodeJS.ProcessEnv,
+  modes: HostModes,
+): NodeJS.ProcessEnv {
+  return {
+    ...base,
     ...(modes.videoDecode === undefined
       ? {}
       : { ALPHA2_VIDEO_DECODE: modes.videoDecode }),
@@ -72,16 +77,12 @@ export function hostEnvironment(modes: HostModes): NodeJS.ProcessEnv {
   };
 }
 
-/**
- * Keys a host by its whole environment and the OpenH264 install generation, since a host reads its
- * environment and looks for the library only once.
- */
-export function hostKey(environment: NodeJS.ProcessEnv): string {
-  const entries = Object.entries(environment)
-    .filter(([, value]) => value !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const digest = createHash("sha256").update(JSON.stringify(entries));
-  return `${digest.digest("hex")}:${openH264InstallGeneration()}`;
+function hostKey(environment: NodeJS.ProcessEnv): string {
+  return JSON.stringify([
+    environment.ALPHA2_VIDEO_DECODE ?? null,
+    environment.ALPHA2_RENDERER ?? null,
+    openH264InstallGeneration(),
+  ]);
 }
 
 /**
@@ -159,6 +160,7 @@ export class HostPool {
   readonly startTimeoutMs: number;
   /** Flags after `serve`, the same for every host of the pool. */
   readonly serveFlags: readonly string[];
+  readonly environment: NodeJS.ProcessEnv;
   readonly #limit: number;
   /** Every host until its process exits, which is what the limit counts. */
   readonly #hosts = new Set<Host>();
@@ -169,11 +171,17 @@ export class HostPool {
     limit: number,
     startTimeoutMs: number,
     serveFlags: readonly string[],
+    environment: NodeJS.ProcessEnv,
   ) {
     this.binary = binary;
     this.#limit = limit;
     this.startTimeoutMs = startTimeoutMs;
     this.serveFlags = serveFlags;
+    this.environment = environment;
+  }
+
+  keyFor(modes: HostModes): string {
+    return hostKey(hostEnvironment(this.environment, modes));
   }
 
   async request(
@@ -276,7 +284,7 @@ export class HostPool {
         signal?.removeEventListener("abort", abort);
         return true;
       };
-      const environment = hostEnvironment(modes);
+      const environment = hostEnvironment(this.environment, modes);
       const waiter: HostWaiter = {
         key: hostKey(environment),
         environment,
@@ -384,7 +392,10 @@ class Host {
       });
       // macOS would hold a quarantined host on an approval prompt nobody can answer.
       if (process.platform === "darwin") {
-        const refusal = await quarantineCheck(binary);
+        const refusal = await quarantineCheck(
+          binary,
+          this.#environment.ALPHA2_OPENH264_LIBRARY,
+        );
         if (refusal !== undefined)
           throw new Alpha2HostError("HOST_QUARANTINED", refusal);
       }
@@ -948,7 +959,11 @@ class Host {
       (this.#startTimedOut ||
         (this.#startError === undefined && exitSignal === "SIGKILL"))
     ) {
-      const refusal = await quarantineCheck(this.#pool.binary, true);
+      const refusal = await quarantineCheck(
+        this.#pool.binary,
+        this.#environment.ALPHA2_OPENH264_LIBRARY,
+        true,
+      );
       if (refusal !== undefined)
         return new Alpha2HostError("HOST_QUARANTINED", refusal);
     }
