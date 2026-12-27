@@ -264,7 +264,8 @@ export function split(
 
 /**
  * Moves one edge of a clip to `to`, keeping its speed. Refused for an edge in a transition, before
- * the timeline start, past the source (`outside_source`), or at a loop's start.
+ * the timeline start, past the source (`outside_source`), or at a loop's start. A source that shows
+ * one picture (a still, an adjustment, a generator without animation) has no edge to pass.
  */
 export function trim(
   project: Project,
@@ -583,7 +584,7 @@ export function slip(
 
 /**
  * Timeline-tick range {@link slide} allows, limited by neighbours becoming empty, reading outside
- * their source or uncovering a transition, and by content across a gap. Only 0 when a neighbour's
+ * their source (see {@link trim}) or uncovering a transition, and by content across a gap. Only 0 when a neighbour's
  * edge cannot move; refused (`in_transition`) for a clip in a transition.
  */
 export function slideLimits(project: Project, clipId: string): EditLimits {
@@ -1289,6 +1290,45 @@ function sourceLength(project: Project, sourceId: string): number | undefined {
   return source?.fingerprint?.duration_ticks ?? undefined;
 }
 
+function holdsTime(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(holdsTime);
+  if (typeof value !== "object" || value === null) return false;
+  const { mode, time, animators, text_animators } = value as Record<
+    string,
+    unknown
+  >;
+  return (
+    mode === "keyframes" ||
+    mode === "data" ||
+    time != null ||
+    [animators, text_animators].some(
+      (list) => Array.isArray(list) && list.length > 0,
+    ) ||
+    Object.values(value).some(holdsTime)
+  );
+}
+
+function readsSourceTime(project: Project, sourceId: string): boolean {
+  const source = project.sources.find((candidate) => candidate.id === sourceId);
+  const anchored = project.data?.some(
+    ({ anchor }) => anchor.type === "source" && anchor.source_id === sourceId,
+  );
+  if (!source || anchored) return true;
+  switch (source.kind) {
+    case "adjustment":
+    case "image":
+      return false;
+    case "generated":
+      return (
+        source.generator == null ||
+        source.generator.type === "effect" ||
+        holdsTime(source.generator)
+      );
+    default:
+      return true;
+  }
+}
+
 /**
  * Refuses a `range` outside the source. With `before`, only an edge that moves further outside is
  * refused, so a clip already past a shorter source can still be shortened.
@@ -1368,6 +1408,7 @@ function extensionRoom(
 ): number | undefined {
   const map = clip.time_map ?? { type: "forward" };
   if (map.type !== "forward" && map.type !== "reverse") return undefined;
+  if (!readsSourceTime(project, clip.source_id)) return undefined;
   const source = clip.source_range;
   const timeline = clip.timeline_range;
   // A reversed clip's end reads its source start.
@@ -1893,25 +1934,41 @@ function trimmedClip(
       `the ${edge} of clip ${clipId} is in a transition`,
     );
   }
+  return withEdge(project, track, clip, edge, to, ripple);
+}
+
+function withEdge(
+  project: Project,
+  track: Track,
+  clip: Clip,
+  edge: ClipEdge,
+  to: number,
+  ripple: boolean,
+): Trimmed {
+  const range = clip.timeline_range;
   const start = edge === "start" ? to : range.start;
   const end = edge === "end" ? to : range.end;
   if (!(end > start)) {
-    return failure("outside_clip", `clip ${clipId} would be empty`);
+    return failure("outside_clip", `clip ${clip.id} would be empty`);
   }
   if (start < 0 && !ripple) {
     return failure("outside_clip", `${start} is before the timeline`);
   }
-  const source = trimmedSource(clip, start, end);
+  let source = trimmedSource(clip, start, end);
   if (source === undefined) {
     return failure("unsupported_time_map", `a loop's start cannot move`);
   }
-  const outside = outsideSource(
-    project,
-    clip.source_id,
-    source,
-    clip.source_range,
-  );
-  if (outside) return outside;
+  if (readsSourceTime(project, clip.source_id)) {
+    const outside = outsideSource(
+      project,
+      clip.source_id,
+      source,
+      clip.source_range,
+    );
+    if (outside) return outside;
+  } else if (source.start < 0) {
+    source = { start: 0, end: source.end - source.start };
+  }
   return {
     ok: true,
     track,

@@ -131,6 +131,211 @@ test("edits in deferValidation leave the check of their result to the caller", (
   assert.equal(move(fixture.project, "C", 200_000).ok, false);
 });
 
+const solid = {
+  type: "solid",
+  color: { red: 1, green: 0, blue: 0, alpha: 1 },
+};
+const rectangle = (width = { mode: "constant", value: { x: 0.5, y: 0.5 } }) => [
+  {
+    type: "rectangle",
+    center: { mode: "constant", value: { x: 0.5, y: 0.5 } },
+    size: width,
+  },
+  { type: "fill", paint: { mode: "constant", value: solid } },
+];
+const generated = (generator, extra) => ({
+  source: { kind: "generated", generator },
+  ...extra,
+});
+const title = (text, extra = {}) =>
+  generated({ type: "text", text, style: { font_size: 0.1, ...extra } });
+
+const stills = {
+  "an image": { source: { kind: "image", locator: "s.png" } },
+  "an adjustment": { source: { kind: "adjustment" } },
+  "a fill": generated({ type: "fill", paint: solid }),
+  "a plain text": title("Hello"),
+  "plain shapes": generated({ type: "shapes", items: rectangle() }),
+  "a plain layout": generated({
+    type: "layout",
+    root: { children: [{ width: { mode: "constant", value: 0.5 } }] },
+  }),
+};
+const moving = {
+  "a video": { source: { kind: "video", locator: "s.mp4" } },
+  "keyframed shapes": generated({
+    type: "shapes",
+    items: rectangle({
+      mode: "keyframes",
+      keyframes: [
+        {
+          time: 0,
+          value: { x: 0.1, y: 0.1 },
+          interpolation: { type: "linear" },
+        },
+        {
+          time: 500,
+          value: { x: 0.5, y: 0.5 },
+          interpolation: { type: "linear" },
+        },
+      ],
+    }),
+  }),
+  "a text with animators": title("Hello", {
+    animators: [
+      {
+        selector: { type: "class", class: "k" },
+        properties: { opacity: { mode: "constant", value: 0.5 } },
+      },
+    ],
+  }),
+  "a text with timed runs": title([
+    { text: "Hello", time: { start: 0, end: 500 } },
+  ]),
+  "a runtime generator": generated({
+    type: "effect",
+    effect: { id: "example.generator", version: 1 },
+  }),
+  "a composition source": {
+    source: { kind: "composition", composition: "scene" },
+  },
+  "an image a data set is anchored to": {
+    ...stills["an image"],
+    data: [
+      {
+        id: "words",
+        kind: "words",
+        anchor: { type: "source", source_id: "s" },
+        words: [{ start: 0, end: 100, text: "Hi" }],
+      },
+    ],
+  },
+};
+
+function besideAGap({ source, data }) {
+  const at = (id, source_id, start, end) => ({
+    id,
+    source_id,
+    timeline_range: { start, end },
+    source_range: { start: 0, end: end - start },
+  });
+  return {
+    schema_version: 1,
+    id: "p",
+    name: "P",
+    settings: {
+      width: 64,
+      height: 64,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [
+      { id: "v", kind: "video", locator: "v.mp4" },
+      { id: "s", ...source },
+    ],
+    ...(source.composition
+      ? {
+          compositions: [
+            {
+              id: "scene",
+              output: "fill",
+              nodes: [
+                {
+                  id: "fill",
+                  op: {
+                    type: "generator",
+                    generator: { type: "fill", paint: solid },
+                  },
+                },
+              ],
+            },
+          ],
+        }
+      : {}),
+    ...(data ? { data } : {}),
+    timeline: {
+      tracks: [
+        {
+          id: "main",
+          name: "Main",
+          kind: "video",
+          clips: [
+            at("first", "v", 1000, 2000),
+            at("middle", "v", 2000, 3000),
+            at("still", "s", 3000, 4000),
+          ],
+        },
+      ],
+    },
+  };
+}
+
+test("the head of a source that shows one picture can be lengthened", () => {
+  for (const [name, given] of Object.entries(stills)) {
+    const project = besideAGap(given);
+    assert.deepEqual(validateProject(project), [], name);
+    const alone = {
+      ...project,
+      timeline: {
+        tracks: [
+          {
+            ...project.timeline.tracks[0],
+            clips: project.timeline.tracks[0].clips.slice(2),
+          },
+        ],
+      },
+    };
+    const ranges = (result, id) => {
+      assert.ok(result.ok, `${name}: ${result.error?.message}`);
+      assert.deepEqual(validateProject(result.project), [], name);
+      const { timeline_range, source_range } =
+        result.project.timeline.tracks[0].clips.find((c) => c.id === id);
+      return [timeline_range, source_range];
+    };
+    assert.deepEqual(ranges(trim(alone, "still", "start", 400), "still"), [
+      { start: 400, end: 4000 },
+      { start: 0, end: 3600 },
+    ]);
+    assert.deepEqual(
+      ranges(rollTrim(project, "middle", "still", 2500), "still"),
+      [
+        { start: 2500, end: 4000 },
+        { start: 0, end: 1500 },
+      ],
+    );
+    assert.deepEqual(ranges(slide(project, "middle", -300), "still"), [
+      { start: 2700, end: 4000 },
+      { start: 0, end: 1300 },
+    ]);
+    const limits = slideLimits(project, "middle");
+    assert.equal(limits.min, -999, name);
+    const back = trim(
+      trim(alone, "still", "start", 3400).project,
+      "still",
+      "start",
+      3200,
+    );
+    assert.deepEqual(ranges(back, "still"), [
+      { start: 3200, end: 4000 },
+      { start: 200, end: 1000 },
+    ]);
+  }
+});
+
+test("the head of a source with its own time stays inside the source", () => {
+  for (const [name, given] of Object.entries(moving)) {
+    const project = besideAGap(given);
+    assert.deepEqual(validateProject(project), [], name);
+    for (const result of [
+      trim(project, "still", "start", 2500),
+      rollTrim(project, "middle", "still", 2500),
+      slide(project, "middle", -300),
+    ])
+      assert.equal(result.error?.code, "outside_source", name);
+    assert.equal(slideLimits(project, "middle").min + 0, 0, name);
+  }
+});
+
 test("removing a matte is left to the caller of deferValidation", () => {
   const range = { start: 0, end: 1000 };
   const clip = (id, extra = {}) => ({
