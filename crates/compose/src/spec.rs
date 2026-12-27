@@ -884,7 +884,7 @@ pub struct TextFit {
 }
 
 /// What ends a cut line: an ellipsis or nothing (`true`, `false`), or a text.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Ellipsis {
@@ -1091,7 +1091,7 @@ pub struct BoxBorder {
 }
 
 /// A layout size: a number is a fraction of the picture's shorter side, `"<n>px"` canvas pixels.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum LayoutSize {
@@ -1147,27 +1147,6 @@ impl BoxChild {
         match self {
             Self::Placed(placed) => placed.item.clone(),
             Self::Plain(_) => BTreeMap::new(),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for BoxChild {
-    // An object with `node` is a placed child; anything else is a node, so a node's own errors
-    // are reported as they are.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error as _;
-        let value = serde_json::Value::deserialize(deserializer)?;
-        if value
-            .as_object()
-            .is_some_and(|object| object.contains_key("node"))
-        {
-            serde_json::from_value(value)
-                .map(Self::Placed)
-                .map_err(D::Error::custom)
-        } else {
-            Node::deserialize(value)
-                .map(Self::Plain)
-                .map_err(D::Error::custom)
         }
     }
 }
@@ -1247,7 +1226,7 @@ pub enum Geometry {
 }
 
 /// A color, a theme color, or a gradient.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum PaintChoice {
@@ -1294,7 +1273,7 @@ pub struct ConicPaint {
 pub const COMPOSE_SCHEMA_ID: &str = "https://alpha2.sh/schema/compose.v1.json";
 
 /// A size in pixels, or one of the theme's lengths.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Size {
@@ -1386,7 +1365,7 @@ pub struct Gradient {
 }
 
 /// One gradient color.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Stop {
@@ -1408,7 +1387,7 @@ pub struct OffsetStop {
 }
 
 /// One color: a theme color, CSS hex, or the project's color object.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum SolidColor {
@@ -1884,34 +1863,6 @@ pub enum Anim<T> {
     Keys(Keys<T>),
     /// One value throughout.
     Value(T),
-}
-
-impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Anim<T> {
-    // An object with `keys` is keys and one with `from` a ramp; anything else is a value. Ramps
-    // and keys are objects only, as the schema says, though serde reads a struct from an array.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error as _;
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let object = value.as_object();
-        if object.is_some_and(|object| object.contains_key("keys")) {
-            serde_json::from_value(value).map(Anim::Keys)
-        } else if object.is_some_and(|object| object.contains_key("from")) {
-            serde_json::from_value(value).map(Anim::Ramp)
-        } else if value.is_array() && !accepts_array::<T>() {
-            return Err(D::Error::custom(
-                "expected a value, `{from, to}` or `{keys}`, not an array",
-            ));
-        } else {
-            serde_json::from_value(value).map(Anim::Value)
-        }
-        .map_err(D::Error::custom)
-    }
-}
-
-/// Whether `T` itself is written as an array, as a vector value is.
-fn accepts_array<T: serde::de::DeserializeOwned>() -> bool {
-    serde_json::from_value::<T>(serde_json::json!([0, 0])).is_ok()
-        || serde_json::from_value::<T>(serde_json::json!([0, 0, 0, 0])).is_ok()
 }
 
 /// A change from one value to another; before it the value is `from`, after it `to`.

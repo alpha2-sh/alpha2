@@ -682,3 +682,17 @@ fn a_template_with_a_repeated_field_is_refused_by_lint_and_diagnosis() {
         "{report:#?}"
     );
 }
+
+#[test]
+fn a_wrong_color_is_diagnosed_without_the_name_of_a_rust_type() {
+    let text = json!({"duration": 1, "body": {"type": "text", "text": "Hi", "color": "red"}});
+    let report = diagnose_spec(&text.to_string(), &SpecOptions::default());
+    let [found] = report.diagnostics.as_slice() else {
+        panic!("{report:#?}");
+    };
+    assert_eq!(found.path.to_string(), "spec.body.color");
+    assert!(
+        found.message.contains("#rrggbb") || !found.help.is_empty() || !found.fixes.is_empty(),
+        "{found:#?}"
+    );
+}

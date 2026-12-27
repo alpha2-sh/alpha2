@@ -474,30 +474,34 @@ impl Context<'_> {
                 format!("a box child's item fields place it; `{field}` is not one"),
             ));
         }
+        let node = match child {
+            BoxChild::Placed(_) => format!("{at}.node"),
+            BoxChild::Plain(_) => at.to_owned(),
+        };
         let content = match child.node() {
             Node::Box(inner) => {
                 if inner.at.is_some() || inner.duration.is_some() || inner.inset.is_some() {
                     return Err(Self::error(
-                        at,
+                        &node,
                         "a box in a box shares its time and takes its place from its item \
                          fields, so it has no `at`, `duration` or `inset`",
                     ));
                 }
-                BoxContent::Tree(self.box_tree(inner, at)?)
+                BoxContent::Tree(self.box_tree(inner, &node)?)
             }
             Node::Text(_) | Node::Shape(_) | Node::Color(_) => {
-                match self.lower(child.node(), at)? {
+                match self.lower(child.node(), &node)? {
                     Prim::Visual(visual) => {
                         if visual.inset.iter().any(|side| *side != 0.0) {
                             return Err(Self::error(
-                                &format!("{at}.inset"),
+                                &format!("{node}.inset"),
                                 "a node drawn by the box's layout takes its place from its \
                                  item fields (`box`), so it has no `inset`; use `box.margin`",
                             ));
                         }
                         if visual.motion_blur {
                             return Err(Self::error(
-                                &format!("{at}.motion_blur"),
+                                &format!("{node}.motion_blur"),
                                 "a node drawn by the box's layout is rendered by the layout, \
                                  so it has no `motion_blur`",
                             ));
@@ -507,7 +511,7 @@ impl Context<'_> {
                     other => BoxContent::Foreign(other, self.coverage_number()),
                 }
             }
-            other => BoxContent::Foreign(self.lower(other, at)?, self.coverage_number()),
+            other => BoxContent::Foreign(self.lower(other, &node)?, self.coverage_number()),
         };
         if matches!(content, BoxContent::Foreign(..))
             && let Some((field, instead)) = item
@@ -709,8 +713,8 @@ impl Context<'_> {
             })?),
             None => None,
         };
-        let anim: Anim<serde_json::Value> =
-            crate::de::from_value(value.clone()).map_err(|error| Self::error(at, error.message))?;
+        let anim: Anim<serde_json::Value> = crate::de::from_value(value.clone())
+            .map_err(|error| Self::error(&crate::de::join(at, &error.path), error.message))?;
         let typed =
             map_anim(&anim, |value| effect_value(param, value)).ok_or_else(|| {
                 match param.filter(|param| param.param_type == alpha2_model::EffectParamType::Enum)

@@ -1002,8 +1002,8 @@ fn layout_animation(
     if !object.is_some_and(|object| object.contains_key("from") || object.contains_key("keys")) {
         return Ok(json!({"mode": "constant", "value": value}));
     }
-    let anim: crate::spec::Anim<serde_json::Value> = serde_json::from_value(value)
-        .map_err(|error| ComposeError::new(path, error.to_string()))?;
+    let anim: crate::spec::Anim<serde_json::Value> = crate::de::from_value(value)
+        .map_err(|error| ComposeError::new(&crate::de::join(path, &error.path), error.message))?;
     Ok(match Context::anim(path, &anim, |_| true)? {
         AnimPrim::Value(value) => json!({"mode": "constant", "value": value}),
         AnimPrim::Keys(keys, sides) => {

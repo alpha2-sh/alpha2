@@ -5977,3 +5977,173 @@ fn control_a_label_of_a_comparison_grid_is_drawn() {
         {"path": "grid1.mp4", "label": "Before"}, {"path": "grid2.mp4"}]}}));
     assert!(compiled.to_string().contains("Before"), "{compiled}");
 }
+
+#[test]
+fn a_wrong_color_is_answered_with_the_forms_a_color_takes() {
+    let forms = "write #rgb, #rgba, #rrggbb, or #rrggbbaa";
+    let mut wrong = Vec::new();
+    for (body, expected) in [
+        (
+            json!({"type": "text", "text": "Hi", "color": "red"}),
+            format!("spec.body.color: invalid color \"red\": {forms}"),
+        ),
+        (
+            json!({"type": "color", "color": "#ff00a"}),
+            format!("spec.body.color: invalid color \"#ff00a\": {forms}"),
+        ),
+        (
+            json!({"type": "shape", "shapes": [{"shape": "ellipse"}],
+                "fill": {"linear": {"stops": ["#fff", "#00"]}}}),
+            format!("spec.body.fill.linear.stops[1]: invalid color \"#00\": {forms}"),
+        ),
+    ] {
+        let error = compile_error(&json!({"duration": 1, "body": body}));
+        if error != expected {
+            wrong.push((error, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn control_a_wrong_theme_color_is_answered_with_the_forms_a_color_takes() {
+    let spec =
+        json!({"theme": {"text": "red"}, "duration": 1, "body": {"type": "text", "text": "Hi"}});
+    assert_eq!(
+        compile_error(&spec),
+        "spec.theme.text: invalid color \"red\": write #rgb, #rgba, #rrggbb, or #rrggbbaa"
+    );
+}
+
+fn error_place(spec: &Value) -> String {
+    compile_json(&spec.to_string(), &facts().to_string(), &[])
+        .expect_err("an error")
+        .path
+}
+
+fn child_error_place(child: &Value) -> String {
+    error_place(&json!({"duration": 1, "body": {"type": "box", "children": [child]}}))
+}
+
+#[test]
+fn an_error_in_a_placed_box_child_names_its_node() {
+    let mut wrong = Vec::new();
+    for (node, expected) in [
+        (
+            json!({"type": "text", "text": "Hi", "opacity": 2}),
+            "spec.body.children[0].node.opacity",
+        ),
+        (
+            json!({"type": "text", "text": "Hi", "colour": "#fff"}),
+            "spec.body.children[0].node.colour",
+        ),
+        (
+            json!({"type": "text", "text": ""}),
+            "spec.body.children[0].node.text",
+        ),
+        (
+            json!({"type": "stack", "children": [{"type": "text", "text": "Hi", "opacity": 2}]}),
+            "spec.body.children[0].node.children[0].opacity",
+        ),
+    ] {
+        let place = child_error_place(&json!({"box": {"flex_grow": 1}, "node": node}));
+        if place != expected {
+            wrong.push((place, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_error_in_the_easing_of_a_ramp_names_the_easing() {
+    let ease = json!({"type": "spring", "stiffness": "x", "damping": 1});
+    let place = error_place(&json!({"duration": 1, "body": {"type": "group",
+        "children": [{"type": "text", "text": "Hi"}],
+        "opacity": {"from": 0, "to": 1, "ease": ease}}}));
+    assert_eq!(place, "spec.body.opacity.ease.stiffness");
+}
+
+#[test]
+fn control_an_error_in_a_plain_box_child_names_the_child() {
+    let text = json!({"type": "text", "text": "Hi", "opacity": 2});
+    assert_eq!(child_error_place(&text), "spec.body.children[0].opacity");
+    let text = json!({"type": "text", "text": "Hi", "colour": "#fff"});
+    assert_eq!(child_error_place(&text), "spec.body.children[0].colour");
+}
+
+#[test]
+fn no_refusal_names_a_rust_type() {
+    let wrong = [
+        json!(true),
+        json!(7),
+        json!("?"),
+        json!([true]),
+        json!({"?": 1}),
+    ];
+    let mut named = std::collections::BTreeSet::new();
+    for (base, values) in field_rows() {
+        for field in values.as_object().expect("values").keys() {
+            for value in &wrong {
+                let mut node = base.clone();
+                node[field] = value.clone();
+                let spec = json!({"duration": 2, "body": {"type": "stack", "children": [node]}});
+                if let Err(error) = compile_json(&spec.to_string(), &facts().to_string(), &[])
+                    && ["tagged enum", "did not match", "expected struct"]
+                        .iter()
+                        .any(|words| error.message.contains(words))
+                {
+                    named.insert(error.to_string());
+                }
+            }
+        }
+    }
+    assert!(named.is_empty(), "{named:#?}");
+}
+
+#[test]
+fn a_value_no_form_takes_is_answered_with_the_forms() {
+    let text = |field: &str, value: Value| {
+        let mut node = json!({"type": "text", "text": "Hi"});
+        node[field] = value;
+        json!({"duration": 1, "body": node})
+    };
+    for (spec, expected) in [
+        (
+            text("color", json!(7)),
+            "spec.body.color: expected a color: CSS hex, a color object or a theme color, \
+             not a number",
+        ),
+        (
+            text("color", json!({"$theme": "txt"})),
+            "spec.body.color.$theme: unknown variant `txt`",
+        ),
+        (
+            text("font_size", json!("5")),
+            "spec.body.font_size: expected pixels or a theme length, not a string",
+        ),
+        (
+            text("ellipsis", json!(3)),
+            "spec.body.ellipsis: expected true, false or a text, not a number",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "shape", "shapes": [{"shape": "ellipse"}],
+                "fill": 3}}),
+            "spec.body.fill: expected a paint: CSS hex, a color object, a theme color or a \
+             gradient, not a number",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "shape", "shapes": [{"shape": "ellipse"}],
+                "fill": {"radial": {"stops": ["#fff", {"color": "#fff", "ofset": 1}]}}}}),
+            "spec.body.fill.radial.stops[1].ofset: unknown field `ofset`",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "box", "border": {"width": true,
+                "paint": "#fff"}, "children": []}}),
+            "spec.body.border.width: expected a fraction of the picture's shorter side or \
+             \"<n>px\", not a boolean",
+        ),
+    ] {
+        let error = compile_error(&spec);
+        assert!(error.starts_with(expected), "{error}");
+    }
+}

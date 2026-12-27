@@ -10,8 +10,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::spec::{
-    Canvas, EasingChoice, FrameRateChoice, Inset, Loudness, MediaItem, Node, ThemeChoice,
-    TransitionChoice,
+    Anim, BoxChild, Canvas, EasingChoice, Ellipsis, FrameRateChoice, Inset, LayoutSize, Loudness,
+    MediaItem, Node, PaintChoice, Size, SolidColor, Stop, ThemeChoice, TransitionChoice,
 };
 
 /// Marks a message that carries the path below the value that failed.
@@ -49,10 +49,18 @@ pub(crate) fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Located
             },
             None => Located {
                 path: outer,
-                message,
+                message: without_type_name(message),
             },
         }
     })
+}
+
+fn without_type_name(message: String) -> String {
+    [", expected struct ", ", expected internally tagged enum "]
+        .iter()
+        .find_map(|expected| message.split_once(expected))
+        .map(|(found, _)| format!("{found}, expected an object"))
+        .unwrap_or(message)
 }
 
 /// A JSON text as a value, refusing an object that gives a name more than once, which JSON
@@ -276,10 +284,7 @@ fn object<T: DeserializeOwned>(value: Value, expected: &str) -> Result<T, Locate
     if value.is_object() {
         from_value(value)
     } else {
-        Err(Located {
-            path: ".".to_owned(),
-            message: format!("expected {expected}, not {}", kind_of(&value)),
-        })
+        Err(not(expected, &value))
     }
 }
 
@@ -375,4 +380,145 @@ impl<'de> Deserialize<'de> for FrameRateChoice {
                 .map_err(carry),
         }
     }
+}
+
+fn not(expected: &str, value: &Value) -> Located {
+    Located {
+        path: ".".to_owned(),
+        message: format!("expected {expected}, not {}", kind_of(value)),
+    }
+}
+
+fn has(value: &Value, field: &str) -> bool {
+    value
+        .as_object()
+        .is_some_and(|object| object.contains_key(field))
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn number(value: &Value) -> Option<f32> {
+    value.as_f64().map(|number| number as f32)
+}
+
+impl<'de> Deserialize<'de> for SolidColor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        match &value {
+            Value::Object(object) if object.contains_key("$theme") => {
+                from_value(value).map(Self::Theme)
+            }
+            Value::Object(_) | Value::String(_) => from_value(value).map(Self::Color),
+            _ => Err(not(
+                "a color: CSS hex, a color object or a theme color",
+                &value,
+            )),
+        }
+        .map_err(carry)
+    }
+}
+
+impl<'de> Deserialize<'de> for PaintChoice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        match &value {
+            Value::Object(object) if object.contains_key("$theme") => {
+                from_value(value).map(Self::Theme)
+            }
+            Value::Object(object) if object.contains_key("linear") => {
+                from_value(value).map(Self::Linear)
+            }
+            Value::Object(object) if object.contains_key("radial") => {
+                from_value(value).map(Self::Radial)
+            }
+            Value::Object(object) if object.contains_key("conic") => {
+                from_value(value).map(Self::Conic)
+            }
+            Value::Object(_) | Value::String(_) => from_value(value).map(Self::Color),
+            _ => Err(not(
+                "a paint: CSS hex, a color object, a theme color or a gradient",
+                &value,
+            )),
+        }
+        .map_err(carry)
+    }
+}
+
+impl<'de> Deserialize<'de> for Stop {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if has(&value, "color") || has(&value, "offset") {
+            from_value(value).map(Self::At)
+        } else {
+            from_value(value).map(Self::Even)
+        }
+        .map_err(carry)
+    }
+}
+
+impl<'de> Deserialize<'de> for Size {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        match number(&value) {
+            Some(pixels) => Ok(Self::Pixels(pixels)),
+            None => object(value, "pixels or a theme length").map(Self::Theme),
+        }
+        .map_err(carry)
+    }
+}
+
+impl<'de> Deserialize<'de> for LayoutSize {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        by_type(Value::deserialize(deserializer)?, Self::Pixels, |value| {
+            number(&value).map(Self::Fraction).ok_or_else(|| {
+                not(
+                    "a fraction of the picture's shorter side or \"<n>px\"",
+                    &value,
+                )
+            })
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Ellipsis {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        by_type(Value::deserialize(deserializer)?, Self::Text, |value| {
+            value
+                .as_bool()
+                .map(Self::Shown)
+                .ok_or_else(|| not("true, false or a text", &value))
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for BoxChild {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if has(&value, "node") {
+            from_value(value).map(Self::Placed)
+        } else {
+            node(value).map(Self::Plain)
+        }
+        .map_err(carry)
+    }
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Anim<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if has(&value, "keys") {
+            from_value(value).map(Self::Keys)
+        } else if has(&value, "from") {
+            from_value(value).map(Self::Ramp)
+        } else if value.is_array() && !accepts_array::<T>() {
+            Err(not("a value, `{from, to}` or `{keys}`", &value))
+        } else {
+            from_value(value).map(Self::Value)
+        }
+        .map_err(carry)
+    }
+}
+
+fn accepts_array<T: DeserializeOwned>() -> bool {
+    serde_json::from_value::<T>(serde_json::json!([0, 0])).is_ok()
+        || serde_json::from_value::<T>(serde_json::json!([0, 0, 0, 0])).is_ok()
 }
