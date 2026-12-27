@@ -4,7 +4,7 @@ use alpha2_media::EmojiPolicy;
 use rustybuzz::ttf_parser::{self, GlyphId, OutlineBuilder};
 
 use crate::color;
-use crate::coverage::CoverageRaster;
+use crate::coverage::{CoverageRaster, Window};
 use crate::fonts::Faces;
 use crate::layout::{PositionedGlyph, include};
 use crate::runs;
@@ -220,6 +220,19 @@ pub(crate) struct PixelBox {
 }
 
 impl PixelBox {
+    pub(crate) fn moved_onto(self, canvas: Window, margin: [u32; 2]) -> Window {
+        let at = |side: i64, margin: u32| {
+            usize::try_from(side.saturating_add(i64::from(margin))).unwrap_or(0)
+        };
+        Window {
+            left: at(self.left, margin[0]),
+            top: at(self.top, margin[1]),
+            right: at(self.right, margin[0]),
+            bottom: at(self.bottom, margin[1]),
+        }
+        .within(canvas)
+    }
+
     pub(crate) fn area(self) -> u64 {
         let side = |from: i64, to: i64| u64::try_from(to.saturating_sub(from)).unwrap_or(0);
         side(self.left, self.right).saturating_mul(side(self.top, self.bottom))

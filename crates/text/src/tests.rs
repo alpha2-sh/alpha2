@@ -1,6 +1,7 @@
 use super::*;
 
 mod built_fonts;
+pub(crate) mod compose;
 mod coverage;
 mod large_outline;
 mod nested_subroutines;
@@ -2056,6 +2057,7 @@ fn the_background_is_every_line_box_byte_for_byte() {
                 (&[], &[], &[]),
                 &[],
                 &[],
+                Vec::new(),
                 &RequestLook::of(&request, [90.0, advance * 5.0]),
             )
             .0,

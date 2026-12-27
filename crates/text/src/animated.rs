@@ -17,6 +17,7 @@ use super::{
     normalize_mapped, over, paint, raster_bytes_per_pixel, raster_pixels, stroke_radius,
     validate_request,
 };
+use crate::coverage::Window;
 use crate::work::{self, Work};
 use std::ops::Range;
 use std::sync::Arc;
@@ -580,6 +581,14 @@ impl PixelLook for ClusterLook<'_> {
         self.caster_of(owner).unwrap_or(0)
     }
 
+    fn caster_of_every_layer(&self) -> Option<u8> {
+        let (first, others) = self.casters.split_first()?;
+        others
+            .iter()
+            .all(|caster| caster == first)
+            .then_some(*first)
+    }
+
     fn color_alpha(&self, index: usize) -> u32 {
         let owner = self.color_owner[index] as usize;
         let look = self
@@ -1125,6 +1134,8 @@ impl TextRasterizer {
                 )
             })
             .collect::<Vec<_>>();
+        let canvas = Window::whole(width as usize, height as usize);
+        let mut ink = Vec::with_capacity(tiles.len());
         for (index, (drawn, at)) in tiles
             .iter()
             .enumerate()
@@ -1173,6 +1184,11 @@ impl TextRasterizer {
                 }
             }
             let padded = drawn.padded.moved(*at);
+            ink.extend(
+                padded
+                    .bounds()
+                    .map(|bounds| bounds.moved_onto(canvas, margins)),
+            );
             for ((band, owners), dilated) in bands
                 .iter_mut()
                 .zip(band_owner.iter_mut())
@@ -1248,6 +1264,7 @@ impl TextRasterizer {
             (&run_boxes, &run_layers, &pieces),
             &highlight,
             &bands,
+            ink,
             &look,
         );
         let texture = HostTexture {

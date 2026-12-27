@@ -35,6 +35,7 @@ mod layout;
 mod outline;
 mod paint;
 mod raster;
+mod row_spans;
 mod runs;
 mod shaping;
 mod types;
@@ -85,6 +86,7 @@ pub(crate) use types::{
     checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes, validate_request,
 };
 
+use coverage::Window;
 use work::Work;
 
 /// Default result cache budget in bytes: a few full-frame 4K titles.
@@ -748,6 +750,16 @@ impl TextRasterizer {
         let mut colors: Option<Vec<u8>> = None;
         let line_boxes = layout.background_boxes(request.align, request.background.as_ref());
         let highlight = static_highlight(&layout, &shaping, request);
+        let canvas = Window::whole(width as usize, height as usize);
+        let reach = stroke_radius(&request.strokes).map_or(0, disc_extent) as usize;
+        let ink = placed
+            .iter()
+            .map(|(.., pixels)| {
+                pixels
+                    .moved_onto(canvas, [margin_x, margin_y])
+                    .grown(reach, canvas)
+            })
+            .collect();
         for (key, origin, scale, pixels) in placed {
             let (origin_x, origin_y) = (
                 pixels.left + i64::from(margin_x),
@@ -786,6 +798,7 @@ impl TextRasterizer {
             (&[], &[], &[]),
             &highlight,
             &bands,
+            ink,
             &RequestLook::of(request, [layout.width, layout.height]),
         );
         let texture = HostTexture {

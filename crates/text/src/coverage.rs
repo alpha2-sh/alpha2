@@ -38,6 +38,16 @@ impl Window {
         rows.map(move |y| (y, self.left..self.right))
     }
 
+    pub(crate) fn grown(self, by: usize, canvas: Self) -> Self {
+        Self {
+            left: self.left.saturating_sub(by),
+            top: self.top.saturating_sub(by),
+            right: self.right.saturating_add(by),
+            bottom: self.bottom.saturating_add(by),
+        }
+        .within(canvas)
+    }
+
     pub(crate) fn within(self, other: Self) -> Self {
         Self {
             left: self.left.max(other.left),
