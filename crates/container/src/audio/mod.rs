@@ -302,9 +302,12 @@ pub(crate) trait Framer: Send + 'static {
         Ok(None)
     }
 
-    /// The end a packet count in the header gives, when the file's size bears the count out.
-    fn counted_end(&self) -> Option<i64> {
+    fn checked_header_end(&self) -> Option<i64> {
         None
+    }
+
+    fn end_needs_every_frame(&self) -> bool {
+        false
     }
 
     /// A state at a packet around byte `from`, from which packets get the times a walk from the
@@ -457,11 +460,15 @@ impl<F: Framer> ContainerReader for ScanReader<F> {
         }))
     }
 
+    fn end_needs_every_frame(&self) -> bool {
+        self.framer.end_needs_every_frame()
+    }
+
     fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
         if track != TRACK {
             return Err(DemuxError::NoSuchTrack(track.0));
         }
-        if let Some(end) = self.framer.counted_end() {
+        if let Some(end) = self.framer.checked_header_end() {
             return Ok(Some(end));
         }
         self.input.load_tail()?;

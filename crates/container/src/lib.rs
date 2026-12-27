@@ -287,6 +287,12 @@ pub trait ContainerReader: Send {
     fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
         walked_end(self, track)
     }
+
+    /// Whether [`Self::presented_end`] reads the file from its first byte to its last, since only
+    /// the frames tell how long it is.
+    fn end_needs_every_frame(&self) -> bool {
+        false
+    }
 }
 
 fn walked_end<R: ContainerReader + ?Sized>(

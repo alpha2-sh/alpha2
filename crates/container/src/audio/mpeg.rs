@@ -284,7 +284,7 @@ pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerRead
             rate,
         )
     });
-    let counted_end = counted.then(|| {
+    let checked_header_end = counted.then(|| {
         let total = frame_count * header.samples;
         let shown = if first_discard > 0 {
             total.min(first_discard)
@@ -308,7 +308,7 @@ pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerRead
         start_skip,
         first_discard,
         last_discard,
-        counted_end,
+        checked_header_end,
         state: MpegState {
             pos: data,
             pts: 0,
@@ -346,7 +346,7 @@ struct MpegFramer {
     start_skip: i64,
     first_discard: i64,
     last_discard: i64,
-    counted_end: Option<i64>,
+    checked_header_end: Option<i64>,
     state: MpegState,
 }
 
@@ -385,8 +385,12 @@ impl Framer for MpegFramer {
         self.state = state;
     }
 
-    fn counted_end(&self) -> Option<i64> {
-        self.counted_end
+    fn checked_header_end(&self) -> Option<i64> {
+        self.checked_header_end
+    }
+
+    fn end_needs_every_frame(&self) -> bool {
+        self.checked_header_end.is_none()
     }
 
     fn next(&mut self, input: &mut Input, data: bool) -> Result<Option<Frame>, DemuxError> {

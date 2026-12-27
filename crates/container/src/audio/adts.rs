@@ -226,6 +226,10 @@ impl Framer for AdtsFramer {
         self.state = state;
     }
 
+    fn end_needs_every_frame(&self) -> bool {
+        true
+    }
+
     fn next(&mut self, input: &mut Input, data: bool) -> Result<Option<Frame>, DemuxError> {
         let Some(pos) = self.locate(input)? else {
             return Ok(None);
