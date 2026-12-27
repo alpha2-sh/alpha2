@@ -8,9 +8,11 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Write as _};
 use std::rc::Rc;
 
-use alpha2_diagnose::{Code, Diagnostic};
+use alpha2_diagnose::shape::Finding;
+use alpha2_diagnose::{Code, Diagnostic, Findings, Path, Segment, Severity};
 use serde_json::{Map, Value, json};
 
 use crate::ComposeError;
@@ -125,6 +127,63 @@ impl ParamKind {
     }
 }
 
+struct Trail {
+    text: String,
+    ends: Vec<usize>,
+}
+
+impl Trail {
+    fn new(root: &str) -> Self {
+        Self {
+            text: root.to_owned(),
+            ends: Vec::new(),
+        }
+    }
+
+    fn key(&mut self, key: &str) {
+        self.push(format_args!(".{key}"));
+    }
+
+    fn index(&mut self, index: usize) {
+        self.push(format_args!("[{index}]"));
+    }
+
+    fn template(&mut self, id: &str) {
+        self.push(format_args!("<{id}>"));
+    }
+
+    fn push(&mut self, segment: fmt::Arguments<'_>) {
+        self.ends.push(self.text.len());
+        self.text
+            .write_fmt(segment)
+            .expect("a string takes any text");
+    }
+
+    fn pop(&mut self) {
+        let end = self.ends.pop().expect("a segment for each pop");
+        self.text.truncate(end);
+    }
+
+    fn under<T>(
+        &mut self,
+        key: &str,
+        read: impl FnOnce(&mut Self) -> Result<T, ComposeError>,
+    ) -> Result<T, ComposeError> {
+        self.key(key);
+        let read = read(self)?;
+        self.pop();
+        Ok(read)
+    }
+
+    fn render(&self) -> &str {
+        &self.text
+    }
+
+    fn field(&self, key: &str) -> String {
+        format!("{}.{key}", self.text)
+    }
+}
+
 fn error(path: &str, message: impl Into<String>) -> ComposeError {
     ComposeError::new(path, message)
 }
@@ -193,13 +252,13 @@ fn header(document: &Value) -> Result<Option<Header>, ComposeError> {
     }))
 }
 
-fn parse_params(value: Option<&Value>, path: &str) -> Result<Vec<Param>, ComposeError> {
-    params(value, path, &mut Budget::default())
+fn parse_params(value: Option<&Value>, trail: &mut Trail) -> Result<Vec<Param>, ComposeError> {
+    params(value, trail, &mut Budget::default())
 }
 
 fn params(
     value: Option<&Value>,
-    path: &str,
+    trail: &mut Trail,
     budget: &mut Budget,
 ) -> Result<Vec<Param>, ComposeError> {
     let Some(value) = value else {
@@ -207,27 +266,28 @@ fn params(
     };
     let list = value
         .as_array()
-        .ok_or_else(|| error(path, "`params` is a list"))?;
+        .ok_or_else(|| error(trail.render(), "`params` is a list"))?;
     let mut seen = BTreeSet::new();
     let mut parsed = Vec::with_capacity(list.len());
     for (index, entry) in list.iter().enumerate() {
-        let at = format!("{path}[{index}]");
-        let param = param(entry, &at, budget)?;
+        trail.index(index);
+        let param = param(entry, trail, budget)?;
         if !seen.insert(param.name.clone()) {
             return Err(error(
-                &format!("{at}.name"),
+                &trail.field("name"),
                 format!("{} is declared twice", param.name),
             ));
         }
         parsed.push(param);
+        trail.pop();
     }
     Ok(parsed)
 }
 
-fn param(entry: &Value, path: &str, budget: &mut Budget) -> Result<Param, ComposeError> {
+fn param(entry: &Value, trail: &mut Trail, budget: &mut Budget) -> Result<Param, ComposeError> {
     let object = entry
         .as_object()
-        .ok_or_else(|| error(path, "a parameter is an object"))?;
+        .ok_or_else(|| error(trail.render(), "a parameter is an object"))?;
     let name = object
         .get("name")
         .and_then(Value::as_str)
@@ -240,12 +300,12 @@ fn param(entry: &Value, path: &str, budget: &mut Budget) -> Result<Param, Compos
         })
         .ok_or_else(|| {
             error(
-                &format!("{path}.name"),
+                &trail.field("name"),
                 "a parameter's name is a letter or `_`, then letters, digits or `_`",
             )
         })?
         .to_owned();
-    let kind = param_kind(object, path, budget)?;
+    let kind = param_kind(object, trail, budget)?;
     let default = object.get("default").cloned();
     let required = object
         .get("required")
@@ -261,7 +321,9 @@ fn param(entry: &Value, path: &str, budget: &mut Budget) -> Result<Param, Compos
         required,
     };
     if let Some(default) = &param.default {
-        check_value(&param, default, &format!("{path}.default"), budget)?;
+        trail.under("default", |trail| {
+            check_value(&param, default, trail, budget)
+        })?;
     }
     Ok(param)
 }
@@ -269,7 +331,7 @@ fn param(entry: &Value, path: &str, budget: &mut Budget) -> Result<Param, Compos
 /// A parameter's type and the checks it declares.
 fn param_kind(
     object: &Map<String, Value>,
-    path: &str,
+    trail: &mut Trail,
     budget: &mut Budget,
 ) -> Result<ParamKind, ComposeError> {
     let u64_field = |field: &str| object.get(field).and_then(Value::as_u64);
@@ -277,7 +339,7 @@ fn param_kind(
     // A minimum no binding can meet is refused here, before sample data is made for it.
     let minimum = |field: &str| match u64_field(field) {
         Some(least) if least > MAX_BOUND_VALUES as u64 => Err(error(
-            &format!("{path}.{field}"),
+            &trail.field(field),
             format!("{least} is more than a binding makes ({MAX_BOUND_VALUES} values)"),
         )),
         least => Ok(least),
@@ -299,12 +361,14 @@ fn param_kind(
                     .map(|kind| match kind.as_str() {
                         Some(kind @ ("image" | "video")) => Ok(kind.to_owned()),
                         _ => Err(error(
-                            &format!("{path}.accept"),
+                            &trail.field("accept"),
                             "accept lists `image` and `video`",
                         )),
                     })
                     .collect::<Result<Vec<_>, _>>()?,
-                Some(_) => return Err(error(&format!("{path}.accept"), "accept is a list")),
+                Some(_) => {
+                    return Err(error(&trail.field("accept"), "accept is a list"));
+                }
             },
             rules: rules(
                 object,
@@ -330,7 +394,7 @@ fn param_kind(
                 .get("values")
                 .and_then(Value::as_array)
                 .filter(|values| !values.is_empty())
-                .ok_or_else(|| error(&format!("{path}.values"), "an enum lists its values"))?
+                .ok_or_else(|| error(&trail.field("values"), "an enum lists its values"))?
                 .iter()
                 .map(|value| {
                     value
@@ -339,7 +403,7 @@ fn param_kind(
                         .map(str::to_owned)
                         .ok_or_else(|| {
                             error(
-                                &format!("{path}.values"),
+                                &trail.field("values"),
                                 "a value is a string or `{value, title}`",
                             )
                         })
@@ -353,11 +417,11 @@ fn param_kind(
         Some("list") => ParamKind::List {
             min_items: minimum("min_items")?,
             max_items: u64_field("max_items"),
-            item: params(object.get("item"), &format!("{path}.item"), budget)?,
+            item: trail.under("item", |trail| params(object.get("item"), trail, budget))?,
         },
         other => {
             return Err(error(
-                &format!("{path}.type"),
+                &trail.field("type"),
                 format!(
                     "{} is not a parameter type; the types are text, media, audio, number, bool, \
                      enum, color, font, list and node",
@@ -391,10 +455,10 @@ fn wrong_type(param: &Param, value: &Value, path: &str) -> ComposeError {
 fn check_value(
     param: &Param,
     value: &Value,
-    path: &str,
+    trail: &mut Trail,
     budget: &mut Budget,
 ) -> Result<(), ComposeError> {
-    let wrong = || wrong_type(param, value, path);
+    let wrong = || wrong_type(param, value, trail.render());
     match &param.kind {
         ParamKind::Text {
             min_chars,
@@ -406,7 +470,7 @@ fn check_value(
             if min_chars.is_some_and(|min| count < min) || max_chars.is_some_and(|max| count > max)
             {
                 return Err(error(
-                    path,
+                    trail.render(),
                     format!(
                         "{} takes {}{} characters, not {count}",
                         param.name,
@@ -416,7 +480,7 @@ fn check_value(
                 ));
             }
             if !multiline && text.contains('\n') {
-                return Err(error(path, format!("{} is one line", param.name)));
+                return Err(error(trail.render(), format!("{} is one line", param.name)));
             }
         }
         ParamKind::Media { .. } | ParamKind::Audio { .. } | ParamKind::Font => {
@@ -428,7 +492,7 @@ fn check_value(
             let number = value.as_f64().ok_or_else(wrong)?;
             if min.is_some_and(|min| number < min) || max.is_some_and(|max| number > max) {
                 return Err(error(
-                    path,
+                    trail.render(),
                     format!("{} is out of its range: {number}", param.name),
                 ));
             }
@@ -440,7 +504,7 @@ fn check_value(
             let chosen = value.as_str().ok_or_else(wrong)?;
             if !values.iter().any(|value| value == chosen) {
                 return Err(error(
-                    path,
+                    trail.render(),
                     format!(
                         "{} is one of {}, not \"{chosen}\"",
                         param.name,
@@ -463,8 +527,8 @@ fn check_value(
             max_items,
             item,
         } => {
-            let items = check_items(param, (*min_items, *max_items), value, path)?;
-            resolve_items(item, items, path, budget)?;
+            let items = check_items(param, (*min_items, *max_items), value, trail.render())?;
+            resolve_items(item, items, trail, budget)?;
         }
     }
     Ok(())
@@ -495,14 +559,17 @@ fn check_items<'v>(
 fn resolve_items(
     item: &[Param],
     entries: &[Value],
-    path: &str,
+    trail: &mut Trail,
     budget: &mut Budget,
 ) -> Result<Vec<Value>, ComposeError> {
     entries
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            resolve(item, entry, &format!("{path}[{index}]"), budget).map(Value::Object)
+            trail.index(index);
+            let resolved = resolve(item, entry, trail, budget)?;
+            trail.pop();
+            Ok(Value::Object(resolved))
         })
         .collect()
 }
@@ -512,14 +579,19 @@ fn resolve_items(
 fn resolve(
     params: &[Param],
     data: &Value,
-    path: &str,
+    trail: &mut Trail,
     budget: &mut Budget,
 ) -> Result<Map<String, Value>, ComposeError> {
     let empty = Map::new();
     let given = match data {
         Value::Null => &empty,
         Value::Object(object) => object,
-        _ => return Err(error(path, "data is an object of parameter values")),
+        _ => {
+            return Err(error(
+                trail.render(),
+                "data is an object of parameter values",
+            ));
+        }
     };
     let known = params
         .iter()
@@ -531,7 +603,7 @@ fn resolve(
             .map(|param| param.name.as_str())
             .collect::<Vec<_>>();
         return Err(error(
-            &format!("{path}.{unknown}"),
+            &trail.field(unknown),
             format!(
                 "{unknown} is not a parameter; they are {}",
                 if names.is_empty() {
@@ -544,7 +616,7 @@ fn resolve(
     }
     let mut resolved = Map::new();
     for param in params {
-        let at = format!("{path}.{}", param.name);
+        trail.key(&param.name);
         let value = given
             .get(&param.name)
             .filter(|value| !value.is_null())
@@ -553,7 +625,7 @@ fn resolve(
         match value {
             Some((value, given)) => {
                 if !given {
-                    budget.make(cost(value, budget.room()), &at)?;
+                    budget.make(cost(value, budget.room()), trail.render())?;
                 }
                 let value = if let ParamKind::List {
                     min_items,
@@ -561,21 +633,23 @@ fn resolve(
                     item,
                 } = &param.kind
                 {
-                    let entries = check_items(param, (*min_items, *max_items), value, &at)?;
-                    Value::Array(resolve_items(item, entries, &at, budget)?)
+                    let entries =
+                        check_items(param, (*min_items, *max_items), value, trail.render())?;
+                    Value::Array(resolve_items(item, entries, trail, budget)?)
                 } else {
                     if given {
-                        check_value(param, value, &at, budget)?;
+                        check_value(param, value, trail, budget)?;
                     }
                     value.clone()
                 };
                 resolved.insert(param.name.clone(), value);
             }
             None if param.required => {
-                return Err(error(&at, format!("{} is required", param.name)));
+                return Err(error(trail.render(), format!("{} is required", param.name)));
             }
             None => {}
         }
+        trail.pop();
     }
     Ok(resolved)
 }
@@ -691,6 +765,22 @@ impl<'a> Known<'a> {
             params: OnceCell::new(),
         }
     }
+
+    fn params(&self, trail: &mut Trail) -> Result<&[Param], ComposeError> {
+        if let Some(params) = self.params.get() {
+            return Ok(params);
+        }
+        let params = trail.under("params", |trail| {
+            parse_params(self.document.get("params"), trail)
+        })?;
+        Ok(self.params.get_or_init(|| params))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Data {
+    With,
+    Beside,
 }
 
 struct Binder<'a> {
@@ -705,21 +795,23 @@ impl Binder<'_> {
         value: &Value,
         scope: &Scope<'_>,
         key: Option<&str>,
-        path: &str,
+        trail: &mut Trail,
     ) -> Result<Eval, ComposeError> {
         if scope.template && !matches!(value, Value::String(_)) {
-            self.budget.make(1, path)?;
+            self.budget.make(1, trail.render())?;
         }
         match value {
-            Value::Object(object) => self.eval_object(object, scope, path),
+            Value::Object(object) => self.eval_object(object, scope, trail),
             Value::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for (index, item) in items.iter().enumerate() {
-                    match self.eval(item, scope, None, &format!("{path}[{index}]"))? {
+                    trail.index(index);
+                    match self.eval(item, scope, None, trail)? {
                         Eval::Value(value) => out.push(value),
                         Eval::Absent => {}
                         Eval::Splice(values) => out.extend(values),
                     }
+                    trail.pop();
                 }
                 Ok(Eval::Value(Value::Array(out)))
             }
@@ -728,9 +820,9 @@ impl Binder<'_> {
                     text.clone()
                 } else {
                     let most = (self.budget.room() * STRING_BYTES_PER_VALUE).checked_sub(1);
-                    interpolate(text, scope, path, most)?
+                    interpolate(text, scope, trail.render(), most)?
                 };
-                self.budget.make(string_cost(&text), path)?;
+                self.budget.make(string_cost(&text), trail.render())?;
                 Ok(Eval::Value(Value::String(text)))
             }
             other => Ok(Eval::Value(other.clone())),
@@ -742,21 +834,24 @@ impl Binder<'_> {
         &mut self,
         object: &Map<String, Value>,
         scope: &Scope<'_>,
-        path: &str,
+        trail: &mut Trail,
     ) -> Result<Option<Eval>, ComposeError> {
         if let Some(name) = object.get("$param") {
             let name = name
                 .as_str()
-                .ok_or_else(|| error(path, "`$param` names a parameter"))?;
+                .ok_or_else(|| error(trail.render(), "`$param` names a parameter"))?;
             if object.len() != 1 {
-                return Err(error(path, "a `$param` object has no other fields"));
+                return Err(error(
+                    trail.render(),
+                    "a `$param` object has no other fields",
+                ));
             }
             return match scope.lookup(name) {
                 None => Ok(Some(Eval::Absent)),
                 Some(value) => {
                     // The directive object itself was counted as one value.
                     let copied = cost(value, self.budget.room()).saturating_sub(1);
-                    self.budget.make(copied, path)?;
+                    self.budget.make(copied, trail.render())?;
                     Ok(Some(Eval::Value(value.clone())))
                 }
             };
@@ -764,15 +859,15 @@ impl Binder<'_> {
         if let Some(name) = object.get("$if") {
             let name = name
                 .as_str()
-                .ok_or_else(|| error(path, "`$if` names a parameter"))?;
+                .ok_or_else(|| error(trail.render(), "`$if` names a parameter"))?;
             let branch = if is_set(scope.lookup(name)) {
                 "then"
             } else {
                 "else"
             };
             return match object.get(branch) {
-                Some(node) => self
-                    .eval(node, scope, None, &format!("{path}.{branch}"))
+                Some(node) => trail
+                    .under(branch, |trail| self.eval(node, scope, None, trail))
                     .map(Some),
                 None => Ok(Some(Eval::Absent)),
             };
@@ -780,41 +875,39 @@ impl Binder<'_> {
         if let Some(name) = object.get("$switch") {
             let name = name
                 .as_str()
-                .ok_or_else(|| error(path, "`$switch` names an enum parameter"))?;
+                .ok_or_else(|| error(trail.render(), "`$switch` names an enum parameter"))?;
             let chosen = scope.lookup(name).and_then(Value::as_str);
             let cases = object.get("cases").and_then(Value::as_object);
-            let picked = chosen
-                .and_then(|chosen| {
-                    cases
-                        .and_then(|cases| cases.get(chosen))
-                        .map(|node| (node, format!("{path}.cases.{chosen}")))
-                })
-                .or_else(|| {
-                    object
-                        .get("default")
-                        .map(|node| (node, format!("{path}.default")))
-                });
-            return match picked {
-                Some((node, at)) => self.eval(node, scope, None, &at).map(Some),
-                None => Ok(Some(Eval::Absent)),
+            let case = chosen
+                .and_then(|chosen| Some((chosen, cases.and_then(|cases| cases.get(chosen))?)));
+            let eval = if let Some((chosen, node)) = case {
+                trail.under("cases", |trail| {
+                    trail.under(chosen, |trail| self.eval(node, scope, None, trail))
+                })?
+            } else if let Some(node) = object.get("default") {
+                trail.under("default", |trail| self.eval(node, scope, None, trail))?
+            } else {
+                Eval::Absent
             };
+            return Ok(Some(eval));
         }
         if let Some(name) = object.get("$each") {
             let name = name
                 .as_str()
-                .ok_or_else(|| error(path, "`$each` names a list parameter"))?;
+                .ok_or_else(|| error(trail.render(), "`$each` names a list parameter"))?;
             let alias = object
                 .get("as")
                 .and_then(Value::as_str)
-                .ok_or_else(|| error(path, "`$each` names each item with `as`"))?;
+                .ok_or_else(|| error(trail.render(), "`$each` names each item with `as`"))?;
             let node = object
                 .get("node")
-                .ok_or_else(|| error(path, "`$each` repeats a `node`"))?;
+                .ok_or_else(|| error(trail.render(), "`$each` repeats a `node`"))?;
             let items = scope
                 .lookup(name)
                 .and_then(Value::as_array)
                 .map_or(&[][..], Vec::as_slice);
             let mut out = Vec::with_capacity(items.len());
+            trail.key("node");
             for (index, item) in items.iter().enumerate() {
                 let inner = Scope {
                     values: Map::new(),
@@ -822,12 +915,13 @@ impl Binder<'_> {
                     parent: Some(scope),
                     template: scope.template,
                 };
-                match self.eval(node, &inner, None, &format!("{path}.node"))? {
+                match self.eval(node, &inner, None, trail)? {
                     Eval::Value(value) => out.push(value),
                     Eval::Absent => {}
                     Eval::Splice(values) => out.extend(values),
                 }
             }
+            trail.pop();
             return Ok(Some(Eval::Splice(out)));
         }
         Ok(None)
@@ -837,48 +931,42 @@ impl Binder<'_> {
         &mut self,
         object: &Map<String, Value>,
         scope: &Scope<'_>,
-        path: &str,
+        trail: &mut Trail,
     ) -> Result<Eval, ComposeError> {
         if scope.template
-            && let Some(eval) = self.directive(object, scope, path)?
+            && let Some(eval) = self.directive(object, scope, trail)?
         {
             return Ok(eval);
         }
         if let Some(kind) = object.get("type").and_then(Value::as_str) {
             if kind.contains('/') {
-                return self.instance(kind, object, scope, path).map(Eval::Value);
+                return self
+                    .reference(kind, object, scope, Data::With, trail)
+                    .map(Eval::Value);
             }
             if let Some(id) = bare_template(kind) {
-                return self.bare(id, object, scope, path).map(Eval::Value);
+                return self.bare(id, object, scope, trail).map(Eval::Value);
             }
         }
         let mut out = Map::with_capacity(object.len());
         for (field, value) in object {
             if scope.template {
-                self.budget.make(key_cost_beyond_its_value(field), path)?;
+                self.budget
+                    .make(key_cost_beyond_its_value(field), trail.render())?;
             }
-            let at = format!("{path}.{field}");
-            match self.eval(value, scope, Some(field), &at)? {
+            trail.key(field);
+            match self.eval(value, scope, Some(field), trail)? {
                 Eval::Value(value) => {
                     out.insert(field.clone(), value);
                 }
                 Eval::Absent => {}
-                Eval::Splice(_) => return Err(error(&at, "`$each` goes in a list")),
+                Eval::Splice(_) => {
+                    return Err(error(trail.render(), "`$each` goes in a list"));
+                }
             }
+            trail.pop();
         }
         Ok(Eval::Value(Value::Object(out)))
-    }
-
-    /// A node template named by `id`, bound to the reference's `with`, as a stack carrying the
-    /// reference's placement.
-    fn instance(
-        &mut self,
-        id: &str,
-        object: &Map<String, Value>,
-        scope: &Scope<'_>,
-        path: &str,
-    ) -> Result<Value, ComposeError> {
-        self.reference(id, object, scope, &format!("{path}.with"), path)
     }
 
     /// Binds a 1st-party template named by its bare type, whose other fields are its data.
@@ -887,7 +975,7 @@ impl Binder<'_> {
         id: &str,
         object: &Map<String, Value>,
         scope: &Scope<'_>,
-        path: &str,
+        trail: &mut Trail,
     ) -> Result<Value, ComposeError> {
         let (mut reference, data): (Map<_, _>, Map<_, _>) = object
             .iter()
@@ -896,37 +984,36 @@ impl Binder<'_> {
             .partition(|(field, _)| PLACEMENT.contains(&field.as_str()));
         reference.insert("type".to_owned(), json!(id));
         reference.insert("with".to_owned(), Value::Object(data));
-        self.reference(id, &reference, scope, path, path)
+        self.reference(id, &reference, scope, Data::Beside, trail)
     }
 
-    /// [`Self::instance`], its data's errors named from `data_path`.
     fn reference(
         &mut self,
         id: &str,
         object: &Map<String, Value>,
         scope: &Scope<'_>,
-        data_path: &str,
-        path: &str,
+        written: Data,
+        trail: &mut Trail,
     ) -> Result<Value, ComposeError> {
         if let Some(field) = object.keys().find(|field| {
             !["type", "with", "version"].contains(&field.as_str())
                 && !PLACEMENT.contains(&field.as_str())
         }) {
             return Err(error(
-                &format!("{path}.{field}"),
+                &trail.field(field),
                 "a template node takes `with`, `version` and placement fields",
             ));
         }
         let template = Rc::clone(self.templates.get(id).ok_or_else(|| {
             error(
-                &format!("{path}.type"),
+                &trail.field("type"),
                 format!("no template \"{id}\" was given"),
             )
         })?);
         let header = &template.header;
         if header.kind != Kind::Node {
             return Err(error(
-                &format!("{path}.type"),
+                &trail.field("type"),
                 format!("{id} is a video template, not a node"),
             ));
         }
@@ -934,36 +1021,46 @@ impl Binder<'_> {
             && version.as_u64() != Some(header.version)
         {
             return Err(error(
-                &format!("{path}.version"),
+                &trail.field("version"),
                 format!("{id} is version {}, not {version}", header.version),
             ));
         }
         if self.stack.iter().any(|open| open == id) || self.stack.len() >= MAX_DEPTH {
             return Err(error(
-                path,
+                trail.render(),
                 format!(
                     "{id} names itself through its templates, or they nest deeper than {MAX_DEPTH}"
                 ),
             ));
         }
         let data = match object.get("with") {
-            Some(with) => match self.eval(with, scope, None, &format!("{path}.with"))? {
+            Some(with) => match trail.under("with", |trail| self.eval(with, scope, None, trail))? {
                 Eval::Value(value) => value,
                 _ => Value::Null,
             },
             None => Value::Null,
         };
         self.stack.push(id.to_owned());
-        let bound = self.bind_body(&template, &data, data_path, &format!("{path}<{id}>"));
+        trail.template(id);
+        let params = template.params(trail)?;
+        trail.pop();
+        let values = match written {
+            Data::With => trail.under("with", |trail| {
+                resolve(params, &data, trail, &mut self.budget)
+            })?,
+            Data::Beside => resolve(params, &data, trail, &mut self.budget)?,
+        };
+        trail.template(id);
+        let node = self.body(&template, values, trail)?;
+        trail.pop();
         self.stack.pop();
-        let node = bound?;
         let mut stack = Map::new();
         stack.insert("type".to_owned(), json!("stack"));
         stack.insert("children".to_owned(), json!([node]));
         for field in PLACEMENT {
             if let Some(value) = object.get(field)
                 && let Eval::Value(value) =
-                    self.eval(value, scope, Some(field), &format!("{path}.{field}"))?
+                    trail.under(field, |trail| self.eval(value, scope, Some(field), trail))?
             {
                 stack.insert(field.to_owned(), value);
             }
@@ -971,21 +1068,12 @@ impl Binder<'_> {
         Ok(Value::Object(stack))
     }
 
-    /// A template's body bound to `data`: a video template's spec, or a node template's node.
-    fn bind_body(
+    fn body(
         &mut self,
         template: &Known<'_>,
-        data: &Value,
-        data_path: &str,
-        path: &str,
+        values: Map<String, Value>,
+        trail: &mut Trail,
     ) -> Result<Value, ComposeError> {
-        let params = if let Some(params) = template.params.get() {
-            params
-        } else {
-            let params = parse_params(template.document.get("params"), &format!("{path}.params"))?;
-            template.params.get_or_init(|| params)
-        };
-        let values = resolve(params, data, data_path, &mut self.budget)?;
         let scope = Scope {
             values,
             template: true,
@@ -996,11 +1084,11 @@ impl Binder<'_> {
                 let node = template
                     .document
                     .get("node")
-                    .ok_or_else(|| error(path, "a node template has a `node`"))?;
-                match self.eval(node, &scope, None, &format!("{path}.node"))? {
+                    .ok_or_else(|| error(trail.render(), "a node template has a `node`"))?;
+                match trail.under("node", |trail| self.eval(node, &scope, None, trail))? {
                     Eval::Value(value) => Ok(value),
                     _ => Err(error(
-                        &format!("{path}.node"),
+                        &trail.field("node"),
                         "a node template draws one node",
                     )),
                 }
@@ -1009,9 +1097,9 @@ impl Binder<'_> {
                 let mut body = template.document.as_object().cloned().unwrap_or_default();
                 body.remove("template");
                 body.remove("params");
-                match self.eval(&Value::Object(body), &scope, None, path)? {
+                match self.eval(&Value::Object(body), &scope, None, trail)? {
                     Eval::Value(value) => Ok(value),
-                    _ => Err(error(path, "a video template is one spec")),
+                    _ => Err(error(trail.render(), "a video template is one spec")),
                 }
             }
         }
@@ -1131,9 +1219,12 @@ pub fn bind(document: &Value, data: &Value, options: &BindOptions) -> Result<Val
     let mut bound = match &template {
         Some(template) => {
             binder.stack.push(template.header.id.clone());
-            binder.bind_body(template, data, "data", "template")?
+            let mut trail = Trail::new("template");
+            let params = template.params(&mut trail)?;
+            let values = resolve(params, data, &mut Trail::new("data"), &mut binder.budget)?;
+            binder.body(template, values, &mut trail)?
         }
-        None => match binder.eval(document, &Scope::default(), None, "spec")? {
+        None => match binder.eval(document, &Scope::default(), None, &mut Trail::new("spec"))? {
             Eval::Value(value) => value,
             _ => return Err(error("spec", "a spec is one object")),
         },
@@ -1192,7 +1283,7 @@ fn is_set(value: Option<&Value>) -> bool {
 pub fn data_schema(template: &Value) -> Result<Value, ComposeError> {
     let header =
         header(template)?.ok_or_else(|| error("template", "a template has a `template` header"))?;
-    let params = parse_params(template.get("params"), "template.params")?;
+    let params = parse_params(template.get("params"), &mut Trail::new("template.params"))?;
     let mut schema = object_schema(&params);
     let object = schema.as_object_mut().expect("an object schema");
     object.insert(
@@ -1265,7 +1356,7 @@ pub(crate) fn node_schemas() -> Vec<Value> {
             .ok()
             .flatten()
             .expect("a built-in template has a header");
-        let params = parse_params(template.get("params"), "template.params")
+        let params = parse_params(template.get("params"), &mut Trail::new("template.params"))
             .expect("a built-in template's parameters parse");
         let data = object_schema_with(&params, Refs::Local);
         let description = header.description.clone().unwrap_or_default();
@@ -1414,46 +1505,77 @@ fn param_schema(param: &Param, refs: Refs) -> Value {
 /// data (`data.title`); a diagnostic has no place in the text.
 #[must_use]
 pub fn lint(template: &Value, data: Option<&Value>, templates: &[Value]) -> Vec<Diagnostic> {
-    let mut issues = Vec::new();
-    let fail = |issues: &mut Vec<Diagnostic>, code: &'static Code, problem: ComposeError| {
-        issues.push(Diagnostic::new(
-            code,
-            path_of(&problem.path, "template"),
-            problem.message,
-        ));
+    let length = template.to_string().len();
+    issues(template, data, templates, length)
+        .found
+        .into_kept()
+        .into_iter()
+        .map(|finding| finding.diagnostic)
+        .collect()
+}
+
+pub(crate) struct Issues {
+    pub found: Findings,
+    pub refused: bool,
+}
+
+impl Issues {
+    fn add(&mut self, code: &'static Code, path: &Path, message: impl FnOnce() -> String) {
+        self.refused |= code.severity == Severity::Error;
+        self.found.add(path, || {
+            Finding::bare(Diagnostic::new(code, path.clone(), message()))
+        });
+    }
+
+    fn fail(&mut self, code: &'static Code, problem: ComposeError) {
+        self.add(code, &path_of(&problem.path, "template"), || {
+            problem.message
+        });
+    }
+}
+
+pub(crate) fn issues(
+    template: &Value,
+    data: Option<&Value>,
+    templates: &[Value],
+    text_length: usize,
+) -> Issues {
+    let mut issues = Issues {
+        found: Findings::for_text(text_length),
+        refused: false,
     };
     let header = match header(template) {
         Ok(Some(header)) => header,
         Ok(None) => {
-            fail(
-                &mut issues,
+            issues.fail(
                 &TEMPLATE_HEADER,
                 error("template", "a template has a `template` header"),
             );
             return issues;
         }
         Err(problem) => {
-            fail(&mut issues, &TEMPLATE_HEADER, problem);
+            issues.fail(&TEMPLATE_HEADER, problem);
             return issues;
         }
     };
-    let declared = match parse_params(template.get("params"), "template.params") {
+    let declared = match parse_params(template.get("params"), &mut Trail::new("template.params")) {
         Ok(params) => params,
         Err(problem) => {
-            fail(&mut issues, &TEMPLATE_PARAMS, problem);
+            issues.fail(&TEMPLATE_PARAMS, problem);
             return issues;
         }
     };
-    let (body, root) = match header.kind {
+    let root = Path::root("template");
+    let (body, mut path) = match header.kind {
         Kind::Node => (
             template.get("node").cloned().unwrap_or(Value::Null),
-            "template.node",
+            root.key("node"),
         ),
         Kind::Video => {
             let mut body = template.as_object().cloned().unwrap_or_default();
             body.remove("template");
             body.remove("params");
-            (Value::Object(body), "template")
+            (Value::Object(body), root.clone())
         }
     };
     let mut used = BTreeSet::new();
@@ -1461,57 +1583,66 @@ pub fn lint(template: &Value, data: Option<&Value>, templates: &[Value]) -> Vec<
         .iter()
         .map(|param| param.name.clone())
         .collect::<BTreeSet<_>>();
-    names(&body, &mut scope, &mut used, root, &mut issues, &declared);
+    names(
+        &body,
+        &mut scope,
+        &mut used,
+        &mut path,
+        &mut issues,
+        &declared,
+    );
+    if let Err((code, problem)) = sample_binding(template, header.kind, &declared, data, templates)
+    {
+        issues.fail(code, problem);
+    }
+    let params = root.key("params");
     for (index, param) in declared.iter().enumerate() {
         if !used.contains(&param.name) {
-            issues.push(Diagnostic::new(
-                &TEMPLATE_UNUSED_PARAM,
-                path_of(&format!("template.params[{index}]"), "template"),
-                format!("{} is declared but never used", param.name),
-            ));
+            issues.add(&TEMPLATE_UNUSED_PARAM, &params.index(index), || {
+                format!("{} is declared but never used", param.name)
+            });
         }
     }
-    content(&body, None, root, &mut issues);
-    let sample = match data.cloned().map_or_else(|| least_data(&declared), Ok) {
-        Ok(sample) => sample,
-        Err(problem) => {
-            fail(&mut issues, &TEMPLATE_BIND, problem);
-            return issues;
-        }
-    };
+    content(&body, None, &mut path, &mut issues);
+    issues
+}
+
+fn sample_binding(
+    template: &Value,
+    kind: Kind,
+    declared: &[Param],
+    data: Option<&Value>,
+    templates: &[Value],
+) -> Result<(), (&'static Code, ComposeError)> {
+    let refused = |problem| (&TEMPLATE_BIND, problem);
+    let sample = data
+        .cloned()
+        .map_or_else(|| least_data(declared), Ok)
+        .map_err(refused)?;
     let options = BindOptions {
         theme: None,
         templates: templates.to_vec(),
     };
-    match bind(template, &sample, &options) {
-        Err(problem) => fail(&mut issues, &TEMPLATE_BIND, problem),
-        Ok(bound) => {
-            let parsed = match header.kind {
-                Kind::Video => {
-                    crate::parse_spec(&bound.to_string())
-                        .map(|_| ())
-                        .map_err(|problem| {
-                            error(
-                                &rerooted(&problem.path, "spec", "template"),
-                                problem.message,
-                            )
-                        })
-                }
-                Kind::Node => crate::de::from_value::<crate::spec::Node>(bound)
-                    .map(|_| ())
-                    .map_err(|located| {
-                        error(
-                            &crate::de::join("template.node", &located.path),
-                            located.message,
-                        )
-                    }),
-            };
-            if let Err(problem) = parsed {
-                fail(&mut issues, &TEMPLATE_SPEC, problem);
-            }
-        }
-    }
-    issues
+    let bound = bind(template, &sample, &options).map_err(refused)?;
+    let parsed = match kind {
+        Kind::Video => crate::parse_spec(&bound.to_string())
+            .map(|_| ())
+            .map_err(|problem| {
+                error(
+                    &rerooted(&problem.path, "spec", "template"),
+                    problem.message,
+                )
+            }),
+        Kind::Node => crate::de::from_value::<crate::spec::Node>(bound)
+            .map(|_| ())
+            .map_err(|located| {
+                error(
+                    &crate::de::join("template.node", &located.path),
+                    located.message,
+                )
+            }),
+    };
+    parsed.map_err(|problem| (&TEMPLATE_SPEC, problem))
 }
 
 fn rerooted(path: &str, from: &str, to: &str) -> String {
@@ -1526,29 +1657,25 @@ fn names(
     value: &Value,
     scope: &mut BTreeSet<String>,
     used: &mut BTreeSet<String>,
-    path: &str,
-    issues: &mut Vec<Diagnostic>,
+    path: &mut Path,
+    issues: &mut Issues,
     declared: &[Param],
 ) {
-    let mut note = |name: &str, path: &str, want: Option<&str>, issues: &mut Vec<Diagnostic>| {
+    let mut note = |name: &str, path: &Path, want: Option<&str>, issues: &mut Issues| {
         let root = name.split('.').next().unwrap_or(name);
         used.insert(root.to_owned());
         if !scope.contains(root) {
-            issues.push(Diagnostic::new(
-                &TEMPLATE_UNKNOWN_PARAM,
-                path_of(path, "template"),
-                format!("{name} is not a parameter"),
-            ));
+            issues.add(&TEMPLATE_UNKNOWN_PARAM, path, || {
+                format!("{name} is not a parameter")
+            });
         } else if let Some(want) = want
             && let Some(param) = declared.iter().find(|param| param.name == root)
             && !name.contains('.')
             && param.kind.name() != want
         {
-            issues.push(Diagnostic::new(
-                &TEMPLATE_PARAM_TYPE,
-                path_of(path, "template"),
-                format!("{name} is a {} parameter, not a {want}", param.kind.name()),
-            ));
+            issues.add(&TEMPLATE_PARAM_TYPE, path, || {
+                format!("{name} is a {} parameter, not a {want}", param.kind.name())
+            });
         }
     };
     match value {
@@ -1575,14 +1702,9 @@ fn names(
                 if field.starts_with('$') && field != "$theme" {
                     continue;
                 }
-                names(
-                    inner,
-                    scope,
-                    used,
-                    &format!("{path}.{field}"),
-                    issues,
-                    declared,
-                );
+                path.push(Segment::Key(field.clone()));
+                names(inner, scope, used, path, issues, declared);
+                path.pop();
             }
             if added && let Some(alias) = alias {
                 scope.remove(&alias);
@@ -1590,14 +1712,9 @@ fn names(
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                names(
-                    item,
-                    scope,
-                    used,
-                    &format!("{path}[{index}]"),
-                    issues,
-                    declared,
-                );
+                path.push(Segment::Index(index));
+                names(item, scope, used, path, issues, declared);
+                path.pop();
             }
         }
         Value::String(text) => {
@@ -1618,10 +1735,7 @@ fn names(
 }
 
 /// Flags literal files, colors and copy, which a template takes from its data and theme.
-fn content(value: &Value, key: Option<&str>, path: &str, issues: &mut Vec<Diagnostic>) {
-    let mut flag = |code: &'static Code, message: String| {
-        issues.push(Diagnostic::new(code, path_of(path, "template"), message));
-    };
+fn content(value: &Value, key: Option<&str>, path: &mut Path, issues: &mut Issues) {
     match value {
         Value::Object(object) => {
             if object.contains_key("$param") || object.contains_key("$theme") {
@@ -1631,41 +1745,41 @@ fn content(value: &Value, key: Option<&str>, path: &str, issues: &mut Vec<Diagno
                 && object.contains_key("red")
                 && !structural(color)
             {
-                flag(
-                    &TEMPLATE_LITERAL_COLOR,
-                    "a template takes colors from its theme or data".to_owned(),
-                );
+                issues.add(&TEMPLATE_LITERAL_COLOR, path, || {
+                    "a template takes colors from its theme or data".to_owned()
+                });
                 return;
             }
             for (field, inner) in object {
-                content(inner, Some(field), &format!("{path}.{field}"), issues);
+                path.push(Segment::Key(field.clone()));
+                content(inner, Some(field), path, issues);
+                path.pop();
             }
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                content(item, key, &format!("{path}[{index}]"), issues);
+                path.push(Segment::Index(index));
+                content(item, key, path, issues);
+                path.pop();
             }
         }
         Value::String(text) => {
             let key = key.unwrap_or_default();
             if FILE_KEYS.contains(&key) {
-                flag(
-                    &TEMPLATE_LITERAL_MEDIA,
-                    format!("a template takes files from its data, not \"{text}\""),
-                );
+                issues.add(&TEMPLATE_LITERAL_MEDIA, path, || {
+                    format!("a template takes files from its data, not \"{text}\"")
+                });
             } else if text.starts_with('#')
                 && let Some(color) = alpha2_model::Rgba::from_hex(text)
                 && !structural(color)
             {
-                flag(
-                    &TEMPLATE_LITERAL_COLOR,
-                    format!("a template takes colors from its theme or data, not {text}"),
-                );
+                issues.add(&TEMPLATE_LITERAL_COLOR, path, || {
+                    format!("a template takes colors from its theme or data, not {text}")
+                });
             } else if TEXT_KEYS.contains(&key) && literal_copy(text) {
-                flag(
-                    &TEMPLATE_LITERAL_TEXT,
-                    format!("a template takes its words from its data, not \"{text}\""),
-                );
+                issues.add(&TEMPLATE_LITERAL_TEXT, path, || {
+                    format!("a template takes its words from its data, not \"{text}\"")
+                });
             }
         }
         _ => {}

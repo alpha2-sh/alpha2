@@ -631,3 +631,58 @@ fn defaults_a_default_multiplies_count_against_the_binding_budget() {
     let refused = bound(1000).expect_err("a million numbers");
     assert!(refused.contains("more than 100000 values"), "{refused}");
 }
+
+#[test]
+fn a_plain_spec_with_a_long_key_binds_in_linear_time() {
+    let spec = |key: bool, size: usize| {
+        let (long, zeros) = ("K".repeat(size), vec![0; size / 2]);
+        if key {
+            json!({long: zeros})
+        } else {
+            json!({"x": long, "y": zeros})
+        }
+    };
+    for (what, key) in [
+        ("control: a long value beside an array", false),
+        ("a long key over an array", true),
+    ] {
+        alpha2_scaling_support::assert_linear(
+            what,
+            8_000,
+            |size| spec(key, size),
+            |spec| {
+                bind(spec, &Value::Null, &BindOptions::default()).expect("binds");
+            },
+        );
+    }
+}
+
+#[test]
+fn linting_a_template_with_a_long_key_is_linear() {
+    let template = |key: bool, size: usize| {
+        let (long, texts) = ("K".repeat(size), vec![json!({"text": "Hello"}); size / 4]);
+        let mut template = json!({
+            "template": {"id": "test/long", "version": 1, "kind": "node"},
+            "params": [],
+            "node": {"type": "stack"},
+        });
+        if key {
+            template["node"][long] = json!(texts);
+        } else {
+            template["node"]["x"] = json!(long);
+            template["node"]["y"] = json!(texts);
+        }
+        template
+    };
+    for (what, key) in [
+        ("control: literal texts beside a long value", false),
+        ("literal texts below a long key", true),
+    ] {
+        alpha2_scaling_support::assert_linear(
+            what,
+            8_000,
+            |size| template(key, size),
+            |template| assert!(lint(template, None, &[]).len() > 1),
+        );
+    }
+}

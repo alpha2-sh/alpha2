@@ -633,9 +633,15 @@ impl Pack for TemplatePack<'_> {
                 return false;
             }
         };
-        let issues = template::lint(&value, self.options.data.as_ref(), &self.options.templates);
-        let accepted = !issues.iter().any(Diagnostic::is_error);
-        for issue in issues {
+        let issues = template::issues(
+            &value,
+            self.options.data.as_ref(),
+            &self.options.templates,
+            judged.written.len(),
+        );
+        out.add_dropped(issues.found.dropped());
+        for finding in issues.found.into_kept() {
+            let issue = finding.diagnostic;
             let diagnostic = if issue.path.root_name() == judged.root.root_name() {
                 let code = CODES
                     .iter()
@@ -654,7 +660,7 @@ impl Pack for TemplatePack<'_> {
             };
             out.push_bare(diagnostic);
         }
-        accepted
+        !issues.refused
     }
 }
 
