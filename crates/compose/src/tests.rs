@@ -4110,3 +4110,287 @@ fn a_captioned_still_or_loop_ends_with_its_captions() {
     let grid = json!({"body": {"type": "grid", "children": [plain(10), plain(5)]}});
     assert_eq!(last_tick(&compile(&grid)), 5 * SECOND);
 }
+
+#[test]
+fn an_item_field_a_placed_picture_cannot_have_is_refused() {
+    let compiled = |node: &Value, field: Option<(&str, Value)>| {
+        let mut item = json!({"width": "300px", "height": "300px"});
+        if let Some((name, value)) = field {
+            item[name] = value;
+        }
+        let spec = json!({"duration": 1, "body": {"type": "box",
+            "children": [{"box": item, "node": node}]}});
+        compile_json(&spec.to_string(), &facts().to_string(), &[]).ok()
+    };
+    let fields = || {
+        [
+            ("opacity", json!(0.5)),
+            ("rotation_degrees", json!(10)),
+            ("translate", json!({"x": "100px", "y": "0px"})),
+            ("scale", json!({"x": 0.5, "y": 0.5})),
+            ("blend_mode", json!("multiply")),
+            ("clip_path", a_clip_path_half_as_wide_and_high_as_its_box()),
+            ("background", json!("#ff0000")),
+            ("padding", json!("20px")),
+            (
+                "border",
+                json!({"width": "4px", "paint": {"type": "solid",
+                "color": {"red": 1.0, "green": 1.0, "blue": 1.0, "alpha": 1.0}}}),
+            ),
+        ]
+    };
+    let fields_without_effect_or_refusal = |node: &Value| {
+        let plain = compiled(node, None);
+        assert!(plain.is_some());
+        fields()
+            .into_iter()
+            .filter(|(name, value)| compiled(node, Some((name, value.clone()))) == plain)
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        fields_without_effect_or_refusal(&json!({"type": "text", "text": "Hi"})),
+        Vec::<&str>::new(),
+        "control: a text"
+    );
+    assert_eq!(
+        fields_without_effect_or_refusal(&json!({"type": "media", "path": "logo.png"})),
+        Vec::<&str>::new(),
+        "a picture"
+    );
+}
+
+fn a_clip_path_half_as_wide_and_high_as_its_box() -> Value {
+    json!({"shape": {"type": "ellipse", "center": {"mode": "constant", "value": {"x": 0.5, "y": 0.5}},
+        "size": {"mode": "constant", "value": {"x": 0.5, "y": 0.5}},
+        "rotation_degrees": {"mode": "constant", "value": 0.0}}})
+}
+
+#[test]
+fn a_box_around_a_picture_cuts_and_blends_it_or_is_refused() {
+    let compiled = |node: &Value, field: Option<(&str, Value)>| {
+        let mut around = json!({"type": "box", "children": [
+            {"box": {"width": "300px", "height": "300px"}, "node": node}]});
+        if let Some((name, value)) = field {
+            around[name] = value;
+        }
+        let spec = json!({"duration": 1, "body": around});
+        compile_json(&spec.to_string(), &facts().to_string(), &[]).ok()
+    };
+    let silent = |node: &Value| {
+        let plain = compiled(node, None);
+        assert!(plain.is_some());
+        [
+            ("opacity", json!(0.5)),
+            ("rotation_degrees", json!(10)),
+            ("blend_mode", json!("multiply")),
+            ("clip_path", a_clip_path_half_as_wide_and_high_as_its_box()),
+        ]
+        .into_iter()
+        .filter(|(name, value)| compiled(node, Some((name, value.clone()))) == plain)
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>()
+    };
+    let none = Vec::<&str>::new();
+    assert_eq!(
+        silent(&json!({"type": "color", "color": "#ff0000"})),
+        none,
+        "control: a color"
+    );
+    assert_eq!(
+        silent(&json!({"type": "media", "path": "logo.png"})),
+        none,
+        "a picture"
+    );
+}
+
+#[test]
+fn a_picture_is_clipped_inside_the_border_of_its_box() {
+    let outline_width_height_radius_px = |border: Option<&str>| {
+        let mut frame = json!({"type": "box", "overflow": "hidden", "border_radius": "20px",
+            "children": [{"box": {"width": "400px", "height": "300px", "flex_shrink": 0},
+                          "node": {"type": "media", "path": "logo.png", "fit": "cover"}}]});
+        if let Some(width) = border {
+            frame["border"] = json!({"width": width, "paint": "#ffffff"});
+        }
+        let compiled = compile(&json!({"duration": 1, "body": {"type": "box",
+            "align_items": "center", "justify_content": "center",
+            "children": [{"box": {"width": "400px", "height": "300px"}, "node": frame}]}}));
+        let shape = visual_clips(&compiled)
+            .iter()
+            .find_map(|clip| {
+                let masks = clip["masks"].as_array()?;
+                masks
+                    .iter()
+                    .find(|mask| mask["mode"] == "intersect")
+                    .cloned()
+            })
+            .expect("the box's outline")["shape"]
+            .clone();
+        [
+            shape["size"]["value"]["x"].as_f64().expect("a width") * 1920.0,
+            shape["size"]["value"]["y"].as_f64().expect("a height") * 1080.0,
+            shape["corner_radius"]["value"].as_f64().expect("a radius") * 1080.0,
+        ]
+        .map(|pixels| (pixels * 10.0).round() / 10.0)
+    };
+    assert_eq!(
+        outline_width_height_radius_px(None),
+        [400.0, 300.0, 20.0],
+        "control: no border"
+    );
+    assert_eq!(
+        outline_width_height_radius_px(Some("4px")),
+        [392.0, 292.0, 16.0],
+        "a border of 4 px"
+    );
+}
+
+#[test]
+fn a_radius_rounds_a_placed_picture_in_every_form_it_is_written() {
+    let radius = |written: Value| {
+        let compiled = compile(&json!({"duration": 1, "body": {"type": "box", "children": [
+            {"box": {"width": "300px", "border_radius": written},
+             "node": {"type": "media", "path": "logo.png"}}]}}));
+        visual_clips(&compiled)
+            .iter()
+            .find_map(|clip| clip["masks"][0]["shape"]["corner_radius"]["value"].as_f64())
+            .map(|fraction| (fraction * 10_800.0).round() / 10.0)
+    };
+    assert_eq!(radius(json!("16px")), Some(16.0), "control: pixels");
+    assert_eq!(radius(json!(0.02)), Some(21.6), "control: a fraction");
+    assert_eq!(
+        radius(json!({"mode": "constant", "value": "16px"})),
+        Some(16.0),
+        "a constant"
+    );
+    assert_eq!(radius(json!("0.02")), Some(21.6), "a fraction as a string");
+}
+
+#[test]
+fn a_refused_item_field_of_a_placed_picture_is_named_where_it_is() {
+    let error = compile_error(&json!({"duration": 1, "body": {"type": "box", "children": [
+        {"box": {"opacity": 0.5}, "node": {"type": "media", "path": "logo.png"}}]}}));
+    assert!(
+        error.starts_with("spec.body.children[0].box.opacity"),
+        "{error}"
+    );
+    assert!(error.contains("`group`"), "{error}");
+}
+
+#[test]
+fn every_layout_field_places_a_picture_or_is_refused_for_one() {
+    let shape: Value = serde_json::from_str(include_str!("compose-shape.json")).expect("a shape");
+    let fields = shape["$defs"]["LayoutNode"]["properties"]
+        .as_object()
+        .expect("fields");
+    let accepted = fields
+        .keys()
+        .filter(|field| {
+            let spec = json!({"duration": 1, "body": {"type": "box", "children": [
+                {"box": {(*field): null}, "node": {"type": "media", "path": "logo.png"}}]}});
+            compile_json(&spec.to_string(), &facts().to_string(), &[]).is_ok()
+        })
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        accepted,
+        [
+            "align_self",
+            "aspect_ratio",
+            "border_radius",
+            "flex_basis",
+            "flex_grow",
+            "flex_shrink",
+            "grid_column",
+            "grid_row",
+            "height",
+            "justify_self",
+            "margin",
+            "max_height",
+            "max_width",
+            "min_height",
+            "min_width",
+            "width",
+        ]
+    );
+}
+
+fn intersecting_outlines_px(compiled: &Value) -> Vec<[f64; 3]> {
+    visual_clips(compiled)
+        .iter()
+        .flat_map(|clip| clip["masks"].as_array().cloned().unwrap_or_default())
+        .filter(|mask| mask["mode"] == "intersect")
+        .map(|mask| {
+            let shape = &mask["shape"];
+            let px = |value: &Value, side: f64| {
+                (value.as_f64().expect("a number") * side * 10.0).round() / 10.0
+            };
+            [
+                px(&shape["size"]["value"]["x"], 1920.0),
+                px(&shape["size"]["value"]["y"], 1080.0),
+                px(&shape["corner_radius"]["value"], 1080.0),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn a_box_clips_a_picture_in_a_box_inside_it() {
+    let picture = json!({"box": {"width": "400px", "height": "400px", "flex_shrink": 0},
+        "node": {"type": "media", "path": "logo.png"}});
+    let outer = |child: Value| {
+        json!({"duration": 1, "body": {"type": "box", "children": [
+            {"box": {"width": "200px", "height": "200px"}, "node":
+                {"type": "box", "overflow": "hidden", "border_radius": "20px", "children": [child]}}]}})
+    };
+    let inner = json!({"box": {"width": "400px", "height": "400px", "flex_shrink": 0},
+        "node": {"type": "box", "children": [picture]}});
+    let clipped = [[200.0, 200.0, 20.0]];
+    let direct = intersecting_outlines_px(&compile(&outer(picture)));
+    assert_eq!(direct, clipped, "control: a direct child");
+    assert_eq!(intersecting_outlines_px(&compile(&outer(inner))), clipped);
+}
+
+#[test]
+fn an_item_field_of_a_box_in_a_box_clips_its_picture() {
+    let compiled = compile(&json!({"duration": 1, "body": {"type": "box", "children": [
+        {"box": {"width": "200px", "height": "200px", "overflow": "hidden",
+                 "border_radius": "20px"},
+         "node": {"type": "box", "children": [
+            {"box": {"width": "400px", "height": "400px", "flex_shrink": 0},
+             "node": {"type": "media", "path": "logo.png"}}]}}]}}));
+    assert_eq!(intersecting_outlines_px(&compiled), [[200.0, 200.0, 20.0]]);
+}
+
+#[test]
+fn a_keyed_radius_of_a_placed_picture_or_a_box_that_cuts_it_is_refused() {
+    let keyed = json!({"from": "0px", "to": "20px"});
+    let refused = |outer: Value, item: Value| {
+        let mut around = json!({"type": "box", "overflow": "hidden",
+            "children": [{"box": item, "node": {"type": "media", "path": "logo.png"}}]});
+        around
+            .as_object_mut()
+            .expect("a box")
+            .extend(outer.as_object().expect("fields").clone());
+        compile_error(&json!({"duration": 1, "body": around}))
+    };
+    for error in [
+        refused(json!({}), json!({"border_radius": keyed})),
+        refused(json!({"border_radius": keyed}), json!({})),
+    ] {
+        assert!(error.contains("corners"), "{error}");
+    }
+}
+
+#[test]
+fn a_music_bed_ducks_under_a_box_in_a_box_by_name() {
+    let compiled = compile(&json!({
+        "body": {"type": "box", "children": [
+            {"type": "box", "id": "speaker", "children": [
+                {"box": {"width": "400px"}, "node": {"type": "media", "path": "talk.mp4"}}]}]},
+        "audio": [{"type": "music_bed", "path": "music.m4a", "duck_under": "speaker"}],
+    }));
+    let music = tracks(&compiled).last().expect("the music").clone();
+    assert_eq!(music["audio"]["effects"][0]["type"], "ducker");
+}

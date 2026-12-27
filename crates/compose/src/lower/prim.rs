@@ -100,6 +100,7 @@ pub(crate) struct BoxPrim {
 /// One layout box with its container fields as written, its paints and its children.
 #[derive(Clone, Debug)]
 pub(crate) struct BoxTree {
+    pub id: Option<String>,
     pub css: BTreeMap<String, serde_json::Value>,
     pub background: Option<PaintPrim>,
     pub border: Option<(serde_json::Value, PaintPrim)>,

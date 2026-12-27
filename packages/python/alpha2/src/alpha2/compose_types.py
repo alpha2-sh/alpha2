@@ -291,7 +291,9 @@ colors.
 Text, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes
 and colors take their place from their item fields and have no `inset` or `motion_blur`. Any
 other child (a video, a group, a sequence) gets a place in the layout and is drawn there,
-clipped to its rounded corners; such a place keeps still.
+clipped to its rounded corners and to the boxes around it that hide their overflow; such a
+place keeps still, and a box around one takes no `opacity`, transform, `blend_mode` or
+`clip_path`.
 """
 
 
@@ -2787,6 +2789,11 @@ class PlacedChild(TypedDict):
     box: dict[str, Never]
     """Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
     `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
+
+    A child the layout does not draw itself (a video, a group, a sequence) takes `width`,
+    `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,
+    `flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`,
+    `grid_row` and `border_radius`; any other field is refused.
     """
     node: Node
     """The node."""

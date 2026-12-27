@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, AnimatedPoint, Clip, Composition, Generator, Keyframe, LayoutNode, LineClamp,
-    MediaKind as ModelKind, MediaSource, NodeOp, Paint, Rgba, TrackKind, Vec2, VisualProperties,
+    MediaKind as ModelKind, MediaSource, NodeOp, Overflow, Paint, Rgba, TrackKind, Vec2,
+    VisualProperties,
 };
 use alpha2_text::TextRasterizer;
 use alpha2_time::MediaTime;
@@ -132,7 +133,11 @@ impl Context<'_> {
         let rect = slot.rect.inset(node.inset);
         let (width, height) = self.canvas_px();
         let mut build = BoxBuild::default();
-        let mut inner = self.box_json(&node.tree, slot.len, &mut build, &[0])?;
+        let around = Around {
+            boxes: vec![0],
+            owners: BTreeSet::new(),
+        };
+        let mut inner = self.box_json(&node.tree, slot.len, &mut build, &around)?;
         inner["flex_grow"] = json!(1);
         // The layout picture is the canvas; the root's padding puts the box in `rect`.
         let root = json!({
@@ -162,7 +167,8 @@ impl Context<'_> {
             ));
         }
         let bounds = self.measure_box(&root, slot, &build, &path)?;
-        let painted = preorder(&root)
+        let nodes = preorder(&root);
+        let painted = nodes
             .iter()
             .map(|node| {
                 node.background.is_some()
@@ -186,7 +192,7 @@ impl Context<'_> {
                 self.box_clip(layer, rect, slot, out);
             }
             if let Some(place) = build.places.get(segment) {
-                self.emit_place(place, &bounds, slot, out)?;
+                self.emit_place(place, &nodes, &bounds, slot, out)?;
             }
         }
         Ok(())
@@ -338,8 +344,7 @@ impl Context<'_> {
         let moving = |place: &Place| {
             ComposeError::new(
                 &place.path,
-                "a picture's place in a box keeps still: its size, position, and its boxes' \
-                 opacity and transforms do not change",
+                "a picture's place in a box keeps still: its size and position do not change",
             )
         };
         let first = at(0)?;
@@ -350,9 +355,15 @@ impl Context<'_> {
                 let drawn_as_laid = node.opacity.is_none()
                     && node.translate.is_none()
                     && node.scale.is_none()
-                    && node.rotation_degrees.is_none();
+                    && node.rotation_degrees.is_none()
+                    && node.blend_mode.is_none()
+                    && node.clip_path.is_none();
                 if !drawn_as_laid {
-                    return Err(moving(place));
+                    return Err(ComposeError::new(
+                        &place.path,
+                        "a box with a picture in it is not faded, moved, blended or cut as one; \
+                         put the box in a `group`",
+                    ));
                 }
             }
         }
@@ -411,6 +422,7 @@ impl Context<'_> {
     fn emit_place(
         &mut self,
         place: &Place,
+        nodes: &[&LayoutNode],
         bounds: &[alpha2_layout::NodeBounds],
         slot: &Slot,
         out: &mut Lanes,
@@ -424,13 +436,25 @@ impl Context<'_> {
         };
         let own = px(&bounds[place.index].border);
         let shorter = own.width.min(own.height).max(1.0);
+        let radius = self.still_radius(nodes[place.index], place)?;
+        let clips = place
+            .ancestors
+            .iter()
+            .filter(|&&index| nodes[index].overflow == Some(Overflow::Hidden))
+            .map(|&index| {
+                let (border, padding) = (px(&bounds[index].border), px(&bounds[index].padding));
+                let inside_border =
+                    self.still_radius(nodes[index], place)? - (padding.x - border.x);
+                Ok((padding, inside_border.max(0.0)))
+            })
+            .collect::<Result<Vec<_>, ComposeError>>()?;
         let mut shapes = Vec::new();
-        if place.radius > 0.0 || !place.clips.is_empty() {
+        if radius > 0.0 || !clips.is_empty() {
             shapes.push(MaskShapePrim {
                 geometry: GeometryPrim::Rect {
                     center: AnimPrim::Value([0.5, 0.5]),
                     size: AnimPrim::Value([1.0, 1.0]),
-                    corner: AnimPrim::Value(place.radius / shorter),
+                    corner: AnimPrim::Value(radius / shorter),
                     rotation: AnimPrim::Value(0.0),
                 },
                 mode: alpha2_model::MaskMode::Add,
@@ -438,8 +462,7 @@ impl Context<'_> {
                 invert: false,
             });
         }
-        for (index, radius) in &place.clips {
-            let clip = px(&bounds[*index].border);
+        for (clip, radius) in clips {
             shapes.push(MaskShapePrim {
                 geometry: GeometryPrim::Rect {
                     center: AnimPrim::Value([
@@ -482,6 +505,7 @@ impl Context<'_> {
         };
         let placed = Slot {
             rect: own,
+            owners: slot.owners.union(&place.owners).cloned().collect(),
             ..slot.clone()
         };
         self.emit_stack(&stack, &placed, out)
@@ -493,7 +517,7 @@ impl Context<'_> {
         tree: &BoxTree,
         len: i64,
         build: &mut BoxBuild,
-        ancestors: &[usize],
+        around: &Around,
     ) -> Result<serde_json::Value, ComposeError> {
         let index = build.next();
         let mut node = serde_json::Map::from_iter(tree.css.clone());
@@ -515,14 +539,13 @@ impl Context<'_> {
                 json!({"width": width, "paint": to_json(&unit.paint(paint))}),
             );
         }
-        let mut lineage = ancestors.to_vec();
-        lineage.push(index);
-        let hides = tree.css.get("overflow").and_then(serde_json::Value::as_str) == Some("hidden");
-        let radius = self.layout_px(tree.css.get("border_radius"));
+        let mut around = around.clone();
+        around.boxes.push(index);
+        around.owners.extend(tree.id.clone());
         let mut children = Vec::with_capacity(tree.children.len());
         for kid in &tree.children {
             let mut child = match &kid.content {
-                BoxContent::Tree(inner) => self.box_json(inner, len, build, &lineage)?,
+                BoxContent::Tree(inner) => self.box_json(inner, len, build, &around)?,
                 BoxContent::Native(visual) => {
                     build.next();
                     self.native_json(visual, len)
@@ -540,17 +563,12 @@ impl Context<'_> {
                         let ratio = w as f32 / h.max(1) as f32;
                         placeholder["aspect_ratio"] = json!(ratio);
                     }
-                    let mut clips = build.clips.clone();
-                    if hides {
-                        clips.push((index, radius));
-                    }
                     build.places.push(Place {
                         index: place,
-                        ancestors: lineage.clone(),
+                        ancestors: around.boxes.clone(),
+                        owners: around.owners.clone(),
                         path: prim.head().path.clone(),
                         prim: prim.clone(),
-                        radius: self.layout_px(kid.item.get("border_radius")),
-                        clips,
                     });
                     placeholder
                 }
@@ -560,30 +578,20 @@ impl Context<'_> {
             }
             children.push(child);
         }
-        if hides {
-            build.clips.push((index, radius));
-        }
         node.insert("children".to_owned(), serde_json::Value::Array(children));
-        if hides {
-            build.clips.pop();
-        }
         Ok(serde_json::Value::Object(node))
     }
 
-    /// A layout size in canvas pixels: a number is a fraction of the canvas's shorter side.
-    fn layout_px(&self, value: Option<&serde_json::Value>) -> f32 {
-        #[allow(clippy::cast_possible_truncation)]
-        match value {
-            Some(serde_json::Value::Number(number)) => {
-                number.as_f64().unwrap_or(0.0) as f32 * self.short_side()
+    fn still_radius(&self, node: &LayoutNode, place: &Place) -> Result<f32, ComposeError> {
+        match &node.border_radius {
+            None => Ok(0.0),
+            Some(Animated::Constant { value }) => {
+                Ok(value.fraction(self.short_side()) * self.short_side())
             }
-            Some(serde_json::Value::String(text)) => text
-                .trim()
-                .trim_end_matches("px")
-                .trim()
-                .parse::<f32>()
-                .unwrap_or(0.0),
-            _ => 0.0,
+            Some(_) => Err(ComposeError::new(
+                &place.path,
+                "the corners of a picture's place, and of the boxes that cut it, keep still",
+            )),
         }
     }
 
@@ -739,14 +747,16 @@ impl Context<'_> {
     }
 }
 
-/// Node numbers in paint order, placed children, and the enclosing boxes that hide their
-/// overflow, collected while a box is built.
 #[derive(Default)]
 struct BoxBuild {
     count: usize,
     places: Vec<Place>,
-    /// Boxes that hide their overflow, by number, with their corner radius in pixels.
-    clips: Vec<(usize, f32)>,
+}
+
+#[derive(Clone)]
+struct Around {
+    boxes: Vec<usize>,
+    owners: BTreeSet<String>,
 }
 
 impl BoxBuild {
@@ -763,10 +773,7 @@ struct Place {
     ancestors: Vec<usize>,
     path: String,
     prim: Prim,
-    /// Its corner radius in pixels.
-    radius: f32,
-    /// The boxes around it that hide their overflow.
-    clips: Vec<(usize, f32)>,
+    owners: BTreeSet<String>,
 }
 
 /// A layout tree's nodes in paint order.

@@ -91,6 +91,8 @@ pub struct NodeBounds {
     pub at: String,
     /// The border box, as fractions of the picture.
     pub border: CanvasRect,
+    /// The padding box, as fractions of the picture.
+    pub padding: CanvasRect,
     /// The content box, as fractions of the picture.
     pub content: CanvasRect,
     /// Whether its text, at its fitted size once clamped, is taller than its content box or
@@ -440,6 +442,7 @@ pub fn measure_layout(
             .map(|((at, node), advance_headroom)| NodeBounds {
                 at,
                 border: rect(node.border),
+                padding: rect(node.padding),
                 content: rect(node.content),
                 overflow: node.overflow,
                 line_count: node.line_count,

@@ -5,9 +5,9 @@ use alpha2_model::{EffectValue, LAYOUT_CONTENT_FIELDS, Rgba};
 use crate::ComposeError;
 use crate::compile::Context;
 use crate::spec::{
-    Align, Anim, BoxNode, ConicPaint, EffectUse, Fit, Geometry, Gradient, Group, LengthToken,
-    LinearPaint, Node, PaintChoice, RadialPaint, Shape, Size, SolidColor, Stop, ThemeColor,
-    ThemeLength, ThemeToken,
+    Align, Anim, BoxChild, BoxNode, ConicPaint, EffectUse, Fit, Geometry, Gradient, Group,
+    LengthToken, LinearPaint, Node, PaintChoice, RadialPaint, Shape, Size, SolidColor, Stop,
+    ThemeColor, ThemeLength, ThemeToken,
 };
 
 use super::anim::map_anim;
@@ -16,6 +16,51 @@ use super::{
     GroupPrim, PaintPrim, Prim, ShapeContent, StackPrim, StrokePrim, TransformPrim, TrimPrim,
     Visual, inset_sides,
 };
+
+fn set_by_the_box(field: &str) -> bool {
+    LAYOUT_CONTENT_FIELDS.contains(&field) || ["position", "inset", "type"].contains(&field)
+}
+
+fn instead_of_item_field(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "opacity" => "use the node's own `opacity`, or put it in a `group`",
+        "translate" | "scale" | "rotation_degrees" | "blend_mode" => "put it in a `group`",
+        "clip_path" => "put it in a `mask`",
+        "background" | "border" | "padding" | "overflow" => "put it in a box of its own",
+        "align_content"
+        | "align_items"
+        | "column_gap"
+        | "display"
+        | "flex_direction"
+        | "flex_wrap"
+        | "gap"
+        | "grid_auto_columns"
+        | "grid_auto_flow"
+        | "grid_auto_rows"
+        | "grid_template_columns"
+        | "grid_template_rows"
+        | "justify_content"
+        | "justify_items"
+        | "row_gap" => "it arranges a box's children",
+        "embolden"
+        | "fill"
+        | "font_family"
+        | "font_size"
+        | "font_size_fit"
+        | "font_synthesis_weight"
+        | "font_weight"
+        | "letter_spacing"
+        | "line_clamp"
+        | "line_height"
+        | "shadows"
+        | "strokes"
+        | "text_align"
+        | "text_animator_grouping"
+        | "text_animator_pivot"
+        | "text_animators" => "it is for text",
+        _ => return None,
+    })
+}
 
 impl Context<'_> {
     pub(super) fn lower_group(&mut self, group: &Group, path: &str) -> Result<Prim, ComposeError> {
@@ -365,85 +410,27 @@ impl Context<'_> {
 
     /// Lowers a box and sorts its children into nested boxes, layout leaves and other nodes.
     pub(super) fn box_tree(&mut self, node: &BoxNode, path: &str) -> Result<BoxTree, ComposeError> {
-        let own = |field: &&String| {
-            LAYOUT_CONTENT_FIELDS.contains(&field.as_str())
-                || ["position", "inset", "type"].contains(&field.as_str())
-        };
-        let image = |at: &str| {
-            Self::error(
-                &format!("{at}.image"),
-                "a box shows a picture as a child node; an image box is a `layout` node's, which \
-                 names its pictures in `inputs`",
-            )
-        };
         if node.css.contains_key("image") {
-            return Err(image(path));
+            return Err(Self::image_box(path));
         }
-        if let Some(field) = node.css.keys().find(own) {
+        if let Some(field) = node.css.keys().find(|field| set_by_the_box(field)) {
             return Err(Self::error(
                 &format!("{path}.{field}"),
                 format!("a box sets `{field}` itself"),
             ));
         }
-        let mut children = Vec::with_capacity(node.children.len());
-        for (index, child) in node.children.iter().enumerate() {
-            let at = format!("{path}.children[{index}]");
-            let item = child.item();
-            if item.contains_key("image") {
-                return Err(image(&format!("{at}.box")));
-            }
-            if let Some(field) = item.keys().find(own) {
-                return Err(Self::error(
-                    &format!("{at}.box.{field}"),
-                    format!("a box child's item fields place it; `{field}` is not one"),
-                ));
-            }
-            let content = match child.node() {
-                Node::Box(inner) => {
-                    if inner.at.is_some() || inner.duration.is_some() || inner.inset.is_some() {
-                        return Err(Self::error(
-                            &at,
-                            "a box in a box shares its time and takes its place from its item \
-                             fields, so it has no `at`, `duration` or `inset`",
-                        ));
-                    }
-                    BoxContent::Tree(self.box_tree(inner, &at)?)
-                }
-                Node::Text(_) | Node::Shape(_) | Node::Color(_) => {
-                    match self.lower(child.node(), &at)? {
-                        Prim::Visual(visual) => {
-                            if visual.inset.iter().any(|side| *side != 0.0) {
-                                return Err(Self::error(
-                                    &format!("{at}.inset"),
-                                    "a node drawn by the box's layout takes its place from its \
-                                     item fields (`box`), so it has no `inset`; use `box.margin`",
-                                ));
-                            }
-                            if visual.motion_blur {
-                                return Err(Self::error(
-                                    &format!("{at}.motion_blur"),
-                                    "a node drawn by the box's layout is rendered by the layout, \
-                                     so it has no `motion_blur`",
-                                ));
-                            }
-                            BoxContent::Native(visual)
-                        }
-                        other => BoxContent::Foreign(other),
-                    }
-                }
-                other => BoxContent::Foreign(self.lower(other, &at)?),
-            };
-            let mut item = child.item();
-            for (field, value) in &mut item {
-                self.theme_lengths(value, &format!("{at}.box.{field}"))?;
-            }
-            children.push(BoxKid { item, content });
-        }
+        let children = node
+            .children
+            .iter()
+            .enumerate()
+            .map(|(index, child)| self.box_kid(child, &format!("{path}.children[{index}]")))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut css = node.css.clone();
         for (field, value) in &mut css {
             self.theme_lengths(value, &format!("{path}.{field}"))?;
         }
         Ok(BoxTree {
+            id: node.id.clone(),
             css,
             background: node
                 .background
@@ -462,6 +449,79 @@ impl Context<'_> {
                 .transpose()?,
             children,
         })
+    }
+
+    fn box_kid(&mut self, child: &BoxChild, at: &str) -> Result<BoxKid, ComposeError> {
+        let mut item = child.item();
+        if item.contains_key("image") {
+            return Err(Self::image_box(&format!("{at}.box")));
+        }
+        if let Some(field) = item.keys().find(|field| set_by_the_box(field)) {
+            return Err(Self::error(
+                &format!("{at}.box.{field}"),
+                format!("a box child's item fields place it; `{field}` is not one"),
+            ));
+        }
+        let content = match child.node() {
+            Node::Box(inner) => {
+                if inner.at.is_some() || inner.duration.is_some() || inner.inset.is_some() {
+                    return Err(Self::error(
+                        at,
+                        "a box in a box shares its time and takes its place from its item \
+                         fields, so it has no `at`, `duration` or `inset`",
+                    ));
+                }
+                BoxContent::Tree(self.box_tree(inner, at)?)
+            }
+            Node::Text(_) | Node::Shape(_) | Node::Color(_) => {
+                match self.lower(child.node(), at)? {
+                    Prim::Visual(visual) => {
+                        if visual.inset.iter().any(|side| *side != 0.0) {
+                            return Err(Self::error(
+                                &format!("{at}.inset"),
+                                "a node drawn by the box's layout takes its place from its \
+                                 item fields (`box`), so it has no `inset`; use `box.margin`",
+                            ));
+                        }
+                        if visual.motion_blur {
+                            return Err(Self::error(
+                                &format!("{at}.motion_blur"),
+                                "a node drawn by the box's layout is rendered by the layout, \
+                                 so it has no `motion_blur`",
+                            ));
+                        }
+                        BoxContent::Native(visual)
+                    }
+                    other => BoxContent::Foreign(other),
+                }
+            }
+            other => BoxContent::Foreign(self.lower(other, at)?),
+        };
+        if matches!(content, BoxContent::Foreign(_))
+            && let Some((field, instead)) = item
+                .keys()
+                .find_map(|field| Some((field, instead_of_item_field(field)?)))
+        {
+            return Err(Self::error(
+                &format!("{at}.box.{field}"),
+                format!(
+                    "`{field}` does nothing for a picture in a box, whose `box` gives its size, \
+                     place and corners; {instead}"
+                ),
+            ));
+        }
+        for (field, value) in &mut item {
+            self.theme_lengths(value, &format!("{at}.box.{field}"))?;
+        }
+        Ok(BoxKid { item, content })
+    }
+
+    fn image_box(path: &str) -> ComposeError {
+        Self::error(
+            &format!("{path}.image"),
+            "a box shows a picture as a child node; an image box is a `layout` node's, which \
+             names its pictures in `inputs`",
+        )
     }
 
     /// A theme length, as a fraction of the picture's shorter side.
