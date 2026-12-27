@@ -123,6 +123,9 @@ pub(crate) fn render_each(
         .iter()
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
+    let kept_peak = snapshot.timeline_range().map_or(0, |range| {
+        alpha2_host_pipeline::cursor::visual_decode_reads(&project, range).kept_peak
+    });
     let mut pending = times.into_iter();
     let mut retry = None;
     let mut step = 0u64;
@@ -141,6 +144,7 @@ pub(crate) fn render_each(
                 (size.width, size.height),
                 PROVIDER_SOURCE_BYTES,
             ));
+            providers.share_budget(kept_peak);
             let gpu_frames = drawing.gpu_frames();
             let video = gpu_frames.map_or_else(
                 || video.clone(),

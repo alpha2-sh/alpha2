@@ -322,6 +322,7 @@ dependencies = [
  "imagesize",
  "kurbo",
  "latex-rust",
+ "memchr",
  "peniko",
  "png",
  "resvg",

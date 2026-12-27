@@ -803,6 +803,7 @@ struct Showing {
     frame_rate: FrameRate,
     end: MediaTime,
     decoder_peak: usize,
+    kept_peak: usize,
     cursors: HashSet<DecodeCursorKey>,
     effects: EffectSet,
     revision: u64,
@@ -827,14 +828,20 @@ impl Showing {
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         let rate = project.settings.frame_rate;
         let range = snapshot.timeline_range();
-        let (decoder_peak, cursors) = range.map_or_else(
-            || (1, HashSet::new()),
+        let (decoder_peak, kept_peak, cursors) = range.map_or_else(
+            || (1, 0, HashSet::new()),
             |range| {
                 let reads = alpha2_eval::ActiveIndex::build(&project)
                     .map(|index| index.source_reads(range, |_| true))
                     .unwrap_or_default();
+                let alpha2_host_pipeline::cursor::VisualDecodeReads {
+                    decoder_peak,
+                    kept_peak,
+                    ..
+                } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
                 (
-                    alpha2_host_pipeline::cursor::visual_decode_reads(&project, range).decoder_peak,
+                    decoder_peak,
+                    kept_peak,
                     reads
                         .into_iter()
                         .map(|read| (read.source_id, read.clip_id, read.reader))
@@ -850,6 +857,7 @@ impl Showing {
             fonts,
             frame_rate: rate,
             decoder_peak,
+            kept_peak,
             cursors,
             effects,
             revision,
@@ -863,12 +871,14 @@ impl Showing {
             &self.request.resources,
             &self.fonts,
         );
-        ProviderMedia::new(
+        let providers = ProviderMedia::new(
             &self.project,
             files,
             (self.project.settings.width, self.project.settings.height),
             PREVIEW_PROVIDER_BYTES,
-        )
+        );
+        providers.share_budget(self.kept_peak);
+        providers
     }
 
     fn provider_specs(&self) -> HashMap<&SourceId, &ProviderSource> {
@@ -2082,6 +2092,8 @@ impl State {
             stale.extend(self.showing.provider_specs().into_keys().cloned());
             self.providers = Arc::new(next.providers());
             self.sources.set_providers(Arc::clone(&self.providers));
+        } else {
+            self.providers.share_budget(next.kept_peak);
         }
         if let Some(cache) = self.cache.as_mut() {
             if all_frames {

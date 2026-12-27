@@ -948,7 +948,8 @@ export interface ExportMemoryBudget {
   /**
    * Open extension-provider sources (SVG, animated images, Lottie, OpenEXR, image sequences).
    * Past it, sources not shown in the last two frames are closed and reopened when needed.
-   * Default 512 MiB.
+   * Animated images and image sequences shown at the same time each keep an equal share of it in
+   * decoded frames, at most 256 MiB. Default 512 MiB.
    */
   readonly providerSourceBytes?: number;
   /**

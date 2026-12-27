@@ -12,6 +12,7 @@ use alpha2_time::MediaTime;
 use crate::api::{
     ExtensionError, ProbeReport, SharedResolver, VisualFrame, VisualProvider, VisualSource,
 };
+use crate::budget::FrameShare;
 
 /// The providers a host's build includes, highest priority first.
 #[derive(Default)]
@@ -116,11 +117,12 @@ impl Registry {
         bytes: Option<Arc<[u8]>>,
         resolver: SharedResolver,
     ) -> Result<Box<dyn VisualSource>, ExtensionError> {
-        self.open_within(source, bytes, resolver, crate::DEFAULT_FRAME_BUDGET)
+        self.open_within(source, bytes, resolver, &FrameShare::default())
     }
 
-    /// [`Self::open`], with an image sequence keeping at most `sequence_frames` decoded bytes, or
-    /// the frame it last showed alone when that is larger.
+    /// [`Self::open`], with an image sequence or animated image holding at most `share` bytes of
+    /// decoded frames, or the frame it last showed alone when that is larger. The file an animated
+    /// image keeps counts too.
     ///
     /// # Errors
     /// As [`Self::open`].
@@ -133,7 +135,7 @@ impl Registry {
         source: &ProviderSource,
         bytes: Option<Arc<[u8]>>,
         resolver: SharedResolver,
-        sequence_frames: usize,
+        share: &FrameShare,
     ) -> Result<Box<dyn VisualSource>, ExtensionError> {
         let name = provider_name(source);
         let opened = match source {
@@ -151,7 +153,7 @@ impl Registry {
                     *missing,
                     *primaries,
                     resolver,
-                    sequence_frames,
+                    share.clone(),
                 )
             })?,
             #[cfg(feature = "latex")]
@@ -171,7 +173,9 @@ impl Registry {
                     ExtensionError::MissingResource("the source's own bytes".into())
                 })?;
                 // Open detects a format mismatch itself, so no extra probe pass is needed.
-                contained(name, || provider.open(bytes, other, &*resolver))?
+                contained(name, || {
+                    provider.open_within(bytes, other, &*resolver, share)
+                })?
             }
         };
         Ok(Box::new(Contained {

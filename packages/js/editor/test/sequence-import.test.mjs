@@ -220,6 +220,30 @@ test("a PDF is probed by its header within 1024 bytes and keeps its page on reli
   );
 });
 
+test("every file a provider reads has a limit by its start, a still picture none", () => {
+  const { mayBeExtension, providerDocumentLimit } = runtime;
+  const limit = 256 * 1024 * 1024;
+  for (const [name, what] of [
+    ["animation.gif", "animated image"],
+    ["animation.webp", "animated image"],
+    ["animation.png", "animated image"],
+    ["half.exr", "OpenEXR file"],
+    ["shapes.svg", "SVG document"],
+  ]) {
+    const file = readFileSync(join(corpus, name));
+    const head = new Uint8Array(file.subarray(0, 4096));
+    assert.equal(mayBeExtension(head), true, name);
+    assert.equal(providerDocumentLimit(head)?.what, what, name);
+    if (what !== "SVG document")
+      assert.equal(providerDocumentLimit(head).limit, limit, name);
+  }
+  const still = new Uint8Array(33);
+  still.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  still.set(new TextEncoder().encode("IDAT"), 12);
+  assert.equal(mayBeExtension(still), false);
+  assert.equal(providerDocumentLimit(still), null);
+});
+
 test("each provider module's wasm URL is sent by name, the core one from extensionsWasmUrl", () => {
   const { extensionWasmUrls } = runtime;
   assert.deepEqual(

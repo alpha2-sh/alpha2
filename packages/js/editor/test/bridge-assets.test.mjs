@@ -275,7 +275,7 @@ function hugeFile(name, head, size) {
 }
 
 test(
-  "a ZIP, JSON or SVG file past what the engine parses is refused before it is read",
+  "a file past what its provider reads is refused before it is read",
   { skip },
   async () => {
     const adapter = createMediaAdapter();
@@ -287,6 +287,7 @@ test(
         '<svg xmlns="http://www.w3.org/2000/svg">',
         MAX_SVG_DOCUMENT_BYTES,
       ],
+      ["film.gif", "GIF89a", MAX_PROVIDER_DOCUMENT_BYTES],
     ]) {
       const file = hugeFile(name, head, limit + 1);
       await assert.rejects(
