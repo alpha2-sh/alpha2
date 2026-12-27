@@ -10,7 +10,7 @@ use ab_glyph_rasterizer::point;
 use rustybuzz::ttf_parser::colr::{ClipBox, CompositeMode, GradientExtend, Paint, Painter};
 use rustybuzz::ttf_parser::{self, GlyphId, RasterImageFormat, RgbaColor, Transform};
 
-use super::{Outline, PixelBox, Segment};
+use super::{MAX_GLYPH_SEGMENTS, Outline, PixelBox, Segment};
 
 /// Premultiplied RGBA, each in `[0, 1]`.
 type Color = [f32; 4];
@@ -91,6 +91,7 @@ impl Painting {
                 commands: Vec::new(),
                 bounds: None,
             },
+            segments: 0,
             transform: Transform {
                 c: shear,
                 ..Transform::default()
@@ -286,6 +287,7 @@ struct Recorder<'f, 'a> {
     transforms: Vec<Transform>,
     /// Outline for the next fill or clip (v0 fills it directly, v1 clips to it first).
     pending: Option<Shape>,
+    segments: usize,
     /// Open layers.
     layers: usize,
     /// Set once the painting passes a budget; it is then dropped.
@@ -294,6 +296,8 @@ struct Recorder<'f, 'a> {
 
 /// Most commands and outlines one recorded painting may hold.
 const MAX_PAINT_COMMANDS: usize = 4_096;
+
+const MAX_PAINT_SEGMENTS: usize = 4 * MAX_GLYPH_SEGMENTS;
 
 /// Most layers a painting may nest; each takes 16 bytes per pixel of the glyph box.
 const MAX_PAINT_LAYERS: usize = 8;
@@ -312,6 +316,8 @@ impl Recorder<'_, '_> {
     }
 
     fn add(&mut self, outline: Outline) -> Shape {
+        self.segments += outline.segments.len();
+        self.overflow |= self.segments > MAX_PAINT_SEGMENTS;
         if self.overflow {
             return Shape {
                 outline: 0,

@@ -1,5 +1,8 @@
 use super::*;
 
+mod built_fonts;
+mod nested_subroutines;
+
 /// An f32 is read through an f64, as `Math.fround` reads a JSON number: at an exact f32 midpoint
 /// the f64 rounds to the midpoint and the f32 then to even.
 #[test]
@@ -36,6 +39,7 @@ fn a_font_whose_glyphs_expand_past_a_budget_is_refused_at_registration() {
     for (name, reason) in [
         ("Alpha2HostileComposite.ttf", "composite glyph"),
         ("Alpha2HostilePaint.ttf", "painting"),
+        ("Alpha2HostileCharstring.otf", "65536 steps"),
         ("Alpha2HostileCollection.ttc", "256 faces"),
     ] {
         let bytes = hostile(name);
@@ -79,7 +83,20 @@ fn an_outline_past_the_segment_budget_stops_recording() {
     }
     sink.close();
     assert!(sink.overflow);
-    assert_eq!(sink.outline.segments.len(), MAX_GLYPH_SEGMENTS);
+    assert_eq!(
+        sink.outline.segments.len() + sink.outline.contours.len(),
+        MAX_GLYPH_SEGMENTS
+    );
+}
+
+#[test]
+fn contours_without_segments_stop_recording() {
+    let mut sink = OutlineSink::default();
+    for _ in 0..MAX_GLYPH_SEGMENTS + 10 {
+        sink.move_to(0.0, 0.0);
+    }
+    assert!(sink.overflow);
+    assert_eq!(sink.outline.contours.len(), MAX_GLYPH_SEGMENTS);
 }
 
 #[cfg(target_os = "linux")]
@@ -113,6 +130,10 @@ fn every_fixture_font_passes_the_registration_checks() {
         "Alpha2FixtureColor.ttf",
         "Alpha2FixtureVariable.ttf",
         "Alpha2FixturePair.ttc",
+        "Alpha2FixtureStyles.ttf",
+        "Alpha2FixtureStylesBold.ttf",
+        "Alpha2FixtureStylesItalic.ttf",
+        "Alpha2HostileStrike.ttf",
     ] {
         let bytes = hostile(name);
         for face in 0..face_count(&bytes) {

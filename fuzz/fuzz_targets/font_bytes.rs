@@ -5,6 +5,48 @@ use std::sync::Arc;
 use alpha2_media::{EmojiPolicy, TextAlign};
 use alpha2_text::{TextFill, TextFont, TextRasterRequest, TextRasterizer, check_font, face_count};
 use libfuzzer_sys::fuzz_target;
+use ttf_parser::{Face, GlyphId, OutlineBuilder};
+
+#[derive(Default)]
+struct Callbacks(u32);
+
+impl OutlineBuilder for Callbacks {
+    fn move_to(&mut self, _: f32, _: f32) {
+        self.0 += 1;
+    }
+    fn line_to(&mut self, _: f32, _: f32) {
+        self.0 += 1;
+    }
+    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+        self.0 += 1;
+    }
+    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+        self.0 += 1;
+    }
+    fn close(&mut self) {
+        self.0 += 1;
+    }
+}
+
+fn assert_outlines_are_bounded(bytes: &[u8], face_index: u32) {
+    const CHARSTRING_STEPS: u32 = 1 << 16;
+    const CALLBACKS_OF_COMPOSITE_POINTS: u32 = 3 << 17;
+    let face = Face::parse(bytes, face_index).expect("a registered face parses");
+    let most = if face.tables().glyf.is_some() {
+        CALLBACKS_OF_COMPOSITE_POINTS
+    } else {
+        CHARSTRING_STEPS
+    };
+    for glyph in 0..face.number_of_glyphs().min(64) {
+        let mut callbacks = Callbacks::default();
+        face.outline_glyph(GlyphId(glyph), &mut callbacks);
+        assert!(
+            callbacks.0 <= most,
+            "glyph {glyph}: {} callbacks",
+            callbacks.0
+        );
+    }
+}
 
 // Any bytes register as a font or are refused, as `check_font` predicts, never panicking. A
 // registered font draws a line of text within the time and memory limits of `scripts/fuzz.sh`.
@@ -26,6 +68,7 @@ fuzz_target!(|data: &[u8]| {
         if added.is_err() {
             continue;
         }
+        assert_outlines_are_bounded(&bytes, face_index);
         let request = TextRasterRequest {
             text: "Ag Wy 1 \u{e000}\u{1f600} \u{ac00}".into(),
             font_size: 48.0,

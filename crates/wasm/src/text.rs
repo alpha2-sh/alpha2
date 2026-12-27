@@ -716,18 +716,8 @@ pub(crate) fn font(family: String, bytes: Vec<u8>, face_index: u32) -> TextFont 
 pub(crate) fn file_faces(
     family: &str,
     bytes: Vec<u8>,
-) -> Result<Vec<TextFont>, alpha2_text::TextRasterError> {
-    let bytes: std::sync::Arc<[u8]> = bytes.into();
-    (0..alpha2_text::face_count(&bytes))
-        .map(|face_index| {
-            alpha2_text::check_font(&bytes, face_index)?;
-            Ok(TextFont {
-                family: family.to_owned(),
-                bytes: std::sync::Arc::clone(&bytes),
-                face_index,
-            })
-        })
-        .collect()
+) -> Result<Vec<alpha2_text::CheckedFont>, alpha2_text::TextRasterError> {
+    alpha2_text::check_font_file(family, &bytes.into()).map_err(|(_, error)| error)
 }
 
 pub(crate) fn text_breaks_json(text: &str) -> String {
@@ -907,7 +897,7 @@ mod web {
         pub fn add_font_file(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), JsValue> {
             for face in file_faces(family, bytes).map_err(|error| typed_error(&error))? {
                 self.inner
-                    .add_font(face)
+                    .add_checked_font(face)
                     .map_err(|error| typed_error(&error))?;
             }
             Ok(())
@@ -1002,7 +992,7 @@ mod web {
         pub fn add_font_file(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), JsValue> {
             for face in file_faces(family, bytes).map_err(|error| typed_error(&error))? {
                 self.inner
-                    .add_font(face)
+                    .add_checked_font(face)
                     .map_err(|error| typed_error(&error))?;
             }
             Ok(())

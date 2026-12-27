@@ -553,6 +553,7 @@ dependencies = [
  "libm",
  "png",
  "rustybuzz",
+ "sha2 0.11.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-normalization",

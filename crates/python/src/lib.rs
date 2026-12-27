@@ -379,7 +379,7 @@ impl TextMeasurer {
             let mut inner = TextRasterizer::empty();
             for face in files.faces {
                 inner
-                    .add_font(face)
+                    .add_checked_font(face)
                     .map_err(|error| PyValueError::new_err(error.to_string()))?;
             }
             Ok(Self {

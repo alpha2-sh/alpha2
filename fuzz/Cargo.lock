@@ -216,6 +216,7 @@ dependencies = [
  "libfuzzer-sys",
  "serde",
  "serde_json",
+ "ttf-parser",
  "typed-arena",
  "wgpu",
 ]
@@ -371,6 +372,7 @@ dependencies = [
  "libm",
  "png",
  "rustybuzz",
+ "sha2 0.11.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-normalization",

@@ -25,6 +25,7 @@ use unicode_bidi::ParagraphBidiInfo;
 
 mod animated;
 mod boxes;
+mod charstring;
 mod color;
 mod font_check;
 mod fonts;
@@ -43,7 +44,10 @@ pub use animated::{
     ClusterGrouping, ClusterInfo, ClusterState, ColorMix, LineInfo, MAX_CLUSTER_SCALE,
     MAX_REVEAL_EDGES, RevealEdge, StrokeWidthMix, TextLayout,
 };
-pub use fonts::{check_font, face_count, fold_family, font_family, font_family_names};
+pub use fonts::{
+    CheckedFont, check_font, check_font_file, face_count, fold_family, font_family,
+    font_family_names,
+};
 pub use gradient::{TextGradient, TextGradientKind, TextGradientStop, TextSpread};
 pub use outline::SYNTHETIC_BOLD_OFFSET;
 pub use shaping::{break_opportunities, hangs, paragraphs};
@@ -60,9 +64,11 @@ pub(crate) use layout::{
     LaidLine, Layout, LineBoxes, ShapedParagraph, break_lines, grown, grown_by, include, line_size,
     mixed_line_limit,
 };
-pub(crate) use outline::{Drawing, DrawingKey, Outline, PixelBox, Segment, drawing_key};
+pub(crate) use outline::{
+    Drawing, DrawingKey, MAX_GLYPH_SEGMENTS, Outline, PixelBox, Segment, drawing_key,
+};
 #[cfg(test)]
-pub(crate) use outline::{MAX_GLYPH_SEGMENTS, OUTLINES_READ, OutlineSink};
+pub(crate) use outline::{OUTLINES_READ, OutlineSink};
 pub(crate) use raster::{
     GlyphLayer, PixelLook, RequestLook, bleed_boxes, compose, decoration_extents, dilate,
     dilation_taps, disc_extent, drawn_boxes, over, place_color_glyph, place_glyph, premultiplied,
@@ -229,7 +235,7 @@ impl TextRasterizer {
         }
         let loaded = fonts
             .into_iter()
-            .map(LoadedFont::parse)
+            .map(|font| LoadedFont::parse(CheckedFont::new(font)?))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             fonts: loaded,
@@ -246,7 +252,15 @@ impl TextRasterizer {
     /// # Errors
     /// Returns [`TextRasterError::InvalidFont`] for malformed font bytes.
     pub fn add_font(&mut self, source: TextFont) -> Result<(), TextRasterError> {
-        self.fonts.push(LoadedFont::parse(source)?);
+        self.add_checked_font(CheckedFont::new(source)?)
+    }
+
+    /// As [`Self::add_font`], for a face that has been checked.
+    ///
+    /// # Errors
+    /// Returns [`TextRasterError::InvalidFont`] when the face cannot be opened.
+    pub fn add_checked_font(&mut self, font: CheckedFont) -> Result<(), TextRasterError> {
+        self.fonts.push(LoadedFont::parse(font)?);
         self.cache.clear();
         self.tiles.clear();
         Ok(())

@@ -449,7 +449,7 @@ fn quadratic_roots(a: f32, b: f32, c: f32) -> [Option<f32>; 2] {
     ]
 }
 
-/// Most segments one glyph outline may hold; a glyph past it draws nothing.
+/// Most segments and contours one glyph outline may hold; a glyph past it draws nothing.
 pub(crate) const MAX_GLYPH_SEGMENTS: usize = 65_536;
 
 #[derive(Default)]
@@ -464,7 +464,8 @@ impl OutlineSink {
     /// Whether another segment fits; the font parser cannot be stopped, so past the limit the
     /// sink only stops recording.
     pub(crate) fn room(&mut self) -> bool {
-        self.overflow |= self.outline.segments.len() >= MAX_GLYPH_SEGMENTS;
+        self.overflow |=
+            self.outline.segments.len() + self.outline.contours.len() >= MAX_GLYPH_SEGMENTS;
         !self.overflow
     }
 
@@ -484,6 +485,9 @@ impl OutlineSink {
 impl OutlineBuilder for OutlineSink {
     fn move_to(&mut self, x: f32, y: f32) {
         self.close();
+        if !self.room() {
+            return;
+        }
         self.outline.contours.push(self.outline.segments.len());
         self.start = [x, y];
         self.pen = [x, y];

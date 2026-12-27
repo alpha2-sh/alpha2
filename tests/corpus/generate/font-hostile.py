@@ -7,6 +7,8 @@
                               level over one shared level below (255^4 leaf paints)
   Alpha2HostileStrike.ttf     "A" is a 20 ppem sbix strike holding a 4096 x 4096 PNG, the largest
                               the PNG decoder's own 64 MiB limit admits
+  Alpha2HostileCharstring.otf "A" calls CFF subroutines nested 10 deep, each calling the next 100
+                              times (100^10 lines)
   Alpha2HostileCollection.ttc a collection of FACES faces (default 1000), all one small face
 
 Usage: font-hostile.py <fonts directory> [FACES]
@@ -19,6 +21,7 @@ import zlib
 
 from fontTools.colorLib.builder import buildCOLR, buildCPAL
 from fontTools.fontBuilder import FontBuilder
+from fontTools.misc.psCharStrings import T2CharString
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib.tables import _g_l_y_f
 from fontTools.ttLib.tables import otTables as ot
@@ -136,6 +139,33 @@ def strike():
     return save(builder)
 
 
+def charstring():
+    builder = FontBuilder(1000, isTTF=False)
+    builder.setupGlyphOrder([".notdef", "bomb"])
+    builder.setupCharacterMap({0x41: "bomb"})
+    # A subroutine's number is biased by 107.
+    calls = lambda level: [level - 107, "callgsubr"] * 100
+    programs = {".notdef": ["endchar"], "bomb": [100, "hmoveto", *calls(9), "endchar"]}
+    builder.setupCFF(
+        "Alpha2HostileCharstring",
+        {"FullName": "Alpha2 Hostile Charstring"},
+        {glyph: T2CharString(program=program) for glyph, program in programs.items()},
+        {},
+    )
+    subroutines = builder.font["CFF "].cff.GlobalSubrs
+    subroutines.append(T2CharString(program=[10, "hlineto", "return"]))
+    for level in range(1, 10):
+        subroutines.append(T2CharString(program=[*calls(level - 1), "return"]))
+    builder.font.recalcBBoxes = False
+    builder.setupHorizontalMetrics({glyph: (800, 0) for glyph in (".notdef", "bomb")})
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({"familyName": "Alpha2 Hostile Charstring", "styleName": "Regular"})
+    builder.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200)
+    builder.setupPost()
+    builder.setupHead(unitsPerEm=1000, created=0, modified=0)
+    return save(builder)
+
+
 def collection(faces):
     face = save(font("Alpha2 Hostile Face", {".notdef": TTGlyphPen(None).glyph(), "A": square()}, {0x41: "A"}))
     header = 12 + 4 * faces
@@ -153,6 +183,7 @@ for name, data in [
     ("Alpha2HostileComposite.ttf", composite()),
     ("Alpha2HostilePaint.ttf", paint_graph()),
     ("Alpha2HostileStrike.ttf", strike()),
+    ("Alpha2HostileCharstring.otf", charstring()),
     ("Alpha2HostileCollection.ttc", collection(faces)),
 ]:
     with open(f"{directory}/{name}", "wb") as file:

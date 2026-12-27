@@ -20,7 +20,9 @@ use alpha2_render::{
     CpuImage, CpuRenderer, CpuSource, RenderCacheKey, RenderError, RenderSize, Renderer,
     SourceView, UploadTexture,
 };
-use alpha2_text::{ShapedText, TextFont, TextRasterError, TextRasterRequest, TextRasterizer};
+use alpha2_text::{
+    CheckedFont, ShapedText, TextFont, TextRasterError, TextRasterRequest, TextRasterizer,
+};
 
 use crate::layout::PreparedLayout;
 
@@ -303,12 +305,22 @@ impl TextTextures {
         bytes: impl Into<Arc<[u8]>>,
         face_index: u32,
     ) -> Result<(), TextError> {
+        let font = CheckedFont::new(TextFont {
+            family: family.into(),
+            bytes: bytes.into(),
+            face_index,
+        })
+        .map_err(TextError::Raster)?;
+        self.add_checked_font(font)
+    }
+
+    /// As [`Self::add_font`], for a face that has been checked.
+    ///
+    /// # Errors
+    /// Returns [`TextError::Raster`] when the face cannot be opened.
+    pub fn add_checked_font(&mut self, font: CheckedFont) -> Result<(), TextError> {
         self.rasterizer
-            .add_font(TextFont {
-                family: family.into(),
-                bytes: bytes.into(),
-                face_index,
-            })
+            .add_checked_font(font)
             .map_err(TextError::Raster)?;
         self.entries.clear();
         self.layouts.clear();

@@ -1,49 +1,134 @@
 //! Registration checks of what a font makes the text host do, read from the raw tables in time
 //! linear in their size. The font crates bound depth, not the work a shared subgraph multiplies.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use rustybuzz::ttf_parser::{self, Tag};
 
+use crate::charstring::{self, MAX_TABLE_STEPS, Version};
+
 /// Most simple glyphs one glyph may expand to through its components.
 const MAX_COMPOSITE_LEAVES: u64 = 1_024;
+
+const MAX_COMPOSITE_POINTS: u64 = 1 << 17;
+
+const CHARSTRING_STEPS_PER_FILE_BYTE: u64 = 8;
 
 /// Most paints one COLR v1 base glyph may visit, counting shared paints once per use.
 const MAX_PAINT_VISITS: u64 = 16_384;
 
 /// Most faces one collection may hold.
-pub(crate) const MAX_COLLECTION_FACES: u32 = 256;
+const MAX_COLLECTION_FACES: u32 = 256;
 
-/// Refuses a face whose composite glyphs or color paint graph pass a budget or refer to themselves.
-pub(crate) fn check_face(face: &ttf_parser::Face<'_>) -> Result<(), String> {
-    let raw = face.raw_face();
-    if let (Some(glyf), Some(loca)) = (
-        raw.table(Tag::from_bytes(b"glyf")),
-        raw.table(Tag::from_bytes(b"loca")),
-    ) {
-        let long = matches!(
-            face.tables().head.index_to_location_format,
-            ttf_parser::head::IndexToLocationFormat::Long
-        );
-        composite_leaves(glyf, loca, long, face.number_of_glyphs())?;
+#[derive(Eq, Hash, PartialEq)]
+enum CheckedTable {
+    Glyphs {
+        glyf: Range<*const u8>,
+        loca: Range<*const u8>,
+        long: bool,
+        count: u16,
+    },
+    Charstrings(Range<*const u8>, Version),
+    Paints(Range<*const u8>),
+}
+
+pub(crate) struct FileCheck<'a> {
+    bytes: &'a [u8],
+    checked: HashSet<CheckedTable>,
+    charstring_steps_left: u64,
+}
+
+impl<'a> FileCheck<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, String> {
+        if ttf_parser::fonts_in_collection(bytes).is_some_and(|faces| faces > MAX_COLLECTION_FACES)
+        {
+            return Err(format!(
+                "the font collection holds more than {MAX_COLLECTION_FACES} faces"
+            ));
+        }
+        let by_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        Ok(Self {
+            bytes,
+            checked: HashSet::new(),
+            charstring_steps_left: by_size
+                .saturating_mul(CHARSTRING_STEPS_PER_FILE_BYTE)
+                .max(MAX_TABLE_STEPS),
+        })
     }
-    if let Some(colr) = raw.table(Tag::from_bytes(b"COLR")) {
-        paint_visits(colr)?;
+
+    pub(crate) fn face(&mut self, index: u32) -> Result<ttf_parser::Face<'a>, String> {
+        let face = open_face(self.bytes, index)?;
+        self.check_tables(&face)?;
+        Ok(face)
     }
-    Ok(())
+
+    fn first_time(&mut self, table: CheckedTable) -> bool {
+        self.checked.insert(table)
+    }
+
+    fn check_tables(&mut self, face: &ttf_parser::Face<'_>) -> Result<(), String> {
+        let raw = face.raw_face();
+        let table = |tag: &[u8; 4]| raw.table(Tag::from_bytes(tag));
+        if let (Some(glyf), Some(loca)) = (table(b"glyf"), table(b"loca")) {
+            let long = matches!(
+                face.tables().head.index_to_location_format,
+                ttf_parser::head::IndexToLocationFormat::Long
+            );
+            let count = face.number_of_glyphs();
+            if self.first_time(CheckedTable::Glyphs {
+                glyf: glyf.as_ptr_range(),
+                loca: loca.as_ptr_range(),
+                long,
+                count,
+            }) {
+                check_composites(glyf, loca, long, count)?;
+            }
+        }
+        for (table, version) in [
+            (
+                table(b"CFF ").filter(|_| face.tables().cff.is_some()),
+                Version::One,
+            ),
+            (
+                table(b"CFF2").filter(|_| face.tables().cff2.is_some()),
+                Version::Two,
+            ),
+        ] {
+            if let Some(table) = table
+                && self.first_time(CheckedTable::Charstrings(table.as_ptr_range(), version))
+            {
+                charstring::check(table, version, &mut self.charstring_steps_left)?;
+            }
+        }
+        if let Some(colr) = table(b"COLR")
+            && self.first_time(CheckedTable::Paints(colr.as_ptr_range()))
+        {
+            paint_visits(colr)?;
+        }
+        Ok(())
+    }
 }
 
-fn u16_at(data: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
+pub(crate) fn open_face(bytes: &[u8], index: u32) -> Result<ttf_parser::Face<'_>, String> {
+    let raw = ttf_parser::RawFace::parse(bytes, index).map_err(|error| error.to_string())?;
+    if let Some(table) = raw.table(Tag::from_bytes(b"CFF2")) {
+        charstring::check_dicts(table)?;
+    }
+    ttf_parser::Face::parse(bytes, index).map_err(|error| error.to_string())
 }
 
-fn u24_at(data: &[u8], at: usize) -> Option<u32> {
-    let bytes = data.get(at..at + 3)?;
-    Some(u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]))
+pub(crate) fn u16_at(data: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(*data.get(at..)?.first_chunk()?))
 }
 
-fn u32_at(data: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+pub(crate) fn u24_at(data: &[u8], at: usize) -> Option<u32> {
+    let [high, middle, low] = *data.get(at..)?.first_chunk()?;
+    Some(u32::from_be_bytes([0, high, middle, low]))
+}
+
+pub(crate) fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(*data.get(at..)?.first_chunk()?))
 }
 
 /// Walks a graph from every root without recursion, summing each node's weight and its
@@ -55,6 +140,7 @@ fn totals<N: Copy + Eq + std::hash::Hash>(
     children: impl Fn(N) -> Vec<N>,
     limit: u64,
     what: &str,
+    unit: &str,
 ) -> Result<(), String> {
     // `None` while counting, the total once counted.
     let mut counted = HashMap::<N, Option<u64>>::new();
@@ -80,7 +166,7 @@ fn totals<N: Copy + Eq + std::hash::Hash>(
             }
             let (node, total) = (*node, *total);
             if total > limit {
-                return Err(format!("{what} expands to more than {limit}"));
+                return Err(format!("{what} expands to more than {limit} {unit}"));
             }
             counted.insert(node, Some(total));
             stack.pop();
@@ -92,8 +178,7 @@ fn totals<N: Copy + Eq + std::hash::Hash>(
     Ok(())
 }
 
-/// Checks the simple glyphs each glyph expands to through its components.
-fn composite_leaves(glyf: &[u8], loca: &[u8], long: bool, glyphs: u16) -> Result<(), String> {
+fn check_composites(glyf: &[u8], loca: &[u8], long: bool, glyphs: u16) -> Result<(), String> {
     let range = |glyph: u16| -> Option<&[u8]> {
         let index = usize::from(glyph);
         let (start, end) = if long {
@@ -133,18 +218,29 @@ fn composite_leaves(glyf: &[u8], loca: &[u8], long: bool, glyphs: u16) -> Result
         }
         found
     };
-    let simple = |glyph: u16| -> u64 {
-        u64::from(
-            range(glyph)
-                .is_some_and(|data| u16_at(data, 0).is_some_and(|contours| contours & 0x8000 == 0)),
-        )
+    let simple_contours = |glyph: u16| -> Option<usize> {
+        let contours = u16_at(range(glyph)?, 0)?;
+        (contours & 0x8000 == 0).then_some(usize::from(contours))
+    };
+    let points = |glyph: u16| -> Option<u64> {
+        let last = simple_contours(glyph)?.checked_sub(1)?;
+        Some(u64::from(u16_at(range(glyph)?, 10 + 2 * last)?) + 1)
     };
     totals(
         0..glyphs,
-        simple,
+        |glyph| u64::from(simple_contours(glyph).is_some()),
         components,
         MAX_COMPOSITE_LEAVES,
         "a composite glyph",
+        "simple glyphs",
+    )?;
+    totals(
+        0..glyphs,
+        |glyph| 1 + points(glyph).unwrap_or(0),
+        components,
+        MAX_COMPOSITE_POINTS,
+        "a composite glyph",
+        "points",
     )
 }
 
@@ -212,6 +308,7 @@ fn paint_visits(colr: &[u8]) -> Result<(), String> {
         children,
         MAX_PAINT_VISITS,
         "a color glyph's painting",
+        "paints",
     )
 }
 
@@ -230,10 +327,10 @@ mod tests {
             }
         };
         let leaf = |node: u32| u64::from(node == 10);
-        assert!(totals([0_u32], leaf, doubling, 1_024, "x").is_ok());
-        assert!(totals([0_u32], leaf, doubling, 1_023, "x").is_err());
+        assert!(totals([0_u32], leaf, doubling, 1_024, "x", "y").is_ok());
+        assert!(totals([0_u32], leaf, doubling, 1_023, "x", "y").is_err());
         let ring = |node: u32| vec![(node + 1) % 3];
-        let error = totals([0_u32], |_| 1, ring, u64::MAX, "x").expect_err("a ring");
+        let error = totals([0_u32], |_| 1, ring, u64::MAX, "x", "y").expect_err("a ring");
         assert!(error.contains("itself"), "{error}");
     }
 

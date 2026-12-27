@@ -60,7 +60,7 @@ impl Host {
         for face in faces {
             crate::heartbeat::request_step(crate::heartbeat::RequestSide::Compute, "fonts");
             texts
-                .add_font(face.family, face.bytes, face.face_index)
+                .add_checked_font(face)
                 .map_err(|error| HostPipelineError::coded("INVALID_INPUT", error.to_string()))?;
         }
         *self
