@@ -21,6 +21,8 @@ pub use alpha2_host_media::recovery::{
     watch_decode_progress,
 };
 mod encode;
+mod facts;
+pub use facts::{FileFacts, file_facts};
 mod matte_encode;
 mod mux;
 mod partial;
@@ -96,7 +98,7 @@ pub use decode::{
     ALPHA_DECODERS, DecodeStageTimings, DroppedLayer, NativeAudioDecoder, NativeDecoder,
     ProbeResult, SOURCE_DECODERS, SOURCE_SAMPLE_RATES, allow_every_decoder, alpha_decode_codecs,
     alpha_dropped_reason, every_decoder_allowed, probe, software_decode_unsupported,
-    source_decoders, visit_packet_times,
+    source_decoders,
 };
 pub use encode::{EncodeStageTimings, NativeAvEncodeSink, NativeWavEncodeSink};
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
