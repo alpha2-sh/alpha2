@@ -2788,6 +2788,24 @@ fn a_surface_failure_that_loses_the_device_fails_the_export_with_its_fault() {
 }
 
 #[test]
+fn a_surface_failure_that_spares_the_device_reads_its_stream_from_memory() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let import = Arc::new(Refusing::new(SurfaceImportError::Failed {
+        fault: None,
+        message: "vkGetAndroidHardwareBufferPropertiesANDROID failed: \
+                  ERROR_INVALID_EXTERNAL_HANDLE"
+            .into(),
+    }));
+    let memory_opens = Arc::default();
+    let (result, frames) = export_on_gpu(&renderer, &mut refusing_sources(&import, &memory_opens));
+    result.expect("an export whose surfaces cannot be imported");
+    assert_eq!(import.counts(), (1, frames.len()));
+    assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
 fn a_following_need_reads_both_frames_from_memory_after_either_is_refused() {
     let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
         return;

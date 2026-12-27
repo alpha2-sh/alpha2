@@ -4803,7 +4803,9 @@ fn the_memory_frame_path_stays_selectable() {
 
 #[cfg(target_os = "android")]
 #[test]
-fn a_refused_decoder_buffer_is_copied_through_memory_and_counted() {
+fn a_decoder_buffer_that_does_not_import_is_copied_through_memory_and_counted() {
+    use crate::zero_copy::hooks;
+
     if !gpu_frames::renders_surfaces("h264-padded.mp4") {
         return;
     }
@@ -4811,24 +4813,31 @@ fn a_refused_decoder_buffer_is_copied_through_memory_and_counted() {
     let project = std::env::temp_dir().join("refused-import-project.json");
     std::fs::write(&project, gpu_frames::project(320, 180, 15)).expect("project file");
     let project_path = project.to_string_lossy().into_owned();
-    crate::zero_copy::hooks::refuse_imports(1);
-    let (path, report) = try_export(
-        EngineConfig::default(),
-        &project_path,
-        (assets, &[]),
-        &[],
-        "refused-import.mp4",
-    );
-    crate::zero_copy::hooks::refuse_imports(0);
+    for way in ["refused", "failed"] {
+        let set = if way == "refused" {
+            hooks::refuse_imports
+        } else {
+            hooks::fail_imports_without_a_fault
+        };
+        set(1);
+        let (path, report) = try_export(
+            EngineConfig::default(),
+            &project_path,
+            (assets, &[]),
+            &[],
+            &format!("{way}-import.mp4"),
+        );
+        set(0);
+        let report =
+            report.unwrap_or_else(|error| panic!("one {way} buffer failed the export: {error:?}"));
+        check(&path, &report, false);
+        let _ = std::fs::remove_file(path);
+        let fallbacks = report["surfaceFallbacks"].as_u64().expect("fallbacks");
+        let surfaces = report["surfaceFrames"].as_u64().expect("surface frames");
+        assert!(fallbacks >= 1, "{way}: {report}");
+        assert_eq!(surfaces + fallbacks, 15, "{way}: {report}");
+    }
     let _ = std::fs::remove_file(&project);
-    let report =
-        report.unwrap_or_else(|error| panic!("one refused buffer failed the export: {error:?}"));
-    check(&path, &report, false);
-    let _ = std::fs::remove_file(path);
-    let fallbacks = report["surfaceFallbacks"].as_u64().expect("fallbacks");
-    let surfaces = report["surfaceFrames"].as_u64().expect("surface frames");
-    assert!(fallbacks >= 1, "{report}");
-    assert_eq!(surfaces + fallbacks, 15, "{report}");
 }
 
 #[cfg(target_os = "android")]

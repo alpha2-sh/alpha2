@@ -633,6 +633,26 @@ fn prepare_error(source: &SourceId, error: SurfaceImportError) -> ExportError {
     }
 }
 
+fn prepare_or_refuse(
+    renderer: ExportRenderer<'_>,
+    size: RenderSize,
+    color: ColorPolicy,
+    frame: SourceFrame,
+) -> Result<Result<Prepared, String>, SurfaceImportError> {
+    let is_surface = matches!(frame, SourceFrame::Surface(_));
+    match prepare(renderer, size, color, frame) {
+        Ok(prepared) => Ok(Ok(prepared)),
+        Err(
+            SurfaceImportError::Refused(reason)
+            | SurfaceImportError::Failed {
+                fault: None,
+                message: reason,
+            },
+        ) if is_surface => Ok(Err(reason)),
+        Err(error) => Err(error),
+    }
+}
+
 fn read_from_memory(
     sources: &mut dyn SourceFrames,
     need: &FrameNeed,
@@ -659,15 +679,15 @@ fn prepare_or_read(
     need: &FrameNeed,
     at: (u64, &CancelToken),
 ) -> Result<(Prepared, bool), ExportError> {
-    match prepare(renderer, size, color, frame) {
+    let failed = |error| prepare_error(&need.source_id, error);
+    match prepare_or_refuse(renderer, size, color, frame).map_err(failed)? {
         Ok(prepared) => Ok((prepared, false)),
-        Err(SurfaceImportError::Refused(reason)) => {
+        Err(reason) => {
             let frame = read_from_memory(sources, need, at, reason)?;
             prepare(renderer, size, color, frame)
                 .map(|prepared| (prepared, true))
-                .map_err(|error| prepare_error(&need.source_id, error))
+                .map_err(failed)
         }
-        Err(error) => Err(prepare_error(&need.source_id, error)),
     }
 }
 
@@ -957,19 +977,19 @@ fn fill(
             at: after.pts().ticks(),
         };
         if !store.share(times.at, &key, Some(times)).map_err(over)? {
-            let prepared = match prepare(renderer, size, color, after) {
-                Ok(prepared) => prepared,
-                Err(SurfaceImportError::Refused(reason)) => {
-                    read_from_memory(sources, need, (index, cancel), reason)?;
-                    let after = sources
-                        .following(need, index, cancel)
-                        .map_err(failed)?
-                        .ok_or_else(|| failed("the frame after is gone from memory".into()))?;
-                    prepare(renderer, size, color, after)
-                        .map_err(|error| prepare_error(&need.source_id, error))?
-                }
-                Err(error) => return Err(prepare_error(&need.source_id, error)),
-            };
+            let unprepared = |error| prepare_error(&need.source_id, error);
+            let prepared =
+                match prepare_or_refuse(renderer, size, color, after).map_err(unprepared)? {
+                    Ok(prepared) => prepared,
+                    Err(reason) => {
+                        read_from_memory(sources, need, (index, cancel), reason)?;
+                        let after = sources
+                            .following(need, index, cancel)
+                            .map_err(failed)?
+                            .ok_or_else(|| failed("the frame after is gone from memory".into()))?;
+                        prepare(renderer, size, color, after).map_err(unprepared)?
+                    }
+                };
             store.insert_following(key, prepared, times).map_err(over)?;
         }
     }
