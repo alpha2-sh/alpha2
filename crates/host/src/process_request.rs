@@ -880,16 +880,10 @@ mod tests {
     use alpha2_native::NativeAudioDecoder;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn scratch_dir(name: &str) -> PathBuf {
+    fn scratch_dir(name: &str) -> alpha2_test_support::ScratchDir {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "alpha2-process-req-{name}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        alpha2_test_support::scratch_dir(&format!("process-req-{name}-{id}"))
     }
 
     fn two_audio_descriptor() -> Descriptor {
@@ -980,7 +974,6 @@ mod tests {
         assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
         assert!(!second.exists());
         assert_eq!(partial_files(&dir).len(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1043,7 +1036,6 @@ mod tests {
         assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
         assert!(!second.exists());
         assert_eq!(partial_files(&dir).len(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1115,7 +1107,6 @@ mod tests {
             "no .a2partial file should remain: {:?}",
             partial_files(&dir)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1165,7 +1156,6 @@ mod tests {
         assert_eq!(samples.len(), 544);
         assert!(samples[..480].iter().all(|&s| s == 0.0));
         assert!(samples[480..].iter().all(|&s| (s - 0.5).abs() < 1e-6));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1195,7 +1185,6 @@ mod tests {
             .map_err(|message| sinks.take_error(message))
             .expect_err("cancelled write");
         drop(sinks);
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(error.code, "CANCELLED", "{error:?}");
     }
 }

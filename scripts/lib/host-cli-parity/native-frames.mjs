@@ -26,15 +26,22 @@ import {
   shapesAssets,
   shapesProjectPath,
 } from "./fixtures.mjs";
-import { run, runSubcheck } from "./processes.mjs";
+import { run } from "./processes.mjs";
 
-export async function nativeFrames(scratch, cliOutput) {
+/**
+ * @param {import("./processes.mjs").ParityChecks} checks
+ * @param {string} scratch
+ * @param {string} cliOutput
+ */
+export async function nativeFrames(checks, scratch, cliOutput) {
   const nativeFrame = join(scratch, "native.png");
-  await runSubcheck("native-frame-render", () =>
-    run(mediaExecutable, ["render", cliOutput, nativeFrame]),
+  await checks.run(
+    "native-frame-render",
+    () => run(mediaExecutable, ["render", cliOutput, nativeFrame]),
+    ["native-pipelined-sync"],
   );
   const complexFrames = join(scratch, "complex-pipelined.y4m");
-  await runSubcheck("native-frames-complex", () =>
+  await checks.run("native-frames-complex", () =>
     run(
       executable,
       [
@@ -59,7 +66,7 @@ export async function nativeFrames(scratch, cliOutput) {
     ),
   );
   const shapesFrames = join(scratch, "shapes.y4m");
-  await runSubcheck("native-frames-shapes", () =>
+  await checks.run("native-frames-shapes", () =>
     run(
       executable,
       [
@@ -81,7 +88,7 @@ export async function nativeFrames(scratch, cliOutput) {
     ),
   );
   const layoutFrames = join(scratch, "layout.y4m");
-  await runSubcheck("native-frames-layout", () =>
+  await checks.run("native-frames-layout", () =>
     run(
       executable,
       [
@@ -105,7 +112,7 @@ export async function nativeFrames(scratch, cliOutput) {
     ),
   );
   const effectsFrames = join(scratch, "effects.y4m");
-  await runSubcheck("native-frames-effects", () =>
+  await checks.run("native-frames-effects", () =>
     run(
       executable,
       [
@@ -130,71 +137,75 @@ export async function nativeFrames(scratch, cliOutput) {
       { ALPHA2_EXPORT_FRAMES_Y4M: effectsFrames },
     ),
   );
-  await runSubcheck("native-frames-pipelined-sync", async () => {
-    // Without the video's own clip, the video is read only through the composition source.
-    const complexProject = JSON.parse(
-      await readFile(complexProjectPath, "utf8"),
-    );
-    const nestedProject = structuredClone(complexProject);
-    for (const track of nestedProject.timeline.tracks) {
-      track.clips = track.clips.filter((clip) => clip.id !== "video-clip");
-      track.transitions = (track.transitions ?? []).filter(
-        (transition) =>
-          transition.from_clip !== "video-clip" &&
-          transition.to_clip !== "video-clip",
+  await checks.run(
+    "native-frames-pipelined-sync",
+    async () => {
+      // Without the video's own clip, the video is read only through the composition source.
+      const complexProject = JSON.parse(
+        await readFile(complexProjectPath, "utf8"),
       );
-    }
-    const nestedProjectPath = join(scratch, "nested-project.json");
-    await writeFile(nestedProjectPath, JSON.stringify(nestedProject));
-    for (const [name, project, prebuiltPipelined] of [
-      ["complex", complexProjectPath, complexFrames],
-      ["nested", nestedProjectPath, null],
-    ]) {
-      const frames = {};
-      for (const [mode, pipeline] of [
-        ["pipelined", "on"],
-        ["synchronous", "off"],
-      ]) {
-        if (mode === "pipelined" && prebuiltPipelined !== null) {
-          frames[mode] = prebuiltPipelined;
-          continue;
-        }
-        frames[mode] = join(scratch, `${name}-${mode}.y4m`);
-        await run(
-          executable,
-          [
-            "export",
-            "--project",
-            project,
-            ...Object.entries(complexAssets).flatMap(([id, path]) => [
-              "--asset",
-              `${id}=${path}`,
-            ]),
-            "--out",
-            join(scratch, `${name}-${mode}.mp4`),
-            "--video-codec",
-            "mpeg4-part2",
-            ...PINNED_RATE_ARGUMENTS,
-            "--no-audio",
-          ],
-          {
-            ALPHA2_EXPORT_FRAMES_Y4M: frames[mode],
-            ALPHA2_EXPORT_PIPELINE: pipeline,
-          },
+      const nestedProject = structuredClone(complexProject);
+      for (const track of nestedProject.timeline.tracks) {
+        track.clips = track.clips.filter((clip) => clip.id !== "video-clip");
+        track.transitions = (track.transitions ?? []).filter(
+          (transition) =>
+            transition.from_clip !== "video-clip" &&
+            transition.to_clip !== "video-clip",
         );
       }
-      assert.deepEqual(
-        await readFile(frames.synchronous),
-        await readFile(frames.pipelined),
-        `${name}: pipelined and synchronous frames must be identical`,
+      const nestedProjectPath = join(scratch, "nested-project.json");
+      await writeFile(nestedProjectPath, JSON.stringify(nestedProject));
+      for (const [name, project, prebuiltPipelined] of [
+        ["complex", complexProjectPath, complexFrames],
+        ["nested", nestedProjectPath, null],
+      ]) {
+        const frames = {};
+        for (const [mode, pipeline] of [
+          ["pipelined", "on"],
+          ["synchronous", "off"],
+        ]) {
+          if (mode === "pipelined" && prebuiltPipelined !== null) {
+            frames[mode] = prebuiltPipelined;
+            continue;
+          }
+          frames[mode] = join(scratch, `${name}-${mode}.y4m`);
+          await run(
+            executable,
+            [
+              "export",
+              "--project",
+              project,
+              ...Object.entries(complexAssets).flatMap(([id, path]) => [
+                "--asset",
+                `${id}=${path}`,
+              ]),
+              "--out",
+              join(scratch, `${name}-${mode}.mp4`),
+              "--video-codec",
+              "mpeg4-part2",
+              ...PINNED_RATE_ARGUMENTS,
+              "--no-audio",
+            ],
+            {
+              ALPHA2_EXPORT_FRAMES_Y4M: frames[mode],
+              ALPHA2_EXPORT_PIPELINE: pipeline,
+            },
+          );
+        }
+        assert.deepEqual(
+          await readFile(frames.synchronous),
+          await readFile(frames.pipelined),
+          `${name}: pipelined and synchronous frames must be identical`,
+        );
+      }
+      console.log(
+        "verified identical pipelined/synchronous frames for the complex project and media read only through a composition source",
       );
-    }
-    console.log(
-      "verified identical pipelined/synchronous frames for the complex project and media read only through a composition source",
-    );
-  });
+    },
+    ["native-frames-complex"],
+  );
   const hdrFrames = join(scratch, "hdr.y4m");
-  await runSubcheck("native-frames-hdr", () =>
+  await checks.run("native-frames-hdr", () =>
     run(
       executable,
       [
@@ -216,7 +227,7 @@ export async function nativeFrames(scratch, cliOutput) {
     ),
   );
   const orientationFrames = join(scratch, "orientation.y4m");
-  await runSubcheck("native-frames-orientation", () =>
+  await checks.run("native-frames-orientation", () =>
     run(
       executable,
       [
@@ -241,7 +252,7 @@ export async function nativeFrames(scratch, cliOutput) {
     ),
   );
   const extensionFrames = join(scratch, "extensions.y4m");
-  await runSubcheck("native-frames-extensions", () =>
+  await checks.run("native-frames-extensions", () =>
     run(
       executable,
       [

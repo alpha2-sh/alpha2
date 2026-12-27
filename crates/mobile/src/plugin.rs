@@ -623,11 +623,8 @@ impl Alpha2 {
 mod tests {
     use super::*;
 
-    fn scratch_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("alpha2-mobile-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
-        dir
+    fn scratch_dir(name: &str) -> alpha2_test_support::ScratchDir {
+        alpha2_test_support::scratch_dir(&format!("mobile-{name}"))
     }
 
     fn corpus_manifest(name: &str) -> serde_json::Value {
@@ -658,7 +655,6 @@ mod tests {
         };
         let labelled = load("about-and-output-labels");
         let plain = load("complete");
-        let _ = std::fs::remove_dir_all(&dir);
         let about: serde_json::Value =
             serde_json::from_str(&labelled.about_json().expect("about")).expect("json");
         assert_eq!(about["name"], "Silence");
@@ -782,8 +778,6 @@ mod tests {
                 codes::FETCH_FAILED
             );
         }
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]
@@ -838,9 +832,6 @@ mod tests {
                 codes::FETCH_FAILED
             );
         }
-        let _ = std::fs::remove_dir_all(&manifest_dir);
-        let _ = std::fs::remove_dir_all(&native_dir);
-        let _ = std::fs::remove_dir_all(&outside);
     }
 
     fn stub_table() -> PluginV1 {
@@ -955,9 +946,6 @@ mod tests {
             native_url.as_deref(),
             Some("aarch64-linux-android/libalpha2_plugin_demo.so")
         );
-
-        let _ = std::fs::remove_dir_all(&manifest_dir);
-        let _ = std::fs::remove_dir_all(&native_dir);
     }
 
     #[test]
@@ -1035,8 +1023,6 @@ mod tests {
         assert_eq!(policy.gpu_policy, GpuPolicy::Off);
         assert_eq!(policy.gpu.get(), GpuEnvironment::unavailable());
         assert_eq!(native_url, None);
-
-        let _ = std::fs::remove_dir_all(&manifest_dir);
     }
 
     #[test]
@@ -1119,8 +1105,6 @@ mod tests {
             .err()
             .expect("extractor refused by process_plugin");
         assert_eq!(process_err.code(), codes::LOAD_FAILED);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1136,7 +1120,6 @@ mod tests {
             HashMap::new(),
         )
         .expect("wasm plugin loads");
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert!(plugin.policy.force_wasm);
         assert!(!plugin.policy.gpu.get().allowed);
@@ -1213,7 +1196,6 @@ mod tests {
             HashMap::new(),
         );
         let _ = StaticPluginRegistry::global().unregister(ID, TARGET);
-        let _ = std::fs::remove_dir_all(&dir);
 
         let bundled = bundled.expect("registered staticlib selects native");
         assert_eq!(
@@ -1281,7 +1263,6 @@ mod tests {
             },
         );
         let _ = StaticPluginRegistry::global().unregister(ID, TARGET);
-        let _ = std::fs::remove_dir_all(&dir);
 
         let bundled = bundled.expect("registered staticlib loads");
         assert_eq!(calls.load(Ordering::SeqCst), 0);

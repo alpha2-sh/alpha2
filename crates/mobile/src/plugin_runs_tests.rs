@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use alpha2_test_support::{Capability, skip};
+use alpha2_test_support::{Capability, ScratchDir, scratch_dir, skip};
 use alpha2_time::TICKS_PER_SECOND;
 use serde_json::{Value, json};
 
@@ -58,7 +58,7 @@ fn at(seconds: f64) -> i64 {
 struct Packed {
     manifest: PathBuf,
     sha256: String,
-    made_here: Option<PathBuf>,
+    _made_here: Option<ScratchDir>,
 }
 
 fn packed(name: &str) -> Option<Packed> {
@@ -71,7 +71,7 @@ fn packed(name: &str) -> Option<Packed> {
             Ok(bytes) => Some(Packed {
                 sha256: alpha2_host_plugins::sha256_hex(&bytes),
                 manifest,
-                made_here: None,
+                _made_here: None,
             }),
             Err(error) => {
                 skip!(Capability::PackedPlugins, "{}: {error}", manifest.display());
@@ -83,10 +83,7 @@ fn packed(name: &str) -> Option<Packed> {
         skip!(Capability::PackedPlugins, "{PLUGINS_DIR} is not set");
         return None;
     }
-    let dir = std::env::temp_dir().join(format!(
-        "alpha2-mobile-plugin-run-{name}-{}",
-        std::process::id()
-    ));
+    let dir = scratch_dir(&format!("mobile-plugin-run-{name}"));
     let (manifest, sha256) = alpha2_test_support::extract::pack_plugin(
         &tests_dir().join(".."),
         &dir,
@@ -95,7 +92,7 @@ fn packed(name: &str) -> Option<Packed> {
     Some(Packed {
         manifest,
         sha256,
-        made_here: Some(dir),
+        _made_here: Some(dir),
     })
 }
 
@@ -137,9 +134,6 @@ fn run(
         "{name}: {:.2} s for a minute of timeline",
         started.elapsed().as_secs_f64()
     );
-    if let Some(dir) = packed.made_here {
-        let _ = std::fs::remove_dir_all(dir);
-    }
     Some(serde_json::from_str(&sets.expect("the run ends with data")).expect("json"))
 }
 
@@ -323,10 +317,8 @@ fn click_track() -> Vec<i16> {
 #[test]
 #[ignore = "a minute of CPU timeline; run in release with --ignored"]
 fn the_beats_plugin_over_a_minute_of_clicks_gives_the_desktop_data() {
-    let wav = std::env::temp_dir().join(format!(
-        "alpha2-plugin-run-clicks-{}.wav",
-        std::process::id()
-    ));
+    let dir = scratch_dir("plugin-run-clicks");
+    let wav = dir.join("clicks.wav");
     write_wav(&wav, AUDIO_RATE, &click_track());
     let project = project(
         json!([{ "id": "a", "kind": "audio", "locator": "clicks.wav" }]),
@@ -341,7 +333,6 @@ fn the_beats_plugin_over_a_minute_of_clicks_gives_the_desktop_data() {
         json!({}),
     );
     let sets = run("beats", &project, assets, &request);
-    let _ = std::fs::remove_file(&wav);
     let Some(sets) = sets else { return };
     check("beats", &sets, BEATS);
 }
@@ -475,14 +466,8 @@ mod derived_media_fixture_tests {
     use crate::process::{MATTE_COLOR, ProcessHandle, ProcessProgress, ProcessProgressEvent};
     use crate::{Alpha2Error, ExportOutcome, ProcessRequest, ProgressFailure};
 
-    fn fixture_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "alpha2-mobile-fixture-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
-        dir
+    fn fixture_dir(name: &str) -> ScratchDir {
+        scratch_dir(&format!("mobile-fixture-{name}"))
     }
 
     fn settled_process(handle: Arc<ProcessHandle>, seconds: u64) -> Result<String, Alpha2Error> {
@@ -671,7 +656,6 @@ mod derived_media_fixture_tests {
         assert_eq!(sets_b[0]["words"][0]["text"], "b:lazy-mode-payload-b");
 
         let _ = std::fs::write(&first_resource, &first_bytes);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn audio_gain_request(proj: &Value, input_wav: &Path, output_wav: &Path) -> ProcessRequest {
@@ -821,8 +805,6 @@ mod derived_media_fixture_tests {
             &output_wav,
             &manifest_sha,
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn verify_overwrite_and_collision(
@@ -1003,7 +985,6 @@ mod derived_media_fixture_tests {
         assert_eq!(result["madeBy"]["plugin"]["manifest_sha256"], manifest_sha);
 
         verify_matte_mp4(&matte_mp4, &state);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1082,6 +1063,5 @@ mod derived_media_fixture_tests {
         let result: Value =
             serde_json::from_str(&settled_process(handle, 120).expect("finishes")).expect("json");
         assert_eq!(result["outputs"]["matte"]["frames"], 3);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

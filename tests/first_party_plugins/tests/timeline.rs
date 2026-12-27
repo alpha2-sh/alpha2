@@ -1,7 +1,7 @@
 //! The packed beats and silence plugins find in a timeline what they find in a file of its mix.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use alpha2_engine::EngineProject;
 use alpha2_engine::extract::{
@@ -261,13 +261,6 @@ impl Run<'_> {
     }
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("alpha2-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path).expect("scratch directory");
-    path
-}
-
 fn values(sets: &[DataSet]) -> Vec<&DataValues> {
     sets.iter().map(|set| &set.values).collect()
 }
@@ -276,7 +269,7 @@ fn values(sets: &[DataSet]) -> Vec<&DataValues> {
 fn silence_finds_in_a_timeline_of_two_clips_what_it_finds_in_its_rendered_wav() {
     let speech = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../plugins/first-party/silence/tests/fixtures/speech.wav");
-    let scratch = scratch("silence-timeline");
+    let scratch = alpha2_test_support::scratch_dir("silence-timeline");
     let project = source_a_in_two_clips_beside_source_mix(&[
         Placed {
             source_second: 0,
@@ -310,7 +303,6 @@ fn silence_finds_in_a_timeline_of_two_clips_what_it_finds_in_its_rendered_wav() 
             && silence.end.ticks() >= 5 * SECOND - SECOND / 4
     });
     assert!(between_the_clips, "{silences:?}");
-    let _ = std::fs::remove_dir_all(scratch);
 }
 
 #[test]
@@ -318,7 +310,7 @@ fn beats_finds_in_a_timeline_of_two_clips_what_it_finds_in_its_rendered_wav() {
     const CLICK_RATE: u32 = 22_050;
     const TRACK_SECONDS: usize = 16;
     const CLICK_SAMPLES: usize = 441;
-    let scratch = scratch("beats-timeline");
+    let scratch = alpha2_test_support::scratch_dir("beats-timeline");
     let mut clicks = vec![0_i16; TRACK_SECONDS * CLICK_RATE as usize];
     for first in
         (CLICK_RATE as usize / 2..clicks.len() - CLICK_SAMPLES).step_by(CLICK_RATE as usize / 2)
@@ -373,5 +365,4 @@ fn beats_finds_in_a_timeline_of_two_clips_what_it_finds_in_its_rendered_wav() {
     });
     assert!(onsets >= 16, "{onsets} onsets");
     assert!(envelope > 100, "{envelope} envelope samples");
-    let _ = std::fs::remove_dir_all(scratch);
 }

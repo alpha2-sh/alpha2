@@ -12,6 +12,7 @@ import { openParityServer } from "./lib/host-cli-parity/browser-server.mjs";
 import { projectPath } from "./lib/host-cli-parity/fixtures.mjs";
 import { nativeFrames } from "./lib/host-cli-parity/native-frames.mjs";
 import { nativeOutputChecks } from "./lib/host-cli-parity/native-outputs.mjs";
+import { parityChecks } from "./lib/host-cli-parity/processes.mjs";
 import { pythonClientCheck } from "./lib/host-cli-parity/python-client.mjs";
 
 async function main() {
@@ -31,6 +32,7 @@ async function main() {
   let session = null;
   const scratch = await mkdtemp(join(tmpdir(), "alpha2-host-parity-"));
   const project = JSON.parse(await readFile(projectPath, "utf8"));
+  const checks = parityChecks();
   let pythonChecked;
   try {
     if (browser !== null && parityServer !== null) {
@@ -40,7 +42,7 @@ async function main() {
         process.stdout.write(
           `FAIL browser could not start: ${error.message}\n`,
         );
-        process.exit(1);
+        throw error;
       }
       await probeRun("host-parity", browser, {
         engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js",
@@ -48,11 +50,14 @@ async function main() {
         url: parityServer.probeUrl,
       });
     }
-    const cliOutput = await nativeOutputChecks(scratch, project);
-    pythonChecked = await pythonClientCheck(scratch, cliOutput);
-    const frames = await nativeFrames(scratch, cliOutput);
+    const cliOutput = await nativeOutputChecks(checks, scratch, project);
+    pythonChecked = await pythonClientCheck(checks, scratch, cliOutput);
+    const frames = await nativeFrames(checks, scratch, cliOutput);
     if (browser !== null && parityServer !== null && session !== null) {
-      await browserChecks(browser, frames, { session, server: parityServer });
+      await browserChecks(checks, browser, frames, {
+        session,
+        server: parityServer,
+      });
     }
   } finally {
     await session?.close();
@@ -68,6 +73,10 @@ async function main() {
       "browser parity (golden, complex, shapes, effects, HDR, extensions, orientation, sink); only the native checks ran",
       "host-cli-parity",
     );
+  if (checks.failed.length > 0) {
+    process.stderr.write(`failed parity cases: ${checks.failed.join(", ")}\n`);
+    process.exitCode = 1;
+  }
 }
 
 await main();

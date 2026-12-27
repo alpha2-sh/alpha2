@@ -10,7 +10,7 @@ import {
   parityPages,
 } from "./host-cli-parity/browser-server.mjs";
 import { hostBinaries, hostProfile } from "./host-cli-parity/fixtures.mjs";
-import { runSubcheck } from "./host-cli-parity/processes.mjs";
+import { parityChecks } from "./host-cli-parity/processes.mjs";
 import { parseTestLog } from "./test-report.mjs";
 
 test("hostProfile and hostBinaries honor --release, ALPHA2_HOST_PROFILE and binary overrides", () => {
@@ -108,22 +108,17 @@ test("openParityServer serves probe, all nine parity pages and per-page routed f
   }
 });
 
-test("runSubcheck emits timed ok and FAIL lines that parseTestLog records", async () => {
+/** @param {(checks: ReturnType<typeof parityChecks>) => Promise<void>} cases */
+async function outputOf(cases) {
   const output = [];
+  const checks = parityChecks();
   const originalWrite = process.stdout.write.bind(process.stdout);
   process.stdout.write = (chunk) => {
     output.push(String(chunk));
     return true;
   };
   try {
-    const value = await runSubcheck("browser-parity", async () => 42);
-    assert.equal(value, 42);
-    await assert.rejects(
-      runSubcheck("browser-complex", async () => {
-        throw new Error("pixel mismatch\nmore details");
-      }),
-      /pixel mismatch/,
-    );
+    await cases(checks);
   } finally {
     process.stdout.write = originalWrite;
   }
@@ -131,11 +126,57 @@ test("runSubcheck emits timed ok and FAIL lines that parseTestLog records", asyn
     lane: "host",
     step: "parity",
   });
-  assert.equal(records.length, 2);
-  assert.equal(records[0].test, "browser-parity");
-  assert.equal(records[0].outcome, "passed");
-  assert.equal(typeof records[0].seconds, "number");
-  assert.equal(records[1].test, "browser-complex");
-  assert.equal(records[1].outcome, "failed");
-  assert.equal(typeof records[1].seconds, "number");
+  return { failed: checks.failed, output: output.join(""), records };
+}
+
+test("a failed parity case holds back only the cases that read its output", async () => {
+  const ran = [];
+  const { failed, output, records } = await outputOf(async (checks) => {
+    await checks.run("native-frames-complex", async () => {
+      throw new Error("pixel mismatch");
+    });
+    await checks.run("browser-complex", async () => ran.push("reader"), [
+      "native-frames-complex",
+    ]);
+    await checks.run("after-the-reader", async () => ran.push("reader"), [
+      "browser-complex",
+    ]);
+    await checks.run("browser-sink", async () => ran.push("other"));
+  });
+  assert.deepEqual(ran, ["other"]);
+  assert.deepEqual(failed, ["native-frames-complex"]);
+  assert.match(output, /^FAIL native-frames-complex: pixel mismatch \(/m);
+  assert.match(
+    output,
+    /^skip browser-complex: needs native-frames-complex \(/m,
+  );
+  assert.deepEqual(
+    records.map(({ test: name, outcome }) => [name, outcome]),
+    [
+      ["native-frames-complex", "failed"],
+      ["browser-complex", "skipped"],
+      ["after-the-reader", "skipped"],
+      ["browser-sink", "passed"],
+    ],
+  );
+  for (const { seconds } of records) assert.equal(typeof seconds, "number");
+});
+
+test("passing parity cases run in order and leave nothing failed", async () => {
+  const { failed, records } = await outputOf(async (checks) => {
+    await checks.run("native-frame-render", async () => {});
+    await checks.run("browser-parity", async () => {}, ["native-frame-render"]);
+  });
+  assert.deepEqual(failed, []);
+  assert.deepEqual(
+    records.map(({ outcome }) => outcome),
+    ["passed", "passed"],
+  );
+});
+
+test("a parity case cannot need one that has not run", async () => {
+  await assert.rejects(
+    parityChecks().run("browser-hdr", async () => {}, ["native-frames-hrd"]),
+    /browser-hdr needs native-frames-hrd, which has not run/,
+  );
 });

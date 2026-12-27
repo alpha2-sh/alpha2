@@ -67,9 +67,7 @@
   "devDependencies": {
     "alpha2": "0.14.0",
     "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "@types/react": "19.3.0",
-    "@types/react-dom": "19.3.0"
+    "@types/react": "19.3.0"
   },
   "dependencies": {
     "mediabunny": "1.56.2"
