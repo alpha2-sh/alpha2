@@ -120,6 +120,7 @@ pub(super) fn capability(metal: &SharedMetalContext) -> Result<HardwareEncodeCap
     bounded_kept_probe(
         &PROBE,
         ENCODER,
+        &metal.gpu().capabilities().adapter_name,
         alpha2_native_gpu::metal_wait_timeout(),
         move || {
             let mark = alpha2_ffmpeg_bridge::log_mark();

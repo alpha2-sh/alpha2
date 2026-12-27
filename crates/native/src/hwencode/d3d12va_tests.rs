@@ -1074,3 +1074,75 @@ fn hung_test_encode_child() {
     );
     assert_eq!(second, first);
 }
+
+static RUNNER_CALLS: [std::sync::atomic::AtomicUsize; 2] = [
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+];
+
+fn runner_that_fails_once(
+    _: &SharedD3D12Context,
+    codec: NativeVideoCodec,
+) -> Result<D3D12EncodeProbe, String> {
+    let (index, failure, units) = match codec {
+        NativeVideoCodec::H264 => (
+            0,
+            "the D3D12VA test encode did not start: The paging file is too small for this \
+             operation to complete. (os error 1455)",
+            &[7, 8, 5][..],
+        ),
+        _ => (
+            1,
+            "the D3D12VA test encode failed: 0x8007000E",
+            &[32, 33, 34, 19][..],
+        ),
+    };
+    match RUNNER_CALLS[index].fetch_add(1, Ordering::SeqCst) {
+        0 => Err(failure.to_owned()),
+        _ => Ok(probe(codec, units)),
+    }
+}
+
+#[test]
+fn a_test_encode_that_did_not_start_is_asked_again() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            "hwencode::d3d12va::tests::unstarted_test_encode_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "the child test failed or did not run ({}):\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "run by a_test_encode_that_did_not_start_is_asked_again"]
+fn unstarted_test_encode_child() {
+    let Some(shared) = any_device() else {
+        return;
+    };
+    assert!(
+        set_d3d12va_test_encode_runner(runner_that_fails_once).is_ok(),
+        "another runner is installed"
+    );
+    for (index, codec, what) in [
+        (1, NativeVideoCodec::Hevc, "a busy device"),
+        (0, NativeVideoCodec::H264, "a child that did not start"),
+    ] {
+        let encoder = Encoder::for_codec(codec).expect("encoder");
+        let first = test_encode(&shared, encoder);
+        let second = test_encode(&shared, encoder);
+        assert!(first.is_err(), "{what}: {first:?}");
+        assert_eq!(second, Ok(()), "{what}");
+        assert_eq!(RUNNER_CALLS[index].load(Ordering::SeqCst), 2, "{what}");
+    }
+}
