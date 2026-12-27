@@ -555,10 +555,10 @@ impl Alpha2 {
         self.paused.set(false);
     }
 
-    /// Halves the decoded frames running work keeps, evicting at its next frame, and lets go of
-    /// the renderer stills and frames keep between calls; call on a system memory warning
-    /// (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android). Work started later sizes
-    /// itself from the memory free then.
+    /// Halves the decoded frames and finished pictures running work keeps, evicting at its next
+    /// frame, and lets go of the renderer stills and frames keep between calls; call on a system
+    /// memory warning (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android). Work started
+    /// later sizes itself from the memory free then.
     pub fn memory_warning(&self) {
         self.kept.discard();
         let mut budgets = self

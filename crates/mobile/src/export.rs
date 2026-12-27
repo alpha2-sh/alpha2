@@ -557,6 +557,13 @@ fn attempt(
         ExportError::Encode(error) => encode(error),
         error => Failure::Other(export_error_to_alpha2(error)),
     })?;
+    #[cfg(test)]
+    if let Drawing::Gpu(renderer, _) = &drawing {
+        hooks::PASSES
+            .lock()
+            .expect("lock")
+            .insert(output.clone(), renderer.diagnostics().graph_passes);
+    }
     let decode_diagnostics = layer_diagnostics(sources.dropped_layers());
     let decoder_handovers = sources.handovers();
     drop(sources);
@@ -614,9 +621,13 @@ const fn withheld_targets() -> bool {
 
 #[cfg(test)]
 pub(crate) mod hooks {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
 
     pub(crate) static WITHHOLD_TARGETS: AtomicBool = AtomicBool::new(false);
+    pub(crate) static PASSES: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 }
 
 pub(crate) fn export_error_to_alpha2(error: ExportError) -> Alpha2Error {
@@ -1578,6 +1589,85 @@ mod tests {
             return None;
         }
         Some(drawn)
+    }
+
+    fn passes_of_a_held_picture(
+        name: &str,
+        (width, height): (u32, u32),
+        frames: i64,
+        blurred: bool,
+    ) -> Option<(u64, std::time::Duration)> {
+        let end = frames * alpha2_time::TICKS_PER_SECOND / 30;
+        let constant = |value: serde_json::Value| json!({"mode": "constant", "value": value});
+        let radius = constant(json!({"type": "float", "value": 0.05}));
+        let mut clip = json!({"id": "c", "source_id": "s",
+            "timeline_range": {"start": 0, "end": end}, "source_range": {"start": 0, "end": end}});
+        if blurred {
+            clip["composition"] = json!({"id": "blur"});
+        }
+        let project = json!({
+            "schema_version": 1, "id": "held", "name": "Held",
+            "settings": {"width": width, "height": height,
+                         "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [{"id": "s", "kind": "generated", "generator": {"type": "shapes", "items": [
+                {"type": "rectangle", "center": constant(json!({"x": 0.5, "y": 0.5})),
+                 "size": constant(json!({"x": 0.4, "y": 0.4}))},
+                {"type": "fill", "paint": constant(json!("#ffffff"))}]}}],
+            "compositions": [{"id": "blur", "output": "e", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "e", "op": {"type": "effect", "input": "clip", "effect": {
+                    "id": "alpha2.effect.gaussian-blur", "version": 1,
+                    "params": {"radius": radius}}}}]}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [clip]}]}
+        });
+        let output =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-{name}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+        let started = std::time::Instant::now();
+        let outcome = run_on(
+            &Arc::new(Encoders::default()),
+            crate::ExportRequest {
+                project_json: project.to_string(),
+                output_path: output.to_string_lossy().into_owned(),
+                video_codec: Some("h264".into()),
+                include_audio: false,
+                ..crate::ExportRequest::default()
+            },
+            crate::RendererMode::Gpu,
+        );
+        let took = started.elapsed();
+        let _ = std::fs::remove_file(&output);
+        on_a_gpu((outcome, true))?.0.expect("export");
+        let passes = hooks::PASSES.lock().expect("lock").remove(&output);
+        Some((passes.expect("drawn by the GPU"), took))
+    }
+
+    #[test]
+    fn a_held_blurred_picture_is_drawn_once() {
+        let passes = |frames| passes_of_a_held_picture("held", (320, 180), frames, true);
+        let (Some((one, _)), Some((ten, _))) = (passes(1), passes(10)) else {
+            return;
+        };
+        assert!(ten <= one + 9, "{one} passes for one frame, {ten} for ten");
+    }
+
+    #[test]
+    #[ignore = "a measurement"]
+    fn the_cost_of_a_held_blurred_picture() {
+        let frame = |blurred| {
+            let took = |frames| {
+                passes_of_a_held_picture("cost", (1920, 1080), frames, blurred)
+                    .expect("a GPU")
+                    .1
+            };
+            took(2);
+            (took(91).saturating_sub(took(1))).as_secs_f64() * 1_000.0 / 90.0
+        };
+        println!(
+            "ms a frame: {:.2} blurred, {:.2} not",
+            frame(true),
+            frame(false)
+        );
     }
 
     #[test]

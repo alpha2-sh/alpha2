@@ -10,6 +10,7 @@ use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 use alpha2_engine::{ExportTextureStep, Exporter, FrameProvider, FramesWithText, QualityProfile};
+use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
 use alpha2_native::{ExistingOutput, OutputTarget};
@@ -22,7 +23,7 @@ use crate::decode::{DecodeScheduler, DecodeWorker};
 use crate::encode::PipelineFailure;
 use crate::error::HostPipelineError;
 use crate::export_decode::ExportDecodePlan;
-use crate::host::{Host, result_cache_budget, written_path};
+use crate::host::{Host, written_path};
 use crate::metrics::ExportMetrics;
 use crate::protocol::EffectRequest;
 use crate::protocol::StillEntry;
@@ -65,7 +66,7 @@ impl Host {
                 .map_err(HostPipelineError::from_error)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.reserve_result_cache(result_cache_budget(
+        self.reserve_result_cache(result_cache_bytes(
             size,
             self.renderer.intermediate_format(),
         ));

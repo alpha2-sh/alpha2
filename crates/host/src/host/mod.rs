@@ -18,9 +18,9 @@ use alpha2_native_gpu::SharedMetalContext;
 use alpha2_native_gpu::SharedVulkanContext;
 use alpha2_render::Renderer;
 
+pub(crate) use cache::hold_host_binary;
 #[cfg(test)]
 pub(crate) use cache::{INJECT_UNREADABLE_BINARY, add_adapter_identity};
-pub(crate) use cache::{hold_host_binary, result_cache_budget};
 #[cfg(test)]
 pub use conform::PANIC_IN_CONFORM;
 pub use conform::{conform_hardware, conform_media};

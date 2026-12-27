@@ -230,6 +230,7 @@ fn frame_at(
         .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
     let needs = needs.first().map_or(&[][..], |frame| &frame.needs[..]);
     cache.follow(budget, sources.held_bytes());
+    drawing.as_export().keep_pictures(budget, size);
     cache
         .fill(
             drawing.as_export(),

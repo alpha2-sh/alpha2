@@ -2019,6 +2019,7 @@ impl State {
             &session.budget,
             alpha2_host_pipeline::export::SourceFrames::held_bytes(&self.sources),
         );
+        ExportRenderer::Gpu(&output.renderer).keep_pictures(&session.budget, size);
         cache.keep_passed(passed_share(
             self.run.as_ref().map(|run| run.options),
             self.sought_back,
