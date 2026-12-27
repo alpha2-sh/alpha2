@@ -74,6 +74,7 @@ mod outputs;
 mod paths;
 mod plugins;
 mod providers;
+mod readback_failure;
 mod remote_media;
 mod render_cache;
 mod rendering;
