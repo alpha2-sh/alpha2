@@ -476,7 +476,6 @@ impl SourceFit {
     }
 }
 
-/// Mirrors the largest `filter_grid` axis in yuv-to-linear.wesl and rgba-present.wesl.
 const MAX_FILTER_TAPS: f64 = 8.0;
 
 /// Borrowed 8-bit planar 4:2:0 source.
@@ -1471,7 +1470,6 @@ fn draw_rect(presentation: SourcePresentation) -> [f64; 4] {
     ]
 }
 
-/// The visible source pixels across and down the picture as it is shown.
 fn displayed_extent(presentation: SourcePresentation) -> (u32, u32) {
     let visible = presentation.visible_rect;
     if presentation.orientation.rotation.swaps_axes() {

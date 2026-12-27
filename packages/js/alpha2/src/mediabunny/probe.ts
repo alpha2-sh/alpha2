@@ -50,7 +50,6 @@ const SILENT_PLANE_RMS = 1e-4;
 
 type StreamHeader = Parameters<typeof chromaSitingForStream>;
 
-/** The codec, its configuration and, where that has no parameter sets, the first packet. */
 async function streamHeader(
   track: InputVideoTrack,
   packets: EncodedPacketSink,

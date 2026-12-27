@@ -318,7 +318,6 @@ impl ActiveIndex {
         self.nodes.is_empty()
     }
 
-    /// Every source a composition that a clip shows reads, repeats included.
     pub(crate) fn composition_sources(&self) -> impl Iterator<Item = &SourceId> {
         self.drawn_plans()
             .into_iter()
@@ -329,7 +328,6 @@ impl ActiveIndex {
             })
     }
 
-    /// Each composition plan that a clip shows, once, in order of first use.
     fn drawn_plans(&self) -> Vec<&crate::CompositionPlan> {
         let mut seen = std::collections::HashSet::new();
         self.nodes

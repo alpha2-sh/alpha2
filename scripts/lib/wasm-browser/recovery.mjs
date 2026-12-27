@@ -182,10 +182,6 @@ report({
 `;
 }
 
-/**
- * An overlay on a transparent ground that moves, drawn by the registry a page makes after a GPU
- * process loss: each frame shows it in one place.
- */
 export function transparentFramesAfterGpuLoss() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
@@ -214,7 +210,6 @@ const made = async () => {
     }
   }
 };
-// A white square over an eighth of the width, its left edge at \`left\` eighths.
 const frame = (width, height, left) => {
   const pixels = new Uint8Array(width * height * 4);
   const row = new Uint8Array(width * 4);
@@ -222,7 +217,6 @@ const frame = (width, height, left) => {
   for (let y = height / 4; y < (height * 3) / 4; y += 1) pixels.set(row, y * width * 4);
   return new VideoFrame(pixels, { format: "RGBA", codedWidth: width, codedHeight: height, timestamp: 0 });
 };
-// The luma at each of the two places after the overlay moved from the first to the second.
 const moved = async (engine, width, height) => {
   const lumas = [];
   for (const [ticks, left] of [[0n, 1], [4000n, 5]]) {
@@ -236,7 +230,6 @@ const moved = async (engine, width, height) => {
   }
   return lumas;
 };
-// The luma of a white frame that covers the picture.
 const covered = async (engine, ticks) => {
   const white = new VideoFrame(new Uint8Array(1920 * 1080 * 4).fill(255),
     { format: "RGBA", codedWidth: 1920, codedHeight: 1080, timestamp: 0 });

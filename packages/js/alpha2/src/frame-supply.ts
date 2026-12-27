@@ -1701,7 +1701,6 @@ export class FrameSupply {
     return true;
   }
 
-  /** Uploads a still unless the engine holds this picture at this output size and reduction. */
   #supplyImage(
     id: string,
     still: Still,

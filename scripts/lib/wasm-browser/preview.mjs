@@ -311,7 +311,6 @@ self.postMessage({ type: "test-ready" });
   const waits = [];
   let decodedAtCut;
   let askedAtCut;
-  // At the files' own rate, so that what is asked ahead has the time playback gives it.
   let due = performance.now();
   for (let frame = 0; frame < CUT + 10; frame += 1) {
     const wait = due - performance.now();

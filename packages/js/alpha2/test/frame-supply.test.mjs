@@ -1670,7 +1670,6 @@ test("a request that went stale while it waited for its clip's decode does not d
   };
   const requests = [request(0)];
   await started;
-  // One request per pointer event: each is the latest when it reaches the clip's queue.
   for (let id = 1; id < 10; id += 1) {
     requests.push(request(id));
     await new Promise(setImmediate);

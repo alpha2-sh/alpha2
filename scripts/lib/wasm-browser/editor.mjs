@@ -1024,7 +1024,6 @@ await bridge.bindPreview(canvas);
 const FRAME = 4000;
 const placed = [];
 for (let index = 0; index < clips; index += 1) {
-  // Each file has bytes of its own, so that each is a source of its own.
   const file = new File([bytes, new Uint8Array([0, 0, 0, 9, 102, 114, 101, 101, index])], "clip" + index + ".mp4", { type: "video/mp4" });
   const { assetIds: [id] } = await bridge.importFiles([file], { thumbnail: false });
   placed.push({ id: "c" + index, source_id: id,
@@ -1197,7 +1196,6 @@ const play = async (split) => {
   const times = [];
   let before;
   let ahead = 0;
-  // At the file's own rate, so that what is decoded ahead has the time a playing preview gives it.
   let due = performance.now();
   for (let frame = 0; frame <= CUT + 5; frame += 1) {
     if (frame === CUT - 32) before = await counted();

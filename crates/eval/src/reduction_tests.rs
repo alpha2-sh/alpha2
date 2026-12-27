@@ -23,7 +23,6 @@ fn uniform(scale: f32) -> Animated<Vec2> {
     }
 }
 
-/// One track per clip, each clip showing `picture` over the first ten seconds.
 fn project(scales: impl IntoIterator<Item = Animated<Vec2>>) -> Project {
     let mut project = Project::new(
         ProjectId::new("project").expect("project"),

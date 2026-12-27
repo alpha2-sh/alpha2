@@ -801,7 +801,6 @@ fn placed_graph(view: SourceView<'_>, canvas: RenderSize, scale: f32) -> RenderG
     graph
 }
 
-/// Waves of 30 pixels and more with a fine grain, like a camera's picture.
 fn photo(size: RenderSize, color: ColorMetadata) -> OwnedPlanes {
     let mut state = 0x9e37_79b9_u32;
     let mut plane = |width: u32, height: u32, wave: f32, grain: u32| {
