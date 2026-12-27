@@ -442,6 +442,7 @@ impl Context<'_> {
             self.theme_lengths(value, &format!("{path}.{field}"))?;
         }
         Ok(BoxTree {
+            path: path.to_owned(),
             id: node.id.clone(),
             css,
             background: node
@@ -529,7 +530,11 @@ impl Context<'_> {
         for (field, value) in &mut item {
             self.theme_lengths(value, &format!("{at}.box.{field}"))?;
         }
-        Ok(BoxKid { item, content })
+        Ok(BoxKid {
+            path: at.to_owned(),
+            item,
+            content,
+        })
     }
 
     fn image_box(path: &str) -> ComposeError {

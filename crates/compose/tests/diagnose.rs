@@ -696,3 +696,22 @@ fn a_wrong_color_is_diagnosed_without_the_name_of_a_rust_type() {
         "{found:#?}"
     );
 }
+
+#[test]
+fn a_diagnosis_points_at_the_box_field_as_written() {
+    let text = json!({"duration": 1, "body": {"type": "box", "children": [
+        {"type": "text", "text": "One"},
+        {"box": {"flex_grow": -1}, "node": {"type": "text", "text": "Two"}}]}})
+    .to_string();
+    let report = diagnose_spec(&text, &SpecOptions::default());
+    let [found] = report.diagnostics.as_slice() else {
+        panic!("{report:#?}");
+    };
+    assert_eq!(
+        found.path.to_string(),
+        "spec.body.children[1].box.flex_grow"
+    );
+    let span = found.span.expect("a place in the text");
+    let start = text.find("\"flex_grow\"").expect("the field");
+    assert!(span.offset >= start && span.end() <= start + "\"flex_grow\":-1".len());
+}

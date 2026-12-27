@@ -3058,7 +3058,7 @@ fn limits_the_compiler_can_count_are_named_where_the_node_is() {
     };
     let error = compile_error(&boxed(300));
     assert!(
-        error.starts_with("spec.body: a box field is invalid: invalid length 257"),
+        error.starts_with("spec.body.children: invalid length 257"),
         "{error}"
     );
 }
@@ -6144,6 +6144,116 @@ fn a_value_no_form_takes_is_answered_with_the_forms() {
         ),
     ] {
         let error = compile_error(&spec);
+        assert!(error.starts_with(expected), "{error}");
+    }
+}
+
+fn boxed_error_place(body: &Value) -> String {
+    let spec = json!({"duration": 1, "body": body});
+    compile_json(&spec.to_string(), &facts().to_string(), &[])
+        .expect_err("an error")
+        .path
+}
+
+#[test]
+fn an_error_in_a_box_field_names_the_box_or_the_item_that_has_it() {
+    let text = json!({"type": "text", "text": "Hi"});
+    let change = json!({"from": 0, "to": 1, "ease": "nope"});
+    let second =
+        |item: Value| json!({"type": "box", "children": [text, {"box": item, "node": text}]});
+    let mut wrong = Vec::new();
+    for (body, expected) in [
+        (
+            json!({"type": "box", "gap": change, "children": [text, text]}),
+            "spec.body.gap",
+        ),
+        (
+            second(json!({"flex_grow": change})),
+            "spec.body.children[1].box.flex_grow",
+        ),
+        (
+            second(json!({"flex_grow": "x"})),
+            "spec.body.children[1].box.flex_grow",
+        ),
+        (
+            second(json!({"flex_grow": -1})),
+            "spec.body.children[1].box.flex_grow",
+        ),
+        (
+            json!({"type": "box", "children": [text,
+                {"type": "box", "padding": "x", "children": [text]}]}),
+            "spec.body.children[1].padding",
+        ),
+    ] {
+        let place = boxed_error_place(&body);
+        if !place.starts_with(expected) {
+            wrong.push((place, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn control_a_layout_field_and_a_refused_item_field_are_named_where_they_are() {
+    let constant = |value: Value| json!({"mode": "constant", "value": value});
+    let layout = |fields: Value| {
+        let mut second = json!({"text": constant(json!("Hi"))});
+        second
+            .as_object_mut()
+            .expect("a box")
+            .extend(fields.as_object().expect("fields").clone());
+        json!({"type": "layout", "root": {"children": [{"text": constant(json!("Hi"))}, second]}})
+    };
+    assert_eq!(
+        boxed_error_place(&layout(json!({"flex_grow": constant(json!("x"))}))),
+        "spec.body.root.children[1].flex_grow"
+    );
+    let text = json!({"type": "text", "text": "Hi"});
+    let refused = json!({"type": "box", "children": [text,
+        {"box": {"position": "absolute"}, "node": text}]});
+    assert_eq!(
+        boxed_error_place(&refused),
+        "spec.body.children[1].box.position"
+    );
+}
+
+#[test]
+fn a_box_field_is_refused_with_its_problem_alone() {
+    let text = json!({"type": "text", "text": "Hi"});
+    let boxed = |item: Value, node: Value| json!({"type": "box", "children": [text, {"box": item, "node": node}]});
+    let nested = json!({"type": "box", "gap": -1, "children": [text, text]});
+    let keys = json!({"keys": [{"t": 0, "v": 0}, {"t": 1, "v": -1}]});
+    for (body, expected) in [
+        (
+            boxed(json!({"flex_grow": -1}), text.clone()),
+            "spec.body.children[1].box.flex_grow: has a value out of range",
+        ),
+        (
+            boxed(json!({"flex_grow": keys}), text.clone()),
+            "spec.body.children[1].box.flex_grow: has a value out of range",
+        ),
+        (
+            boxed(json!({"flex_grow": {"from": 0}}), text.clone()),
+            "spec.body.children[1].box.flex_grow: missing field `to`",
+        ),
+        (
+            boxed(json!({"grid_row": "1 / 3"}), text.clone()),
+            "spec.body.children[1].box.grid_row: sets grid_row, a grid item field, in a flex container",
+        ),
+        (
+            boxed(json!({"flex_grow": 1}), nested),
+            "spec.body.children[1].node.gap: has a value out of range",
+        ),
+        (
+            json!({"type": "box", "border": {"width": -1, "paint": "#fff"}, "children": [text]}),
+            "spec.body.border: has a value out of range",
+        ),
+        (
+            json!({"type": "box", "children": vec![text.clone(); 300]}),
+            "spec.body.children: ",
+        ),
+    ] {
+        let error = compile_error(&json!({"duration": 1, "body": body}));
         assert!(error.starts_with(expected), "{error}");
     }
 }

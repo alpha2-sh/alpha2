@@ -20,6 +20,7 @@ use super::assemble::issue_text;
 use super::group::Graph;
 use super::motion::{Opacity, Placement, Ramp, interpolation, resolve_keys, windowed};
 use super::visual::{reveal_animator, shape_items_placed};
+use super::written;
 use super::{Context, Hold, Lane, Lanes, Rect, Slot, constant, range};
 
 impl Context<'_> {
@@ -143,11 +144,12 @@ impl Context<'_> {
             "children": [inner],
         });
         let mut root = root;
-        normalize_layout(&mut root, slot.len, &path)?;
-        let root: LayoutNode = serde_json::from_value(root).map_err(|error| {
-            ComposeError::new(&path, format!("a box field is invalid: {error}"))
+        normalize_layout(&mut root, slot.len, "root")
+            .map_err(|error| written::refusal(&node.tree, &error))?;
+        let root: LayoutNode = crate::de::from_value(root).map_err(|error| {
+            ComposeError::new(&written::written(&node.tree, &error.path), error.message)
         })?;
-        self.layout_fits(&root, &path, false)?;
+        self.layout_fits(&root, &node.tree, false)?;
         if build.places.is_empty() {
             self.box_clip(root, rect, slot, out);
             return Ok(());
@@ -180,7 +182,7 @@ impl Context<'_> {
             if painted[low.min(high)..high].iter().any(|paints| *paints) {
                 let mut layer = root.clone();
                 hide_outside(&mut layer, &mut 0, low..high);
-                self.layout_fits(&layer, &path, true)?;
+                self.layout_fits(&layer, &node.tree, true)?;
                 self.box_clip(layer, rect, slot, out);
             }
             if let Some(place) = build.places.get(segment) {
@@ -225,24 +227,25 @@ impl Context<'_> {
         lanes.visual.insert(0, lane);
     }
 
-    /// Refuses a box's layout tree the model would refuse, at the box's `path`; `segment` is a
-    /// tree drawn between pictures, whose hidden leaves are isolated.
+    /// Refuses a box's layout the model would refuse, where `tree` was written; `segment` is a
+    /// layout drawn between pictures, whose hidden leaves are isolated.
     fn layout_fits(
         &self,
         root: &LayoutNode,
-        path: &str,
+        tree: &BoxTree,
         segment: bool,
     ) -> Result<(), ComposeError> {
-        let tree = Generator::Layout {
+        let layout = Generator::Layout {
             root: Box::new(root.clone()),
         };
-        tree.validate_on(self.width, self.height)
+        layout
+            .validate_on(self.width, self.height)
             .map_err(|issue| match issue {
                 alpha2_model::GeneratorIssue::Layout(issue)
                     if segment && issue.problem == alpha2_model::LayoutProblem::TooManyIsolated =>
                 {
                     ComposeError::new(
-                        path,
+                        &tree.path,
                         format!(
                             "a box with a picture hides the leaves on the other side of it, and \
                          holds at most {} of them",
@@ -250,10 +253,18 @@ impl Context<'_> {
                         ),
                     )
                 }
-                issue => ComposeError::new(
-                    path,
-                    format!("its layout is invalid: {}", issue_text(&issue)),
-                ),
+                alpha2_model::GeneratorIssue::Layout(issue) => {
+                    use alpha2_model::LayoutProblem as Problem;
+                    let at = match issue.problem {
+                        Problem::GridFieldOnFlex(field)
+                        | Problem::FlexFieldOnGrid(field)
+                        | Problem::FlexItemFieldInGrid(field)
+                        | Problem::GridItemFieldInFlex(field) => format!("{}.{field}", issue.at),
+                        _ => issue.at,
+                    };
+                    ComposeError::new(&written::written(tree, &at), issue.problem.to_string())
+                }
+                issue => ComposeError::new(&tree.path, issue_text(&issue)),
             })
     }
 

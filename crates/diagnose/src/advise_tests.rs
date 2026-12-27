@@ -363,6 +363,40 @@ fn a_refusal_for_an_unknown_field_moves_to_the_key_and_gets_a_rename() {
 }
 
 #[test]
+fn a_refusal_already_at_the_unknown_field_or_value_gets_its_fix() {
+    let text = r#"{"box": {"flexGrow": 1, "display": "gird"}, "flexGrow": 2}"#;
+    let tree = read::json(text, &Path::root("spec")).tree.unwrap();
+    for (path, message, fixed) in [
+        (
+            "spec.box.flexGrow",
+            "unknown field `flexGrow`, expected one of `flex_grow`, `display`",
+            "spec.box.flex_grow",
+        ),
+        (
+            "spec.box.display",
+            "unknown variant `gird`, expected one of `flex`, `grid`",
+            "spec.box.display",
+        ),
+    ] {
+        let refusal = Diagnostic::new(
+            &crate::codes::SHAPE_NO_FORM,
+            Path::parse(path).unwrap(),
+            message,
+        );
+        let kept = serde_refusal(refusal, &tree);
+        assert_eq!(kept.path.to_string(), path);
+        assert_eq!(kept.fixes.len(), 1);
+        let repaired = fix::apply(&tree, &kept.fixes).tree;
+        assert!(repaired.at(&Path::parse(fixed).unwrap()).is_some());
+        assert!(
+            repaired
+                .at(&Path::parse("spec.flexGrow").unwrap())
+                .is_some()
+        );
+    }
+}
+
+#[test]
 fn a_refusal_for_a_key_written_twice_below_stays_where_it_was() {
     let tree = read::json(
         r#"{"a": {"colr": 1}, "b": {"colr": 2}}"#,

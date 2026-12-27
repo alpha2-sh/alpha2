@@ -11,6 +11,7 @@ mod motion;
 mod table;
 mod timeline;
 mod visual;
+mod written;
 
 #[cfg(test)]
 pub(crate) use assemble::model_refusal;
