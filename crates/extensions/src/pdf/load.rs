@@ -3,9 +3,13 @@
 //! every kid of the page tree.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
-use hayro_svg::hayro_syntax::object::{Array, Dict, MaybeRef, Object, Stream};
+use hayro_svg::hayro_syntax::object::{
+    Array, Dict, MaybeRef, Object, ObjectIdentifier, Stream, String as PdfString,
+};
 use hayro_svg::hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
+use hayro_svg::hayro_syntax::{LoadPdfError, Pdf};
 use memchr::{memchr_iter, memchr2, memmem};
 
 use super::scan::{Decoded, decode_data};
@@ -36,6 +40,12 @@ const MAX_NESTING: usize = 512;
 
 const ENTRY_BYTES: usize = 20;
 
+const MAX_ENCRYPTIONS: usize = 8;
+
+const MAX_DECRYPTED_DOCUMENTS: usize = 64;
+
+const DECRYPTED_DOCUMENT_BYTES: usize = 64 * 1024 * 1024;
+
 /// # Errors
 /// [`ExtensionError::Budget`], and [`ExtensionError::Malformed`] for an object stream too damaged
 /// to be measured.
@@ -50,6 +60,7 @@ pub(super) fn check_tables(file: &[u8]) -> Result<(), ExtensionError> {
         kids: 0,
         content_holders: 0,
         encrypted: false,
+        ciphertexts: Vec::new(),
         stream_holders: HashSet::new(),
         kid_arrays: HashSet::new(),
         listed_arrays: HashMap::new(),
@@ -65,6 +76,7 @@ pub(super) fn check_tables(file: &[u8]) -> Result<(), ExtensionError> {
             tables.object_stream(stream)?;
         }
     }
+    tables.encrypted_object_streams()?;
     tables.indirect_kids()
 }
 
@@ -78,6 +90,7 @@ struct Tables<'a> {
     kids: u64,
     content_holders: u64,
     encrypted: bool,
+    ciphertexts: Vec<Ciphertext<'a>>,
     stream_holders: HashSet<u32>,
     kid_arrays: HashSet<u32>,
     listed_arrays: HashMap<u32, u64>,
@@ -88,6 +101,17 @@ struct Tables<'a> {
 struct Found {
     keyword: usize,
     content: usize,
+}
+
+struct Ciphertext<'a> {
+    stream: FoundStream,
+    data: &'a [u8],
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Encryption<'a> {
+    dict: &'a [u8],
+    id: Vec<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -365,15 +389,20 @@ impl<'a> Tables<'a> {
                 None => return Ok(()),
             },
         };
-        let kept = self.measure(dict, data, self.encrypted)?;
-        let plain = kept.filter(|_| !has_predictor(dict));
-        let content = match plain {
-            Some(content) => content,
-            None if resolved.is_none() => match self.as_hayro_decodes(stream) {
+        if self.encrypted {
+            self.ciphertexts.push(Ciphertext {
+                stream: *stream,
+                data,
+            });
+        }
+        let content = match self.measure(dict, data, self.encrypted)? {
+            Some(content) if self.encrypted && content.is_empty() => return Ok(()),
+            Some(content) if !has_predictor(dict) => content,
+            _ if resolved.is_none() => match self.as_hayro_decodes(stream) {
                 Some(content) => content,
                 None => return Ok(()),
             },
-            None => {
+            _ => {
                 return Err(ExtensionError::Budget(
                     "an object stream of the PDF names its /Length by reference and cannot be \
                      measured"
@@ -383,6 +412,166 @@ impl<'a> Tables<'a> {
         };
         self.names(&content)?;
         self.list(dict, &content)
+    }
+
+    fn encrypted_object_streams(&mut self) -> Result<(), ExtensionError> {
+        let ciphertexts = std::mem::take(&mut self.ciphertexts);
+        if ciphertexts.is_empty() {
+            return Ok(());
+        }
+        let encryptions = self.encryptions()?;
+        if encryptions.is_empty() {
+            return Ok(());
+        }
+        let mut documents = Vec::from([DecryptedDocument::default()]);
+        for ciphertext in &ciphertexts {
+            for (number, generation) in self.numbers_of(&ciphertext.stream)? {
+                self.read(ciphertext.data.len())?;
+                let dict = &self.file[ciphertext.stream.dict_at..ciphertext.stream.dict_end];
+                let last = documents.last_mut().expect("there is one");
+                if !last.add(number, generation, dict, ciphertext.data) {
+                    let mut next = DecryptedDocument::default();
+                    next.add(number, generation, dict, ciphertext.data);
+                    documents.push(next);
+                }
+            }
+            if documents.len() * encryptions.len() > MAX_DECRYPTED_DOCUMENTS {
+                return Err(ExtensionError::Budget(
+                    "the encrypted PDF holds too many object streams of the same number".into(),
+                ));
+            }
+        }
+        for document in &documents {
+            for encryption in &encryptions {
+                self.decrypted(document, encryption)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn decrypted(
+        &mut self,
+        document: &DecryptedDocument,
+        encryption: &Encryption<'_>,
+    ) -> Result<(), ExtensionError> {
+        let pdf = match Pdf::new(document.encrypted_by(encryption)) {
+            Ok(pdf) => pdf,
+            Err(LoadPdfError::Decryption(_)) => return Ok(()),
+            Err(LoadPdfError::Invalid) => return Err(unknown_ciphertext()),
+        };
+        for placed in &document.placed {
+            let stream = pdf
+                .xref()
+                .get::<Stream<'_>>(placed.id)
+                .filter(|stream| stream.dict().get::<usize>(b"Length") == Some(placed.length))
+                .ok_or_else(unknown_ciphertext)?;
+            let dict = stream.dict();
+            let content = match self.measure(dict, &stream.raw_data(), false)? {
+                Some(content) if !has_predictor(dict) => content,
+                _ => match stream.decoded_data() {
+                    Ok(content) => content.into_owned(),
+                    Err(_) => continue,
+                },
+            };
+            self.names(&content)?;
+            self.list(dict, &content)?;
+        }
+        Ok(())
+    }
+
+    /// The numbers hayro-syntax can read an object stream under, which its key is made from.
+    fn numbers_of(&self, stream: &FoundStream) -> Result<Vec<(u32, u32)>, ExtensionError> {
+        let object = stream.object.ok_or_else(unknown_ciphertext)?;
+        let numbers = numbers_before(self.file, object.keyword).ok_or_else(unknown_ciphertext)?;
+        let digits = before_digits(self.file, before_space(self.file, object.keyword));
+        let (generation, _) = integer_at(self.file, digits).ok_or_else(unknown_ciphertext)?;
+        let whole = numbers.len().saturating_sub(1);
+        Ok(numbers
+            .into_iter()
+            .enumerate()
+            .filter(|(index, number)| *index == whole || self.stream_holders.contains(number))
+            .map(|(_, number)| (number, generation))
+            .collect())
+    }
+
+    /// What every dictionary hayro-syntax can take for the trailer says of the encryption.
+    fn encryptions(&mut self) -> Result<Vec<Encryption<'a>>, ExtensionError> {
+        let file = self.file;
+        let read_before = std::mem::take(&mut self.read);
+        let mut found = HashSet::new();
+        for at in memmem::find_iter(file, b"<<") {
+            let Some(end) = self.compound(file, at)?.end else {
+                continue;
+            };
+            if !contains_name(&file[at..end], b"Encrypt") {
+                continue;
+            }
+            self.read(end - at)?;
+            let Some(dict) = self.dict(at, end) else {
+                continue;
+            };
+            if !dict.contains_key(b"Root") {
+                continue;
+            }
+            let id = match dict.get_raw::<Object<'_>>(b"ID") {
+                Some(id) if refers(&id) => return Err(unknown_ciphertext()),
+                Some(MaybeRef::NotRef(Object::Array(id))) => id
+                    .flex_iter()
+                    .next::<PdfString<'_>>()
+                    .map(|id| id.as_bytes().to_vec()),
+                _ => None,
+            };
+            for dict in self.encryption_dicts(&dict)? {
+                found.insert(Encryption {
+                    dict,
+                    id: id.clone().unwrap_or_default(),
+                });
+                if found.len() > MAX_ENCRYPTIONS {
+                    return Err(ExtensionError::Budget(format!(
+                        "the PDF is encrypted in more than {MAX_ENCRYPTIONS} ways"
+                    )));
+                }
+            }
+        }
+        self.read = read_before;
+        Ok(found.into_iter().collect())
+    }
+
+    fn encryption_dicts(&mut self, trailer: &Dict<'a>) -> Result<Vec<&'a [u8]>, ExtensionError> {
+        const REQUIRED: [&[u8]; 6] = [b"Filter", b"V", b"R", b"O", b"U", b"P"];
+        let reference = match trailer.get_raw::<Object<'_>>(b"Encrypt") {
+            Some(MaybeRef::NotRef(Object::Dict(dict))) => {
+                return if refers(&MaybeRef::NotRef(Object::Dict(dict.clone()))) {
+                    Err(unknown_ciphertext())
+                } else {
+                    Ok(vec![dict.data()])
+                };
+            }
+            Some(MaybeRef::Ref(reference)) => reference,
+            _ => return Ok(Vec::new()),
+        };
+        let mut dicts = Vec::new();
+        for index in 0..self.objects.len() {
+            let object = self.objects[index];
+            if !self.file[object.content..].starts_with(b"<<")
+                || !self.is_numbered(object, |id| id == reference.obj_number)
+            {
+                continue;
+            }
+            if let Some(end) = self.compound(self.file, object.content)?.end
+                && let Some(dict) = self.dict(object.content, end)
+                && REQUIRED.iter().all(|key| dict.contains_key(key))
+            {
+                if refers(&MaybeRef::NotRef(Object::Dict(dict))) {
+                    return Err(unknown_ciphertext());
+                }
+                dicts.push(&self.file[object.content..end]);
+            }
+        }
+        if dicts.is_empty() {
+            return Err(unknown_ciphertext());
+        }
+        Ok(dicts)
     }
 
     fn list(&mut self, dict: &Dict<'_>, content: &[u8]) -> Result<(), ExtensionError> {
@@ -564,6 +753,121 @@ impl<'a> Tables<'a> {
         }
         Ok(())
     }
+}
+
+struct Placed {
+    id: ObjectIdentifier,
+    at: usize,
+    length: usize,
+}
+
+/// Object streams of an encrypted document in a document of their own, which hayro-syntax opens
+/// without decoding them.
+struct DecryptedDocument {
+    bytes: Vec<u8>,
+    placed: Vec<Placed>,
+    taken: HashMap<(u32, u32), u32>,
+}
+
+impl Default for DecryptedDocument {
+    fn default() -> Self {
+        Self {
+            bytes: b"%PDF-1.7\n".to_vec(),
+            placed: Vec::new(),
+            taken: HashMap::new(),
+        }
+    }
+}
+
+impl DecryptedDocument {
+    /// PDF 32000-1:2008 7.6.2, algorithm 1: the key of an object is made from the lower three
+    /// bytes of its number and the lower two of its generation.
+    const NUMBER_BITS: u32 = 24;
+    const GENERATION_BITS: u32 = 16;
+    const COPIES: u32 = 126;
+
+    const fn catalog() -> u32 {
+        Self::COPIES << Self::NUMBER_BITS
+    }
+
+    fn add(&mut self, number: u32, generation: u32, dict: &[u8], data: &[u8]) -> bool {
+        if self.bytes.len() + dict.len() + data.len() > DECRYPTED_DOCUMENT_BYTES
+            && !self.placed.is_empty()
+        {
+            return false;
+        }
+        let number = number & ((1 << Self::NUMBER_BITS) - 1);
+        let generation = generation & ((1 << Self::GENERATION_BITS) - 1);
+        let copy = self.taken.entry((number, generation)).or_default();
+        if *copy == Self::COPIES {
+            return false;
+        }
+        let number = number | *copy << Self::NUMBER_BITS;
+        *copy += 1;
+        self.placed.push(Placed {
+            id: ObjectIdentifier::new(number, i32::try_from(generation).unwrap_or(0)),
+            at: self.bytes.len(),
+            length: data.len(),
+        });
+        let entries = dict.strip_suffix(b">>").unwrap_or(dict);
+        for part in [
+            format!("{number} {generation} obj\n").as_bytes(),
+            entries,
+            format!(" /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream\nendobj\n",
+        ] {
+            self.bytes.extend_from_slice(part);
+        }
+        true
+    }
+
+    fn encrypted_by(&self, encryption: &Encryption<'_>) -> Vec<u8> {
+        let catalog = Self::catalog();
+        let pages = catalog + 1;
+        let mut out = self.bytes.clone();
+        let mut table = String::from("xref\n");
+        let mut entry = |number: u32, generation: i32, at: usize| {
+            let _ = write!(table, "{number} 1\n{at:010} {generation:05} n \n");
+        };
+        for placed in &self.placed {
+            entry(placed.id.obj_number, placed.id.gen_number, placed.at);
+        }
+        entry(catalog, 0, out.len());
+        out.extend_from_slice(
+            format!("{catalog} 0 obj\n<< /Type /Catalog /Pages {pages} 0 R >>\nendobj\n")
+                .as_bytes(),
+        );
+        entry(pages, 0, out.len());
+        out.extend_from_slice(
+            format!(
+                "{pages} 0 obj\n<< /Type /Pages /Count 1 /Kids [<< /Type /Page >>] >>\nendobj\n"
+            )
+            .as_bytes(),
+        );
+        let start = out.len();
+        out.extend_from_slice(table.as_bytes());
+        out.extend_from_slice(format!("trailer\n<< /Root {catalog} 0 R /ID [<").as_bytes());
+        for byte in &encryption.id {
+            out.extend_from_slice(format!("{byte:02x}").as_bytes());
+        }
+        out.extend_from_slice(b">] /Encrypt ");
+        out.extend_from_slice(encryption.dict);
+        out.extend_from_slice(format!(" >>\nstartxref\n{start}\n%%EOF\n").as_bytes());
+        out
+    }
+}
+
+fn unknown_ciphertext() -> ExtensionError {
+    ExtensionError::Budget(
+        "an object stream of the encrypted PDF cannot be decrypted before the document is loaded, \
+         so its size is not known"
+            .into(),
+    )
+}
+
+fn contains_name(data: &[u8], name: &[u8]) -> bool {
+    memchr_iter(b'/', data).any(|at| name_at(data, at + 1).0 == name)
 }
 
 fn too_large() -> ExtensionError {
@@ -778,18 +1082,9 @@ fn name_at(data: &[u8], at: usize) -> (Vec<u8>, usize) {
 /// The numbers an offset can make hayro-syntax read before the `obj` at `keyword`, or `None` when
 /// they are not written as plain digits.
 fn numbers_before(data: &[u8], keyword: usize) -> Option<Vec<u32>> {
-    let before = |end: usize, of: fn(u8) -> bool| {
-        let length = data[..end]
-            .iter()
-            .rev()
-            .take_while(|byte| of(**byte))
-            .count();
-        end - length
-    };
-    let digit = |byte: u8| byte.is_ascii_digit();
-    let generation = before(before(keyword, is_space), digit);
-    let end = before(generation, is_space);
-    let start = before(end, digit);
+    let generation = before_digits(data, before_space(data, keyword));
+    let end = before_space(data, generation);
+    let start = before_digits(data, end);
     let plain = end < generation
         && start < end
         && !start
@@ -802,4 +1097,21 @@ fn numbers_before(data: &[u8], keyword: usize) -> Option<Vec<u32>> {
             .filter_map(|from| std::str::from_utf8(&data[from..end]).ok()?.parse().ok())
             .collect()
     })
+}
+
+fn before_space(data: &[u8], end: usize) -> usize {
+    before(data, end, is_space)
+}
+
+fn before_digits(data: &[u8], end: usize) -> usize {
+    before(data, end, |byte| byte.is_ascii_digit())
+}
+
+fn before(data: &[u8], end: usize, of: fn(u8) -> bool) -> usize {
+    let length = data[..end]
+        .iter()
+        .rev()
+        .take_while(|byte| of(**byte))
+        .count();
+    end - length
 }

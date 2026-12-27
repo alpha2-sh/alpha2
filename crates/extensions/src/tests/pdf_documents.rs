@@ -6,10 +6,13 @@ use std::io::Write as _;
 use super::hostile::{
     PDF_RECTANGLE, j2k_codestream, jbig2_page, jbig2_segment, pdf_coded_image, pdf_content_bomb,
     pdf_far_path, pdf_forms, pdf_image_draws, pdf_named_forms, pdf_nested_flate_forms,
-    pdf_object_stream, pdf_of_object_streams, pdf_one_page, pdf_page, pdf_self_invoking_form,
-    pdf_stream as stream, pdf_type3_glyphs,
+    pdf_object_stream, pdf_of_object_streams, pdf_of_object_streams_with, pdf_one_page, pdf_page,
+    pdf_self_invoking_form, pdf_stream as stream, pdf_type3_glyphs,
 };
 use super::*;
+
+use hayro_svg::hayro_syntax::Pdf;
+use hayro_svg::hayro_syntax::object::{ObjectIdentifier, Stream};
 
 const WHITE: Rgba = Rgba::new(1.0, 1.0, 1.0, 1.0);
 
@@ -1508,4 +1511,152 @@ fn a_page_with_one_q_too_many_is_not_priced_as_if_a_form_had_restored() {
         &[stream(TILE, &b"/E Do ".repeat(3000))],
     );
     open(page.into(), &pdf_source(1, WHITE)).expect("opens");
+}
+
+/// The security handler of `owner-password.pdf`: RC4 with an empty user password. RC4 is its own
+/// inverse, so what hayro-syntax decrypts of the plain bytes is the ciphertext.
+const ENCRYPTED: &str = "/Encrypt 5 0 R /ID [<00112233445566778899aabbccddeeff>]";
+
+fn encryption_dictionary() -> Vec<u8> {
+    let file = std::fs::read(corpus("owner-password.pdf")).expect("corpus");
+    let at = find(&file, b"5 0 obj\n").expect("object 5") + b"5 0 obj\n".len();
+    let end = find(&file[at..], b"\nendobj").expect("end");
+    file[at..at + end].to_vec()
+}
+
+fn ciphertext(number: usize, object: &[u8]) -> Vec<u8> {
+    let mut objects = vec![b"null".to_vec(); 7];
+    objects[4] = encryption_dictionary();
+    objects[5] = b"<< /Type /Catalog /Pages 7 0 R >>".to_vec();
+    objects[6] = b"<< /Type /Pages /Kids [<< /Type /Page >>] /Count 1 >>".to_vec();
+    objects[number - 1] = object.to_vec();
+    let mut file = b"%PDF-1.4\n".to_vec();
+    let mut table = "xref\n0 8\n0000000000 65535 f \n".to_owned();
+    for (index, object) in objects.iter().enumerate() {
+        writeln!(table, "{:010} 00000 n ", file.len()).expect("write");
+        file.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        file.extend_from_slice(object);
+        file.extend_from_slice(b"\nendobj\n");
+    }
+    let start = file.len();
+    file.extend_from_slice(
+        format!("{table}trailer\n<< /Root 6 0 R {ENCRYPTED} >>\nstartxref\n{start}\n%%EOF\n")
+            .as_bytes(),
+    );
+    let pdf = Pdf::new(file).expect("an RC4 document");
+    let id = ObjectIdentifier::new(u32::try_from(number).expect("small"), 0);
+    let stream = pdf.xref().get::<Stream<'_>>(id).expect("the stream");
+    let data = stream.raw_data();
+    let at = find(object, b"stream\n").expect("stream") + b"stream\n".len();
+    let after = at + data.len();
+    assert_eq!(&object[after..], b"\nendstream");
+    assert_ne!(data, &object[at..after], "is encrypted");
+    [&object[..at], &data, &object[after..]].concat()
+}
+
+fn encrypted_page(kids: &str, extra: &[u8], held: &[(u32, u32, u16)]) -> Vec<u8> {
+    let tree = pdf_object_stream(&[
+        (10, b"<< /Type /Catalog /Pages 11 0 R >>"),
+        (11, format!("<< /Type /Pages {kids} /Count 1 >>").as_bytes()),
+        (
+            12,
+            b"<< /Type /Page /MediaBox [0 0 60 30] /Contents 1 0 R >>",
+        ),
+    ]);
+    let mut listed = vec![(10, 2, 0), (11, 2, 1), (12, 2, 2)];
+    listed.extend_from_slice(held);
+    let mut objects = vec![
+        ciphertext(1, &stream("", b"0 0 60 30 re f")),
+        ciphertext(2, &tree),
+        extra.to_vec(),
+        b"null".to_vec(),
+        encryption_dictionary(),
+    ];
+    let table_ending_like_the_encryption = 15;
+    objects.resize(table_ending_like_the_encryption - 1, b"null".to_vec());
+    pdf_of_object_streams_with(ENCRYPTED, &objects, &listed)
+}
+
+#[test]
+fn an_encrypted_object_stream_is_measured_before_it_is_read() {
+    let small = ciphertext(3, &pdf_object_stream(&[(20, b"null")]));
+    for file in [
+        encrypted_page(ONE_KID, &small, &[(20, 3, 0)]),
+        encrypted_page(ONE_KID, &small, &[]).repeat(20),
+    ] {
+        let frame = open(file.into(), &pdf_source(1, WHITE))
+            .expect("opens")
+            .render(MediaTime::ZERO, (0, 0))
+            .expect("frame");
+        assert_eq!(pixel(&frame, 40, 20), [0, 0, 0, 255]);
+    }
+
+    let filter = "/Filter /FlateDecode";
+    let typed = ciphertext(
+        3,
+        &stream(
+            &format!("/Type /ObjStm /N 1 /First 4 {filter}"),
+            &zeros(300),
+        ),
+    );
+    let named_only = ciphertext(3, &stream(filter, &zeros(300)));
+    let mut earlier = encrypted_page(ONE_KID, &typed, &[]);
+    earlier.extend_from_slice(&encrypted_page(ONE_KID, &small, &[]));
+    for file in [
+        encrypted_page(ONE_KID, &typed, &[]),
+        encrypted_page(ONE_KID, &named_only, &[(20, 3, 0)]),
+        earlier,
+    ] {
+        refused_saying(file, TABLES_TOO_LARGE);
+    }
+    open(
+        encrypted_page(ONE_KID, &named_only, &[]).into(),
+        &pdf_source(1, WHITE),
+    )
+    .expect("a stream no table names as an object stream is not read as one");
+}
+
+#[test]
+fn an_object_stream_encrypted_under_a_part_of_its_number_is_measured() {
+    let bomb = ciphertext(3, &stream("/Filter /FlateDecode", &zeros(300)));
+    let mut file = encrypted_page(ONE_KID, &bomb, &[(20, 3, 0)]);
+    let at = find(&file, b"\n3 0 obj").expect("object 3");
+    file[at] = b'1';
+    refused_saying(file, TABLES_TOO_LARGE);
+}
+
+#[test]
+fn an_encrypted_page_tree_is_measured_before_its_pages_are_built() {
+    let kids = format!("/Kids [{}]", "<<>>".repeat((1 << 18) + 1));
+    refused_saying(
+        encrypted_page(&kids, b"null", &[]),
+        "page trees list more than 262144 pages",
+    );
+}
+
+#[test]
+fn an_encrypted_object_stream_whose_key_cannot_be_known_is_refused() {
+    let small = ciphertext(3, &pdf_object_stream(&[(20, b"null")]));
+    let file = encrypted_page(ONE_KID, &small, &[]);
+    let text = |from: &str, to: &str| {
+        let mut file = file.clone();
+        let at = find(&file, from.as_bytes()).expect("found");
+        file.splice(at..at + from.len(), to.bytes());
+        file
+    };
+    for (from, to) in [
+        ("/Encrypt 5 0 R", "/Encrypt 6 0 R"),
+        ("/ID [<00112233445566778899aabbccddeeff>]", "/ID 4 0 R"),
+        ("/V 1", "/V 4 0 R"),
+    ] {
+        refused_saying(text(from, to), "cannot be decrypted before");
+    }
+    let ways: String = (0..9)
+        .map(|way| format!("trailer << /Root 10 0 R /Encrypt 5 0 R /ID [({way})] >>\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    refused_saying(
+        text("startxref", &(ways + "startxref")),
+        "in more than 8 ways",
+    );
 }

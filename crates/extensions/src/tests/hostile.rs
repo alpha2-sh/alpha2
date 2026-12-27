@@ -452,6 +452,15 @@ pub(crate) fn pdf_page(entries: &str, extra: &[Vec<u8>]) -> Vec<u8> {
 /// number of an object, its object stream, and its place in it. The catalog is object 10.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_of_object_streams(objects: &[Vec<u8>], held: &[(u32, u32, u16)]) -> Vec<u8> {
+    pdf_of_object_streams_with("", objects, held)
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_of_object_streams_with(
+    trailer: &str,
+    objects: &[Vec<u8>],
+    held: &[(u32, u32, u16)],
+) -> Vec<u8> {
     use std::io::Write as _;
     let table = u32::try_from(objects.len() + 1).expect("small");
     let mut out = b"%PDF-1.5\n".to_vec();
@@ -478,7 +487,7 @@ pub(crate) fn pdf_of_object_streams(objects: &[Vec<u8>], held: &[(u32, u32, u16)
     writeln!(out, "{table} 0 obj").expect("write");
     out.extend_from_slice(&pdf_stream(
         &format!(
-            "/Type /XRef /Size 100 /W [1 4 2] /Index [{}] /Root 10 0 R",
+            "/Type /XRef /Size 100 /W [1 4 2] /Index [{}] {trailer} /Root 10 0 R",
             String::from_utf8_lossy(&index)
         ),
         &data,
