@@ -5,7 +5,7 @@
 //!
 //! usvg and resvg do not bound their own work, so costs are counted first and an over-budget
 //! document is refused: nesting depth ([`markup`], [`MAX_NESTING`]), conversion steps
-//! ([`document`], [`MAX_READING`]), path points and gradient stops held
+//! ([`document`], [`MAX_READING`]), the elements, points, stops and lists held
 //! ([`MAX_CONVERTED_BYTES`]), total SVG text including nested images
 //! ([`MAX_SVG_DOCUMENT_BYTES`]), and drawing cost at each render size ([`render_cost`]).
 
@@ -195,8 +195,8 @@ pub(crate) const MAX_NESTING: usize = 256;
 /// ancestry walks at about 18 ns each). About a second natively.
 pub(crate) const MAX_READING: u64 = 1 << 27;
 
-/// Most bytes of path points and gradient stops usvg's trees for one SVG and its nested images
-/// may hold, each `<use>` copy and each path's copy of a gradient counted.
+/// Most bytes of elements, points, stops and lists usvg's trees for one SVG and its nested images
+/// may hold, every copy counted.
 pub(crate) const MAX_CONVERTED_BYTES: u64 = 256 << 20;
 
 /// Most XML nodes one SVG parses to, entities expanded. Text runs, comments, and processing

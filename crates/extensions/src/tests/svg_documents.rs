@@ -1,5 +1,7 @@
 #[cfg(feature = "svg")]
-use super::hostile::{SvgLink, svg_doubling_masks, svg_mask_chain, svg_reference_chain};
+use super::hostile::{
+    SvgLink, svg_doubling_masks, svg_mask_chain, svg_nested_patterns, svg_reference_chain,
+};
 use super::*;
 
 #[cfg(feature = "svg")]
@@ -1317,4 +1319,16 @@ fn a_long_chain_of_masks_does_not_overflow_the_stack() {
         ),
         "nest more than 256 deep",
     );
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_deep_chain_of_patterns_is_refused() {
+    assert_eq!(
+        svg_opened(&svg_nested_patterns(10)).expect("opens"),
+        (100, 100)
+    );
+    let started = std::time::Instant::now();
+    refused_as(svg_opened(&svg_nested_patterns(20)), "the SVG converts to");
+    assert!(started.elapsed().as_secs_f64() < 0.1);
 }

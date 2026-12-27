@@ -224,6 +224,24 @@ pub(crate) fn svg_doubling_masks(levels: usize) -> String {
     )
 }
 
+/// An SVG of patterns `p0` to `p{levels}`, each but the last holding two rectangles painted with
+/// the next, so a shape painted with the first holds two to the power of `levels` paths.
+#[cfg(feature = "svg")]
+pub(crate) fn svg_nested_patterns(levels: usize) -> String {
+    use std::fmt::Write as _;
+    let mut defs = String::new();
+    for level in 0..levels {
+        let next = level + 1;
+        let _ = write!(
+            defs,
+            r#"<pattern id="p{level}" width="1" height="1"><rect width="1" height="1" fill="url(#p{next})"/><rect width="1" height="1" fill="url(#p{next})"/></pattern>"#
+        );
+    }
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>{defs}<pattern id="p{levels}" width="1" height="1"><rect width="1" height="1" fill="red"/></pattern></defs><rect width="100" height="100" fill="url(#p0)"/></svg>"#
+    )
+}
+
 /// An SVG of masks `m0` to `m{levels}`, each naming the one before it, and the drawn rectangle the
 /// last, with the attribute `reference` writes for a mask's number.
 #[cfg(feature = "svg")]

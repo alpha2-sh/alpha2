@@ -21,8 +21,8 @@ Every provider refuses a source past a limit with a typed error before it does t
 | Files a native host reads (image sequence frames, files a document names) | 256 MiB each, and a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
 | SVG | 32 MiB of text with its nested SVG images and expanded entities; entities 10 deep | `Budget`; an entity loop is `Malformed` |
 | SVG | 4,000,000 parsed nodes, 1,000,000 converted elements, 256 levels deep (a paint server, mask, clip path or filter reference counts 4) | `Budget` |
-| SVG | 2^27 reading steps (ancestry, `use` copies, markers, arcs, text layout, style matching, and the path points and gradient stops of every `use` copy and every element painted with a gradient), a selector reaching at most 512 elements | `Budget` |
-| SVG | 256 MiB of converted path points and gradient stops, every `use` copy and every element's copy of a gradient counted | `Budget` |
+| SVG | 2^27 reading steps (ancestry, `use` copies, markers, references, arcs, text layout, style matching, and the path points, gradient stops, and dash and font lists of every copy and every element that uses them), a selector reaching at most 512 elements | `Budget` |
+| SVG | 256 MiB of converted elements, path points, gradient stops, and dash and font lists, about 512 bytes a shape; every `use` copy counts, every element's copy of a gradient or list, and every pattern, mask, clip path or filter an element does not share because one of its units is the element's bounding box | `Budget` |
 | SVG | a paint server, mask, clip path, filter or template that refers to itself, or a `use` that copies itself through another element | `Malformed` |
 | SVG | 4,000,000 drawn nodes; coordinates within 262,144 px of what they are drawn onto (2^25 along an axis, 2^30 for layers and filter regions) | `Budget` |
 | Lottie | 16 MiB animation; a dotLottie package of 256 MiB, 1,024 files and a 1 MiB directory | `Budget` |

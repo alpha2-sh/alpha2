@@ -1,13 +1,16 @@
 //! The elements, attributes and references of a document as usvg 0.47 reads them.
 
 use resvg::usvg::roxmltree::Node;
-use svgtypes::{FilterValue, FilterValueListParser, FuncIRI, IRI, Paint};
+use svgtypes::{
+    FilterValue, FilterValueListParser, FontShorthand, FuncIRI, IRI, LengthListParser, Paint,
+};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
-/// The elements usvg converts; it drops every other element with its children.
+/// The elements usvg converts; it drops every other element with its children, and takes an `a`
+/// for a group, or for a `tspan` inside a text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Element {
     BasicShape,
@@ -67,6 +70,7 @@ impl Element {
             | "feSpotLight"
             | "feTile"
             | "feTurbulence" => Self::FilterPrimitive,
+            "a" if in_text(node) => Self::TextSpan,
             "a" | "defs" | "g" | "svg" | "switch" | "symbol" => Self::Group,
             "image" => Self::Image,
             "line" => Self::Line,
@@ -110,28 +114,49 @@ impl Element {
     }
 }
 
-/// A property whose value can name another element.
+fn in_text(link: Node<'_, '_>) -> bool {
+    let mut outside = link.ancestors().skip(1);
+    outside
+        .find(|node| node.tag_name().name() != "a")
+        .is_some_and(|node| matches!(node.tag_name().name(), "text" | "textPath" | "tspan"))
+}
+
+/// A property whose value can name another element, or that usvg copies onto each element drawn
+/// with it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Property {
     ClipPath,
+    Dashes,
+    Decoration,
     Fill,
     Filter,
+    FontFamily,
+    FontVariations,
     Marker,
     Mask,
     Stroke,
 }
 
 impl Property {
+    /// The property of an attribute; usvg reads the shorthands only in styles.
     pub(super) fn named(name: &str) -> Option<Self> {
         Some(match name {
             "clip-path" => Self::ClipPath,
             "fill" => Self::Fill,
             "filter" => Self::Filter,
-            "marker" | "marker-start" | "marker-mid" | "marker-end" => Self::Marker,
+            "font-family" => Self::FontFamily,
+            "font-variation-settings" => Self::FontVariations,
+            "marker-start" | "marker-mid" | "marker-end" => Self::Marker,
             "mask" => Self::Mask,
             "stroke" => Self::Stroke,
+            "stroke-dasharray" => Self::Dashes,
+            "text-decoration" => Self::Decoration,
             _ => return None,
         })
+    }
+
+    pub(super) fn paints(self) -> bool {
+        matches!(self, Self::Fill | Self::Stroke)
     }
 
     /// The ids `value` names, in order; what usvg fails to parse names none.
@@ -152,8 +177,67 @@ impl Property {
                 .map(|link| link.0)
                 .into_iter()
                 .collect(),
+            Self::Dashes | Self::Decoration | Self::FontFamily | Self::FontVariations => Vec::new(),
         }
     }
+}
+
+pub(super) fn declaration<'v>(name: &str, value: &'v str) -> Option<(Property, &'v str)> {
+    match name {
+        "font" => {
+            let font = FontShorthand::from_str(value).ok()?;
+            Some((Property::FontFamily, font.font_family))
+        }
+        "marker" => Some((Property::Marker, value)),
+        _ => Some((Property::named(name)?, value)),
+    }
+}
+
+pub(super) fn outer_paint(value: &str) -> Option<Property> {
+    match Paint::from_str(value) {
+        Ok(Paint::ContextFill) => Some(Property::Fill),
+        Ok(Paint::ContextStroke) => Some(Property::Stroke),
+        _ => None,
+    }
+}
+
+pub(super) fn decorates(value: &str) -> bool {
+    value
+        .split(' ')
+        .any(|line| matches!(line, "underline" | "overline" | "line-through"))
+}
+
+/// Lengths usvg keeps of a dash list: it doubles an odd one.
+pub(super) fn dashes(value: &str) -> u64 {
+    let entries = numbers(value);
+    entries.saturating_mul(1 + entries % 2)
+}
+
+pub(super) fn numbers(value: &str) -> u64 {
+    LengthListParser::from(value).flatten().count() as u64
+}
+
+pub(super) fn families(value: &str) -> u64 {
+    entries(value)
+}
+
+pub(super) fn variations(value: &str) -> u64 {
+    if value.eq_ignore_ascii_case("normal") {
+        0
+    } else {
+        entries(value)
+    }
+}
+
+fn entries(value: &str) -> u64 {
+    1 + value.bytes().filter(|&byte| byte == b',').count() as u64
+}
+
+pub(super) fn filter_functions(value: &str) -> u64 {
+    FilterValueListParser::from(value)
+        .map_while(Result::ok)
+        .filter(|function| !matches!(function, FilterValue::Url(_)))
+        .count() as u64
 }
 
 /// The attributes usvg keeps, by local name.
@@ -171,10 +255,10 @@ pub(super) fn attributes<'a, 'input>(
 }
 
 /// Every value of the attributes usvg keeps as `name`. It mostly reads the first.
-pub(super) fn values<'a, 'input>(
+pub(super) fn values<'a, 'input, 'n>(
     node: Node<'a, 'input>,
-    name: &'static str,
-) -> impl Iterator<Item = &'a str> + use<'a, 'input> {
+    name: &'n str,
+) -> impl Iterator<Item = &'a str> + use<'a, 'input, 'n> {
     attributes(node).filter_map(move |(known, value)| (known == name).then_some(value))
 }
 

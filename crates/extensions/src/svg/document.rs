@@ -12,7 +12,10 @@ use std::collections::{HashMap, HashSet};
 
 use resvg::usvg::roxmltree::{Document, Node, NodeId};
 
-use super::names::{Element, Property, attributes, copied, ids, links, uses_inside, values};
+use super::names::{
+    Element, Property, attributes, copied, dashes, declaration, decorates, families,
+    filter_functions, ids, links, numbers, outer_paint, uses_inside, values, variations,
+};
 use super::path_data::{PathData, path_data, points};
 use crate::api::ExtensionError;
 
@@ -54,6 +57,46 @@ const POINT_BYTES: u64 = 2
     * (std::mem::size_of::<tiny_skia_path::Point>()
         + std::mem::size_of::<tiny_skia_path::PathVerb>()) as u64;
 
+/// Bytes usvg holds for a character of a `<text>`, its outline included.
+const TEXT_CHAR_BYTES: u64 = 640;
+
+/// Bytes usvg holds for a run of a `<text>` with its own position or style: a chunk, its span, the
+/// span laid out, and a path.
+const TEXT_RUN_BYTES: u64 = 3072;
+
+/// Times usvg keeps the paints and stroke of a run besides once for each path it draws: in the
+/// span, and in the span laid out.
+const TEXT_RUN_PAINTS: u64 = 2;
+
+/// Times a run keeps a paint when it is decorated: under, over, and through the text.
+const DECORATED_PAINTS: u64 = 4;
+
+/// Steps to read one length of a dash or position list, about 49 ns natively.
+const LENGTH_STEPS: u64 = 8;
+
+const LENGTHS_COPIED_PER_STEP: u64 = 8;
+
+const LENGTH_BYTES: u64 = std::mem::size_of::<f32>() as u64;
+
+/// Bytes a font family takes besides its name: its entry and the allocation of a short name.
+const FAMILY_BYTES: u64 = 56;
+
+/// Bytes of a family list per step: about 170 ns natively to read or copy one family.
+const FAMILY_BYTES_PER_STEP: u64 = 2;
+
+/// Steps to read one font variation, about 94 ns natively.
+const VARIATION_STEPS: u64 = 16;
+
+const VARIATION_BYTES: u64 = std::mem::size_of::<resvg::usvg::FontVariation>() as u64;
+
+/// Steps to make the filter of one filter function, about 1 us natively.
+const FILTER_FUNCTION_STEPS: u64 = 160;
+
+/// Bytes of the filter usvg makes of one filter function, its primitive and their names.
+const FILTER_FUNCTION_BYTES: u64 = (std::mem::size_of::<resvg::usvg::filter::Filter>()
+    + std::mem::size_of::<resvg::usvg::filter::Primitive>()
+    + 128) as u64;
+
 const STOP_BYTES: u64 = std::mem::size_of::<resvg::usvg::Stop>() as u64;
 
 const STOP_MOVES_PER_STEP: u64 = 16;
@@ -78,6 +121,27 @@ pub(super) struct Conversion {
     pub(super) steps: u64,
     pub(super) depth: usize,
     pub(super) held_bytes: u64,
+}
+
+/// Bytes usvg's tree takes for one element, measured with a million of each in it.
+fn tree_bytes(element: Element) -> u64 {
+    match element {
+        Element::BasicShape
+        | Element::Image
+        | Element::Line
+        | Element::Path
+        | Element::Polyline
+        | Element::Text => 512,
+        Element::ClipPath
+        | Element::Filter
+        | Element::FilterImage
+        | Element::FilterPrimitive
+        | Element::Mask
+        | Element::Pattern => 352,
+        Element::Group | Element::Marker | Element::Use => 272,
+        Element::LinearGradient | Element::RadialGradient => 160,
+        Element::Stop | Element::TextPath | Element::TextReference | Element::TextSpan => 0,
+    }
 }
 
 /// Counts the conversion cost of `doc`, refusing it past its allowance.
@@ -126,8 +190,9 @@ fn too_costly(budget: u64) -> ExtensionError {
 
 fn too_much_held(budget: u64) -> ExtensionError {
     ExtensionError::Budget(format!(
-        "the SVG converts to more than {budget} bytes of path points and gradient stops with its \
-         `use` copies, markers, and the paths that hold each gradient"
+        "the SVG converts to more than {budget} bytes of elements, path points, gradient stops, and \
+         dash and font lists with its `use` copies, markers, and references, and the paths that \
+         hold each paint and list"
     ))
 }
 
@@ -178,20 +243,61 @@ struct Stops {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reference {
-    Owned,
+    Copied(u64),
     Shared,
-    /// A paint server a fill or stroke names, which holds its own copy of the gradient stops.
-    Paint,
+    Gradient(u64),
 }
 
-/// What an element and its ancestors name that its content uses: markers, and the paints a
-/// fill or stroke inherits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Paint {
+    Server(NodeId),
+    Outer(Property),
+}
+
+impl Paint {
+    fn order(self) -> usize {
+        match self {
+            Self::Outer(Property::Fill) => 0,
+            Self::Outer(_) => 1,
+            Self::Server(target) => 2 + target.get_usize(),
+        }
+    }
+}
+
+/// What an element and its ancestors name that its content uses: markers, and the paints and
+/// lists it inherits.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct Context {
     markers: Vec<NodeId>,
+    fills: Vec<Paint>,
+    strokes: Vec<Paint>,
+    wrapping: Wrapping,
+    lists: Lists,
+    decorated: bool,
+    positions: u64,
+    outer: Outer,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+struct Wrapping {
+    targets: Vec<(Property, NodeId)>,
+    functions: u64,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Lists {
+    dashes: u64,
+    family_bytes: u64,
+    variations: u64,
+}
+
+/// The paints and dashes of the element whose marker or `<use>` copy is drawn, which usvg copies
+/// into its state there.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+struct Outer {
     fills: Vec<NodeId>,
     strokes: Vec<NodeId>,
-    wrapping: Vec<(Property, NodeId)>,
+    dashes: u64,
 }
 
 struct Count<'a> {
@@ -200,9 +306,9 @@ struct Count<'a> {
     held_budget: u64,
     /// Style matching cost per element.
     styles: HashMap<NodeId, u64>,
-    /// Declarations of a [`Property`] that matching style rules make, per element. A fill or
-    /// stroke value that names nothing is kept empty.
-    styled: HashMap<NodeId, Vec<(Property, String)>>,
+    rules: Vec<Vec<(Property, &'a str)>>,
+    styled: HashMap<NodeId, Vec<usize>>,
+    declared: HashMap<NodeId, Vec<(Property, &'a str)>>,
     /// Counted subtrees per (element, context). usvg leaves out a marker inside itself, so a
     /// subtree reached again through a marker counts as empty; through a reference or a `<use>`
     /// copy it is a ring.
@@ -212,12 +318,14 @@ struct Count<'a> {
     /// Every element carrying each id; a reference may resolve to any of them.
     all_ids: HashMap<&'a str, Vec<NodeId>>,
     inherits_wrapping: bool,
+    names_outer_paint: bool,
     contexts: Vec<Context>,
     context_ids: HashMap<Context, usize>,
     /// The context each referenced element's ancestors give its content.
     outside: HashMap<NodeId, usize>,
     /// References, markers and `<use>` copies on the path being counted.
     entered: Enclosing,
+    markers_entered: Vec<NodeId>,
     /// Paint servers and templates usvg converts once and shares.
     shared: HashSet<NodeId>,
     /// Steps spent resolving the paints contexts name, one per candidate element.
@@ -229,6 +337,7 @@ struct Count<'a> {
     used_inside: HashMap<NodeId, HashSet<NodeId>>,
     paths: HashMap<NodeId, PathData>,
     stops: HashMap<NodeId, Stops>,
+    shareable: HashMap<NodeId, bool>,
 }
 
 impl<'a> Count<'a> {
@@ -238,15 +347,19 @@ impl<'a> Count<'a> {
             depth_limit: allowance.depth,
             held_budget: allowance.held_bytes,
             styles: HashMap::new(),
+            rules: Vec::new(),
             styled: HashMap::new(),
+            declared: HashMap::new(),
             subtrees: HashMap::new(),
             ids: HashMap::new(),
             all_ids: HashMap::new(),
             inherits_wrapping: false,
+            names_outer_paint: false,
             contexts: vec![Context::default()],
             context_ids: HashMap::from([(Context::default(), 0)]),
             outside: HashMap::new(),
             entered: Enclosing::default(),
+            markers_entered: Vec::new(),
             shared: HashSet::new(),
             resolving: 0,
             matching: 0,
@@ -254,6 +367,7 @@ impl<'a> Count<'a> {
             used_inside: HashMap::new(),
             paths: HashMap::new(),
             stops: HashMap::new(),
+            shareable: HashMap::new(),
         }
     }
 
@@ -266,11 +380,22 @@ impl<'a> Count<'a> {
             for id in ids(node) {
                 self.all_ids.entry(id).or_default().push(node.id());
             }
-            self.inherits_wrapping = self.inherits_wrapping
-                || self
-                    .declarations(node)
-                    .iter()
-                    .any(|(property, value)| wraps(*property) && *value == "inherit");
+            let mut declared: Vec<_> = attributes(node)
+                .filter_map(|(name, value)| Some((Property::named(name)?, value)))
+                .collect();
+            if let Some(style) = node.attribute("style") {
+                declared.extend(
+                    simplecss::DeclarationTokenizer::from(style)
+                        .filter_map(|declared| declaration(declared.name, declared.value)),
+                );
+            }
+            if !declared.is_empty() {
+                self.declared.insert(node.id(), declared);
+            }
+        }
+        for &(property, value) in self.declared.values().chain(&self.rules).flatten() {
+            self.inherits_wrapping |= wraps(property) && value == "inherit";
+            self.names_outer_paint |= property.paints() && outer_paint(value).is_some();
         }
     }
 
@@ -289,6 +414,16 @@ impl<'a> Count<'a> {
         if sheet.rules.is_empty() {
             return Ok(());
         }
+        self.rules = sheet
+            .rules
+            .iter()
+            .map(|rule| {
+                rule.declarations
+                    .iter()
+                    .filter_map(|declared| declaration(declared.name, declared.value))
+                    .collect()
+            })
+            .collect();
         // usvg matches the rules again, so this pass may spend half the budget and counts too.
         let meter = Meter {
             left: std::cell::Cell::new(self.budget / 2),
@@ -296,7 +431,7 @@ impl<'a> Count<'a> {
         };
         for node in doc.descendants().filter(Node::is_element) {
             let before = meter.left.get();
-            for rule in &sheet.rules {
+            for (at, rule) in sheet.rules.iter().enumerate() {
                 if !meter.spend(1) {
                     return Err(too_costly(self.budget));
                 }
@@ -309,20 +444,8 @@ impl<'a> Count<'a> {
                     if !meter.spend(u64::try_from(rule.declarations.len()).unwrap_or(u64::MAX)) {
                         return Err(too_costly(self.budget));
                     }
-                    for declaration in &rule.declarations {
-                        let Some(property) = Property::named(declaration.name) else {
-                            continue;
-                        };
-                        let value = declaration.value;
-                        let kept = if value.contains("url(") || value.trim() == "inherit" {
-                            value.to_owned()
-                        } else {
-                            String::new()
-                        };
-                        self.styled
-                            .entry(node.id())
-                            .or_default()
-                            .push((property, kept));
+                    if !self.rules[at].is_empty() {
+                        self.styled.entry(node.id()).or_default().push(at);
                     }
                 }
                 if meter.deep.get() {
@@ -411,6 +534,7 @@ impl<'a> Count<'a> {
         let mut subtree = Subtree {
             elements: 1,
             work: self.styles.get(&node.id()).copied().unwrap_or(0),
+            held_bytes: tree_bytes(element),
             height: 1,
             ..Subtree::default()
         };
@@ -421,8 +545,9 @@ impl<'a> Count<'a> {
                     u64::try_from(link.descendants().count()).unwrap_or(u64::MAX)
                 });
                 subtree.work = subtree.work.saturating_add(checked);
+                let inside = self.within(here, self.outer(here));
                 self.entered.uses += 1;
-                let copy = self.subtree(link, level + 1, here);
+                let copy = self.subtree(link, level + 1, inside);
                 self.entered.uses -= 1;
                 subtree.add(copy?);
             }
@@ -434,41 +559,57 @@ impl<'a> Count<'a> {
             }
         }
         self.charge_own(node, element, &mut subtree);
+        let runs = Runs::of(node, element, &self.contexts[here]);
+        self.charge_lists(element, here, runs, &mut subtree);
         self.within_budget(&subtree)?;
         if let Some(vertices) = self.vertices(node, element) {
             for marker in self.contexts[here].markers.clone() {
                 let Some(marker) = node.document().get_node(marker) else {
                     continue;
                 };
+                if self.markers_entered.contains(&marker.id()) {
+                    continue;
+                }
                 let outside = self.outside_context(marker);
+                let inside = self.within(outside, self.outer(here));
                 self.entered.markers += 1;
-                let instance = self.subtree(marker, level + 1, outside);
+                self.markers_entered.push(marker.id());
+                let instance = self.subtree(marker, level + 1, inside);
+                self.markers_entered.pop();
                 self.entered.markers -= 1;
                 subtree.add_copies(instance?, vertices);
+                let dashes = self.contexts[here].lists.dashes;
+                subtree.charge_work(dashes.saturating_mul(vertices) / LENGTHS_COPIED_PER_STEP);
                 self.within_budget(&subtree)?;
             }
         }
-        for (target, reference) in self.referenced(node, element, inherited, here, &mut subtree) {
+        for (target, reference) in self.referenced(node, element, inherited, here, runs) {
+            subtree.charge_work(1);
             let Some(target) = node.document().get_node(target) else {
                 continue;
             };
-            if reference == Reference::Paint
-                && Element::of(target).is_some_and(Element::is_gradient)
-            {
-                let stops = self.stops(target);
-                subtree.charge_stops(stops.count);
-            }
             let outside = self.outside_context(target);
+            let inside = self.within(outside, self.contexts[here].outer.clone());
             self.entered.references += 1;
-            let counted = self.subtree(target, level + REFERENCE_LEVELS, outside);
+            let counted = self.subtree(target, level + REFERENCE_LEVELS, inside);
             self.entered.references -= 1;
             let counted = counted?;
-            if reference != Reference::Owned && !self.shared.insert(target.id()) {
-                subtree.height = subtree.height.max(counted.height + REFERENCE_LEVELS);
-            } else {
-                subtree.add(counted);
-                subtree.height = subtree.height.max(counted.height + REFERENCE_LEVELS);
+            match reference {
+                Reference::Copied(copies) => subtree.add_copies(counted, copies),
+                Reference::Shared | Reference::Gradient(_) => {
+                    if self.shared.insert(target.id()) {
+                        subtree.add(counted);
+                    } else {
+                        // usvg shares it unless it comes out empty, which costs the same again.
+                        subtree.charge_work(counted.cost());
+                    }
+                }
             }
+            if let Reference::Gradient(copies) = reference {
+                let stops = self.stops(target);
+                subtree.charge_stops(stops.count.saturating_mul(copies));
+            }
+            subtree.height = subtree.height.max(counted.height + REFERENCE_LEVELS);
             self.within_budget(&subtree)?;
         }
         Ok(subtree)
@@ -506,6 +647,7 @@ impl<'a> Count<'a> {
                     .sum();
                 let pairs = chars.saturating_mul(chars) / 2;
                 subtree.elements = subtree.elements.saturating_add(chars);
+                subtree.hold(chars, TEXT_CHAR_BYTES);
                 subtree.charge_work(chars.saturating_mul(TEXT_CHAR_STEPS));
                 subtree.charge_work(pairs / TEXT_PAIRS_PER_STEP);
             }
@@ -523,6 +665,37 @@ impl<'a> Count<'a> {
             | Element::TextSpan
             | Element::Use => {}
         }
+    }
+
+    fn charge_lists(&self, element: Element, here: usize, runs: Runs, subtree: &mut Subtree) {
+        let context = &self.contexts[here];
+        let Lists {
+            dashes,
+            family_bytes,
+            variations,
+        } = context.lists;
+        subtree.charge_work(context.outer.dashes / LENGTHS_COPIED_PER_STEP);
+        if element.paints() || element == Element::Use {
+            subtree.charge_work(dashes.saturating_mul(LENGTH_STEPS));
+        }
+        if element.paints() {
+            let copied = dashes.saturating_mul(runs.paints());
+            subtree.charge_work(copied / LENGTHS_COPIED_PER_STEP);
+            subtree.hold(copied, LENGTH_BYTES);
+        }
+        if let Runs::Text { runs, .. } = runs {
+            subtree.hold(runs, TEXT_RUN_BYTES);
+            let read = family_bytes.saturating_mul(runs + 1);
+            subtree.charge_work(read / FAMILY_BYTES_PER_STEP);
+            subtree.hold(runs, family_bytes);
+            subtree.charge_work(variations.saturating_mul(VARIATION_STEPS));
+            let copied = variations.saturating_mul(TEXT_RUN_PAINTS);
+            subtree.hold(copied.saturating_mul(runs), VARIATION_BYTES);
+        }
+        let functions = context.wrapping.functions;
+        subtree.elements = subtree.elements.saturating_add(functions);
+        subtree.charge_work(functions.saturating_mul(FILTER_FUNCTION_STEPS));
+        subtree.hold(functions, FILTER_FUNCTION_BYTES);
     }
 
     /// Refuses a subtree being counted as soon as it is past the step or element budget.
@@ -544,41 +717,65 @@ impl<'a> Count<'a> {
     }
 
     /// The elements usvg converts in place of `node`'s references, and how each is converted.
-    /// Every candidate an id could resolve to counts, at one step each.
+    /// Every candidate an id could resolve to counts.
     fn referenced(
-        &self,
+        &mut self,
         node: Node<'a, '_>,
         element: Element,
         inherited: usize,
         here: usize,
-        subtree: &mut Subtree,
+        runs: Runs,
     ) -> Vec<(NodeId, Reference)> {
-        let mut found: Vec<(NodeId, Reference)> = self
-            .wrapping(node, inherited)
-            .into_iter()
-            .map(|(_, target)| (target, Reference::Owned))
-            .collect();
-        subtree.charge_work(found.len() as u64);
+        let mut found = Vec::new();
+        for (_, target) in self.wrapping(node, inherited).targets {
+            found.push((target, self.converted(node, target, 1)));
+        }
         if element.paints() {
-            let context = &self.contexts[here];
-            for &target in context.fills.iter().chain(&context.strokes) {
-                found.push((target, Reference::Paint));
+            let Context {
+                fills,
+                strokes,
+                outer,
+                ..
+            } = self.contexts[here].clone();
+            let copies = runs.paints();
+            for paint in fills.into_iter().chain(strokes) {
+                match paint {
+                    Paint::Server(target) => {
+                        found.push((target, self.converted(node, target, copies)));
+                    }
+                    // usvg moves an outer paint to where it is drawn, in a copy of its own.
+                    Paint::Outer(property) => {
+                        let targets = if property == Property::Fill {
+                            &outer.fills
+                        } else {
+                            &outer.strokes
+                        };
+                        found.extend(targets.iter().map(|&target| {
+                            let reference = match self.converted(node, target, copies) {
+                                Reference::Shared => Reference::Copied(copies),
+                                reference => reference,
+                            };
+                            (target, reference)
+                        }));
+                    }
+                }
             }
         }
+        let empty = node.children().all(|child| Element::of(child).is_none());
         let (accept, reference): (fn(Element) -> bool, _) = match element {
+            // usvg converts a template's content again for each element without its own.
+            Element::Pattern if empty => {
+                (|target| target == Element::Pattern, Reference::Copied(1))
+            }
+            Element::Filter if empty => (|target| target == Element::Filter, Reference::Copied(1)),
             // A pattern or gradient takes what it lacks from the one it names.
             Element::Pattern | Element::LinearGradient | Element::RadialGradient => {
                 (Element::is_paint_server, Reference::Shared)
             }
-            // usvg makes a template's primitives again for each filter without its own.
-            Element::Filter if node.children().all(|child| Element::of(child).is_none()) => {
-                (|target| target == Element::Filter, Reference::Owned)
-            }
-            Element::FilterImage => (|_| true, Reference::Owned),
+            Element::FilterImage => (|_| true, Reference::Copied(1)),
             _ => return found,
         };
         for target in self.linked(node) {
-            subtree.charge_work(1);
             if Element::of(target).is_some_and(accept) {
                 found.push((target.id(), reference));
             }
@@ -586,16 +783,93 @@ impl<'a> Count<'a> {
         found
     }
 
-    fn wrapping(&self, node: Node<'_, '_>, inherited: usize) -> Vec<(Property, NodeId)> {
-        let mut found = Vec::new();
-        for (property, value) in self.declarations(node) {
+    fn converted(&mut self, node: Node<'a, '_>, target: NodeId, copies: u64) -> Reference {
+        let Some(target) = node.document().get_node(target) else {
+            return Reference::Shared;
+        };
+        if Element::of(target).is_some_and(Element::is_gradient) {
+            Reference::Gradient(copies)
+        } else if self.shares(target) {
+            Reference::Shared
+        } else {
+            Reference::Copied(copies)
+        }
+    }
+
+    /// usvg shares a pattern, clip path, mask or filter between the elements that name it unless
+    /// one of its units is the bounding box of the element.
+    fn shares(&mut self, target: Node<'a, '_>) -> bool {
+        if let Some(&known) = self.shareable.get(&target.id()) {
+            return known;
+        }
+        let units: &[(&str, bool)] = match Element::of(target) {
+            Some(Element::ClipPath) => &[("clipPathUnits", true)],
+            Some(Element::Filter) => &[("filterUnits", false), ("primitiveUnits", true)],
+            Some(Element::Mask) => &[("maskUnits", false), ("maskContentUnits", true)],
+            Some(Element::Pattern) => &[("patternUnits", false), ("patternContentUnits", true)],
+            _ => &[("", false)],
+        };
+        let shares = units
+            .iter()
+            .all(|&(name, default)| self.in_user_space(target, name, default));
+        self.shareable.insert(target.id(), shares);
+        shares
+    }
+
+    /// Whether the units `name` of `target` are `userSpaceOnUse`; `default` where it has none. A
+    /// pattern or filter takes them from its template.
+    fn in_user_space(&self, target: Node<'a, '_>, name: &str, default: bool) -> bool {
+        let kind = Element::of(target);
+        let inherits = matches!(kind, Some(Element::Filter | Element::Pattern));
+        let mut visited = HashSet::new();
+        let mut next = vec![target];
+        while let Some(at) = next.pop() {
+            if !visited.insert(at.id()) {
+                continue;
+            }
+            let user_space = match values(at, name).next() {
+                Some("userSpaceOnUse") => true,
+                Some("objectBoundingBox") => false,
+                Some(_) => default,
+                None => {
+                    let mut templates = if inherits {
+                        self.linked(at)
+                    } else {
+                        Vec::new()
+                    };
+                    let named = templates.len();
+                    templates.retain(|template| Element::of(*template) == kind);
+                    let ends = templates.is_empty() || templates.len() < named;
+                    next.extend(templates);
+                    !ends || default
+                }
+            };
+            if !user_space {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn wrapping(&self, node: Node<'_, '_>, inherited: usize) -> Wrapping {
+        let mut found = Wrapping::default();
+        for (property, value) in self.declarations(node.id()) {
             if !wraps(property) {
                 continue;
             }
             if value == "inherit" {
                 let parent = &self.contexts[inherited].wrapping;
-                found.extend(parent.iter().filter(|(known, _)| *known == property));
+                let targets = parent.targets.iter();
+                found
+                    .targets
+                    .extend(targets.filter(|(known, _)| *known == property));
+                if property == Property::Filter {
+                    found.functions = found.functions.max(parent.functions);
+                }
                 continue;
+            }
+            if property == Property::Filter {
+                found.functions = found.functions.max(filter_functions(value));
             }
             for id in property.targets(value) {
                 for target in self.candidates(node, id) {
@@ -606,7 +880,7 @@ impl<'a> Count<'a> {
                             | (Property::Filter, Some(Element::Filter))
                     );
                     if accepted {
-                        found.push((property, target.id()));
+                        found.targets.push((property, target.id()));
                     }
                 }
             }
@@ -667,93 +941,147 @@ impl<'a> Count<'a> {
         }
     }
 
-    /// Declarations of a [`Property`] on `node` by attribute, `style`, or the style sheet. Every
+    /// Declarations of a [`Property`] on an element by attribute, `style`, or the style sheet. Every
     /// value counts, whichever usvg would apply.
-    fn declarations<'n>(&'n self, node: Node<'n, '_>) -> Vec<(Property, &'n str)> {
-        let mut values: Vec<(Property, &str)> = attributes(node)
-            .filter_map(|(name, value)| Some((Property::named(name)?, value)))
-            .collect();
-        if let Some(style) = node.attribute("style") {
-            values.extend(
-                simplecss::DeclarationTokenizer::from(style).filter_map(|declaration| {
-                    Some((Property::named(declaration.name)?, declaration.value))
-                }),
-            );
-        }
-        if let Some(styled) = self.styled.get(&node.id()) {
-            values.extend(
-                styled
-                    .iter()
-                    .map(|(property, value)| (*property, value.as_str())),
-            );
-        }
-        values
+    fn declarations(&self, element: NodeId) -> impl Iterator<Item = (Property, &'a str)> {
+        let styled = self.styled.get(&element).into_iter().flatten();
+        self.declared
+            .get(&element)
+            .into_iter()
+            .chain(styled.map(|&rule| &self.rules[rule]))
+            .flatten()
+            .copied()
     }
 
-    /// The context below `node`: `inherited` plus the markers it names, with the fill and stroke
-    /// paints it names in place of the inherited ones.
+    /// The context below `node`: `inherited` plus the markers it names, with the paints and lists
+    /// it names in place of the inherited ones.
     fn context(&mut self, inherited: usize, node: Node<'_, '_>) -> usize {
-        let declarations = self.declarations(node);
-        if declarations.is_empty() && self.contexts[inherited].wrapping.is_empty() {
+        let declarations: Vec<_> = self.declarations(node.id()).collect();
+        let positions = match Element::of(node) {
+            Some(Element::Text) => positioned(node),
+            Some(Element::TextSpan | Element::TextReference) => self.contexts[inherited]
+                .positions
+                .saturating_add(positioned(node)),
+            _ => self.contexts[inherited].positions,
+        };
+        let from = &self.contexts[inherited];
+        if declarations.is_empty()
+            && from.wrapping == Wrapping::default()
+            && from.positions == positions
+        {
             return inherited;
         }
-        let mut next = self.contexts[inherited].clone();
-        if self.inherits_wrapping {
-            next.wrapping = self.wrapping(node, inherited);
-        }
-        let paint = |wanted: Property, inherited: &mut Vec<NodeId>| {
-            let mut declared = false;
-            let mut inherits = false;
-            let mut named = Vec::new();
-            for (property, value) in &declarations {
-                if *property != wanted {
-                    continue;
-                }
-                declared = true;
-                inherits |= value.trim() == "inherit";
-                named.extend(property.targets(value));
-            }
-            if declared && !inherits {
-                inherited.clear();
-            }
-            named
+        let mut next = from.clone();
+        next.positions = positions;
+        next.wrapping = self.wrapping(node, inherited);
+        let declared = |wanted: Property| {
+            declarations
+                .iter()
+                .filter(move |(property, _)| *property == wanted)
+                .map(|(_, value)| *value)
         };
-        let fills = paint(Property::Fill, &mut next.fills);
-        let strokes = paint(Property::Stroke, &mut next.strokes);
-        let markers: Vec<NodeId> = declarations
-            .iter()
-            .filter(|(property, _)| *property == Property::Marker)
-            .flat_map(|(property, value)| property.targets(value))
+        // usvg paints a decoration as the element that declares it, or as the `<text>`.
+        let keeps = next.decorated;
+        next.decorated |= declared(Property::Decoration).any(decorates);
+        let mut resolved = 0;
+        for (property, paints) in [
+            (Property::Fill, &mut next.fills),
+            (Property::Stroke, &mut next.strokes),
+        ] {
+            let mut values = declared(property).peekable();
+            if values.peek().is_none() {
+                continue;
+            }
+            if !keeps && !declared(property).any(|value| value.trim() == "inherit") {
+                paints.clear();
+            }
+            for value in values {
+                paints.extend(outer_paint(value).map(Paint::Outer));
+                for id in property.targets(value) {
+                    for target in self.candidates(node, id) {
+                        resolved += 1;
+                        if Element::of(target).is_some_and(Element::is_paint_server) {
+                            paints.push(Paint::Server(target.id()));
+                        }
+                    }
+                }
+            }
+            paints.sort_unstable_by_key(|paint| paint.order());
+            paints.dedup();
+        }
+        let longest = |property: Property, inherited: u64, measure: fn(&str) -> u64| {
+            declared(property)
+                .map(|value| match value.trim() {
+                    "inherit" => inherited,
+                    _ => measure(value),
+                })
+                .max()
+                .map_or(inherited, |longest| {
+                    longest.max(if keeps { inherited } else { 0 })
+                })
+        };
+        next.lists = Lists {
+            dashes: longest(Property::Dashes, next.lists.dashes, dashes),
+            family_bytes: longest(Property::FontFamily, next.lists.family_bytes, |value| {
+                (value.len() as u64).saturating_add(families(value).saturating_mul(FAMILY_BYTES))
+            }),
+            variations: longest(Property::FontVariations, next.lists.variations, variations),
+        };
+        let markers = declared(Property::Marker)
+            .flat_map(|value| Property::Marker.targets(value))
             .flat_map(|id| self.candidates(node, id))
             .filter(|target| Element::of(*target) == Some(Element::Marker))
-            .map(|marker| marker.id())
-            .collect();
-        let resolve = |ids: Vec<&str>, resolving: &mut u64| -> Vec<NodeId> {
-            ids.into_iter()
-                .flat_map(|id| self.candidates(node, id))
-                .inspect(|_| *resolving = resolving.saturating_add(1))
-                .filter(|target| Element::of(*target).is_some_and(Element::is_paint_server))
-                .map(|target| target.id())
-                .collect()
-        };
-        let mut resolving = self.resolving;
-        next.fills.extend(resolve(fills, &mut resolving));
-        next.strokes.extend(resolve(strokes, &mut resolving));
-        self.resolving = resolving;
+            .map(|marker| marker.id());
         next.markers.extend(markers);
-        for set in [&mut next.markers, &mut next.fills, &mut next.strokes] {
-            set.sort_unstable_by_key(|node| node.get_usize());
-            set.dedup();
-        }
-        if next == self.contexts[inherited] {
-            return inherited;
+        next.markers.sort_unstable_by_key(|node| node.get_usize());
+        next.markers.dedup();
+        self.resolving = self.resolving.saturating_add(resolved);
+        self.known(next)
+    }
+
+    fn known(&mut self, context: Context) -> usize {
+        if let Some(&known) = self.context_ids.get(&context) {
+            return known;
         }
         let index = self.contexts.len();
-        let index = *self.context_ids.entry(next.clone()).or_insert(index);
-        if index == self.contexts.len() {
-            self.contexts.push(next);
-        }
+        self.context_ids.insert(context.clone(), index);
+        self.contexts.push(context);
         index
+    }
+
+    fn outer(&self, here: usize) -> Outer {
+        let context = &self.contexts[here];
+        let resolved = |paints: &[Paint]| {
+            if !self.names_outer_paint {
+                return Vec::new();
+            }
+            let mut found = Vec::new();
+            for paint in paints {
+                match paint {
+                    Paint::Server(target) => found.push(*target),
+                    Paint::Outer(Property::Fill) => found.extend(&context.outer.fills),
+                    Paint::Outer(_) => found.extend(&context.outer.strokes),
+                }
+            }
+            found.sort_unstable_by_key(|node| node.get_usize());
+            found.dedup();
+            found
+        };
+        Outer {
+            fills: resolved(&context.fills),
+            strokes: resolved(&context.strokes),
+            dashes: context.lists.dashes,
+        }
+    }
+
+    fn within(&mut self, context: usize, outer: Outer) -> usize {
+        if self.contexts[context].outer == outer {
+            return context;
+        }
+        self.known(Context {
+            outer,
+            ..self.contexts[context].clone()
+        })
     }
 
     /// A marker's or referenced element's content uses its own ancestors' context, not that of
@@ -830,6 +1158,62 @@ impl<'a> Count<'a> {
         self.stops.insert(node.id(), found);
         found
     }
+}
+
+#[derive(Clone, Copy)]
+enum Runs {
+    Shape,
+    Text {
+        chars: u64,
+        runs: u64,
+        decorated: bool,
+    },
+}
+
+impl Runs {
+    fn of(node: Node<'_, '_>, element: Element, context: &Context) -> Self {
+        if !matches!(
+            element,
+            Element::Text | Element::TextPath | Element::TextReference | Element::TextSpan
+        ) {
+            return Self::Shape;
+        }
+        let (mut chars, mut texts) = (0_u64, 0_u64);
+        for text in node
+            .children()
+            .filter(|&child| child.is_text())
+            .map(|child| child.text().unwrap_or_default())
+        {
+            chars = chars.saturating_add(text.chars().count() as u64);
+            texts += 1;
+        }
+        Self::Text {
+            chars,
+            runs: chars.min(texts.saturating_add(context.positions)),
+            decorated: context.decorated,
+        }
+    }
+
+    /// Copies of each paint. A run draws one path, or several where a glyph has colors.
+    fn paints(self) -> u64 {
+        match self {
+            Self::Shape => 1,
+            Self::Text {
+                chars,
+                runs,
+                decorated,
+            } => runs
+                .saturating_mul(TEXT_RUN_PAINTS)
+                .saturating_add(chars)
+                .saturating_mul(if decorated { DECORATED_PAINTS } else { 1 })
+                .max(1),
+        }
+    }
+}
+
+fn positioned(node: Node<'_, '_>) -> u64 {
+    let entries = |name| values(node, name).next().map_or(0, numbers);
+    entries("x").max(entries("y")).saturating_sub(1)
 }
 
 fn wraps(property: Property) -> bool {
@@ -921,18 +1305,18 @@ impl Subtree {
         self.charge_work(path.steps);
     }
 
+    fn hold(&mut self, count: u64, bytes: u64) {
+        self.held_bytes = self.held_bytes.saturating_add(count.saturating_mul(bytes));
+    }
+
     fn charge_points(&mut self, points: u64) {
         self.charge_work(points);
-        self.held_bytes = self
-            .held_bytes
-            .saturating_add(points.saturating_mul(POINT_BYTES));
+        self.hold(points, POINT_BYTES);
     }
 
     fn charge_stops(&mut self, stops: u64) {
         self.charge_work(stops);
-        self.held_bytes = self
-            .held_bytes
-            .saturating_add(stops.saturating_mul(STOP_BYTES));
+        self.hold(stops, STOP_BYTES);
     }
 }
 
@@ -1426,14 +1810,18 @@ mod tests {
                 .held_bytes
         };
         let path = r#"<path id="p" d="M 0 0 C 1 1 2 2 3 3 C 4 4 5 5 6 6"/>"#;
-        assert_eq!(held(path), (1 + 2 * 3) * POINT_BYTES);
+        let root = held("");
+        let drawn = tree_bytes(Element::Path);
+        assert_eq!(held(path) - root, drawn + (1 + 2 * 3) * POINT_BYTES);
+        let text = |element: &str| held(&format!("{path}<text>{element}</text>"));
         assert_eq!(
-            held(&format!(
-                r##"{path}<text><textPath href="#p">a</textPath></text>"##
-            )),
-            2 * (1 + 2 * 3) * POINT_BYTES
+            text(r##"<textPath href="#p">a</textPath>"##) - text("<tspan>a</tspan>"),
+            (1 + 2 * 3) * POINT_BYTES
         );
-        assert_eq!(held(r#"<polygon points="0,0 1,1 2,2"/>"#), 3 * POINT_BYTES);
+        assert_eq!(
+            held(r#"<polygon points="0,0 1,1 2,2"/>"#) - root,
+            drawn + 3 * POINT_BYTES
+        );
     }
 
     fn gradient_document(stop: &str, stops: usize, rects: usize) -> String {
@@ -1543,7 +1931,10 @@ mod tests {
         };
         let template = held("");
         let inheriting = held(r##"<linearGradient id="g" href="#t"/>"##);
-        assert_eq!(inheriting - template, 2 * STOP_BYTES);
+        assert_eq!(
+            inheriting - template,
+            2 * STOP_BYTES + 2 * tree_bytes(Element::LinearGradient)
+        );
         let painted = held(
             r##"<linearGradient id="g" href="#t"/><rect fill="url(#g)"/><rect fill="url(#g)"/>"##,
         );
@@ -1695,6 +2086,264 @@ mod tests {
                 r##"<defs><g id="g" mask="inherit"><rect mask="inherit"/></g></defs><use mask="url(#m)" href="#g"/>"##
             ),
             elements(r##"<defs><g id="g"><rect/></g></defs><use href="#g"/>"##) + 3 * mask
+        );
+    }
+
+    #[test]
+    fn a_pattern_is_charged_for_every_shape_it_paints() {
+        let pattern = |attributes: &str, rects: usize| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><defs><pattern id="p" width="1" height="1" {attributes}><rect/><rect/><rect/><rect/></pattern><pattern id="t" patternUnits="userSpaceOnUse"/></defs>{}</svg>"#,
+                r#"<rect width="1" height="1" fill="url(#p)"/>"#.repeat(rects)
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        for (copied, elements) in [
+            ("", 5),
+            (
+                r#"patternUnits="userSpaceOnUse" patternContentUnits="objectBoundingBox""#,
+                5,
+            ),
+            (r##"href="#t" patternUnits="objectBoundingBox""##, 6),
+        ] {
+            assert_eq!(
+                pattern(copied, 10) - pattern(copied, 1),
+                9 * (1 + elements),
+                "{copied}"
+            );
+        }
+        for shared in [r#"patternUnits="userSpaceOnUse""#, r##"href="#t""##] {
+            assert_eq!(pattern(shared, 10) - pattern(shared, 1), 9, "{shared}");
+        }
+    }
+
+    #[test]
+    fn a_clip_path_mask_or_filter_is_charged_for_every_element_unless_usvg_shares_it() {
+        let elements = |target: &str, name: &str, uses: usize| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg">{target}{}</svg>"#,
+                format!(r#"<rect {name}="url(#t)"/>"#).repeat(uses)
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        for (target, name, copied) in [
+            (r#"<clipPath id="t"><rect/></clipPath>"#, "clip-path", false),
+            (
+                r#"<clipPath id="t" clipPathUnits="objectBoundingBox"><rect/></clipPath>"#,
+                "clip-path",
+                true,
+            ),
+            (r#"<mask id="t"><rect/></mask>"#, "mask", true),
+            (
+                r#"<mask id="t" maskUnits="userSpaceOnUse"><rect/></mask>"#,
+                "mask",
+                false,
+            ),
+            (
+                r##"<mask id="t" href="#u"><rect/></mask><mask id="u" maskUnits="userSpaceOnUse"/>"##,
+                "mask",
+                true,
+            ),
+            (r#"<filter id="t"><feFlood/></filter>"#, "filter", true),
+            (
+                r##"<filter id="t" href="#u"><feFlood/></filter><filter id="u" filterUnits="userSpaceOnUse"/>"##,
+                "filter",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                elements(target, name, 10) - elements(target, name, 1),
+                9 * if copied { 3 } else { 1 },
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pattern_without_content_converts_its_templates_again() {
+        let elements = |patterns: usize| {
+            let named = (0..patterns).fold(String::new(), |named, at| {
+                named + &format!(r##"<pattern id="p{at}" href="#t"/><rect fill="url(#p{at})"/>"##)
+            });
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><pattern id="t" patternUnits="userSpaceOnUse"><rect/><rect/></pattern>{named}</svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        assert_eq!(elements(10) - elements(1), 9 * (2 + 1 + 2 * 3));
+    }
+
+    fn held_bytes(body: &str) -> u64 {
+        let text = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>"#);
+        conversion(&parse(&text), Allowance::UNBOUNDED)
+            .expect("counted")
+            .held_bytes
+    }
+
+    #[test]
+    fn an_inherited_dash_list_is_charged_for_every_stroke() {
+        let held = |style: &str, entries: u64| {
+            let dashes = "1 ".repeat(usize::try_from(entries).expect("fits"));
+            held_bytes(&format!(
+                "<style>{}</style>{}{}</g>",
+                style.replace("DASHES", &dashes),
+                if style.is_empty() {
+                    format!(r#"<g stroke="red" stroke-dasharray="{dashes}">"#)
+                } else {
+                    r#"<g stroke="red">"#.to_owned()
+                },
+                r#"<path d="M0 0h9"/>"#.repeat(200)
+            ))
+        };
+        for style in [
+            "",
+            "path{stroke-dasharray:DASHES}",
+            "g{stroke-dasharray:DASHES}",
+        ] {
+            let entries = if style.is_empty() {
+                100_000
+            } else {
+                10_000_u64
+            };
+            assert!(
+                held(style, entries) >= held(style, 10) + 200 * LENGTH_BYTES * (entries - 10),
+                "{style}"
+            );
+        }
+        assert_eq!(
+            held("", 11) - held("", 10),
+            200 * 12 * LENGTH_BYTES,
+            "usvg doubles an odd list"
+        );
+    }
+
+    #[test]
+    fn an_inherited_font_list_is_charged_for_every_text() {
+        let held = |list: &str| {
+            held_bytes(&format!(
+                r"<g {list}>{}</g>",
+                "<text><tspan>a</tspan></text>".repeat(200)
+            ))
+        };
+        let families = |count: usize| {
+            held(&format!(
+                r#"font-family="{}""#,
+                vec!["serif"; count].join(",")
+            ))
+        };
+        assert!(families(10_000) >= families(10) + 200 * FAMILY_BYTES * 9_990);
+        let shorthand = |count: usize| {
+            held(&format!(
+                r#"style="font: 12px {}""#,
+                vec!["serif"; count].join(",")
+            ))
+        };
+        assert!(shorthand(10_000) >= shorthand(10) + 200 * FAMILY_BYTES * 9_990);
+        let variations = |count: usize| {
+            held(&format!(
+                r#"font-variation-settings="{}""#,
+                vec!["'wght' 1"; count].join(",")
+            ))
+        };
+        assert!(variations(10_000) >= variations(10) + 200 * VARIATION_BYTES * 9_990);
+    }
+
+    #[test]
+    fn filter_functions_are_charged_for_every_element_they_filter() {
+        let held = |functions: usize| {
+            held_bytes(&format!(
+                "<style>path{{filter:{}}}</style>{}",
+                "blur(1) ".repeat(functions),
+                r#"<path d="M0 0h9"/>"#.repeat(200)
+            ))
+        };
+        assert_eq!(held(1_000) - held(10), 200 * 990 * FILTER_FUNCTION_BYTES);
+    }
+
+    #[test]
+    fn context_paints_are_charged_where_a_marker_copies_them() {
+        use std::fmt::Write as _;
+        let stops = (0..2000).fold(String::new(), |mut stops, at| {
+            let _ = write!(stops, r#"<stop offset="{}"/>"#, f64::from(at) / 2000.0);
+            stops
+        });
+        let gradient = format!(
+            r#"<linearGradient id="g" gradientUnits="userSpaceOnUse">{stops}</linearGradient>"#
+        );
+        for body in [
+            format!(
+                r#"<marker id="m" overflow="visible" markerUnits="userSpaceOnUse"><rect width="1" height="1" fill="context-stroke"/></marker><path d="M0 0 {}" stroke="url(#g)" fill="none" marker-mid="url(#m)"/>"#,
+                "L1 1 ".repeat(50)
+            ),
+            format!(
+                r#"<defs><rect id="r" width="1" height="1" fill="context-fill"/></defs>{}"#,
+                r##"<use href="#r" fill="url(#g)"/>"##.repeat(50)
+            ),
+            format!(
+                r##"<defs><g id="r"><use href="#s"/></g><rect id="s" width="1" height="1"/></defs><g fill="context-stroke" stroke="url(#g)">{}</g>"##,
+                r##"<use href="#r"/>"##.repeat(50)
+            ),
+        ] {
+            let text = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{gradient}{body}</svg>"#
+            );
+            let materialized = held(&text).1;
+            assert!(materialized >= 49 * 2000, "{materialized}: {body}");
+            let charged = counted(&text).0.expect("counted").held_bytes;
+            assert!(
+                charged >= materialized * STOP_BYTES,
+                "{charged} bytes charged for {materialized} stops: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_pattern_behind_a_context_paint_is_charged_for_each_copy() {
+        let elements = |uses: usize| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><pattern id="p" patternUnits="userSpaceOnUse"><rect/><rect/></pattern><defs><rect id="r" fill="context-fill"/></defs><g fill="url(#p)">{}</g></svg>"#,
+                r##"<use href="#r"/>"##.repeat(uses)
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        assert_eq!(elements(10) - elements(1), 9 * (2 + 3));
+    }
+
+    #[test]
+    fn a_text_keeps_a_paint_for_each_run_and_decoration() {
+        let stops = |text: &str| {
+            let body = format!(
+                r#"<linearGradient id="g"><stop/><stop offset="1"/></linearGradient><rect fill="url(#g)"/>{text}"#
+            );
+            held_bytes(&body) - held_bytes(&body.replace(text, &text.replace("url(#g)", "red")))
+        };
+        let copies = 2 * STOP_BYTES;
+        assert_eq!(stops(r#"<text fill="url(#g)">ab</text>"#), (2 + 2) * copies);
+        assert_eq!(
+            stops(r#"<text x="1 2 3" fill="url(#g)">ab</text>"#),
+            (2 * 2 + 2) * copies
+        );
+        assert_eq!(
+            stops(r#"<text><a fill="url(#g)">ab</a></text>"#),
+            (2 + 2) * copies
+        );
+        assert_eq!(
+            stops(r#"<g text-decoration="underline"><text fill="url(#g)">ab</text></g>"#),
+            DECORATED_PAINTS * (2 + 2) * copies
+        );
+        assert_eq!(
+            stops(
+                r#"<text fill="url(#g)" text-decoration="underline"><tspan fill="red">ab</tspan></text>"#
+            ),
+            (1 + DECORATED_PAINTS * (2 + 2)) * copies
         );
     }
 }
