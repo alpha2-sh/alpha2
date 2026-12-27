@@ -615,6 +615,7 @@ dependencies = [
  "alpha2-time",
  "bytes",
  "jni 0.21.1",
+ "libloading",
  "ndk-context",
  "ndk-sys",
  "objc2",

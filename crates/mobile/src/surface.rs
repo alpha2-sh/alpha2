@@ -14,6 +14,8 @@ pub(crate) enum NativeWindow {
     /// may release its own reference as soon as it has attached the layer.
     #[cfg(target_vendor = "apple")]
     MetalLayer(objc2::rc::Retained<objc2::runtime::AnyObject>),
+    #[cfg(all(test, target_os = "linux"))]
+    X11(std::ffi::c_ulong),
 }
 
 // SAFETY: both handles may be used and released from any thread: an `ANativeWindow` is reference
@@ -38,6 +40,13 @@ impl NativeWindow {
 
     #[cfg(not(target_vendor = "apple"))]
     fn from_pointer(pointer: NonNull<c_void>) -> Option<Self> {
+        #[cfg(all(test, target_os = "linux"))]
+        {
+            let id = pointer.as_ptr() as std::ffi::c_ulong;
+            if crate::x11::is_window(id) {
+                return Some(Self::X11(id));
+            }
+        }
         cfg!(target_os = "android").then_some(Self::Android(pointer))
     }
 
@@ -57,6 +66,13 @@ impl NativeWindow {
             Self::MetalLayer(layer) => wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(
                 objc2::rc::Retained::as_ptr(layer).cast_mut().cast(),
             ),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::X11(window) => wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(platform_display()),
+                raw_window_handle: wgpu::rwh::RawWindowHandle::Xlib(
+                    wgpu::rwh::XlibWindowHandle::new(*window),
+                ),
+            },
         };
         // SAFETY: the handle is a live window of this platform, and the player drops the surface
         // before it releases the window.
@@ -67,6 +83,10 @@ impl NativeWindow {
 /// This platform's display: what an instance that creates window surfaces is made with, and every
 /// surface names the same one.
 fn platform_display() -> wgpu::rwh::RawDisplayHandle {
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(connection) = crate::x11::connection() {
+        return wgpu::rwh::XlibDisplayHandle::new(Some(connection), 0).into();
+    }
     if cfg!(target_vendor = "apple") {
         wgpu::rwh::RawDisplayHandle::UiKit(wgpu::rwh::UiKitDisplayHandle::new())
     } else {

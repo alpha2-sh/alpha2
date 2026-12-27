@@ -19,7 +19,7 @@ use alpha2_render::Renderer;
 use alpha2_test_support::{Capability, skip};
 use alpha2_time::MediaTime;
 
-use crate::zero_copy::{GpuFrames, hooks};
+use crate::zero_copy::{DeviceRequest, GpuFrames, hooks};
 use crate::{
     Alpha2, EngineConfig, ExportProgress, ExportProgressEvent, ExportRequest, ProgressFailure,
     VideoFrameMode,
@@ -69,14 +69,14 @@ fn project(width: u32, height: u32, frames: i64) -> String {
 }
 
 fn importing() -> Option<(GpuContext, Renderer, GpuFrames)> {
-    let gpu = match pollster::block_on(GpuContext::request_product()) {
-        Ok(gpu) => gpu,
+    let (gpu, frames) = match crate::zero_copy::open(&DeviceRequest::Product, true) {
+        Ok(opened) => opened,
         Err(error) => {
             skip!(Capability::Metal, "no GPU device: {error}");
             return None;
         }
     };
-    let (gpu, Some(frames)) = crate::zero_copy::open(gpu, true) else {
+    let Some(frames) = frames else {
         skip!(
             Capability::Metal,
             "the GPU device does not import pixel buffers"
