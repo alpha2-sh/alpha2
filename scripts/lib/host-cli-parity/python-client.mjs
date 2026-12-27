@@ -34,7 +34,6 @@ alpha2.HostClient(host_path=host).export(
 )
 `;
 import { recordSkip } from "../capabilities.mjs";
-import { runSubcheck } from "./processes.mjs";
 
 function pythonForCheck() {
   const venv = join(
@@ -61,32 +60,42 @@ function pythonForCheck() {
   return null;
 }
 
-/** Returns false when skipped for want of a Python. */
-export async function pythonClientCheck(scratch, cliOutput) {
+/**
+ * Returns false when skipped for want of a Python.
+ *
+ * @param {import("./processes.mjs").ParityChecks} checks
+ * @param {string} scratch
+ * @param {string} cliOutput
+ */
+export async function pythonClientCheck(checks, scratch, cliOutput) {
   const python = pythonForCheck();
   if (python === null) return false;
-  await runSubcheck("python-client", async () => {
-    const output = join(scratch, "python-client.mp4");
-    const run = spawnSync(
-      python,
-      [
-        "-c",
-        SCRIPT,
-        executable,
-        projectPath,
-        assetPath,
-        output,
-        String(PINNED_RATE.bitrate),
-      ],
-      { cwd: root, stdio: ["ignore", "inherit", "inherit"] },
-    );
-    assert.equal(run.status, 0, `the Python client exited ${run.status}`);
-    assert.deepEqual(
-      await readFile(output),
-      await readFile(cliOutput),
-      "the Python client and the one-shot CLI must produce byte-identical output",
-    );
-    console.log("verified byte-identical Python client/export output");
-  });
+  await checks.run(
+    "python-client",
+    async () => {
+      const output = join(scratch, "python-client.mp4");
+      const run = spawnSync(
+        python,
+        [
+          "-c",
+          SCRIPT,
+          executable,
+          projectPath,
+          assetPath,
+          output,
+          String(PINNED_RATE.bitrate),
+        ],
+        { cwd: root, stdio: ["ignore", "inherit", "inherit"] },
+      );
+      assert.equal(run.status, 0, `the Python client exited ${run.status}`);
+      assert.deepEqual(
+        await readFile(output),
+        await readFile(cliOutput),
+        "the Python client and the one-shot CLI must produce byte-identical output",
+      );
+      console.log("verified byte-identical Python client/export output");
+    },
+    ["native-pipelined-sync"],
+  );
   return true;
 }
