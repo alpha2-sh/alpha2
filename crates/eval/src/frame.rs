@@ -78,20 +78,6 @@ impl FrameShutter {
     }
 }
 
-impl FrameDesc<'_> {
-    /// Whether the frame draws `clip`'s picture. A matte ([`ActiveClip::is_matte`]) is drawn
-    /// only while an active clip names it.
-    #[must_use]
-    pub fn draws(&self, clip: &ActiveClip<'_>) -> bool {
-        !clip.is_matte
-            || self.visual.iter().any(|other| {
-                other
-                    .matte
-                    .is_some_and(|matte| &matte.source == clip.clip_id)
-            })
-    }
-}
-
 /// The cue one caption track shows at a timestamp.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActiveCaption<'a> {
@@ -104,7 +90,7 @@ pub struct ActiveCaption<'a> {
     /// The track style with the cue's (or else its speaker's) named style patch applied.
     pub style: &'a TextStyle,
     /// How many [`FrameDesc::visual`] clips lie under the caption by track order, counting clips
-    /// the frame does not draw ([`FrameDesc::draws`]) so an undrawn clip never shifts a caption.
+    /// the frame does not draw ([`ActiveClip::drawn`]) so an undrawn clip never shifts a caption.
     pub layers_below: usize,
 }
 
@@ -139,6 +125,11 @@ pub struct ActiveClip<'a> {
     pub matte: Option<&'a Matte>,
     /// Whether this clip is another clip's matte, drawn only into that matte.
     pub is_matte: bool,
+    /// Whether the frame needs the clip's picture: the clip can be seen
+    /// ([`EvaluatedVisual::is_visible`], at any shutter sample when it is marked for motion blur),
+    /// is a side of a running transition, or is the matte of a drawn clip. A matte is drawn for no
+    /// other reason. A clip that is not drawn needs no source and changes no pixel.
+    pub drawn: bool,
     /// Whether the clip is an adjustment clip: it has no picture, and its composition's clip steps
     /// read the scene composited beneath it. It has no generator, plan, source composition or
     /// correction, and needs only the frames its composition's media steps read.
@@ -187,6 +178,15 @@ pub struct EvaluatedVisual {
     pub rotation_degrees: f32,
     /// Opacity from zero to one.
     pub opacity: f32,
+}
+
+impl EvaluatedVisual {
+    /// Whether a layer placed like this covers any of the canvas: its opacity is above zero and
+    /// neither axis of its scale is zero.
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.opacity > 0.0 && self.scale.x.abs() > f32::EPSILON && self.scale.y.abs() > f32::EPSILON
+    }
 }
 
 /// A source-frame request emitted for host prefetch and decode scheduling.

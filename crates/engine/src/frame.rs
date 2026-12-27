@@ -667,13 +667,12 @@ fn validate_project_effects(
 
 /// Every effect `frame` draws, by id and version.
 fn frame_effects<'a>(frame: &'a FrameDesc) -> impl Iterator<Item = (&'a str, u32)> {
-    let composition_effects = frame
-        .visual
-        .iter()
+    let drawn = || frame.visual.iter().filter(|clip| clip.drawn);
+    let composition_effects = drawn()
         .flat_map(|clip| clip.composition.into_iter().chain(clip.source_composition))
         .flat_map(|composition| composition.plan().effects())
         .map(|effect| (effect.id.as_str(), effect.version));
-    let generator_effects = frame.visual.iter().filter_map(|clip| match clip.generator {
+    let generator_effects = drawn().filter_map(|clip| match clip.generator {
         Some(Generator::Effect { effect })
             if clip
                 .composition
@@ -996,9 +995,8 @@ fn available_textures<'frame, 'eval, 'texture>(
             mix,
         })
     };
-    // A matte no active clip names is drawn nowhere; it needs no frame.
     for (layer, clip) in frame.visual.iter().enumerate() {
-        if !frame.draws(clip) {
+        if !clip.drawn {
             continue;
         }
         let mut textures = ClipFrames {

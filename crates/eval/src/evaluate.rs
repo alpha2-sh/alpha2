@@ -4,6 +4,7 @@ use crate::{
 };
 use alpha2_model::{Project, TrackKind};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
+use std::collections::{HashMap, HashSet};
 
 /// Evaluates visual and audio clip descriptions at one timeline timestamp.
 ///
@@ -91,6 +92,8 @@ pub fn evaluate<'a>(
             progress,
         }
     }));
+    let shutter = crate::FrameShutter::new(project.settings.shutter, frame_rate);
+    mark_drawn(&mut visual, &transitions, &shutter, time, aspect);
     Ok(FrameDesc {
         time,
         background: Some(project.settings.background),
@@ -100,11 +103,44 @@ pub fn evaluate<'a>(
         audio,
         transitions,
         captions,
-        shutter: Some(crate::FrameShutter::new(
-            project.settings.shutter,
-            project.settings.frame_rate,
-        )),
+        shutter: Some(shutter),
     })
+}
+
+fn mark_drawn(
+    visual: &mut [ActiveClip<'_>],
+    transitions: &[ActiveTransition<'_>],
+    shutter: &crate::FrameShutter,
+    time: MediaTime,
+    aspect: f64,
+) {
+    let mixed = transitions
+        .iter()
+        .flat_map(|transition| [transition.from_clip, transition.to_clip])
+        .collect::<HashSet<_>>();
+    let mut mattes = HashMap::new();
+    let mut named = Vec::new();
+    for (position, clip) in visual.iter_mut().enumerate() {
+        if clip.is_matte {
+            mattes.insert(clip.clip_id, position);
+            continue;
+        }
+        clip.drawn = mixed.contains(clip.clip_id)
+            || clip.visual.is_some_and(|visual| visual.is_visible())
+            || clip.motion.is_some_and(|properties| {
+                crate::shutter::is_visible_at_any_sample(
+                    properties, shutter, time, aspect, &clip.data,
+                )
+            });
+        named.extend(clip.matte.filter(|_| clip.drawn).map(|matte| &matte.source));
+    }
+    while let Some(matte) = named.pop() {
+        let Some(position) = mattes.remove(matte) else {
+            continue;
+        };
+        visual[position].drawn = true;
+        named.extend(visual[position].matte.map(|matte| &matte.source));
+    }
 }
 
 fn active_clip<'a>(
@@ -140,6 +176,7 @@ fn active_clip<'a>(
         masks: &entry.masks,
         matte: entry.matte.as_ref(),
         is_matte: entry.is_matte,
+        drawn: false,
         adjustment: entry.adjustment,
         generator: entry.generator.as_deref(),
         plan: entry.plan.as_deref(),
@@ -242,8 +279,8 @@ fn centred_progress(range: TimeRange, frame_rate: FrameRate, time: MediaTime) ->
 /// sources and audio clips need no frames. A visual clip needs its own source only when it draws
 /// it ([`ActiveClip::needs_source`]) plus every source its composition reads, and its own source
 /// once more per step that draws the clip at another time inside the clip
-/// ([`ActiveComposition::shifted_clips`]), each with the step as its reader. A matte clip needs
-/// frames only while an active clip names it ([`FrameDesc::draws`]).
+/// ([`ActiveComposition::shifted_clips`]), each with the step as its reader. A clip that is not
+/// drawn ([`ActiveClip::drawn`]) needs none.
 ///
 /// # Errors
 ///
@@ -255,7 +292,7 @@ pub fn frame_needs(
 ) -> Result<Vec<FrameNeed>, EvalError> {
     let frame = evaluate(project, index, time)?;
     let mut needs = Needs::default();
-    for item in frame.visual.iter().filter(|item| frame.draws(item)) {
+    for item in frame.visual.iter().filter(|item| item.drawn) {
         let mixes = !item.frame_interpolation.is_hold();
         if item.needs_source() {
             needs.ask(
@@ -323,7 +360,7 @@ struct Needs<'a> {
     list: Vec<FrameNeed>,
     /// Positions in `list` of the needs past the first [`SCANNED_NEEDS`], borrowing IDs so
     /// lookups clone nothing.
-    hashed: std::collections::HashMap<(&'a alpha2_media::SourceId, MediaTime), usize>,
+    hashed: HashMap<(&'a alpha2_media::SourceId, MediaTime), usize>,
 }
 
 impl<'a> Needs<'a> {

@@ -5,7 +5,7 @@
 
 use crate::{EvalError, IndexedCaptions, IndexedClip, IndexedTransition, IntervalNode, build_tree};
 use alpha2_media::SourceId;
-use alpha2_model::{ClipId, CompositionId, Project, ProjectId, TimeMap};
+use alpha2_model::{Animated, ClipId, CompositionId, Project, ProjectId, TimeMap};
 use alpha2_time::TimeRange;
 
 /// A precomputed interval index for a validated project snapshot.
@@ -88,6 +88,13 @@ impl ActiveIndex {
         let mut entries = Vec::new();
         let mut transitions = Vec::new();
         let matte_sources = project.timeline.matte_sources();
+        let mixed = project
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.transitions)
+            .flat_map(|transition| [&transition.from_clip, &transition.to_clip])
+            .collect::<std::collections::HashSet<_>>();
         let lookup = crate::composition::Lookup::new(
             &project.compositions,
             &project.sources,
@@ -110,6 +117,7 @@ impl ActiveIndex {
                     .composition
                     .as_ref()
                     .is_none_or(|reference| lookup.reads().draws_clip(&reference.id));
+                let is_matte = matte_sources.contains(&clip.id);
                 let source_composition = source
                     .filter(|_| drawn)
                     .and_then(|source| source_composition_of(source, &source_plans));
@@ -141,7 +149,10 @@ impl ActiveIndex {
                         }),
                     masks: clip.masks.clone(),
                     matte: clip.matte.clone(),
-                    is_matte: matte_sources.contains(&clip.id),
+                    is_matte,
+                    never_drawn: !is_matte
+                        && !mixed.contains(&clip.id)
+                        && is_never_visible(&clip.visual),
                     adjustment: source
                         .is_some_and(|source| source.kind == alpha2_model::MediaKind::Adjustment),
                     audio: clip.audio.clone(),
@@ -346,7 +357,11 @@ impl ActiveIndex {
         let mut plan_reads = std::collections::HashMap::new();
         let mut events = Vec::new();
         for entry in self.nodes.iter().map(IntervalNode::entry) {
-            let Some(span) = entry.timeline_range.intersection(range) else {
+            let Some(span) = entry
+                .timeline_range
+                .intersection(range)
+                .filter(|_| !entry.never_drawn)
+            else {
                 continue;
             };
             let [composition, source_composition] = clip_plans(entry);
@@ -400,7 +415,11 @@ impl ActiveIndex {
     ) -> Vec<SourceRead> {
         let mut reads = Vec::new();
         for entry in self.nodes.iter().map(IntervalNode::entry) {
-            let Some(span) = entry.timeline_range.intersection(range) else {
+            let Some(span) = entry
+                .timeline_range
+                .intersection(range)
+                .filter(|_| !entry.never_drawn)
+            else {
                 continue;
             };
             let read = |source_id: &SourceId, reader| SourceRead {
@@ -468,6 +487,13 @@ fn drawn_generator_effect(entry: &IndexedClip) -> Option<&alpha2_model::ClipEffe
                 .is_ok_and(crate::CompositionPlan::draws_clip)
         })
         .then_some(effect)
+}
+
+fn is_never_visible(visual: &alpha2_model::VisualProperties) -> bool {
+    let axis_is_zero = |scale: f32| scale.abs() <= f32::EPSILON;
+    matches!(visual.opacity, Animated::Constant { value } if value <= 0.0)
+        || matches!(visual.scale, Animated::Constant { value }
+            if axis_is_zero(value.x) || axis_is_zero(value.y))
 }
 
 fn draws_own_source(entry: &IndexedClip) -> bool {
