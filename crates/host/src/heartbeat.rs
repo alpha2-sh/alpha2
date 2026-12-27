@@ -557,7 +557,7 @@ pub enum RequestSide {
     Input,
     /// Rendering and reading back.
     Gpu,
-    /// Encoder probes and opens, encoding, the mux, the publish, the answer.
+    /// Encoder probes and opens, encoding, the mux, the publish.
     Output,
     /// A native plugin call.
     Plugin,
@@ -607,6 +607,7 @@ pub struct RequestWatch {
     step: Mutex<&'static str>,
     phase: std::sync::atomic::AtomicU8,
     answered: AtomicBool,
+    left: AtomicBool,
 }
 
 impl RequestWatch {
@@ -628,6 +629,10 @@ impl RequestWatch {
     /// True for the one caller that may answer the request: its thread or the supervisor.
     pub fn claim_answer(&self) -> bool {
         !self.answered.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn leave(&self) {
+        self.left.store(true, Ordering::Release);
     }
 
     fn set(&self, side: RequestSide, step: &'static str) {
@@ -669,6 +674,7 @@ pub fn watch_request(
         step: Mutex::new(step),
         phase: std::sync::atomic::AtomicU8::new(0),
         answered: AtomicBool::new(false),
+        left: AtomicBool::new(false),
     });
     let work = watch.heartbeat.begin_work();
     request_watches().push(Arc::clone(&watch));
@@ -813,9 +819,23 @@ pub fn request_thread_left() -> bool {
     REQUEST_THREAD_LEFT.load(Ordering::Acquire)
 }
 
+pub fn all_requests_answered() -> bool {
+    request_watches()
+        .iter()
+        .all(|watch| watch.answered.load(Ordering::Acquire))
+}
+
+pub fn left_requests() -> usize {
+    request_watches()
+        .iter()
+        .filter(|watch| watch.left.load(Ordering::Acquire))
+        .count()
+}
+
 /// Once per process: a thread that looks every [`STALL_POLL`] for a request in one step past
-/// [`request_stall_limit`] and hands the first caller of its answer to `stalled`.
-pub fn supervise_requests(stalled: fn(&RequestWatch, Duration)) {
+/// [`request_stall_limit`] and hands the first caller of its answer to `stalled`. `watch_output`
+/// looks at the output with the same limit first.
+pub fn supervise_requests(watch_output: fn(Duration), stalled: fn(&RequestWatch, Duration)) {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::AcqRel) {
         return;
@@ -826,6 +846,7 @@ pub fn supervise_requests(stalled: fn(&RequestWatch, Duration)) {
             loop {
                 thread::sleep(STALL_POLL);
                 let limit = request_stall_limit();
+                watch_output(limit);
                 let watches = request_watches().clone();
                 for watch in watches {
                     if let Some(stalled_for) = watch.heartbeat.stuck_past(limit)
