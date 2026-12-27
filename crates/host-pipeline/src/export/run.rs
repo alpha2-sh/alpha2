@@ -45,6 +45,8 @@ pub enum ExportRenderer<'a> {
 pub enum SourceFrame {
     /// Planes in memory, for either renderer.
     Cpu(Arc<DecodedVideoFrame>),
+    /// A still picture in memory, which its source shows at every time.
+    Still(Arc<DecodedVideoFrame>),
     /// A decoder surface, for the GPU renderer only.
     Surface(SurfaceFrame),
 }
@@ -54,7 +56,7 @@ impl SourceFrame {
     #[must_use]
     pub fn pts(&self) -> MediaTime {
         match self {
-            Self::Cpu(frame) => frame.pts,
+            Self::Cpu(frame) | Self::Still(frame) => frame.pts,
             Self::Surface(surface) => surface.facts.pts,
         }
     }
@@ -469,10 +471,35 @@ impl SourceFrameCache {
         }
     }
 
-    fn insert(&mut self, key: (String, i64), frame: Prepared) -> Result<(), WorkingSetOverBudget> {
+    fn insert(
+        &mut self,
+        key: (String, i64),
+        frame: Prepared,
+        pts: i64,
+    ) -> Result<(), WorkingSetOverBudget> {
         match (&mut self.store, frame) {
-            (Store::Gpu(store), Prepared::Gpu(frame)) => store.insert(key, frame).map(|_| ()),
-            (Store::Cpu(store), Prepared::Cpu(frame)) => store.insert(key, frame).map(|_| ()),
+            (Store::Gpu(store), Prepared::Gpu(frame)) => {
+                store.insert_presented(key, frame, pts).map(|_| ())
+            }
+            (Store::Cpu(store), Prepared::Cpu(frame)) => {
+                store.insert_presented(key, frame, pts).map(|_| ())
+            }
+            _ => unreachable!("the store matches the renderer"),
+        }
+    }
+
+    fn insert_image(
+        &mut self,
+        source: String,
+        frame: Prepared,
+    ) -> Result<(), WorkingSetOverBudget> {
+        match (&mut self.store, frame) {
+            (Store::Gpu(store), Prepared::Gpu(frame)) => {
+                store.insert_image(source, frame).map(|_| ())
+            }
+            (Store::Cpu(store), Prepared::Cpu(frame)) => {
+                store.insert_image(source, frame).map(|_| ())
+            }
             _ => unreachable!("the store matches the renderer"),
         }
     }
@@ -566,7 +593,7 @@ impl SourceFrameCache {
         }
         let (import, planes) = match &passed.frame {
             SourceFrame::Surface(surface) => (Some(Arc::clone(&surface.import)), 0),
-            SourceFrame::Cpu(frame) => (
+            SourceFrame::Cpu(frame) | SourceFrame::Still(frame) => (
                 None,
                 frame
                     .planes
@@ -575,6 +602,7 @@ impl SourceFrameCache {
                     .sum(),
             ),
         };
+        let pts = passed.frame.pts().ticks();
         let Ok(prepared) = prepare(renderer, size, color, passed.frame) else {
             return;
         };
@@ -595,7 +623,7 @@ impl SourceFrameCache {
         };
         self.passed.frame_bytes = Some(bytes);
         if self
-            .insert((source.to_owned(), shown.start), prepared)
+            .insert((source.to_owned(), shown.start), prepared, pts)
             .is_err()
         {
             return;
@@ -665,7 +693,7 @@ fn prepare(
         message,
     };
     match (renderer, frame) {
-        (ExportRenderer::Gpu(renderer), SourceFrame::Cpu(frame)) => {
+        (ExportRenderer::Gpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
             prepare_gpu(renderer, size, color, &frame)
                 .map(Prepared::Gpu)
                 .map_err(failed)
@@ -674,7 +702,7 @@ fn prepare(
             .import
             .prepare(renderer, size, color, &surface.facts, &surface.lease)
             .map(Prepared::Gpu),
-        (ExportRenderer::Cpu(renderer), SourceFrame::Cpu(frame)) => {
+        (ExportRenderer::Cpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
             prepare_cpu(renderer, size, color, frame)
                 .map(Prepared::Cpu)
                 .map_err(failed)
@@ -1000,20 +1028,30 @@ fn fill(
             continue;
         };
         let drawing = (renderer, size, color);
-        if !need.following {
-            let (prepared, _) = prepare_or_read(drawing, frame, sources, need, (index, cancel))?;
-            store.insert(key, prepared).map_err(over)?;
+        if matches!(frame, SourceFrame::Still(_)) {
+            let prepared = prepare(renderer, size, color, frame)
+                .map_err(|error| prepare_error(&need.source_id, error))?;
+            store.insert_image(key.0, prepared).map_err(over)?;
             continue;
         }
-        let mut after = sources.following(need, index, cancel).map_err(failed)?;
+        let mut after = if need.following {
+            sources.following(need, index, cancel).map_err(failed)?
+        } else {
+            None
+        };
         let presented_at = frame.pts().ticks();
         if !store.share(presented_at, &key, None).map_err(over)? {
             let (prepared, switched) =
                 prepare_or_read(drawing, frame, sources, need, (index, cancel))?;
-            if switched {
+            if switched && need.following {
                 after = sources.following(need, index, cancel).map_err(failed)?;
             }
-            store.insert(key.clone(), prepared).map_err(over)?;
+            store
+                .insert(key.clone(), prepared, presented_at)
+                .map_err(over)?;
+        }
+        if !need.following {
+            continue;
         }
         let Some(after) = after else {
             store.set_last(key);
@@ -1346,7 +1384,7 @@ where
             .ok_or_else(|| SourceError::Unusable("the stream was not opened".into()))?;
         entry.used = index;
         let stream = match &mut entry.stream {
-            SourceStream::Still(frame) => return Ok(Some(SourceFrame::Cpu(Arc::clone(frame)))),
+            SourceStream::Still(frame) => return Ok(Some(SourceFrame::Still(Arc::clone(frame)))),
             SourceStream::AudioOnly => return Ok(None),
             SourceStream::Video(stream) => stream,
         };

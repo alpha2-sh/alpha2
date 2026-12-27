@@ -610,3 +610,55 @@ fn a_working_set_with_a_limit_of_its_own_goes_over_the_budget_after_everything_e
     store.set_video_byte_budget(100);
     assert_eq!(store.retained_bytes(|bytes| *bytes), 90);
 }
+
+#[test]
+fn a_frame_is_found_by_its_presentation_time_under_any_key_of_its_source() {
+    let mut store = FrameStore::default();
+    let key = |source: &str, time: i64| (source.to_owned(), time);
+    store
+        .insert_presented(key("video", 10), "ten", 8)
+        .expect("fits");
+    store.insert(key("video", 20), "untimed").expect("fits");
+    assert_eq!(
+        store.kept_at("video", 8),
+        Some((key("video", 10), KeptFrame::Presented))
+    );
+    assert_eq!(store.kept_at("video", 20), None);
+    assert_eq!(store.kept_at("other", 8), None);
+    store
+        .alias(&key("video", 10), key("video", 11))
+        .expect("fits");
+    store.remove("video", 10);
+    assert_eq!(
+        store.kept_at("video", 8),
+        Some((key("video", 11), KeptFrame::Presented)),
+        "an alias keeps the time"
+    );
+}
+
+#[test]
+fn the_budget_takes_the_last_working_set_after_newer_frames() {
+    let mut store = FrameStore::sized(|bytes: &u64| *bytes, 100);
+    store
+        .insert_presented(("held".into(), 0), 40, 0)
+        .expect("fits");
+    store.insert(("passed".into(), 0), 40).expect("fits");
+    store.pin([("held".into(), 1)]);
+    let (existing, kept) = store.kept_at("held", 0).expect("held");
+    store
+        .alias_kept((&existing, kept), ("held".into(), 1))
+        .expect("fits");
+    store.unpin();
+    store.set_video_byte_budget(40);
+    assert!(store.get("held", 1).is_some());
+    assert!(store.get("passed", 0).is_none());
+}
+
+#[test]
+fn an_image_answers_that_nothing_follows_it() {
+    let mut store = FrameStore::default();
+    store.insert_image("photo".into(), "photo").expect("fits");
+    assert!(store.follows("photo", 5));
+    store.insert(("photo".into(), 5), "frame").expect("fits");
+    assert!(!store.follows("photo", 5));
+}
