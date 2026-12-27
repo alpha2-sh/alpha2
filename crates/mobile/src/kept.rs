@@ -82,7 +82,7 @@ impl KeptRenderer {
         }
     }
 
-    fn lost(&self) -> bool {
+    pub(crate) fn lost(&self) -> bool {
         self.log.device_lost() || self.drawing.gpu_lost()
     }
 

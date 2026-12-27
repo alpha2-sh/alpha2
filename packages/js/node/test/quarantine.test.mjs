@@ -59,8 +59,8 @@ test("quarantine refusal lists quarantined files that Gatekeeper rejects", async
   const checks = probe({ quarantined: () => true, accepted: () => false });
   const message = await quarantineRefusal(
     join(root, "bin", "alpha2-host"),
+    undefined,
     checks,
-    null,
   );
   assert.match(message, /^macOS quarantined 5 file\(s\) alpha2-host needs/);
   assert.match(message, /and 2 more\./);
@@ -79,8 +79,8 @@ test("the OpenH264 library the host loads is assessed with the archive", async (
   const checks = probe({ quarantined: () => true, accepted: () => false });
   const message = await quarantineRefusal(
     join(root, "bin", "alpha2-host"),
-    checks,
     openh264,
+    checks,
   );
   assert.match(message, /^macOS quarantined 3 file\(s\)/);
   assert.ok(message.includes(openh264), message);
@@ -99,15 +99,19 @@ test("a quarantined file Gatekeeper accepts is not refused", async () => {
   assert.equal(
     await quarantineRefusal(
       join(root, "bin", "alpha2-host"),
+      undefined,
       probe({ quarantined: () => true, accepted: () => true }),
-      null,
     ),
     undefined,
   );
   // Files that are not quarantined are never assessed.
   const checks = probe({ quarantined: () => false, accepted: () => false });
   assert.equal(
-    await quarantineRefusal(join(root, "bin", "alpha2-host"), checks, null),
+    await quarantineRefusal(
+      join(root, "bin", "alpha2-host"),
+      undefined,
+      checks,
+    ),
     undefined,
   );
   assert.deepEqual(checks.assessed, []);
@@ -118,8 +122,8 @@ test("an unknown assessment does not refuse", async () => {
   assert.equal(
     await quarantineRefusal(
       join(root, "bin", "alpha2-host"),
+      undefined,
       probe({ quarantined: () => true, accepted: () => undefined }),
-      null,
     ),
     undefined,
   );
@@ -129,7 +133,11 @@ test("the remedy names the archive root", async () => {
   const root = await archiveTree(["libavcodec.62.dylib"]);
   const rejected = probe({ quarantined: () => true, accepted: () => false });
   assert.match(
-    await quarantineRefusal(join(root, "bin", "alpha2-host"), rejected, null),
+    await quarantineRefusal(
+      join(root, "bin", "alpha2-host"),
+      undefined,
+      rejected,
+    ),
     new RegExp(
       `xattr -dr com\\.apple\\.quarantine '${root.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}'`,
     ),
@@ -138,7 +146,7 @@ test("the remedy names the archive root", async () => {
   const alone = join(root, "lib", "alpha2-host");
   await writeFile(alone, "");
   assert.ok(
-    (await quarantineRefusal(alone, rejected, null)).includes(
+    (await quarantineRefusal(alone, undefined, rejected)).includes(
       `xattr -dr com.apple.quarantine '${join(root, "lib")}'`,
     ),
   );
@@ -226,20 +234,32 @@ test("a quarantine refusal is asked again by the next check", async () => {
   const binary = join(await archiveTree([]), "bin", "alpha2-host");
   const counting = countingProbe([0]);
   assert.match(
-    await quarantineCheck(binary, false, counting, null),
+    await quarantineCheck(binary, undefined, false, counting),
     /macOS quarantined 1 file/,
   );
-  assert.equal(await quarantineCheck(binary, false, counting, null), undefined);
+  assert.equal(
+    await quarantineCheck(binary, undefined, false, counting),
+    undefined,
+  );
   assert.equal(counting.calls.quarantined, 2);
 });
 
 test("a passing quarantine check is asked once", async () => {
   const binary = join(await archiveTree([]), "bin", "alpha2-host");
   const counting = countingProbe([]);
-  assert.equal(await quarantineCheck(binary, false, counting, null), undefined);
-  assert.equal(await quarantineCheck(binary, false, counting, null), undefined);
+  assert.equal(
+    await quarantineCheck(binary, undefined, false, counting),
+    undefined,
+  );
+  assert.equal(
+    await quarantineCheck(binary, undefined, false, counting),
+    undefined,
+  );
   assert.equal(counting.calls.quarantined, 1);
-  assert.equal(await quarantineCheck(binary, true, counting, null), undefined);
+  assert.equal(
+    await quarantineCheck(binary, undefined, true, counting),
+    undefined,
+  );
   assert.equal(counting.calls.quarantined, 2);
 });
 
@@ -256,12 +276,15 @@ test("a refusal that settles later does not drop a newer check", async () => {
       return false;
     },
   };
-  const refused = quarantineCheck(binary, false, slow, null);
+  const refused = quarantineCheck(binary, undefined, false, slow);
   const counting = countingProbe([]);
-  const passed = quarantineCheck(binary, true, counting, null);
+  const passed = quarantineCheck(binary, undefined, true, counting);
   release();
   assert.match(await refused, /macOS quarantined/);
   assert.equal(await passed, undefined);
-  assert.equal(await quarantineCheck(binary, false, counting, null), undefined);
+  assert.equal(
+    await quarantineCheck(binary, undefined, false, counting),
+    undefined,
+  );
   assert.equal(counting.calls.quarantined, 1);
 });

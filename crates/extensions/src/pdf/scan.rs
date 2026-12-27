@@ -17,6 +17,7 @@ use hayro_svg::hayro_syntax::page::Page;
 use hayro_svg::hayro_syntax::xref::XRef;
 
 use super::MAX_IMAGE_DATA_BYTES;
+use super::content::{Color, Colors, Content, Cost, NOTHING, Recorder};
 use crate::api::ExtensionError;
 use crate::budget::MAX_SOURCE_IMAGE_PIXELS;
 use crate::svg::jpeg_size;
@@ -38,7 +39,15 @@ const MAX_INVOCATION_DEPTH: usize = 256;
 /// Most objects, direct or not, the walk from one page visits.
 const MAX_VISITS: usize = 1 << 21;
 
-const MAX_SAVED_STATES: usize = 1024;
+const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
+
+const MAX_MARKUP_BYTES: u64 = 64 * 1024 * 1024;
+
+const ELEMENT_BYTES: u64 = 128;
+
+const GLYPH_OUTLINE_BYTES: u64 = 1024;
+
+const MAX_NESTED_VALUES: usize = 64;
 
 /// The fonts every PDF reader has, which hayro draws with its bundled substitutes.
 const STANDARD_FONTS: [&str; 14] = [
@@ -80,17 +89,20 @@ enum Role {
 enum Kind {
     XObject,
     Pattern,
+    PatternSetting,
     Font,
     State,
+    Shading,
 }
 
 impl Kind {
     const fn role(self) -> Role {
         match self {
             Self::XObject => Role::XObject,
-            Self::Pattern => Role::Content,
+            Self::Pattern | Self::PatternSetting => Role::Content,
             Self::Font => Role::Font,
             Self::State => Role::State,
+            Self::Shading => Role::Data,
         }
     }
 }
@@ -101,45 +113,8 @@ const CATEGORIES: [(&[u8], Role); 6] = [
     (b"Font", Role::Named(Kind::Font)),
     (b"ExtGState", Role::Named(Kind::State)),
     (b"ColorSpace", Role::Data),
-    (b"Shading", Role::Data),
+    (b"Shading", Role::Named(Kind::Shading)),
 ];
-
-/// What one draw or a content stream's drawing costs the SVG hayro-svg writes.
-#[derive(Clone, Copy, Default)]
-struct Cost {
-    /// Elements of markup: painted paths, clips, glyphs, shadings, images, and form invocations.
-    draws: u64,
-    /// Image pixels decoded, per draw.
-    pixels: u64,
-    /// Bytes of `data:` URLs written, per image draw.
-    data: u64,
-}
-
-impl Cost {
-    fn add(self, other: Self) -> Self {
-        Self {
-            draws: self.draws.saturating_add(other.draws),
-            pixels: self.pixels.saturating_add(other.pixels),
-            data: self.data.saturating_add(other.data),
-        }
-    }
-
-    fn times(self, count: u64) -> Self {
-        Self {
-            draws: self.draws.saturating_mul(count),
-            pixels: self.pixels.saturating_mul(count),
-            data: self.data.saturating_mul(count),
-        }
-    }
-
-    fn max(self, other: Self) -> Self {
-        Self {
-            draws: self.draws.max(other.draws),
-            pixels: self.pixels.max(other.pixels),
-            data: self.data.max(other.data),
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Drawn {
@@ -147,16 +122,19 @@ enum Drawn {
     Object(ObjectIdentifier),
     Glyph(usize),
     AnyGlyph,
+    Value(usize),
 }
 
 type Named = HashMap<Vec<u8>, Vec<Drawn>>;
 
 #[derive(Clone, Default)]
-struct Names {
+pub(super) struct Names {
     xobjects: Rc<Named>,
     patterns: Rc<Named>,
+    pattern_settings: Rc<Named>,
     fonts: Rc<Named>,
     states: Rc<Named>,
+    shadings: Rc<Named>,
 }
 
 impl Names {
@@ -164,8 +142,10 @@ impl Names {
         match kind {
             Kind::XObject => &self.xobjects,
             Kind::Pattern => &self.patterns,
+            Kind::PatternSetting => &self.pattern_settings,
             Kind::Font => &self.fonts,
             Kind::State => &self.states,
+            Kind::Shading => &self.shadings,
         }
     }
 
@@ -173,74 +153,11 @@ impl Names {
         match kind {
             Kind::XObject => &mut self.xobjects,
             Kind::Pattern => &mut self.patterns,
+            Kind::PatternSetting => &mut self.pattern_settings,
             Kind::Font => &mut self.fonts,
             Kind::State => &mut self.states,
+            Kind::Shading => &mut self.shadings,
         }
-    }
-}
-
-/// What a content stream draws, recorded while it is tokenized.
-#[derive(Default)]
-struct Content {
-    /// Its own drawing operators and inline images.
-    own: Cost,
-    /// `Do` names, with how often each is invoked.
-    invoked: HashMap<Vec<u8>, u64>,
-    /// Pattern names set as a fill or stroke color.
-    patterns: HashMap<Vec<u8>, u64>,
-    /// Graphics state names set.
-    states: HashMap<Vec<u8>, u64>,
-    shown: HashMap<Option<Vec<u8>>, u64>,
-    callers_font: bool,
-    /// `None` where hayro-interpret takes the resources of whatever invokes the stream.
-    names: Option<Names>,
-}
-
-#[derive(Default)]
-struct TextFonts {
-    names: Vec<Vec<u8>>,
-    places: HashMap<Vec<u8>, usize>,
-    current: Option<usize>,
-    saved: Vec<Option<usize>>,
-    shown: HashMap<Option<usize>, u64>,
-}
-
-impl TextFonts {
-    fn set(&mut self, name: &[u8]) {
-        self.current = Some(self.places.get(name).copied().unwrap_or_else(|| {
-            self.names.push(name.to_vec());
-            self.places.insert(name.to_vec(), self.names.len() - 1);
-            self.names.len() - 1
-        }));
-    }
-
-    fn save(&mut self) -> bool {
-        let followed = self.saved.len() < MAX_SAVED_STATES;
-        if followed {
-            self.saved.push(self.current);
-        }
-        followed
-    }
-
-    fn restore(&mut self) -> bool {
-        let saved = self.saved.pop();
-        self.current = saved.unwrap_or(self.current);
-        saved.is_some()
-    }
-
-    fn show(&mut self, bytes: u64) {
-        if bytes > 0 {
-            let counted = self.shown.entry(self.current).or_default();
-            *counted = counted.saturating_add(bytes);
-        }
-    }
-
-    fn shown(mut self) -> HashMap<Option<Vec<u8>>, u64> {
-        let names = &mut self.names;
-        self.shown
-            .into_iter()
-            .map(|(font, bytes)| (font.map(|place| std::mem::take(&mut names[place])), bytes))
-            .collect()
     }
 }
 
@@ -258,6 +175,10 @@ struct Walk<'a> {
     images: HashMap<ObjectIdentifier, Cost>,
     sized: HashMap<ObjectIdentifier, Sized>,
     globals: HashMap<ObjectIdentifier, u64>,
+    data_lengths: HashMap<ObjectIdentifier, u64>,
+    values: Vec<MaybeRef<Object<'a>>>,
+    longest_dash: u64,
+    strokes_text: bool,
     pixels_of_named_spaces: u64,
     most_device_n_components: u64,
     resources: HashMap<ObjectIdentifier, Names>,
@@ -275,14 +196,17 @@ struct Walk<'a> {
 struct Costs<'w> {
     drawn: HashMap<Drawn, Option<Cost>>,
     shared: HashMap<(Kind, &'w [u8]), Cost>,
+    values: HashMap<ObjectIdentifier, u64>,
+    any_pattern: Option<Cost>,
 }
 
 /// Refuses a page whose streams decode past [`MAX_DECODED_BYTES`], whose content streams decode
 /// past [`MAX_CONTENT_BYTES`], or whose images decode past [`MAX_SOURCE_IMAGE_PIXELS`], and one
-/// that draws more than [`MAX_DRAWS`] elements, image pixels, or [`MAX_IMAGE_DATA_BYTES`] of image
-/// data with every invocation of its forms, patterns, and glyph procedures counted, before hayro
-/// reads it. Answers the simple fonts it uses that are neither embedded nor one of the standard
-/// 14, which hayro substitutes.
+/// that draws more than [`MAX_DRAWS`] elements, image pixels, [`MAX_IMAGE_DATA_BYTES`] of image
+/// data, [`MAX_MARKUP_BYTES`] of paths and dashes, or [`MAX_READ_BYTES`] of decoded streams with
+/// every invocation of its forms, patterns, and glyph procedures counted, before hayro reads it.
+/// Answers the simple fonts it uses that are neither embedded nor one of the standard 14, which
+/// hayro substitutes.
 ///
 /// # Errors
 /// [`ExtensionError::Budget`].
@@ -342,6 +266,10 @@ impl<'a> Walk<'a> {
             images: HashMap::new(),
             sized: HashMap::new(),
             globals: HashMap::new(),
+            data_lengths: HashMap::new(),
+            values: Vec::new(),
+            longest_dash: 0,
+            strokes_text: false,
             pixels_of_named_spaces: 0,
             most_device_n_components: 0,
             resources: HashMap::new(),
@@ -390,7 +318,8 @@ impl<'a> Walk<'a> {
             };
             lengths.insert(id, length);
         }
-        let mut content = self.record(page.typed_operations())?;
+        let mut content = self.record(page.typed_operations(), true)?;
+        content.own.read = self.content;
         let resources = page.resources();
         content.names = Some(self.enter(|category| {
             let dict = match category {
@@ -543,7 +472,10 @@ impl<'a> Walk<'a> {
                     .extend(array.raw_iter().map(|item| (item, Role::Data)));
             }
             (Role::Data, Object::Stream(stream)) => {
-                self.measure(&stream, false, false)?;
+                let (_, length) = self.measure(&stream, false, false)?;
+                if let Some(id) = id {
+                    self.data_lengths.insert(id, length);
+                }
                 let values = stream.dict().entries();
                 self.stack.extend(
                     values
@@ -579,18 +511,18 @@ impl<'a> Walk<'a> {
         role: Role,
         id: Option<ObjectIdentifier>,
     ) -> Result<(), ExtensionError> {
-        // hayro-interpret gives a form its caller's text state, and other content a new one.
-        let callers_font = role == Role::XObject;
+        let is_form = role == Role::XObject;
         let Some(key) = id.map(Drawn::Object) else {
             return Ok(());
         };
         if let Some(known) = self.contents.get_mut(&key) {
-            known.callers_font |= callers_font;
+            known.is_form |= is_form;
             return Ok(());
         }
         let (bytes, _) = self.measure(stream, true, true)?;
-        let mut content = self.record(TypedIter::new(&bytes))?;
-        content.callers_font = callers_font;
+        let mut content = self.record(TypedIter::new(&bytes), false)?;
+        content.is_form = is_form;
+        content.own.read = (bytes.len() as u64).saturating_add(parsed(stream.dict()));
         content.names = self.resources_of(stream.dict());
         self.lead(stream.dict(), b"Group", Role::Data);
         self.contents.insert(key, content);
@@ -651,6 +583,9 @@ impl<'a> Walk<'a> {
             let Some(value) = category(key) else { continue };
             if let Role::Named(kind) = role {
                 *names.of_mut(kind) = self.named(kind, &value);
+                if kind == Kind::Pattern {
+                    names.pattern_settings = self.named(Kind::PatternSetting, &value);
+                }
             }
             self.stack.push((value, role));
         }
@@ -669,6 +604,7 @@ impl<'a> Walk<'a> {
                     Kind::XObject | Kind::Pattern => object_of(&value).into_iter().collect(),
                     Kind::Font => self.glyphs_of(&value).into_iter().collect(),
                     Kind::State => self.state_of(&value),
+                    Kind::PatternSetting | Kind::Shading => vec![self.value(value)],
                 };
                 named.insert(name.as_ref().to_vec(), leads);
             }
@@ -682,6 +618,11 @@ impl<'a> Walk<'a> {
             self.categories.insert((id, kind), Rc::clone(&named));
         }
         named
+    }
+
+    fn value(&mut self, value: MaybeRef<Object<'a>>) -> Drawn {
+        self.values.push(value);
+        Drawn::Value(self.values.len() - 1)
     }
 
     fn dict_of(&self, value: &MaybeRef<Object<'a>>) -> Option<Dict<'a>> {
@@ -732,8 +673,16 @@ impl<'a> Walk<'a> {
         if let Some(known) = id.and_then(|id| self.states.get(&id)) {
             return known.clone();
         }
-        let mut leads = Vec::new();
+        let mut leads = vec![self.value(match state {
+            MaybeRef::Ref(reference) => MaybeRef::Ref(*reference),
+            MaybeRef::NotRef(object) => MaybeRef::NotRef(object.clone()),
+        })];
         if let Some(state) = self.dict_of(state) {
+            let dash = state
+                .get::<Array<'_>>(b"D")
+                .and_then(|dash| dash.iter::<Object<'_>>().next())
+                .and_then(Object::into_array);
+            self.dash(dash.as_ref());
             let group = state
                 .get::<Dict<'_>>(b"SMask")
                 .and_then(|mask| mask.get_ref(b"G"));
@@ -830,8 +779,16 @@ impl<'a> Walk<'a> {
             } else {
                 1
             };
-            draw = draw.add(once.times(times));
+            draw = draw.add(Cost {
+                draws: 0,
+                ..once.times(times)
+            });
         }
+        if stencil {
+            draw.places = 1;
+            draw.places_in_callers_fill = 1;
+        }
+        draw.read = draw.read.saturating_add(parsed(dict));
         Ok(draw)
     }
 
@@ -860,32 +817,37 @@ impl<'a> Walk<'a> {
         if u64::from(width) * u64::from(height) > MAX_SOURCE_IMAGE_PIXELS {
             return Err(too_many_pixels());
         }
-        let sized = match decode(stream, MAX_DECODED_BYTES - self.decoded, false)? {
+        let mut read = 0;
+        let mut sized = match decode(stream, MAX_DECODED_BYTES - self.decoded, false)? {
             Decoded::Image {
                 codec,
                 coded,
                 params,
                 pre_codec,
             } => {
+                read += coded.len() as u64;
                 if pre_codec {
                     self.add_decoded(coded.len() as u64)?;
                 }
                 if codec == Filter::Jbig2Decode
                     && let Some(globals) = params.get::<Stream<'_>>(b"JBIG2Globals")
                 {
-                    self.jbig2_globals(&globals)?;
+                    read += self.jbig2_globals(&globals)?;
                 }
                 image_size(dict, Some((codec, &coded, &params)))?
             }
             Decoded::Length(length) => {
+                read += length;
                 self.add_decoded(length)?;
                 image_size(dict, None)?
             }
             Decoded::Bytes(bytes) => {
+                read += bytes.len() as u64;
                 self.add_decoded(bytes.len() as u64)?;
                 image_size(dict, None)?
             }
         };
+        sized.read = read;
         if let Some(id) = id {
             self.sized.insert(id, sized);
         }
@@ -893,98 +855,44 @@ impl<'a> Walk<'a> {
     }
 
     /// hayro-syntax decodes the globals again for every image that names them.
-    fn jbig2_globals(&mut self, globals: &Stream<'_>) -> Result<(), ExtensionError> {
+    fn jbig2_globals(&mut self, globals: &Stream<'_>) -> Result<u64, ExtensionError> {
         let id = globals.dict().obj_id();
-        if let Some(length) = id.and_then(|id| self.globals.get(&id)) {
-            return self.add_decoded(*length);
+        if let Some(length) = id.and_then(|id| self.globals.get(&id)).copied() {
+            self.add_decoded(length)?;
+            return Ok(length);
         }
         let (_, length) = self.measure(globals, false, false)?;
         if let Some(id) = id {
             self.globals.insert(id, length);
         }
-        Ok(())
+        Ok(length)
+    }
+
+    fn dash(&mut self, dash: Option<&Array<'_>>) {
+        let length = dash.map_or(0, |dash| dash.data().len() as u64);
+        self.longest_dash = self.longest_dash.max(length);
     }
 
     /// What a content stream draws, counting the inline images it holds.
-    fn record(&mut self, mut operations: TypedIter<'_>) -> Result<Content, ExtensionError> {
-        fn count(counts: &mut HashMap<Vec<u8>, u64>, name: &Name<'_>) {
-            let counted = counts.entry(name.as_ref().to_vec()).or_default();
-            *counted = counted.saturating_add(1);
-        }
-        let mut content = Content::default();
-        let mut text = TextFonts::default();
+    fn record(
+        &mut self,
+        mut operations: TypedIter<'_>,
+        is_page: bool,
+    ) -> Result<Content, ExtensionError> {
+        let mut recorder = Recorder::new(is_page);
         while let Some(operation) = operations.next() {
-            let shown = match operation {
-                TypedInstruction::StrokePath(_)
-                | TypedInstruction::CloseAndStrokePath(_)
-                | TypedInstruction::FillPathNonZero(_)
-                | TypedInstruction::FillPathNonZeroCompatibility(_)
-                | TypedInstruction::FillPathEvenOdd(_)
-                | TypedInstruction::FillAndStrokeNonZero(_)
-                | TypedInstruction::FillAndStrokeEvenOdd(_)
-                | TypedInstruction::CloseFillAndStrokeNonZero(_)
-                | TypedInstruction::CloseFillAndStrokeEvenOdd(_)
-                | TypedInstruction::ClipNonZero(_)
-                | TypedInstruction::ClipEvenOdd(_)
-                | TypedInstruction::Shading(_) => {
-                    content.own.draws = content.own.draws.saturating_add(1);
-                    0
-                }
+            match operation {
                 TypedInstruction::InlineImage(inline) => {
                     let draw = self.image(inline.0)?;
-                    content.own = content.own.add(draw);
-                    0
+                    recorder.inline_image(draw);
                 }
-                TypedInstruction::XObject(invoked) => {
-                    content.own.draws = content.own.draws.saturating_add(1);
-                    count(&mut content.invoked, invoked.0);
-                    0
-                }
-                TypedInstruction::NonStrokeColorNamed(color) => {
-                    if let Some(name) = color.1 {
-                        count(&mut content.patterns, name);
-                    }
-                    0
-                }
-                TypedInstruction::StrokeColorNamed(color) => {
-                    if let Some(name) = color.1 {
-                        count(&mut content.patterns, name);
-                    }
-                    0
-                }
-                TypedInstruction::SetGraphicsState(state) => {
-                    count(&mut content.states, state.0);
-                    0
-                }
-                TypedInstruction::TextFont(set) => {
-                    text.set(set.0.as_ref());
-                    0
-                }
-                TypedInstruction::SaveState(_) => {
-                    self.unbalanced |= !text.save();
-                    0
-                }
-                TypedInstruction::RestoreState(_) => {
-                    self.unbalanced |= !text.restore();
-                    0
-                }
-                TypedInstruction::ShowText(show) => show.0.as_bytes().len(),
-                TypedInstruction::NextLineAndShowText(show) => show.0.as_bytes().len(),
-                TypedInstruction::ShowTextWithParameters(show) => show.2.as_bytes().len(),
-                TypedInstruction::ShowTexts(texts) => texts
-                    .0
-                    .raw_iter()
-                    .map(|item| match item {
-                        MaybeRef::NotRef(Object::String(text)) => text.as_bytes().len(),
-                        _ => 0,
-                    })
-                    .sum(),
-                _ => 0,
-            };
-            text.show(shown as u64);
+                TypedInstruction::DashPattern(dash) => self.dash(Some(dash.0)),
+                operation => recorder.follow(&operation),
+            }
         }
-        content.shown = text.shown();
-        Ok(content)
+        self.unbalanced |= recorder.lost_a_state;
+        self.strokes_text |= recorder.strokes_text;
+        Ok(recorder.finish(is_page))
     }
 
     fn add_content(&mut self, bytes: u64) -> Result<(), ExtensionError> {
@@ -1004,14 +912,28 @@ impl<'a> Walk<'a> {
     }
 
     fn check_drawing(
-        &self,
+        &mut self,
         appearances: &HashMap<ObjectIdentifier, u64>,
     ) -> Result<(), ExtensionError> {
+        self.unbalanced |= self
+            .contents
+            .values()
+            .any(|content| content.is_form && content.restores_more_than_it_saves)
+            || !appearances.is_empty() && self.contents[&Drawn::Page].leaves_a_changed_state
+            || appearances.keys().any(|id| {
+                self.contents
+                    .get(&Drawn::Object(*id))
+                    .is_some_and(|content| content.restores_more_than_it_saves)
+            });
         let costs = &mut Costs::default();
         let mut total = self.cost(Drawn::Page, 0, costs)?;
         for (id, times) in appearances {
             let each = self.cost_of(Kind::Pattern, Drawn::Object(*id), 0, costs)?;
             total = total.add(each.times(*times));
+        }
+        if self.unbalanced {
+            let any = self.any_pattern(0, costs)?;
+            total = total.add(any.times(total.places));
         }
         if total.draws > MAX_DRAWS {
             return Err(ExtensionError::Budget(format!(
@@ -1025,12 +947,166 @@ impl<'a> Walk<'a> {
                 "the page's image draws decode more than {MAX_SOURCE_IMAGE_PIXELS} pixels"
             )));
         }
-        if total.data > MAX_IMAGE_DATA_BYTES as u64 {
+        if total.image_data > MAX_IMAGE_DATA_BYTES as u64 {
             return Err(ExtensionError::Budget(format!(
                 "the page's image draws write more than {MAX_IMAGE_DATA_BYTES} bytes of image data"
             )));
         }
+        if self.markup(total) > MAX_MARKUP_BYTES {
+            return Err(ExtensionError::Budget(format!(
+                "drawing the page writes more than {MAX_MARKUP_BYTES} bytes of paths and dashes, \
+                 each form, pattern, and glyph procedure counted every time it is drawn"
+            )));
+        }
+        if total.read > MAX_READ_BYTES {
+            return Err(ExtensionError::Budget(format!(
+                "drawing the page decodes more than {MAX_READ_BYTES} bytes, each form, pattern, \
+                 glyph procedure, and image counted every time it is drawn"
+            )));
+        }
         Ok(())
+    }
+
+    fn markup(&self, total: Cost) -> u64 {
+        // hayro-interpret writes a dash of 0 as 0.01.
+        let dash = (4 * self.longest_dash).saturating_sub(ELEMENT_BYTES);
+        let stroked_glyphs = if self.strokes_text {
+            total.glyphs_not_only_filled
+        } else {
+            0
+        };
+        let dashes = total
+            .strokes
+            .saturating_add(stroked_glyphs)
+            .saturating_mul(dash);
+        total
+            .draws
+            .saturating_mul(ELEMENT_BYTES)
+            .saturating_add(total.path_text)
+            .saturating_add(dashes)
+            .saturating_add(stroked_glyphs.saturating_mul(GLYPH_OUTLINE_BYTES))
+    }
+
+    fn any_pattern<'w>(
+        &'w self,
+        depth: usize,
+        costs: &mut Costs<'w>,
+    ) -> Result<Cost, ExtensionError> {
+        if let Some(known) = costs.any_pattern {
+            return Ok(known);
+        }
+        let mut most = Cost::default();
+        for name in self.all.patterns.keys() {
+            most = most.max(self.name_cost(None, Kind::Pattern, name, depth, costs)?);
+        }
+        let most = most.with_colors_of_its_own();
+        costs.any_pattern = Some(most);
+        Ok(most)
+    }
+
+    /// The bytes hayro-interpret decodes and parses each time it builds a shading, a pattern, or
+    /// a graphics state.
+    fn value_cost(
+        &self,
+        value: &MaybeRef<Object<'a>>,
+        depth: usize,
+        costs: &mut Costs<'_>,
+    ) -> Result<u64, ExtensionError> {
+        const KEYS: [&[u8]; 6] = [
+            b"Shading",
+            b"Function",
+            b"Functions",
+            b"TR",
+            b"TR2",
+            b"SMask",
+        ];
+        if depth > MAX_NESTED_VALUES {
+            return Err(ExtensionError::Budget(format!(
+                "the page nests functions more than {MAX_NESTED_VALUES} deep"
+            )));
+        }
+        let id = value.as_obj_ref().map(ObjectIdentifier::from);
+        if let Some(known) = id.and_then(|id| costs.values.get(&id)) {
+            return Ok(*known);
+        }
+        let object = match value {
+            MaybeRef::Ref(reference) => self.xref.get::<Object<'a>>((*reference).into()),
+            MaybeRef::NotRef(object) => Some(object.clone()),
+        };
+        let (dict, decoded) = match object {
+            Some(Object::Array(items)) => {
+                let mut total = items.data().len() as u64;
+                for item in items.raw_iter() {
+                    if !matches!(item, MaybeRef::NotRef(Object::Number(_) | Object::Name(_))) {
+                        total = total.saturating_add(self.value_cost(&item, depth + 1, costs)?);
+                    }
+                }
+                (None, total)
+            }
+            Some(Object::Dict(dict)) => (Some(dict), 0),
+            Some(Object::Stream(stream)) => {
+                let decoded = id.and_then(|id| self.data_lengths.get(&id));
+                (Some(stream.dict().clone()), decoded.copied().unwrap_or(0))
+            }
+            _ => (None, 0),
+        };
+        let mut total = decoded;
+        if let Some(dict) = dict {
+            total = total.saturating_add(parsed(&dict));
+            for key in KEYS {
+                if let Some(value) = dict.get_raw::<Object<'_>>(key) {
+                    total = total.saturating_add(self.value_cost(&value, depth + 1, costs)?);
+                }
+            }
+        }
+        if let Some(id) = id {
+            costs.values.insert(id, total);
+        }
+        Ok(total)
+    }
+
+    fn colored<'w>(
+        &'w self,
+        content: &'w Content,
+        drawn: Cost,
+        colors: Colors,
+        depth: usize,
+        costs: &mut Costs<'w>,
+    ) -> Result<Cost, ExtensionError> {
+        let mut total = Cost {
+            places_in_callers_fill: 0,
+            places_in_callers_stroke: 0,
+            ..drawn
+        };
+        for (color, fill, stroke) in [
+            (colors.fill, drawn.places_in_callers_fill, 0),
+            (colors.stroke, 0, drawn.places_in_callers_stroke),
+        ] {
+            total = total.add(match color {
+                Color::Callers => Cost {
+                    places_in_callers_fill: fill,
+                    places_in_callers_stroke: stroke,
+                    ..NOTHING
+                },
+                Color::Pattern(name) if fill + stroke > 0 => {
+                    self.tile(content, name, depth, costs)?.times(fill + stroke)
+                }
+                Color::Plain | Color::Pattern(_) => NOTHING,
+            });
+        }
+        Ok(total)
+    }
+
+    fn tile<'w>(
+        &'w self,
+        content: &'w Content,
+        name: usize,
+        depth: usize,
+        costs: &mut Costs<'w>,
+    ) -> Result<Cost, ExtensionError> {
+        let names = content.names.as_ref();
+        let tile = self.name_cost(names, Kind::Pattern, &content.words[name], depth, costs)?;
+        Ok(tile.with_colors_of_its_own())
     }
 
     fn cost<'w>(
@@ -1067,6 +1143,9 @@ impl<'a> Walk<'a> {
                     total = total.max(self.cost(Drawn::Glyph(font), depth + 1, costs)?);
                 }
             }
+            Drawn::Value(value) => {
+                total.read = self.value_cost(&self.values[value], 0, costs)?;
+            }
             Drawn::Page | Drawn::Object(_) => {
                 if let Some(content) = self.contents.get(&drawn) {
                     total = self.content_cost(content, depth, costs)?;
@@ -1084,35 +1163,51 @@ impl<'a> Walk<'a> {
         costs: &mut Costs<'w>,
     ) -> Result<Cost, ExtensionError> {
         let names = content.names.as_ref();
+        let word = |place: usize| content.words[place].as_slice();
         let mut total = content.own;
-        for (name, times) in &content.invoked {
-            let each = self.name_cost(names, Kind::XObject, name, depth, costs)?;
+        for ((name, colors), times) in &content.invoked {
+            let each = self.name_cost(names, Kind::XObject, word(*name), depth, costs)?;
+            let each = self.colored(content, each, *colors, depth, costs)?;
             total = total.add(each.times(*times));
         }
-        for (name, times) in &content.patterns {
-            let each = self.name_cost(names, Kind::Pattern, name, depth, costs)?;
-            total = total.add(each.times(*times));
+        for (name, places) in &content.places_in_patterns {
+            let tile = self.tile(content, *name, depth, costs)?;
+            total = total.add(tile.times(*places));
+        }
+        for (kind, used) in [
+            (Kind::PatternSetting, &content.pattern_settings),
+            (Kind::Shading, &content.shadings),
+        ] {
+            for (name, times) in used {
+                let each = self.name_cost(names, kind, word(*name), depth, costs)?;
+                total = total.add(each.times(*times));
+            }
         }
         // A glyph of outlines is one path; a Type 3 glyph draws its costliest procedure.
-        let mut state_glyph = ONE_DRAW;
+        let mut state_glyph = ONE_GLYPH;
         for (name, times) in &content.states {
-            let each = self.name_cost(names, Kind::State, name, depth, costs)?;
-            total = total.add(each.times(*times));
-            for lead in self.leads(names, Kind::State, name) {
+            let each = self.name_cost(names, Kind::State, word(*name), depth, costs)?;
+            total = total.add(each.with_colors_of_its_own().times(*times));
+            for lead in self.leads(names, Kind::State, word(*name)) {
                 if matches!(lead, Drawn::Glyph(_)) {
                     state_glyph = state_glyph.max(self.cost(*lead, depth + 1, costs)?);
                 }
             }
         }
-        for (font, bytes) in &content.shown {
+        for ((font, colors), bytes) in &content.shown {
             let mut glyph = match font {
-                Some(font) => self.name_cost(names, Kind::Font, font, depth, costs)?,
+                Some(font) => self.name_cost(names, Kind::Font, word(*font), depth, costs)?,
                 None => Cost::default(),
             };
-            if self.unbalanced || font.is_none() && content.callers_font {
+            if self.unbalanced || font.is_none() && content.is_form {
                 glyph = glyph.max(self.cost(Drawn::AnyGlyph, depth + 1, costs)?);
             }
-            total = total.add(glyph.max(state_glyph).times(*bytes));
+            let mut glyph = glyph.max(state_glyph);
+            // hayro-interpret draws all of a `d1` glyph in the color of the text.
+            glyph.places_in_callers_fill = glyph.places;
+            glyph.places_in_callers_stroke = glyph.places;
+            let glyph = self.colored(content, glyph, *colors, depth, costs)?;
+            total = total.add(glyph.times(*bytes));
         }
         Ok(total)
     }
@@ -1188,9 +1283,26 @@ fn object_of(value: &MaybeRef<Object<'_>>) -> Option<Drawn> {
 
 const ONE_DRAW: Cost = Cost {
     draws: 1,
-    pixels: 0,
-    data: 0,
+    ..NOTHING
 };
+
+const ONE_GLYPH: Cost = Cost {
+    places: 1,
+    ..ONE_DRAW
+};
+
+/// The bytes of a dictionary and of the resources hayro-syntax parses along with it.
+fn parsed(dict: &Dict<'_>) -> u64 {
+    let mut total = dict.data().len() as u64;
+    if let Some(resources) = dict.get::<Dict<'_>>(b"Resources") {
+        total = total.saturating_add(resources.data().len() as u64);
+        for (category, _) in CATEGORIES {
+            let named = resources.get::<Dict<'_>>(category);
+            total = total.saturating_add(named.map_or(0, |named| named.data().len() as u64));
+        }
+    }
+    total
+}
 
 const MAX_BYTES_PER_PIXEL: u64 = 8;
 
@@ -1206,6 +1318,7 @@ struct Sized {
     sample_bytes_per_pixel: u64,
     other_codec_bytes: u64,
     rewritten_as_8_bit: bool,
+    read: u64,
 }
 
 impl Sized {
@@ -1214,7 +1327,9 @@ impl Sized {
         Cost {
             draws: 1,
             pixels: self.decoded_pixels,
-            data: self.pixels.saturating_mul(channels).saturating_mul(4) / 3,
+            image_data: self.pixels.saturating_mul(channels).saturating_mul(4) / 3,
+            read: self.read,
+            ..NOTHING
         }
     }
 
@@ -1321,6 +1436,7 @@ fn image_size(
             codec_components: 0,
             sample_bytes_per_pixel: 0,
             rewritten_as_8_bit: bits != Some(8) || decode_array,
+            read: 0,
         });
     };
     let area = |width: u32, height: u32| u64::from(width) * u64::from(height);
@@ -1400,6 +1516,7 @@ fn image_size(
         codec_components: channels,
         sample_bytes_per_pixel: samples,
         rewritten_as_8_bit: decode_array,
+        read: 0,
     })
 }
 
@@ -1661,7 +1778,7 @@ fn too_much_decoded() -> ExtensionError {
     ))
 }
 
-enum Decoded<'o> {
+pub(super) enum Decoded<'o> {
     /// The decoded bytes, kept for content streams.
     Bytes(Vec<u8>),
     /// How many bytes it decodes to.
@@ -1683,14 +1800,22 @@ enum Decoded<'o> {
 /// [`ExtensionError::Budget`] past `left`, and [`ExtensionError::Unsupported`] for an image codec
 /// another filter follows.
 fn decode<'o>(stream: &Stream<'o>, left: u64, keep: bool) -> Result<Decoded<'o>, ExtensionError> {
-    let mut filters = filters_and_params(stream.dict());
+    decode_data(stream.dict(), stream.raw_data(), left, keep)
+}
+
+pub(super) fn decode_data<'o>(
+    dict: &Dict<'o>,
+    mut data: Cow<'o, [u8]>,
+    left: u64,
+    keep: bool,
+) -> Result<Decoded<'o>, ExtensionError> {
+    let mut filters = filters_and_params(dict);
     if filters
         .first()
         .is_some_and(|(filter, _)| *filter == Filter::Crypt)
     {
         filters.remove(0);
     }
-    let mut data = stream.raw_data();
     let limit = usize::try_from(left).unwrap_or(usize::MAX);
     let count = filters.len();
     for (index, (filter, params)) in filters.into_iter().enumerate() {
@@ -1741,15 +1866,15 @@ fn decode<'o>(stream: &Stream<'o>, left: u64, keep: bool) -> Result<Decoded<'o>,
 /// so a wrong checksum reads as the deflate after the header and damaged data is refused.
 fn inflated(data: &[u8], left: u64, keep: bool) -> Result<(u64, Vec<u8>), ExtensionError> {
     let after_header = data.get(2..).unwrap_or_default();
+    let mut buffer = vec![0; 64 * 1024];
     for attempt in 0..3 {
         let mut reader: Box<dyn std::io::Read> = match attempt {
-            0 => Box::new(flate2::read::ZlibDecoder::new(data)),
-            1 => Box::new(flate2::read::DeflateDecoder::new(data)),
-            _ => Box::new(flate2::read::DeflateDecoder::new(after_header)),
+            0 => Box::new(flate2::bufread::ZlibDecoder::new(data)),
+            1 => Box::new(flate2::bufread::DeflateDecoder::new(data)),
+            _ => Box::new(flate2::bufread::DeflateDecoder::new(after_header)),
         };
-        let mut buffer = vec![0; 64 * 1024];
-        let mut total = 0_u64;
         let mut kept = Vec::new();
+        let mut total = 0_u64;
         let finished = loop {
             match reader.read(&mut buffer) {
                 Ok(0) => break true,

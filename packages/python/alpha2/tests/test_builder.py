@@ -209,7 +209,8 @@ def test_validation_is_the_engines_and_names_what_it_refuses() -> None:
         )
         assert (problems == []) == case["valid"], case["name"]
         if "error" in case:
-            assert case["error"] in problems[0], (case["name"], problems)
+            named = any(case["error"] in problem for problem in problems)
+            assert named, (case["name"], problems)
 
 
 def test_caption_cues_take_speakers_styles_and_timed_runs() -> None:

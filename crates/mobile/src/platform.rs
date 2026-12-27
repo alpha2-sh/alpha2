@@ -175,7 +175,7 @@ impl Platform for NoMedia {
     }
 
     fn open_check(&self, path: &std::path::Path) -> Result<Option<String>, String> {
-        match crate::export::open_still(path)? {
+        match crate::export::open_still(path).map_err(|error| error.to_string())? {
             Some(_) => Ok(None),
             None => Err(unsupported().to_string()),
         }

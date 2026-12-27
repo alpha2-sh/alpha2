@@ -205,7 +205,7 @@ mod android {
                 importer: Arc::new(importer),
                 imported: Arc::clone(&count),
                 fallbacks: Arc::clone(&fallbacks),
-                refusal_told: AtomicBool::new(false),
+                fallback_told: AtomicBool::new(false),
             }),
             imported: count,
             fallbacks,
@@ -219,7 +219,7 @@ mod android {
         importer: Arc<AhbImporter>,
         imported: Arc<AtomicU64>,
         fallbacks: Arc<AtomicU64>,
-        refusal_told: AtomicBool,
+        fallback_told: AtomicBool,
     }
 
     /// Keeps a frame's planes and decoder buffer until the renderer drops it after sampling.
@@ -262,13 +262,11 @@ mod android {
                 .ok_or_else(|| failed("the surface is not an Android decoder buffer".to_owned()))?;
             let owner: Box<dyn Send> = Box::new(Arc::clone(lease));
             #[cfg(test)]
-            let refused = hooks::refuse_import();
+            let injected = hooks::fail_import();
             #[cfg(not(test))]
-            let refused = false;
-            let imported = if refused {
-                Err(AhbImportError::Refused(
-                    "the decoder buffer is refused by a test".to_owned(),
-                ))
+            let injected = None;
+            let imported = if let Some(error) = injected {
+                Err(error)
             } else {
                 // SAFETY: `owner` holds the decoder's image, so its buffer lives and the decoder
                 // does not write it until the importer drops `owner` after the conversion.
@@ -277,20 +275,21 @@ mod android {
                         .import(surface.hardware_buffer(), surface.ten_bit(), owner)
                 }
             };
-            let imported = imported.map_err(|error| match error {
-                AhbImportError::Refused(reason) => {
-                    if !self.refusal_told.swap(true, Ordering::Relaxed) {
-                        alpha2_os::diagnostic!(
-                            "alpha2: a decoder buffer is refused, so its stream is copied through \
-                             memory: {reason}"
-                        );
-                    }
-                    SurfaceImportError::Refused(reason)
+            let imported = imported.map_err(|error| {
+                let fault = error.fault();
+                if fault.is_none() && !self.fallback_told.swap(true, Ordering::Relaxed) {
+                    alpha2_os::diagnostic!(
+                        "alpha2: a decoder buffer is not imported, so its stream is copied through \
+                         memory: {error}"
+                    );
                 }
-                error => SurfaceImportError::Failed {
-                    fault: error.fault(),
-                    message: error.to_string(),
-                },
+                match error {
+                    AhbImportError::Refused(reason) => SurfaceImportError::Refused(reason),
+                    error => SurfaceImportError::Failed {
+                        fault,
+                        message: error.to_string(),
+                    },
+                }
             })?;
             let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
                 .map_err(|error| failed(error.to_string()))?;
@@ -337,18 +336,31 @@ mod android {
     pub(crate) mod hooks {
         use std::sync::atomic::{AtomicU64, Ordering};
 
+        use super::AhbImportError;
+
         static REFUSALS: AtomicU64 = AtomicU64::new(0);
+        static FAILURES: AtomicU64 = AtomicU64::new(0);
 
         pub(crate) fn refuse_imports(count: u64) {
             REFUSALS.store(count, Ordering::SeqCst);
         }
 
-        pub(super) fn refuse_import() -> bool {
-            REFUSALS
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                    left.checked_sub(1)
-                })
-                .is_ok()
+        pub(crate) fn fail_imports_without_a_fault(count: u64) {
+            FAILURES.store(count, Ordering::SeqCst);
+        }
+
+        fn take(left: &AtomicU64) -> bool {
+            left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        }
+
+        pub(super) fn fail_import() -> Option<AhbImportError> {
+            if take(&REFUSALS) {
+                return Some(AhbImportError::Refused("refused by a test".to_owned()));
+            }
+            take(&FAILURES).then(|| AhbImportError::Other("failed by a test".to_owned()))
         }
     }
 }
@@ -624,15 +636,19 @@ mod apple {
             wrapped
         }
 
+        fn drawn(&mut self) -> wgpu::SubmissionIndex {
+            self.context.gpu().submit(std::iter::empty())
+        }
+
         fn finished(
             &mut self,
             _buffer: &LentBuffer,
+            mark: wgpu::SubmissionIndex,
         ) -> Result<(), (alpha2_engine::ErrorCode, String)> {
             let gpu = self.context.gpu();
-            let submitted = gpu.submit(std::iter::empty());
             let timeout = alpha2_native_gpu::metal_wait_timeout();
             match gpu.poll(wgpu::PollType::Wait {
-                submission_index: Some(submitted),
+                submission_index: Some(mark),
                 timeout: Some(timeout),
             }) {
                 Ok(wgpu::PollStatus::WaitSucceeded | wgpu::PollStatus::QueueEmpty) => {

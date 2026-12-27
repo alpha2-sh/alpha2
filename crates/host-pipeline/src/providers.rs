@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use alpha2_extensions::{
-    DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, MAX_RESOURCE_BYTES, Registry,
-    ResourceResolver, SharedResolver, VisualSource, check_document_size, document_limit,
+    DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, FrameShare, MAX_RESOURCE_BYTES,
+    Registry, ResourceResolver, SharedResolver, VisualSource, check_document_size, document_limit,
 };
 use alpha2_media::{
     ChromaLocation, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
@@ -93,7 +93,7 @@ pub struct ProviderMedia {
     fit: (u32, u32),
     raster_scales: HashMap<SourceId, f32>,
     budget: u64,
-    sequence_frames: AtomicUsize,
+    frame_share: FrameShare,
     open: Mutex<OpenSources>,
     diagnostics: Mutex<Diagnostics>,
     remote_failure: RemoteFailure,
@@ -179,7 +179,7 @@ impl ProviderMedia {
                 .map(|(source, scale)| (source.clone(), scale))
                 .collect(),
             budget,
-            sequence_frames: AtomicUsize::new(DEFAULT_FRAME_BUDGET),
+            frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
             diagnostics: Mutex::default(),
             remote_failure: RemoteFailure::default(),
@@ -196,22 +196,22 @@ impl ProviderMedia {
             fit: (0, 0),
             raster_scales: HashMap::new(),
             budget: u64::MAX,
-            sequence_frames: AtomicUsize::new(DEFAULT_FRAME_BUDGET),
+            frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
             diagnostics: Mutex::default(),
             remote_failure: RemoteFailure::default(),
         })
     }
 
-    /// Lets each image sequence opened from now on keep an equal share of the budget in decoded
-    /// frames, for `shown_at_once` of them, and never more than a sequence keeps by default.
-    pub fn share_budget_between_sequences(&self, shown_at_once: usize) {
+    /// Lets each image sequence and animated image, open ones included, keep an equal share of the
+    /// budget in decoded frames, for `shown_at_once` of them, and never more than one keeps by
+    /// default.
+    pub fn share_budget(&self, shown_at_once: usize) {
         let share = self.budget / u64::try_from(shown_at_once.max(1)).unwrap_or(u64::MAX);
-        self.sequence_frames.store(
+        self.frame_share.set(
             usize::try_from(share)
                 .unwrap_or(usize::MAX)
                 .min(DEFAULT_FRAME_BUDGET),
-            Ordering::Release,
         );
     }
 
@@ -502,9 +502,7 @@ impl ProviderMedia {
             .originals
             .get(source.as_str())
             .map(|location| {
-                read_source(location, spec)
-                    .map(Arc::from)
-                    .map_err(|error| error.kept_in(&self.remote_failure))
+                read_source(location, spec).map_err(|error| error.kept_in(&self.remote_failure))
             })
             .transpose()?;
         let resolver: SharedResolver = Arc::new(FileResolver::new(
@@ -514,12 +512,8 @@ impl ProviderMedia {
             &self.files.fonts,
             Arc::clone(&self.remote_failure),
         )?);
-        self.registry.open_within(
-            spec,
-            own,
-            resolver,
-            self.sequence_frames.load(Ordering::Acquire),
-        )
+        self.registry
+            .open_within(spec, own, resolver, &self.frame_share)
     }
 }
 
@@ -667,19 +661,59 @@ fn whole_reader(location: &SourceLocation) -> std::io::Result<Box<dyn std::io::R
     })
 }
 
-/// Lottie, dotLottie and SVG files are read whole, so one larger than its provider reads is
-/// refused from its size and first bytes before it is read; a remote one from the length its
-/// probe stated and its first block.
+fn read_whole(location: &SourceLocation, length: u64, limit: u64) -> std::io::Result<Arc<[u8]>> {
+    use std::io::Read as _;
+    let mut reader = whole_reader(location)?;
+    let mut bytes = std::iter::repeat_n(0, usize::try_from(length).unwrap_or(usize::MAX))
+        .collect::<Arc<[u8]>>();
+    let mut filled = 0;
+    if let Some(buffer) = Arc::get_mut(&mut bytes) {
+        while filled < buffer.len() {
+            match reader.read(&mut buffer[filled..]) {
+                Ok(0) => break,
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    if filled < bytes.len() {
+        return Ok(Arc::from(&bytes[..filled]));
+    }
+    let mut rest = Vec::new();
+    reader
+        .take(limit.saturating_sub(length).saturating_add(1))
+        .read_to_end(&mut rest)?;
+    if rest.is_empty() {
+        return Ok(bytes);
+    }
+    Ok(Arc::from([&bytes[..], &rest].concat()))
+}
+
+fn check_regular(location: &SourceLocation) -> std::io::Result<()> {
+    match location {
+        SourceLocation::File(path) if !std::fs::metadata(path)?.is_file() => Err(
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Reads a provider source's file whole. One past the [`document_limit`] of its format is refused
+/// from its size and first bytes before it is read, a remote one from the length its probe stated
+/// and its first block, and a local path that is not a regular file before it is opened.
 ///
 /// # Errors
 /// [`ExtensionError::Budget`] for a file past its limit, [`ExtensionError::MissingResource`] when
-/// it cannot be read, and the remote failure of a remote source.
+/// it cannot be read or is not a file, [`ExtensionError::Unsupported`] for a source without a file
+/// of its own, and the remote failure of a remote source.
 pub fn read_source(
     location: &SourceLocation,
     spec: &ProviderSource,
-) -> Result<Vec<u8>, SourceReadError> {
+) -> Result<Arc<[u8]>, SourceReadError> {
     use std::io::Read as _;
     let failed = |error: std::io::Error| unreadable(location, &error);
+    check_regular(location).map_err(failed)?;
     let length = location.byte_length().map_err(failed)?;
     let mut head = Vec::with_capacity(4);
     let head_reader: Box<dyn std::io::Read> = match location {
@@ -687,16 +721,16 @@ pub fn read_source(
         SourceLocation::Remote(object) => Box::new(object.reader()),
     };
     head_reader.take(4).read_to_end(&mut head).map_err(failed)?;
-    check_document_size(spec, &head, length).map_err(SourceReadError::Extension)?;
-    // A file that grows after its size was read is read only one byte past the limit, which the
-    // provider refuses.
-    let most = document_limit(spec, &head).map_or(u64::MAX, |(limit, _)| limit as u64 + 1);
-    let mut bytes = Vec::with_capacity(usize::try_from(length.min(most)).unwrap_or(0));
-    whole_reader(location)
-        .map_err(failed)?
-        .take(most)
-        .read_to_end(&mut bytes)
-        .map_err(failed)?;
+    let Some((limit, _)) = document_limit(spec, &head) else {
+        return Err(SourceReadError::Extension(ExtensionError::Unsupported(
+            "the source reads no file of its own".into(),
+        )));
+    };
+    let check =
+        |length: u64| check_document_size(spec, &head, length).map_err(SourceReadError::Extension);
+    check(length)?;
+    let bytes = read_whole(location, length, limit as u64).map_err(failed)?;
+    check(bytes.len() as u64)?;
     Ok(bytes)
 }
 
@@ -707,37 +741,25 @@ pub fn read_source(
 /// [`ExtensionError::Budget`] past `limit`, [`ExtensionError::MissingResource`] when it cannot be
 /// read or is not a file, and the remote failure of a remote source.
 pub fn read_resource(location: &SourceLocation, limit: u64) -> Result<Arc<[u8]>, SourceReadError> {
-    use std::io::Read as _;
     let failed = |error: std::io::Error| unreadable(location, &error);
+    check_regular(location).map_err(failed)?;
     if let SourceLocation::File(path) = location {
-        if !std::fs::metadata(path).map_err(failed)?.is_file() {
-            return Err(failed(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "not a regular file",
-            )));
-        }
         hooks::before_read(path);
     }
-    let too_large = |length: u64| {
-        SourceReadError::Extension(ExtensionError::Budget(format!(
-            "{} is {length} bytes, more than the {limit} a provider reads",
-            location.shown()
-        )))
+    let check = |length: u64| {
+        if length > limit {
+            return Err(SourceReadError::Extension(ExtensionError::Budget(format!(
+                "{} is {length} bytes, more than the {limit} a provider reads",
+                location.shown()
+            ))));
+        }
+        Ok(())
     };
     let length = location.byte_length().map_err(failed)?;
-    if length > limit {
-        return Err(too_large(length));
-    }
-    let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
-    whole_reader(location)
-        .map_err(failed)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(failed)?;
-    if bytes.len() as u64 > limit {
-        return Err(too_large(bytes.len() as u64));
-    }
-    Ok(Arc::from(bytes))
+    check(length)?;
+    let bytes = read_whole(location, length, limit).map_err(failed)?;
+    check(bytes.len() as u64)?;
+    Ok(bytes)
 }
 
 #[cfg(not(any(test, feature = "test-hooks")))]

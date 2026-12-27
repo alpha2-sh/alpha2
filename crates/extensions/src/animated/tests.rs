@@ -13,7 +13,7 @@ fn corpus(name: &str) -> Arc<[u8]> {
 #[test]
 fn a_restarted_decoder_reads_the_sources_file_without_copying_it() {
     for name in ["animation.gif", "animation.png", "animation.webp"] {
-        let mut source = AnimatedSource::open(corpus(name), 0).expect("open");
+        let mut source = AnimatedSource::open(corpus(name), FrameShare::new(0)).expect("open");
         source.frame(2).expect("frame 2");
         source.frame(1).expect("frame 1, a restart");
         assert_eq!(
@@ -24,7 +24,7 @@ fn a_restarted_decoder_reads_the_sources_file_without_copying_it() {
         let canvas = 48 * 32 * 4;
         assert_eq!(
             source.resident_bytes(),
-            source.shared.bytes.len() + canvas,
+            source.shared.bytes.len() + canvas + canvas,
             "{name}"
         );
     }
@@ -51,7 +51,8 @@ fn kept_frames_are_the_ones_used_last_and_counted_once() {
     let file = numbered_gif(40);
     let frame_bytes = 4 * 4 * 4;
     let expected = {
-        let mut all = AnimatedSource::open(Arc::clone(&file), usize::MAX).expect("open");
+        let mut all =
+            AnimatedSource::open(Arc::clone(&file), FrameShare::new(usize::MAX)).expect("open");
         (0..40)
             .map(|index| all.frame(index).expect("frame"))
             .collect::<Vec<_>>()
@@ -59,7 +60,11 @@ fn kept_frames_are_the_ones_used_last_and_counted_once() {
     let decodes = std::rc::Rc::new(std::cell::Cell::new(0_usize));
     let counter = std::rc::Rc::clone(&decodes);
     let _watch = crate::progress::watch_progress(move || counter.set(counter.get() + 1));
-    let mut source = AnimatedSource::open(Arc::clone(&file), 4 * frame_bytes).expect("open");
+    let mut source = AnimatedSource::open(
+        Arc::clone(&file),
+        FrameShare::new(file.len() + 4 * frame_bytes),
+    )
+    .expect("open");
     let mut play = |name: &str, order: &mut dyn Iterator<Item = usize>| {
         decodes.set(0);
         for index in order {
@@ -94,7 +99,8 @@ fn readers_share_what_opening_decoded_and_keep_their_own_decoders() {
     let file = numbered_gif(40);
     let frame_bytes = 4 * 4 * 4;
     let expected = {
-        let mut all = AnimatedSource::open(Arc::clone(&file), usize::MAX).expect("open");
+        let mut all =
+            AnimatedSource::open(Arc::clone(&file), FrameShare::new(usize::MAX)).expect("open");
         (0..40)
             .map(|index| all.frame(index).expect("frame"))
             .collect::<Vec<_>>()
@@ -102,7 +108,11 @@ fn readers_share_what_opening_decoded_and_keep_their_own_decoders() {
     let decodes = std::rc::Rc::new(std::cell::Cell::new(0_usize));
     let counter = std::rc::Rc::clone(&decodes);
     let _watch = crate::progress::watch_progress(move || counter.set(counter.get() + 1));
-    let first = AnimatedSource::open(Arc::clone(&file), 8 * frame_bytes).expect("open");
+    let first = AnimatedSource::open(
+        Arc::clone(&file),
+        FrameShare::new(file.len() + 8 * frame_bytes),
+    )
+    .expect("open");
     assert_eq!(decodes.get(), 40, "opening checks every frame once");
     decodes.set(0);
     let mut readers = (0..4)
@@ -158,7 +168,8 @@ fn readers_share_what_opening_decoded_and_keep_their_own_decoders() {
 #[test]
 fn a_reader_decoding_does_not_hold_up_another() {
     let file = numbered_gif(40);
-    let first = AnimatedSource::open(file, 8 * 4 * 4 * 4).expect("open");
+    let share = FrameShare::new(file.len() + 8 * 4 * 4 * 4);
+    let first = AnimatedSource::open(file, share).expect("open");
     let mut decoding = first.reader().expect("a reader");
     let mut other = first.reader().expect("a reader");
     let (entered, entered_rx) = std::sync::mpsc::channel::<()>();
@@ -198,4 +209,57 @@ fn a_reader_decoding_does_not_hold_up_another() {
             .expect("frame 0"),
         0
     );
+}
+
+#[test]
+fn sources_of_one_share_give_up_frames_when_it_shrinks() {
+    let file = numbered_gif(40);
+    let frame_bytes = 4 * 4 * 4;
+    let share = FrameShare::new(file.len() + 40 * frame_bytes);
+    let mut sources =
+        [(); 2].map(|()| AnimatedSource::open(Arc::clone(&file), share.clone()).expect("open"));
+    for source in &mut sources {
+        source.frame(0).expect("frame 0");
+        assert_eq!(source.resident_bytes(), file.len() + 40 * frame_bytes);
+    }
+    share.set(file.len() + 5 * frame_bytes);
+    for source in &mut sources {
+        source.frame(1).expect("a kept frame");
+        assert_eq!(source.resident_bytes(), file.len() + 5 * frame_bytes);
+    }
+    share.set(file.len() + 9 * frame_bytes);
+    for source in &mut sources {
+        for index in 0..40 {
+            source.frame(index).expect("frame");
+        }
+        assert_eq!(source.shared_bytes(), file.len() + 9 * frame_bytes);
+    }
+}
+
+#[test]
+fn a_share_smaller_than_a_frame_decodes_each_frame_once_forward() {
+    let file = numbered_gif(40);
+    let decodes = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let counter = std::rc::Rc::clone(&decodes);
+    let _watch = crate::progress::watch_progress(move || counter.set(counter.get() + 1));
+    let first = AnimatedSource::open(Arc::clone(&file), FrameShare::new(1)).expect("open");
+    let mut readers = [(); 2].map(|()| first.reader().expect("a reader"));
+    decodes.set(0);
+    for index in 0..40 {
+        for source in &mut readers {
+            let time = MediaTime::from_ticks(index * TICKS_PER_SECOND / 10);
+            for _ in 0..3 {
+                source.render(time, (4, 4)).expect("frame");
+            }
+        }
+    }
+    assert_eq!(decodes.get(), 2 * 40);
+    assert_eq!(first.resident_bytes(), file.len());
+    let decoder_and_shown_frame = 2 * 4 * 4 * 4;
+    for source in &readers {
+        assert_eq!(
+            source.resident_bytes(),
+            file.len() + decoder_and_shown_frame
+        );
+    }
 }

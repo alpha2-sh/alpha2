@@ -122,7 +122,7 @@ The speed is the curve's slope: 1 is the source's own speed, 0 a held frame, a f
 
 Three curves are the other time maps exactly: two `linear` keyframes from the timeline start at the source start to the timeline end at the source end are `forward`, in picture, sound and what the clip asks of its source; keyframes of one value are a `freeze` at it; and one `linear` pass over the source range with `after: "repeat"` is a repeating `loop`. A falling curve is not `reverse`: it shows the instants it names, while `reverse` mirrors the forward clip frame by frame. To show a source's frames last to first with a curve, key the frame starts, the first keyframe at the last frame's start.
 
-Decoding a falling stretch costs what a reversed clip costs: the native host and the mediabunny adapter decode backward a window at a time, while the mobile streams and the WebCodecs adapter seek for every frame played backward, and a curve that turns often seeks at each turn.
+Decoding a falling stretch costs what a reversed clip costs: the native host and the mediabunny adapter decode backward a window at a time, phone exports and previews keep the frames they decode on the way within their frame budget, and the WebCodecs adapter seeks for every frame played backward. A curve that turns often seeks at each turn.
 
 The curve is a function of timeline time and does not read the clip's ranges. Trimming a clip changes its timeline range only, a split gives each part the keyframes that decide it, and a move shifts the keyframes, so the parts show and sound what the whole did. The clip's `source_range` is the window the curve may name and what the clip asks of its source.
 

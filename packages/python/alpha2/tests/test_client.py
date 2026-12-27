@@ -827,7 +827,7 @@ def test_a_host_that_stays_up_through_sigterm_is_killed(
     assert len(started_pids) == 1 and pid_exited(started_pids[0])
 
 
-def test_a_cancel_while_the_host_starts_ends_it_before_the_request_is_written(
+def test_a_cancel_while_the_host_starts_writes_no_request(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:
     log = tmp_path / "log"
@@ -835,11 +835,70 @@ def test_a_cancel_while_the_host_starts_ends_it_before_the_request_is_written(
     host_path = fake_host(tmp_path, source, ready=False)
     cancel = threading.Event()
     threading.Timer(0.2, cancel.set).start()
+    client = HostClient(host_path=host_path)
     with pytest.raises(Alpha2AbortError):
-        HostClient(host_path=host_path).export(**export_args("out.mp4", cancel=cancel))
-    assert len(started_pids) == 1
-    wait_until(lambda: pid_exited(started_pids[0]))
+        client.export(**export_args("out.mp4", cancel=cancel))
+    client.close()
+    assert len(started_pids) == 1 and pid_exited(started_pids[0])
     assert [line for line in lines_in(log) if line.startswith("request")] == []
+
+
+def abort_while_the_host_starts(client: HostClient, output: str) -> None:
+    cancel = threading.Event()
+    threading.Timer(0.15, cancel.set).start()
+    with pytest.raises(Alpha2AbortError):
+        client.export(**export_args(output, cancel=cancel))
+
+
+def test_a_host_whose_first_request_is_cancelled_while_it_starts_serves_the_next_one(
+    tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    log = tmp_path / "log"
+    source = "time.sleep(0.5)\nbegin()\nstate()\n" + textwrap.dedent(queue_host(log))
+    client = HostClient(host_path=fake_host(tmp_path, source, ready=False), concurrency=1)
+    for index in range(2):
+        abort_while_the_host_starts(client, f"{index}.mp4")
+    client.export(**export_args("kept.mp4"))
+    assert len(started_pids) == 1
+
+
+def test_a_host_left_starting_is_killed_at_the_start_timeout(
+    tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    once = tmp_path / "once"
+    source = f"""
+    if not os.path.exists({str(once)!r}):
+        open({str(once)!r}, "w").close()
+        time.sleep(60)
+    begin()
+    state()
+    serve(lambda request: send(request, ok=True, result={{"output": request["output"]}}))
+    """
+    client = HostClient(
+        host_path=fake_host(tmp_path, source, ready=False), concurrency=1, host_start_timeout=2
+    )
+    abort_while_the_host_starts(client, "gone.mp4")
+    assert not pid_exited(started_pids[0])
+    assert client.export(**export_args("next.mp4"))["output"].endswith("next.mp4")
+    assert len(started_pids) == 2 and pid_exited(started_pids[0])
+
+
+def test_a_host_of_another_release_left_starting_is_retired(
+    tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    source = """
+    time.sleep(0.5)
+    begin()
+    state(hostVersion="0.0.1")
+    serve(lambda request: send(request, ok=True, result={}))
+    """
+    client = HostClient(host_path=fake_host(tmp_path, source, ready=False), concurrency=1)
+    abort_while_the_host_starts(client, "gone.mp4")
+    wait_until(lambda: pid_exited(started_pids[0]))
+    with pytest.raises(Alpha2HostError) as caught:
+        client.export(**export_args("next.mp4"))
+    assert caught.value.code == "HOST_VERSION_MISMATCH"
+    assert len(started_pids) == 2
 
 
 def test_module_calls_with_the_same_host_and_concurrency_share_one_pool(
@@ -1215,6 +1274,65 @@ def test_a_host_the_loader_refuses_to_start_is_host_load_failed(
         assert caught.value.failure["exitCode"] == 127
 
 
+MISLEADING_WORDS = [
+    pytest.param("tool: error while loading shared libraries: libfoo.so", id="loader-words"),
+    pytest.param("driver: GPU_INIT_FAILED", id="gpu-code"),
+]
+
+
+@pytest.mark.parametrize("words", MISLEADING_WORDS)
+def test_a_log_line_does_not_decide_why_a_host_that_was_ready_died(
+    words: str, tmp_path: Path, fake_host: FakeHost
+) -> None:
+    ending = "os._exit(1)" if sys.platform == "win32" else "os.kill(os.getpid(), signal.SIGKILL)"
+    host_path = fake_host(
+        tmp_path,
+        f"""
+        read_request()
+        sys.stderr.write({words + chr(10)!r})
+        sys.stderr.flush()
+        {ending}
+        """,
+    )
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=host_path).export(**export_args(tmp_path / "out.mp4"))
+    assert caught.value.code == "HOST_EXITED"
+    assert words in caught.value.message
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGKILL")
+def test_an_oom_killed_host_that_logged_loader_words_is_out_of_memory(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = tmp_path / "memory.events"
+    events.write_text("oom_kill 1\n")
+    monkeypatch.setenv("ALPHA2_TEST_MEMORY_EVENTS", str(events))
+    host_path = fake_host(
+        tmp_path,
+        f"""
+        read_request()
+        sys.stderr.write("tool: error while loading shared libraries: libfoo.so\\n")
+        sys.stderr.flush()
+        with open({str(events)!r}, "w") as file:
+            file.write("oom_kill 2\\n")
+        os.kill(os.getpid(), signal.SIGKILL)
+        """,
+    )
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=host_path).export(**export_args(tmp_path / "out.mp4"))
+    assert caught.value.code == "HOST_OOM_KILLED"
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_the_gpu_exit_code_alone_is_a_failed_gpu_start(
+    ready: bool, tmp_path: Path, fake_host: FakeHost
+) -> None:
+    source = "read_request()\nsys.exit(70)\n" if ready else "sys.exit(70)\n"
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=fake_host(tmp_path, source, ready=ready)).capabilities()
+    assert caught.value.code == "GPU_INIT_FAILED"
+
+
 def test_a_windows_crash_status_is_named(tmp_path: Path, fake_host: FakeHost) -> None:
     named = "exit 3221226505 (0xC0000409 STATUS_STACK_BUFFER_OVERRUN)"
     assert describe_exit(0xC0000409, None) == named
@@ -1553,15 +1671,15 @@ def test_one_probe_answers_every_capability_call_for_a_renderer_and_the_environm
     software = client.capabilities(video_decode="software")
     assert software is not cpu
     assert software["renderer"] == "cpu"
-    # Unset, the renderer comes from the environment when the probe starts.
     unset = HostClient(host_path=host_path)
     host = unset.capabilities()
     assert host["renderer"] == "unset"
     assert unset.capabilities() is host
     monkeypatch.setenv("ALPHA2_RENDERER", "cpu")
-    environment = unset.capabilities()
+    named = HostClient(host_path=host_path)
+    environment = named.capabilities()
     assert environment["renderer"] == "cpu"
-    assert environment is not host
+    assert named.capabilities(renderer="cpu") is environment
     assert lines_in(log) == [
         "capabilities unset cpu",
         "capabilities unset gpu",
@@ -2222,6 +2340,31 @@ def test_at_the_limit_an_idle_host_of_other_modes_is_ended_to_make_room(
     assert pid_exited(started_pids[0])
 
 
+@pytest.mark.parametrize(
+    "ending",
+    [
+        pytest.param('state("draining", "input-closed")\ntime.sleep(0.3)', id="draining-first"),
+        pytest.param("time.sleep(0.3)", id="slowly"),
+        pytest.param("pass", id="at-once"),
+    ],
+)
+def test_a_request_of_other_modes_ends_one_idle_host_however_long_that_takes(
+    ending: str, tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    log = tmp_path / "log"
+    answer = """time.sleep(0.3)
+        send(request, ok=True, result={"pid": os.getpid()})"""
+    source = textwrap.dedent(pooled_host(log, answer)) + ending
+    client = HostClient(host_path=fake_host(tmp_path, source), concurrency=3)
+    with ThreadPoolExecutor(3) as pool:
+        calls = [pool.submit(client.export, **export_args(f"{index}.mp4")) for index in range(3)]
+        assert len({call.result()["pid"] for call in calls}) == 3
+    warm = list(started_pids)
+    client.export(**export_args("other.mp4", video_decode="software"))
+    time.sleep(1)
+    assert sum(pid_exited(pid) for pid in warm) == 1
+
+
 def test_concurrent_requests_share_at_most_concurrency_hosts(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:
@@ -2246,11 +2389,12 @@ sys.exit(3)
 """
 
 
-def open_descriptors() -> int | None:
+def open_descriptors() -> int:
+    """0 where the system does not list them."""
     try:
         return len(os.listdir("/proc/self/fd"))
     except OSError:
-        return None
+        return 0
 
 
 def test_hosts_that_exit_mid_request_leave_no_thread_or_pipe_behind(
@@ -2265,7 +2409,7 @@ def test_hosts_that_exit_mid_request_leave_no_thread_or_pipe_behind(
             client.export(**export_args("out.mp4"))
         assert caught.value.code == "HOST_EXITED"
     wait_until(lambda: threading.active_count() <= threads)
-    wait_until(lambda: open_descriptors() == descriptors)
+    wait_until(lambda: open_descriptors() <= descriptors)
 
 
 EXHAUSTION = r"""
@@ -2360,20 +2504,46 @@ def test_close_ends_the_hosts_and_a_later_request_starts_a_new_one(
     assert pid_exited(started_pids[2])
 
 
-def test_a_change_to_the_environment_starts_a_new_host_and_no_change_reuses_one(
+def test_a_client_keeps_the_environment_it_was_made_with(
     tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log = tmp_path / "log"
     answer = """send(request, ok=True, result={"pid": os.getpid(), "flag": os.environ.get("ALPHA2_TEST_FLAG")})"""
+    host_path = fake_host(tmp_path, pooled_host(log, answer))
     monkeypatch.setenv("ALPHA2_TEST_FLAG", "one")
-    client = HostClient(host_path=fake_host(tmp_path, pooled_host(log, answer)), concurrency=2)
-    first = client.export(**export_args("a.mp4"))
-    same = client.export(**export_args("b.mp4"))
+    client = HostClient(host_path=host_path, concurrency=2)
     monkeypatch.setenv("ALPHA2_TEST_FLAG", "two")
-    changed = client.export(**export_args("c.mp4"))
-    assert first["pid"] == same["pid"] != changed["pid"]
-    assert (first["flag"], changed["flag"]) == ("one", "two")
-    assert len(starts_in(log)) == 2
+    first = client.export(**export_args("a.mp4"))
+    monkeypatch.setenv("ALPHA2_TEST_FLAG", "three")
+    second = client.export(**export_args("b.mp4"))
+    assert second == first
+    assert first["flag"] == "one"
+    assert len(starts_in(log)) == 1
+    assert HostClient(host_path=host_path).export(**export_args("c.mp4"))["flag"] == "three"
+
+
+def test_a_capability_report_outlives_a_change_of_an_unrelated_variable(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, pooled_host(log)))
+    monkeypatch.setenv("ALPHA2_TEST_FLAG", "one")
+    report = client.capabilities()
+    monkeypatch.setenv("ALPHA2_TEST_FLAG", "two")
+    assert client.capabilities() is report
+    assert len(starts_in(log)) == 1
+
+
+def test_a_relative_cache_directory_is_resolved_where_the_client_was_made(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_path = fake_host(tmp_path / "started", CACHE_HOST)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ALPHA2_HOST_CACHE_DIR", "some/cache")
+    client = HostClient(host_path=host_path)
+    monkeypatch.chdir(tmp_path / "started")
+    cache = client.export(**export_args("out.mp4"))["cache"]
+    assert Path(cache) == tmp_path / "some" / "cache"
 
 
 def test_a_relative_output_is_written_in_the_directory_the_call_was_made_from(

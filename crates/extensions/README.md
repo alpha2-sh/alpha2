@@ -23,7 +23,8 @@ Every provider refuses a source past a limit with a typed error before it does t
 | SVG, PDF | one raster image: 16,384 a side and 2^26 pixels, at the size its decoder reads (a 600 dpi page is 33.7 million); decoding it at every draw counts towards the drawing cost | left out and reported as `MissingImage` |
 | Every source | pixels held at once (filter results, offscreen layers): 2^28 | `Budget` |
 | Animated images | 10,000 frames and 2^31 pixels in all | `Budget` |
-| Files a native host reads (image sequence frames, files a document names) | 256 MiB each, and a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
+| Animated images and image sequences | decoded frames kept: the share the host gives each source, 256 MiB by default, the file of an animated image counted | frames past it are decoded again when shown |
+| Every file | 256 MiB, or the smaller limit its format has below; on native hosts, image sequence frames and files a document names included, a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
 | SVG | 32 MiB of text with its nested SVG images and expanded entities; entities 10 deep | `Budget`; an entity loop is `Malformed` |
 | SVG | 4,000,000 parsed nodes, 1,000,000 converted elements, 256 levels deep (a paint server, mask, clip path or filter reference counts 4) | `Budget` |
 | SVG | 2^27 reading steps (ancestry, `use` copies, markers, references, arcs, text layout with the text a `tref` copies, reading and matching styles, and the path points, gradient stops, and dash and font lists of every copy and every element that uses them; and the pairs of gradients, patterns, clip paths, masks or filters with their uses, of filter inputs with primitives, and of text spans with the characters beside them), a selector reaching at most 512 elements | `Budget` |
@@ -37,10 +38,12 @@ Every provider refuses a source past a limit with a typed error before it does t
 | Lottie | 256 MiB of paths and color stops copied per frame: each path as it is evaluated, each trim's paths four times with those of the layer before it, each gradient's stops for every draw and repeater copy; a trimmed path 10^9 units large | `Budget` |
 | Lottie | gradients whose import takes more than 2^24 steps (each color stop against each alpha stop, per value and keyframe) | `Budget` |
 | Lottie | a shape whose type is not a name | `Malformed` |
+| PDF | before the document is read: cross-reference and object streams decoding to 256 MiB together, 2,097,152 table entries, 4,194,304 objects, 262,144 kids of page trees; objects that overlap are read four times the file | `Budget`; so is an object stream whose filter or length is behind a reference that cannot be followed, or, in an encrypted document, one whose key cannot be made from a direct `/Encrypt` dictionary and `/ID` |
 | PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask, annotation appearance and Type 3 glyph invocation counted; content streams inflating to 32 MiB together (a stream the page lists twice counts twice) and all streams to 256 MiB, counting what the filters before an image codec decode; streams 256 deep | `Budget`; a form that invokes itself is `Budget` |
+| PDF | drawing a page: 256 MiB of streams and dictionaries read, each form, tiling pattern, soft mask, glyph procedure, shading, function and image counted every time it is used; 64 MiB of paths and dash arrays written, at least 128 bytes for each element; a tiling pattern costs its content again for each place it is painted at, each glyph being one | `Budget` |
 | PDF | images decode to 132,710,400 pixels, counted for each object and for each draw, masks and JBIG2 regions included, at the size the codec's own header gives (JPEG, JPEG 2000, JBIG2, CCITT); their samples and the picture made from them count towards the 256 MiB of the streams, 4 bytes a pixel for a bilevel scan and 6 for 8-bit color, JPEG 2000 planes at 4 bytes and JBIG2 globals besides; 256 MiB of image data per page | `Budget`; a CCITT image without a row count is `Budget` |
 | PDF | an image codec followed by another filter | `Unsupported` |
-| OpenEXR | the largest block of a part at most 256 MiB; all blocks of a part, every channel counted, at most 1 GiB | `Budget` |
+| OpenEXR | the largest block of the shown part at most 256 MiB; all its blocks, every channel counted, at most 1 GiB | `Budget` |
 | OpenEXR | a second channel list | `Malformed` |
 | LaTeX | 4,096 bytes of formula | `Budget` |
 | LaTeX | a font size not above 0 or past 1,024 | `Malformed` |
