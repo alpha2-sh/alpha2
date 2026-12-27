@@ -1,6 +1,7 @@
 //! The walker: every shape problem of a tree against a schema, at most one per value.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 use crate::codes::{
     SHAPE_MISSING_FIELD, SHAPE_MISSING_TAG, SHAPE_NO_FORM, SHAPE_NOT_INTEGER, SHAPE_NOT_ONE_OF,
@@ -12,7 +13,7 @@ use crate::findings::Findings;
 use crate::path::{Path, Segment};
 use crate::read::MAX_DEPTH;
 use crate::schema::{Additional, Definition, Format, Schema, SchemaId, Types};
-use crate::tree::{Node, NumberKind, Span, Value};
+use crate::tree::{Entry, Node, NumberKind, Span, Value};
 use crate::write::quote;
 
 /// A diagnostic with the schema context it was found in, for advisors.
@@ -1120,32 +1121,16 @@ impl<'s> Walker<'s, '_> {
                 },
             );
         }
+        let last = LastEntries::of(entries);
         for (index, entry) in entries.iter().enumerate() {
             if out.found() >= cap {
                 return;
             }
             let property = rule.property(&entry.key);
-            if property.is_some()
-                && entries[index + 1..]
-                    .iter()
-                    .any(|later| later.key == entry.key)
-            {
-                Self::push(
-                    out,
-                    &context,
-                    Problem {
-                        code: &SHAPE_REPEATED_FIELD,
-                        id,
-                        path,
-                        key: Some(&entry.key),
-                        span: entry.key_span.or(entry.value.span),
-                        message: format!(
-                            "The field {} is given more than once.",
-                            quote(&entry.key)
-                        ),
-                        data: vec![("field", Node::text(entry.key.clone()))],
-                    },
-                );
+            let repeated = last.repeats(index);
+            if property.is_some() && repeated {
+                let message = format!("The field {} is given more than once.", quote(&entry.key));
+                Self::repeated(id, entry, path, message, &context, out);
                 continue;
             }
             let value_rule = property.map(Additional::Schema).or(rule.additional);
@@ -1156,8 +1141,21 @@ impl<'s> Walker<'s, '_> {
                         parent: Some(id),
                     };
                     path.push(Segment::Key(entry.key.clone()));
-                    self.walk(value_id, &entry.value, path, inner, out, cap);
+                    let mut earlier = repeated.then(|| Findings::for_text(self.text_length));
+                    match &mut earlier {
+                        Some(earlier) => {
+                            self.walk(value_id, &entry.value, path, inner, earlier, 1);
+                        }
+                        None => self.walk(value_id, &entry.value, path, inner, out, cap),
+                    }
                     path.pop();
+                    if earlier.is_some_and(|earlier| earlier.found() > 0) {
+                        let message = format!(
+                            "The key {} is given more than once, and an earlier copy is wrong.",
+                            quote(&entry.key)
+                        );
+                        Self::repeated(id, entry, path, message, &context, out);
+                    }
                 }
                 Some(Additional::Denied) => {
                     Self::push(
@@ -1180,6 +1178,29 @@ impl<'s> Walker<'s, '_> {
         if !self.is_incomplete(path) {
             Self::required(id, rule, node, path, &context, &name, out, cap);
         }
+    }
+
+    fn repeated(
+        id: SchemaId,
+        entry: &Entry,
+        path: &Path,
+        message: String,
+        context: &Context<'s>,
+        out: &mut Findings,
+    ) {
+        Self::push(
+            out,
+            context,
+            Problem {
+                code: &SHAPE_REPEATED_FIELD,
+                id,
+                path,
+                key: Some(&entry.key),
+                span: entry.key_span.or(entry.value.span),
+                message,
+                data: vec![("field", Node::text(entry.key.clone()))],
+            },
+        );
     }
 
     #[expect(
@@ -1215,6 +1236,36 @@ impl<'s> Walker<'s, '_> {
                     },
                 );
             }
+        }
+    }
+}
+
+const SCANNED_ENTRIES: usize = 8;
+
+struct LastEntries<'n> {
+    entries: &'n [Entry],
+    indexed: Option<HashMap<&'n str, usize>>,
+}
+
+impl<'n> LastEntries<'n> {
+    fn of(entries: &'n [Entry]) -> Self {
+        let indexed = (entries.len() > SCANNED_ENTRIES).then(|| {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| (entry.key.as_str(), index))
+                .collect()
+        });
+        Self { entries, indexed }
+    }
+
+    fn repeats(&self, index: usize) -> bool {
+        let key = self.entries[index].key.as_str();
+        match &self.indexed {
+            Some(last) => last[key] != index,
+            None => self.entries[index + 1..]
+                .iter()
+                .any(|later| later.key == key),
         }
     }
 }

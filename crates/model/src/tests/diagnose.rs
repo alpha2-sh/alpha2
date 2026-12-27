@@ -489,3 +489,41 @@ fn effect_times_past_what_ticks_hold_are_reported_like_any_other_out_of_range() 
         );
     }
 }
+
+#[test]
+fn a_certain_fix_never_changes_another_copy_of_a_repeated_parameter() {
+    let keyed = |time: &str, value: i32| {
+        format!(
+            r#"{{"mode": "keyframes", "keyframes": [{{"time": {time}, "value": {{"type": "float", "value": {value}}}, "interpolation": {{"type": "linear"}}}}]}}"#
+        )
+    };
+    let base = read_repository("tests/cases/host-parity-project.json");
+    let mut base: serde_json::Value = serde_json::from_str(&base).expect("the base is JSON");
+    base["compositions"][0]["nodes"][1]["op"]["effect"]["params"] = "@".into();
+    let project = |params: String| base.to_string().replace("\"@\"", &params);
+    let last_time = |text: &str| {
+        let project: serde_json::Value = serde_json::from_str(text).expect("JSON");
+        project["compositions"][0]["nodes"][1]["op"]["effect"]["params"]["exposure"]["keyframes"][0]
+            ["time"]
+            .clone()
+    };
+
+    let control = project(format!(r#"{{"exposure": {}}}"#, keyed("1000.0", 1)));
+    let fixed = diagnose_project(&control, &DiagnoseOptions { fix: true, ..all() });
+    assert!(fixed.valid, "{fixed:#?}");
+    assert_eq!(last_time(fixed.fixed.as_deref().expect("fixed text")), 1000);
+
+    let repeated = project(format!(
+        r#"{{"exposure": {}, "exposure": {}}}"#,
+        keyed("1000.0", 1),
+        keyed("2500", -1)
+    ));
+    assert_eq!(last_time(&repeated), 2500);
+    let fixed = diagnose_project(&repeated, &DiagnoseOptions { fix: true, ..all() });
+    assert_eq!(
+        last_time(fixed.fixed.as_deref().expect("fixed text")),
+        2500,
+        "applied {:?}",
+        fixed.applied
+    );
+}

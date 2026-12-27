@@ -536,3 +536,20 @@ fn a_report_holds_no_multiple_of_the_document() {
     let (count, times) = report(true);
     assert!(times < 5, "{count} paths hold {times} times the document");
 }
+
+#[test]
+fn a_wide_map_is_walked_in_linear_time() {
+    let mut document = serde_json::to_value(project()).expect("JSON");
+    let mut text = |names: usize| {
+        let styles = (0..names)
+            .map(|index| (format!("speaker {index}"), serde_json::json!({})))
+            .collect::<serde_json::Map<_, _>>();
+        document["timeline"]["tracks"][0]["captions"] =
+            serde_json::json!({"cues": [], "styles": styles});
+        document.to_string()
+    };
+    let options = crate::diagnose::DiagnoseOptions::default();
+    alpha2_scaling_support::assert_linear_shared("a map of many keys", 8_000, &mut text, |text| {
+        crate::diagnose::diagnose_project(text, &options)
+    });
+}
