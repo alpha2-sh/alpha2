@@ -57,7 +57,10 @@ const DEFAULT_MAX_CACHED_FRAMES = 2;
 const MIN_CACHED_FRAMES = 2;
 const DEFAULT_MAX_REVERSE_FRAME_BYTES = 128 * 1024 * 1024;
 
-/** Limits for {@link MediabunnyVideoDecoder.open}, on top of the shared decoder options. */
+/**
+ * Limits for {@link MediabunnyVideoDecoder.open}, on top of the shared decoder options. None bounds
+ * what mediabunny decodes ahead: about 40 frames after a seek.
+ */
 export interface MediabunnyVideoDecoderOptions extends BrowserVideoDecoderOptions {
   /**
    * Bytes of copied frames for backward playback (default 128 MiB); copies hold no decoder
@@ -264,7 +267,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   /**
    * Opens `resource`'s primary video track; of a {@link MediabunnyVideoInput}, the container it
    * shares, which stays the caller's to dispose. Rejects when there is no video track or this
-   * browser cannot decode it; with `"prefer-software"` and no software decoder, with `code:
+   * browser cannot decode it, with a `RangeError` for invalid options; with `"prefer-software"` and no software decoder, with `code:
    * "software_decode_unavailable"`.
    */
   static async open(
@@ -272,6 +275,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     resource: MediabunnyInput | MediabunnyVideoInput,
     options: MediabunnyVideoDecoderOptions = {},
   ): Promise<MediabunnyVideoDecoder> {
+    if (
+      "maxReadyFrameBytes" in options &&
+      options.maxReadyFrameBytes !== undefined
+    )
+      throw new RangeError(
+        "maxReadyFrameBytes is not an option of the mediabunny decoder: mediabunny decides how many frames it decodes ahead",
+      );
     const limits = {
       maxCachedFrameBytes:
         options.maxCachedFrameBytes ?? DEFAULT_MAX_DECODED_FRAME_BYTES,

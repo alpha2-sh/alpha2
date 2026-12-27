@@ -767,15 +767,19 @@ export interface BrowserVideoDecoder {
 export interface BrowserVideoDecoderOptions {
   /** Bytes of decoded frames cached (default 64 MiB). Never evicts below two frames. */
   readonly maxCachedFrameBytes?: number;
+  /** Frames cached at most (default 2, at least 2). Each holds a decoder surface. */
+  readonly maxCachedFrames?: number;
+  /** Milliseconds without decoder output before the refill fails (default 5000). */
+  readonly stallTimeoutMs?: number;
+}
+
+/** Limits for {@link WebCodecsVideoDecoder}, on top of the shared decoder options. */
+export interface WebCodecsVideoDecoderOptions extends BrowserVideoDecoderOptions {
   /**
    * Bytes of decoded frames queued ahead of the cursor, those still in the decoder's queue included
    * (default 64 MiB). The queue holds at least one chunk and at most eight before feeding waits.
    */
   readonly maxReadyFrameBytes?: number;
-  /** Frames cached at most (default 2, at least 2). Each holds a decoder surface. */
-  readonly maxCachedFrames?: number;
-  /** Milliseconds without decoder output before the refill fails (default 5000). */
-  readonly stallTimeoutMs?: number;
 }
 
 /** Loudspeaker by `FFmpeg` channel name. `UNK` planes (unknown, ambisonic) are not mixed. */
@@ -887,11 +891,11 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
   #softwareFallback?: string;
   #decodedAny = false;
 
-  /** Throws `RangeError` for invalid options (see {@link BrowserVideoDecoderOptions}). */
+  /** Throws `RangeError` for invalid options (see {@link WebCodecsVideoDecoderOptions}). */
   constructor(
     sourceId: string,
     source: EncodedVideoSource,
-    options: BrowserVideoDecoderOptions = {},
+    options: WebCodecsVideoDecoderOptions = {},
   ) {
     this.#sourceId = sourceId;
     this.#source = source;

@@ -1042,3 +1042,17 @@ test("a seek given up at its keyframe decodes no further, and the next one answe
     video.close();
   }
 });
+
+test("the mediabunny decoder refuses a limit on queued frames", async () => {
+  for (const [name, value] of [
+    ["maxReadyFrameBytes", -1],
+    ["maxReadyFrameBytes", 0.5],
+    ["maxReadyFrameBytes", 16 * 1024 * 1024],
+    ["maxCachedFrameBytes", -1],
+  ])
+    await assert.rejects(
+      open({ [name]: value }),
+      (error) => error instanceof RangeError && error.message.includes(name),
+      `${name} ${value}`,
+    );
+});
