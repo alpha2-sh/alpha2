@@ -7483,12 +7483,12 @@
         },
         {
           "const": "ramp_up",
-          "description": "Rising from the start to the end.",
+          "description": "Rising from the start to the end. Where the two meet, all after that point is selected.",
           "type": "string"
         },
         {
           "const": "ramp_down",
-          "description": "Falling from the start to the end.",
+          "description": "Falling from the start to the end. Where the two meet, all before that point is selected.",
           "type": "string"
         },
         {
@@ -9625,7 +9625,7 @@
           "description": "What paints the glyphs; a color reads as a solid paint. Gradient positions are in the\ntext's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a\nfraction of the box's shorter side. Default solid white. Keyframes interpolate as an\nanimated paint does."
         },
         "font_family": {
-          "description": "The family, as the font's name table gives it (typographic family, else family), matched\nASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts\nin order; `None` uses the fallback order alone. Non-empty, at most\n[`MAX_FONT_FAMILY_BYTES`] bytes.",
+          "description": "The family, as the font's name table gives it (typographic family, else family), matched\nASCII case-insensitively. Among the faces of the family, those that carry this name\nthemselves come first (`Foo Condensed` in the family `Foo`), then those nearest to the\nnormal width, then the style and the weight decide. Missing glyphs and unknown families fall\nback to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most\n[`MAX_FONT_FAMILY_BYTES`] bytes.",
           "type": [
             "string",
             "null"

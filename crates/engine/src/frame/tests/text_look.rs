@@ -491,6 +491,174 @@ fn a_text_whose_only_keyframed_values_are_shadows_rasterizes_once() {
 }
 
 #[test]
+fn splitting_a_highlighted_word_redraws_the_text() {
+    let project = |words: &str| {
+        text_project(
+            "",
+            "",
+            &format!(
+                r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
+                    "style": {{ "font_size": 0.25, "position": {{ "x": 0.5, "y": 0.5 }},
+                                "anchor": {{ "x": 0.5, "y": 0.5 }},
+                                "highlight": {{ "color": "#ff0000" }} }},
+                    "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }}, "text": [ {words} ] }} ] }} }}"##
+            ),
+        )
+    };
+    let word = |text: &str, start: i64, end: i64| {
+        format!(r#"{{ "text": "{text}", "time": {{ "start": {start}, "end": {end} }} }}"#)
+    };
+    let whole = project(&[word("ab", 0, 120_000), word(" c", 120_000, 240_000)].join(","));
+    let split = project(
+        &[
+            word("a", 0, 60_000),
+            word("b", 60_000, 120_000),
+            word(" c", 120_000, 240_000),
+        ]
+        .join(","),
+    );
+    let uploads = CountedUploads {
+        renderer: alpha2_render::CpuRenderer::new(2),
+        count: std::cell::Cell::new(0),
+    };
+    let draw = |texts: &mut crate::TextTextures, project: &crate::EngineProject| {
+        texts
+            .prepare_at(&uploads, project, MediaTime(10_000), size())
+            .expect("text");
+        let frame = project.evaluate(MediaTime(10_000)).expect("evaluates");
+        uploads
+            .renderer
+            .render_frame(
+                size(),
+                &frame,
+                &crate::FramesWithText::new(&MissingFrames, texts),
+            )
+            .expect("renders")
+            .texture
+            .expect("a frame")
+            .read_rgba8()
+    };
+    let mut kept = fixture_texts();
+    let before = draw(&mut kept, &whole);
+    let edited = draw(&mut kept, &split);
+    let fresh = draw(&mut fixture_texts(), &split);
+    assert!(before != fresh, "control: the two splits are two pictures");
+    assert!(edited == fresh, "the edit shows the picture before it");
+}
+
+#[test]
+fn the_kept_frames_of_a_moving_text_are_bounded_in_bytes() {
+    let held = |moving: bool| {
+        let end = if moving { "100" } else { "0" };
+        let style = format!(
+            r##"{{ "font_size": 0.11, "position": {{ "x": 0.5, "y": 0.5 }}, "anchor": {{ "x": 0.5, "y": 0.5 }},
+                "background": {{ "color": "#2040a0ff", "padding": 0.1 }},
+                "shadows": [ {{ "color": "#000000c0", "offset": {{ "x": 0, "y": 0.2 }}, "blur": 0.3 }} ],
+                "animators": [ {{ "selector": {{ "type": "range",
+                    "start": {{ "mode": "constant", "value": 0 }}, "end": {end} }},
+                    "properties": {{ "opacity": {{ "mode": "constant", "value": 0.2 }} }} }} ] }}"##,
+            end = keyed_to("0", end, 240_000),
+        );
+        let paragraph = "every line of this caption moves ".repeat(12);
+        let project = text_project("", "", &caption_track(&style, paragraph.trim()));
+        let renderer = alpha2_render::CpuRenderer::new(2);
+        let size = RenderSize::new(1920, 1080).expect("size");
+        let mut texts = fixture_texts();
+        for frame in 0..18 {
+            texts
+                .prepare_at(
+                    &renderer,
+                    &project,
+                    MediaTime(120_000 + frame * 4_000),
+                    size,
+                )
+                .expect("text");
+        }
+        (texts.held_text_bytes(), texts.held_texts())
+    };
+    let ((still_bytes, still_texts), (moving_bytes, moving_texts)) = (held(false), held(true));
+    assert_eq!(
+        still_texts, 16,
+        "moments that share their pixels are all kept"
+    );
+    assert!(still_bytes < 64 << 20, "{still_bytes} bytes held");
+    assert!((1..16).contains(&moving_texts), "{moving_texts} texts held");
+    assert!(moving_bytes <= 64 << 20, "{moving_bytes} bytes held");
+}
+
+#[test]
+fn the_texts_of_the_frame_stay_past_the_limit() {
+    let cues = |text: &str| {
+        let styled = |index: usize| {
+            format!(
+                r##", {{ "id": "subs{index}", "name": "Subtitles", "kind": "caption", "captions": {{
+                    "style": {{ "font_size": 0.11, "position": {{ "x": 0.5, "y": 0.5 }},
+                                "anchor": {{ "x": 0.5, "y": 0.5 }},
+                                "background": {{ "color": "#2040a0ff", "padding": 0.1 }} }},
+                    "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }},
+                                 "text": "{index} {text}" }} ] }} }}"##
+            )
+        };
+        (0..12).map(styled).collect::<String>()
+    };
+    let paragraph = "every line of this caption stays ".repeat(12);
+    let project = text_project("", "", &cues(paragraph.trim()));
+    let uploads = CountedUploads {
+        renderer: alpha2_render::CpuRenderer::new(2),
+        count: std::cell::Cell::new(0),
+    };
+    let size = RenderSize::new(1920, 1080).expect("size");
+    let mut texts = fixture_texts();
+    for frame in 0..3 {
+        texts
+            .prepare_at(&uploads, &project, MediaTime(frame * 4_000), size)
+            .expect("text");
+        assert!(texts.held_text_bytes() > 64 << 20);
+        assert_eq!(texts.held_texts(), 12);
+    }
+    assert_eq!(uploads.count.get(), 12);
+}
+
+#[test]
+fn an_animation_at_rest_is_laid_out_once() {
+    let project = |text: &str, font_size: &str| {
+        let style = format!(
+            r#"{{ "font_size": {font_size}, "position": {{ "x": 0.5, "y": 0.5 }},
+                "anchor": {{ "x": 0.5, "y": 0.5 }},
+                "animators": [ {{ "selector": {{ "type": "range",
+                    "start": {{ "mode": "constant", "value": 0 }}, "end": {} }},
+                    "properties": {{ "opacity": {{ "mode": "constant", "value": 0 }} }} }} ] }}"#,
+            keyed_to("100", "0", 60_000)
+        );
+        text_project("", "", &caption_track(&style, text))
+    };
+    let renderer = alpha2_render::CpuRenderer::new(2);
+    let mut texts = fixture_texts();
+    let layouts_after_30_frames = |texts: &mut crate::TextTextures, project| {
+        for frame in 0..30 {
+            texts
+                .prepare_at(
+                    &renderer,
+                    project,
+                    MediaTime(120_000 + frame * 4_000),
+                    size(),
+                )
+                .expect("text");
+        }
+        texts.text_layouts()
+    };
+    let first = project("The intro ended a while ago", "0.1");
+    assert_eq!(layouts_after_30_frames(&mut texts, &first), 1);
+    let larger = project("The intro ended a while ago", "0.2");
+    assert_eq!(layouts_after_30_frames(&mut texts, &larger), 2);
+    let another = project("The outro has not begun", "0.2");
+    assert_eq!(layouts_after_30_frames(&mut texts, &another), 3);
+    let font = std::fs::read("../../tests/fonts/Alpha2Fixture.ttf").expect("fixture font");
+    texts.add_font("Another", font, 0).expect("font");
+    assert_eq!(layouts_after_30_frames(&mut texts, &another), 4);
+}
+
+#[test]
 fn a_caption_style_patch_keys_its_values_on_the_cue_clock() {
     let renderer = alpha2_render::CpuRenderer::new(2);
     let track = |width: &str| {

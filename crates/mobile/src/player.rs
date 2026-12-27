@@ -917,9 +917,7 @@ fn providers_changed(previous: &Showing, next: &Showing, stale: &HashSet<SourceI
 fn same_fonts(before: &[LoadedFont], after: &[LoadedFont]) -> bool {
     before.len() == after.len()
         && before.iter().zip(after).all(|(before, after)| {
-            Arc::ptr_eq(&before.bytes, &after.bytes)
-                && before.face_index == after.face_index
-                && before.families == after.families
+            before.face.is_same_face(&after.face) && before.families == after.families
         })
 }
 

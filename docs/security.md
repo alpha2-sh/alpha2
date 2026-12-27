@@ -127,7 +127,7 @@ Each boundary below fails with a typed error before or while performing work:
 - **Dashed strokes**: 100,000 dashes in one stroke and 200,000 in one picture; a stroke past either, or with a pattern shorter than half a pixel, is drawn as an even stroke.
 - **Extension sources** (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), shared by native hosts and the browser module. A file a native host reads for a source is at most 256 MiB and a regular file, checked before it is read or opened.
 - **Mobile stills** (PNG, JPEG, WebP on iOS and Android): a file over 576 MiB (the frame pixel limit in 16-bit RGBA, plus one eighth) is refused before it is read; the probe reads only headers and at most 64 KiB of Exif, walking at most 65,536 chunks or segments, without reading image data. An image sequence's first frame is read up to the 256 MiB provider limit, as on the desktop host.
-- **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on glyph outlines, color glyph paint graph budgets, color glyph lists sorted by glyph) with fixed budgets on outline, painting, and bitmap sinks.
+- **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on composite glyphs, 65,536 charstring steps per CFF or CFF2 glyph, color glyph paint graph budgets, color glyph lists sorted by glyph) with fixed budgets on outline, painting, and bitmap sinks, and 2^29 drawing steps for all letters and strokes of a text together.
 - **Diagnose**: recoveries, diagnostics and fixes are capped and their cost is linear in the document ([Diagnostics: Limits](diagnostics.md#limits)).
 - **Caption files**: cue and word count limits, and file size capped at the project document limit.
 - **Runtime effects**: definition size, code rules, allowed calls, and a cost model.
@@ -142,7 +142,7 @@ Operators must contain these with process and OS limits:
 - Request wall-clock duration, output size, and disk consumption.
 - FFmpeg decoders and parsers on file bytes.
 - PDF interpreter execution (font programs, shadings, functions) and its image codecs.
-- GPU driver shader compilation, font table parsing, and text shaping.
+- GPU driver shader compilation, variable font point deltas (`gvar`), and text shaping (`GSUB` and `GPOS` lookups).
 - Native plugin memory (or all behavior of an in-process native plugin).
 - Long-running extension provider calls, which cannot be canceled and are caught only by the stall report.
 

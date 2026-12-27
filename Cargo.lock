@@ -7,9 +7,6 @@ name = "ab_glyph_rasterizer"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
-dependencies = [
- "libm",
-]
 
 [[package]]
 name = "addr2line"
@@ -823,6 +820,7 @@ dependencies = [
  "png",
  "rustybuzz",
  "serde_json",
+ "sha2 0.11.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-normalization",

@@ -11,12 +11,14 @@
 
 use super::{
     BoxExtent, Drawing, DrawingKey, Faces, GlyphLayer, HashMap, HostTexture, HostTexturePixels,
-    Layout, MAX_DILATION_TAPS, PixelBox, PixelLook, Premultiplication, RasterColorSpace,
-    RequestLook, TextFill, TextRasterError, TextRasterRequest, TextRasterResult, TextRasterizer,
-    TextStroke, TextTexture, decoration_extents, dilate, dilation_taps, disc_extent, drawing_key,
-    gradient, normalize_mapped, over, paint, point, raster_bytes_per_pixel, raster_pixels,
-    stroke_radius, validate_request,
+    Layout, PixelBox, PixelLook, Premultiplication, RasterColorSpace, RequestLook, TextFill,
+    TextRasterError, TextRasterRequest, TextRasterResult, TextRasterizer, TextStroke, TextTexture,
+    decoration_extents, dilate, dilation_taps, disc_extent, drawing_key, gradient,
+    normalize_mapped, over, paint, raster_bytes_per_pixel, raster_pixels, stroke_radius,
+    validate_request,
 };
+use crate::coverage::Window;
+use crate::work::{self, Work};
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -579,6 +581,14 @@ impl PixelLook for ClusterLook<'_> {
         self.caster_of(owner).unwrap_or(0)
     }
 
+    fn caster_of_every_layer(&self) -> Option<u8> {
+        let (first, others) = self.casters.split_first()?;
+        others
+            .iter()
+            .all(|caster| caster == first)
+            .then_some(*first)
+    }
+
     fn color_alpha(&self, index: usize) -> u32 {
         let owner = self.color_owner[index] as usize;
         let look = self
@@ -709,8 +719,7 @@ impl TextRasterizer {
         }
         if states.iter().all(ClusterState::is_identity) {
             let result = self.rasterize(request)?;
-            let clusters = self.layout(request)?.clusters.len();
-            return if states.len() == clusters {
+            return if states.len() == result.clusters {
                 Ok(result)
             } else {
                 Err(TextRasterError::InvalidRequest)
@@ -1033,7 +1042,7 @@ impl TextRasterizer {
         }
         let mut drawing = std::collections::HashSet::new();
         let mut tile_bytes = 0_u64;
-        let mut taps = 0_u64;
+        let mut work = Work::default();
         for (index, cluster) in planned.iter().enumerate() {
             let Some(cluster) = cluster else {
                 continue;
@@ -1042,16 +1051,25 @@ impl TextRasterizer {
             let reach = stroke_radius(strokes).map_or(0, disc_extent);
             if !cache.contains(cluster.key) && drawing.insert(cluster.key) {
                 tile_bytes = tile_bytes.saturating_add(cluster.drawing_bytes(strokes.len(), reach));
-                taps = taps.saturating_add(band_taps(cluster.bounds, strokes, reach));
+                work.charge(band_taps(cluster.bounds, strokes, reach))?;
+                charge_draw_cluster(&mut work, &drawings, &placed[index].0, cluster.local)?;
             }
+            let planes = if cluster.color_bytes == 0 { 1 } else { 2 };
+            let placed = drawing_bytes(cluster.bounds, planes, strokes.len(), reach);
+            work.charge(if states[index].reveals() {
+                placed.saturating_mul(work::REVEALED_PIXEL)
+            } else {
+                placed
+            })?;
         }
         for (decoration, bounds) in decorations.iter().zip(&decoration_bounds) {
             let strokes = cluster_strokes(decoration.owner);
             let reach = stroke_radius(strokes).map_or(0, disc_extent);
             tile_bytes = tile_bytes.saturating_add(drawing_bytes(*bounds, 5, strokes.len(), reach));
-            taps = taps.saturating_add(band_taps(*bounds, strokes, reach));
+            work.charge(band_taps(*bounds, strokes, reach))?;
+            work.charge(drawing_bytes(*bounds, 2, strokes.len(), reach))?;
         }
-        if tile_bytes > MAX_REQUEST_TILE_BYTES || taps > MAX_DILATION_TAPS {
+        if tile_bytes > MAX_REQUEST_TILE_BYTES {
             return Err(TextRasterError::TooLarge);
         }
         let decorations = decorations
@@ -1115,6 +1133,8 @@ impl TextRasterizer {
                 )
             })
             .collect::<Vec<_>>();
+        let canvas = Window::whole(width as usize, height as usize);
+        let mut ink = Vec::with_capacity(tiles.len());
         for (index, (drawn, at)) in tiles
             .iter()
             .enumerate()
@@ -1163,6 +1183,11 @@ impl TextRasterizer {
                 }
             }
             let padded = drawn.padded.moved(*at);
+            ink.extend(
+                padded
+                    .bounds()
+                    .map(|bounds| bounds.moved_onto(canvas, margins)),
+            );
             for ((band, owners), dilated) in bands
                 .iter_mut()
                 .zip(band_owner.iter_mut())
@@ -1238,6 +1263,7 @@ impl TextRasterizer {
             (&run_boxes, &run_layers, &pieces),
             &highlight,
             &bands,
+            ink,
             &look,
         );
         let texture = HostTexture {
@@ -1264,6 +1290,7 @@ impl TextRasterizer {
             casters,
             bleed: super::bleed_boxes(request, margins, &line_boxes),
             margins: [margin_left, margin_top, margin_right, margin_bottom],
+            clusters: layout.clusters.len(),
         })
     }
 }
@@ -1962,14 +1989,46 @@ fn cluster_box(
             continue;
         }
         color = color.max(drawing.color_bytes_per_pixel());
-        union = Some(union.map_or(target, |held| PixelBox {
-            left: held.left.min(target.left),
-            top: held.top.min(target.top),
-            right: held.right.max(target.right),
-            bottom: held.bottom.max(target.bottom),
-        }));
+        union = Some(union.map_or(target, |held| held.joined(target)));
     }
     (union, color)
+}
+
+fn charge_draw_cluster(
+    work: &mut Work,
+    drawings: &HashMap<DrawingKey, Drawing>,
+    glyphs: &[Placed],
+    affine: Affine,
+) -> Result<(), TextRasterError> {
+    let [a, b, c, d, ..] = affine;
+    let mut tile: Option<PixelBox> = None;
+    for glyph in glyphs {
+        let drawing = &drawings[&glyph.key];
+        let Some(bounds) = drawing.bounds() else {
+            continue;
+        };
+        let (origin, scale) = (glyph.origin, glyph.scale);
+        let target = mapped_box(bounds, origin, scale, affine);
+        if target.right <= target.left || target.bottom <= target.top {
+            continue;
+        }
+        let grown = tile.map_or(target, |tile| tile.joined(target));
+        if tile.is_none_or(|tile| tile.area() != grown.area()) {
+            work.charge(grown.area())?;
+        }
+        tile = Some(grown);
+        match drawing {
+            Drawing::Outline(outline) => {
+                let scale = scale * (a.abs() + b.abs()).max(c.abs() + d.abs());
+                work.charge(target.area().saturating_add(outline.steps_of_edges(scale)))?;
+            }
+            drawing => {
+                work.charge(target.area().saturating_mul(work::RESAMPLED_PIXEL))?;
+                drawing.charge(work, origin, scale, PixelBox::of(bounds, origin, scale))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A glyph with its origin before the cluster's map and its pixels per font unit.
@@ -2001,6 +2060,15 @@ impl Tile {
 }
 
 impl PixelBox {
+    fn joined(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
     fn moved(self, [x, y]: [i64; 2]) -> Self {
         Self {
             left: self.left.saturating_add(x),
@@ -2214,9 +2282,9 @@ fn draw_cluster(
                 let (left, top) = (target.left as f32, target.top as f32);
                 let raster = outline.raster(width, height, |[x, y]| {
                     let [x, y] = apply(affine, [origin[0] + x * scale, origin[1] - y * scale]);
-                    point(x - left, y - top)
+                    [x - left, y - top]
                 });
-                raster.for_each_pixel(|at, coverage| {
+                raster.read(|at, coverage| {
                     let value = (coverage.min(1.0) * 255.0).round() as u8;
                     let x = target.left + (at % width) as i64;
                     let y = target.top + (at / width) as i64;
@@ -2342,15 +2410,15 @@ fn draw_box(rect: [f32; 4], affine: Affine, strokes: &[TextStroke]) -> DrawnClus
     }
     if tile.width > 0 && tile.height > 0 {
         let (origin_x, origin_y) = (tile.left as f32, tile.top as f32);
-        let mut raster = ab_glyph_rasterizer::Rasterizer::new(tile.width, tile.height);
+        let mut raster = crate::coverage::CoverageRaster::new(tile.width, tile.height);
         for (at, corner) in corners.iter().enumerate() {
             let next = corners[(at + 1) % corners.len()];
-            raster.draw_line(
-                point(corner[0] - origin_x, corner[1] - origin_y),
-                point(next[0] - origin_x, next[1] - origin_y),
+            raster.line(
+                [corner[0] - origin_x, corner[1] - origin_y],
+                [next[0] - origin_x, next[1] - origin_y],
             );
         }
-        raster.for_each_pixel(|at, coverage| {
+        raster.read(|at, coverage| {
             tile.coverage[at] = (coverage.min(1.0) * 255.0).round() as u8;
         });
     }

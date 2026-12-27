@@ -161,7 +161,7 @@ pub(crate) fn text_textures(
     for font in fonts {
         for family in &font.families {
             texts
-                .add_font(family.clone(), Arc::clone(&font.bytes), font.face_index)
+                .add_checked_font(font.face.with_family(family.clone()))
                 .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         }
     }
@@ -729,7 +729,10 @@ pub(crate) fn files_of(
                 (id.clone(), paths)
             })
             .collect(),
-        fonts: fonts.iter().map(|font| Arc::clone(&font.bytes)).collect(),
+        fonts: fonts
+            .iter()
+            .map(|font| Arc::clone(&font.face.font().bytes))
+            .collect(),
         resources: resources
             .iter()
             .map(|(id, files)| {

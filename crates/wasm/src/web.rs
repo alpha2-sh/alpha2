@@ -2640,7 +2640,7 @@ impl WebEffectRegistry {
             .map_err(|error| typed_error(&alpha2_engine::TextError::Raster(error)))?;
         for face in faces {
             self.texts
-                .add_font(face.family, face.bytes, face.face_index)
+                .add_checked_font(face)
                 .map_err(|error| typed_error(&error))?;
         }
         Ok(())

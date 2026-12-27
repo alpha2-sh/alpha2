@@ -285,7 +285,7 @@ seed() {
         });
       ' tests/golden/text_raster.json "$dir"
       ;;
-    font_bytes) cp tests/fonts/*.ttf tests/fonts/*.ttc "$dir"/ ;;
+    font_bytes) cp tests/fonts/*.ttf tests/fonts/*.ttc tests/fonts/*.otf "$dir"/ ;;
     host_frames)
       # Frames as docs/host-protocol.md lays them out: one plain, one with an attachment, both.
       node -e '

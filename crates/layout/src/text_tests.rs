@@ -745,8 +745,7 @@ fn a_pushed_line_fits_its_box_at_every_sampled_time() {
             time,
         });
         let (states, _) = draw
-            .states(&rasterizer)
-            .expect("lays out")
+            .states(&rasterizer.layout(&draw.request).expect("lays out"))
             .expect("animated");
         let drawn = rasterizer
             .rasterize_animated(&draw.request, &states)
@@ -917,6 +916,45 @@ fn a_settled_highlight_shares_its_key() {
     );
     let highlight = request.highlight.expect("a highlight");
     assert_eq!(highlight.steps, [(0..4, 1.0), (4..7, 0.5)]);
+}
+
+#[test]
+fn where_a_highlight_ends_is_part_of_the_key() {
+    let size = PictureSize::new(640, 360).expect("size");
+    let style: TextStyle = serde_json::from_value(serde_json::json!({
+        "highlight": { "color": "#ffd040" }
+    }))
+    .expect("a style");
+    let whole = runs(serde_json::json!([
+        { "text": "New York", "time": { "start": 0, "end": 60_000 } },
+        { "text": " now", "time": { "start": 60_000, "end": 120_000 } }
+    ]));
+    let split = runs(serde_json::json!([
+        { "text": "New ", "time": { "start": 0, "end": 30_000 } },
+        { "text": "York", "time": { "start": 30_000, "end": 60_000 } },
+        { "text": " now", "time": { "start": 60_000, "end": 120_000 } }
+    ]));
+    let steps = |content, ticks| {
+        text_request(
+            &TextAt::new(content, MediaTime::from_ticks(ticks)),
+            &style,
+            size,
+            1,
+        )
+        .highlight
+        .expect("a highlight")
+        .steps
+    };
+    let key =
+        |content, ticks| animated_text_key(content, &style, size, MediaTime::from_ticks(ticks));
+    assert_eq!(steps(&whole, 10_000), [(0..8, 1.0)]);
+    assert_eq!(steps(&split, 10_000), [(0..4, 1.0)]);
+    assert_ne!(
+        key(&split, 10_000),
+        key(&split, 40_000),
+        "control: another start"
+    );
+    assert_ne!(key(&whole, 10_000), key(&split, 10_000), "another end");
 }
 
 #[test]

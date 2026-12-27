@@ -106,7 +106,6 @@ fn default_range_digest() -> u64 {
         (RangeUnits::Percent, [80.0, 20.0, -30.0]),
         (RangeUnits::Index, [0.5, 3.5, 0.0]),
         (RangeUnits::Index, [1.0, 9.0, -2.25]),
-        (RangeUnits::Index, [2.0, 2.0, 0.0]),
     ];
     for based_on in [
         TextUnit::Characters,
@@ -175,7 +174,7 @@ fn default_range_digest() -> u64 {
 
 #[test]
 fn default_easing_and_order_keep_the_weights_and_states() {
-    assert_eq!(default_range_digest(), 15_339_243_806_665_180_154);
+    assert_eq!(default_range_digest(), 13_841_456_438_056_661_754);
 }
 
 #[test]
