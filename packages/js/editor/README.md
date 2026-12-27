@@ -178,13 +178,15 @@ import { ExportJob } from "@alpha2-sh/editor/browser";
 
 const { document, revision } = editor.getSnapshot();
 const assets = await bridge.nativeAssets(document);
-const { project } = compileEditorDocument(document);
+const { project, end } = compileEditorDocument(document);
+const range = document.metadata.exportRange ?? { start: 0, end };
 
 const job = new ExportJob(revision, document, {
   async run(_document, signal, progress, attempt) {
     // renderOnServer is the application's own request.
     const { url } = await renderOnServer({
       project,
+      range,
       assets,
       memoryScale: attempt.profile.memoryScale,
       signal,
@@ -196,6 +198,7 @@ const job = new ExportJob(revision, document, {
 const artifact = await job.result;
 ```
 
+- `compileEditorDocument` keeps the clips of a hidden track that something shown reads (a matte, a clip a binding reads through, a track captions take their words from). They draw and play nothing but may lie after `end`, so pass the range: without one a renderer goes on to the last clip.
 - Each asset has an `id`, a `kind` (`assets`, `effect-assets`, `caption-fonts`, `proxies`, `frames`), a `name`, and either its bytes (`blob`) or, for media imported from a reference with a `path`, that `path`. A service accepting paths should restrict them to trusted callers and allowlisted directories.
 - `run` is called once per attempt. A failed attempt is retried by the policy in `alpha2/export-retry`, which reads an `ExportFailureError` (`alpha2/export-failure`) by its `failure`; any other error goes through `classifyBrowserFailure`.
 - `dispose({ ok, cancelled })` runs once, when the job settles, and releases what the attempts shared.

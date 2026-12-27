@@ -14,7 +14,6 @@ import { captionsAsset } from "../core/captions.js";
 import {
   CURRENT_SCHEMA_VERSION,
   MAX_CAPTION_FILE_BYTES,
-  projectEnd,
   providerKind,
   providerReadsFile,
 } from "alpha2/project";
@@ -1198,6 +1197,7 @@ export function createBrowserBridge(
       readonly policy: PlaybackPolicy;
     } | null = null,
     loadedProject: Project = editor.document.project,
+    loadedEnd = 0,
     playbackRequestedTick: number | null = null,
     renderScheduled = false,
     raf = 0,
@@ -1797,6 +1797,7 @@ export function createBrowserBridge(
       renderKey = key;
     }
     loadedProject = compiled.project;
+    loadedEnd = compiled.end;
     if (settled && audioKey !== key && supplier && mixer) {
       supplier.configure(engine.audioEngine, compiled.project);
       await mixer.attach(
@@ -2485,8 +2486,7 @@ export function createBrowserBridge(
       tick = wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();
-      const end =
-        editor.draft.metadata.exportRange?.end ?? projectEnd(loadedProject);
+      const end = editor.draft.metadata.exportRange?.end ?? loadedEnd;
       const lower = editor.draft.metadata.exportRange?.start ?? 0;
       if ((rate > 0 && tick >= end) || (rate < 0 && tick <= lower)) {
         pause();
@@ -3842,7 +3842,7 @@ export function createBrowserBridge(
             audio.configure(renderer.audioEngine, project);
           const range = document.metadata.exportRange ?? {
             start: 0,
-            end: projectEnd(project),
+            end: compiled.end,
           };
           if (range.end <= range.start)
             throw new EditorError(

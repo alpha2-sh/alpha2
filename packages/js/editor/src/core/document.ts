@@ -972,10 +972,15 @@ export function indexDocument<D extends { readonly project: Project }>(
 /** What the engine renders of a document. */
 export interface CompiledEditorDocument {
   /**
-   * The project as the engine renders it: disabled tracks left out except for mattes enabled clips
-   * name (see `compileEditorDocument`).
+   * The project as the engine renders it: disabled tracks left out except for the clips that what
+   * stays reads, which draw and play nothing and may lie after {@link end}.
    */
   readonly project: Project;
+  /**
+   * End in ticks of what is shown and played, 0 for nothing. A host that exports `project` itself
+   * passes it as the end of the range.
+   */
+  readonly end: number;
   /** The engine's validation errors for `project`, as `invalid_projection` errors. */
   readonly diagnostics: readonly EditorError[];
   /** The projection's JSON, serialized on first read. Equal keys render the same. */
@@ -998,20 +1003,31 @@ export function compileEditorDocument(
   return result;
 }
 /**
- * End of `document`'s program in ticks: the {@link projectEnd} of its projection, so disabled
- * tracks add no length. Playback and export without an export range stop there, and so does a
- * range with only its start set.
+ * End of `document`'s program in ticks ({@link CompiledEditorDocument.end}): disabled tracks add no
+ * length, except one whose words an enabled caption track shows. Playback and export without an
+ * export range stop there, and so does a range with only its start set.
  */
 export function programEnd(document: EditorDocument): number {
-  return projectEnd(compileEditorDocument(document).project);
+  return compileEditorDocument(document).end;
+}
+function spokenTracks(
+  tracks: readonly Track[],
+  disabled: ReadonlySet<string>,
+): ReadonlySet<string> {
+  return new Set(
+    tracks
+      .filter((track) => !disabled.has(track.id))
+      .flatMap((track) => track.captions?.from_words?.track ?? []),
+  );
 }
 /**
  * The tracks the engine renders of `document`. A disabled track draws and plays nothing, but keeps
  * muted the clips what stays reads: clips enabled tracks name as mattes, clips a `via.clip` binding
- * of the master, a bus, an enabled track or transition, or a kept clip reads through, and in turn
- * what those kept clips name as their matte or read through. Mattes only set coverage and are never
- * composited, and a clip kept only for a binding is drawn at opacity 0, so nothing of the track
- * draws. A clip only disabled clips name as their matte stays a matte: not drawn, still playing.
+ * of the master, a bus, an enabled track or transition, or a kept clip reads through, every clip of
+ * a track enabled captions take their words from, and in turn what those kept clips name as their
+ * matte or read through. Mattes only set coverage and are never composited, and other kept clips
+ * are drawn at opacity 0, joined by plain fades where a transition covered their overlap, so
+ * nothing of the track draws. A clip only disabled clips name as their matte stays a matte: not drawn, still playing.
  */
 function projectedTracks(
   document: EditorDocument,
@@ -1052,6 +1068,10 @@ function projectedTracks(
     )
       read.add(through);
   }
+  const spoken = spokenTracks(tracks, disabled);
+  for (const track of tracks)
+    if (disabled.has(track.id) && spoken.has(track.id))
+      for (const clip of track.clips ?? []) read.add(clip.id);
   const kept = new Set<string>();
   const keep = (id: string) => {
     if (kept.has(id) || !disabled.has(clipTrack.get(id) ?? "")) return;
@@ -1084,17 +1104,26 @@ function projectedTracks(
                 },
               },
         );
-      return clips.length
-        ? [
-            {
-              id: track.id,
-              name: track.name,
-              kind: track.kind,
-              clips,
-              audio: { muted: true },
-            },
-          ]
-        : [];
+      if (!clips.length) return [];
+      const transitions = (track.transitions ?? [])
+        .filter((t) => kept.has(t.from_clip) && kept.has(t.to_clip))
+        .map((t) => ({
+          from_clip: t.from_clip,
+          to_clip: t.to_clip,
+          timeline_range: t.timeline_range,
+          easing: { type: "linear" as const },
+          effect: { id: "alpha2.transition.fade", version: 1 },
+        }));
+      return [
+        {
+          id: track.id,
+          name: track.name,
+          kind: track.kind,
+          clips,
+          ...(transitions.length ? { transitions } : {}),
+          audio: { muted: true },
+        },
+      ];
     }
     let projected = track;
     if (orphaned.size && track.clips?.some((c) => orphaned.has(c.id)))
@@ -1140,6 +1169,17 @@ const DEFAULT_VISUAL: Required<Omit<VisualProperties, "correction">> = {
   opacity: { mode: "constant", value: 1 },
   orient: "none",
 };
+function shownEnd(project: Project, disabled: ReadonlySet<string>): number {
+  const { tracks } = project.timeline;
+  const spoken = spokenTracks(tracks, disabled);
+  const shown = tracks.filter(
+    (track) => !disabled.has(track.id) || spoken.has(track.id),
+  );
+  return projectEnd({
+    ...project,
+    timeline: { ...project.timeline, tracks: shown },
+  });
+}
 function compileProjection(document: EditorDocument): CompiledEditorDocument {
   const disabled = new Set(
     document.project.timeline.tracks
@@ -1169,9 +1209,13 @@ function compileProjection(document: EditorDocument): CompiledEditorDocument {
   );
   // Missing media is the engine's conform check, not a document problem.
   let revisionKey: string | undefined;
+  let end: number | undefined;
   return {
     project,
     diagnostics,
+    get end() {
+      return (end ??= shownEnd(project, disabled));
+    },
     get revisionKey() {
       return (revisionKey ??= JSON.stringify(project));
     },

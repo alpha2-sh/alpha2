@@ -1132,3 +1132,38 @@ report({
 });
 `;
 }
+
+export function editorHiddenTrackLength() {
+  return `${prelude}
+const { programEnd } = await import("/packages/js/editor/dist/index.js");
+const fill = (/** @type {string} */ id) => ({ id, kind: "generated",
+  generator: { type: "fill", paint: { type: "solid", color: { red: 1, green: 1, blue: 1, alpha: 1 } } } });
+const clip = (/** @type {string} */ id, /** @type {string} */ source, /** @type {number} */ end, extra = {}) => ({
+  id, source_id: source, timeline_range: { start: 0, end }, source_range: { start: 0, end }, ...extra });
+const exported = async (/** @type {any} */ z) => {
+  const editor = createEditor({ document: createDocument({
+    schema_version: 1, id: "p", name: "P",
+    settings: { width: 64, height: 64, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+    sources: [fill("m"), fill("t")],
+    timeline: { tracks: [
+      { id: "v1", name: "V1", kind: "video", clips: [clip("c", "m", 480000)] },
+      { id: "v2", name: "V2", kind: "video", clips: [clip("z", "t", 120000, z)] },
+    ] },
+  }) });
+  const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+  const hidden = editor.dispatch({ type: "track.metadata", id: "v1", patch: { enabled: false } });
+  if (hidden.ok === false) throw hidden.error;
+  await bridge.conform("export_original");
+  const artifact = /** @type {any} */ (await bridge.startExport({ output: { kind: "memory" } }).result);
+  const input = new Input({ source: new BlobSource(artifact.blob ?? artifact.file), formats: ALL_FORMATS });
+  const frames = (await (await input.getPrimaryVideoTrack())?.computePacketStats())?.packetCount ?? 0;
+  input.dispose();
+  await artifact.release?.();
+  await bridge.dispose();
+  return { frames, programEnd: programEnd(editor.document) };
+};
+const control = await exported({});
+const matte = await exported({ matte: { source: "c", mode: "alpha" } });
+report({ ok: control.frames === 30 && matte.frames === 30, control, matte });
+`;
+}
