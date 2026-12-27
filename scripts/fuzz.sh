@@ -24,7 +24,7 @@ rss=${ALPHA2_FUZZ_RSS_MB:-2560}
 
 timeout_of() {
   case $1 in
-    extension_pdf) echo "${ALPHA2_FUZZ_TIMEOUT:-120}" ;;
+    extension_pdf | text_raster) echo "${ALPHA2_FUZZ_TIMEOUT:-120}" ;;
     *) echo "$timeout" ;;
   esac
 }
@@ -269,14 +269,19 @@ seed() {
       ;;
     lut_cube) cp tests/corpus/*.cube "$dir"/ ;;
     text_raster)
-      # 16 parameter bytes (size, width, spacing, align, one stroke, a state), then the text.
       node -e '
         const [golden, dir] = process.argv.slice(1);
         const fs = require("fs");
-        const head = Buffer.from([6, 0, 40, 64, 64, 0, 0, 1, 128, 128, 128, 26, 26, 0, 255, 128]);
+        const neverInUtf8 = 0xff;
+        const request = [6, 0, 40, 64, 64, 0, 0, 1, 128];
+        const undistorted = [128, 128, 26, 26, 0, 255, 128, 26, 0, 0, 128, 128];
+        const revealed = [0, 255, 0];
+        const strokeKept = [0, 255, 0];
+        const regularWeight = [1, 0];
+        const tail = Buffer.from([neverInUtf8, ...request, ...undistorted, ...revealed, ...strokeKept, ...regularWeight]);
         JSON.parse(fs.readFileSync(golden, "utf8")).cases.forEach((test, index) => {
           const text = test.request.text ?? test.request.runs?.map((run) => run.text ?? "").join("");
-          if (text) fs.writeFileSync(`${dir}/text-${index}`, Buffer.concat([head, Buffer.from(text)]));
+          if (text) fs.writeFileSync(`${dir}/text-${index}`, Buffer.concat([Buffer.from(text), tail]));
         });
       ' tests/golden/text_raster.json "$dir"
       ;;
