@@ -611,3 +611,95 @@ fn a_static_adjustment_mask_is_drawn_once_over_a_moving_picture() {
     a_static_adjustment_mask_is_drawn_once(&builtin_gpu_renderer());
     a_static_adjustment_mask_is_drawn_once(&CpuRenderer::new(2));
 }
+
+fn held_beside_moving(moving: usize, pinned: bool) -> crate::EngineProject {
+    let fill = |paint: &str| {
+        format!(
+            r#"{{ "type": "shapes", "items": [
+                {{ "type": "rectangle", "center": {{ "mode": "constant", "value": {{ "x": 0.5, "y": 0.5 }} }},
+                   "size": {{ "mode": "constant", "value": {{ "x": 0.6, "y": 0.6 }} }} }},
+                {{ "type": "fill", "paint": {paint} }} ] }}"#
+        )
+    };
+    let effect = |id: &str, effect: &str, name: &str, value: f64| {
+        format!(
+            r#"{{ "id": "{id}", "output": "e", "nodes": [ {{ "id": "clip", "op": {{ "type": "clip" }} }},
+                {{ "id": "e", "op": {{ "type": "effect", "input": "clip", "effect": {{ "id": "{effect}", "version": 1,
+                    "params": {{ "{name}": {{ "mode": "constant", "value": {{ "type": "float", "value": {value} }} }} }} }} }} }} ] }}"#
+        )
+    };
+    let track = |id: &str, composition: &str, more: &str| {
+        format!(
+            r#"{{ "id": "{id}", "name": "V", "kind": "video", "clips": [ {{ "id": "c-{id}", "source_id": "{id}",
+                "timeline_range": {{ "start": 0, "end": 240000 }}, "source_range": {{ "start": 0, "end": 240000 }},
+                "composition": {{ "id": "{composition}" }},
+                "visual": {{ "opacity": {{ "mode": "constant", "value": 0.8 }} }}{more} }} ] }}"#
+        )
+    };
+    let white = r##"{ "mode": "constant", "value": "#ffffff" }"##;
+    let mut sources = vec![format!(
+        r#"{{ "id": "held", "kind": "generated", "generator": {} }}"#,
+        fill(white)
+    )];
+    let pin = if pinned { r#", "cache": "pin""# } else { "" };
+    let mut tracks = vec![track("held", "blur", pin)];
+    for index in 0..moving {
+        let paint = format!(
+            r##"{{ "mode": "keyframes", "keyframes": [
+                {{ "time": 0, "value": "#20{index}060", "interpolation": {{ "type": "linear" }} }},
+                {{ "time": 240000, "value": "#e0{index}0a0", "interpolation": {{ "type": "linear" }} }} ] }}"##
+        );
+        let id = format!("moving{index}");
+        sources.push(format!(
+            r#"{{ "id": "{id}", "kind": "generated", "generator": {} }}"#,
+            fill(&paint)
+        ));
+        tracks.push(track(&id, "grade", ""));
+    }
+    let document = format!(
+        r#"{{ "schema_version": 1, "id": "p", "name": "P",
+            "settings": {{ "width": 160, "height": 90, "frame_rate": {{ "num": 30, "den": 1 }}, "sample_rate": 48000 }},
+            "sources": [ {} ], "compositions": [ {}, {} ], "timeline": {{ "tracks": [ {} ] }} }}"#,
+        sources.join(", "),
+        effect("blur", "alpha2.effect.gaussian-blur", "radius", 0.05),
+        effect("grade", "alpha2.effect.color-controls", "exposure", 0.4),
+        tracks.join(", ")
+    );
+    let project = alpha2_model::Project::from_json(&document).expect("a valid project");
+    crate::EngineProject::new(project).expect("indexed")
+}
+
+const FOUR_HALF_FLOAT_FRAMES: u64 = 4 * 160 * 90 * 8;
+const FOUR_FLOAT_FRAMES: u64 = 4 * 160 * 90 * 16;
+
+fn a_held_picture_stays_beside_moving_ones<R: KeepsResults>(renderer: impl Fn() -> R, budget: u64) {
+    let hits = |moving, pinned, frames: &[i64]| {
+        work_per_frame(
+            &renderer(),
+            &held_beside_moving(moving, pinned),
+            budget,
+            frames,
+        )
+        .0
+        .iter()
+        .map(|work| work.hits)
+        .collect::<Vec<_>>()
+    };
+    let frames = [0, 1, 2, 3, 4, 5];
+    for moving in 1..=6 {
+        assert_eq!(hits(moving, true, &frames)[1..], [1; 5], "pinned, {moving}");
+        assert_eq!(hits(moving, false, &frames)[2..], [1; 4], "{moving} moving");
+    }
+    assert_eq!(
+        hits(2, false, &[0, 0, 1, 1, 2, 2]),
+        [0, 1, 1, 1, 1, 1],
+        "a picture shown for two frames is found once"
+    );
+}
+
+#[test]
+fn a_held_picture_stays_in_the_cache_beside_pictures_that_change_in_every_frame() {
+    let _lock = gpu_test_lock();
+    a_held_picture_stays_beside_moving_ones(builtin_gpu_renderer, FOUR_HALF_FLOAT_FRAMES);
+    a_held_picture_stays_beside_moving_ones(|| CpuRenderer::new(2), FOUR_FLOAT_FRAMES);
+}
