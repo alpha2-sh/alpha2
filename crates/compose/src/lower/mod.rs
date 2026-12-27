@@ -332,19 +332,15 @@ impl Context<'_> {
     pub(crate) fn lower(&mut self, node: &Node, path: &str) -> Result<Prim, ComposeError> {
         let mut prim = self.lower_node(node, path)?;
         let (enter, exit, stagger) = motion_fields(node);
-        // A motion of zero seconds is none.
-        let moves = |motion: &&Motion| motion.duration != Some(0.0);
-        let (enter, exit) = (enter.filter(moves), exit.filter(moves));
+        let preset = |field: &str, motion: Option<&Motion>| {
+            motion
+                .map(|motion| self.preset(path, field, motion))
+                .transpose()
+                .map(Option::flatten)
+        };
+        let (enter, exit) = (preset("enter", enter)?, preset("exit", exit)?);
         if enter.is_some() || exit.is_some() {
-            let motion = NodeMotion {
-                enter: enter
-                    .map(|motion| self.preset(path, "enter", motion))
-                    .transpose()?,
-                exit: exit
-                    .map(|motion| self.preset(path, "exit", motion))
-                    .transpose()?,
-            };
-            prim.head_mut().motion = Some(Box::new(motion));
+            prim.head_mut().motion = Some(Box::new(NodeMotion { enter, exit }));
         }
         if let Some(stagger) = stagger {
             prim.head_mut().stagger = Self::time(path, "stagger", stagger)?;
@@ -537,7 +533,7 @@ impl Context<'_> {
             Node::CaptionedVideo(captioned) => {
                 let mut video = Self::item_media(&captioned.video, &format!("{path}.video"))?;
                 video.fit = Some(video.fit.or(captioned.fit).unwrap_or(Fit::Cover));
-                let video = self.lower_media(&video, &format!("{path}.video"))?;
+                let video = self.lower(&Node::Media(video), &format!("{path}.video"))?;
                 let captions =
                     self.lower_captions(&captioned.captions, &format!("{path}.captions"))?;
                 let mut head = Self::head(path, captioned.id.as_ref(), captioned.at, None)?;

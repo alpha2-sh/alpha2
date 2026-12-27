@@ -357,7 +357,7 @@ impl Context<'_> {
         reveal: &Reveal,
         font_px: f32,
         path: &str,
-    ) -> Result<RevealPrim, ComposeError> {
+    ) -> Result<Option<RevealPrim>, ComposeError> {
         let (easing, settles) = Self::timed_easing(path, reveal.easing.as_ref())?;
         if let Easing::Steps(steps) = &easing
             && matches!(
@@ -387,13 +387,13 @@ impl Context<'_> {
             Some(seconds) => Self::time(path, "stagger", seconds)?,
             None => duration / 2,
         };
-        if duration == 0 || stagger == 0 {
+        if duration > 0 && stagger == 0 {
             return Err(Self::error(
-                path,
-                "a reveal's duration and stagger are longer than zero",
+                &format!("{path}.stagger"),
+                "a reveal's stagger is longer than zero",
             ));
         }
-        if duration / stagger > REVEAL_MAX_OVERLAP {
+        if duration > 0 && duration / stagger > REVEAL_MAX_OVERLAP {
             return Err(Self::error(
                 path,
                 format!(
@@ -413,7 +413,7 @@ impl Context<'_> {
             (RevealKind::Rise, Some(distance)) => Self::pixels(path, "distance", distance)?,
             (RevealKind::Rise, None) => 0.5 * font_px,
         };
-        Ok(RevealPrim {
+        Ok((duration > 0).then(|| RevealPrim {
             unit: match reveal.by {
                 RevealUnit::Character => TextUnit::CharactersExcludingSpaces,
                 RevealUnit::Word => TextUnit::Words,
@@ -425,7 +425,7 @@ impl Context<'_> {
             easing,
             order,
             seed: reveal.seed.unwrap_or(0),
-        })
+        }))
     }
 
     pub(super) fn lower_text(&mut self, text: &Text, path: &str) -> Result<Prim, ComposeError> {
@@ -443,7 +443,8 @@ impl Context<'_> {
             .reveal
             .as_ref()
             .map(|reveal| self.reveal(reveal, font_px, &format!("{path}.reveal")))
-            .transpose()?;
+            .transpose()?
+            .flatten();
         Ok(Prim::Visual(Box::new(Visual {
             head: Self::head(path, text.id.as_ref(), text.at, text.duration)?,
             inset: inset_sides(text.inset),
@@ -872,7 +873,7 @@ impl Context<'_> {
                     duration: None,
                 }));
             }
-            children.push(self.lower_media(&media, &at)?);
+            children.push(self.lower(&Node::Media(media), &at)?);
         }
         Ok(Prim::Sequence(SequencePrim {
             head: Self::head(path, slideshow.id.as_ref(), slideshow.at, None)?,

@@ -2846,7 +2846,9 @@ class Reveal(TypedDict):
     distance: NotRequired[float | None]
     """How far a `rise` moves, in pixels. Default half the font size."""
     duration: NotRequired[float | None]
-    """Seconds each unit takes. Default: a spring's settling time, else the theme's fade length."""
+    """Seconds each unit takes. 0 shows the text at once. Default: a spring's settling time, else
+    the theme's fade length.
+    """
     easing: NotRequired[EasingChoice | None]
     """The timing curve of each unit's change. A curve past its end carries a `rise` past its
     place; the fade stops at full and none. Default linear.

@@ -4302,7 +4302,8 @@ export interface Reveal {
    */
   readonly distance?: number | null;
   /**
-   * Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.
+   * Seconds each unit takes. 0 shows the text at once. Default: a spring's settling time, else
+   * the theme's fade length.
    */
   readonly duration?: number | null;
   /**

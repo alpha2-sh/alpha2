@@ -13150,7 +13150,7 @@
           ]
         },
         "duration": {
-          "description": "Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.",
+          "description": "Seconds each unit takes. 0 shows the text at once. Default: a spring's settling time, else\nthe theme's fade length.",
           "format": "double",
           "type": [
             "number",

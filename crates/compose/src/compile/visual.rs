@@ -604,7 +604,14 @@ impl Context<'_> {
             })
             .collect::<Vec<_>>();
         if let Some((center, bar_height, color)) = captions.bar {
-            let (width, _) = self.canvas_px();
+            let opacity = Opacity {
+                base: color.alpha,
+                start: slot.start,
+                end,
+                fade_in: 0,
+                fade_out: 0,
+                ramp: slot.ramp,
+            };
             let source = self.generated_source(Generator::Fill {
                 paint: Paint::Solid {
                     color: Rgba::new(color.red, color.green, color.blue, 1.0),
@@ -625,9 +632,12 @@ impl Context<'_> {
                 anchor: Vec2::new(0.5, 0.5),
                 scale: constant(Vec2::new(1.0, bar_height)),
                 rotation_degrees: constant(0.0),
-                opacity: constant(color.alpha),
+                opacity: opacity.animation(clip.timeline_range),
             };
-            let _ = width;
+            if !slot.motions.is_empty() {
+                let whole = clip.timeline_range;
+                self.apply_motion(&mut clip.visual, &opacity, &slot.motions, whole);
+            }
             let mut lane = Lane::new(TrackKind::Video, &slot.owners, self.here());
             lane.clips.push(clip);
             out.visual.push(lane);

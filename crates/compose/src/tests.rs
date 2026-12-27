@@ -5009,3 +5009,158 @@ fn a_held_zoom_under_an_entrance_jumps_where_it_is_keyed() {
         assert!((shown - expected).abs() < 1e-3, "{shown} at {seconds}");
     }
 }
+
+#[test]
+fn a_reveal_of_no_length_shows_the_text_at_once() {
+    let animators = |theme_seconds: f64, reveal: Value| {
+        let compiled = compile(&json!({"theme": {"fade_seconds": theme_seconds}, "body":
+            {"type": "text", "text": "One two", "duration": 3, "reveal": reveal}}));
+        compiled["project"]["sources"][0]["generator"]["style"]["animators"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let by_word = || json!({"by": "word"});
+    assert_eq!(animators(0.0, by_word()), 0);
+    assert_eq!(animators(0.4, json!({"by": "word", "duration": 0})), 0);
+    assert_eq!(animators(0.001, by_word()), 1, "control: a short reveal");
+}
+
+#[test]
+fn a_motion_of_no_length_is_checked_and_does_nothing() {
+    let body = |enter: Value| json!({"body": {"type": "color", "duration": 1, "color": "#ff0000", "enter": enter}});
+    let still = compile(&body(json!({"type": "scale", "duration": 0})));
+    assert_eq!(
+        visual_clips(&still)[0]["visual"]["scale"]["mode"],
+        "constant"
+    );
+    let rounded = compile(&body(json!({"type": "fade", "duration": 1e-7})));
+    assert_eq!(
+        visual_clips(&rounded)[0]["visual"]["opacity"]["mode"],
+        "constant"
+    );
+    let wrong = compile_error(&body(json!({"type": "fade", "size": 2, "duration": 0})));
+    assert!(wrong.starts_with("spec.body.enter.size"), "{wrong}");
+}
+
+#[test]
+fn a_picture_enters_and_exits_in_every_preset() {
+    let fades = json!({"type": "fade", "duration": 1});
+    let photo = json!({"type": "media", "path": "slides/01.jpg", "enter": fades, "exit": fades});
+    let mut lasting = photo.clone();
+    lasting["duration"] = json!(4);
+    let opacity = |body: Value| {
+        visual_clips(&compile(&json!({"body": body})))[0]["visual"]["opacity"].clone()
+    };
+    let sequence = opacity(json!({"type": "sequence", "children": [lasting,
+        {"type": "media", "path": "slides/02.jpg", "duration": 4}]}));
+    assert_eq!(sequence["mode"], "keyframes", "control: a sequence");
+    let video = json!({"type": "media", "path": "wide.mp4", "enter": fades});
+    assert_eq!(
+        opacity(video.clone())["mode"],
+        "keyframes",
+        "control: a video"
+    );
+    let silent = [
+        (
+            "slideshow",
+            opacity(json!({"type": "slideshow", "seconds": 4, "items": [photo, "slides/02.jpg"]})),
+        ),
+        (
+            "captioned_video",
+            opacity(json!({"type": "captioned_video", "video": video,
+                "captions": {"cues": [{"text": "Hi", "start": 0, "end": 1}]}})),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, opacity)| opacity["mode"] != "keyframes")
+    .map(|(name, _)| name)
+    .collect::<Vec<_>>();
+    assert_eq!(silent, Vec::<&str>::new(), "`enter` does nothing");
+}
+
+#[test]
+fn a_caption_bar_comes_in_with_its_video() {
+    let shot = json!({"type": "captioned_video", "video": {"type": "media", "path": "wide.mp4"},
+        "captions": {"style": "bar-bottom", "cues": [{"text": "Hi", "start": 0, "end": 9}]}});
+    let compiled = compile(&json!({"body": {"type": "sequence",
+        "transition": {"type": "crossfade", "duration": 1}, "children": [shot, shot]}}));
+    let second = visual_clips(&compiled)
+        .into_iter()
+        .filter(|clip| clip["timeline_range"]["start"] == 9 * SECOND)
+        .map(|clip| clip["visual"]["opacity"]["mode"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        second,
+        ["keyframes", "keyframes"],
+        "the video and the bar behind its captions"
+    );
+}
+
+fn opacity_modes(compiled: &Value) -> Vec<String> {
+    fn walk(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(mode) = fields
+                    .get("opacity")
+                    .and_then(|opacity| opacity.get("mode"))
+                {
+                    found.push(mode.as_str().expect("a mode").to_owned());
+                }
+                fields.values().for_each(|value| walk(value, found));
+            }
+            Value::Array(items) => items.iter().for_each(|value| walk(value, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(&compiled["project"], &mut found);
+    found
+}
+
+fn with_fade_seconds(seconds: f64, node: &Value) -> Result<Value, String> {
+    let spec = json!({"theme": {"fade_seconds": seconds}, "duration": 3,
+        "body": {"type": "color", "color": "#000000"}, "overlays": [node]});
+    compile_json(&spec.to_string(), &facts().to_string(), &[])
+        .map(|text| serde_json::from_str(&text).expect("JSON"))
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_theme_that_does_not_fade_compiles_every_component() {
+    let mut refused = Vec::new();
+    for node in [
+        json!({"type": "title", "text": "Hi"}),
+        json!({"type": "title_card", "text": "Hi"}),
+        json!({"type": "lower_third", "text": "Hi"}),
+        json!({"type": "end_card", "text": "Hi"}),
+        json!({"type": "media", "path": "wide.mp4", "enter": {"type": "fade"}}),
+        json!({"type": "media", "path": "wide.mp4", "exit": {"type": "rise"}}),
+    ] {
+        match with_fade_seconds(0.0, &node) {
+            Ok(compiled) => assert!(
+                opacity_modes(&compiled)
+                    .iter()
+                    .all(|mode| mode == "constant"),
+                "{node}"
+            ),
+            Err(error) => refused.push(error),
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+#[test]
+fn control_a_title_without_a_fade_is_constant_and_a_short_theme_fade_moves() {
+    let still = with_fade_seconds(0.0, &json!({"type": "title", "text": "Hi", "fade": 0}));
+    assert!(
+        opacity_modes(&still.expect("compiles"))
+            .iter()
+            .all(|mode| mode == "constant")
+    );
+    let moving = with_fade_seconds(0.001, &json!({"type": "title", "text": "Hi"}));
+    assert!(
+        opacity_modes(&moving.expect("compiles"))
+            .iter()
+            .any(|mode| mode == "keyframes")
+    );
+}

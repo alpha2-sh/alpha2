@@ -186,7 +186,7 @@ A text revealed a unit at a time. Each unit changes over `duration` along `easin
 |---|---|---|---|---|
 | `by` | [`RevealUnit`](#revealunit) | required |  | The unit: `character` (characters other than white space), `word` (words holding a letter or digit) or `line` (laid-out lines). |
 | `distance` | `number \| null` | optional |  | How far a `rise` moves, in pixels. Default half the font size. |
-| `duration` | `number \| null` | optional |  | Seconds each unit takes. Default: a spring's settling time, else the theme's fade length. |
+| `duration` | `number \| null` | optional |  | Seconds each unit takes. 0 shows the text at once. Default: a spring's settling time, else the theme's fade length. |
 | `easing` | [`EasingChoice`](motion.md#easingchoice)` \| null` | optional |  | The timing curve of each unit's change. A curve past its end carries a `rise` past its place; the fade stops at full and none. Default linear. |
 | `order` | [`RangeOrder`](../project/text.md#rangeorder)` \| null` | optional |  | The order the units come in: `forward`, `reverse`, `from_center`, `from_edges` or `random`. Default `forward`. |
 | `seed` | `integer \| null` | optional | format uint32 | Seeds the `random` order. Default 0. |

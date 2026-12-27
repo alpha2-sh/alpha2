@@ -2040,7 +2040,8 @@ pub struct Reveal {
     /// Seconds between one unit's start and the next's. Default half the duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stagger: Option<f64>,
-    /// Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.
+    /// Seconds each unit takes. 0 shows the text at once. Default: a spring's settling time, else
+    /// the theme's fade length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     /// How far a `rise` moves, in pixels. Default half the font size.
