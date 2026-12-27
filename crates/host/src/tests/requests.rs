@@ -2916,14 +2916,14 @@ fn only_a_caught_panic_retires_the_host_not_a_returned_internal_error() {
     let out = output.responder();
     let internal = || Err(HostError::new("INTERNAL", "returned as a value"));
     lifecycle.begin_request();
-    answer(&lifecycle, None, &out, "returned", internal(), &[], &|_| {
+    answer(&lifecycle, None, &out, "returned", internal(), Vec::new(), &|_| {
         None
     })
     .expect("answer");
     assert_eq!(lifecycle.state(), crate::lifecycle::HostState::Ready);
     lifecycle.begin_request();
     lifecycle.record_defect();
-    answer(&lifecycle, None, &out, "panicked", internal(), &[], &|_| {
+    answer(&lifecycle, None, &out, "panicked", internal(), Vec::new(), &|_| {
         None
     })
     .expect("answer");

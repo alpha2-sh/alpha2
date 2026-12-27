@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::PROTOCOL_VERSION;
-use crate::serve_io::Responder;
+use crate::serve_io::{Responder, unsent_attachment_bytes};
 
 /// How long a draining host keeps answering `HOST_RETIRING` for a client that has not closed its
 /// input yet.
@@ -475,12 +475,16 @@ struct Usage {
 impl Usage {
     fn now() -> Self {
         Self {
-            footprint: footprint_bytes(),
+            footprint: kept_bytes(footprint_bytes()),
             capacity: alpha2_os::memory_capacity().effective_limit(),
             handles: alpha2_os::open_handles(),
             degraded: !degradations().is_empty(),
         }
     }
+}
+
+fn kept_bytes(footprint: Option<u64>) -> Option<u64> {
+    footprint.map(|bytes| bytes.saturating_sub(unsent_attachment_bytes()))
 }
 
 /// The footprint, else resident memory where the system reports no footprint.
@@ -853,6 +857,36 @@ mod tests {
         lifecycle.begin_request();
         assert_eq!(
             lifecycle.end_with(&usage(501)),
+            Some(DrainReason::MemoryGrowth)
+        );
+    }
+
+    #[test]
+    fn a_reply_that_waits_for_its_client_is_no_memory_growth() {
+        const MIB: u64 = 1 << 20;
+        let usage = |footprint: u64| Usage {
+            footprint: kept_bytes(Some(footprint * MIB)),
+            capacity: None,
+            handles: None,
+            degraded: false,
+        };
+        let lifecycle = Lifecycle::new(SoftLimits {
+            max_memory_growth_bytes: Some(300 * MIB),
+            ..SoftLimits::OFF
+        });
+        lifecycle.lock().baseline_footprint = Some(200 * MIB);
+        let reply = crate::serve_io::UnsentAttachment::from(
+            alpha2_host_protocol::host_frames::Attachment {
+                kind: "image/png".to_owned(),
+                bytes: vec![0; 600 << 20],
+            },
+        );
+        lifecycle.begin_request();
+        assert_eq!(lifecycle.end_with(&usage(900)), None);
+        drop(reply);
+        lifecycle.begin_request();
+        assert_eq!(
+            lifecycle.end_with(&usage(900)),
             Some(DrainReason::MemoryGrowth)
         );
     }

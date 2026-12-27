@@ -86,9 +86,8 @@ use crate::host::{Host, HostDevice};
 use crate::lifecycle::SoftLimits;
 use crate::lifecycle::{DrainReason, Lifecycle, ServeOptions};
 use crate::protocol::{HostError, operation_from_header, parse_request, request_id_from_header};
-use crate::serve_io::{InputFrame, Requests, Responder};
+use crate::serve_io::{InputFrame, Requests, Responder, UnsentAttachment};
 use alpha2_gpu::GpuDiagnostic;
-use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_native::ffmpeg_runtime_identity;
 use alpha2_render::Renderer;
 use serde_json::{Value, json};
@@ -1753,7 +1752,7 @@ fn dispatch<'scope>(
                 out,
                 &request_id,
                 response,
-                &[],
+                Vec::new(),
                 unusable,
             )?;
             continue;
@@ -1978,7 +1977,10 @@ impl RequestWork {
             .as_mut()
             .map(|host| std::mem::take(&mut host.reply_attachments))
             .filter(|_| response.is_ok())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(UnsentAttachment::from)
+            .collect();
         // Its effects and resources go back before the answer, for the next request.
         drop(host);
         if !watch.claim_answer() {
@@ -1993,7 +1995,7 @@ impl RequestWork {
             out,
             &request_id,
             response,
-            &attachments,
+            attachments,
             unusable,
         )?;
         drop(watch);
@@ -2067,7 +2069,7 @@ fn request_stalled(watch: &heartbeat::RequestWatch, stalled_for: Duration) {
         error = error.with_failure(failure);
     }
     let _ = lifecycle.drain(DrainReason::ThreadsAbandoned, out);
-    let _ = write_answer(out, &watch.id, Err(error), &[], lifecycle);
+    let _ = write_answer(out, &watch.id, Err(error), Vec::new(), lifecycle);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2310,7 +2312,7 @@ fn answer(
     out: &Responder,
     request_id: &str,
     response: Result<Value, HostError>,
-    attachments: &[Attachment],
+    attachments: Vec<UnsentAttachment>,
     unusable: &Unusable<'_>,
 ) -> Result<(), HostError> {
     let over_limit = lifecycle.end_request();
@@ -2429,14 +2431,14 @@ fn refuse_retiring(
     } else {
         error
     };
-    write_answer(out, request_id, Err(error), &[], lifecycle)
+    write_answer(out, request_id, Err(error), Vec::new(), lifecycle)
 }
 
 fn write_answer(
     out: &Responder,
     request_id: &str,
     response: Result<Value, HostError>,
-    attachments: &[Attachment],
+    attachments: Vec<UnsentAttachment>,
     lifecycle: &Lifecycle,
 ) -> Result<(), HostError> {
     let host_state = lifecycle.state().as_str();
