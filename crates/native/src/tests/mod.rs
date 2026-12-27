@@ -19,7 +19,7 @@ use rsmpeg::ffi;
 use super::*;
 use crate::capabilities::{
     NativeEncoderClass, encoder_class, encoder_is_compatible, encoder_max_b_frames,
-    select_video_encoder, video_encoder_candidates,
+    video_encoder_candidates,
 };
 use crate::convert::{
     orientation_from_display, reject_unused_decode_options, rotation_from_display, timestamp,

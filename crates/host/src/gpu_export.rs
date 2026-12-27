@@ -280,13 +280,12 @@ impl Host {
     ) -> bool {
         self.input_policy == crate::config::VideoInputPolicy::GpuRequired
             || pinned.is_some() && capability.gpu_input_only
-            || !alpha2_native::video_encoder_inventory(capability.codec)
-                .usable
-                .iter()
-                .any(|encoder| {
-                    encoder.hardware_accelerated
-                        && pinned.is_none_or(|name| encoder.encoder_name == name)
-                })
+            || !alpha2_native::first_video_encoder(
+                capability.codec,
+                pinned,
+                alpha2_native::EncoderProof::TestEncode,
+            )
+            .is_ok_and(|encoder| encoder.hardware_accelerated)
     }
 
     /// Renders into the backend's NV12 plane textures, hands them to an encoder surface, and muxes

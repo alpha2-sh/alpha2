@@ -95,6 +95,16 @@ pub fn cached_probe(
     Some(outcome.map_err(|(kind, reason)| refusal(kind, reason)))
 }
 
+/// Keeps for the process that `name` runs, because a session of its caller opened.
+pub fn record_running(cache: &ProbeCache, name: &str, on_hardware: bool) {
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry((name.to_owned(), on_hardware))
+        .or_default()
+        .verdict = Some(ProbeVerdict::Runs);
+}
+
 /// A hardware encoder this process no longer uses because a probe of it ran past its time limit.
 ///
 /// The machine may still have it: a new process asks again.

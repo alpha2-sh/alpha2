@@ -238,7 +238,7 @@ The bundled LGPL FFmpeg runtime includes CPU encoders `libvpx-vp9` (VP9), `libsv
 
 Because the runtime is LGPL, it ships no built-in software H.264 encoder. H.264 and HEVC come from:
 
-- **Linux**: Vulkan Video (`h264_vulkan`, `hevc_vulkan`, GPU-resident only) and NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc` on NVIDIA GPUs with an encoder, driver >= 530.41.03, verified by a test encode at probe time so encoderless GPUs like A100/H100 or containers without `video` capability fail cleanly).
+- **Linux**: Vulkan Video (`h264_vulkan`, `hevc_vulkan`, GPU-resident only) and NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc` on NVIDIA GPUs with an encoder, driver >= 530.41.03). `capabilities` verifies NVENC by a test encode; an export's own encoder session verifies it, so an encoderless GPU (A100/H100) or a container without the `video` capability gives way to the next encoder.
 - **macOS**: VideoToolbox hardware encoder.
 - **Windows**: Media Foundation `h264_mf` (software transform unless `ALPHA2_VIDEO_ENCODER_HYBRID=hardware`), D3D12 Video (GPU-resident), and NVENC (driver >= 531.61).
 - **All platforms**: OpenH264 when installed (below).
