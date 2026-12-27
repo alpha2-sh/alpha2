@@ -131,8 +131,9 @@ Because starting a host incurs process, GPU device, and probe overhead, clients 
 
 - Maintain at most `concurrency` hosts, sending one request at a time per host.
 - Reject hosts with mismatched/missing `details.hostVersion` or legacy v1 ready lines (`{"protocolVersion":1,"type":"ready"}` from 0.5.x) immediately with `HOST_VERSION_MISMATCH` (non-retryable).
-- Dispatch in FIFO order, considering only the oldest waiting request: assign it to an idle `ready` host with matching environment/modes, or start a new host (counted once `ready` arrives). At capacity, close an idle host with different modes or wait. Younger requests never jump ahead.
-- Partition pooled hosts by their full startup environment (including `ALPHA2_RENDERER` and `ALPHA2_VIDEO_DECODE`).
+- Dispatch in FIFO order, considering only the oldest waiting request: assign it to an idle `ready` host with matching modes, or start a new host (counted once `ready` arrives). At capacity, close one idle host with different modes, unless a host is already on its way out, and wait for it to exit. Younger requests never jump ahead.
+- Keep a starting host whose request is canceled before it was sent; the next request with its modes gets it. The start timeout belongs to the host, so it applies without a request too.
+- Take the environment once, when the client is made, and start every host with it. Keep hosts apart by the modes they start with (`ALPHA2_RENDERER` and `ALPHA2_VIDEO_DECODE`), and by whether OpenH264 was installed after they started.
 - Stop dispatching to a host once it reports `draining` (via `state` or `hostState`) or exits; close its stdin once idle.
 - Resend requests answered `HOST_RETIRING` to another host (up to 3 resends). The host answers it only for requests it did not start or stopped before they published any output; an extraction, a cancelled export, and a `still` or `processPlugin` stopped after publishing outputs answer the retirement's cause instead (see [Stopped requests](#stopped-requests)).
 - Send all file paths as absolute paths resolved against the client's working directory (the host resolves relative paths against its own startup directory). Pass `https:` and `file:` plugin manifest URLs and `https://`/`http://` `assets`/`resources` values verbatim (the host handles `https://` and refuses `http://`).

@@ -75,8 +75,8 @@ class _SystemProbe:
 DEFAULT_PROBE: QuarantineProbe = _SystemProbe()
 
 
-def _files_of(binary: Path) -> list[tuple[Path, Kind]]:
-    """The executable, its ``lib/`` files (not symlinks) and ``ALPHA2_OPENH264_LIBRARY``."""
+def _files_of(binary: Path, openh264_library: str | None) -> list[tuple[Path, Kind]]:
+    """The executable, its ``lib/`` files (not symlinks) and ``openh264_library``."""
     files: list[tuple[Path, Kind]] = [(binary, "execute")]
     lib = binary.parent.parent / "lib"
     try:
@@ -88,16 +88,22 @@ def _files_of(binary: Path) -> list[tuple[Path, Kind]]:
         for name in names
         if name.endswith(".dylib") and (lib / name).is_file() and not (lib / name).is_symlink()
     )
-    openh264 = os.environ.get("ALPHA2_OPENH264_LIBRARY")
-    if openh264 and Path(openh264).is_file():
-        files.append((Path(openh264), "library"))
+    if openh264_library and Path(openh264_library).is_file():
+        files.append((Path(openh264_library), "library"))
     return files
 
 
-def quarantine_refusal(binary: Path, probe: QuarantineProbe = DEFAULT_PROBE) -> str | None:
+def quarantine_refusal(
+    binary: Path, openh264_library: str | None, probe: QuarantineProbe = DEFAULT_PROBE
+) -> str | None:
     """Why macOS would hold ``binary`` on an approval prompt, or ``None`` when nothing quarantined
-    is rejected or Gatekeeper did not answer."""
-    quarantined = [(path, kind) for path, kind in _files_of(binary) if probe.quarantined(path)]
+    is rejected or Gatekeeper did not answer. ``openh264_library`` is the one the host's environment
+    names."""
+    quarantined = [
+        (path, kind)
+        for path, kind in _files_of(binary, openh264_library)
+        if probe.quarantined(path)
+    ]
     # In parallel, since each may ask Apple online.
     with ThreadPoolExecutor(max_workers=8) as pool:
         verdicts = list(pool.map(lambda file: probe.accepted(*file), quarantined))

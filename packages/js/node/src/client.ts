@@ -23,8 +23,7 @@ import {
   type HostAnswer,
   type HostModes,
   HostPool,
-  hostEnvironment,
-  hostKey,
+  clientEnvironment,
 } from "./host-pool.js";
 import { type Frame, encodeMessage } from "./host-wire.js";
 import { openH264InstallGeneration } from "./install.js";
@@ -86,18 +85,18 @@ interface CapabilityProbe {
 
 /**
  * Runs requests on `alpha2-host` sidecar processes that it keeps between requests, at most
- * `concurrency` of them, each running one request at a time. A host serves only requests that
- * would start a host with the same environment: decode mode, renderer and the rest of
- * `process.env` as it is when the request is made. A host that drains or exits is replaced by a
- * new one. Idle hosts do not keep this process alive. Every rejection is an {@link Alpha2HostError}.
+ * `concurrency` of them, each running one request at a time. A client copies `process.env` when it
+ * is made and starts every host with that copy, so a later change reaches only new clients. A host
+ * serves only requests of its decode mode and renderer. A host that drains or exits is replaced
+ * by a new one. Idle hosts do not keep this process alive. Every rejection is an {@link Alpha2HostError}.
  */
 export class Alpha2NodeClient {
   readonly #pool: HostPool;
   readonly #videoDecode: VideoDecodeMode | undefined;
   readonly #renderer: RendererMode | undefined;
-  readonly #cacheDirectory: string | undefined;
-  /** Capability probes, running or answered, keyed by host environment and install generation. */
+  /** Capability probes, running or answered. */
   readonly #probes = new Map<string, CapabilityProbe>();
+  #probesGeneration = openH264InstallGeneration();
 
   /**
    * Resolves the host binary now. Throws `RangeError` for a bad `concurrency`, and
@@ -115,19 +114,20 @@ export class Alpha2NodeClient {
       concurrency,
       checkHostStartTimeout(options.hostStartTimeoutMs),
       serveFlagsOf(options),
+      clientEnvironment(
+        options.cacheDirectory === undefined
+          ? undefined
+          : resolve(options.cwd ?? process.cwd(), options.cacheDirectory),
+      ),
     );
     this.#videoDecode = options.videoDecode;
     this.#renderer = options.renderer;
-    this.#cacheDirectory =
-      options.cacheDirectory === undefined
-        ? undefined
-        : resolve(options.cwd ?? process.cwd(), options.cacheDirectory);
   }
 
   /**
    * What the host can decode, render and encode for the given (or the client's) modes. The first
-   * call per host environment (the modes over `process.env`) asks a host; concurrent calls share
-   * the probe and the report is cached for later calls. A failed probe is not cached.
+   * call per pair of modes asks a host; concurrent calls share the probe and the report is cached
+   * for later calls. A failed probe is not cached.
    *
    * `options.signal` rejects this call with `Alpha2AbortError`; the probe is cancelled only when no
    * other call is waiting for it.
@@ -141,23 +141,20 @@ export class Alpha2NodeClient {
     if (signal?.aborted) throw new Alpha2AbortError();
     const videoDecode = options.videoDecode ?? this.#videoDecode;
     const renderer = options.renderer ?? this.#renderer;
-    const cacheDirectory = this.#cacheDirectory;
-    const key = hostKey(
-      hostEnvironment({ videoDecode, renderer, cacheDirectory }),
-    );
+    const key = this.#pool.keyFor({ videoDecode, renderer });
     let probe = this.#probes.get(key);
     if (probe === undefined) {
       const controller = new AbortController();
       const result = this.#request(
         "capabilities",
         {},
-        { videoDecode, renderer, cacheDirectory },
+        { videoDecode, renderer },
         controller.signal,
       ).then((answer) => answer.result as HostCapabilities);
       // A report from before an OpenH264 install is not kept once a newer one is asked for.
-      const generation = `:${openH264InstallGeneration()}`;
-      for (const stale of this.#probes.keys())
-        if (!stale.endsWith(generation)) this.#probes.delete(stale);
+      const generation = openH264InstallGeneration();
+      if (generation !== this.#probesGeneration) this.#probes.clear();
+      this.#probesGeneration = generation;
       const started: CapabilityProbe = {
         result,
         controller,
@@ -417,7 +414,8 @@ export class Alpha2NodeClient {
         !(error instanceof Alpha2HostError) ||
         error.code !== "DECODE_STALLED" ||
         error.failure?.resource !== "gpu" ||
-        (videoDecode ?? process.env.ALPHA2_VIDEO_DECODE) === "hardware-required"
+        (videoDecode ?? this.#pool.environment.ALPHA2_VIDEO_DECODE) ===
+          "hardware-required"
       )
         throw error;
       try {
@@ -670,7 +668,7 @@ export class Alpha2NodeClient {
     return this.#pool.request(
       frame,
       requestId,
-      { ...modes, cacheDirectory: this.#cacheDirectory },
+      modes,
       signal,
       onProgress,
       extraction,

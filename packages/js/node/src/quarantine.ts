@@ -65,7 +65,7 @@ export const DEFAULT_QUARANTINE_PROBE: QuarantineProbe = {
  */
 function filesOf(
   binary: string,
-  openh264Library: string | null,
+  openh264Library: string | undefined,
 ): { readonly path: string; readonly kind: "execute" | "library" }[] {
   const files: { path: string; kind: "execute" | "library" }[] = [
     { path: binary, kind: "execute" },
@@ -91,12 +91,12 @@ function filesOf(
  * Why macOS would hold `binary` on an approval prompt: needed files are quarantined and Gatekeeper
  * rejects them. `undefined` otherwise, including when Gatekeeper does not answer, in which case
  * the start timeout reports the hold. `openh264Library` is the OpenH264 library the host will
- * load (`null` for none); it defaults to the one `ALPHA2_OPENH264_LIBRARY` names.
+ * load, if its environment names one.
  */
 export async function quarantineRefusal(
   binary: string,
+  openh264Library: string | undefined,
   probe: QuarantineProbe = DEFAULT_QUARANTINE_PROBE,
-  openh264Library: string | null = process.env.ALPHA2_OPENH264_LIBRARY ?? null,
 ): Promise<string | undefined> {
   const files = filesOf(binary, openh264Library);
   const quarantined = await Promise.all(
@@ -138,15 +138,15 @@ const quarantineChecks = new Map<string, Promise<string | undefined>>();
  */
 export function quarantineCheck(
   binary: string,
+  openh264Library: string | undefined,
   again = false,
   probe: QuarantineProbe = DEFAULT_QUARANTINE_PROBE,
-  openh264Library: string | null = process.env.ALPHA2_OPENH264_LIBRARY ?? null,
 ): Promise<string | undefined> {
-  const key = JSON.stringify([binary, openh264Library]);
+  const key = JSON.stringify([binary, openh264Library ?? null]);
   if (again) quarantineChecks.delete(key);
   const kept = quarantineChecks.get(key);
   if (kept !== undefined) return kept;
-  const check = quarantineRefusal(binary, probe, openh264Library).catch(
+  const check = quarantineRefusal(binary, openh264Library, probe).catch(
     () => undefined,
   );
   quarantineChecks.set(key, check);

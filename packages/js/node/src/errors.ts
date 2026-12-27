@@ -180,11 +180,12 @@ export function exitError(
   tail: string,
   oomKillsBefore: number | undefined,
   phase: ExportPhase,
+  wasReady: boolean,
 ): Alpha2HostError {
   const ended = describeExit(code, exitSignal);
   const detail = tail.trim() || ended;
   const exit = { stderr: tail, exitCode: code, signal: exitSignal };
-  if (code === 70 || detail.includes("GPU_INIT_FAILED"))
+  if (code === GPU_INIT_FAILED_EXIT_CODE)
     return new Alpha2GpuInitializationError(detail, exit);
   // A policy refused the executable or a library; retrying would fail the same way.
   if (code !== null && windowsPolicyBlocked(code))
@@ -194,7 +195,7 @@ export function exitError(
       exit,
     );
   // The loader refused the executable (missing or mismatched FFmpeg); not retryable.
-  if (loaderRefused(code, tail))
+  if (!wasReady && loaderRefused(code, tail))
     return new Alpha2HostError(
       "HOST_LOAD_FAILED",
       `alpha2-host could not be loaded: ${detail}${glibcHint(tail)}`,
@@ -239,6 +240,8 @@ export function exitError(
     { failure, ...exit },
   );
 }
+
+const GPU_INIT_FAILED_EXIT_CODE = 70;
 
 export function errorFromHost(
   error: ProtocolError,
