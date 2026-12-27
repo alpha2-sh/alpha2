@@ -11,6 +11,7 @@
 
 mod document;
 mod markup;
+mod names;
 mod path_data;
 mod render_cost;
 

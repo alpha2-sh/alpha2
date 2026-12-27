@@ -1,5 +1,5 @@
 #[cfg(feature = "svg")]
-use super::hostile::{SvgLink, svg_doubling_masks, svg_reference_chain};
+use super::hostile::{SvgLink, svg_doubling_masks, svg_mask_chain, svg_reference_chain};
 use super::*;
 
 #[cfg(feature = "svg")]
@@ -1287,4 +1287,34 @@ fn a_hundred_canvas_fills_of_a_twelve_stop_gradient_open() {
     body.push_str("</linearGradient>");
     body.push_str(&r#"<rect width="1920" height="1080" fill="url(#g)"/>"#.repeat(100));
     assert!(svg_opened(&svg_document(1920, 1080, &body)).is_ok());
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_chain_of_masks_is_held_to_the_nesting_limit_in_every_spelling() {
+    let nested = "nest more than 256 deep";
+    let plain = |m: usize| format!(r#"mask="url(#m{m})""#);
+    refused_as(svg_drawn(&svg_mask_chain(300, plain), (0, 0)), nested);
+    let quoted = svg_drawn(
+        &svg_mask_chain(300, |m| format!(r#"mask="url(' #m{m}')""#)),
+        (0, 0),
+    );
+    let decoy = svg_drawn(
+        &svg_mask_chain(300, |m| format!(r#"z:mask="none" mask="url(#m{m})""#)),
+        (0, 0),
+    );
+    refused_as(quoted, nested);
+    refused_as(decoy, nested);
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_long_chain_of_masks_does_not_overflow_the_stack() {
+    refused_as(
+        svg_drawn(
+            &svg_mask_chain(5000, |m| format!(r#"mask="url(' #m{m}')""#)),
+            (0, 0),
+        ),
+        "nest more than 256 deep",
+    );
 }

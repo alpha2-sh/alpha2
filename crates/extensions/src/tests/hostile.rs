@@ -224,6 +224,26 @@ pub(crate) fn svg_doubling_masks(levels: usize) -> String {
     )
 }
 
+/// An SVG of masks `m0` to `m{levels}`, each naming the one before it, and the drawn rectangle the
+/// last, with the attribute `reference` writes for a mask's number.
+#[cfg(feature = "svg")]
+pub(crate) fn svg_mask_chain(levels: usize, reference: impl Fn(usize) -> String) -> String {
+    use std::fmt::Write as _;
+    let mut body =
+        String::from(r##"<mask id="m0"><rect width="9" height="9" fill="#fff"/></mask>"##);
+    for level in 1..=levels {
+        let _ = write!(
+            body,
+            r##"<mask id="m{level}"><rect width="9" height="9" fill="#fff" {}/></mask>"##,
+            reference(level - 1)
+        );
+    }
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:z="urn:z" width="10" height="10">{body}<rect width="9" height="9" {}/></svg>"#,
+        reference(levels)
+    )
+}
+
 /// What the chunks of an [`ExrPart`] hold.
 #[cfg(feature = "exr")]
 #[derive(Clone, Copy)]

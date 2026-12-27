@@ -12,11 +12,9 @@ use std::collections::{HashMap, HashSet};
 
 use resvg::usvg::roxmltree::{Document, Node, NodeId};
 
+use super::names::{Element, Property, attributes, copied, ids, links, uses_inside, values};
 use super::path_data::{PathData, path_data, points};
 use crate::api::ExtensionError;
-
-const SVG_NS: &str = "http://www.w3.org/2000/svg";
-const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
 /// Cost of one ancestry level per element for property inheritance (about 18 ns natively, three
 /// selector steps).
@@ -59,68 +57,6 @@ const POINT_BYTES: u64 = 2
 const STOP_BYTES: u64 = std::mem::size_of::<resvg::usvg::Stop>() as u64;
 
 const STOP_MOVES_PER_STEP: u64 = 16;
-
-/// A property whose value can name another element.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Property {
-    Marker,
-    Fill,
-    Stroke,
-    Mask,
-    ClipPath,
-    Filter,
-}
-
-const PROPERTIES: [(&str, Property); 9] = [
-    ("marker", Property::Marker),
-    ("marker-start", Property::Marker),
-    ("marker-mid", Property::Marker),
-    ("marker-end", Property::Marker),
-    ("fill", Property::Fill),
-    ("stroke", Property::Stroke),
-    ("mask", Property::Mask),
-    ("clip-path", Property::ClipPath),
-    ("filter", Property::Filter),
-];
-
-fn property(name: &str) -> Option<Property> {
-    PROPERTIES
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map(|(_, property)| *property)
-}
-
-/// Elements usvg draws with a fill or stroke paint.
-fn paints(name: &str) -> bool {
-    matches!(
-        name,
-        "path"
-            | "rect"
-            | "circle"
-            | "ellipse"
-            | "line"
-            | "polyline"
-            | "polygon"
-            | "text"
-            | "tspan"
-            | "textPath"
-            | "tref"
-    )
-}
-
-fn paint_server(name: &str) -> bool {
-    matches!(name, "pattern" | "linearGradient" | "radialGradient")
-}
-
-/// The ids every `url(#id)` in a property value names.
-fn urls(value: &str) -> impl Iterator<Item = &str> {
-    value.split("url(").skip(1).filter_map(|rest| {
-        rest[..rest.find(')')?]
-            .trim()
-            .trim_matches(['"', '\''])
-            .strip_prefix('#')
-    })
-}
 
 #[derive(Clone, Copy)]
 pub(super) struct Allowance {
@@ -255,6 +191,7 @@ struct Context {
     markers: Vec<NodeId>,
     fills: Vec<NodeId>,
     strokes: Vec<NodeId>,
+    wrapping: Vec<(Property, NodeId)>,
 }
 
 struct Count<'a> {
@@ -263,7 +200,7 @@ struct Count<'a> {
     held_budget: u64,
     /// Style matching cost per element.
     styles: HashMap<NodeId, u64>,
-    /// Declarations of [`PROPERTIES`] that matching style rules make, per element. A fill or
+    /// Declarations of a [`Property`] that matching style rules make, per element. A fill or
     /// stroke value that names nothing is kept empty.
     styled: HashMap<NodeId, Vec<(Property, String)>>,
     /// Counted subtrees per (element, context). usvg leaves out a marker inside itself, so a
@@ -274,6 +211,7 @@ struct Count<'a> {
     ids: HashMap<&'a str, NodeId>,
     /// Every element carrying each id; a reference may resolve to any of them.
     all_ids: HashMap<&'a str, Vec<NodeId>>,
+    inherits_wrapping: bool,
     contexts: Vec<Context>,
     context_ids: HashMap<Context, usize>,
     /// The context each referenced element's ancestors give its content.
@@ -304,6 +242,7 @@ impl<'a> Count<'a> {
             subtrees: HashMap::new(),
             ids: HashMap::new(),
             all_ids: HashMap::new(),
+            inherits_wrapping: false,
             contexts: vec![Context::default()],
             context_ids: HashMap::from([(Context::default(), 0)]),
             outside: HashMap::new(),
@@ -323,8 +262,15 @@ impl<'a> Count<'a> {
             if let Some(id) = node.attribute("id") {
                 // As in usvg, a `<use>` links to the first element carrying it.
                 self.ids.entry(id).or_insert(node.id());
+            }
+            for id in ids(node) {
                 self.all_ids.entry(id).or_default().push(node.id());
             }
+            self.inherits_wrapping = self.inherits_wrapping
+                || self
+                    .declarations(node)
+                    .iter()
+                    .any(|(property, value)| wraps(*property) && *value == "inherit");
         }
     }
 
@@ -364,7 +310,7 @@ impl<'a> Count<'a> {
                         return Err(too_costly(self.budget));
                     }
                     for declaration in &rule.declarations {
-                        let Some(property) = property(declaration.name) else {
+                        let Some(property) = Property::named(declaration.name) else {
                             continue;
                         };
                         let value = declaration.value;
@@ -427,13 +373,9 @@ impl<'a> Count<'a> {
         }
         self.subtrees.insert(key, Counted::Counting(self.entered));
         let own = if node.is_element() {
-            // usvg keeps only SVG or unnamespaced elements, and drops `<style>`.
-            if !matches!(node.tag_name().namespace(), None | Some(SVG_NS))
-                || node.tag_name().name() == "style"
-            {
-                Subtree::default()
-            } else {
-                self.element(node, level, inherited)?
+            match Element::of(node) {
+                Some(element) => self.element(node, element, level, inherited)?,
+                None => Subtree::default(),
             }
         } else {
             // The document root's children are at its own level.
@@ -458,6 +400,7 @@ impl<'a> Count<'a> {
     fn element(
         &mut self,
         node: Node<'a, '_>,
+        element: Element,
         level: usize,
         inherited: usize,
     ) -> Result<Subtree, ExtensionError> {
@@ -471,8 +414,7 @@ impl<'a> Count<'a> {
             height: 1,
             ..Subtree::default()
         };
-        let name = node.tag_name().name();
-        if name == "use" {
+        if element == Element::Use {
             if let Some(link) = self.link(node) {
                 // usvg checks the copy's descendants for a `<use>` naming it.
                 let checked = *self.descendants.entry(link.id()).or_insert_with(|| {
@@ -491,33 +433,9 @@ impl<'a> Count<'a> {
                 self.within_budget(&subtree)?;
             }
         }
-        if matches!(name, "image" | "feImage")
-            && let Some(href) = node
-                .attribute((XLINK_NS, "href"))
-                .or_else(|| node.attribute("href"))
-                .filter(|href| href.trim_start().starts_with("data:"))
-        {
-            let bytes = u64::try_from(href.len()).unwrap_or(u64::MAX);
-            subtree.work = subtree.work.saturating_add(bytes / DATA_URL_BYTES_PER_STEP);
-        }
-        if name == "text" {
-            // Every glyph becomes an outline, whether or not a font is registered here.
-            let chars: u64 = node
-                .descendants()
-                .filter(Node::is_text)
-                .map(|text| text.text().map_or(0, |text| text.chars().count() as u64))
-                .sum();
-            let pairs = chars.saturating_mul(chars) / 2;
-            subtree.elements = subtree.elements.saturating_add(chars);
-            subtree.work = subtree
-                .work
-                .saturating_add(chars.saturating_mul(TEXT_CHAR_STEPS))
-                .saturating_add(pairs / TEXT_PAIRS_PER_STEP);
-            self.within_budget(&subtree)?;
-        }
-        self.charge_geometry(node, &mut subtree);
+        self.charge_own(node, element, &mut subtree);
         self.within_budget(&subtree)?;
-        if let Some(vertices) = self.vertices(node) {
+        if let Some(vertices) = self.vertices(node, element) {
             for marker in self.contexts[here].markers.clone() {
                 let Some(marker) = node.document().get_node(marker) else {
                     continue;
@@ -530,11 +448,13 @@ impl<'a> Count<'a> {
                 self.within_budget(&subtree)?;
             }
         }
-        for (target, reference) in self.referenced(node, here, &mut subtree) {
+        for (target, reference) in self.referenced(node, element, inherited, here, &mut subtree) {
             let Some(target) = node.document().get_node(target) else {
                 continue;
             };
-            if reference == Reference::Paint && gradient(target.tag_name().name()) {
+            if reference == Reference::Paint
+                && Element::of(target).is_some_and(Element::is_gradient)
+            {
                 let stops = self.stops(target);
                 subtree.charge_stops(stops.count);
             }
@@ -554,30 +474,54 @@ impl<'a> Count<'a> {
         Ok(subtree)
     }
 
-    fn charge_geometry(&mut self, node: Node<'a, '_>, subtree: &mut Subtree) {
-        let name = node.tag_name().name();
-        let path = self.path(node);
-        subtree.charge_points(path.points);
-        subtree.work = subtree.work.saturating_add(path.steps);
-        if matches!(name, "polyline" | "polygon") {
-            subtree.charge_points(node.attribute("points").map_or(0, points));
-        }
-        // A text path reads the path it follows again.
-        if name == "textPath"
-            && let Some(link) = self.named(node)
-        {
-            let path = self.path(link);
-            subtree.charge_points(path.points);
-            subtree.work = subtree.work.saturating_add(path.steps);
-        }
-        if gradient(name) {
-            let stops = self.stops(node);
-            if stops.from_template {
-                subtree.charge_stops(stops.count);
+    fn charge_own(&mut self, node: Node<'a, '_>, element: Element, subtree: &mut Subtree) {
+        match element {
+            Element::Path | Element::Polyline => subtree.charge_path(self.path(node)),
+            Element::TextPath => {
+                // A text path reads the path it follows again.
+                for link in self.linked(node) {
+                    subtree.charge_path(self.path(link));
+                }
             }
-            subtree.work = subtree
-                .work
-                .saturating_add(stops.removal_moves / STOP_MOVES_PER_STEP);
+            Element::LinearGradient | Element::RadialGradient => {
+                let stops = self.stops(node);
+                if stops.from_template {
+                    subtree.charge_stops(stops.count);
+                }
+                subtree.charge_work(stops.removal_moves / STOP_MOVES_PER_STEP);
+            }
+            Element::Image | Element::FilterImage => {
+                let bytes = values(node, "href")
+                    .filter(|href| href.trim_start().starts_with("data:"))
+                    .map(|href| href.len() as u64)
+                    .sum::<u64>();
+                subtree.charge_work(bytes / DATA_URL_BYTES_PER_STEP);
+            }
+            Element::Text => {
+                // Every glyph becomes an outline, whether or not a font is registered here.
+                let chars: u64 = node
+                    .descendants()
+                    .filter(Node::is_text)
+                    .map(|text| text.text().map_or(0, |text| text.chars().count() as u64))
+                    .sum();
+                let pairs = chars.saturating_mul(chars) / 2;
+                subtree.elements = subtree.elements.saturating_add(chars);
+                subtree.charge_work(chars.saturating_mul(TEXT_CHAR_STEPS));
+                subtree.charge_work(pairs / TEXT_PAIRS_PER_STEP);
+            }
+            Element::BasicShape
+            | Element::ClipPath
+            | Element::Filter
+            | Element::FilterPrimitive
+            | Element::Group
+            | Element::Line
+            | Element::Marker
+            | Element::Mask
+            | Element::Pattern
+            | Element::Stop
+            | Element::TextReference
+            | Element::TextSpan
+            | Element::Use => {}
         }
     }
 
@@ -603,88 +547,136 @@ impl<'a> Count<'a> {
     /// Every candidate an id could resolve to counts, at one step each.
     fn referenced(
         &self,
-        node: Node<'_, '_>,
+        node: Node<'a, '_>,
+        element: Element,
+        inherited: usize,
         here: usize,
         subtree: &mut Subtree,
     ) -> Vec<(NodeId, Reference)> {
-        let name = node.tag_name().name();
-        let mut found = Vec::new();
-        let mut add =
-            |id: &str, accept: fn(&str) -> bool, shared: Reference, found: &mut Vec<_>| {
-                for &target in self.all_ids.get(id).into_iter().flatten() {
-                    subtree.work = subtree.work.saturating_add(1);
-                    let Some(element) = node.document().get_node(target) else {
-                        continue;
-                    };
-                    if accept(element.tag_name().name()) {
-                        found.push((target, shared));
-                    }
-                }
-            };
-        for (property, value) in self.declarations(node) {
-            let accept: fn(&str) -> bool = match property {
-                Property::Mask => |name| name == "mask",
-                Property::ClipPath => |name| name == "clipPath",
-                Property::Filter => |name| name == "filter",
-                Property::Marker | Property::Fill | Property::Stroke => continue,
-            };
-            for id in urls(value) {
-                add(id, accept, Reference::Owned, &mut found);
-            }
-        }
-        if paints(name) {
+        let mut found: Vec<(NodeId, Reference)> = self
+            .wrapping(node, inherited)
+            .into_iter()
+            .map(|(_, target)| (target, Reference::Owned))
+            .collect();
+        subtree.charge_work(found.len() as u64);
+        if element.paints() {
             let context = &self.contexts[here];
             for &target in context.fills.iter().chain(&context.strokes) {
                 found.push((target, Reference::Paint));
             }
         }
-        let href = node
-            .attribute((XLINK_NS, "href"))
-            .or_else(|| node.attribute("href"))
-            .and_then(|href| href.trim().strip_prefix('#'));
-        if let Some(id) = href {
-            if paint_server(name) {
-                // A pattern or gradient takes what it lacks from the one it names.
-                add(id, paint_server, Reference::Shared, &mut found);
-            } else if name == "feImage" {
-                add(id, |_| true, Reference::Owned, &mut found);
+        let (accept, reference): (fn(Element) -> bool, _) = match element {
+            // A pattern or gradient takes what it lacks from the one it names.
+            Element::Pattern | Element::LinearGradient | Element::RadialGradient => {
+                (Element::is_paint_server, Reference::Shared)
+            }
+            // usvg makes a template's primitives again for each filter without its own.
+            Element::Filter if node.children().all(|child| Element::of(child).is_none()) => {
+                (|target| target == Element::Filter, Reference::Owned)
+            }
+            Element::FilterImage => (|_| true, Reference::Owned),
+            _ => return found,
+        };
+        for target in self.linked(node) {
+            subtree.charge_work(1);
+            if Element::of(target).is_some_and(accept) {
+                found.push((target.id(), reference));
+            }
+        }
+        found
+    }
+
+    fn wrapping(&self, node: Node<'_, '_>, inherited: usize) -> Vec<(Property, NodeId)> {
+        let mut found = Vec::new();
+        for (property, value) in self.declarations(node) {
+            if !wraps(property) {
+                continue;
+            }
+            if value == "inherit" {
+                let parent = &self.contexts[inherited].wrapping;
+                found.extend(parent.iter().filter(|(known, _)| *known == property));
+                continue;
+            }
+            for id in property.targets(value) {
+                for target in self.candidates(node, id) {
+                    let accepted = matches!(
+                        (property, Element::of(target)),
+                        (Property::Mask, Some(Element::Mask))
+                            | (Property::ClipPath, Some(Element::ClipPath))
+                            | (Property::Filter, Some(Element::Filter))
+                    );
+                    if accepted {
+                        found.push((property, target.id()));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn candidates<'n, 'input: 'n>(
+        &self,
+        node: Node<'n, 'input>,
+        id: &str,
+    ) -> impl Iterator<Item = Node<'n, 'input>> {
+        self.all_ids
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(move |&target| node.document().get_node(target))
+    }
+
+    fn linked<'input>(&self, node: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
+        let mut found = Vec::new();
+        for id in links(node) {
+            for target in self.candidates(node, id) {
+                if !found.contains(&target) {
+                    found.push(target);
+                }
             }
         }
         found
     }
 
     fn path(&mut self, node: Node<'_, '_>) -> PathData {
-        if node.tag_name().name() != "path" {
-            return PathData::default();
+        match Element::of(node) {
+            Some(Element::Path) => *self.paths.entry(node.id()).or_insert_with(|| {
+                values(node, "d")
+                    .next()
+                    .map_or_else(PathData::default, path_data)
+            }),
+            Some(Element::Polyline) => {
+                let points = values(node, "points").next().map_or(0, points);
+                PathData {
+                    vertices: points,
+                    points,
+                    steps: 0,
+                }
+            }
+            _ => PathData::default(),
         }
-        *self
-            .paths
-            .entry(node.id())
-            .or_insert_with(|| node.attribute("d").map(path_data).unwrap_or_default())
     }
 
     /// Marker vertices of a shape element; `None` for other elements.
-    fn vertices(&mut self, node: Node<'_, '_>) -> Option<u64> {
-        match node.tag_name().name() {
-            "path" => Some(self.path(node).vertices),
-            "polyline" | "polygon" => Some(node.attribute("points").map_or(0, points)),
-            "line" => Some(2),
-            "rect" | "circle" | "ellipse" => Some(SHAPE_VERTICES),
+    fn vertices(&mut self, node: Node<'_, '_>, element: Element) -> Option<u64> {
+        match element {
+            Element::Path | Element::Polyline => Some(self.path(node).vertices),
+            Element::Line => Some(2),
+            Element::BasicShape => Some(SHAPE_VERTICES),
             _ => None,
         }
     }
 
-    /// Declarations of [`PROPERTIES`] on `node` by attribute, `style`, or the style sheet. Every
+    /// Declarations of a [`Property`] on `node` by attribute, `style`, or the style sheet. Every
     /// value counts, whichever usvg would apply.
     fn declarations<'n>(&'n self, node: Node<'n, '_>) -> Vec<(Property, &'n str)> {
-        let mut values: Vec<(Property, &str)> = PROPERTIES
-            .iter()
-            .filter_map(|(name, property)| Some((*property, node.attribute(*name)?)))
+        let mut values: Vec<(Property, &str)> = attributes(node)
+            .filter_map(|(name, value)| Some((Property::named(name)?, value)))
             .collect();
         if let Some(style) = node.attribute("style") {
             values.extend(
                 simplecss::DeclarationTokenizer::from(style).filter_map(|declaration| {
-                    Some((property(declaration.name)?, declaration.value))
+                    Some((Property::named(declaration.name)?, declaration.value))
                 }),
             );
         }
@@ -702,10 +694,13 @@ impl<'a> Count<'a> {
     /// paints it names in place of the inherited ones.
     fn context(&mut self, inherited: usize, node: Node<'_, '_>) -> usize {
         let declarations = self.declarations(node);
-        if declarations.is_empty() {
+        if declarations.is_empty() && self.contexts[inherited].wrapping.is_empty() {
             return inherited;
         }
         let mut next = self.contexts[inherited].clone();
+        if self.inherits_wrapping {
+            next.wrapping = self.wrapping(node, inherited);
+        }
         let paint = |wanted: Property, inherited: &mut Vec<NodeId>| {
             let mut declared = false;
             let mut inherits = false;
@@ -716,7 +711,7 @@ impl<'a> Count<'a> {
                 }
                 declared = true;
                 inherits |= value.trim() == "inherit";
-                named.extend(urls(value));
+                named.extend(property.targets(value));
             }
             if declared && !inherits {
                 inherited.clear();
@@ -728,21 +723,17 @@ impl<'a> Count<'a> {
         let markers: Vec<NodeId> = declarations
             .iter()
             .filter(|(property, _)| *property == Property::Marker)
-            .flat_map(|(_, value)| urls(value))
-            .filter_map(|id| {
-                let marker = node.document().get_node(*self.ids.get(id)?)?;
-                (marker.tag_name().name() == "marker").then_some(marker.id())
-            })
+            .flat_map(|(property, value)| property.targets(value))
+            .flat_map(|id| self.candidates(node, id))
+            .filter(|target| Element::of(*target) == Some(Element::Marker))
+            .map(|marker| marker.id())
             .collect();
         let resolve = |ids: Vec<&str>, resolving: &mut u64| -> Vec<NodeId> {
             ids.into_iter()
-                .flat_map(|id| self.all_ids.get(id).into_iter().flatten().copied())
+                .flat_map(|id| self.candidates(node, id))
                 .inspect(|_| *resolving = resolving.saturating_add(1))
-                .filter(|target| {
-                    node.document()
-                        .get_node(*target)
-                        .is_some_and(|target| paint_server(target.tag_name().name()))
-                })
+                .filter(|target| Element::of(*target).is_some_and(Element::is_paint_server))
+                .map(|target| target.id())
                 .collect()
         };
         let mut resolving = self.resolving;
@@ -784,13 +775,8 @@ impl<'a> Count<'a> {
         context
     }
 
-    /// The element `node`'s `xlink:href` or `href` names, resolved as usvg resolves a `<use>`.
     fn named<'input>(&self, node: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
-        let href = node
-            .attribute((XLINK_NS, "href"))
-            .or_else(|| node.attribute("href"))?;
-        let id = href.trim().strip_prefix('#')?.trim_end();
-        node.document().get_node(*self.ids.get(id)?)
+        node.document().get_node(*self.ids.get(copied(node)?)?)
     }
 
     /// The element a `<use>` copies. As in usvg, a `<use>` of itself, or of an element holding a
@@ -801,10 +787,7 @@ impl<'a> Count<'a> {
             return None;
         }
         if !self.used_inside.contains_key(&link.id()) {
-            let named = link
-                .descendants()
-                .skip(1)
-                .filter(|inner| inner.has_tag_name((SVG_NS, "use")))
+            let named = uses_inside(link)
                 .filter_map(|inner| self.named(inner))
                 .map(|named| named.id())
                 .collect();
@@ -824,37 +807,36 @@ impl<'a> Count<'a> {
             return known;
         }
         let mut visited = HashSet::new();
-        let mut at = Some(node);
+        let mut next = vec![node];
         let mut found = Stops::default();
-        while let Some(gradient_node) = at.filter(|at| visited.insert(at.id())) {
-            if !gradient(gradient_node.tag_name().name()) {
-                break;
+        while let Some(at) = next.pop() {
+            if !Element::of(at).is_some_and(Element::is_gradient) || !visited.insert(at.id()) {
+                continue;
             }
-            let stops: Vec<_> = gradient_node
+            let stops: Vec<_> = at
                 .children()
-                .filter(|child| {
-                    child.is_element()
-                        && matches!(child.tag_name().namespace(), None | Some(SVG_NS))
-                        && child.tag_name().name() == "stop"
-                })
+                .filter(|child| Element::of(*child) == Some(Element::Stop))
                 .collect();
-            if !stops.is_empty() {
-                found = Stops {
-                    count: stops.len() as u64,
-                    from_template: gradient_node != node,
-                    removal_moves: repeated_offset_moves(&stops),
-                };
-                break;
+            if stops.is_empty() {
+                next.extend(self.linked(at));
+                continue;
             }
-            at = self.named(gradient_node);
+            found = Stops {
+                count: found.count.max(stops.len() as u64),
+                from_template: at != node,
+                removal_moves: found.removal_moves.max(repeated_offset_moves(&stops)),
+            };
         }
         self.stops.insert(node.id(), found);
         found
     }
 }
 
-fn gradient(name: &str) -> bool {
-    matches!(name, "linearGradient" | "radialGradient")
+fn wraps(property: Property) -> bool {
+    matches!(
+        property,
+        Property::ClipPath | Property::Filter | Property::Mask
+    )
 }
 
 /// Stops usvg 0.47 moves while it removes the middle of every three stops at one offset, one
@@ -867,8 +849,8 @@ fn repeated_offset_moves(stops: &[Node<'_, '_>]) -> u64 {
     let mut kept: Vec<f32> = Vec::new();
     let mut moves = 0_u64;
     for (at, stop) in stops.iter().enumerate() {
-        let offset = stop
-            .attribute("offset")
+        let offset = values(*stop, "offset")
+            .next()
             .and_then(|value| svgtypes::Length::from_str(value).ok())
             .map_or(previous, |length| match length.unit {
                 svgtypes::LengthUnit::None => length.number,
@@ -930,15 +912,24 @@ impl Subtree {
         self.height = self.height.max(child.height + 1);
     }
 
+    fn charge_work(&mut self, steps: u64) {
+        self.work = self.work.saturating_add(steps);
+    }
+
+    fn charge_path(&mut self, path: PathData) {
+        self.charge_points(path.points);
+        self.charge_work(path.steps);
+    }
+
     fn charge_points(&mut self, points: u64) {
-        self.work = self.work.saturating_add(points);
+        self.charge_work(points);
         self.held_bytes = self
             .held_bytes
             .saturating_add(points.saturating_mul(POINT_BYTES));
     }
 
     fn charge_stops(&mut self, stops: u64) {
-        self.work = self.work.saturating_add(stops);
+        self.charge_work(stops);
         self.held_bytes = self
             .held_bytes
             .saturating_add(stops.saturating_mul(STOP_BYTES));
@@ -1566,5 +1557,144 @@ mod tests {
         );
         let counted = conversion(&doc, FULL).expect("opens");
         assert_eq!(counted.depth, 5);
+    }
+
+    #[test]
+    fn a_reference_counts_in_every_spelling_usvg_reads() {
+        let elements = |rect: &str, id: &str| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:z="urn:z"><mask id="{id}"><rect/><rect/><rect/></mask><rect {rect}/></svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        let plain = elements(r#"mask="url(#m)""#, "m");
+        assert!(plain > elements("", "m"), "the control counts the mask");
+        let mut missed = Vec::new();
+        for (rect, id) in [
+            (r#"mask="url( '#m' )""#, "m"),
+            (r#"mask="url(' #m')""#, "m"),
+            (r#"mask="url('#m ')""#, "m"),
+            (r#"mask="url('#m)x')""#, "m)x"),
+            (r#"z:mask="none" mask="url(#m)""#, "m"),
+            (r#"xml:mask="url(#m)""#, "m"),
+        ] {
+            if elements(rect, id) != plain {
+                missed.push(rect);
+            }
+        }
+        assert_eq!(
+            missed,
+            Vec::<&str>::new(),
+            "references the model does not see"
+        );
+    }
+
+    #[test]
+    fn an_element_answers_to_every_id_usvg_gives_it() {
+        let elements = |mask: &str, named: &str| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:z="urn:z"><mask {mask}><rect/><rect/><rect/></mask><rect mask="url(#{named})"/></svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        let none = elements(r#"id="m""#, "other");
+        let plain = elements(r#"id="m""#, "m");
+        assert!(plain > none);
+        for (mask, named) in [
+            (r#"xml:id="m""#, "m"),
+            (r#"id="m" xml:id="n""#, "m"),
+            (r#"id="m" xml:id="n""#, "n"),
+            (r#"xml:id="n" id="m""#, "m"),
+            (r#"z:id="n" id="m""#, "m"),
+        ] {
+            assert_eq!(elements(mask, named), plain, "{mask} as {named}");
+        }
+        let copies = |id: &str| {
+            counted(&format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:z="urn:z"><g {id}><rect/><rect/></g><use href="#g"/></svg>"##
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        assert_eq!(copies(r#"id="g""#), copies(r#"xml:id="g""#));
+        assert_eq!(copies(r#"id="g""#), copies(r#"z:id="g" id="x""#));
+    }
+
+    #[test]
+    fn the_first_href_of_a_filter_image_counts() {
+        let elements = |href: &str| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><g id="m"><rect/><rect/><rect/></g><filter id="f"><feImage {href}/></filter><rect filter="url(#f)"/></svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        let one = elements(r##"href="#m""##);
+        assert!(one > elements(""), "the control counts the group");
+        assert_eq!(elements(r##"href="#m" xlink:href="#none""##), one);
+        assert_eq!(elements(r##"href="#m" xlink:href="#m""##), one);
+    }
+
+    fn converted(text: &str) -> resvg::usvg::Tree {
+        resvg::usvg::Tree::from_str(text, &resvg::usvg::Options::default()).expect("converts")
+    }
+
+    #[test]
+    fn an_inherited_filter_template_is_counted_for_each_filter() {
+        use std::fmt::Write as _;
+        let (primitives, filters) = (500, 100);
+        let mut text = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><filter id="t">{}</filter>"#,
+            r#"<feGaussianBlur stdDeviation="1"/>"#.repeat(primitives)
+        );
+        for at in 0..filters {
+            let _ = write!(
+                text,
+                r##"<filter id="f{at}" href="#t"/><rect width="50" height="50" filter="url(#f{at})"/>"##
+            );
+        }
+        text.push_str("</svg>");
+        let materialized: usize = converted(&text)
+            .filters()
+            .iter()
+            .map(|filter| filter.primitives().len())
+            .sum();
+        assert_eq!(materialized, primitives * filters);
+        let elements = counted(&text).0.expect("counted").elements;
+        assert!(
+            elements >= materialized as u64,
+            "{elements} elements counted for {materialized} primitives"
+        );
+    }
+
+    #[test]
+    fn a_reference_inherited_from_the_parent_is_counted_again() {
+        let elements = |body: &str| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><mask id="m"><rect/><rect/><rect/></mask>{body}</svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        let mask = 4;
+        let alone = elements("<g><rect/></g>");
+        assert_eq!(elements(r#"<g mask="url(#m)"><rect/></g>"#), alone + mask);
+        assert_eq!(
+            elements(r#"<g mask="url(#m)"><rect mask="inherit"/></g>"#),
+            alone + 2 * mask
+        );
+        assert_eq!(
+            elements(
+                r##"<defs><g id="g" mask="inherit"><rect mask="inherit"/></g></defs><use mask="url(#m)" href="#g"/>"##
+            ),
+            elements(r##"<defs><g id="g"><rect/></g></defs><use href="#g"/>"##) + 3 * mask
+        );
     }
 }
