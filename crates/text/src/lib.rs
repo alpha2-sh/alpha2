@@ -2,7 +2,7 @@
 //!
 //! Produces the engine's [`TextTexture`] in pure Rust from caller-supplied fonts. Paragraphs are
 //! split by direction (UAX #9), script and font, shaped with rustybuzz, broken per UAX #14 and
-//! rasterized with `ab_glyph_rasterizer` (color glyphs in `color`). The same request and fonts
+//! rasterized by exact area coverage (color glyphs in `color`). The same request and fonts
 //! give the same pixels natively and in wasm, so browser preview and native export match.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-pub(crate) use ab_glyph_rasterizer::point;
 #[cfg(test)]
 use alpha2_media::{EmojiPolicy, TextAlign};
 use alpha2_media::{
@@ -27,6 +26,7 @@ mod animated;
 mod boxes;
 mod charstring;
 mod color;
+mod coverage;
 mod font_check;
 mod fonts;
 mod gradient;
@@ -39,6 +39,7 @@ mod runs;
 mod shaping;
 mod types;
 mod unicode_tables;
+mod work;
 
 pub use animated::{
     ClusterGrouping, ClusterInfo, ClusterState, ColorMix, LineInfo, MAX_CLUSTER_SCALE,
@@ -80,10 +81,11 @@ pub(crate) use shaping::{normalize, normalize_mapped};
 #[cfg(test)]
 pub(crate) use types::box_height;
 pub(crate) use types::{
-    LETTER_SPACING_RANGE, MAX_DILATION_TAPS, MAX_FONT_SIZE, MAX_RASTER_BYTES, MAX_STROKE_EXTENT,
-    MAX_TEXT_BYTES, checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes,
-    validate_request,
+    LETTER_SPACING_RANGE, MAX_FONT_SIZE, MAX_RASTER_BYTES, MAX_STROKE_EXTENT, MAX_TEXT_BYTES,
+    checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes, validate_request,
 };
+
+use work::Work;
 
 /// Default result cache budget in bytes: a few full-frame 4K titles.
 pub const DEFAULT_TEXT_CACHE_BYTES: usize = 64 << 20;
@@ -723,9 +725,8 @@ impl TextRasterizer {
         let glyph_bytes = placed
             .iter()
             .map(|(key, _, _, pixels)| {
-                let side = |from: i64, to: i64| u64::try_from(to - from).unwrap_or(0);
-                side(pixels.left, pixels.right)
-                    .saturating_mul(side(pixels.top, pixels.bottom))
+                pixels
+                    .area()
                     .saturating_mul(drawings[key].color_bytes_per_pixel())
             })
             .max()
@@ -734,9 +735,13 @@ impl TextRasterizer {
             .saturating_mul(canvas_bytes)
             .saturating_add(glyph_bytes)
             > MAX_RASTER_BYTES
-            || dilation_taps(width.into(), height.into(), &request.strokes) > MAX_DILATION_TAPS
         {
             return Err(TextRasterError::TooLarge);
+        }
+        let mut work = Work::default();
+        work.charge(dilation_taps(width.into(), height.into(), &request.strokes))?;
+        for (key, origin, scale, pixels) in &placed {
+            drawings[key].charge(&mut work, *origin, *scale, *pixels)?;
         }
         let mut coverage = vec![0_u8; pixel_count];
         // Allocated only once a color glyph is placed.

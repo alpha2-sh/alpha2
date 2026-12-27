@@ -1,13 +1,15 @@
 use std::ops::Range;
 
-use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use alpha2_media::EmojiPolicy;
 use rustybuzz::ttf_parser::{self, GlyphId, OutlineBuilder};
 
 use crate::color;
+use crate::coverage::CoverageRaster;
 use crate::fonts::Faces;
 use crate::layout::{PositionedGlyph, include};
 use crate::runs;
+use crate::types::TextRasterError;
+use crate::work::{self, Work};
 
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct DrawingKey {
@@ -109,6 +111,22 @@ impl Drawing {
         }
     }
 
+    pub(crate) fn charge(
+        &self,
+        work: &mut Work,
+        origin: [f32; 2],
+        scale: f32,
+        pixels: PixelBox,
+    ) -> Result<(), TextRasterError> {
+        match self {
+            Self::Outline(outline) => {
+                work.charge(pixels.area().saturating_add(outline.steps_of_edges(scale)))
+            }
+            Self::Painting(painting) => painting.charge(work, origin, scale, pixels),
+            Self::Bitmap(bitmap) => bitmap.charge(work, pixels),
+        }
+    }
+
     pub(crate) fn draw_color(&self, origin: [f32; 2], scale: f32, pixels: PixelBox) -> Vec<u8> {
         match self {
             Self::Outline(_) => Vec::new(),
@@ -182,6 +200,11 @@ pub(crate) struct PixelBox {
 }
 
 impl PixelBox {
+    pub(crate) fn area(self) -> u64 {
+        let side = |from: i64, to: i64| u64::try_from(to.saturating_sub(from)).unwrap_or(0);
+        side(self.left, self.right).saturating_mul(side(self.top, self.bottom))
+    }
+
     #[allow(clippy::cast_possible_truncation)]
     pub(crate) fn of(bounds: [f32; 4], origin: [f32; 2], scale: f32) -> Self {
         let [x_min, y_min, x_max, y_max] = bounds;
@@ -225,10 +248,10 @@ impl Outline {
         let height = usize::try_from(pixels.bottom - pixels.top).unwrap_or(0);
         let (left, top) = (pixels.left as f32, pixels.top as f32);
         let raster = self.raster(width, height, |[x, y]| {
-            point(origin[0] + x * scale - left, (origin[1] - y * scale) - top)
+            [origin[0] + x * scale - left, (origin[1] - y * scale) - top]
         });
         let mut alpha = vec![0_u8; width * height];
-        raster.for_each_pixel(|index, coverage| {
+        raster.read(|index, coverage| {
             alpha[index] = (coverage.min(1.0) * 255.0).round() as u8;
         });
         alpha
@@ -412,23 +435,55 @@ impl Outline {
         bounds
     }
 
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    pub(crate) fn steps_of_edges(&self, scale: f32) -> u64 {
+        let polygon_length = |points: &[[f32; 2]]| {
+            points
+                .array_windows()
+                .map(|[[from_x, from_y], [to_x, to_y]]| {
+                    (to_x - from_x).abs() + (to_y - from_y).abs()
+                })
+                .sum::<f32>()
+        };
+        let length = self
+            .segments
+            .iter()
+            .map(|segment| match *segment {
+                Segment::Line(from, to) => polygon_length(&[from, to]),
+                Segment::Quad(from, control, to) => polygon_length(&[from, control, to]),
+                Segment::Cubic(from, first, second, to) => {
+                    polygon_length(&[from, first, second, to])
+                }
+            })
+            .sum::<f32>();
+        work::SEGMENT * self.segments.len() as u64 + (work::EDGE_PIXEL * length * scale) as u64
+    }
+
     pub(crate) fn raster(
         &self,
         width: usize,
         height: usize,
-        at: impl Fn([f32; 2]) -> Point,
-    ) -> Rasterizer {
-        let mut raster = Rasterizer::new(width, height);
+        at: impl Fn([f32; 2]) -> [f32; 2],
+    ) -> CoverageRaster {
+        let mut raster = CoverageRaster::new(width, height);
+        self.add_to(&mut raster, at);
+        raster
+    }
+
+    pub(crate) fn add_to(&self, raster: &mut CoverageRaster, at: impl Fn([f32; 2]) -> [f32; 2]) {
         for segment in &self.segments {
             match *segment {
-                Segment::Line(from, to) => raster.draw_line(at(from), at(to)),
-                Segment::Quad(from, control, to) => raster.draw_quad(at(from), at(control), at(to)),
+                Segment::Line(from, to) => raster.line(at(from), at(to)),
+                Segment::Quad(from, control, to) => raster.quad(at(from), at(control), at(to)),
                 Segment::Cubic(from, first, second, to) => {
-                    raster.draw_cubic(at(from), at(first), at(second), at(to));
+                    raster.cubic([at(from), at(first), at(second), at(to)]);
                 }
             }
         }
-        raster
     }
 }
 
