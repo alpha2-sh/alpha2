@@ -371,9 +371,9 @@ export function rippleTrim(
 }
 
 /**
- * Removes a clip and its transitions and closes the gap ({@link rippleDeleteSpan}). Refused for a
- * matte source, for a clip another clip's binding reads through, and when a sync track has content
- * in that span.
+ * Removes a clip and its transitions and closes the gap ({@link rippleDeleteSpan}). Refused when a
+ * sync track has content in that span and, outside {@link deferValidation}, for a matte source and
+ * for a clip another clip's binding reads through.
  */
 export function rippleDelete(
   project: Project,
@@ -385,11 +385,8 @@ export function rippleDelete(
   const found = locate(project, clipId);
   if (!found.ok) return found;
   const { track, clip } = found;
-  if (isMatteSource(project, clipId)) {
-    return failure("matte_source", `clip ${clipId} is another clip's matte`);
-  }
-  const reader = readThrough(project, clipId);
-  if (reader) return reader;
+  const used = usedByAnother(project, clipId);
+  if (used) return used;
   const range = clip.timeline_range;
   const gap = aloneSpan(track, clip);
   const delta = gap.start - gap.end;
@@ -862,8 +859,8 @@ export function insert(
 /**
  * Places `clip` at `at`, replacing whatever the track shows there. Clips inside are removed, clips
  * across an edge are trimmed, and a clip across both is split (right part `splitId`). Refused where
- * a transition, matte source or clip a binding reads through would be cut, and (`needs_id`) when
- * more than one clip spans both edges.
+ * a transition, matte source or clip a binding reads through would be cut or, outside
+ * {@link deferValidation}, removed, and (`needs_id`) when more than one clip spans both edges.
  */
 export function overwrite(
   project: Project,
@@ -914,13 +911,8 @@ export function overwrite(
       continue;
     }
     if (start >= range.start && end <= range.end) {
-      if (isMatteSource(edited, candidate.id))
-        return failure(
-          "matte_source",
-          `clip ${candidate.id} is another clip's matte`,
-        );
-      const reader = readThrough(edited, candidate.id);
-      if (reader) return reader;
+      const used = usedByAnother(edited, candidate.id);
+      if (used) return used;
       continue;
     }
     const edge: ClipEdge = start < range.start ? "end" : "start";
@@ -1261,9 +1253,10 @@ function notTicks(
 let deferring = 0;
 
 /**
- * Runs `run` with {@link validateProject} skipped after each edit. Edits still apply their own
- * checks (`sync_conflict`, `outside_source`, ...); the caller validates the final project. `run` is
- * synchronous and may nest.
+ * Runs `run` with what a later edit can cure left unchecked after each edit: {@link validateProject}
+ * and whether something still needs a removed clip (as its matte, or to read data through). Edits
+ * still apply their other checks (`sync_conflict`, `outside_source`, ...); the caller validates the
+ * final project. `run` is synchronous and may nest.
  */
 export function deferValidation<T>(run: () => T): T {
   deferring += 1;
@@ -1489,11 +1482,13 @@ function isMatteSource(project: Project, clipId: string): boolean {
   );
 }
 
-/** The `read_through` refusal when a binding of another clip reads through `clipId`. */
-function readThrough(
+function usedByAnother(
   project: Project,
   clipId: string,
 ): { readonly ok: false; readonly error: EditError } | undefined {
+  if (deferring > 0) return undefined;
+  if (isMatteSource(project, clipId))
+    return failure("matte_source", `clip ${clipId} is another clip's matte`);
   const [reader] = readersThrough(project, clipId);
   return reader && readThroughFailure(reader, clipId);
 }

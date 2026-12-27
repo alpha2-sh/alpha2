@@ -1217,7 +1217,7 @@ test("a transaction validates where it lands once, and an edit's own check is no
     commands: [{ type: "clip.move", id: "c0", at: S / 2 }],
   });
   assert.equal(onto.ok, false);
-  assert.equal(onto.error.code, "invalid_project");
+  assert.equal(onto.error.code, "invalid_result");
   assert.match(onto.error.message, /overlap/);
 });
 
@@ -2216,4 +2216,56 @@ test("a locked track keeps the LUT its generated source reads", () => {
   });
   assert.equal(result.ok, false, "the locked track's picture changes");
   assert.equal(result.error.code, "locked");
+});
+
+test("a clip put where another lies is refused with one code, however it got there", () => {
+  const S = 120000;
+  const base = simple();
+  const at = (id, start) => ({
+    ...base.project.timeline.tracks[0].clips[0],
+    id,
+    timeline_range: { start, end: start + S },
+    source_range: { start: 0, end: S },
+  });
+  const document = createDocument({
+    ...base.project,
+    timeline: {
+      tracks: [
+        { ...base.project.timeline.tracks[0], clips: [at("a", 0), at("b", S)] },
+      ],
+    },
+  });
+  const move = { type: "clip.move", id: "a", at: S };
+  const commands = {
+    "clip.move": move,
+    "clips.move": { type: "clips.move", moves: [{ id: "a", at: S }] },
+    "clip.trim": { type: "clip.trim", id: "a", edge: "end", at: 1.5 * S },
+    "clip.move in a transaction": { type: "transaction", commands: [move] },
+    "clip.insert": { type: "clip.insert", trackId: "t", clip: at("n", S) },
+  };
+  const codes = {};
+  for (const [name, command] of Object.entries(commands)) {
+    const refused = executeCommand(document, command);
+    assert.equal(refused.ok, false, name);
+    assert.match(refused.error.message, /overlap without a transition/, name);
+    codes[name] = refused.error.code;
+  }
+  const editor = createEditor({ document });
+  editor.copy(["a"]);
+  const pasted = editor.paste(S, () => "p");
+  assert.equal(pasted.ok, false);
+  assert.match(pasted.error.message, /overlap without a transition/);
+  codes.paste = pasted.error.code;
+  const file = JSON.parse(serializeDocument(document));
+  file.project.timeline = 5;
+  assert.throws(
+    () => parseDocument(JSON.stringify(file)),
+    (error) => {
+      codes["a file that holds no project"] = error.code;
+      return error instanceof EditorError;
+    },
+  );
+  const { "a file that holds no project": unreadable, ...drops } = codes;
+  assert.deepEqual([...new Set(Object.values(drops))], ["invalid_result"]);
+  assert.equal(unreadable, "invalid_project");
 });

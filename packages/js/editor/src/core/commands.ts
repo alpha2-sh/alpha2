@@ -39,13 +39,7 @@ import type {
 } from "alpha2/project";
 import { dataReferences, shareUnchangedParts } from "alpha2/project";
 import type { AppliedEdit, EditRequest } from "alpha2/apply-edit";
-import {
-  assertClipsUnread,
-  assertDataUnread,
-  assertSourceUnanchored,
-  changedDataSets,
-} from "./data.js";
-import { rememberValid, withValidated } from "./validated.js";
+import { assertRemovedUnread, changedDataSets } from "./data.js";
 import {
   EditorError,
   freeze,
@@ -777,8 +771,7 @@ function withoutGraphs(
 }
 /**
  * The project an `alpha2/edit` operation made for `command`, or its refusal as an `EditorError`
- * about `id`. Outside a transaction the edit already validated the project, so `executeCommand`
- * skips that.
+ * about `id`.
  */
 function edited(
   result: edit.EditResult,
@@ -792,11 +785,8 @@ function edited(
       command.type,
       id,
     );
-  if (transactions === 0) rememberValid(result.project);
   return result.project;
 }
-/** Transaction nesting depth; edits inside leave validation to `executeCommand`. */
-let transactions = 0;
 function fail(message: string, id?: string): never {
   throw new EditorError("invalid_command", message, "dispatch", id);
 }
@@ -927,11 +917,6 @@ function reduce(
       return withCopiedGraphs({ ...document, project: next }, copies);
     }
     case "track.remove":
-      assertClipsUnread(
-        project,
-        new Set((track!.clips ?? []).map((c) => c.id)),
-        command.type,
-      );
       return {
         ...document,
         project: {
@@ -1141,8 +1126,6 @@ function reduce(
     case "clip.delete": {
       let result: edit.EditResult;
       const found = indexDocument(document).clips.get(command.id);
-      if (command.type === "clip.delete")
-        assertClipsUnread(project, new Set([command.id]), command.type);
       const syncTracks =
         "ripple" in command && command.ripple && found
           ? syncTrackIds(document, found.trackId)
@@ -1175,11 +1158,7 @@ function reduce(
           }),
         };
       }
-      // A delete that closes no gap is validated with the rest.
-      const made =
-        command.type === "clip.delete" && !command.ripple && result.ok
-          ? result.project
-          : edited(result, command, command.id);
+      const made = edited(result, command, command.id);
       let next = followTimeline({ ...document, project: made }, result);
       if (command.type === "clip.split")
         next = afterSplit(next, command.newId, command.id);
@@ -1724,7 +1703,6 @@ function reduce(
       const sets = project.data ?? [];
       if (!sets.some((set) => set.id === command.id))
         fail("Unknown data set", command.id);
-      assertDataUnread(project, command.id, command.type);
       const data = sets.filter((set) => set.id !== command.id);
       // The engine writes no data list when it is empty.
       const { data: _removed, ...rest } = project;
@@ -1765,7 +1743,6 @@ function reduce(
       };
     }
     case "asset.remove": {
-      assertSourceUnanchored(project, command.id, command.type);
       const assets = { ...document.assets };
       delete assets[command.id];
       return {
@@ -1816,17 +1793,8 @@ function reachedCompositions(
   return reached;
 }
 function apply(document: DraftDocument, command: Command): DraftDocument {
-  if (command.type === "transaction") {
-    // Only the transaction's result must be valid; `executeCommand` validates it once.
-    transactions += 1;
-    try {
-      return edit.deferValidation(() =>
-        command.commands.reduce(apply, document),
-      );
-    } finally {
-      transactions -= 1;
-    }
-  }
+  if (command.type === "transaction")
+    return command.commands.reduce(apply, document);
   const next = reduce(document, command);
   assertLocksKept(document, next, command);
   return next;
@@ -2034,64 +2002,68 @@ export function executeEditResult(
 ): Result<EditorDocument> {
   let edited: EditorDocument;
   try {
-    edited = withValidated(() => {
-      let next: DraftDocument = withoutRemovedMetadata(document, {
-        ...document,
-        project: shareUnchangedParts(
-          document.project,
-          JSON.parse(applied.projectJson) as Project,
-        ),
-      });
-      for (const created of applied.report.created)
-        next = afterSplit(next, created.id, created.from);
-      for (const { track, removed } of applied.report.cues ?? []) {
-        const key = `${track}/cues`;
-        const previous = next.metadata.instanceIds[key];
-        if (!previous) continue;
-        const gone = new Set(removed);
-        next = ids(
-          next,
-          key,
-          previous.filter((_, index) => !gone.has(index)),
-        );
-      }
-      // What the edit stopped drawing goes, with its graph layout and names.
-      const undrawn = withoutUndrawn(document.project, next.project);
-      if (undrawn.removed.size)
-        next = withoutGraphs(
-          { ...next, project: undrawn.project },
-          undrawn.removed,
-        );
-      if (
-        request.op === "remove_ranges" &&
-        (request.ripple ?? "timeline") === "timeline"
-      )
-        for (const range of [...applied.report.removed].sort(
-          (a, b) => b.start - a.start,
-        ))
-          next = shiftMarkers(next, range.end, range.start - range.end);
-      assertLocksKept(document, next, { type: "edit" });
-      const result = freeze(withInstanceIds(canonicalDocument(next)));
-      try {
-        validateDocument(result);
-      } catch (cause) {
-        throw new EditorError(
-          "invalid_result",
-          `The engine's edit result does not validate: ${cause instanceof Error ? cause.message : String(cause)}`,
-          "edit",
-          undefined,
-          true,
-          { cause },
-        );
-      }
-      return result;
-    });
+    edited = editedDocument(document, applied, request);
   } catch (cause) {
     return { ok: false, error: asEditorError(cause) };
   }
   return then.length
     ? executeCommand(edited, { type: "transaction", commands: then })
     : { ok: true, value: edited };
+}
+function editedDocument(
+  document: EditorDocument,
+  applied: Pick<AppliedEdit, "projectJson" | "report">,
+  request: EditRequest,
+): EditorDocument {
+  let next: DraftDocument = withoutRemovedMetadata(document, {
+    ...document,
+    project: shareUnchangedParts(
+      document.project,
+      JSON.parse(applied.projectJson) as Project,
+    ),
+  });
+  for (const created of applied.report.created)
+    next = afterSplit(next, created.id, created.from);
+  for (const { track, removed } of applied.report.cues ?? []) {
+    const key = `${track}/cues`;
+    const previous = next.metadata.instanceIds[key];
+    if (!previous) continue;
+    const gone = new Set(removed);
+    next = ids(
+      next,
+      key,
+      previous.filter((_, index) => !gone.has(index)),
+    );
+  }
+  const undrawn = withoutUndrawn(document.project, next.project);
+  if (undrawn.removed.size)
+    next = withoutGraphs(
+      { ...next, project: undrawn.project },
+      undrawn.removed,
+    );
+  if (
+    request.op === "remove_ranges" &&
+    (request.ripple ?? "timeline") === "timeline"
+  )
+    for (const range of [...applied.report.removed].sort(
+      (a, b) => b.start - a.start,
+    ))
+      next = shiftMarkers(next, range.end, range.start - range.end);
+  assertLocksKept(document, next, { type: "edit" });
+  const result = freeze(withInstanceIds(canonicalDocument(next)));
+  try {
+    validateDocument(result);
+  } catch (cause) {
+    throw new EditorError(
+      "invalid_result",
+      `The engine's edit result does not validate: ${cause instanceof Error ? cause.message : String(cause)}`,
+      "edit",
+      undefined,
+      true,
+      { cause },
+    );
+  }
+  return result;
 }
 function asEditorError(cause: unknown): EditorError {
   return cause instanceof EditorError
@@ -2106,11 +2078,14 @@ function asEditorError(cause: unknown): EditorError {
       );
 }
 /**
- * Applies `command` to `document` and validates the result. `gesture` checks only what a pointer
- * move can change (see `validateDocumentShape`); the gesture validates in full when it commits.
+ * Applies `command` to `document` and checks the document it makes, once: a transaction may pass
+ * through states no document may have. `gesture` checks only what a pointer move can change (see
+ * `validateDocumentShape`); the gesture validates in full when it commits.
  *
- * Never throws: a refusal is `{ ok: false }` with an `EditorError` (`invalid_command`, `locked`, a
- * validation code, or an edit code from `alpha2/edit`). `document` and `command` are not modified;
+ * Never throws: a refusal is `{ ok: false }` with an `EditorError`: `invalid_command`, `locked`, an
+ * edit code from `alpha2/edit`, `data_referenced` or `matte_source` for something removed that the
+ * result still reads, `invalid_result` for a result that breaks another rule of the model, or a
+ * validation code about the editor's own data. `document` and `command` are not modified;
  * compositions the edit leaves undrawn are removed from the result, which is deep-frozen.
  */
 export function executeCommand(
@@ -2119,34 +2094,50 @@ export function executeCommand(
   { gesture = false }: { gesture?: boolean } = {},
 ): Result<EditorDocument> {
   try {
-    return withValidated(() => {
-      const reduced = withoutRemovedMetadata(
-        document,
-        apply(document, structuredClone(command)),
-      );
-      // A clip owns the composition it shows: what the command stopped drawing goes.
-      const undrawn = withoutUndrawn(document.project, reduced.project);
-      // Canonicalize what the command brought in.
-      // Frozen before validation, so validation caches its walk of new parts for later commands.
-      const next = freeze(
-        withInstanceIds(
-          canonicalDocument(
-            withoutGraphs(
-              undrawn.removed.size
-                ? { ...reduced, project: undrawn.project }
-                : reduced,
-              undrawn.removed,
-            ),
+    const reduced = withoutRemovedMetadata(
+      document,
+      edit.deferValidation(() => apply(document, structuredClone(command))),
+    );
+    assertRemovedUnread(document.project, reduced.project, command.type);
+    const undrawn = withoutUndrawn(document.project, reduced.project);
+    const next = freeze(
+      withInstanceIds(
+        canonicalDocument(
+          withoutGraphs(
+            undrawn.removed.size
+              ? { ...reduced, project: undrawn.project }
+              : reduced,
+            undrawn.removed,
           ),
         ),
-      );
-      if (gesture) {
-        validateDocumentShape(next);
-        assertProjection(next);
-      } else validateDocument(next);
-      return { ok: true, value: next } as const;
-    });
+      ),
+    );
+    validateResult(next, command, gesture);
+    return { ok: true, value: next };
   } catch (cause) {
     return { ok: false, error: asEditorError(cause) };
+  }
+}
+function validateResult(
+  document: EditorDocument,
+  command: Command,
+  gesture: boolean,
+): void {
+  try {
+    if (gesture) {
+      validateDocumentShape(document);
+      assertProjection(document);
+    } else validateDocument(document);
+  } catch (cause) {
+    if (!(cause instanceof EditorError) || cause.code !== "invalid_project")
+      throw cause;
+    throw new EditorError(
+      "invalid_result",
+      cause.message,
+      command.type,
+      undefined,
+      true,
+      { cause },
+    );
   }
 }

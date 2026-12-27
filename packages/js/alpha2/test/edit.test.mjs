@@ -131,6 +131,49 @@ test("edits in deferValidation leave the check of their result to the caller", (
   assert.equal(move(fixture.project, "C", 200_000).ok, false);
 });
 
+test("removing a matte is left to the caller of deferValidation", () => {
+  const range = { start: 0, end: 1000 };
+  const clip = (id, extra = {}) => ({
+    id,
+    source_id: "v",
+    timeline_range: range,
+    source_range: range,
+    ...extra,
+  });
+  const track = (id, clips) => ({ id, name: id, kind: "video", clips });
+  const project = {
+    schema_version: 1,
+    id: "p",
+    name: "P",
+    settings: {
+      width: 64,
+      height: 64,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [{ id: "v", kind: "video", locator: "v.mp4" }],
+    timeline: {
+      tracks: [
+        track("mattes", [clip("m")]),
+        track("main", [clip("c", { matte: { source: "m", mode: "luma" } })]),
+      ],
+    },
+  };
+  assert.deepEqual(validateProject(project), []);
+  const removals = () => [
+    edit.rippleDelete(project, "m"),
+    edit.overwrite(project, "mattes", clip("n"), 0),
+  ];
+  assert.deepEqual(
+    removals().map((result) => result.error?.code),
+    ["matte_source", "matte_source"],
+  );
+  for (const result of edit.deferValidation(removals)) {
+    assert.equal(result.ok, true);
+    assert.match(validateProject(result.project).join(), /invalid matte/);
+  }
+});
+
 test("slip and slide limits are the deltas the edits take", () => {
   for (const [name, limits, edit, clip] of [
     ["slip-past-the-recorded-source-end", slipLimits, slip, "B"],

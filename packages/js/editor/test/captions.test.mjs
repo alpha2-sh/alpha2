@@ -272,7 +272,7 @@ test("a cue added or moved before others takes its place in time, with its id", 
     cue: cue(11 * 120000, 12.5 * 120000, "Over"),
   });
   assert.equal(overlap.ok, false);
-  assert.equal(overlap.error.code, "invalid_project");
+  assert.equal(overlap.error.code, "invalid_result");
 });
 
 function karaokeEditor() {
