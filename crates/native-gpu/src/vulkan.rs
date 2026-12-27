@@ -15,8 +15,8 @@ use std::{
 };
 
 use alpha2_ffmpeg_bridge::{
-    BridgeError, VulkanDeviceInfo, VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameLease,
-    VulkanQueueLock, create_vulkan_device_context,
+    BridgeError, VulkanDeviceInfo, VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameGateGuard,
+    VulkanFrameLease, VulkanQueueLock, create_vulkan_device_context,
 };
 use alpha2_gpu::{ExternalQueueLock, GpuContext};
 use ash::vk::{self, Handle};
@@ -133,6 +133,24 @@ pub(crate) mod inject {
         TicketPoll,
         TicketReset,
         Release,
+    }
+
+    thread_local! {
+        static ACQUIRED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `then` on this thread each time a batch has acquired one more of its frames.
+    pub(crate) fn after_each_acquire(then: impl FnMut() + 'static) {
+        ACQUIRED.with(|slot| *slot.borrow_mut() = Some(Box::new(then)));
+    }
+
+    pub(super) fn acquired() {
+        ACQUIRED.with(|slot| {
+            if let Some(then) = slot.borrow_mut().as_mut() {
+                then();
+            }
+        });
     }
 
     thread_local! {
@@ -1189,7 +1207,7 @@ impl VulkanSubmissionBatch {
         }
     }
 
-    fn flush(&self) -> Result<(), BridgeError> {
+    fn flush(&self) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
         let leases = self
             .pending
             .lock()
@@ -1199,7 +1217,7 @@ impl VulkanSubmissionBatch {
             .filter(|lease| !lease.acquired.load(Ordering::Acquire))
             .collect::<Vec<_>>();
         if leases.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         // Draining cleared the queue, so leases still unacquired after a failure must be
         // re-enqueueable.
@@ -1217,7 +1235,10 @@ impl VulkanSubmissionBatch {
 
 // Acquire and stage each frame's timeline signal under `FFmpeg`'s frame lock so an intervening
 // decode cannot transition the image to DPB layout mid-sample (VUID-vkCmdDraw-None-09600).
-fn flush_leases(leases: &[Arc<VulkanImportLease>]) -> Result<(), BridgeError> {
+fn flush_leases(
+    leases: &[Arc<VulkanImportLease>],
+) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
+    let gate = leases.first().and_then(|lease| lease.frame.lock_gate());
     for lease in leases {
         let mut access = lease.lock()?;
         if lease.acquired.load(Ordering::Acquire) {
@@ -1236,8 +1257,11 @@ fn flush_leases(leases: &[Arc<VulkanImportLease>]) -> Result<(), BridgeError> {
         // renderer's next submission, which samples this frame; the layouts stay those the
         // acquire recorded.
         lease.stage_submission_signal(unsafe { access.frame.access_mut() })?;
+        drop(access);
+        #[cfg(test)]
+        inject::acquired();
     }
-    Ok(())
+    Ok(gate)
 }
 
 // SAFETY: shared state is behind locks. The ticket's Vulkan objects are used only through
@@ -1298,10 +1322,14 @@ impl VulkanImportLease {
     /// Acquires every queued import of this context, one native submission per frame under that
     /// frame's lock, and stages the signals of the sampling wgpu submission.
     ///
+    /// No decoder of the device submits until the returned guard drops. Keep it until the sampling
+    /// submission is made, since a transfer that waits for a staged signal would stop the queue the
+    /// signal comes from.
+    ///
     /// # Errors
     /// Returns an error if a frame cannot be locked, its acquire fails, or its signals cannot be
     /// staged. Imports not yet acquired can be queued again for a retry.
-    pub fn flush_submission(&self) -> Result<(), BridgeError> {
+    pub fn flush_submission(&self) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
         self.batch.flush()
     }
 
@@ -2549,6 +2577,10 @@ pub fn shared_device_index() -> Result<usize, SharedVulkanError> {
 #[cfg(test)]
 #[path = "vulkan_failure_tests.rs"]
 mod failure_tests;
+
+#[cfg(test)]
+#[path = "vulkan_gate_tests.rs"]
+mod gate_tests;
 
 #[cfg(test)]
 #[path = "vulkan_tests.rs"]

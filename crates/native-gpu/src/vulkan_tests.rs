@@ -381,7 +381,7 @@ fn decode_probe_timeout_child() {
         data.height = 64;
         data.initial_pool_size = 0;
     }
-    alpha2_ffmpeg_bridge::vulkan_frames_add_usage(
+    alpha2_ffmpeg_bridge::vulkan_frames_configure(
         &mut frames,
         alpha2_ffmpeg_bridge::VULKAN_ENCODE_INPUT_USAGE,
     )
@@ -497,19 +497,19 @@ fn creates_one_device_for_wgpu_and_ffmpeg() {
 }
 
 #[test]
-fn vulkan_frames_add_usage_refuses_a_frames_context_of_another_device_type() {
-    use alpha2_ffmpeg_bridge::{vulkan_frames_add_usage, vulkan_frames_usage};
+fn vulkan_frames_configure_refuses_a_frames_context_of_another_device_type() {
+    use alpha2_ffmpeg_bridge::{vulkan_frames_configure, vulkan_frames_usage};
     use rsmpeg::ffi;
     let device = rsmpeg::avutil::AVHWDeviceContext::alloc(ffi::AV_HWDEVICE_TYPE_VULKAN);
     let mut frames = device.hwframe_ctx_alloc();
-    vulkan_frames_add_usage(&mut frames, 0x1).expect("a Vulkan frames context");
+    vulkan_frames_configure(&mut frames, 0x1).expect("a Vulkan frames context");
     assert_eq!(vulkan_frames_usage(&frames) & 0x1, 0x1);
     // The pinned SDK has only Vulkan, so relabel the device type (all the check reads) and
     // restore it before the context is freed.
     let device_context = frames.data().device_ctx;
     // SAFETY: the frames context holds a reference to its live device.
     unsafe { (*device_context).type_ = ffi::AV_HWDEVICE_TYPE_CUDA };
-    let refused = vulkan_frames_add_usage(&mut frames, 0x2);
+    let refused = vulkan_frames_configure(&mut frames, 0x2);
     let usage = vulkan_frames_usage(&frames);
     // SAFETY: as above.
     unsafe { (*device_context).type_ = ffi::AV_HWDEVICE_TYPE_VULKAN };

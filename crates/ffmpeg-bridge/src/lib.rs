@@ -55,9 +55,10 @@ pub use scale::PackedScaler;
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
 pub use vulkan::{
     MAX_VULKAN_PLANES, VULKAN_ENCODE_INPUT_USAGE, VulkanDeviceInfo, VulkanEncodeFrameAccess,
-    VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameDescriptor, VulkanFrameInfo,
-    VulkanFrameLease, VulkanQueueGuard, VulkanQueueLock, create_vulkan_device_context,
-    vulkan_frame_info, vulkan_frames_add_usage, vulkan_frames_usage, vulkan_get_format_callback,
+    VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameDescriptor, VulkanFrameGateGuard,
+    VulkanFrameInfo, VulkanFrameLease, VulkanQueueGuard, VulkanQueueLock,
+    create_vulkan_device_context, vulkan_frame_info, vulkan_frames_configure, vulkan_frames_usage,
+    vulkan_get_format_callback,
 };
 
 #[cfg(test)]

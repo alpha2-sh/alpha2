@@ -172,6 +172,7 @@ impl RenderEncoder {
             errors: self.errors,
             scope: self.scope,
             frame: self.frame,
+            held: crate::yuv::SourceHolds::default(),
         }
     }
 
@@ -319,6 +320,13 @@ pub(crate) struct RenderCommands {
     errors: crate::gpu_errors::FrameErrorScope,
     scope: crate::retire::EncodeScope,
     frame: FrameGuard,
+    held: crate::yuv::SourceHolds,
+}
+
+impl RenderCommands {
+    pub(crate) fn holding(self, held: crate::yuv::SourceHolds) -> Self {
+        Self { held, ..self }
+    }
 }
 
 /// Classifies a loss by the submission times of its renderer.
@@ -798,6 +806,7 @@ impl Renderer {
         let mut scopes = Vec::new();
         let mut frames = Vec::new();
         let mut planners = Vec::new();
+        let mut held = Vec::new();
         for commands in commands {
             command_buffers.extend(
                 commands
@@ -820,11 +829,13 @@ impl Renderer {
             errors.push(commands.errors);
             scopes.push(commands.scope);
             frames.push(commands.frame);
+            held.push(commands.held);
         }
         let watch_previous = planners
             .iter()
             .any(|planner| planner.is_frame() && planner.is_planned());
         let submitted = self.submit_buffers(command_buffers, measure, watch_previous);
+        drop(held);
         self.note_frame_submissions(&planners, &submitted);
         let SubmittedBuffers {
             index,
