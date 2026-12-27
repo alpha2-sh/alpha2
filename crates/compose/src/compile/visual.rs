@@ -369,7 +369,6 @@ impl Context<'_> {
         start: i64,
         len: i64,
     ) -> Result<LayoutNode, ComposeError> {
-        let (width, height) = self.canvas_px();
         let frame = self.rate.frame_start(1).map_or(1, MediaTime::ticks).max(1);
         let count = counter.count.unwrap_or(len - frame).clamp(1, len.max(1));
         let ease = |progress: f64| counter.easing.apply(progress);
@@ -421,7 +420,7 @@ impl Context<'_> {
             f if f > 0.75 => "end",
             _ => "center",
         };
-        let pixels = |value: f32| format!("{}px", value.max(0.0));
+        let [top, right, bottom, left] = rect.margins(self.canvas_px(), &visual.head.path)?;
         let mut leaf = serde_json::json!({
             "text": text,
             "font_size": constant(counter.font_px / self.short_side()),
@@ -438,13 +437,7 @@ impl Context<'_> {
             leaf["shadows"] = serde_json::json!(counter.shadows);
         }
         let root = serde_json::json!({
-            "padding": constant(format!(
-                "{} {} {} {}",
-                pixels(rect.y),
-                pixels(width - rect.x - rect.width),
-                pixels(height - rect.y - rect.height),
-                pixels(rect.x),
-            )),
+            "padding": constant(format!("{top}px {right}px {bottom}px {left}px")),
             "justify_content": place(x),
             "align_items": place(y),
             "children": [leaf],

@@ -131,7 +131,7 @@ impl Context<'_> {
     ) -> Result<(), ComposeError> {
         let path = node.head.path.clone();
         let rect = slot.rect.inset(node.inset);
-        let (width, height) = self.canvas_px();
+        let [top, right, bottom, left] = rect.margins(self.canvas_px(), &path)?;
         let mut build = BoxBuild::default();
         let around = Around {
             boxes: vec![0],
@@ -141,13 +141,7 @@ impl Context<'_> {
         inner["flex_grow"] = json!(1);
         // The layout picture is the canvas; the root's padding puts the box in `rect`.
         let root = json!({
-            "padding": format!(
-                "{}px {}px {}px {}px",
-                rect.y,
-                width - rect.x - rect.width,
-                height - rect.y - rect.height,
-                rect.x
-            ),
+            "padding": format!("{top}px {right}px {bottom}px {left}px"),
             "children": [inner],
         });
         let mut root = root;

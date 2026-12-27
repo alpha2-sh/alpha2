@@ -81,7 +81,29 @@ impl Rect {
             height: (self.height - top - bottom).max(1.0),
         }
     }
+
+    fn margins(self, (width, height): (f32, f32), path: &str) -> Result<[f32; 4], ComposeError> {
+        let top_right_bottom_left = [
+            self.y,
+            width - self.x - self.width,
+            height - self.y - self.height,
+            self.x,
+        ];
+        let least = top_right_bottom_left.into_iter().fold(0.0, f32::min);
+        if least < -ROUNDED_PAST_CANVAS_PX {
+            return Err(ComposeError::new(
+                &format!("{path}.inset"),
+                format!(
+                    "its area reaches {} px past the canvas, and a layout is drawn inside it",
+                    -least
+                ),
+            ));
+        }
+        Ok(top_right_bottom_left.map(|side| side.max(0.0)))
+    }
 }
+
+const ROUNDED_PAST_CANVAS_PX: f32 = 0.5;
 
 /// How a clip shorter than the time it is given fills the rest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -4394,3 +4394,48 @@ fn a_music_bed_ducks_under_a_box_in_a_box_by_name() {
     let music = tracks(&compiled).last().expect("the music").clone();
     assert_eq!(music["audio"]["effects"][0]["type"], "ducker");
 }
+
+#[test]
+fn a_labelled_comparison_grid_compiles_at_every_gap() {
+    let compiles = |items: usize, gap: usize| {
+        let spec = json!({"body": {"type": "comparison_grid", "gap": gap,
+            "items": (0..items).map(|index| json!({
+                "path": format!("grid{}.mp4", index % 4 + 1), "label": format!("Item {index}"),
+            })).collect::<Vec<_>>()}});
+        compile_json(&spec.to_string(), &facts().to_string(), &[])
+            .map_err(|error| error.to_string())
+    };
+    let refused = |items: usize| {
+        (0..=40)
+            .filter_map(|gap| compiles(items, gap).err().map(|error| (gap, error)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(refused(4), [], "control: two columns");
+    let six = refused(6);
+    assert!(
+        six.is_empty(),
+        "3 columns on 1080p refuse the gaps {:?}: {}",
+        six.iter().map(|(gap, _)| gap).collect::<Vec<_>>(),
+        six[0].1
+    );
+}
+
+#[test]
+fn a_box_that_reaches_past_the_canvas_is_refused_at_its_inset() {
+    let nodes = |inset: i32| {
+        [
+            json!({"type": "box", "inset": inset, "background": "#112233"}),
+            json!({"type": "counter", "start": 0, "end": 10, "inset": inset}),
+        ]
+    };
+    for node in nodes(0) {
+        compile(&json!({"duration": 1, "body": node}));
+    }
+    for node in nodes(-50) {
+        let error = compile_error(&json!({"duration": 1, "body": node}));
+        assert!(
+            error.starts_with("spec.body.inset: its area reaches 50 px"),
+            "{error}"
+        );
+    }
+}
