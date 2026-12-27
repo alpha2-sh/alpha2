@@ -43,6 +43,14 @@ import type { MediaFile } from "./assets.js";
 const TICKS_PER_SECOND = 120_000;
 /** Failed frames in a row, each retried with a reopened decoder, before element seeks take over. */
 const MAX_DECODE_FAILURES = 3;
+const DECODER_REFUSALS: ReadonlySet<unknown> = new Set([
+  "DECODE_UNAVAILABLE",
+  "software_decode_unavailable",
+]);
+const MEDIA_REFUSALS: ReadonlySet<unknown> = new Set([
+  "media_changed",
+  "unreadable_media",
+]);
 const DEFAULT_MAX_IDLE_CURSORS = 4;
 const MAX_IDLE_CURSORS_PER_SOURCE = 2;
 const PREPARED_CURSORS = 4;
@@ -1065,15 +1073,6 @@ export class SourcePixels {
       if (known) known.frames += 1;
       return null;
     }
-    // A decoder that cannot open (unsupported codec) falls back for good.
-    let video;
-    try {
-      video = await this.#opened(decoder);
-    } catch (error) {
-      if (decoder.closed) throw error;
-      return this.#fallBack(decoder, error, true);
-    }
-    decoder.seconds = seconds;
     const request = {
       sourceId: asset.id,
       mediaTimeTicks: ticksOf(seconds),
@@ -1081,29 +1080,43 @@ export class SourcePixels {
       generation: 0,
       ...(following ? { following: true as const } : {}),
     };
-    const superseded = (): boolean => signal?.aborted === true;
-    let decoded;
+    const read = async (
+      nearest?: (frame: BrowserDecodedFrame) => void,
+    ): Promise<{
+      readonly video: MediabunnyVideoDecoder;
+      readonly decoded: BrowserDecodedFrame;
+    }> => {
+      const video = await this.#opened(decoder);
+      decoder.seconds = seconds;
+      return { video, decoded: await video.refill(request, signal, nearest) };
+    };
+    const givesUp = (error: unknown): boolean =>
+      decoder.closed ||
+      signal?.aborted === true ||
+      MEDIA_REFUSALS.has(errorCodeOf(error));
+    const cannotOpen = (error: unknown): boolean =>
+      decoder.video === null && DECODER_REFUSALS.has(errorCodeOf(error));
+    let answered;
     try {
-      decoded = await video.refill(request, signal, onNearest);
+      answered = await read(onNearest);
     } catch (failure) {
-      if (decoder.closed || superseded()) throw failure;
+      if (givesUp(failure)) throw failure;
+      if (cannotOpen(failure)) return this.#fallBack(decoder, failure, true);
       // Retry a failed read (stall, decoder error) once with a new decoder, which a stalled
       // decoder's surfaces do not hold up.
       this.#discardOpened(decoder);
       try {
-        video = await this.#opened(decoder);
-        decoded = await video.refill(request, signal);
+        answered = await read();
       } catch (error) {
-        if (decoder.closed || superseded()) throw error;
-        this.#discardOpened(decoder);
+        if (givesUp(error)) throw error;
         decoder.failures = (decoder.failures ?? 0) + 1;
-        return this.#fallBack(
-          decoder,
-          error,
-          decoder.failures >= MAX_DECODE_FAILURES,
-        );
+        const permanent =
+          cannotOpen(error) || decoder.failures >= MAX_DECODE_FAILURES;
+        this.#discardOpened(decoder);
+        return this.#fallBack(decoder, error, permanent);
       }
     }
+    const { video, decoded } = answered;
     decoder.failures = 0;
     if (video.softwareFallback && !decoder.reportedSoftware) {
       decoder.reportedSoftware = true;

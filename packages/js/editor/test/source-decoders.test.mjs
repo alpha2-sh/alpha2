@@ -174,7 +174,9 @@ test("a decoder that cannot open falls back for good at once", async (t) => {
   let opens = 0;
   MediabunnyVideoDecoder.open = async () => {
     opens += 1;
-    throw new Error("unsupported codec");
+    throw Object.assign(new Error("unsupported codec"), {
+      code: "DECODE_UNAVAILABLE",
+    });
   };
   t.after(() => {
     MediabunnyVideoDecoder.open = open;
@@ -196,6 +198,75 @@ test("a decoder that cannot open falls back for good at once", async (t) => {
       permanent: true,
     },
   ]);
+});
+
+test("a file whose first read failed is opened again by a later frame", async (t) => {
+  const opened = fakeDecoders(t);
+  const open = MediabunnyVideoDecoder.open;
+  let opens = 0;
+  MediabunnyVideoDecoder.open = async (...args) => {
+    opens += 1;
+    if (opens === 1) throw new Error("https://media.test/s.mp4 answered 503");
+    return open(...args);
+  };
+  const pixels = sourcePixels(null);
+  const asset = { id: "s", kind: "video", file: { name: "s.mp4" } };
+  const answers = [];
+  for (const seconds of [0, 1 / 30, 2 / 30])
+    answers.push(
+      await frame(pixels, asset, seconds, { sourceId: "s" }).then(
+        ({ kind }) => kind,
+        (error) => error.code,
+      ),
+    );
+  assert.equal(answers.at(-1), "video-frame", JSON.stringify(answers));
+  assert.equal(opens, 2);
+  assert.equal(opened.length, 1);
+  assert.ok(
+    pixels.decodeFallbacks.every(({ permanent }) => !permanent),
+    JSON.stringify(pixels.decodeFallbacks),
+  );
+});
+
+test("a file that cannot be opened for three frames in a row falls back for good", async (t) => {
+  const open = MediabunnyVideoDecoder.open;
+  let opens = 0;
+  MediabunnyVideoDecoder.open = async () => {
+    opens += 1;
+    throw new Error("the container is damaged");
+  };
+  t.after(() => {
+    MediabunnyVideoDecoder.open = open;
+  });
+  const pixels = sourcePixels(null);
+  const asset = video("s");
+  for (let index = 0; index < 4; index += 1)
+    await assert.rejects(
+      frame(pixels, asset, index / 30, { sourceId: "s" }),
+      /No worker decoder/,
+    );
+  assert.equal(opens, 6, "each of three frames opens the file twice");
+  assert.equal(pixels.decodeFallbacks[0].permanent, true);
+});
+
+test("a file that is no longer the imported one fails its read, without an element seek", async (t) => {
+  let failure = Object.assign(new Error("changed"), { code: "media_changed" });
+  const opened = fakeDecoders(t, () => {
+    if (failure) throw failure;
+    return {};
+  });
+  const pixels = sourcePixels(null);
+  const asset = video("s");
+  await assert.rejects(frame(pixels, asset, 0, { sourceId: "s" }), {
+    code: "media_changed",
+  });
+  assert.equal(opened.length, 1, "a changed file is not read again");
+  assert.deepEqual(pixels.decodeFallbacks, []);
+  failure = null;
+  assert.equal(
+    (await frame(pixels, asset, 0, { sourceId: "s" })).kind,
+    "video-frame",
+  );
 });
 
 test("a frame asked for with the one after it carries that frame, or none where the source ends", async (t) => {

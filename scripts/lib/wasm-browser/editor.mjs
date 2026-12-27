@@ -1018,6 +1018,88 @@ report({ ok: backend === "worker" && idle[0].held <= 45 && idle.at(-1).held === 
 `;
 }
 
+const heldClip = `
+const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
+const longBytes = await (async () => {
+  const input = new Input({ source: new BlobSource(await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob()), formats: ALL_FORMATS });
+  const track = await input.getPrimaryVideoTrack();
+  if (!track) throw new Error("the corpus file has no video");
+  const packets = [];
+  for await (const packet of new EncodedPacketSink(track).packets()) packets.push(packet);
+  const decoderConfig = await track.getDecoderConfig();
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+  const source = new EncodedVideoPacketSource("avc");
+  output.addVideoTrack(source, { frameRate: 30 });
+  await output.start();
+  let sequence = 0;
+  for (let loop = 0; loop < 260; loop += 1)
+    for (const packet of packets) {
+      const copy = new EncodedPacket(packet.data, packet.type, packet.timestamp + loop * 2, packet.duration, sequence);
+      await source.add(copy, sequence === 0 && decoderConfig ? { decoderConfig } : undefined);
+      sequence += 1;
+    }
+  await output.finalize();
+  input.dispose();
+  return /** @type {ArrayBuffer} */ (output.target.buffer);
+})();
+const heldClip = async () => {
+  const url = "/__held/" + crypto.randomUUID() + ".mp4";
+  await fetch(url, { method: "PUT", body: longBytes });
+  return url;
+};
+const place = (editor, id) => {
+  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: id, timeline_range: { start: 0, end: 120000 },
+      source_range: { start: 200 * 120000, end: 201 * 120000 } }] } });
+  if (placed.ok === false) throw placed.error;
+};
+`;
+
+export function editorOpenAfterFailedRead() {
+  return `${prelude}${workerPreview}${heldClip}
+const preview = async (failures) => {
+  const url = await heldClip();
+  const editor = createEditor();
+  /** @type {string[]} */
+  const reported = [];
+  const bridge = createBrowserBridge({ editor, runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker }, audio: false,
+    onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message) });
+  const { assetIds: [id] } = await bridge.importFiles([{ url, name: "clip.mp4" }]);
+  place(editor, id);
+  if (failures > 0) await fetch(url + "?fail=" + failures, { method: "POST" });
+  await bridge.bindPreview(document.createElement("canvas"));
+  const shown = [];
+  for (const frame of [0, 1, 2]) shown.push(await bridge.seek(frame * 4000).then(Boolean, (error) => String(error?.code ?? error)));
+  const backend = bridge.previewBackend;
+  await bridge.dispose();
+  return { backend, shown, reported };
+};
+const exported = async (failures, waveforms) => {
+  const url = await heldClip();
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker }, audio: false, waveforms });
+  await bridge.bindPreview(document.createElement("canvas"));
+  const { assetIds: [id] } = await bridge.importFiles([{ url, name: "clip.mp4" }]);
+  place(editor, id);
+  await bridge.seek(0);
+  await bridge.conform("export_original");
+  if (failures > 0) await fetch(url + "?fail=" + failures, { method: "POST" });
+  const artifact = await bridge.startExport({ output: { kind: "memory" } }).result;
+  const { frames, decodeFallbacks } = /** @type {any} */ (artifact.report);
+  await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
+  await bridge.dispose();
+  return { frames, decodeFallbacks };
+};
+const previews = { none: await preview(0), one: await preview(1) };
+const exports = { none: await exported(0, false), one: await exported(1, false), cachedHeader: await exported(1, true) };
+report({
+  ok: previews.one.backend === "worker" && previews.one.reported.length === 0 && previews.one.shown.every((shown) => shown === true)
+    && exports.one.decodeFallbacks.length === 0 && exports.one.frames === exports.none.frames,
+  previews, exports,
+});
+`;
+}
+
 export function editorRangeCacheAndCancel() {
   return `${prelude}${workerPreview}
 const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
