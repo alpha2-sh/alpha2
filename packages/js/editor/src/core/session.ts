@@ -1,7 +1,12 @@
 import type { Project } from "alpha2/project";
 import type { AppliedEdit, EditReport, EditRequest } from "alpha2/apply-edit";
 import type { ExtractResult } from "alpha2/extractor";
-import { shiftClip, shiftTransition, withClipIds } from "alpha2/edit";
+import {
+  shiftClip,
+  shiftTransition,
+  withClipIds,
+  withTransitionClipIds,
+} from "alpha2/edit";
 import { compositionTree } from "./compositions.js";
 import {
   compileEditorDocument,
@@ -504,8 +509,8 @@ export class EditorSession {
    * Inserts the clipboard's clips on their original tracks as one undo step, the earliest at tick
    * `at` and the rest at their offsets from it. New clip ids come from `idFactory`, called once per
    * clip in the order copied. A clip copied together with its matte is matted by the pasted matte,
-   * and a pasted clip's bindings that read through itself read through its new id (`withClipIds`).
-   * With nothing copied it returns the document unchanged.
+   * and bindings that read through a copied clip read through the pasted one (`withClipIds`). With
+   * nothing copied it returns the document unchanged.
    */
   paste(
     at: number,
@@ -529,11 +534,10 @@ export class EditorSession {
       })),
       transitions: transitions.map(({ trackId, transition }) => ({
         trackId,
-        transition: {
-          ...shiftTransition(transition, delta),
-          from_clip: newIds.get(transition.from_clip)!,
-          to_clip: newIds.get(transition.to_clip)!,
-        },
+        transition: shiftTransition(
+          withTransitionClipIds(transition, newIds),
+          delta,
+        ),
       })),
       ...(graphs ? { graphs } : {}),
     });

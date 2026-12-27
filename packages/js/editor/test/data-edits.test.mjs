@@ -473,7 +473,7 @@ test("a ripple that opens time keeps every moment outside the opening", () => {
   assert.deepEqual(data.get("face"), dataSets()[5]);
 });
 
-test("paste points a clip's bindings through itself at its new id", () => {
+test("paste points bindings through a copied clip at the pasted clip", () => {
   const session = createEditor({ document: createDocument(project()) });
   assert.ok(
     session.dispatch({
@@ -499,7 +499,17 @@ test("paste points a clip's bindings through itself at its new id", () => {
   assert.deepEqual(clips.get("copy1").clip.visual.position.via, {
     clip: "copy1",
   });
-  assert.deepEqual(clips.get("copy2").clip.visual.position.via, { clip: "c" });
+  assert.deepEqual(clips.get("copy2").clip.visual.position.via, {
+    clip: "copy1",
+  });
+
+  session.copy(["z"]);
+  const alone = session.paste(at(400), () => "copy3");
+  assert.ok(alone.ok, alone.error?.message);
+  assert.deepEqual(
+    session.query().clips.get("copy3").clip.visual.position.via,
+    { clip: "c" },
+  );
 });
 
 test("hiding the track of a clip a binding reads through keeps the binding valid", () => {

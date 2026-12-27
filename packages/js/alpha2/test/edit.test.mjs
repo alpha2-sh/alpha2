@@ -131,6 +131,46 @@ test("edits in deferValidation leave the check of their result to the caller", (
   assert.equal(move(fixture.project, "C", 200_000).ok, false);
 });
 
+test("clips and transitions pasted together are renamed together", () => {
+  const range = { start: 0, end: 10 };
+  const through = (clip) => ({
+    mode: "data",
+    data: "d",
+    channel: "c",
+    via: { clip },
+  });
+  const ids = new Map([
+    ["a", "a2"],
+    ["b", "b2"],
+  ]);
+  const clip = {
+    id: "a",
+    source_id: "s",
+    timeline_range: range,
+    source_range: range,
+    matte: { source: "b", mode: "luma" },
+    visual: { opacity: through("b"), position: through("other") },
+  };
+  const renamed = edit.withClipIds(clip, ids);
+  assert.equal(renamed.id, "a2");
+  assert.deepEqual(renamed.matte, { source: "b2", mode: "luma" });
+  assert.deepEqual(renamed.visual, {
+    opacity: through("b2"),
+    position: through("other"),
+  });
+  const transition = {
+    from_clip: "a",
+    to_clip: "c",
+    timeline_range: range,
+    effect: { id: "x", version: 1, params: { p: through("b") } },
+  };
+  assert.deepEqual(edit.withTransitionClipIds(transition, ids), {
+    ...transition,
+    from_clip: "a2",
+    effect: { ...transition.effect, params: { p: through("b2") } },
+  });
+});
+
 const solid = {
   type: "solid",
   color: { red: 1, green: 0, blue: 0, alpha: 1 },

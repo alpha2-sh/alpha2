@@ -1589,9 +1589,8 @@ export function withClipId(clip: Clip, id: string): Clip {
 }
 
 /**
- * Gives `clip` the id `ids` holds for its own, for clips pasted together. When `ids` holds its
- * matte's too, it is matted by that clip. Its bindings that read through itself read through its new
- * id, and those through other clips stay.
+ * Gives `clip` the id `ids` holds for its own, for clips pasted together. Its matte, and the clips
+ * its bindings read through, become those of `ids` when it holds them and stay otherwise.
  */
 export function withClipIds(
   clip: Clip,
@@ -1600,9 +1599,21 @@ export function withClipIds(
   const { matte } = clip;
   const source = matte ? ids.get(matte.source) : undefined;
   return {
-    ...renameVia(clip, (id) => (id === clip.id ? ids.get(id) : undefined)),
+    ...renameVia(clip, (id) => ids.get(id)),
     id: ids.get(clip.id) ?? clip.id,
     ...(matte && source !== undefined ? { matte: { ...matte, source } } : {}),
+  };
+}
+
+/** {@link withClipIds} for a transition: the clips it joins and those its bindings read through. */
+export function withTransitionClipIds(
+  transition: ClipTransition,
+  ids: ReadonlyMap<string, string>,
+): ClipTransition {
+  return {
+    ...renameVia(transition, (id) => ids.get(id)),
+    from_clip: ids.get(transition.from_clip) ?? transition.from_clip,
+    to_clip: ids.get(transition.to_clip) ?? transition.to_clip,
   };
 }
 
