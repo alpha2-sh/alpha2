@@ -516,7 +516,7 @@ Additional control and signal rules:
 
 - Missing `target` returns `INVALID_REQUEST`. `cancel`/`status` headers > 64 KiB wait in the normal queue and fail with `INVALID_REQUEST`. Responses wait behind any frame currently being written.
 - If queued request bytes exceed 256 MiB, arriving requests fail immediately with `RESOURCE_LIMIT` so control frames (`extract.ack`, `cancel`, `status`) stay responsive.
-- `SIGTERM`, `SIGINT`, `SIGHUP` (Windows console control events) cancel running work and exit with the signal's status (idle hosts exit immediately). Parent process exit cancels running work and exits with status `143`.
+- `SIGTERM`, `SIGINT`, `SIGHUP` (Windows console control events) cancel running work and exit with the signal's status. An idle host first sends `draining` with reason `terminating`, waiting at most 1 second for a client that does not read, then exits. Parent process exit cancels running work and exits with status `143`.
 - Forced exit bounds: stall limit + 5 seconds (45 s default) after a signal, or 5 seconds after parent exit (leaving partial files behind). Stdin EOF cancels extractions waiting on `extract.ack`. A second signal of the same kind (or `SIGKILL`) exits immediately with no response and leaves partial files.
 
 ## Errors

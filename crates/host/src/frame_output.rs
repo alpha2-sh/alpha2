@@ -1,10 +1,10 @@
 //! The thread that owns what `serve` writes, and the watch on a client that stops reading.
 
 use std::io::{Error, Result, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 
 use alpha2_host_protocol::host_frames::Attachment;
 
@@ -57,7 +57,6 @@ struct QueuedFrame {
 struct WatchedOutput {
     output: Mutex<Output>,
     heartbeat: Arc<WorkerHeartbeat>,
-    unwritten_frames: AtomicUsize,
     abandoned: AtomicBool,
 }
 
@@ -65,12 +64,26 @@ const WRITE_PIECE_BYTES: usize = 64 * 1024;
 
 impl WatchedOutput {
     fn write(&self, frame: Frame) -> Result<()> {
-        let mut output = self.output.lock().unwrap_or_else(PoisonError::into_inner);
-        let work = self.heartbeat.begin_work();
-        let written = self.write_parts(&mut output, frame);
-        drop(work);
-        self.unwritten_frames.fetch_sub(1, Ordering::AcqRel);
-        written
+        let output = self.output.lock().unwrap_or_else(PoisonError::into_inner);
+        self.write_to(output, frame)
+    }
+
+    fn write_to(&self, mut output: MutexGuard<'_, Output>, frame: Frame) -> Result<()> {
+        let _work = self.heartbeat.begin_work();
+        self.write_parts(&mut output, frame)
+    }
+
+    fn write_before(&self, frame: Frame, deadline: Instant) -> Option<Result<()>> {
+        loop {
+            match self.output.try_lock() {
+                Ok(output) => return Some(self.write_to(output, frame)),
+                Err(TryLockError::Poisoned(output)) => {
+                    return Some(self.write_to(output.into_inner(), frame));
+                }
+                Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return None,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(FREE_OUTPUT_POLL),
+            }
+        }
     }
 
     fn write_parts(&self, output: &mut Output, frame: Frame) -> Result<()> {
@@ -102,6 +115,19 @@ pub(crate) struct FrameOutput {
 }
 
 const ABANDONED_POLL: Duration = Duration::from_millis(100);
+const FREE_OUTPUT_POLL: Duration = Duration::from_millis(5);
+
+fn queue(frames: &Sender<QueuedFrame>, frame: Frame) -> Result<Receiver<Result<()>>> {
+    let (written, outcome) = std::sync::mpsc::sync_channel(1);
+    frames
+        .send(QueuedFrame { frame, written })
+        .map_err(|_| output_ended())?;
+    Ok(outcome)
+}
+
+fn output_ended() -> Error {
+    Error::other("the thread that writes the output ended")
+}
 
 impl FrameOutput {
     pub(crate) fn new(output: Output) -> Self {
@@ -121,7 +147,6 @@ impl FrameOutput {
             watched: Arc::new(WatchedOutput {
                 output: Mutex::new(output),
                 heartbeat: Arc::default(),
-                unwritten_frames: AtomicUsize::new(0),
                 abandoned: AtomicBool::new(false),
             }),
             frames: None,
@@ -129,37 +154,35 @@ impl FrameOutput {
     }
 
     pub(crate) fn write(&self, frame: Frame) -> Result<()> {
-        self.watched.unwritten_frames.fetch_add(1, Ordering::AcqRel);
-        self.write_counted(frame)
-    }
-
-    pub(crate) fn try_write(&self, frame: Frame) -> Option<Result<()>> {
-        self.watched
-            .unwritten_frames
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .ok()?;
-        Some(self.write_counted(frame))
-    }
-
-    fn write_counted(&self, frame: Frame) -> Result<()> {
         let _idle = crate::heartbeat::request_idle();
         let Some(frames) = &self.frames else {
             return self.watched.write(frame);
         };
-        let (written, outcome) = std::sync::mpsc::sync_channel(1);
-        let ended = || Error::other("the thread that writes the output ended");
-        frames
-            .send(QueuedFrame { frame, written })
-            .map_err(|_| ended())?;
+        let outcome = queue(frames, frame)?;
         loop {
             match outcome.recv_timeout(ABANDONED_POLL) {
                 Ok(written) => return written,
-                Err(RecvTimeoutError::Disconnected) => return Err(ended()),
+                Err(RecvTimeoutError::Disconnected) => return Err(output_ended()),
                 Err(RecvTimeoutError::Timeout) if self.is_abandoned() => {
                     return Err(Error::other("the client stopped reading the output"));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
+        }
+    }
+
+    pub(crate) fn write_within(&self, frame: Frame, limit: Duration) -> Option<Result<()>> {
+        let Some(frames) = &self.frames else {
+            return self.watched.write_before(frame, Instant::now() + limit);
+        };
+        let outcome = match queue(frames, frame) {
+            Ok(outcome) => outcome,
+            Err(error) => return Some(Err(error)),
+        };
+        match outcome.recv_timeout(limit) {
+            Ok(written) => Some(written),
+            Err(RecvTimeoutError::Disconnected) => Some(Err(output_ended())),
+            Err(RecvTimeoutError::Timeout) => None,
         }
     }
 
@@ -232,11 +255,51 @@ mod tests {
                 "{lengths:?}"
             );
             assert!(bytes.iter().eq(&whole), "the frame changed on its way");
-            let (second, _) = frame();
+        }
+    }
+
+    struct Slow {
+        recorded: Recorded,
+        entered: std::sync::mpsc::Sender<()>,
+    }
+
+    impl Write for Slow {
+        fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+            let _ = self.entered.send(());
+            std::thread::sleep(Duration::from_millis(500));
+            self.recorded.write(bytes)
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn short_frame(head: &[u8]) -> Frame {
+        Frame {
+            head: head.to_vec(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_frame_with_a_limit_waits_for_the_frame_on_its_way() {
+        for start in [FrameOutput::new, FrameOutput::without_thread] {
+            let recorded = Recorded::default();
+            let (entered, entries) = std::sync::mpsc::channel();
+            let output = Arc::new(start(Box::new(Slow {
+                recorded: recorded.clone(),
+                entered,
+            })));
+            let earlier = Arc::clone(&output);
+            let earlier = std::thread::spawn(move || earlier.write(short_frame(b"first")));
+            entries.recv().expect("the first frame is on its way");
             output
-                .try_write(second)
-                .expect("nothing else is on its way")
+                .write_within(short_frame(b"second"), Duration::from_secs(30))
+                .expect("the output became free within the limit")
                 .expect("write");
+            earlier.join().expect("join").expect("write");
+            assert_eq!(recorded.0.lock().expect("recorded").bytes, b"firstsecond");
         }
     }
 
@@ -267,7 +330,7 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(output.try_write(frame().0).is_none());
+        assert!(output.write_within(frame().0, limit).is_none());
         output.abandon();
         for caller in callers {
             let refused = caller.join().expect("caller").expect_err("nobody reads");

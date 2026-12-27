@@ -515,8 +515,10 @@ pub(crate) fn served() -> Option<&'static (Arc<Lifecycle>, Arc<Responder>)> {
     ANNOUNCED.get()
 }
 
-/// Writes the `terminating` state message, when `serve` installed one and no other thread holds
-/// the output. Nothing may depend on it: the client may have closed the pipe or stopped reading.
+const LAST_STATE_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes the `terminating` state message, when `serve` installed one. Nothing may depend on it:
+/// the client may have closed the pipe or stopped reading.
 pub(crate) fn announce_termination() {
     if let Some((lifecycle, out)) = ANNOUNCED.get() {
         {
@@ -526,7 +528,7 @@ pub(crate) fn announce_termination() {
             }
             life.draining = Some((DrainReason::Terminating, Instant::now()));
         }
-        let _ = out.try_send(&lifecycle.state_message());
+        let _ = out.send_within(&lifecycle.state_message(), LAST_STATE_WAIT);
     }
 }
 
