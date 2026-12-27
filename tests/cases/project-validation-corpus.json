@@ -57250,7 +57250,8 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "the project master bus is invalid"
+      "the project master bus is invalid",
+      "project audio effects hold 240002 ms of delay at tick 0; the maximum at once is 120000 ms"
     ],
     "error": "the project master bus is invalid",
     "project": {
