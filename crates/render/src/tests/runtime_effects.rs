@@ -408,6 +408,7 @@ fn registered_transition_executes_with_two_inputs() {
         params: Vec::new(),
             resources: Vec::new(),
         wgsl_body: "fn transition(uv: vec2f) -> vec4f { return mix(from_color(uv), to_color(uv), progress()); }".into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()), description: None,
     };
@@ -619,6 +620,7 @@ fn effect_with_float_params(id: &str, count: usize) -> EffectDef {
         resources: Vec::new(),
         wgsl_body: "fn effect(_uv: vec2f, src: vec4f) -> vec4f { return src + vec4f(params.p0); }"
             .into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: None,
         description: None,
@@ -709,6 +711,7 @@ fn a_generator_that_declares_a_resource_draws_with_the_resource_it_is_given() {
         }],
         wgsl_body: "fn generate(uv: vec2f) -> vec4f { return vec4f(sample_grade(vec3f(0.2, 0.4, 0.8)), 1.0); }"
             .into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: None, description: None,
     }))
@@ -794,6 +797,7 @@ fn effect_with_inputs(id: &str, inputs: &[&str], wgsl_body: &str) -> EffectDef {
         params: Vec::new(),
         resources: Vec::new(),
         wgsl_body: wgsl_body.into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: None,
         description: None,
@@ -1008,6 +1012,7 @@ fn the_built_ins_leave_the_host_its_whole_share_of_the_registry() {
         params: Vec::new(),
         resources: Vec::new(),
         wgsl_body: "fn effect(_uv: vec2f, src: vec4f) -> vec4f { return src; }".into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: None,
         description: None,

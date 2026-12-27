@@ -444,6 +444,7 @@ fn calibration_definition() -> crate::EffectDef {
         params: Vec::new(),
         resources: Vec::new(),
         wgsl_body: CALIBRATION_BODY.into(),
+        time_scale: None,
         tier_min: alpha2_gpu::CapabilityTier::TierB,
         license: None,
         description: None,

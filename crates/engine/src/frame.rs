@@ -1784,6 +1784,7 @@ fn generator_effect_node<'a>(
     let runtime = effect_runtime(
         renderer,
         &id,
+        &params,
         EffectRuntime {
             time: picture_time,
             ..runtime
@@ -1964,7 +1965,7 @@ fn step_node<'a>(
             let id = project_effect_id(renderer, &effect.id, effect.version)?;
             let active = ActiveEffect::new(effect, time, context);
             let params = effect_params(renderer, &id, active);
-            let runtime = effect_runtime(renderer, &id, runtime);
+            let runtime = effect_runtime(renderer, &id, &params, runtime);
             let mut named = EffectInputs::new();
             for (name, step) in inputs {
                 named.insert(name.as_str(), input(*step)?);
@@ -1990,7 +1991,7 @@ fn step_node<'a>(
             let params = effect_params(renderer, &id, active);
             let runtime = EffectRuntime {
                 progress: sample_scalar(progress, time, &context).clamp(0.0, 1.0),
-                ..effect_runtime(renderer, &id, runtime)
+                ..effect_runtime(renderer, &id, &params, runtime)
             };
             graph.add_transition_with_resources(
                 id,
@@ -2215,14 +2216,13 @@ fn alone(graph: &mut RenderGraph<'_>, layer: GraphLayer) -> Result<RenderNodeId,
         .map_err(GraphError::into_render_error)
 }
 
-/// Drops the frame time from `runtime` when `effect` cannot read it
-/// ([`Renderer::effect_reads_time`]), so its cache key holds across frames.
 fn effect_runtime(
     renderer: &dyn EffectCatalog,
     effect: &EffectId,
+    params: &EffectParams<'_>,
     runtime: EffectRuntime,
 ) -> EffectRuntime {
-    if renderer.effect_reads_time(effect) {
+    if renderer.effect_moves(effect, params) {
         runtime
     } else {
         EffectRuntime {
@@ -2378,7 +2378,7 @@ fn compile_frame_input<'a>(
                 let params = effect_params(renderer, &id, transition.effect);
                 let runtime = EffectRuntime {
                     progress: transition.progress,
-                    ..effect_runtime(renderer, &id, runtime)
+                    ..effect_runtime(renderer, &id, &params, runtime)
                 };
                 compiled[current] = Some(
                     graph

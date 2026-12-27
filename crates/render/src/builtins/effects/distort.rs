@@ -172,6 +172,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                 ),
             ],
         )
+        .with_time_scale("speed")
         .describe(
             "Bends the picture with a wave travelling in one direction, shifting pixels across \
              it; the wave is a sine unless `wave` names another shape. Reads the time: the wave \
@@ -203,6 +204,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                 edge(1),
             ],
         )
+        .with_time_scale("speed")
         .describe(
             "Sends circular ripples out of a centre, pushing pixels toward and away from it, \
              fading with distance. Reads the time: the rings move when `speed` is not 0.",
@@ -347,6 +349,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                 edge(1),
             ],
         )
+        .with_time_scale("evolution")
         .describe(
             "Warps the picture with fractal noise, moving each pixel by its own random offset, \
              like heat haze. Reads the time: the noise drifts when `evolution` is not 0.",

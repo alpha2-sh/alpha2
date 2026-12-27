@@ -124,6 +124,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                     .describe("Picks a different random pattern; rounded to a whole number."),
             ],
         )
+        .with_time_scale("speed")
         .describe(
             "Makes random horizontal rows of the picture jump sideways with their red and blue \
              channels split apart, changing pattern over time like a damaged digital signal.",
@@ -258,6 +259,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                     .describe("Picks a different drift path; rounded to a whole number."),
             ],
         )
+        .with_time_scale("speed")
         .describe(
             "Screens two soft blobs of colored light over the picture that drift slowly over \
              time, like light leaking into a film camera. Alpha is kept, so transparent pixels \
@@ -415,6 +417,7 @@ fn vhs_definition() -> EffectDef {
                 .describe("Picks a different random pattern; rounded to a whole number."),
         ],
     )
+    .with_time_scale("speed")
     .describe(
         "Makes the picture look like worn video tape: wobbling rows, a rolling tracking band \
          that tears rows, color bleeding to the right and flickering grain, all moving over \

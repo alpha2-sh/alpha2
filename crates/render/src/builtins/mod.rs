@@ -208,6 +208,7 @@ pub fn chroma_key_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(CHROMA_KEY_BODY),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: Some(
@@ -236,6 +237,7 @@ pub fn gaussian_blur_definition() -> EffectDef {
         )],
         resources: Vec::new(),
         wgsl_body: effect_body(EXPANDED_EFFECT),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: Some(
@@ -262,6 +264,7 @@ pub(crate) fn gaussian_blur_pass_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(GAUSSIAN_BLUR),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -303,6 +306,7 @@ pub fn glow_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(EXPANDED_EFFECT),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: Some(
@@ -341,6 +345,7 @@ fn glow_combine_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(GLOW_COMBINE),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -359,6 +364,7 @@ fn unsharp_combine_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(UNSHARP_COMBINE),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -386,6 +392,7 @@ fn focus_combine_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(FOCUS_COMBINE),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -416,6 +423,7 @@ fn shadow_combine_definition() -> EffectDef {
         params: vec![boolean("shadow_only", false)],
         resources: Vec::new(),
         wgsl_body: effect_body(SHADOW_COMBINE),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -439,6 +447,7 @@ pub fn lut_3d_definition() -> EffectDef {
             kind: EffectResourceKind::Lut3d,
         }],
         wgsl_body: effect_body(LUT_3D_BODY),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: Some(
@@ -543,6 +552,11 @@ impl EffectDef {
         self.description = Some(text.into());
         self
     }
+
+    pub(crate) fn with_time_scale(mut self, param: &str) -> Self {
+        self.time_scale = Some(param.into());
+        self
+    }
 }
 
 impl ParamSpec {
@@ -566,6 +580,7 @@ pub(crate) fn simple_effect(name: &str, body: &str, params: Vec<ParamSpec>) -> E
         params,
         resources: Vec::new(),
         wgsl_body: effect_body(body),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -588,6 +603,7 @@ pub(crate) fn transition(
         params,
         resources: Vec::new(),
         wgsl_body: format!("{TRANSITION_HELPERS}\n{GL_TRANSITION_ENTRY}\n{body}"),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(format!(
             "MIT; Author: {author}; Source: {GL_TRANSITIONS_BASE}{source}"
@@ -607,6 +623,7 @@ pub(crate) fn original_transition(name: &str, body: &str, params: Vec<ParamSpec>
         params,
         resources: Vec::new(),
         wgsl_body: format!("{TRANSITION_HELPERS}\n{body}"),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
