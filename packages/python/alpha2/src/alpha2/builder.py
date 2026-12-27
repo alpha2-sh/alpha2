@@ -13,6 +13,7 @@ The result is a plain ``dict`` in the shape of :class:`alpha2.types.Project`: ed
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
         Generator,
         Project,
         Rgb,
+        Shutter,
         SpeakerLabel,
         TextRun,
         TextStyle,
@@ -291,7 +293,9 @@ class ProjectBuilder:
     """Builds one project document. Nothing is checked until :meth:`build` validates the whole.
 
     ``frame_rate`` is frames per second or an exact rational ``(num, den)``, such as
-    ``(30000, 1001)``. ``ids`` makes generated ids (default :func:`sequential_ids`); explicit and
+    ``(30000, 1001)``. ``shutter`` is the part of each frame over which clips and transform nodes
+    marked ``motion_blur`` are averaged (default: 180 degrees centred on the frame time, 16
+    samples). ``ids`` makes generated ids (default :func:`sequential_ids`); explicit and
     generated ids mix freely.
     """
 
@@ -305,6 +309,7 @@ class ProjectBuilder:
         id: str = "project",
         sample_rate: int = 48_000,
         background: Rgb | None = None,
+        shutter: Shutter | None = None,
         ids: IdGenerator | None = None,
     ) -> None:
         num, den = frame_rate if isinstance(frame_rate, tuple) else (frame_rate, 1)
@@ -316,6 +321,8 @@ class ProjectBuilder:
         }
         if background is not None:
             self._settings["background"] = background
+        if shutter is not None:
+            self._settings["shutter"] = shutter
         self._id = id
         self._name = name
         self._ids = ids or sequential_ids()
@@ -410,7 +417,7 @@ class ProjectBuilder:
         problems = validate_project(project)
         if problems:
             raise _refusal(project, problems)
-        return cast("Project", project)
+        return cast("Project", copy.deepcopy(project))
 
     def _track(
         self, kind: Literal["video", "audio"], id: str | None, name: str | None
