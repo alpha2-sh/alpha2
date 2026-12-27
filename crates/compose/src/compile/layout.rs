@@ -18,9 +18,7 @@ use crate::lower::{
 
 use super::assemble::issue_text;
 use super::group::Graph;
-use super::motion::{
-    Opacity, Placement, Ramp, interpolation, map_animated, resolve_keys, windowed,
-};
+use super::motion::{Opacity, Placement, Ramp, interpolation, resolve_keys, windowed};
 use super::visual::{reveal_animator, shape_items_placed};
 use super::{Context, Hold, Lane, Lanes, Rect, Slot, constant, range};
 
@@ -729,9 +727,8 @@ impl Context<'_> {
                     .collect(),
             ),
         };
-        let travel = map_animated(
-            position,
-            |point: Vec2| json!({"x": format!("{}px", (point.x - 0.5) * width), "y": format!("{}px", (point.y - 0.5) * height)}),
+        let travel = position.map(
+            |point: &Vec2| json!({"x": format!("{}px", (point.x - 0.5) * width), "y": format!("{}px", (point.y - 0.5) * height)}),
         );
         if !matches!(&moved.position, AnimatedPoint::Constant { value } if *value == center) {
             node["translate"] = to_json(&travel);

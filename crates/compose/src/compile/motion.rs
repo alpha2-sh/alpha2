@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use alpha2_model::{
     Animated, AnimatedPoint, Easing, EllipseGeometry, Extrapolation, GradientStop, Interpolation,
-    Keyframe, Paint, PathGeometry, PolystarGeometry, RectangleGeometry, Rgba, ShapeGeometry,
-    Spread, Vec2, VisualProperties,
+    Keyframe, MAX_KEYFRAMES, Paint, PathGeometry, PolystarGeometry, RectangleGeometry, Rgba,
+    ShapeGeometry, Spread, Steps, Vec2, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -259,36 +259,12 @@ pub(super) fn effect_param(
     param
 }
 
-pub(super) fn map_animated<T, U>(animation: Animated<T>, map: impl Fn(T) -> U) -> Animated<U> {
-    match animation {
-        Animated::Constant { value } => Animated::Constant { value: map(value) },
-        Animated::Data(binding) => Animated::Data(binding),
-        Animated::Split { channels } => Animated::Split { channels },
-        Animated::Keyframes { keyframes, .. } => Animated::keyed(
-            keyframes
-                .into_iter()
-                .map(|keyframe| Keyframe {
-                    time: keyframe.time,
-                    value: map(keyframe.value),
-                    interpolation: keyframe.interpolation,
-                })
-                .collect(),
-        ),
-    }
-}
-
 /// `opacity` shown over `start..end` of `0..len` and zero outside it.
 pub(super) fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) -> Animated<f32> {
     if start <= 0 && end >= len {
         return opacity.clone();
     }
-    let at = |time: i64| {
-        alpha2_eval::sample_scalar(
-            opacity,
-            MediaTime::from_ticks(time),
-            &alpha2_eval::SampleContext::NONE,
-        )
-    };
+    let at = |time: i64| scalar_at(opacity, time);
     let key = |time: i64, value: f32, interpolation: Interpolation| Keyframe {
         time: MediaTime::from_ticks(time),
         value,
@@ -437,15 +413,10 @@ impl Placement {
     /// An outline placed on the canvas, animated over `clip`.
     pub(super) fn geometry(self, geometry: &GeometryPrim, clip: TimeRange) -> ShapeGeometry {
         let point = |anim: &AnimPrim<[f32; 2]>| {
-            AnimatedPoint::from(map_animated(animated(anim, clip), |value| {
-                self.point(value)
-            }))
+            AnimatedPoint::from(animated(anim, clip).map(|value| self.point(*value)))
         };
-        let size = |anim: &AnimPrim<[f32; 2]>| {
-            map_animated(animated(anim, clip), |value| self.size(value))
-        };
-        let length =
-            |anim: &AnimPrim<f32>| map_animated(animated(anim, clip), |value| self.length(value));
+        let size = |anim: &AnimPrim<[f32; 2]>| animated(anim, clip).map(|value| self.size(*value));
+        let length = |anim: &AnimPrim<f32>| animated(anim, clip).map(|value| self.length(*value));
         match geometry {
             GeometryPrim::Rect {
                 center,
@@ -561,6 +532,88 @@ pub(super) const fn linear<T>(time: MediaTime, value: T) -> Keyframe<T> {
         value,
         interpolation: Interpolation::Linear,
     }
+}
+
+pub(super) fn step_ticks(steps: Steps, a: i64, b: i64) -> Vec<i64> {
+    let (length, count) = (i128::from(b - a), i128::from(steps.count));
+    let rises = (1..count).filter_map(|index| {
+        let rise = (index * length + count - 1).div_euclid(count);
+        i64::try_from(rise).ok().map(|rise| a + rise)
+    });
+    let ticks = [a, a + 1].into_iter().chain(rises).collect::<BTreeSet<_>>();
+    ticks.into_iter().filter(|tick| *tick < b).collect()
+}
+
+const RECIPROCAL_PIECES: i64 = 8;
+
+const MAX_RECIPROCAL_PIECES: i64 = 256;
+
+pub(super) fn reciprocal(zoom: &Animated<f32>, span: TimeRange) -> Option<Animated<f32>> {
+    let mut zoom = zoom.clone();
+    let continues =
+        |side: Extrapolation| matches!(side, Extrapolation::Linear | Extrapolation::RepeatOffset);
+    if let Animated::Keyframes { before, after, .. } = &zoom
+        && (continues(*before) || continues(*after))
+    {
+        alpha2_eval::curves::materialize(&mut zoom, span).ok()?;
+    }
+    let Animated::Keyframes {
+        keyframes,
+        before,
+        after,
+    } = &zoom
+    else {
+        return Some(zoom);
+    };
+    let mut keys = Vec::new();
+    for pair in keyframes.windows(2) {
+        let (from, to) = (pair[0].time.ticks(), pair[1].time.ticks());
+        let (ticks, interpolation) = match pair[0].interpolation {
+            Interpolation::Hold => (vec![from], Interpolation::Hold),
+            Interpolation::Steps(steps) => (step_ticks(steps, from, to), Interpolation::Hold),
+            _ => {
+                let pieces = reciprocal_pieces(pair[0].value, pair[1].value).min(to - from);
+                let ticks = (0..pieces).map(|piece| from + (to - from) * piece / pieces);
+                (ticks.collect(), Interpolation::Linear)
+            }
+        };
+        if keys.len() + ticks.len() >= MAX_KEYFRAMES {
+            return None;
+        }
+        keys.extend(ticks.into_iter().map(|tick| Keyframe {
+            time: MediaTime::from_ticks(tick),
+            value: scalar_at(&zoom, tick),
+            interpolation: interpolation.clone(),
+        }));
+    }
+    keys.extend(keyframes.last().map(|last| linear(last.time, last.value)));
+    let kept = |side: Extrapolation| {
+        if continues(side) {
+            Extrapolation::Hold
+        } else {
+            side
+        }
+    };
+    Some(Animated::Keyframes {
+        keyframes: keys,
+        before: kept(*before),
+        after: kept(*after),
+    })
+}
+
+fn reciprocal_pieces(from: f32, to: f32) -> i64 {
+    let growth = f64::from((to - from).abs()) / f64::from(from.min(to));
+    #[expect(clippy::cast_possible_truncation, reason = "at most 256")]
+    let times_itself = growth.min(256.0).ceil() as i64;
+    (times_itself * RECIPROCAL_PIECES).clamp(RECIPROCAL_PIECES, MAX_RECIPROCAL_PIECES)
+}
+
+fn scalar_at(animation: &Animated<f32>, tick: i64) -> f32 {
+    alpha2_eval::sample_scalar(
+        animation,
+        MediaTime::from_ticks(tick),
+        &alpha2_eval::SampleContext::NONE,
+    )
 }
 
 /// How a keyframe segment of a motion property is written.

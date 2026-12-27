@@ -13,9 +13,7 @@ use crate::lower::{
     Prim, StackPrim,
 };
 
-use super::motion::{
-    Opacity, Placement, Ramp, animated, effect_param, keys_fit, map_animated, windowed,
-};
+use super::motion::{Opacity, Placement, Ramp, animated, effect_param, keys_fit, windowed};
 use super::timeline::coverage_commutes;
 use super::visual::still_source;
 use super::{Context, Hold, Lane, Lanes, Rect, Side, Slot, constant, range};
@@ -343,9 +341,7 @@ impl Context<'_> {
             .iter()
             .map(|shape| ShapeMask {
                 shape: place.geometry(&shape.geometry, clip),
-                feather: map_animated(animated(&shape.feather, clip), |feather| {
-                    place.length(feather)
-                }),
+                feather: animated(&shape.feather, clip).map(|feather| place.length(*feather)),
                 invert: shape.invert,
                 mode: shape.mode,
                 fill_rule: alpha2_model::FillRule::default(),
@@ -780,9 +776,10 @@ impl Context<'_> {
         let position = group.transform.position.as_ref().map_or(
             AnimatedPoint::Constant { value: anchor },
             |position| {
-                AnimatedPoint::from(map_animated(animated(position, whole), |[x, y]| {
-                    Vec2::new(anchor.x + x / width, anchor.y + y / height)
-                }))
+                AnimatedPoint::from(
+                    animated(position, whole)
+                        .map(|[x, y]| Vec2::new(anchor.x + x / width, anchor.y + y / height)),
+                )
             },
         );
         VisualProperties {
@@ -795,7 +792,7 @@ impl Context<'_> {
                 .scale
                 .as_ref()
                 .map_or(constant(Vec2::new(1.0, 1.0)), |scale| {
-                    map_animated(animated(scale, whole), |scale| Vec2::new(scale, scale))
+                    animated(scale, whole).map(|scale| Vec2::new(*scale, *scale))
                 }),
             rotation_degrees: group
                 .transform

@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
 use alpha2_model::{
-    Animated, AnimatedPoint, Captions, Clip, ClipComposition, ClipEffect, Dash, Easing, FillRule,
+    Animated, AnimatedPoint, Captions, Clip, ClipComposition, ClipEffect, Dash, FillRule,
     FontSizeFit, Generator, Interpolation, Keyframe, LayoutNode, LineClamp, LoopMode,
-    MediaKind as ModelKind, MediaSource, Paint, RangeShape, RangeUnits, RectangleGeometry, Rgba,
-    ShapeGeometry, ShapeItem, ShapeMask, StrokeItem, TextAlign, TextAnimator,
-    TextAnimatorProperties, TextBackground, TextSelector, TextStyle, TimeMap, TrackKind, TrimItem,
-    TrimMode, Vec2, VisualProperties,
+    MAX_KEYFRAMES, MediaKind as ModelKind, MediaSource, Paint, RangeShape, RangeUnits,
+    RectangleGeometry, Rgba, ShapeGeometry, ShapeItem, ShapeMask, StrokeItem, TextAlign,
+    TextAnimator, TextAnimatorProperties, TextBackground, TextSelector, TextStyle, TimeMap,
+    TrackKind, TrimItem, TrimMode, Vec2, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -17,8 +17,8 @@ use crate::lower::{
 };
 
 use super::motion::{
-    Fitted, Opacity, Placement, Ramp, animated, effect_param, interpolation, keys_fit, last_key,
-    linear, map_animated, resolve_keys,
+    Fitted, Opacity, Placement, Ramp, animated, effect_param, keys_fit, last_key, linear,
+    reciprocal,
 };
 use super::timeline::{VideoPlan, played_range, video_plan};
 use super::{Context, Lane, Lanes, MAX_COUNTER_FRAMES, Rect, Slot, constant, range};
@@ -100,16 +100,18 @@ impl Context<'_> {
                 let composition = video.blur.map(|radius| self.blur_composition(radius));
                 // Every clip of the node carries its zoom keys over the node's own span.
                 let span = range(start, end);
-                Self::zoom_fits(visual, span)?;
+                let zoom = Self::zoom_over(visual, span)?;
+                let masks = self.picture_masks(video.size, rect, visual, &zoom, span)?;
                 for clip in &mut clips {
                     clip.visual = self.picture_visual(
                         video.size,
                         rect,
                         visual,
+                        &zoom,
                         &opacity,
-                        (clip.timeline_range, span),
+                        clip.timeline_range,
                     );
-                    clip.masks = self.picture_masks(video.size, rect, visual, span);
+                    clip.masks.clone_from(&masks);
                     clip.composition = composition.clone().map(ClipComposition::new);
                     clip.audio.gain = constant(video.volume);
                     clip.audio.muted = video.muted;
@@ -138,9 +140,9 @@ impl Context<'_> {
                     range(0, slot.len),
                 );
                 let span = clip.timeline_range;
-                Self::zoom_fits(visual, span)?;
-                clip.visual = self.picture_visual(*size, rect, visual, &opacity, (span, span));
-                clip.masks = self.picture_masks(*size, rect, visual, span);
+                let zoom = Self::zoom_over(visual, span)?;
+                clip.visual = self.picture_visual(*size, rect, visual, &zoom, &opacity, span);
+                clip.masks = self.picture_masks(*size, rect, visual, &zoom, span)?;
                 clip.composition =
                     blur.map(|radius| ClipComposition::new(self.blur_composition(radius)));
                 lane.clips.push(clip);
@@ -324,10 +326,22 @@ impl Context<'_> {
     }
 
     /// Refuses zoom keys placed on the node's `span` past the latest time a project holds.
-    fn zoom_fits(visual: &Visual, span: TimeRange) -> Result<(), ComposeError> {
+    fn zoom_over(visual: &Visual, span: TimeRange) -> Result<Animated<f32>, ComposeError> {
+        let Some(zoom) = &visual.zoom else {
+            return Ok(constant(1.0));
+        };
+        let path = format!("{}.zoom", visual.head.path);
         let length = span.end().ticks() - span.start().ticks();
-        let last = visual.zoom.as_ref().and_then(|zoom| last_key(zoom, length));
-        keys_fit([last], span, &format!("{}.zoom", visual.head.path))
+        keys_fit([last_key(zoom, length)], span, &path)?;
+        let zoom = animated(zoom, span);
+        let [least, _] = alpha2_eval::curves::range(&zoom, span);
+        if least <= 0.0 {
+            return Err(ComposeError::new(
+                &path,
+                format!("it falls to {least} while the picture is shown, and a zoom stays above 0"),
+            ));
+        }
+        Ok(zoom)
     }
 
     /// A shape's items placed in `rect`, animated over `0..len` of the picture's time.
@@ -451,35 +465,20 @@ impl Context<'_> {
     }
 
     /// Where a picture `size` pixels at scale 1 lies to fill `rect` as `visual` asks, with its
-    /// zoom keyed over the node's `span` and its opacity over `clip`.
+    /// opacity over `clip`.
     fn picture_visual(
         &self,
         size: (u32, u32),
         rect: Rect,
         visual: &Visual,
+        zoom: &Animated<f32>,
         opacity: &Opacity,
-        (clip, span): (TimeRange, TimeRange),
+        clip: TimeRange,
     ) -> VisualProperties {
         let (width, height) = self.canvas_px();
         let fitted = Fitted::new(size, (width, height), rect, visual.fit);
         let (x, y) = align_point(visual.align);
-        let scaled = |zoom: f32| Vec2::new(fitted.scale.x * zoom, fitted.scale.y * zoom);
-        let scale = match &visual.zoom {
-            None => constant(fitted.scale),
-            Some(AnimPrim::Value(zoom)) => constant(scaled(*zoom)),
-            Some(AnimPrim::Keys(keys, sides)) => Animated::Keyframes {
-                keyframes: resolve_keys(keys, span)
-                    .into_iter()
-                    .map(|(time, zoom, easing)| Keyframe {
-                        time,
-                        value: scaled(zoom),
-                        interpolation: interpolation(&easing),
-                    })
-                    .collect(),
-                before: sides.before,
-                after: sides.after,
-            },
-        };
+        let scale = zoom.map(|zoom| Vec2::new(fitted.scale.x * zoom, fitted.scale.y * zoom));
         VisualProperties {
             correction: None,
             orient: alpha2_model::Orient::None,
@@ -497,80 +496,57 @@ impl Context<'_> {
     }
 
     /// The mask that crops a picture to `rect` where it overflows inside the canvas (the
-    /// canvas crops the rest), keyed over the node's `span`.
+    /// canvas crops the rest), over the node's `span`.
     fn picture_masks(
         &self,
         size: (u32, u32),
         rect: Rect,
         visual: &Visual,
+        zoom: &Animated<f32>,
         span: TimeRange,
-    ) -> Vec<ShapeMask> {
+    ) -> Result<Vec<ShapeMask>, ComposeError> {
         let (width, height) = self.canvas_px();
         let fitted = Fitted::new(size, (width, height), rect, visual.fit);
         let (x, y) = align_point(visual.align);
-        let full = rect == self.canvas_rect();
-        let keys = match &visual.zoom {
-            None => vec![(span.start(), 1.0, Easing::Linear)],
-            Some(AnimPrim::Value(zoom)) => vec![(span.start(), *zoom, Easing::Linear)],
-            Some(AnimPrim::Keys(keys, _)) => resolve_keys(keys, span),
-        };
-        let overflows = |zoom: f32| {
-            fitted.displayed.0 * zoom > rect.width * 1.0001
-                || fitted.displayed.1 * zoom > rect.height * 1.0001
-        };
-        if full || !keys.iter().any(|(_, zoom, _)| overflows(*zoom)) {
-            return Vec::new();
+        #[expect(clippy::cast_possible_truncation, reason = "a bound of `f32` values")]
+        let [least, greatest] = alpha2_eval::curves::range(zoom, span).map(|zoom| zoom as f32);
+        let overflows = fitted.displayed.0 * greatest > rect.width * 1.0001
+            || fitted.displayed.1 * greatest > rect.height * 1.0001;
+        if rect == self.canvas_rect() || !overflows {
+            return Ok(Vec::new());
         }
         // The part of the picture inside `rect`, in its own unit square, at zoom `zoom`.
         let visible = |zoom: f32| {
+            let part = |area: f32, shown: f32| if shown > area { area / shown } else { 1.0 };
             let (u, v) = (
-                (rect.width / (fitted.displayed.0 * zoom)).min(1.0),
-                (rect.height / (fitted.displayed.1 * zoom)).min(1.0),
+                part(rect.width, fitted.displayed.0 * zoom),
+                part(rect.height, fitted.displayed.1 * zoom),
             );
             (
                 fitted.in_frame(Vec2::new(x + (0.5 - x) * u, y + (0.5 - y) * v)),
                 Vec2::new(u * fitted.frame_part.x, v * fitted.frame_part.y),
             )
         };
-        // Exactly equal factors make no animation.
-        #[allow(clippy::float_cmp)]
-        let still = keys.iter().all(|(_, zoom, _)| *zoom == keys[0].1);
-        let (center, size) = if still {
-            let (center, size) = visible(keys[0].1);
-            (AnimatedPoint::Constant { value: center }, constant(size))
+        #[expect(clippy::float_cmp, reason = "exactly equal bounds make no animation")]
+        let still = least == greatest;
+        let crop = if still {
+            constant(visible(least))
         } else {
-            // The visible part shrinks as one over the zoom; eight linear pieces per key span
-            // follow it closely enough.
-            let steps = 8_i64;
-            let mut samples = Vec::with_capacity(keys.len() * 8 + 1);
-            for pair in keys.windows(2) {
-                let ((start, from, easing), (end, to, _)) = (&pair[0], &pair[1]);
-                let length = end.ticks() - start.ticks();
-                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-                for step in 0..steps {
-                    let progress = easing.apply(step as f64 / steps as f64) as f32;
-                    let time = MediaTime::from_ticks(start.ticks() + length * step / steps);
-                    samples.push((time, visible(from + (to - from) * progress)));
-                }
-            }
-            let (end, last, _) = keys[keys.len() - 1];
-            samples.push((end, visible(last)));
-            (
-                AnimatedPoint::from(Animated::keyed(
-                    samples
-                        .iter()
-                        .map(|(time, (center, _))| linear(*time, *center))
-                        .collect(),
-                )),
-                Animated::keyed(
-                    samples
-                        .iter()
-                        .map(|(time, (_, size))| linear(*time, *size))
-                        .collect(),
-                ),
-            )
+            reciprocal(zoom, span)
+                .ok_or_else(|| {
+                    ComposeError::new(
+                        &format!("{}.zoom", visual.head.path),
+                        format!(
+                            "cropping the picture to its area over this zoom takes more than \
+                             {MAX_KEYFRAMES} keyframes; give it fewer keys or a longer period"
+                        ),
+                    )
+                })?
+                .map(|zoom| visible(*zoom))
         };
-        vec![ShapeMask {
+        let center = AnimatedPoint::from(crop.map(|(center, _)| *center));
+        let size = crop.map(|(_, size)| *size);
+        Ok(vec![ShapeMask {
             shape: ShapeGeometry::Rectangle(RectangleGeometry {
                 center,
                 size,
@@ -581,7 +557,7 @@ impl Context<'_> {
             invert: false,
             mode: alpha2_model::MaskMode::Add,
             fill_rule: alpha2_model::FillRule::default(),
-        }]
+        }])
     }
 
     pub(super) fn emit_captions(
@@ -735,8 +711,7 @@ pub(super) fn shape_items_placed(
     len: i64,
 ) -> Vec<ShapeItem> {
     let whole = range(0, len);
-    let length =
-        |anim: &AnimPrim<f32>| map_animated(animated(anim, whole), |value| place.length(value));
+    let length = |anim: &AnimPrim<f32>| animated(anim, whole).map(|value| place.length(*value));
     let plain = |anim: &AnimPrim<f32>| animated(anim, whole);
     let mut items = shape
         .geometry

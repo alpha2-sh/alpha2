@@ -4557,3 +4557,167 @@ fn a_warning_about_content_drawn_as_one_picture_is_given_once() {
     let warnings = compiled["warnings"].as_array().expect("warnings");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
+
+#[test]
+fn repeating_keys_repeat_wherever_they_are_written() {
+    let pulse = |low: Value, high: Value| {
+        json!({"keys": [{"t": 0, "v": low}, {"t": 0.5, "v": high}, {"t": 1, "v": low}],
+               "after": "repeat"})
+    };
+    let grouped = compile(&json!({"body": {"type": "group", "duration": 10,
+        "transform": {"rotation": pulse(json!(0), json!(10)), "scale": pulse(json!(1), json!(1.1)),
+                      "position": pulse(json!([0, 0]), json!([50, 0]))},
+        "children": [{"type": "color", "color": "#ff0000"}]}}));
+    let transform = &grouped["project"]["compositions"][0]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .rfind(|node| node["op"]["type"] == "transform")
+        .expect("the group's transform")["op"]["transform"];
+    assert_eq!(
+        transform["rotation_degrees"]["after"], "repeat",
+        "control: rotation"
+    );
+    let masked = compile(&json!({"body": {"type": "mask", "duration": 10,
+        "shapes": [{"shape": "ellipse", "size": pulse(json!([0.5, 0.5]), json!([0.6, 0.6])),
+                    "feather": pulse(json!(0), json!(0.1))}],
+        "content": {"type": "color", "color": "#ff0000"}}}));
+    let mask = visual_clips(&masked)
+        .iter()
+        .find_map(|clip| clip["masks"].get(0).cloned())
+        .expect("the mask");
+    let dropped = [
+        ("group scale", &transform["scale"]),
+        ("group position", &transform["position"]),
+        ("mask size", &mask["shape"]["size"]),
+        ("mask feather", &mask["feather"]),
+    ]
+    .into_iter()
+    .filter(|(_, animation)| animation["after"] != "repeat")
+    .map(|(name, _)| name)
+    .collect::<Vec<_>>();
+    assert_eq!(dropped, Vec::<&str>::new(), "`after: repeat` is dropped");
+}
+
+#[test]
+fn an_inset_picture_fills_its_area_while_its_zoom_goes_to_and_fro() {
+    let shown = |after: &str| {
+        let clip = visual_clips(&compile(&json!({"body": {"type": "media",
+            "path": "slides/01.jpg", "duration": 4, "inset": 100, "fit": "cover",
+            "zoom": {"keys": [{"t": 0, "v": 1}, {"t": 1, "v": 1.2}], "after": after}}})))
+        .remove(0);
+        let sample = |animation: &Value, time: i64| {
+            let animation: alpha2_model::Animated<alpha2_model::Vec2> =
+                serde_json::from_value(animation.clone()).expect("a size");
+            alpha2_eval::sample_vec2(
+                &animation,
+                alpha2_time::MediaTime::from_ticks(time),
+                &alpha2_eval::SampleContext::NONE,
+            )
+            .x
+        };
+        [0, 60_000, 120_000, 180_000, 240_000].map(|time| {
+            let width = sample(&clip["visual"]["scale"], time)
+                * sample(&clip["masks"][0]["shape"]["size"], time);
+            (width * 100.0).round() / 100.0
+        })
+    };
+    let area = shown("hold");
+    assert_eq!(
+        area, [area[0]; 5],
+        "control: a zoom that stays at its last key"
+    );
+    assert_eq!(
+        shown("ping_pong"),
+        area,
+        "shown width at 0, 0.5, 1, 1.5 and 2 s"
+    );
+}
+
+fn vec2_at(animation: &Value, seconds: f64) -> alpha2_model::Vec2 {
+    let animation: alpha2_model::Animated<alpha2_model::Vec2> =
+        serde_json::from_value(animation.clone()).expect("a size");
+    #[expect(clippy::cast_possible_truncation, reason = "a few seconds of ticks")]
+    let ticks = (seconds * 120_000.0) as i64;
+    alpha2_eval::sample_vec2(
+        &animation,
+        alpha2_time::MediaTime::from_ticks(ticks),
+        &alpha2_eval::SampleContext::NONE,
+    )
+}
+
+#[test]
+fn an_inset_picture_fills_its_area_while_its_zoom_grows_on() {
+    let (area, unzoomed) = (1920.0 - 200.0, 880.0 * 2400.0 / 1600.0);
+    let ticks = |seconds: &Value| {
+        #[expect(clippy::cast_possible_truncation, reason = "a few seconds of ticks")]
+        let ticks = (seconds.as_f64().expect("a time") * 120_000.0) as i64;
+        ticks
+    };
+    let zoom_at = |zoom: &Value, seconds: f64| -> f32 {
+        let animation: alpha2_model::Animated<f32> = serde_json::from_value(json!({
+            "mode": "keyframes", "after": zoom["after"], "keyframes": zoom["keys"].as_array()
+                .expect("keys").iter().map(|key| json!({
+                    "time": ticks(&key["t"]), "value": key["v"],
+                    "interpolation": {"type": "linear"},
+                })).collect::<Vec<_>>()}))
+        .expect("a zoom");
+        let time = alpha2_time::MediaTime::from_ticks(ticks(&json!(seconds)));
+        alpha2_eval::sample_scalar(&animation, time, &alpha2_eval::SampleContext::NONE)
+    };
+    for after in ["linear", "repeat_offset"] {
+        for (from, to) in [(1.0, 1.6), (0.5, 1.2)] {
+            let zoom = json!({"keys": [{"t": 0, "v": from}, {"t": 1, "v": to}], "after": after});
+            let clip = visual_clips(&compile(&json!({"body": {"type": "media",
+                "path": "slides/01.jpg", "duration": 6, "inset": 100, "zoom": zoom}})))
+            .remove(0);
+            let widths = [0.5, 1.5, 2.75, 4.0, 5.9].map(|seconds| {
+                let picture = vec2_at(&clip["visual"]["scale"], seconds).x;
+                let shown = vec2_at(&clip["masks"][0]["shape"]["size"], seconds).x;
+                (
+                    picture * shown * 1920.0,
+                    (zoom_at(&zoom, seconds) * unzoomed).min(area),
+                )
+            });
+            for (shown, expected) in widths {
+                assert!(
+                    (shown - expected).abs() < 0.005 * expected,
+                    "{after} from {from} to {to}: {widths:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zoom_in_steps_crops_in_steps() {
+    let clip = visual_clips(&compile(
+        &json!({"body": {"type": "media", "path": "slides/01.jpg",
+        "duration": 4, "inset": 100, "fit": "cover",
+        "zoom": {"from": 1, "to": 2, "ease": "steps(4)"}}}),
+    ))
+    .remove(0);
+    let shown = [0.5, 0.99, 1.01, 1.99, 2.5, 3.99].map(|seconds| {
+        let picture = vec2_at(&clip["visual"]["scale"], seconds).x;
+        let mask = vec2_at(&clip["masks"][0]["shape"]["size"], seconds).x;
+        (picture * mask * 1920.0).round()
+    });
+    assert_eq!(shown, [1720.0; 6]);
+}
+
+#[test]
+fn a_zoom_that_cannot_be_cropped_or_falls_to_zero_is_refused_at_the_zoom() {
+    let error = |zoom: Value| {
+        compile_error(&json!({"body": {"type": "media", "path": "slides/01.jpg",
+            "duration": 60, "inset": 100, "fit": "cover", "zoom": zoom}}))
+    };
+    let falling = error(json!({"keys": [{"t": 0, "v": 1}, {"t": 1, "v": 0.9}], "after": "linear"}));
+    assert!(
+        falling.starts_with("spec.body.zoom: it falls to -"),
+        "{falling}"
+    );
+    let dense = error(json!({"keys": [{"t": 0, "v": 1}, {"t": 0.001, "v": 1.001}],
+        "after": "repeat_offset"}));
+    assert!(dense.starts_with("spec.body.zoom:"), "{dense}");
+    assert!(dense.contains("keyframes"), "{dense}");
+}
