@@ -5,8 +5,8 @@ use std::io::Write as _;
 
 use super::hostile::{
     PDF_RECTANGLE, j2k_codestream, jbig2_page, pdf_coded_image, pdf_content_bomb, pdf_far_path,
-    pdf_forms, pdf_image_draws, pdf_one_page, pdf_self_invoking_form, pdf_stream as stream,
-    pdf_type3_glyphs,
+    pdf_forms, pdf_image_draws, pdf_named_forms, pdf_one_page, pdf_page, pdf_self_invoking_form,
+    pdf_stream as stream, pdf_type3_glyphs,
 };
 use super::*;
 
@@ -673,4 +673,193 @@ fn a_flated_jpeg_is_sized_from_its_coded_size() {
     };
     open(jpeg(1).into(), &pdf_source(1, WHITE)).expect("one draw opens");
     refused_saying(jpeg(10), "image draws decode more than");
+}
+
+const TOO_MANY_DRAWS: &str = "the page draws more than 262144";
+
+#[test]
+fn a_form_named_like_a_page_key_is_counted_per_invocation() {
+    for name in [
+        "F1", "A", "B", "P", "AA", "Dest", "Parent", "Metadata", "Thumb",
+    ] {
+        refused_saying(
+            pdf_named_forms(|_| name.to_owned(), 2, 18, PDF_RECTANGLE),
+            TOO_MANY_DRAWS,
+        );
+    }
+}
+
+#[test]
+fn a_resource_dictionary_that_says_type_page_is_walked() {
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 30]",
+        &b"0 0 1 1 re f ".repeat(3000),
+    );
+    for entry in ["", "/Type /Page"] {
+        refused_saying(
+            pdf_one_page(
+                &format!("<< /XObject << {entry} /F1 5 0 R >> >>"),
+                &b"/F1 Do ".repeat(100),
+                std::slice::from_ref(&form),
+            ),
+            TOO_MANY_DRAWS,
+        );
+    }
+}
+
+#[test]
+fn a_content_stream_that_is_also_a_color_space_entry_is_counted() {
+    let content = b"0 0 1 1 re f ".repeat(300_000);
+    for resources in ["<< >>", "<< /ColorSpace << /X 4 0 R >> >>"] {
+        refused_saying(pdf_one_page(resources, &content, &[]), TOO_MANY_DRAWS);
+    }
+}
+
+#[test]
+fn a_soft_mask_group_without_a_subtype_is_counted() {
+    for subtype in ["/Subtype /Form", ""] {
+        let group = stream(
+            &format!(
+                "/Type /XObject {subtype} /Group << /S /Transparency /CS /DeviceGray >> /BBox [0 0 60 30]"
+            ),
+            &b"0 0 1 1 re f ".repeat(300_000),
+        );
+        refused_saying(
+            pdf_one_page(
+                "<< /ExtGState << /G0 << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>",
+                b"/G0 gs 0 0 60 30 re f",
+                &[group],
+            ),
+            TOO_MANY_DRAWS,
+        );
+    }
+}
+
+#[test]
+fn a_pattern_without_a_pattern_type_is_counted() {
+    for kind in ["/PatternType 1", ""] {
+        let pattern = stream(
+            &format!(
+                "{kind} /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>"
+            ),
+            &b"0 0 1 1 re f ".repeat(300_000),
+        );
+        refused_saying(
+            pdf_one_page(
+                "<< /Pattern << /P1 5 0 R >> >>",
+                b"/Pattern cs /P1 scn 0 0 60 30 re f",
+                &[pattern],
+            ),
+            TOO_MANY_DRAWS,
+        );
+    }
+}
+
+#[test]
+fn a_type3_font_set_by_a_graphics_state_is_counted() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] >>".to_vec();
+    let glyph = stream(
+        "",
+        &[b"1 0 d0 ".as_slice(), &b"0 0 1 1 re f ".repeat(1000)].concat(),
+    );
+    let text = [b"BT /G0 gs (".as_slice(), &b"a".repeat(1000), b") Tj ET"].concat();
+    refused_saying(
+        pdf_one_page(
+            "<< /ExtGState << /G0 << /Font [5 0 R 1] >> >> >>",
+            &text,
+            &[font, glyph],
+        ),
+        TOO_MANY_DRAWS,
+    );
+}
+
+#[test]
+fn text_after_a_form_that_restores_its_callers_state_counts_as_any_glyph() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] >>".to_vec();
+    let glyph = stream(
+        "",
+        &[b"1 0 d0 ".as_slice(), &b"0 0 1 1 re f ".repeat(1000)].concat(),
+    );
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 30] /Resources << >>",
+        b"Q Q",
+    );
+    let text = [
+        b"/T 1 Tf q /H 1 Tf /F1 Do BT (".as_slice(),
+        &b"a".repeat(1000),
+        b") Tj ET",
+    ]
+    .concat();
+    refused_saying(
+        pdf_one_page(
+            "<< /Font << /T 5 0 R /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /XObject << /F1 7 0 R >> >>",
+            &text,
+            &[font, glyph, form],
+        ),
+        TOO_MANY_DRAWS,
+    );
+}
+
+#[test]
+fn a_content_stream_counts_each_time_the_page_lists_it() {
+    let listed = |megabytes: usize, times: usize| {
+        pdf_page(
+            &format!("/Contents [{}]", "4 0 R ".repeat(times)),
+            &[stream("", &vec![b' '; megabytes << 20])],
+        )
+    };
+    open(listed(1, 20).into(), &pdf_source(1, WHITE)).expect("20 MiB open");
+    for page in [listed(40, 1), listed(1, 40)] {
+        refused_saying(page, "content streams decode to more than 33554432");
+    }
+}
+
+#[test]
+fn an_appearance_shared_by_annotations_counts_for_each() {
+    let page = |annotations: usize| {
+        let appearance = stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 60 30]",
+            &b"0 0 1 1 re f ".repeat(1000),
+        );
+        let annotation = b"<< /Type /Annot /Subtype /Stamp /Rect [0 0 60 30] /AP << /N 4 0 R >> >>";
+        pdf_page(
+            &format!("/Annots [{}]", "5 0 R ".repeat(annotations)),
+            &[appearance, annotation.to_vec()],
+        )
+    };
+    open(page(20).into(), &pdf_source(1, WHITE)).expect("20 stamps open");
+    refused_saying(page(300), TOO_MANY_DRAWS);
+}
+
+#[test]
+fn an_operator_split_over_two_content_streams_is_counted() {
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 30]",
+        &b"0 0 1 1 re f ".repeat(300_000),
+    );
+    refused_saying(
+        pdf_page(
+            "/Resources << /XObject << /F1 6 0 R >> >> /Contents [4 0 R 5 0 R]",
+            &[stream("", b"/F1"), stream("", b"Do"), form],
+        ),
+        TOO_MANY_DRAWS,
+    );
+}
+
+#[test]
+fn a_page_of_several_streams_with_a_dangling_name_and_optional_content_opens() {
+    let page = pdf_page(
+        "/Resources << /XObject << /Gone 90 0 R >> /Properties << /Layer 7 0 R >> >> /Contents [4 0 R 5 0 R 6 0 R]",
+        &[
+            stream("", b"/OC /Layer BDC 1 0 0 rg 0 0"),
+            stream("", b"60 30 re f"),
+            stream("", b"/Gone Do EMC"),
+            b"<< /Type /OCG /Name (Layer) >>".to_vec(),
+        ],
+    );
+    let frame = open(page.into(), &pdf_source(1, WHITE))
+        .expect("opens")
+        .render(MediaTime::ZERO, (0, 0))
+        .expect("renders");
+    assert_eq!(pixel(&frame, 10, 10), [255, 0, 0, 255]);
 }

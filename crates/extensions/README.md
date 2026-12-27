@@ -30,7 +30,7 @@ Every provider refuses a source past a limit with a typed error before it does t
 | Lottie | 2,000,000 layer transform evaluations per frame (each layer counts its parent chain again) | `Budget` |
 | Lottie | gradients whose import takes more than 2^24 steps (each color stop against each alpha stop, per value and keyframe) | `Budget` |
 | Lottie | a shape whose type is not a name | `Malformed` |
-| PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask and Type 3 glyph invocation counted; content streams inflating to 32 MiB together and all streams to 256 MiB, counting what the filters before an image codec decode; streams 256 deep | `Budget`; a form that invokes itself is `Budget` |
+| PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask, annotation appearance and Type 3 glyph invocation counted; content streams inflating to 32 MiB together (a stream the page lists twice counts twice) and all streams to 256 MiB, counting what the filters before an image codec decode; streams 256 deep | `Budget`; a form that invokes itself is `Budget` |
 | PDF | image size from the codec's own header (JPEG, JPEG 2000, JBIG2, CCITT); 256 MiB of image data per draw | `Budget`; a CCITT image without a row count is `Budget` |
 | PDF | an image codec followed by another filter | `Unsupported` |
 | OpenEXR | the largest block of a part at most 256 MiB; all blocks of a part, every channel counted, at most 1 GiB | `Budget` |
