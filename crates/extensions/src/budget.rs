@@ -6,6 +6,9 @@
 //! drawing cost ([`MAX_DRAWING`]). Format-specific counts (SVG elements, Lottie draws, dotLottie
 //! files) live next to each parser.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use alpha2_model::{
     MAX_LOTTIE_DOCUMENT_BYTES, MAX_PDF_DOCUMENT_BYTES, MAX_PROVIDER_DOCUMENT_BYTES,
     MAX_SVG_DOCUMENT_BYTES, ProviderSource,
@@ -90,6 +93,37 @@ pub(crate) fn fill_geometry(row_pairs: f64, segments: f64) -> f64 {
 #[cfg(any(feature = "svg", feature = "lottie"))]
 pub(crate) fn dash_geometry(dashes: f64) -> f64 {
     dashes.min(MAX_DASHES) * DASH
+}
+
+/// The decoded bytes each source that keeps frames may hold, shared by the sources of one host. A
+/// source reads it each time it shows a frame, so a change reaches the sources that are open.
+#[derive(Clone, Debug)]
+pub struct FrameShare(Arc<AtomicUsize>);
+
+impl FrameShare {
+    /// A share of `bytes` for each source.
+    #[must_use]
+    pub fn new(bytes: usize) -> Self {
+        Self(Arc::new(AtomicUsize::new(bytes)))
+    }
+
+    /// Gives each source `bytes` from its next frame on.
+    pub fn set(&self, bytes: usize) {
+        self.0.store(bytes, Ordering::Release);
+    }
+
+    /// The bytes each source may hold.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl Default for FrameShare {
+    /// [`DEFAULT_FRAME_BUDGET`].
+    fn default() -> Self {
+        Self::new(DEFAULT_FRAME_BUDGET)
+    }
 }
 
 /// Minimum canvas an SVG counts as for [`MAX_DRAWING`], since a small icon can still draw many

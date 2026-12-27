@@ -521,9 +521,11 @@ fn attempt(
     // The limit sits above the peak of cursors reading at once, so it only catches a leak.
     let alpha2_host_pipeline::cursor::VisualDecodeReads {
         decoder_peak: peak,
+        kept_peak,
         reads,
         ..
     } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+    providers.share_budget(kept_peak);
     let mut sources = StreamSources::new(source_opener(
         &project,
         assets.clone(),

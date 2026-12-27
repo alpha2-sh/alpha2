@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use alpha2_extensions::{
-    DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, MAX_RESOURCE_BYTES, Registry,
-    ResourceResolver, SharedResolver, VisualSource, check_document_size, document_limit,
+    DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, FrameShare, MAX_RESOURCE_BYTES,
+    Registry, ResourceResolver, SharedResolver, VisualSource, check_document_size, document_limit,
 };
 use alpha2_media::{
     ChromaLocation, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
@@ -93,7 +93,7 @@ pub struct ProviderMedia {
     /// Vector sources are rasterized to fit the output.
     fit: (u32, u32),
     budget: u64,
-    sequence_frames: AtomicUsize,
+    frame_share: FrameShare,
     open: Mutex<OpenSources>,
     diagnostics: Mutex<Diagnostics>,
     remote_failure: RemoteFailure,
@@ -174,7 +174,7 @@ impl ProviderMedia {
             files,
             fit,
             budget,
-            sequence_frames: AtomicUsize::new(DEFAULT_FRAME_BUDGET),
+            frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
             diagnostics: Mutex::default(),
             remote_failure: RemoteFailure::default(),
@@ -190,22 +190,22 @@ impl ProviderMedia {
             files: ProviderFiles::default(),
             fit: (0, 0),
             budget: u64::MAX,
-            sequence_frames: AtomicUsize::new(DEFAULT_FRAME_BUDGET),
+            frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
             diagnostics: Mutex::default(),
             remote_failure: RemoteFailure::default(),
         })
     }
 
-    /// Lets each image sequence opened from now on keep an equal share of the budget in decoded
-    /// frames, for `shown_at_once` of them, and never more than a sequence keeps by default.
-    pub fn share_budget_between_sequences(&self, shown_at_once: usize) {
+    /// Lets each image sequence and animated image, open ones included, keep an equal share of the
+    /// budget in decoded frames, for `shown_at_once` of them, and never more than one keeps by
+    /// default.
+    pub fn share_budget(&self, shown_at_once: usize) {
         let share = self.budget / u64::try_from(shown_at_once.max(1)).unwrap_or(u64::MAX);
-        self.sequence_frames.store(
+        self.frame_share.set(
             usize::try_from(share)
                 .unwrap_or(usize::MAX)
                 .min(DEFAULT_FRAME_BUDGET),
-            Ordering::Release,
         );
     }
 
@@ -495,12 +495,8 @@ impl ProviderMedia {
             &self.files.fonts,
             Arc::clone(&self.remote_failure),
         )?);
-        self.registry.open_within(
-            spec,
-            own,
-            resolver,
-            self.sequence_frames.load(Ordering::Acquire),
-        )
+        self.registry
+            .open_within(spec, own, resolver, &self.frame_share)
     }
 }
 

@@ -88,8 +88,9 @@ pub struct VisualDecodeReads {
     pub frame_peak: usize,
     /// Peak cursors of `video` provider sources reading at once; may be 0.
     pub provider_peak: usize,
-    /// Peak cursors of image sequences reading at once; may be 0.
-    pub sequence_peak: usize,
+    /// Peak cursors of the sources that keep decoded frames, image sequences and animated images,
+    /// reading at once; may be 0.
+    pub kept_peak: usize,
     /// When each decoder cursor reads.
     pub reads: CursorReads,
 }
@@ -114,13 +115,16 @@ pub fn visual_decode_reads(
     let decoded = frame_by_frame(Some(false));
     let provided = frame_by_frame(Some(true));
     let framed = frame_by_frame(None);
-    let sequences = project
+    let keeping_frames = project
         .sources
         .iter()
         .filter(|source| {
             matches!(
                 source.provider,
-                Some(alpha2_model::ProviderSource::ImageSequence { .. })
+                Some(
+                    alpha2_model::ProviderSource::ImageSequence { .. }
+                        | alpha2_model::ProviderSource::AnimatedImage
+                )
             )
         })
         .map(|source| &source.id)
@@ -131,7 +135,7 @@ pub fn visual_decode_reads(
             decoder_peak: 1,
             frame_peak: 1,
             provider_peak: 0,
-            sequence_peak: 0,
+            kept_peak: 0,
             reads: CursorReads::default(),
         };
     };
@@ -144,7 +148,7 @@ pub fn visual_decode_reads(
             .peak_source_reads(export_range, |source| framed.contains(source))
             .max(decoder_peak),
         provider_peak: index.peak_source_reads(export_range, |source| provided.contains(source)),
-        sequence_peak: index.peak_source_reads(export_range, |source| sequences.contains(source)),
+        kept_peak: index.peak_source_reads(export_range, |source| keeping_frames.contains(source)),
         reads: CursorReads::new(
             index.source_reads(export_range, |source| decoded.contains(source)),
         ),
@@ -317,7 +321,7 @@ mod tests {
             (reads.decoder_peak, reads.frame_peak, reads.provider_peak),
             (1, 4, 3)
         );
-        assert_eq!(reads.sequence_peak, 3);
+        assert_eq!(reads.kept_peak, 3);
         let composed = project(vec![
             track("v", vec![clip("a", "video", 0, 120_000)]),
             track("c", vec![clip("b", "layered", 0, 120_000)]),
@@ -327,7 +331,7 @@ mod tests {
             (reads.decoder_peak, reads.frame_peak, reads.provider_peak),
             (1, 2, 1)
         );
-        assert_eq!(reads.sequence_peak, 1);
+        assert_eq!(reads.kept_peak, 1);
         let following = project(vec![track(
             "s",
             vec![
@@ -341,18 +345,15 @@ mod tests {
             (reads.decoder_peak, reads.frame_peak, reads.provider_peak),
             (1, 1, 1)
         );
-        assert_eq!(reads.sequence_peak, 1);
+        assert_eq!(reads.kept_peak, 1);
         let beside_an_animation = project(vec![
             track("s", vec![clip("a", "s1", 0, 120_000)]),
             track("g", vec![clip("b", "anim", 0, 120_000)]),
         ]);
         let reads = visual_decode_reads(&beside_an_animation, range(0, 120_000));
-        assert_eq!((reads.provider_peak, reads.sequence_peak), (2, 1));
+        assert_eq!((reads.provider_peak, reads.kept_peak), (2, 2));
         let none = project(vec![track("v", vec![clip("a", "video", 0, 120_000)])]);
-        assert_eq!(
-            visual_decode_reads(&none, range(0, 120_000)).sequence_peak,
-            0
-        );
+        assert_eq!(visual_decode_reads(&none, range(0, 120_000)).kept_peak, 0);
     }
 
     #[test]

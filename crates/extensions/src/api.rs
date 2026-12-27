@@ -7,6 +7,8 @@ use alpha2_model::{LinearPrimaries, ProviderSource};
 use alpha2_time::{FrameRate, MediaTime};
 use serde::Serialize;
 
+use crate::budget::FrameShare;
+
 /// Frame delays at or below this are shown for [`NORMALIZED_DELAY_MS`] and reported. This
 /// catches GIF delays of 0 and 1 hundredths while 60 fps (16 or 17 ms) plays as declared.
 pub const MAX_NORMALIZED_DELAY_MS: u32 = 10;
@@ -421,6 +423,21 @@ pub trait VisualProvider: Send + Sync {
         source: &ProviderSource,
         resolver: &dyn ResourceResolver,
     ) -> Result<Box<dyn VisualSource>, ExtensionError>;
+
+    /// [`Self::open`] for a source that keeps the frames it decoded within `share`. One that keeps
+    /// none has no use for it.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    fn open_within(
+        &self,
+        bytes: Arc<[u8]>,
+        source: &ProviderSource,
+        resolver: &dyn ResourceResolver,
+        _share: &FrameShare,
+    ) -> Result<Box<dyn VisualSource>, ExtensionError> {
+        self.open(bytes, source, resolver)
+    }
 }
 
 /// Premultiplies straight RGBA8 in place, rounding to nearest.

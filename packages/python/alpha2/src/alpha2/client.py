@@ -232,6 +232,8 @@ class MemoryBudget(TypedDict, total=False):
     reverse_cache_bytes: int
     audio_window_bytes: int
     provider_source_bytes: int
+    """Open extension sources. The animated images and image sequences shown at the same time each
+    keep an equal share of it in decoded frames, at most 256 MiB."""
     decoder_session_bytes: int
     """Bounds how many video decoder sessions an export keeps open, by the host's estimate."""
     remote_cache_bytes: int

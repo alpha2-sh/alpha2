@@ -1907,15 +1907,15 @@ fn sequences_shown_together_keep_their_share_of_the_provider_budget() {
     let unshared = media(budget);
     assert_eq!(peak_after_playing(&unshared, &FOUR_SEQUENCES), 16);
     let shared = media(budget);
-    shared.share_budget_between_sequences(4);
+    shared.share_budget(4);
     assert_eq!(peak_after_playing(&shared, &FOUR_SEQUENCES), 8);
 
     let alone = media(budget);
-    alone.share_budget_between_sequences(1);
+    alone.share_budget(1);
     assert_eq!(peak_after_playing(&alone, &["s1"]), 4);
 
     let tight = media(1);
-    tight.share_budget_between_sequences(4);
+    tight.share_budget(4);
     assert_eq!(peak_after_playing(&tight, &FOUR_SEQUENCES), 4);
     let held = tight.frame(&reader("s1"), at(3), 4).expect("held");
     let again = tight.frame(&reader("s1"), at(3), 5).expect("held again");
@@ -1956,4 +1956,83 @@ fn an_export_fits_the_sequences_it_shows_together_in_the_provider_budget() {
         std::fs::read(directory.join("tight.mp4")).expect("tight"),
     );
     std::fs::remove_dir_all(&directory).ok();
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn an_export_fits_the_animated_images_it_shows_together_in_the_provider_budget() {
+    const SIDE: u32 = 128;
+    const FRAMES: u32 = 64;
+    const SHOWN: u64 = 4;
+    const FRAME_BYTES: u64 = SIDE as u64 * SIDE as u64 * 4;
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("animation-budget");
+    let asset = directory.join("flat.png");
+    let mut encoder = png::Encoder::new(std::fs::File::create(&asset).expect("file"), SIDE, SIDE);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_animated(FRAMES, 0).expect("animated");
+    encoder.set_frame_delay(1, 10).expect("delay");
+    let mut writer = encoder.write_header().expect("header");
+    for frame in 0..FRAMES {
+        let shade = u8::try_from(frame * 4).expect("shade");
+        writer
+            .write_image_data(&[shade, 255 - shade, 128, 255].repeat((SIDE * SIDE) as usize))
+            .expect("frame");
+    }
+    writer.finish().expect("animation");
+    let file_bytes = std::fs::metadata(&asset).expect("size").len();
+    let ids = (0..SHOWN).map(|id| format!("a{id}")).collect::<Vec<_>>();
+    let end = i64::from(FRAMES) * 12_000;
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let mut export = |name: &str, memory: &Value| {
+        let request = json!({
+            "protocolVersion": 2, "requestId": name, "operation": "export",
+            "project": {
+                "schema_version": 1, "id": "animations", "name": "Animations",
+                "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+                "sources": ids.iter().map(|id| json!({
+                    "id": id, "locator": format!("asset://{id}"), "kind": "video",
+                    "provider": {"format": "animated_image"}
+                })).collect::<Vec<_>>(),
+                "timeline": {"tracks": ids.iter().map(|id| json!({
+                    "id": format!("t-{id}"), "name": id, "kind": "video", "clips": [{
+                        "id": format!("c-{id}"), "source_id": id,
+                        "timeline_range": {"start": 0, "end": end},
+                        "source_range": {"start": 0, "end": end}}]
+                })).collect::<Vec<_>>()}
+            },
+            "assets": ids.iter().map(|id| (id.clone(), json!(asset))).collect::<serde_json::Map<_, _>>(),
+            "startTicks": 0, "endTicks": end,
+            "frameRate": {"num": 10, "den": 1},
+            "videoCodec": "mpeg4-part2",
+            "memory": memory,
+            "output": directory.join(format!("{name}.mp4"))
+        });
+        host.handle(
+            parse_request(&request.to_string()).expect("request"),
+            &mut |_| Ok(()),
+        )
+        .expect("export")
+    };
+    let budget = 4 * SHOWN * FRAME_BYTES;
+    let peak = |result: &Value| {
+        result["performance"]["peakProviderSourceBytes"]
+            .as_u64()
+            .expect("peak")
+    };
+    let roomy = peak(&export("roomy", &json!({})));
+    let tight = peak(&export("tight", &json!({"providerSourceBytes": budget})));
+    assert_eq!(
+        std::fs::read(directory.join("roomy.mp4")).expect("roomy"),
+        std::fs::read(directory.join("tight.mp4")).expect("tight"),
+    );
+    std::fs::remove_dir_all(&directory).ok();
+    let files_and_decoders = SHOWN * (file_bytes + FRAME_BYTES);
+    assert!(tight < roomy, "{tight} bytes held, {roomy} by default");
+    let allowed = budget + files_and_decoders;
+    assert!(
+        tight <= allowed,
+        "{tight} bytes held, {} times the budget of {budget}",
+        tight / budget
+    );
 }
