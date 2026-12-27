@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use alpha2_engine::extract::{MAX_MANIFEST_BYTES, Reference, reference};
 use alpha2_host_plugins::{Fetch, Fetched, PluginError, codes, sha256_hex};
+use alpha2_media::shown_url;
 use sha2::{Digest, Sha256};
 use ureq::unversioned::transport::DefaultConnector;
 
@@ -109,23 +110,6 @@ enum Location {
 
 fn fetch_failed(message: impl Into<String>) -> PluginError {
     PluginError::new(codes::FETCH_FAILED, message)
-}
-
-/// `url` as a message shows it: scheme, host, port and path. User info, query and fragment are
-/// left out, since they may carry credentials (a signed URL's token). A path is shown whole.
-pub(crate) fn shown_url(url: &str) -> String {
-    if crate::url_ref::has_scheme(url).is_none() {
-        return url.to_owned();
-    }
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    format!("{scheme}://{host}{path}")
 }
 
 /// A message about `url` from a library that may repeat it, with the URL shown as [`shown_url`].
@@ -608,7 +592,10 @@ impl Fetch for Fetcher {
                     if !canonical.starts_with(&base_dir) {
                         return Err(PluginError::new(
                             codes::REFUSED,
-                            format!("{url}: resolves outside the manifest's directory"),
+                            format!(
+                                "{}: resolves outside the manifest's directory",
+                                shown_url(url)
+                            ),
                         ));
                     }
                 }
@@ -1388,31 +1375,7 @@ mod tests {
     }
 
     #[test]
-    fn a_url_in_a_message_has_no_user_info_query_or_fragment() {
-        for (url, shown) in [
-            (
-                "https://user:secret@cdn.example.com:8443/p/manifest.json?token=abc#part",
-                "https://cdn.example.com:8443/p/manifest.json",
-            ),
-            (
-                "https://example.com/m.json?X-Amz-Signature=abc",
-                "https://example.com/m.json",
-            ),
-            ("https://token@example.com", "https://example.com"),
-            (
-                "https://example.com/a@b.wasm",
-                "https://example.com/a@b.wasm",
-            ),
-            (
-                "file:///tmp/a%20b/manifest.json#x",
-                "file:///tmp/a%20b/manifest.json",
-            ),
-            ("ftp://user:pw@example.com/m", "ftp://example.com/m"),
-            ("/plugins/p?/manifest.json", "/plugins/p?/manifest.json"),
-            (r"C:\plugins\manifest.json", r"C:\plugins\manifest.json"),
-        ] {
-            assert_eq!(shown_url(url), shown, "{url}");
-        }
+    fn a_refused_location_shows_no_user_info_query_or_fragment() {
         let secret =
             |error: &PluginError| error.message.contains("pw") || error.message.contains("abc");
         let refused = manifest_location("ftp://user:pw@example.com/m?token=abc").expect_err("ftp");

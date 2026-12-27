@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
+use alpha2_media::shown_url;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::Descriptor;
@@ -949,7 +950,7 @@ impl PluginManifest {
                     "type",
                     format!(
                         "artifact {}: only the wasm32 target is a wasm module",
-                        artifact.url
+                        shown_url(&artifact.url)
                     ),
                 ));
             }
@@ -960,7 +961,7 @@ impl PluginManifest {
                     "bytes",
                     format!(
                         "artifact {} is longer than {MAX_PLUGIN_ARTIFACT_BYTES} bytes",
-                        artifact.url
+                        shown_url(&artifact.url)
                     ),
                 ));
             }
@@ -1206,7 +1207,7 @@ fn scheme(url: &str) -> Option<&str> {
 /// For any other scheme, an absolute or drive-prefixed path, a backslash, NUL, `?` or `#`, and a
 /// path whose `..` segments climb above the manifest's directory.
 pub fn reference(url: &str) -> Result<Reference<'_>, String> {
-    let refused = |why: &str| Err(format!("{url}: {why}"));
+    let refused = |why: &str| Err(format!("{}: {why}", shown_url(url)));
     if url.is_empty() {
         return Err("a URL is empty".to_owned());
     }
@@ -1229,9 +1230,9 @@ pub fn reference(url: &str) -> Result<Reference<'_>, String> {
         match segment {
             "" | "." => {}
             ".." => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or_else(|| format!("{url}: the path climbs above the manifest"))?;
+                depth = depth.checked_sub(1).ok_or_else(|| {
+                    format!("{}: the path climbs above the manifest", shown_url(url))
+                })?;
             }
             _ => depth += 1,
         }
@@ -1291,7 +1292,10 @@ fn check_file(url: &str, sha256: &str) -> Result<(), Refusal> {
     {
         return Err(Refusal::at(
             &["sha256"],
-            format!("{url}: sha256 is not 64 lowercase hexadecimal digits"),
+            format!(
+                "{}: sha256 is not 64 lowercase hexadecimal digits",
+                shown_url(url)
+            ),
         ));
     }
     Ok(())

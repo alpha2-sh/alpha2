@@ -1421,6 +1421,54 @@ fn a_log_line_holds_no_escape_sequence_and_no_line_break() {
     );
 }
 
+struct Signed;
+
+impl Fetch for Signed {
+    fn fetch(&mut self, url: &str, sha256: &str, bytes: u64) -> Result<Fetched, PluginError> {
+        let path = url
+            .strip_prefix("https://ci:S3cretToken@repo.example/")
+            .and_then(|rest| rest.strip_suffix("?sig=S3cretToken"))
+            .expect("the manifest's URL");
+        Local.fetch(path, sha256, bytes)
+    }
+}
+
+#[test]
+fn a_refusal_names_an_artifact_without_the_login_and_query_of_its_url() {
+    let refusal = |scheme: &str| {
+        let mut changed = manifest(1, true, false);
+        let path = changed["artifacts"][0]["url"]
+            .as_str()
+            .expect("url")
+            .to_owned();
+        changed["artifacts"][0]["url"] = json!(format!(
+            "{scheme}://ci:S3cretToken@repo.example/{path}?sig=S3cretToken"
+        ));
+        changed["descriptor"]["input"]["max_size"] = json!(480);
+        let manifest = parse_manifest(&changed.to_string())?;
+        load(
+            LoadRequest {
+                manifest: &manifest,
+                manifest_sha256: MANIFEST_SHA256,
+                params: &serde_json::Map::new(),
+                supplied: &BTreeMap::new(),
+            },
+            &Policy::default(),
+            &mut Signed,
+            &CancelToken::default(),
+        )
+    };
+    let mismatch = refusal("https").expect_err("another descriptor");
+    assert_eq!(mismatch.code, codes::DESCRIPTOR_MISMATCH, "{mismatch}");
+    let scheme = refusal("http").expect_err("not https");
+    assert_eq!(scheme.code, codes::LOAD_FAILED, "{scheme}");
+    let shown = [mismatch.message, scheme.message]
+        .into_iter()
+        .filter(|message| message.contains("S3cretToken"))
+        .collect::<Vec<_>>();
+    assert!(shown.is_empty(), "{shown:#?}");
+}
+
 /// The words the supplied fixture emits for `params`, and what its data records.
 pub(super) fn supplied_words(
     policy: &Policy,

@@ -1190,6 +1190,17 @@ fn relative_references_refuse_query_and_fragment_while_https_keeps_them() {
     assert_eq!(reference("x/a.wasm"), Ok(Reference::Relative("x/a.wasm")));
 }
 
+#[test]
+fn a_refused_reference_shows_neither_the_login_nor_the_query_of_its_url() {
+    assert_eq!(
+        reference("http://ci:secret@example.com/p.wasm?sig=x"),
+        Err(
+            "http://example.com/p.wasm: only https: URLs and paths under the manifest are allowed"
+                .to_owned()
+        )
+    );
+}
+
 /// The project with source `v` fingerprinted at `duration` ticks.
 fn project_with_duration(duration: i64) -> Project {
     let mut project = project();
