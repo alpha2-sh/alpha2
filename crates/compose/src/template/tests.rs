@@ -539,3 +539,95 @@ fn a_list_default_without_item_defaults_binds_as_written() {
     assert_eq!(defaulted["body"]["children"][0]["text"], "A");
     assert_eq!(defaulted["body"]["children"][1]["text"], "B");
 }
+
+#[test]
+fn nested_lists_bind_in_time_linear_in_their_depth() {
+    fn params(depth: usize) -> Value {
+        if depth == 0 {
+            json!([{"name": "a", "type": "text"}])
+        } else {
+            json!([{"name": "a", "type": "list", "item": params(depth - 1)}])
+        }
+    }
+    let data = |depth: usize| (0..depth).fold(json!({"a": "x"}), |data, _| json!({"a": [data]}));
+    let template = |depth: usize| {
+        json!({"compose_version": 1, "template": {"id": "acme/deep", "version": 1, "kind": "node"},
+               "params": params(depth), "node": {"type": "color"}})
+    };
+    alpha2_scaling_support::assert_linear_shared(
+        "binding nested lists",
+        2,
+        |depth| (template(depth), data(depth)),
+        |(template, data)| bind(template, data, &BindOptions::default()).expect("binds"),
+    );
+    alpha2_scaling_support::assert_linear_shared("linting nested lists", 2, template, |template| {
+        let issues = lint(template, None, &[]);
+        assert!(issues.iter().all(|issue| !issue.is_error()), "{issues:?}");
+    });
+}
+
+#[test]
+fn long_keys_count_against_the_binding_budget() {
+    let template = |node: Value| {
+        json!({"compose_version": 1, "template": {"id": "acme/keys", "version": 1, "kind": "node"},
+            "params": [{"name": "rows", "type": "list",
+                        "item": [{"name": "x", "type": "text", "required": false}]}],
+            "node": {"type": "stack", "children": [{"$each": "rows", "as": "a", "node":
+                {"$each": "rows", "as": "b", "node": node}}]}})
+    };
+    let bytes = |node: Value| {
+        bind(
+            &template(node),
+            &json!({"rows": vec![json!({}); 220]}),
+            &BindOptions::default(),
+        )
+        .map(|bound| bound.to_string().len())
+        .map_err(|error| error.message)
+    };
+    let long = "k".repeat(1024);
+    let refused = bytes(json!({"k": long})).expect_err("control: 48,400 strings of 1 KB");
+    assert!(refused.contains("more than 100000 values"), "{refused}");
+    let made = bytes(json!({long: 1}));
+    assert!(made.is_err(), "48,400 keys of 1 KB bind to {made:?} bytes");
+}
+
+#[test]
+fn copied_defaults_count_against_the_binding_budget() {
+    let numbers = (0..1000).map(|n| json!({"n": n})).collect::<Vec<_>>();
+    let template = json!({"compose_version": 1,
+        "template": {"id": "acme/defaults", "version": 1, "kind": "node"},
+        "params": [{"name": "rows", "type": "list", "item": [
+            {"name": "numbers", "type": "list", "default": numbers,
+             "item": [{"name": "n", "type": "number"}]}]}],
+        "node": {"type": "color"}});
+    let bound = |rows: usize| {
+        bind(
+            &template,
+            &json!({"rows": vec![json!({}); rows]}),
+            &BindOptions::default(),
+        )
+        .map_err(|error| error.message)
+    };
+    bound(10).expect("control: 10 items bind");
+    let refused = bound(1000).expect_err("a million numbers");
+    assert!(refused.contains("more than 100000 values"), "{refused}");
+}
+
+#[test]
+fn defaults_a_default_multiplies_count_against_the_binding_budget() {
+    let empty = |count: usize| vec![json!({}); count];
+    let template = |outer: usize| {
+        json!({"compose_version": 1,
+        "template": {"id": "acme/defaults", "version": 1, "kind": "node"},
+        "params": [{"name": "rows", "type": "list", "default": empty(outer), "item": [
+            {"name": "cells", "type": "list", "default": empty(1000), "item": [
+                {"name": "n", "type": "number", "default": 1}]}]}],
+        "node": {"type": "color"}})
+    };
+    let bound = |outer: usize| {
+        bind(&template(outer), &json!({}), &BindOptions::default()).map_err(|error| error.message)
+    };
+    bound(10).expect("control: 10 items bind");
+    let refused = bound(1000).expect_err("a million numbers");
+    assert!(refused.contains("more than 100000 values"), "{refused}");
+}
