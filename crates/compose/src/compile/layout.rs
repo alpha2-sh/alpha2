@@ -479,6 +479,7 @@ impl Context<'_> {
             place.prim.clone()
         } else {
             Prim::Coverage(Box::new(CoveragePrim {
+                number: place.coverage,
                 head: Head {
                     path: place.path.clone(),
                     ..Head::default()
@@ -544,7 +545,7 @@ impl Context<'_> {
                     build.next();
                     self.native_json(visual, len)
                 }
-                BoxContent::Foreign(prim) => {
+                BoxContent::Foreign(prim, coverage) => {
                     let place = build.next();
                     let mut placeholder = json!({});
                     if let Prim::Visual(visual) = prim
@@ -563,6 +564,7 @@ impl Context<'_> {
                         owners: around.owners.clone(),
                         path: prim.head().path.clone(),
                         prim: prim.clone(),
+                        coverage: *coverage,
                     });
                     placeholder
                 }
@@ -767,6 +769,7 @@ struct Place {
     ancestors: Vec<usize>,
     path: String,
     prim: Prim,
+    coverage: u32,
     owners: BTreeSet<String>,
 }
 
@@ -1035,7 +1038,7 @@ pub(super) fn box_prims(tree: &BoxTree) -> Vec<Prim> {
         .flat_map(|kid| match &kid.content {
             BoxContent::Tree(inner) => box_prims(inner),
             BoxContent::Native(visual) => vec![Prim::Visual(visual.clone())],
-            BoxContent::Foreign(prim) => vec![prim.clone()],
+            BoxContent::Foreign(prim, _) => vec![prim.clone()],
         })
         .collect()
 }

@@ -492,12 +492,12 @@ impl Context<'_> {
                         }
                         BoxContent::Native(visual)
                     }
-                    other => BoxContent::Foreign(other),
+                    other => BoxContent::Foreign(other, self.coverage_number()),
                 }
             }
-            other => BoxContent::Foreign(self.lower(other, at)?),
+            other => BoxContent::Foreign(self.lower(other, at)?, self.coverage_number()),
         };
-        if matches!(content, BoxContent::Foreign(_))
+        if matches!(content, BoxContent::Foreign(..))
             && let Some((field, instead)) = item
                 .keys()
                 .find_map(|field| Some((field, instead_of_item_field(field)?)))

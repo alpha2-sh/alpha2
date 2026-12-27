@@ -296,6 +296,34 @@ pub(crate) struct Context<'a> {
     here: Vec<String>,
     /// The path of the node that made each generated or raw id.
     made_by: HashMap<String, String>,
+    made: Vec<Made>,
+    next_coverage: u32,
+    apart: HashSet<(u32, Side)>,
+}
+
+#[derive(Clone, Debug)]
+enum Made {
+    Id(String),
+    MediaSource(String, &'static str),
+    Blur(u32),
+    AdjustmentSource,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Side {
+    Content,
+    By,
+}
+
+#[derive(Debug)]
+struct Mark {
+    sources: usize,
+    compositions: usize,
+    made: usize,
+    warnings: usize,
+    next_source: u32,
+    next_clip: u32,
+    next_composition: u32,
 }
 
 /// Frames a counter may count over, each a keyframe at most.
@@ -448,7 +476,52 @@ impl<'a> Context<'a> {
             warnings: Vec::new(),
             here: Vec::new(),
             made_by: HashMap::new(),
+            made: Vec::new(),
+            next_coverage: 0,
+            apart: HashSet::new(),
         })
+    }
+
+    pub(crate) const fn coverage_number(&mut self) -> u32 {
+        self.next_coverage += 1;
+        self.next_coverage
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            sources: self.sources.len(),
+            compositions: self.compositions.len(),
+            made: self.made.len(),
+            warnings: self.warnings.len(),
+            next_source: self.next_source,
+            next_clip: self.next_clip,
+            next_composition: self.next_composition,
+        }
+    }
+
+    fn rewind(&mut self, mark: &Mark) {
+        self.sources.truncate(mark.sources);
+        self.compositions.truncate(mark.compositions);
+        self.warnings.truncate(mark.warnings);
+        self.next_source = mark.next_source;
+        self.next_clip = mark.next_clip;
+        self.next_composition = mark.next_composition;
+        for made in self.made.drain(mark.made..) {
+            match made {
+                Made::Id(id) => {
+                    self.made_by.remove(&id);
+                }
+                Made::MediaSource(path, kind) => {
+                    if let Some(id) = self.media_sources.remove(&(path, kind)) {
+                        self.assets.remove(id.as_str());
+                    }
+                }
+                Made::Blur(radius) => {
+                    self.blur_compositions.remove(&radius);
+                }
+                Made::AdjustmentSource => self.adjustment_source = None,
+            }
+        }
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -512,6 +585,7 @@ impl<'a> Context<'a> {
     fn made(&mut self, id: String) -> String {
         if !self.made_by.contains_key(&id) {
             self.made_by.insert(id.clone(), self.here().to_owned());
+            self.made.push(Made::Id(id.clone()));
         }
         id
     }
@@ -549,6 +623,7 @@ impl<'a> Context<'a> {
         self.media_sources
             .insert((path.to_owned(), name), id.clone());
         self.assets.insert(id.to_string(), path.to_owned());
+        self.made.push(Made::MediaSource(path.to_owned(), name));
         id
     }
 
@@ -573,6 +648,7 @@ impl<'a> Context<'a> {
         let id = self.source_id();
         self.add_source(MediaSource::adjustment(id.clone()));
         self.adjustment_source = Some(id.clone());
+        self.made.push(Made::AdjustmentSource);
         id
     }
 
@@ -607,6 +683,10 @@ impl<'a> Context<'a> {
         composition.output = Some(blur);
         self.add_composition(composition);
         self.blur_compositions.insert(radius.to_bits(), id.clone());
+        self.made.push(Made::Blur(radius.to_bits()));
         id
     }
 }
+
+#[cfg(test)]
+mod rewind_tests;

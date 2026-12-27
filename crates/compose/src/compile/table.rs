@@ -22,6 +22,16 @@ impl<K: Clone + Eq + Hash, T> Table<K, T> {
         self.places.get(id).map(|&place| &mut self.items[place].1)
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(super) fn truncate(&mut self, len: usize) {
+        for (id, _) in self.items.drain(len..) {
+            self.places.remove(&id);
+        }
+    }
+
     pub(super) fn into_vec(self) -> Vec<T> {
         self.items.into_iter().map(|(_, item)| item).collect()
     }
@@ -33,5 +43,23 @@ impl<K, T> Default for Table<K, T> {
             items: Vec::new(),
             places: HashMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_cut_off_is_free_again() {
+        let mut table = Table::default();
+        table.push("a", 1);
+        table.push("b", 2);
+        table.truncate(1);
+        assert_eq!(table.get(&"b"), None);
+        table.push("b", 3);
+        assert_eq!(table.get(&"a"), Some(&1));
+        assert_eq!(table.get(&"b"), Some(&3));
+        assert_eq!(table.into_vec(), [1, 3]);
     }
 }

@@ -120,13 +120,13 @@ pub(crate) enum BoxContent {
     Tree(BoxTree),
     /// Text, a shape or a color, drawn by the layout.
     Native(Box<Visual>),
-    /// Anything else, drawn in its place.
-    Foreign(Prim),
+    Foreign(Prim, u32),
 }
 
 /// A node shown only where a matte's picture or mask outlines say.
 #[derive(Clone, Debug)]
 pub(crate) struct CoveragePrim {
+    pub number: u32,
     pub head: Head,
     pub inset: [f32; 4],
     pub content: Prim,

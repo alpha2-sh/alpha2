@@ -4439,3 +4439,121 @@ fn a_box_that_reaches_past_the_canvas_is_refused_at_its_inset() {
         );
     }
 }
+
+#[test]
+fn nested_masks_draw_their_content_once() {
+    let nested = |depth: usize| {
+        (0..depth).fold(
+            json!({"type": "color", "color": "#ff0000"}),
+            |content, _| json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content": content}),
+        )
+    };
+    let counts = [1_usize, 2, 4, 8, 10].map(|depth| {
+        let compiled = compile(&json!({"duration": 1, "body": nested(depth)}));
+        let count = |field: &str| compiled["project"][field].as_array().map_or(0, Vec::len);
+        (depth, count("sources"), count("compositions"))
+    });
+    for (depth, sources, compositions) in counts {
+        assert!(
+            sources <= 1 + 2 * depth && compositions <= depth,
+            "(depth, sources, compositions): {counts:?}"
+        );
+    }
+}
+
+#[test]
+fn content_drawn_as_one_picture_leaves_no_unused_source() {
+    let layered = |mask: bool| {
+        let stack = json!({"type": "stack", "children": [
+            {"type": "color", "color": "#00ff00"}, {"type": "color", "color": "#ff0000"}]});
+        let body = if mask {
+            json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content": stack})
+        } else {
+            json!({"type": "group", "children": [stack]})
+        };
+        let compiled = compile(&json!({"duration": 1, "body": body}));
+        let project = alpha2_model::Project::from_json(&compiled["project"].to_string())
+            .expect("a valid project");
+        project
+            .lint()
+            .iter()
+            .filter(|issue| matches!(issue, alpha2_model::LintIssue::UnusedSource { .. }))
+            .count()
+    };
+    assert_eq!(layered(false), 0, "control: a group");
+    assert_eq!(layered(true), 0, "a mask over two overlapping pictures");
+}
+
+fn masks_through_groups(depth: usize) -> Value {
+    let color = |color: &str| json!({"type": "color", "color": color});
+    (0..depth).fold(color("#ff0000"), |content, _| {
+        json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content":
+            {"type": "stack", "children": [
+                color("#00ff00"), {"type": "group", "children": [content]}]}})
+    })
+}
+
+#[test]
+fn coverages_inside_groups_compile_in_time_bounded_by_their_depth() {
+    let compile_at = |depth: usize| {
+        compile_json(
+            &json!({"duration": 1, "body": masks_through_groups(depth)}).to_string(),
+            "{}",
+            &[],
+        )
+        .expect("compiles")
+    };
+    let sources = |depth: usize| {
+        let compiled: Value = serde_json::from_str(&compile_at(depth)).expect("JSON");
+        compiled["project"]["sources"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let [four, eight, sixteen] = [4, 8, 16].map(sources);
+    assert_eq!(sixteen - eight, 2 * (eight - four));
+    let work = |depth: usize| {
+        (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                compile_at(depth);
+                start.elapsed()
+            })
+            .min()
+            .expect("five runs")
+    };
+    let (small, large) = (work(4), work(16));
+    assert!(
+        large < small * 40,
+        "depth 4: {small:?}, depth 16: {large:?}"
+    );
+}
+
+#[test]
+fn a_mask_over_a_joined_sequence_keeps_its_refusal() {
+    let masked = |content: Value| json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content": content});
+    let joined = json!({"type": "sequence", "transition": {"type": "directional", "duration": 0.5},
+        "children": [{"type": "color", "color": "#ff0000", "duration": 1},
+            {"type": "color", "color": "#0000ff", "duration": 1}]});
+    let alone = compile_error(&json!({"body": masked(joined.clone())}));
+    let nested = compile_error(&json!({"body": masked(masked(joined))}));
+    let message = "a matte or mask over a sequence takes cuts and transitions that mix in place";
+    assert!(
+        alone.starts_with(&format!("spec.body: {message}")),
+        "{alone}"
+    );
+    assert!(
+        nested.starts_with(&format!("spec.body.content: {message}")),
+        "{nested}"
+    );
+}
+
+#[test]
+fn a_warning_about_content_drawn_as_one_picture_is_given_once() {
+    let compiled = compile(&json!({"duration": 1, "body": {"type": "mask",
+        "shapes": [{"shape": "ellipse"}], "content": {"type": "stack", "children": [
+            {"type": "color", "color": "#00ff00"},
+            {"type": "color", "color": "#ff0000",
+                "enter": {"type": "fade", "duration": 0.8}, "exit": {"type": "fade", "duration": 0.8}}]}}}));
+    let warnings = compiled["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}

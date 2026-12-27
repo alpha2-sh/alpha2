@@ -18,7 +18,7 @@ use super::motion::{
 };
 use super::timeline::coverage_commutes;
 use super::visual::still_source;
-use super::{Context, Hold, Lane, Lanes, Rect, Slot, constant, range};
+use super::{Context, Hold, Lane, Lanes, Rect, Side, Slot, constant, range};
 
 impl Context<'_> {
     /// Draws a group's children over its own time into one composition, and places that as one
@@ -192,14 +192,14 @@ impl Context<'_> {
         if let Prim::Adjustment(adjustment) = &coverage.content {
             return self.emit_masked_adjustment(coverage, adjustment, &inner, out);
         }
-        let Some(placed) = self.place(&coverage.content, &inner, "its parent")? else {
+        let content_side = (coverage.number, Side::Content);
+        let Some(mut content) =
+            self.emit_side(&coverage.content, &inner, content_side, |lanes| {
+                Self::takes_one_matte(lanes, path)
+            })?
+        else {
             return Ok(());
         };
-        let mut content = Lanes::default();
-        self.emit(&coverage.content, &placed, &mut content)?;
-        if !Self::takes_one_matte(&content, path)? {
-            content = self.isolate(&coverage.content, &inner)?;
-        }
         // Coverage moves with its node but does not fade: the content already does.
         let still = Slot {
             rect,
@@ -216,15 +216,13 @@ impl Context<'_> {
         };
         let (matte, mode) = match &coverage.by {
             Coverage::Matte { by, mode } => {
-                let Some(placed) = self.place(by, &still, "its parent")? else {
+                let by_side = (coverage.number, Side::By);
+                let Some(mut lanes) =
+                    self.emit_side(by, &still, by_side, |lanes| Ok(Self::one_picture(lanes)))?
+                else {
                     self.move_sound(&content, 0, out);
                     return Ok(());
                 };
-                let mut lanes = Lanes::default();
-                self.emit(by, &placed, &mut lanes)?;
-                if !Self::one_picture(&lanes) {
-                    lanes = self.isolate(by, &still)?;
-                }
                 let lane = lanes
                     .visual
                     .iter_mut()
@@ -280,6 +278,29 @@ impl Context<'_> {
         }
         out.stack(content);
         Ok(())
+    }
+
+    fn emit_side(
+        &mut self,
+        prim: &Prim,
+        slot: &Slot,
+        side: (u32, Side),
+        accepts: impl Fn(&Lanes) -> Result<bool, ComposeError>,
+    ) -> Result<Option<Lanes>, ComposeError> {
+        let Some(placed) = self.place(prim, slot, "its parent")? else {
+            return Ok(None);
+        };
+        if !self.apart.contains(&side) {
+            let mark = self.mark();
+            let mut lanes = Lanes::default();
+            self.emit(prim, &placed, &mut lanes)?;
+            if accepts(&lanes)? {
+                return Ok(Some(lanes));
+            }
+            self.rewind(&mark);
+            self.apart.insert(side);
+        }
+        self.isolate(prim, slot).map(Some)
     }
 
     fn emit_masked_adjustment(

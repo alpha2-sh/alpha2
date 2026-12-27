@@ -419,6 +419,7 @@ impl Context<'_> {
                 tree: self.box_tree(node, path)?,
             }))),
             Node::Matte(matte) => Ok(Prim::Coverage(Box::new(CoveragePrim {
+                number: self.coverage_number(),
                 head: Self::head(path, matte.id.as_ref(), matte.at, matte.duration)?,
                 inset: inset_sides(matte.inset),
                 content: self.lower(&matte.content, &format!("{path}.content"))?,
@@ -461,6 +462,7 @@ impl Context<'_> {
                     })
                     .collect::<Result<Vec<_>, ComposeError>>()?;
                 Ok(Prim::Coverage(Box::new(CoveragePrim {
+                    number: self.coverage_number(),
                     head: Self::head(path, mask.id.as_ref(), mask.at, mask.duration)?,
                     inset: inset_sides(mask.inset),
                     content: self.lower(&mask.content, &format!("{path}.content"))?,
