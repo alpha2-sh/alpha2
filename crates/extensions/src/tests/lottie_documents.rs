@@ -1489,3 +1489,54 @@ fn the_layer_named_as_the_dearest_is_shown_at_the_worst_frame() {
     layers.truncate(200);
     lottie_opened(lottie_root(&layers, &[])).expect("opens");
 }
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_dotlottie_that_lists_too_many_animations_is_refused() {
+    let registry = Registry::with_defaults();
+    let probed = |listed: usize| {
+        let animations: Vec<_> = (0..listed)
+            .map(|index| serde_json::json!({"id": format!("{index:07}")}))
+            .collect();
+        let manifest = serde_json::json!({"version": "1.0.0", "animations": animations});
+        let animation = super::hostile::lottie_root(&[], &[]);
+        let last = format!("animations/{:07}.json", listed - 1);
+        registry
+            .probe(&zip_of(&[
+                (
+                    "manifest.json",
+                    serde_json::to_vec(&manifest).expect("json"),
+                ),
+                (last.as_str(), animation),
+            ]))
+            .expect("claimed")
+    };
+    let (_, report) = probed(1_024).expect("opens");
+    assert_eq!(report.item.as_deref(), Some("0001023"));
+    assert_eq!(report.diagnostics.len(), 1_023);
+    assert!(
+        matches!(probed(1_025), Err(ExtensionError::Budget(reason)) if reason.contains("lists more than 1024 animations"))
+    );
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn missing_lottie_images_are_reported_in_the_order_of_their_ids() {
+    let mut expected: Vec<_> = (0..32)
+        .map(|index| format!("images/image_{index}.png"))
+        .collect();
+    expected.sort();
+    for _ in 0..32 {
+        let source = lottie_opened(super::hostile::lottie_missing_images(32)).expect("opens");
+        let reported: Vec<_> = source
+            .report()
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| match diagnostic {
+                Diagnostic::MissingImage { href } => Some(href.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reported, expected);
+    }
+}

@@ -854,6 +854,24 @@ pub(crate) fn lottie_huge_ellipse(size: f64) -> Vec<u8> {
     })])
 }
 
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_missing_images(count: usize) -> Vec<u8> {
+    let named = |index: usize| format!("image_{index}");
+    let assets: Vec<_> = (0..count)
+        .map(|index| {
+            serde_json::json!({"id": named(index), "w": 10, "h": 10, "e": 0, "u": "images/",
+                               "p": format!("{}.png", named(index))})
+        })
+        .collect();
+    let layers: Vec<_> = (0..count)
+        .map(|index| {
+            serde_json::json!({"ddd": 0, "ind": index + 1, "ty": 2, "refId": named(index),
+                               "sr": 1, "ks": lottie_transform(), "ip": 0, "op": 30, "st": 0})
+        })
+        .collect();
+    lottie_root(&layers, &assets)
+}
+
 /// A Lottie animation of `comps` precomposition layers, each of `per_comp` image layers showing
 /// a 1 x 1 PNG.
 #[cfg(feature = "lottie")]

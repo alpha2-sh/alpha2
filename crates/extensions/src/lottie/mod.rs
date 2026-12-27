@@ -8,7 +8,7 @@ mod device;
 mod normalize;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -124,7 +124,7 @@ impl LottieSource {
         let mut images = HashMap::new();
         let mut decoded = HashMap::<String, Option<Arc<Pixmap>>>::new();
         let mut pixels = 0_u64;
-        for (id, asset) in &composition.images {
+        for (id, asset) in composition.images.iter().collect::<BTreeMap<_, _>>() {
             let key = asset_key(asset);
             let pixmap = if let Some(known) = decoded.get(&key) {
                 known.clone()
@@ -400,6 +400,11 @@ impl<'a> Package<'a> {
                 "dotLottie: the manifest lists no animation".into(),
             ));
         }
+        if ids.len() > MAX_DOTLOTTIE_FILES {
+            return Err(ExtensionError::Budget(format!(
+                "the dotLottie manifest lists more than {MAX_DOTLOTTIE_FILES} animations"
+            )));
+        }
         Ok(Self { ids, ..package })
     }
 
@@ -446,17 +451,17 @@ impl<'a> Package<'a> {
         Ok(Some(contents))
     }
 
-    /// An animation's JSON, under `a/` (version 2) or `animations/` (version 1).
     fn animation(&self, id: Option<&str>) -> Result<Value, ExtensionError> {
-        let id = match id {
-            Some(id) if self.ids.iter().any(|known| known == id) => id,
-            Some(id) => {
-                return Err(ExtensionError::Mismatch(format!(
-                    "the dotLottie package has no animation {id}"
-                )));
-            }
-            None => &self.ids[0],
-        };
+        match id {
+            Some(id) if !self.ids.iter().any(|known| known == id) => Err(ExtensionError::Mismatch(
+                format!("the dotLottie package has no animation {id}"),
+            )),
+            id => self.listed_animation(id.unwrap_or(&self.ids[0])),
+        }
+    }
+
+    /// An animation's JSON, under `a/` (version 2) or `animations/` (version 1).
+    fn listed_animation(&self, id: &str) -> Result<Value, ExtensionError> {
         let bytes = self
             .first_file(
                 &[format!("a/{id}.json"), format!("animations/{id}.json")],
@@ -477,7 +482,7 @@ impl<'a> Package<'a> {
         let mut first = None;
         for id in &self.ids {
             match self
-                .animation(Some(id))
+                .listed_animation(id)
                 .and_then(|json| inspect(json, Format::DotLottie))
             {
                 Ok((report, _, _)) => {
