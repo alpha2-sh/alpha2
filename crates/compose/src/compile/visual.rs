@@ -18,7 +18,7 @@ use crate::lower::{
 
 use super::motion::{
     Fitted, Opacity, Placement, Ramp, animated, effect_param, keys_fit, last_key, linear,
-    reciprocal,
+    reciprocal, written_out,
 };
 use super::timeline::{VideoPlan, played_range, video_plan};
 use super::{Context, Lane, Lanes, MAX_COUNTER_FRAMES, Rect, Slot, constant, range};
@@ -102,6 +102,7 @@ impl Context<'_> {
                 let span = range(start, end);
                 let zoom = Self::zoom_over(visual, span)?;
                 let masks = self.picture_masks(video.size, rect, visual, &zoom, span)?;
+                let zoom = Self::zoom_under_motions(visual, zoom, &slot.motions, span)?;
                 for clip in &mut clips {
                     clip.visual = self.picture_visual(
                         video.size,
@@ -141,8 +142,9 @@ impl Context<'_> {
                 );
                 let span = clip.timeline_range;
                 let zoom = Self::zoom_over(visual, span)?;
-                clip.visual = self.picture_visual(*size, rect, visual, &zoom, &opacity, span);
                 clip.masks = self.picture_masks(*size, rect, visual, &zoom, span)?;
+                let zoom = Self::zoom_under_motions(visual, zoom, &slot.motions, span)?;
+                clip.visual = self.picture_visual(*size, rect, visual, &zoom, &opacity, span);
                 clip.composition =
                     blur.map(|radius| ClipComposition::new(self.blur_composition(radius)));
                 lane.clips.push(clip);
@@ -316,6 +318,11 @@ impl Context<'_> {
             for clip in &mut lane.clips {
                 let range = clip.timeline_range;
                 self.apply_motion(&mut clip.visual, &opacity, &slot.motions, range);
+                if matches!(&clip.visual.scale, Animated::Keyframes { keyframes, .. }
+                    if keyframes.len() > MAX_KEYFRAMES)
+                {
+                    return Err(Self::too_many_zoom_keys(visual, "moving"));
+                }
             }
         }
         for clip in &mut lane.clips {
@@ -342,6 +349,28 @@ impl Context<'_> {
             ));
         }
         Ok(zoom)
+    }
+
+    fn zoom_under_motions(
+        visual: &Visual,
+        zoom: Animated<f32>,
+        motions: &[Ramp],
+        span: TimeRange,
+    ) -> Result<Animated<f32>, ComposeError> {
+        if !motions.iter().any(Ramp::scales) {
+            return Ok(zoom);
+        }
+        written_out(&zoom, span).ok_or_else(|| Self::too_many_zoom_keys(visual, "moving"))
+    }
+
+    fn too_many_zoom_keys(visual: &Visual, doing: &str) -> ComposeError {
+        ComposeError::new(
+            &format!("{}.zoom", visual.head.path),
+            format!(
+                "{doing} the picture over this zoom takes more than {MAX_KEYFRAMES} keyframes; \
+                 give it fewer keys or a longer period"
+            ),
+        )
     }
 
     /// A shape's items placed in `rect`, animated over `0..len` of the picture's time.
@@ -533,15 +562,7 @@ impl Context<'_> {
             constant(visible(least))
         } else {
             reciprocal(zoom, span)
-                .ok_or_else(|| {
-                    ComposeError::new(
-                        &format!("{}.zoom", visual.head.path),
-                        format!(
-                            "cropping the picture to its area over this zoom takes more than \
-                             {MAX_KEYFRAMES} keyframes; give it fewer keys or a longer period"
-                        ),
-                    )
-                })?
+                .ok_or_else(|| Self::too_many_zoom_keys(visual, "cropping"))?
                 .map(|zoom| visible(*zoom))
         };
         let center = AnimatedPoint::from(crop.map(|(center, _)| *center));

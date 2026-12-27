@@ -766,12 +766,7 @@ fn a_staggered_stack_enters_child_by_child() {
     for (index, track) in tracks.iter().enumerate() {
         let start = i64::try_from(index).expect("index") * SECOND / 4;
         let times = keyframe_times(&track["clips"][0]["visual"]["opacity"]);
-        let expected = if start == 0 {
-            vec![0, SECOND / 2, 3 * SECOND]
-        } else {
-            vec![0, start, start + SECOND / 2, 3 * SECOND]
-        };
-        assert_eq!(times, expected, "child {index}");
+        assert_eq!(times, [start, start + SECOND / 2], "child {index}");
     }
 }
 
@@ -1329,26 +1324,14 @@ fn group_child_opacity(child: &Value) -> Value {
         .clone()
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "tick counts in a test stay far below 2^52"
-)]
 fn opacity_at(opacity: &Value, time: i64) -> f64 {
-    let keys = opacity["keyframes"].as_array().expect("keyed opacity");
-    let at = |key: &Value| key["time"].as_i64().unwrap();
-    let value = |key: &Value| key["value"].as_f64().unwrap();
-    let after = keys.partition_point(|key| at(key) <= time);
-    match (
-        after.checked_sub(1).map(|index| &keys[index]),
-        keys.get(after),
-    ) {
-        (Some(key), Some(next)) if key["interpolation"]["type"] == "linear" => {
-            let progress = (time - at(key)) as f64 / (at(next) - at(key)) as f64;
-            value(key) + (value(next) - value(key)) * progress
-        }
-        (Some(key), _) => value(key),
-        (None, next) => value(next.expect("a keyframe")),
-    }
+    let opacity: alpha2_model::Animated<f32> =
+        serde_json::from_value(opacity.clone()).expect("an opacity");
+    f64::from(alpha2_eval::sample_scalar(
+        &opacity,
+        alpha2_time::MediaTime::from_ticks(time),
+        &alpha2_eval::SampleContext::NONE,
+    ))
 }
 
 #[test]
@@ -4634,14 +4617,18 @@ fn an_inset_picture_fills_its_area_while_its_zoom_goes_to_and_fro() {
     );
 }
 
+fn ticks_at(seconds: f64) -> i64 {
+    #[expect(clippy::cast_possible_truncation, reason = "a few seconds of ticks")]
+    let ticks = (seconds * 120_000.0) as i64;
+    ticks
+}
+
 fn vec2_at(animation: &Value, seconds: f64) -> alpha2_model::Vec2 {
     let animation: alpha2_model::Animated<alpha2_model::Vec2> =
         serde_json::from_value(animation.clone()).expect("a size");
-    #[expect(clippy::cast_possible_truncation, reason = "a few seconds of ticks")]
-    let ticks = (seconds * 120_000.0) as i64;
     alpha2_eval::sample_vec2(
         &animation,
-        alpha2_time::MediaTime::from_ticks(ticks),
+        alpha2_time::MediaTime::from_ticks(ticks_at(seconds)),
         &alpha2_eval::SampleContext::NONE,
     )
 }
@@ -4649,20 +4636,15 @@ fn vec2_at(animation: &Value, seconds: f64) -> alpha2_model::Vec2 {
 #[test]
 fn an_inset_picture_fills_its_area_while_its_zoom_grows_on() {
     let (area, unzoomed) = (1920.0 - 200.0, 880.0 * 2400.0 / 1600.0);
-    let ticks = |seconds: &Value| {
-        #[expect(clippy::cast_possible_truncation, reason = "a few seconds of ticks")]
-        let ticks = (seconds.as_f64().expect("a time") * 120_000.0) as i64;
-        ticks
-    };
     let zoom_at = |zoom: &Value, seconds: f64| -> f32 {
         let animation: alpha2_model::Animated<f32> = serde_json::from_value(json!({
             "mode": "keyframes", "after": zoom["after"], "keyframes": zoom["keys"].as_array()
                 .expect("keys").iter().map(|key| json!({
-                    "time": ticks(&key["t"]), "value": key["v"],
+                    "time": ticks_at(key["t"].as_f64().expect("a time")), "value": key["v"],
                     "interpolation": {"type": "linear"},
                 })).collect::<Vec<_>>()}))
         .expect("a zoom");
-        let time = alpha2_time::MediaTime::from_ticks(ticks(&json!(seconds)));
+        let time = alpha2_time::MediaTime::from_ticks(ticks_at(seconds));
         alpha2_eval::sample_scalar(&animation, time, &alpha2_eval::SampleContext::NONE)
     };
     for after in ["linear", "repeat_offset"] {
@@ -4840,4 +4822,190 @@ fn a_music_bed_ducks_under_all_it_names_or_is_refused() {
         ducked_under, heard,
         "the tracks ducked under, and those the body sounds on"
     );
+}
+
+#[test]
+fn the_children_of_an_entering_stack_move_as_one() {
+    let offsets = |at: f64| {
+        let compiled = compile(&json!({"body": {"type": "stack", "duration": 3,
+            "enter": {"type": "slide", "duration": 1, "distance": 100,
+                      "easing": "ease-in-out-cubic"},
+            "children": [{"type": "color", "color": "#ff0000"},
+                         {"type": "color", "color": "#00ff00", "at": at}]}}));
+        visual_clips(&compiled)
+            .iter()
+            .map(|clip| {
+                let position: alpha2_model::AnimatedPoint =
+                    serde_json::from_value(clip["visual"]["position"].clone()).expect("a position");
+                [75_000, 90_000].map(|time| {
+                    let place = alpha2_eval::sample_point(
+                        &position,
+                        alpha2_time::MediaTime::from_ticks(time),
+                        1.0,
+                        &alpha2_eval::SampleContext::NONE,
+                    );
+                    (libm::hypotf((place.x - 0.5) * 19_200.0, (place.y - 0.5) * 10_800.0)).round()
+                        / 10.0
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let together = offsets(0.0);
+    assert_eq!(
+        together[0], together[1],
+        "control: both start with the stack"
+    );
+    let later = offsets(0.5);
+    assert_eq!(together[0], later[0], "control: the first child");
+    assert_eq!(later[0], later[1], "the child that starts at 0.5 s");
+}
+
+#[test]
+fn an_entrance_leaves_the_zoom_after_it_alone() {
+    let zoomed = |zoom: &Value, enter: Option<Value>| {
+        let mut node = json!({"type": "media", "path": "slides/01.jpg", "duration": 6,
+            "inset": 100, "fit": "cover", "zoom": zoom});
+        if let Some(enter) = enter {
+            node["enter"] = enter;
+        }
+        let clip = visual_clips(&compile(&json!({"body": node}))).remove(0);
+        let sample = |animation: &Value, time: i64| {
+            let animation: alpha2_model::Animated<alpha2_model::Vec2> =
+                serde_json::from_value(animation.clone()).expect("a size");
+            alpha2_eval::sample_vec2(
+                &animation,
+                alpha2_time::MediaTime::from_ticks(time),
+                &alpha2_eval::SampleContext::NONE,
+            )
+            .x
+        };
+        [0.75, 1.5, 3.0, 4.5].map(|second: f64| {
+            #[allow(clippy::cast_possible_truncation)]
+            let time = (second * 120_000.0) as i64;
+            let scale = sample(&clip["visual"]["scale"], time);
+            let shown = scale * sample(&clip["masks"][0]["shape"]["size"], time);
+            [scale, shown].map(|value| (value * 1000.0).round() / 1000.0)
+        })
+    };
+    let scale_in = || json!({"type": "scale", "size": 0.8, "duration": 0.5});
+    let eased = json!({"from": 1, "to": 1.5, "ease": "ease-in-out-cubic"});
+    let linear = json!({"from": 1, "to": 1.5});
+    assert_eq!(
+        zoomed(&linear, Some(scale_in())),
+        zoomed(&linear, None),
+        "control: a linear zoom"
+    );
+    assert_eq!(
+        zoomed(&eased, Some(json!({"type": "fade", "duration": 0.5}))),
+        zoomed(&eased, None),
+        "control: a fade"
+    );
+    assert_eq!(
+        zoomed(&eased, Some(scale_in())),
+        zoomed(&eased, None),
+        "[scale, shown width] at 0.75, 1.5, 3 and 4.5 s, after a scale entrance of 0.5 s"
+    );
+}
+
+#[test]
+fn a_repeating_zoom_keeps_repeating_after_an_entrance() {
+    let clip = |enter: bool| {
+        let mut node = json!({"type": "media", "path": "slides/01.jpg", "duration": 6,
+            "zoom": {"keys": [{"t": 0, "v": 1}, {"t": 1, "v": 1.2}], "after": "ping_pong"}});
+        if enter {
+            node["enter"] = json!({"type": "scale", "size": 0.8, "duration": 0.5});
+        }
+        visual_clips(&compile(&json!({"body": node}))).remove(0)
+    };
+    let at_two_seconds = |clip: &Value| {
+        let scale: alpha2_model::Animated<alpha2_model::Vec2> =
+            serde_json::from_value(clip["visual"]["scale"].clone()).expect("a scale");
+        alpha2_eval::sample_vec2(
+            &scale,
+            alpha2_time::MediaTime::from_ticks(2 * SECOND),
+            &alpha2_eval::SampleContext::NONE,
+        )
+        .x
+    };
+    let (alone, entering) = (at_two_seconds(&clip(false)), at_two_seconds(&clip(true)));
+    assert!(
+        (alone - entering).abs() < 1e-3,
+        "the zoom at 2 s, back at its first key: {alone} alone, {entering} with an entrance"
+    );
+}
+
+#[test]
+fn a_clip_that_starts_or_ends_inside_a_motion_follows_the_whole_motion() {
+    let named = |name: &str| alpha2_model::easing_presets::named(name).expect("a name");
+    let steps = alpha2_model::Easing::Steps(alpha2_model::Steps {
+        count: 4,
+        position: alpha2_model::StepPosition::End,
+    });
+    let written_spring = json!({"type": "spring", "stiffness": 170, "damping": 12});
+    let settling = alpha2_model::easing_presets::spring(
+        alpha2_model::easing_presets::Spring {
+            mass: 1.0,
+            stiffness: 170.0,
+            damping: 12.0,
+            velocity: 0.0,
+        },
+        alpha2_model::easing_presets::PRESET_TOLERANCE,
+        alpha2_model::easing_presets::PRESET_POINTS,
+    )
+    .expect("a spring")
+    .easing;
+    assert!(matches!(settling, alpha2_model::Easing::Points { .. }));
+    for (written, easing) in [
+        (json!("ease-in-out-cubic"), named("ease-in-out-cubic")),
+        (written_spring, settling),
+        (json!("steps(4)"), steps),
+    ] {
+        let progress = |time: i64, start: i64, length: i64| {
+            #[expect(clippy::cast_precision_loss, reason = "a few seconds of ticks")]
+            let linear = (time - start) as f64 / length as f64;
+            easing.apply(linear).clamp(0.0, 1.0)
+        };
+        let frozen = compile(
+            &json!({"body": {"type": "media", "path": "wide.mp4", "duration": 12,
+            "exit": {"type": "fade", "duration": 4, "easing": written}}}),
+        );
+        let clips = visual_clips(&frozen);
+        assert_eq!(clips.len(), 2);
+        for time in [8.25, 9.0, 9.9, 10.0, 10.9, 11.75].map(ticks_at) {
+            let clip = &clips[usize::from(time >= 10 * SECOND)];
+            let expected = 1.0 - progress(time, 8 * SECOND, 4 * SECOND);
+            let shown = opacity_at(&clip["visual"]["opacity"], time).clamp(0.0, 1.0);
+            assert!(
+                (shown - expected).abs() < 1e-3,
+                "{written} at {time}: {shown}, not {expected}"
+            );
+        }
+        let nested = compile(&json!({"body": {"type": "stack", "duration": 4,
+            "enter": {"type": "fade", "duration": 2, "easing": written}, "children": [
+                {"type": "color", "color": "#ff0000", "enter": {"type": "fade", "duration": 0.5}}]}}));
+        for time in [0.75, 1.0, 1.4, 1.9, 3.0].map(ticks_at) {
+            let expected = progress(time, 0, 2 * SECOND);
+            let shown =
+                opacity_at(&visual_clips(&nested)[0]["visual"]["opacity"], time).clamp(0.0, 1.0);
+            assert!(
+                (shown - expected).abs() < 1e-3,
+                "{written} at {time} in a stack: {shown}, not {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_held_zoom_under_an_entrance_jumps_where_it_is_keyed() {
+    let clip = visual_clips(&compile(
+        &json!({"body": {"type": "media", "path": "slides/01.jpg",
+        "duration": 4, "enter": {"type": "scale", "size": 0.5, "duration": 2, "easing": "linear"},
+        "zoom": {"keys": [{"t": 0, "v": 1, "ease": "steps(1)"}, {"t": 1, "v": 2}]}}}),
+    ))
+    .remove(0);
+    let unzoomed = vec2_at(&clip["visual"]["scale"], 3.0).x / 2.0;
+    for (seconds, expected) in [(0.5, 0.625), (0.999, 0.749_75), (1.0, 1.5), (1.5, 1.75)] {
+        let shown = vec2_at(&clip["visual"]["scale"], seconds).x / unzoomed;
+        assert!((shown - expected).abs() < 1e-3, "{shown} at {seconds}");
+    }
 }
