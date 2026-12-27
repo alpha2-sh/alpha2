@@ -47,8 +47,8 @@ import {
   TICKS_PER_SECOND,
 } from "./shared.js";
 
-// Up to 2 s ahead decodes forward instead of seeking; also the longest step of a backward run.
-const MAX_SEQUENTIAL_DECODE_GAP_TICKS = 240_000n;
+const MAX_BACKWARD_STEP_TICKS = 240_000n;
+const MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS = 60_000n;
 const NEAREST_FRAME_DISTANCE = 4;
 const UNKNOWN_FRAME_MICROSECONDS = 33_333;
 const DEFAULT_MAX_DECODED_FRAME_BYTES = 64 * 1024 * 1024;
@@ -266,9 +266,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
 
   /**
    * Opens `resource`'s primary video track; of a {@link MediabunnyVideoInput}, the container it
-   * shares, which stays the caller's to dispose. Rejects when there is no video track or this
-   * browser cannot decode it, with a `RangeError` for invalid options; with `"prefer-software"` and no software decoder, with `code:
-   * "software_decode_unavailable"`.
+   * shares, which stays the caller's to dispose. Rejects with a `RangeError` for invalid options,
+   * and when there is no video track or this browser cannot decode it; with `"prefer-software"` and
+   * no software decoder, with `code: "software_decode_unavailable"`.
    */
   static async open(
     sourceId: string,
@@ -556,7 +556,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     // A longer jump back (scrubbing) lands beyond any window the last one left.
     if (last !== undefined && target !== last)
       this.#backwardSteps =
-        backward && last - target <= MAX_SEQUENTIAL_DECODE_GAP_TICKS
+        backward && last - target <= MAX_BACKWARD_STEP_TICKS
           ? this.#backwardSteps + 1
           : 0;
     const answer = (presented: PresentedFrame): BrowserDecodedFrame => {
@@ -591,19 +591,30 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const reversed = this.#reverse.presentedAt(target);
       if (reversed !== undefined) return answer(reversed);
     }
-    const mustSeek =
+    let start: KeyframeStart | undefined;
+    let mustSeek =
       seek ||
       this.#iterator === undefined ||
       this.#generation !== request.generation ||
       this.#cursorTicks === undefined ||
       target <= this.#cursorTicks ||
-      this.#cache.startsAfter(target) ||
-      target - this.#cursorTicks > MAX_SEQUENTIAL_DECODE_GAP_TICKS;
+      this.#cache.startsAfter(target);
+    if (
+      !mustSeek &&
+      this.#cursorTicks !== undefined &&
+      target - this.#cursorTicks > MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS
+    ) {
+      start = await this.#keyframeStart(target + this.#slack);
+      this.#requireOpen();
+      mustSeek =
+        BigInt(Math.round(start.seconds * TICKS_PER_SECOND)) >
+        this.#cursorTicks + this.#slack;
+    }
     if (mustSeek) {
       await this.#resetIterator();
       this.#cache.clear();
       // Starting at the keyframe makes the stall timeout measure the decoder, not the GOP length.
-      const start = await this.#keyframeStart(target + this.#slack);
+      start ??= await this.#keyframeStart(target + this.#slack);
       this.#requireOpen();
       this.#iterator = this.#sink
         .samples(start.seconds)
@@ -780,9 +791,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     return (await this.#keyframeStart(target)).seconds;
   }
 
-  async #keyframeStart(
-    target: bigint,
-  ): Promise<{ readonly seconds: number; readonly head: boolean }> {
+  async #keyframeStart(target: bigint): Promise<KeyframeStart> {
     const seconds = Number(target) / TICKS_PER_SECOND;
     const key = await this.#packets.getKeyPacket(seconds, {
       verifyKeyPackets: true,
@@ -814,6 +823,11 @@ function farFrom(sample: VideoSample): bigint {
       ? sample.microsecondDuration
       : UNKNOWN_FRAME_MICROSECONDS;
   return microsecondsToTicks(NEAREST_FRAME_DISTANCE * duration);
+}
+
+interface KeyframeStart {
+  readonly seconds: number;
+  readonly head: boolean;
 }
 
 interface PresentedFrame {

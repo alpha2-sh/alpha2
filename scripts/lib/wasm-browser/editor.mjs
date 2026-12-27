@@ -1420,6 +1420,51 @@ report({
 `;
 }
 
+export function editorScrubForwardSteps() {
+  return `${countedOutputs}${prelude}
+const path = new URL(location.href).searchParams.get("source") ?? "/target/perf/scrub-4k60.mp4";
+const response = await fetch(path);
+if (!response.ok) throw new Error(path + " answered " + response.status + "; make a 24 s 3840x2160 H.264 file at 60 fps with a keyframe every 60 frames first");
+const editor = createEditor();
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false, previewScale: 0.25 });
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+const id = await importVideo(bridge, await response.blob());
+const span = { start: 0, end: 24 * 120000 };
+const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+  clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+if (placed.ok === false) throw placed.error;
+const median = (/** @type {number[]} */ values) => values.toSorted((a, b) => a - b)[values.length >> 1] ?? 0;
+/** @type {Record<string, { ms: number, outputs: number, decoders: number, steps: number }>} */
+const found = {};
+for (const rests of [true, false])
+  for (const seconds of [1.9, 2.1]) {
+    const costs = [];
+    for (const start of [0.37, 0.61, 0.83]) {
+      await bridge.seek(Math.round(start * 120000));
+      await settled();
+      for (let at = start + seconds; at < 23; at += seconds) {
+        const before = { ...decoding };
+        const started = performance.now();
+        await bridge.seek(Math.round(at * 120000));
+        costs.push({ ms: performance.now() - started, outputs: decoding.outputs - before.outputs,
+          decoders: decoding.decoders - before.decoders });
+        if (rests) await settled();
+      }
+    }
+    found[(rests ? "rests " : "drag ") + seconds] = {
+      ms: Math.round(median(costs.map(({ ms }) => ms))),
+      outputs: median(costs.map(({ outputs }) => outputs)),
+      decoders: costs.reduce((sum, { decoders }) => sum + decoders, 0),
+      steps: costs.length,
+    };
+  }
+await bridge.dispose();
+report({ ok: found["drag 1.9"].ms - found["drag 2.1"].ms < 100, found });
+`;
+}
+
 // ALPHA2_CASE_QUERY='?project=<perf project>&assets=<id>:<path>,...&decode=software' \
 //   node scripts/test-wasm-browser.mjs --case editor-export-perf
 export function editorExportPerf() {

@@ -30,6 +30,7 @@ import {
   editorImportUndecodable,
   editorLiveAudioEdit,
   editorRangeCacheAndCancel,
+  editorScrubForwardSteps,
   editorScrubNearestFirst,
   pluginEditorExtract,
   pluginEditorSupplied,
@@ -406,10 +407,12 @@ export const caseLaunch = {
   "cpu-working-set": { timeoutMs: 180_000 },
   "cpu-working-set-editor": { timeoutMs: 180_000 },
   "editor-export-perf": { timeoutMs: 600_000 },
+  "editor-scrub-forward-steps": { timeoutMs: 300_000 },
 };
 
 // Need inputs the default run does not make.
 export const perfCases = {
+  "editor-scrub-forward-steps": editorScrubForwardSteps,
   "editor-export-perf": editorExportPerf,
   "export-perf": exportPerf,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,

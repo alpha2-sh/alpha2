@@ -1,5 +1,5 @@
-// A request up to 2 s past the decode cursor decodes forward instead of seeking.
-const MAX_SEQUENTIAL_DECODE_GAP_TICKS = 240_000n;
+const MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS = 60_000n;
+const MAX_STEP_WITHOUT_KNOWN_KEYFRAMES_TICKS = 240_000n;
 
 /** Presentation slack for an unknown time resolution (0.5 ms plus one tick); also the cap. */
 export const PRESENTATION_SLACK_TICKS = 61n;
@@ -721,6 +721,12 @@ export interface EncodedVideoSource {
     mediaTimeTicks: bigint,
     signal: AbortSignal,
   ): AsyncIterable<EncodedVideoChunk>;
+  /**
+   * The presentation time in ticks of the keyframe {@link chunksFrom} starts at. With it, a request
+   * more than half a second ahead seeks only when a keyframe lies in between; without it, one more
+   * than two seconds ahead does.
+   */
+  keyframeBefore?(mediaTimeTicks: bigint, signal: AbortSignal): Promise<bigint>;
 }
 
 /** Decoded output with explicit ownership: the receiver must close `frame`. */
@@ -1104,8 +1110,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       this.#generation !== request.generation ||
       this.#cursorTicks === undefined ||
       target <= this.#cursorTicks ||
-      (!this.#ended &&
-        target - this.#cursorTicks > MAX_SEQUENTIAL_DECODE_GAP_TICKS);
+      (await this.#keyframeLiesBetween(this.#cursorTicks, target, signal));
     if (mustSeek) {
       this.#resetCursor();
       this.#cache.clear();
@@ -1125,6 +1130,24 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       this.#cache.clear();
       throw error;
     }
+  }
+
+  async #keyframeLiesBetween(
+    cursor: bigint,
+    target: bigint,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const step = target - cursor;
+    if (this.#ended || step <= MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS)
+      return false;
+    if (this.#source.keyframeBefore === undefined)
+      return step > MAX_STEP_WITHOUT_KNOWN_KEYFRAMES_TICKS;
+    const keyframe = await this.#source.keyframeBefore(
+      target + this.#slack,
+      signal,
+    );
+    throwIfAborted(signal);
+    return keyframe > cursor + this.#slack;
   }
 
   async #decodeTo(
