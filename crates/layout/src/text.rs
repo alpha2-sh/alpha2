@@ -1395,6 +1395,7 @@ pub fn animated_text_key(
         feed_count(&mut feed, steps.len());
         for (bytes, progress) in &steps {
             feed(&bytes.start.to_le_bytes());
+            feed(&bytes.end.to_le_bytes());
             feed(&progress.to_bits().to_le_bytes());
         }
     }

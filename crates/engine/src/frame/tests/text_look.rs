@@ -491,6 +491,62 @@ fn a_text_whose_only_keyframed_values_are_shadows_rasterizes_once() {
 }
 
 #[test]
+fn splitting_a_highlighted_word_redraws_the_text() {
+    let project = |words: &str| {
+        text_project(
+            "",
+            "",
+            &format!(
+                r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
+                    "style": {{ "font_size": 0.25, "position": {{ "x": 0.5, "y": 0.5 }},
+                                "anchor": {{ "x": 0.5, "y": 0.5 }},
+                                "highlight": {{ "color": "#ff0000" }} }},
+                    "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }}, "text": [ {words} ] }} ] }} }}"##
+            ),
+        )
+    };
+    let word = |text: &str, start: i64, end: i64| {
+        format!(r#"{{ "text": "{text}", "time": {{ "start": {start}, "end": {end} }} }}"#)
+    };
+    let whole = project(&[word("ab", 0, 120_000), word(" c", 120_000, 240_000)].join(","));
+    let split = project(
+        &[
+            word("a", 0, 60_000),
+            word("b", 60_000, 120_000),
+            word(" c", 120_000, 240_000),
+        ]
+        .join(","),
+    );
+    let uploads = CountedUploads {
+        renderer: alpha2_render::CpuRenderer::new(2),
+        count: std::cell::Cell::new(0),
+    };
+    let draw = |texts: &mut crate::TextTextures, project: &crate::EngineProject| {
+        texts
+            .prepare_at(&uploads, project, MediaTime(10_000), size())
+            .expect("text");
+        let frame = project.evaluate(MediaTime(10_000)).expect("evaluates");
+        uploads
+            .renderer
+            .render_frame(
+                size(),
+                &frame,
+                &crate::FramesWithText::new(&MissingFrames, texts),
+            )
+            .expect("renders")
+            .texture
+            .expect("a frame")
+            .read_rgba8()
+    };
+    let mut kept = fixture_texts();
+    let before = draw(&mut kept, &whole);
+    let edited = draw(&mut kept, &split);
+    let fresh = draw(&mut fixture_texts(), &split);
+    assert!(before != fresh, "control: the two splits are two pictures");
+    assert!(edited == fresh, "the edit shows the picture before it");
+}
+
+#[test]
 fn a_caption_style_patch_keys_its_values_on_the_cue_clock() {
     let renderer = alpha2_render::CpuRenderer::new(2);
     let track = |width: &str| {
