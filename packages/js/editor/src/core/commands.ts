@@ -666,7 +666,7 @@ function patchedMarker(
 /**
  * `document` with its timeline markers moved as time did when an edit removed the ranges `removed`,
  * which must be apart, or `opened` time. A marker at or after the change moves, and so does the end
- * of a range marker. One in a removed range refuses the edit (`sync_conflict`) as sync-locked
+ * of a range marker after it. One in a removed range refuses the edit (`sync_conflict`) as sync-locked
  * content there does.
  */
 function shiftMarkers(
@@ -689,15 +689,15 @@ function shiftMarkers(
       "dispatch",
       inside.id,
     );
-  const moved = (tick: number) =>
+  const moved = (tick: number, follows: boolean) =>
     removed.reduce(
       (at, { start, end }) => (tick >= end ? at - (end - start) : at),
-      opened && tick >= opened.at ? tick + opened.length : tick,
+      opened && follows ? tick + opened.length : tick,
     );
   const shifted = markers.map((m) => {
-    const time = moved(m.time);
+    const time = moved(m.time, m.time >= (opened?.at ?? 0));
     if (m.end === undefined) return time === m.time ? m : { ...m, time };
-    const end = moved(m.end);
+    const end = moved(m.end, m.end > (opened?.at ?? 0));
     return time === m.time && end === m.end ? m : { ...m, time, end };
   });
   if (shifted.some((m) => m.time < 0))

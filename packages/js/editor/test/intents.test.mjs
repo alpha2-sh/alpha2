@@ -845,3 +845,52 @@ test("markers follow every range a deleted selection closes", () => {
   assert.equal(inside.result.error?.code, "sync_conflict");
   assert.equal(inside.markers[0].time, 4.5 * S);
 });
+
+test("a range that ends where time is inserted keeps its length, as data and as a marker", () => {
+  const raw = structuredClone(document().project);
+  raw.data = [
+    {
+      id: "chapters",
+      kind: "intervals",
+      anchor: { type: "timeline" },
+      intervals: [
+        { start: 0, end: 2 * S },
+        { start: 2 * S, end: 4 * S },
+      ],
+    },
+  ];
+  const e = createEditor({ document: createDocument(raw) });
+  e.dispatch({ type: "track.metadata", id: "A1", patch: { syncLock: true } });
+  e.dispatch({
+    type: "metadata.update",
+    patch: {
+      markers: [
+        { id: "m0", time: 0, end: 2 * S, name: "First shot" },
+        { id: "m1", time: 2 * S, end: 4 * S, name: "Second shot" },
+      ],
+    },
+  });
+  const placed = e.dispatch({
+    type: "clip.place",
+    mode: "insert",
+    trackId: "V1",
+    clip: piece("new"),
+    at: 2 * S,
+  });
+  assert.equal(placed.ok, true, placed.error?.message);
+  assert.deepEqual(range(e, "one"), { start: 0, end: 2 * S });
+  assert.deepEqual(
+    e.document.project.data[0].intervals.map((i) => [i.start / S, i.end / S]),
+    [
+      [0, 2],
+      [3, 5],
+    ],
+  );
+  assert.deepEqual(
+    e.document.metadata.markers.map((m) => [m.time / S, m.end / S]),
+    [
+      [0, 2],
+      [3, 5],
+    ],
+  );
+});
