@@ -628,6 +628,82 @@ const need = (sourceId, mediaTimeTicks = "0") => ({
   mediaTimeTicks,
 });
 
+test("a frame that the engine still holds is shown again without a decode", async () => {
+  const engine = frameStoreEngine({
+    needsAt: (ticks) => [need("video", String(ticks))],
+  });
+  const decoded = [];
+  const supply = new FrameSupply(engine);
+  const options = {
+    width: 4,
+    height: 4,
+    contentOf: () => "file",
+    liveSourceIds: new Set(["video"]),
+    getLayer: (id) => ({ id, kind: "video" }),
+    pixelsFor: async (_layer, seconds) => {
+      const frame = Math.round(seconds * 30);
+      decoded.push(frame);
+      return {
+        kind: "rgba-frame",
+        pixels: new Uint8Array(4 * 4 * 4),
+        physicalTimeMicroseconds: Math.round((frame * 1e6) / 30),
+        sourceWidth: 4,
+        sourceHeight: 4,
+      };
+    },
+    isCurrent: () => true,
+  };
+  const played = Array.from({ length: 10 }, (_, frame) => frame);
+  for (const frame of [...played, 8, 7, 6]) {
+    const shown = await supply.render(BigInt(frame * 4_000), options);
+    assert.deepEqual(shown.missingSources, []);
+  }
+  assert.equal(engine.uploads.length, 10, "each frame is uploaded once");
+  assert.deepEqual(decoded, played);
+});
+
+test("a held frame moves behind the others kept, and one replaced or resized is decoded again", async () => {
+  const FRAME_BYTES = 4 * 4 * 4;
+  let content = "file";
+  let width = 4;
+  const engine = frameStoreEngine({
+    needsAt: (ticks) => [need("video", String(ticks))],
+  });
+  const decoded = [];
+  const supply = new FrameSupply(engine, { maxRetiredBytes: 3 * FRAME_BYTES });
+  const show = async (frame) => {
+    await supply.render(BigInt(frame * 4_000), {
+      width,
+      height: 4,
+      contentOf: () => content,
+      liveSourceIds: new Set(["video"]),
+      getLayer: (id) => ({ id, kind: "video" }),
+      pixelsFor: async (_layer, seconds) => {
+        decoded.push(Math.round(seconds * 30));
+        return {
+          kind: "rgba-frame",
+          pixels: new Uint8Array(width * 4 * 4),
+          physicalTimeMicroseconds: Math.round(seconds * 1e6),
+          sourceWidth: 4,
+          sourceHeight: 4,
+        };
+      },
+      isCurrent: () => true,
+    });
+    return decoded.splice(0);
+  };
+  for (const frame of [0, 1, 2]) assert.deepEqual(await show(frame), [frame]);
+  assert.deepEqual(await show(0), []);
+  assert.deepEqual(await show(3), [3], "releases 1, the one shown longest ago");
+  assert.deepEqual(await show(0), []);
+  assert.deepEqual(await show(1), [1]);
+  width = 2;
+  assert.deepEqual(await show(0), [0]);
+  width = 4;
+  content = "another file";
+  assert.deepEqual(await show(3), [3]);
+});
+
 test("a still the engine dropped by its image limit is uploaded again", async () => {
   const engine = frameStoreEngine({
     needsAt: (ticks) =>

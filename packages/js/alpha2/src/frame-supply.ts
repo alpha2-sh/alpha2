@@ -20,6 +20,7 @@ import {
 import { DecodeSlots } from "./decode-slots.js";
 import { microsecondsToTicks } from "./media.js";
 import {
+  type ExactFrameKey,
   PhysicalFrameAliases,
   type PhysicalFrameIdentity,
 } from "./physical-frames.js";
@@ -41,6 +42,7 @@ export { decoderCursorKey, type UpcomingNeed } from "./upcoming-needs.js";
 
 const TICKS_PER_SECOND = 120_000;
 
+const MAX_HELD_FRAMES = 512;
 const DEFAULT_MAX_RETIRED_FRAME_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_CACHED_IMAGE_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_DECODE_CONCURRENCY = 2;
@@ -293,6 +295,7 @@ class NearestReads {
   readonly #reads: readonly number[];
   readonly #answers: readonly (DecodedNeed | undefined)[];
   readonly #nearest = new Map<number, DecodedNeed>();
+  readonly #held = new Set<number>();
   #presenting: Promise<void> | undefined;
   #taking: boolean;
   #ended = false;
@@ -331,7 +334,8 @@ class NearestReads {
     };
   }
 
-  answered(read: number): void {
+  answered(read: number, held = false): void {
+    if (held) this.#held.add(read);
     const nearest = this.#nearest.get(read);
     if (nearest !== undefined) {
       this.#nearest.delete(read);
@@ -351,7 +355,10 @@ class NearestReads {
   #presentOnceComplete(): void {
     if (!this.#taking || this.#nearest.size === 0) return;
     const complete = this.#reads.every(
-      (read) => this.#answers[read] !== undefined || this.#nearest.has(read),
+      (read) =>
+        this.#answers[read] !== undefined ||
+        this.#nearest.has(read) ||
+        this.#held.has(read),
     );
     if (!complete) return;
     this.#taking = false;
@@ -363,6 +370,14 @@ class NearestReads {
     this.#nearest.clear();
     this.#presenting = this.#pass.present(entries, () => !this.#ended);
   }
+}
+
+interface HeldFrame {
+  readonly content: number;
+  readonly width: number;
+  readonly height: number;
+  readonly reduction: number;
+  readonly upload: FrameUploadReceipt;
 }
 
 interface DecodedNeed {
@@ -435,6 +450,14 @@ export class FrameGenerationRetainer {
         }
       }
     }
+  }
+
+  /** Makes a held generation the last to be released, since it was shown again. */
+  keep(generation: bigint): void {
+    const at = this.#retired.findIndex(
+      (upload) => upload.generation === generation,
+    );
+    if (at >= 0) this.#retired.push(...this.#retired.splice(at, 1));
   }
 
   /** Forgets held generations without releasing them, after the engine dropped its frame store. */
@@ -652,6 +675,7 @@ export class FrameSupply {
   readonly #maxDecodeConcurrency: number;
   readonly #images = new Map<string, CachedImage>();
   readonly #physicalFrames = new PhysicalFrameAliases();
+  readonly #held = new Map<string, HeldFrame>();
   readonly #decodeTails = new Map<string, Promise<void>>();
   readonly #decodeSlots: DecodeSlots;
   #cachedImageBytes = 0;
@@ -734,6 +758,81 @@ export class FrameSupply {
   /** Cumulative readback failures and how they were recovered. */
   get readbackRecovery(): ReadbackRecoveryStats {
     return { ...this.#readback };
+  }
+
+  #recordUpload(
+    identity: PhysicalFrameIdentity,
+    exact: ExactFrameKey,
+    reduction: number | null,
+    upload: FrameUploadReceipt,
+  ): void {
+    this.#physicalFrames.record(identity, exact);
+    const key = exactKey(exact);
+    this.#held.delete(key);
+    if (reduction === null) return;
+    this.#held.set(key, {
+      content: identity.contentGeneration,
+      width: identity.outputWidth,
+      height: identity.outputHeight,
+      reduction,
+      upload,
+    });
+    for (const oldest of this.#held.keys()) {
+      if (this.#held.size <= MAX_HELD_FRAMES) break;
+      this.#held.delete(oldest);
+    }
+  }
+
+  #aliasPhysical(
+    identity: PhysicalFrameIdentity,
+    exact: ExactFrameKey,
+    reduction: number,
+  ): boolean {
+    let shared: FrameUploadReceipt | undefined;
+    const aliased = this.#physicalFrames.alias(
+      identity,
+      exact,
+      (existing, requested) => {
+        shared = this.#held.get(exactKey(existing))?.upload;
+        return this.#engine.aliasVideoFrame(
+          requested.sourceId,
+          existing.mediaTimeTicks,
+          requested.mediaTimeTicks,
+        );
+      },
+    );
+    if (!aliased) return false;
+    if (shared === undefined) this.#held.delete(exactKey(exact));
+    else {
+      this.#recordUpload(identity, exact, reduction, shared);
+      this.#retainer.keep(shared.generation);
+    }
+    return true;
+  }
+
+  #showHeld(
+    need: FrameNeed,
+    content: number,
+    width: number,
+    height: number,
+  ): boolean {
+    const ticks = BigInt(need.mediaTimeTicks);
+    const key = exactKey({ sourceId: need.sourceId, mediaTimeTicks: ticks });
+    const held = this.#held.get(key);
+    if (
+      held === undefined ||
+      held.content !== content ||
+      held.width !== width ||
+      held.height !== height ||
+      held.reduction !== (need.reduction ?? 1)
+    )
+      return false;
+    this.#held.delete(key);
+    if (!this.#engine.aliasVideoFrame(need.sourceId, ticks, ticks))
+      return false;
+    this.#held.set(key, held);
+    this.#retainer.keep(held.upload.generation);
+    return true;
   }
 
   #trace(sourceId: string, mediaTimeTicks: string, pixels: Uint8Array): void {
@@ -827,6 +926,9 @@ export class FrameSupply {
       getLayer,
       pixelsFor,
       isCurrent,
+      (need) =>
+        contentOf !== undefined &&
+        this.#showHeld(need, epochs.get(need.sourceId) ?? 0, width, height),
       nearest,
     );
     if (!isCurrent()) {
@@ -881,15 +983,7 @@ export class FrameSupply {
             sourceId: need.sourceId,
             mediaTimeTicks: sourceTicks,
           };
-          if (
-            this.#physicalFrames.alias(identity, exact, (existing, requested) =>
-              this.#engine.aliasVideoFrame(
-                requested.sourceId,
-                existing.mediaTimeTicks,
-                requested.mediaTimeTicks,
-              ),
-            )
-          ) {
+          if (this.#aliasPhysical(identity, exact, reduction)) {
             continue;
           }
           const upload = this.#presenter().frame(
@@ -902,7 +996,7 @@ export class FrameSupply {
           );
           validateUploadReceipt(upload);
           uploaded.push(upload);
-          this.#physicalFrames.record(identity, exact);
+          this.#recordUpload(identity, exact, reduction, upload);
         } else if (videoFrame) {
           const identity = videoIdentity(
             need.sourceId,
@@ -916,15 +1010,7 @@ export class FrameSupply {
             sourceId: need.sourceId,
             mediaTimeTicks: sourceTicks,
           };
-          if (
-            this.#physicalFrames.alias(identity, exact, (existing, requested) =>
-              this.#engine.aliasVideoFrame(
-                requested.sourceId,
-                existing.mediaTimeTicks,
-                requested.mediaTimeTicks,
-              ),
-            )
-          ) {
+          if (this.#aliasPhysical(identity, exact, reduction)) {
             videoFrame.frame.close();
             continue;
           }
@@ -990,7 +1076,12 @@ export class FrameSupply {
           }
           validateUploadReceipt(upload);
           uploaded.push(upload);
-          this.#physicalFrames.record(identity, exact);
+          this.#recordUpload(
+            identity,
+            exact,
+            degraded ? null : reduction,
+            upload,
+          );
         } else {
           if (!pixels)
             throw new Error(`video source decoded no pixels: ${need.sourceId}`);
@@ -1010,15 +1101,7 @@ export class FrameSupply {
             sourceId: need.sourceId,
             mediaTimeTicks: sourceTicks,
           };
-          if (
-            this.#physicalFrames.alias(identity, exact, (existing, requested) =>
-              this.#engine.aliasVideoFrame(
-                requested.sourceId,
-                existing.mediaTimeTicks,
-                requested.mediaTimeTicks,
-              ),
-            )
-          ) {
+          if (this.#aliasPhysical(identity, exact, reduction)) {
             continue;
           }
           const upload = this.#engine.uploadRgbaFrame(
@@ -1030,7 +1113,7 @@ export class FrameSupply {
           );
           validateUploadReceipt(upload);
           uploaded.push(upload);
-          this.#physicalFrames.record(identity, exact);
+          this.#recordUpload(identity, exact, reduction, upload);
         }
       }
       if (follows !== undefined) this.#linkFollowing(follows);
@@ -1070,6 +1153,7 @@ export class FrameSupply {
     getLayer: FrameSupplyOptions["getLayer"],
     pixelsFor: FrameSupplyOptions["pixelsFor"],
     isCurrent: FrameSupplyOptions["isCurrent"],
+    showHeld: (need: FrameNeed) => boolean,
     nearest?: NearestPass,
   ): Promise<DecodedNeed[]> {
     const groups = new Map<
@@ -1126,6 +1210,15 @@ export class FrameSupply {
             const degraded =
               layer.kind === "video" &&
               this.#contents.get(need.sourceId)?.degraded === true;
+            if (
+              layer.kind === "video" &&
+              need.following !== true &&
+              !degraded &&
+              showHeld(need)
+            ) {
+              reads?.answered(index, true);
+              continue;
+            }
             const software =
               !degraded &&
               layer.kind === "video" &&
@@ -2079,4 +2172,8 @@ function keyForNeed(need: FrameNeed, layer: FrameSupplyLayer): string {
   return layer.kind === "image"
     ? need.sourceId
     : decoderCursorKey(need.sourceId, consumerOf(need));
+}
+
+function exactKey({ sourceId, mediaTimeTicks }: ExactFrameKey): string {
+  return `${sourceId}\u0000${mediaTimeTicks}`;
 }

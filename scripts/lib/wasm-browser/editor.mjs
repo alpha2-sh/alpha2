@@ -1191,6 +1191,60 @@ report({ ok: split.opened === 0 && split.prepared === 0 && split.chunks <= whole
 `;
 }
 
+const countedOutputs = `
+const decoding = { outputs: 0, decoders: 0 };
+const BrowserDecoder = globalThis.VideoDecoder;
+globalThis.VideoDecoder = class extends BrowserDecoder {
+  constructor(/** @type {VideoDecoderInit} */ init) {
+    super({ ...init, output: (frame) => { decoding.outputs += 1; init.output(frame); } });
+    decoding.decoders += 1;
+  }
+};
+const settled = async () => {
+  let last;
+  do {
+    last = decoding.outputs;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  } while (decoding.outputs !== last);
+};
+`;
+
+export function editorStepBack() {
+  return `${countedOutputs}${prelude}
+const FRAME = 4000;
+const editor = createEditor();
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+const id = await importVideo(bridge, await (await fetch("/tests/corpus/h264-4k-long-gop.mp4")).blob());
+const span = { start: 0, end: 300 * FRAME };
+const placed = editor.dispatch({ type: "transaction", commands: [
+  { type: "project.update", patch: { settings: {
+    width: 1920, height: 1080, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 } } },
+  { type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } },
+] });
+if (placed.ok === false) throw placed.error;
+for (let frame = 110; frame <= 130; frame += 1) await bridge.seek(frame * FRAME);
+const steps = [];
+for (const frame of [129, 128, 127, 128, 129, 130, 131]) {
+  await settled();
+  const before = { ...decoding };
+  const started = performance.now();
+  const shown = await bridge.seek(frame * FRAME);
+  steps.push({ frame, shown, ms: Math.round(performance.now() - started),
+    outputs: decoding.outputs - before.outputs, decoders: decoding.decoders - before.decoders });
+}
+const backend = bridge.previewBackend;
+await bridge.dispose();
+report({
+  ok: steps.slice(0, 6).every(({ shown, outputs }) => shown && outputs === 0),
+  backend, steps,
+});
+`;
+}
+
 export function editorRangeCacheAndCancel() {
   return `${prelude}${workerPreview}
 const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
