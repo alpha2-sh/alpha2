@@ -83,6 +83,7 @@ impl Frames<'_> {
         let frame = self.0.get(usize::try_from(index).ok()?)?;
         Some(SuppliedFrame {
             pts: MediaTime(index * TICKS_PER_FRAME),
+            shown_from: MediaTime(index * TICKS_PER_FRAME),
             width: WIDTH,
             height: HEIGHT,
             rgba: frame

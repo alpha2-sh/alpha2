@@ -1665,7 +1665,9 @@ class DataSetPoints(TypedDict):
     Default: `null`.
     """
     times: list[MediaTime]
-    """Sample times in ticks on the anchor's clock, strictly ascending."""
+    """Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+    read from its time on, so one taken from a frame starts when that frame is first shown.
+    """
     values: list[float | None]
     """`times.len() * channels.len() * 2` numbers, sample after sample, channel after channel."""
 
@@ -1693,7 +1695,9 @@ class DataSetScalars(TypedDict):
     Default: `null`.
     """
     times: list[MediaTime]
-    """Sample times in ticks on the anchor's clock, strictly ascending."""
+    """Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+    read from its time on, so one taken from a frame starts when that frame is first shown.
+    """
     values: list[float | None]
     """`times.len() * channels.len()` numbers, sample after sample, channel after channel."""
 
@@ -1721,7 +1725,9 @@ class DataSetSimilarity(TypedDict):
     Default: `null`.
     """
     times: list[MediaTime]
-    """Sample times in ticks on the anchor's clock, strictly ascending."""
+    """Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+    read from its time on, so one taken from a frame starts when that frame is first shown.
+    """
     values: list[float | None]
     """`times.len() * 4` numbers: `tx`, `ty`, rotation, scale per sample."""
 

@@ -8,8 +8,10 @@ import type {
 import type { AudioLayoutBinding, ByteReader } from "../audio-layout.js";
 import {
   isRangeReader,
+  presentationSlackTicks,
   ROUNDING_SCAN_BYTES,
   ROUNDING_SCAN_FRAMES,
+  roundingQuantum,
 } from "../media.js";
 
 export const DEFAULT_STALL_TIMEOUT_MS = 5_000;
@@ -42,6 +44,18 @@ export async function firstPacketTimes(
     packet = await packets.getNextPacket(packet, { metadataOnly: true });
   }
   return { resolution, timestamps };
+}
+
+export async function trackPresentationSlack(
+  track: InputTrack,
+  packets: EncodedPacketSink,
+): Promise<bigint> {
+  const first = await firstPacketTimes(track, packets);
+  if (first === undefined) return presentationSlackTicks();
+  return presentationSlackTicks(
+    first.resolution,
+    roundingQuantum(first.timestamps),
+  );
 }
 
 export function byteReader(resource: MediabunnyInput): ByteReader {

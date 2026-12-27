@@ -303,6 +303,7 @@ impl Supplier for Frames {
         };
         Ok(pts(index).map(|pts| SuppliedFrame {
             pts: MediaTime(pts),
+            shown_from: MediaTime(pts),
             width: 4,
             height: 2,
             rgba: (0..32_u8)
@@ -2766,6 +2767,7 @@ impl Supplier for TimelineTestSupplier {
         };
         Ok(Some(SuppliedFrame {
             pts: *time,
+            shown_from: *time,
             width: 32,
             height: 32,
             rgba: vec![200; 32 * 32 * 4],

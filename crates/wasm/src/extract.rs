@@ -242,6 +242,7 @@ impl<S: StepSession> WebSessionDriver<S> {
     pub(crate) fn supply_yuv_frame(
         &mut self,
         pts_ticks: i64,
+        slack_ticks: i64,
         format: &str,
         coded_width: u32,
         coded_height: u32,
@@ -316,8 +317,13 @@ impl<S: StepSession> WebSessionDriver<S> {
             color: Some(color),
             planes,
         };
-        let supplied =
-            present_for_extraction(&self.renderer, Arc::new(frame), size).map_err(invalid_input)?;
+        let supplied = present_for_extraction(
+            &self.renderer,
+            Arc::new(frame),
+            MediaTime(slack_ticks),
+            size,
+        )
+        .map_err(invalid_input)?;
         self.session()?.supply_video(supplied).map_err(refused)
     }
 
@@ -331,6 +337,7 @@ impl<S: StepSession> WebSessionDriver<S> {
         self.session()?
             .supply_video(SuppliedFrame {
                 pts: MediaTime(pts_ticks),
+                shown_from: MediaTime(pts_ticks),
                 width,
                 height,
                 rgba,
@@ -479,7 +486,8 @@ impl WebExtractSession {
 
     /// Answers a source-frame need with a decoded frame's planes, as `VideoFrame.copyTo` writes
     /// them (the arguments of `uploadYuvFrame`), presented at the delivered size. A video
-    /// source's declared `color_metadata` overrides `color`.
+    /// source's declared `color_metadata` overrides `color`. `slack_ticks` is the stream's
+    /// `presentationSlackTicks`: the frame is shown from that long before `pts_ticks`.
     ///
     /// # Errors
     /// `INVALID_INPUT` for planes that do not fit their format, or an unasked supply.
@@ -491,6 +499,7 @@ impl WebExtractSession {
     pub fn supply_yuv_frame(
         &mut self,
         pts_ticks: i64,
+        slack_ticks: i64,
         format: &str,
         coded_width: u32,
         coded_height: u32,
@@ -506,6 +515,7 @@ impl WebExtractSession {
     ) -> Result<(), JsValue> {
         self.driver.supply_yuv_frame(
             pts_ticks,
+            slack_ticks,
             format,
             coded_width,
             coded_height,

@@ -31,6 +31,7 @@ import {
   streamChromaSiting,
   videoTrackFacts,
 } from "./mediabunny.js";
+import { trackPresentationSlack } from "./mediabunny/shared.js";
 import type {
   TimelineAudio,
   TimelineFrame,
@@ -49,6 +50,7 @@ export class SourceFrames {
   readonly #track: InputVideoTrack;
   readonly #orientation: { rotationDegrees: number; mirror: boolean };
   readonly #chromaSiting: ChromaSiting;
+  readonly #slack: bigint;
   #sink: VideoSampleSink;
   #acceleration: ExtractSourceDecode["hardwareAcceleration"];
   #softwareRefusal: string | undefined;
@@ -63,6 +65,7 @@ export class SourceFrames {
     softwareRefusal: string | undefined,
     orientation: { rotationDegrees: number; mirror: boolean },
     chromaSiting: ChromaSiting,
+    slack: bigint,
   ) {
     this.#id = id;
     this.#input = input;
@@ -75,6 +78,7 @@ export class SourceFrames {
     });
     this.#orientation = orientation;
     this.#chromaSiting = chromaSiting;
+    this.#slack = slack;
   }
 
   static async open(
@@ -111,10 +115,9 @@ export class SourceFrames {
         rotationDegrees: track.rotation,
         mirror: false,
       };
-      const chromaSiting = await streamChromaSiting(
-        track,
-        new EncodedPacketSink(track),
-      );
+      const packets = new EncodedPacketSink(track);
+      const chromaSiting = await streamChromaSiting(track, packets);
+      const slack = await trackPresentationSlack(track, packets);
       return new SourceFrames(
         id,
         input,
@@ -124,6 +127,7 @@ export class SourceFrames {
           : `no software decoder for ${codecName(config?.codec ?? track.codec ?? null)}`,
         orientation,
         chromaSiting,
+        slack,
       );
     } catch (error) {
       input.dispose();
@@ -245,6 +249,7 @@ export class SourceFrames {
     this.#frameFormat ??= planes.format;
     session.supplyYuvFrame(
       microsecondsToTicks(planes.physicalTimeMicroseconds),
+      this.#slack,
       planes.format,
       planes.codedWidth,
       planes.codedHeight,

@@ -466,6 +466,7 @@ fn a_source_picture_is_close_to_the_picture_an_extractor_is_given() {
     let given = alpha2_host_pipeline::extract::present_for_extraction(
         &alpha2_render::CpuRenderer::new(1),
         Arc::new(still.into_video_frame()),
+        MediaTime::ZERO,
         32,
     )
     .expect("presented");

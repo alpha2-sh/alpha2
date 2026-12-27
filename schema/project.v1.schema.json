@@ -2461,7 +2461,7 @@
               "description": "The original source's fingerprint when it was made."
             },
             "times": {
-              "description": "Sample times in ticks on the anchor's clock, strictly ascending.",
+              "description": "Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is\nread from its time on, so one taken from a frame starts when that frame is first shown.",
               "items": {
                 "$ref": "#/$defs/MediaTime"
               },
@@ -2545,7 +2545,7 @@
               "description": "The original source's fingerprint when it was made."
             },
             "times": {
-              "description": "Sample times in ticks on the anchor's clock, strictly ascending.",
+              "description": "Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is\nread from its time on, so one taken from a frame starts when that frame is first shown.",
               "items": {
                 "$ref": "#/$defs/MediaTime"
               },
@@ -2621,7 +2621,7 @@
               "description": "The original source's fingerprint when it was made."
             },
             "times": {
-              "description": "Sample times in ticks on the anchor's clock, strictly ascending.",
+              "description": "Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is\nread from its time on, so one taken from a frame starts when that frame is first shown.",
               "items": {
                 "$ref": "#/$defs/MediaTime"
               },

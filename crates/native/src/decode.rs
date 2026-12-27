@@ -1873,8 +1873,15 @@ impl NativeDecoder {
         }
     }
 
+    /// How far after a time a frame may be stored and still be the one shown at it
+    /// ([`alpha2_time::presentation_slack`]).
+    #[must_use]
+    pub const fn presentation_slack(&self) -> MediaTime {
+        self.slack
+    }
+
     /// The latest timestamp a frame may carry and still be shown at `time`: `time` plus
-    /// the stream's [`alpha2_time::presentation_slack`].
+    /// [`Self::presentation_slack`].
     #[must_use]
     pub fn presentation_deadline(&self, time: MediaTime) -> MediaTime {
         time.presentation_deadline(self.slack)

@@ -135,6 +135,7 @@ impl Supplier for Panned {
         let index = time.ticks() / FRAME_TICKS;
         Ok((0..FRAMES).contains(&index).then(|| SuppliedFrame {
             pts: MediaTime(index * FRAME_TICKS),
+            shown_from: MediaTime(index * FRAME_TICKS),
             width: self.frame_w,
             height: self.frame_h,
             rgba: self.picture(index),

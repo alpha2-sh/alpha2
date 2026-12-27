@@ -134,9 +134,11 @@ fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
     );
     let renderer = alpha2_render::CpuRenderer::new(1);
     let decoder = alpha2_native::NativeDecoder::open(corpus(video)).expect("decoder");
+    let slack = decoder.presentation_slack();
     let reader = alpha2_host_pipeline::extract::VideoReader::new(
         decoder,
         SourceId::new("v").expect("id"),
+        slack,
         alpha2_media::CancelToken::default(),
     );
     let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
@@ -786,9 +788,11 @@ fn a_source_extraction_reads_frames_with_the_declared_color() {
     let renderer = alpha2_render::CpuRenderer::new(1);
     let mut decoder = alpha2_native::NativeDecoder::open(corpus(VIDEO)).expect("decoder");
     decoder.declare_color(Some(declared));
+    let slack = decoder.presentation_slack();
     let reader = alpha2_host_pipeline::extract::VideoReader::new(
         decoder,
         SourceId::new("v").expect("id"),
+        slack,
         alpha2_media::CancelToken::default(),
     );
     let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<

@@ -52,7 +52,7 @@
 //!         };
 //!         let (width, height) = delivered_size((64, 36), *size);
 //!         let rgba = vec![128; (width * height * 4) as usize];
-//!         Ok(Some(SuppliedFrame { pts: *time, width, height, rgba }))
+//!         Ok(Some(SuppliedFrame { pts: *time, shown_from: *time, width, height, rgba }))
 //!     }
 //!     fn audio(&mut self, _need: &Need) -> Result<SuppliedAudio, String> {
 //!         Err("no audio".into())

@@ -710,6 +710,25 @@ fn the_surface_table_source_digests_hash_as_pinned() {
 }
 
 #[test]
+fn a_hold_sample_starts_when_its_frame_is_shown_on_this_device() {
+    use crate::extract_cases::{Digest, case, request, settled, table};
+    let table = table();
+    let case = case(&table, "digest-source-h264-bt709-copy");
+    let mut asked = request(&table, &case);
+    let file = tests_dir().join("corpus/frame-rounding-2997-remux.mp4");
+    for path in asked.assets.values_mut() {
+        *path = file.to_string_lossy().into_owned();
+    }
+    let handle = cpu_engine()
+        .extract(asked, Arc::new(Digest::new(&case)))
+        .expect("started");
+    let sets: Value = serde_json::from_str(&settled(handle, 120).expect("extracts")).expect("json");
+    let times = sets[0]["times"].as_array().expect("times");
+    // The file rounds the times of its 29.97 fps frames to milliseconds: 0, 33, 67 and 100 ms.
+    assert_eq!(times[..4], [0, 3_899, 7_979, 11_939]);
+}
+
+#[test]
 fn a_cancel_during_a_source_extraction_aborts_it() {
     use crate::extract_cases::{Digest, case, request, settled, table};
     let table = table();

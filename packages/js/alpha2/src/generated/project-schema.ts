@@ -2211,7 +2211,8 @@ export type DataSet =
        */
       readonly made_from?: MediaFingerprint | null;
       /**
-       * Sample times in ticks on the anchor's clock, strictly ascending.
+       * Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+       * read from its time on, so one taken from a frame starts when that frame is first shown.
        */
       readonly times: readonly MediaTime[];
       /**
@@ -2253,7 +2254,8 @@ export type DataSet =
        */
       readonly made_from?: MediaFingerprint | null;
       /**
-       * Sample times in ticks on the anchor's clock, strictly ascending.
+       * Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+       * read from its time on, so one taken from a frame starts when that frame is first shown.
        */
       readonly times: readonly MediaTime[];
       /**
@@ -2292,7 +2294,8 @@ export type DataSet =
        */
       readonly made_from?: MediaFingerprint | null;
       /**
-       * Sample times in ticks on the anchor's clock, strictly ascending.
+       * Sample times in ticks on the anchor's clock, strictly ascending. A `hold` sample is
+       * read from its time on, so one taken from a frame starts when that frame is first shown.
        */
       readonly times: readonly MediaTime[];
       /**
