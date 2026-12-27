@@ -7483,12 +7483,12 @@
         },
         {
           "const": "ramp_up",
-          "description": "Rising from the start to the end.",
+          "description": "Rising from the start to the end. Where the two meet, all after that point is selected.",
           "type": "string"
         },
         {
           "const": "ramp_down",
-          "description": "Falling from the start to the end.",
+          "description": "Falling from the start to the end. Where the two meet, all before that point is selected.",
           "type": "string"
         },
         {

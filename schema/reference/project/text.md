@@ -485,8 +485,8 @@ How selection rises and falls across a Range selector's range.
 | Value | Text |
 |---|---|
 | `"square"` | Fully selected inside the range, partly at fractional ends. |
-| `"ramp_up"` | Rising from the start to the end. |
-| `"ramp_down"` | Falling from the start to the end. |
+| `"ramp_up"` | Rising from the start to the end. Where the two meet, all after that point is selected. |
+| `"ramp_down"` | Falling from the start to the end. Where the two meet, all before that point is selected. |
 | `"triangle"` | Rising to the middle, falling after it. |
 | `"round"` | A half circle over the range. |
 | `"smooth"` | The triangle eased by smoothstep. |
