@@ -21,6 +21,7 @@ pub struct DataIndex {
     curve_cuts: HashMap<ClipId, OnceLock<Vec<i64>>>,
     /// Per set, its source picture's displayed size from `made_from`, else the source fingerprint.
     picture_sizes: Vec<Option<(u32, u32)>>,
+    path_measures: crate::path_measures::PathMeasures,
 }
 
 impl DataIndex {
@@ -82,6 +83,7 @@ impl DataIndex {
                     })
                 })
                 .collect(),
+            path_measures: crate::path_measures::PathMeasures::default(),
         }
     }
 
@@ -198,6 +200,10 @@ impl std::fmt::Debug for SampleContext<'_> {
 impl<'a> SampleContext<'a> {
     /// No data, so a bound value evaluates as having no samples.
     pub const NONE: SampleContext<'static> = SampleContext { scope: None };
+
+    pub(crate) fn path_measures(&self) -> Option<&'a crate::path_measures::PathMeasures> {
+        self.scope.map(|scope| &scope.index.path_measures)
+    }
 
     /// Timeline-time places of `project`.
     #[must_use]

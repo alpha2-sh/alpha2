@@ -994,3 +994,32 @@ fn an_even_stroke_takes_no_dashes_from_the_picture() {
         "the visible pattern is still dashed"
     );
 }
+
+#[test]
+fn a_shared_measure_reads_the_same_bits() {
+    let mut path = quarter_circle();
+    let end = kurbo::ParamCurve::eval(path.last().expect("a segment"), 1.0);
+    path.push(kurbo::PathSeg::Cubic(kurbo::CubicBez::new(
+        end, end, end, end,
+    )));
+    path.push(kurbo::PathSeg::Cubic(kurbo::CubicBez::new(
+        end,
+        end + Vec2::new(0.7, -1.1),
+        end + Vec2::new(-0.4, 0.9),
+        end + Vec2::new(1.3, 0.2),
+    )));
+    let bits = |(point, direction): (Point, Vec2)| {
+        [point.x, point.y, direction.x, direction.y].map(f64::to_bits)
+    };
+    for closed in [false, true] {
+        let shared = spatial::PathMeasure::new(path.clone(), closed);
+        for step in -100..900 {
+            let fraction = f64::from(step) / 800.0;
+            assert_eq!(
+                bits(shared.at(fraction)),
+                bits(spatial::along_path(&path, closed, fraction)),
+                "{fraction}"
+            );
+        }
+    }
+}

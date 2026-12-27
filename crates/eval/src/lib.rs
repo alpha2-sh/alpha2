@@ -18,6 +18,7 @@ mod interval_tree;
 mod keyed;
 mod knots;
 mod layout;
+mod path_measures;
 mod retime;
 pub mod services;
 mod shapes;
