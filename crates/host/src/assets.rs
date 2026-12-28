@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use alpha2_assets::{
     AssetCatalog, AssetEntry, AudioStreamFacts, ConformIssue, ConformReport, MediaPurpose,
@@ -557,7 +557,7 @@ fn original_media(
 
 /// Why a probe found no media: the source is not usable, or the request failed (a remote source
 /// that changed or could not be read, a cancel).
-enum ProbeFailure {
+pub enum ProbeFailure {
     Unsupported(String),
     Request(HostError),
 }
@@ -675,8 +675,23 @@ fn probe_media(
     hardware: &HardwareVideoDecode,
 ) -> Result<ProbedMedia, ProbeFailure> {
     crate::heartbeat::request_step(crate::heartbeat::RequestSide::Input, "conform");
-    let facts = alpha2_native::file_facts(location, still, &CancelToken::default())
-        .map_err(ProbeFailure::of)?;
+    let measure = || {
+        alpha2_native::file_facts(location, still, &CancelToken::default())
+            .map_err(ProbeFailure::of)
+    };
+    let kept = location
+        .path()
+        .and_then(|path| crate::evidence::store().read(path, still, SystemTime::now()));
+    let (facts, content_sha256) = if let Some(mut read) = kept {
+        let facts = read.facts(measure)?;
+        let hashed = hash.then(|| read.sha256(|file| sha256(file))).transpose();
+        read.keep();
+        (facts, hashed?)
+    } else {
+        let facts = std::sync::Arc::new(measure()?);
+        let hashed = hash.then(|| content_hash(location)).transpose()?;
+        (facts, hashed)
+    };
     let probe = &facts.probe;
     let stored_frames = probe.selected_video_stream().and_then(VideoFrameSize::of);
     let video = probe
@@ -700,7 +715,7 @@ fn probe_media(
     let audio_shape =
         audio.and_then(|audio| Some(AudioStreamShape::new(audio.channels?, audio.sample_rate?)));
     let fingerprint = MediaFingerprint {
-        content_sha256: hash.then(|| sha256(location)).transpose()?,
+        content_sha256,
         byte_length: Some(facts.byte_length),
         modified_ms: modified_ms(location),
         streams: (video_shape.is_some() || audio_shape.is_some()).then_some(StreamTopology {
@@ -723,15 +738,23 @@ fn probe_media(
 pub static INJECT_HASH_CHUNK_DELAY_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-fn sha256(location: &SourceLocation) -> Result<String, ProbeFailure> {
-    let failed = |error: std::io::Error| match alpha2_host_media::remote::decode_error(&error) {
+fn unread(error: &std::io::Error) -> ProbeFailure {
+    match alpha2_host_media::remote::decode_error(error) {
         Some(error) => ProbeFailure::of(error),
         None => ProbeFailure::Unsupported(error.to_string()),
-    };
-    let mut file: Box<dyn Read> = match location {
-        SourceLocation::File(path) => Box::new(File::open(path).map_err(failed)?),
-        SourceLocation::Remote(object) => Box::new(object.stream()),
-    };
+    }
+}
+
+fn content_hash(location: &SourceLocation) -> Result<String, ProbeFailure> {
+    match location {
+        SourceLocation::File(path) => {
+            sha256(&mut File::open(path).map_err(|error| unread(&error))?)
+        }
+        SourceLocation::Remote(object) => sha256(&mut object.stream()),
+    }
+}
+
+pub fn sha256(file: &mut dyn Read) -> Result<String, ProbeFailure> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 20];
     loop {
@@ -740,7 +763,7 @@ fn sha256(location: &SourceLocation) -> Result<String, ProbeFailure> {
         std::thread::sleep(std::time::Duration::from_millis(
             INJECT_HASH_CHUNK_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed),
         ));
-        let read = file.read(&mut buffer).map_err(failed)?;
+        let read = file.read(&mut buffer).map_err(|error| unread(&error))?;
         if read == 0 {
             break;
         }

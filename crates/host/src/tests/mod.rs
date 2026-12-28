@@ -58,6 +58,7 @@ mod device_lost;
 mod diagnose;
 mod edit;
 mod encoder_refusal;
+mod evidence;
 mod export_pipeline;
 mod extract;
 mod failures;

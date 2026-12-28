@@ -1,4 +1,72 @@
+use super::requests::{SERVE_CHILD, ServeChild};
 use super::*;
+
+const SLOW_HASH: &[(&str, &str)] = &[("ALPHA2_TEST_HASH_CHUNK_DELAY_MS", "50")];
+const SLOW_HASH_MIB: u32 = 64;
+
+fn slowly_hashed_wav(directory: &Path) -> PathBuf {
+    let path = directory.join("long.wav");
+    let data = SLOW_HASH_MIB << 20;
+    write_float_wav(&path, 48_000, &[]);
+    let mut header = std::fs::read(&path).expect("header");
+    header[4..8].copy_from_slice(&(36 + data).to_le_bytes());
+    header[40..44].copy_from_slice(&data.to_le_bytes());
+    std::fs::write(&path, &header).expect("header");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_len(44 + u64::from(data)))
+        .expect("length");
+    path
+}
+
+fn conform_request(id: &str, tone: &Path, content_sha256: &str) -> String {
+    let mut project = image_and_tone_project(alpha2_time::TICKS_PER_SECOND, 48_000);
+    project["sources"][1]["fingerprint"] = json!({"content_sha256": content_sha256});
+    json!({
+        "protocolVersion": 2, "requestId": id, "operation": "conform", "project": project,
+        "assets": {"image": corpus("cross_topology_parity.png"), "tone": tone},
+    })
+    .to_string()
+}
+
+#[test]
+fn a_host_hashes_an_unchanged_original_once() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let directory = scratch_directory("hashed-once");
+    let path = slowly_hashed_wav(&directory);
+    let recorded = sha256_hex(&path);
+    std::thread::sleep(Duration::from_millis(3_100));
+    let mut serving = ServeChild::start(SERVE_CHILD, SLOW_HASH);
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    let mut conform = |id: &str| {
+        let started = Instant::now();
+        serving.write(&conform_request(id, &path, &recorded));
+        let answer = serving.message(Duration::from_secs(60));
+        (
+            answer["result"]["report"]["ready"].clone(),
+            started.elapsed(),
+        )
+    };
+    let (first, second) = (conform("first"), conform("second"));
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|mut file| {
+            file.seek(SeekFrom::Start(44))?;
+            file.write_all(&[1; 64])
+        })
+        .expect("rewrite");
+    let changed = conform("changed");
+    assert_eq!(serving.finish(), Some(0));
+    assert_eq!(
+        (first.0, second.0, changed.0),
+        (json!(true), json!(true), json!(false))
+    );
+    assert!(first.1 > Duration::from_secs(3), "{:?}", first.1);
+    assert!(second.1 < Duration::from_secs(1), "{:?}", second.1);
+}
 
 #[test]
 #[allow(clippy::too_many_lines)]

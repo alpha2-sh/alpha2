@@ -175,6 +175,7 @@ Inspects which media each project source would read and reports blocking issues,
 
 - Returns `{ "catalog": ..., "report": ... }` (`AssetCatalog` and `ConformReport` in `alpha2/assets`). `report.ready` is `false` if any issue blocks.
 - An `offline` original and its `offline` issue include `path` when provided. `CONFORM_FAILED` messages format as `<source>: offline (<path> not found)` and note sibling files matching under different Unicode normalization when present.
+- What a host measured of a local file, and its SHA-256, are reused by later requests of the same host while the file's identity, length, modification time and change time are unchanged and its last change was at least 3 seconds before it was read. A write that leaves all four unchanged (through a memory map on some network file systems) is not seen. `--max-requests 1` reads every file fresh.
 - Local paths are passed to FFmpeg as absolute `file:` URLs, so filenames like `take:1.mov` are never parsed as protocols.
 
 ## Remote media

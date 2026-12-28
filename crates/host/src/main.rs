@@ -28,6 +28,7 @@ mod dx12_adapters;
 mod encode;
 mod encoder_refusal;
 mod error;
+mod evidence;
 mod export_decode;
 mod extract_request;
 mod failure;
