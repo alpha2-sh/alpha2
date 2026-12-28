@@ -2,6 +2,7 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use alpha2_gpu::GpuContext;
@@ -12,6 +13,7 @@ use alpha2_native::{D3D12EncodeProbe, NativeVideoCodec};
 use alpha2_native_gpu::{D3D12EncodeCodec, SharedD3D12Context};
 use serde_json::{Value, json};
 
+use crate::d3d12va_store::{Store, StoreKey};
 use crate::protocol::HostError;
 
 pub const SUBCOMMAND: &str = "probe-d3d12va-encode";
@@ -26,6 +28,8 @@ type Key = (u64, NativeVideoCodec);
 type Answer = Result<D3D12EncodeProbe, String>;
 
 static ANSWERS: SharedAnswers<Key, Answer> = SharedAnswers::new();
+
+static UNPROVEN: Mutex<Vec<(Key, StoreKey)>> = Mutex::new(Vec::new());
 
 pub const fn d3d12_codec(codec: NativeVideoCodec) -> Option<D3D12EncodeCodec> {
     match codec {
@@ -63,23 +67,103 @@ fn test_encode(
 #[derive(Clone, Debug)]
 struct ProbedDevice {
     luid: u64,
+    vendor_device: (u32, u32),
     adapter: String,
+    driver: String,
 }
 
 impl ProbedDevice {
     fn of(shared: &SharedD3D12Context) -> Option<Self> {
         let identity = shared.adapter()?;
+        let gpu = shared.gpu();
+        let capabilities = gpu.capabilities();
         Some(Self {
             luid: identity.luid,
-            adapter: shared.gpu().capabilities().adapter_name.clone(),
+            vendor_device: identity.vendor_device,
+            adapter: capabilities.adapter_name.clone(),
+            driver: capabilities.driver.clone(),
         })
     }
 
     fn answer(&self, codec: NativeVideoCodec, timeout: Duration) -> (Answer, Keep) {
+        let stored = store().map(|store| (store, self.store_key(codec)));
+        if let Some((store, key)) = &stored
+            && let Some(Ok(probe)) = store.read(key).map(|answer| answer_from_json(&answer))
+        {
+            unproven().push(((self.luid, codec), key.clone()));
+            return (Ok(probe), Keep::Process);
+        }
         let (answer, end) = run_child(self.luid, codec, timeout, None);
         note_loss(codec, &self.adapter, &answer, end);
+        if let Some((store, key)) = &stored {
+            let usable = answer
+                .as_ref()
+                .is_ok_and(|probe| probe.first_packet_decodes().is_ok());
+            store.record(key, usable.then(|| answer_json(&answer)).as_ref());
+        }
         (answer, end.keep())
     }
+
+    fn store_key(&self, codec: NativeVideoCodec) -> StoreKey {
+        StoreKey {
+            adapter: self.adapter.clone(),
+            vendor_device: self.vendor_device,
+            driver: self.driver.clone(),
+            system: alpha2_os::os_version().to_owned(),
+            ffmpeg: alpha2_native::ffmpeg_runtime_identity().version,
+            host: env!("CARGO_PKG_VERSION").to_owned(),
+            codec: codec.as_str(),
+        }
+    }
+}
+
+fn store() -> Option<&'static Store> {
+    static STORE: OnceLock<Option<Store>> = OnceLock::new();
+    STORE
+        .get_or_init(|| {
+            if cfg!(test) {
+                return None;
+            }
+            Store::under(&alpha2_os::host_cache_directory()?)
+        })
+        .as_ref()
+}
+
+fn unproven() -> std::sync::MutexGuard<'static, Vec<(Key, StoreKey)>> {
+    UNPROVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub fn session_opens(shared: &SharedD3D12Context, codec: NativeVideoCodec) {
+    let luid = shared.adapter().map(|identity| identity.luid);
+    if let Some(((_, _), stored)) = unproven()
+        .iter()
+        .find(|((adapter, tested), _)| Some(*adapter) == luid && *tested == codec)
+        && let Some(store) = store()
+    {
+        store.set_trial(stored);
+    }
+}
+
+pub fn session_encoded(shared: &SharedD3D12Context, codec: NativeVideoCodec) {
+    if let (Some((_, stored)), Some(store)) = (take_unproven(shared, codec), store()) {
+        store.clear_trial(&stored);
+    }
+}
+
+pub fn session_refused(shared: &SharedD3D12Context, codec: NativeVideoCodec) {
+    if let (Some((key, stored)), Some(store)) = (take_unproven(shared, codec), store()) {
+        store.remove(&stored);
+        ANSWERS.forget(&key);
+    }
+}
+
+fn take_unproven(shared: &SharedD3D12Context, codec: NativeVideoCodec) -> Option<(Key, StoreKey)> {
+    let luid = shared.adapter()?.luid;
+    let mut unproven = unproven();
+    let at = unproven.iter().position(|(key, _)| *key == (luid, codec))?;
+    Some(unproven.swap_remove(at))
 }
 
 fn note_loss(codec: NativeVideoCodec, adapter: &str, answer: &Answer, end: ChildProbeEnd) {

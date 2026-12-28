@@ -566,6 +566,7 @@ impl Host {
                     }
                     Err(GpuEncodeOutcome::Failed(error)) => return Err(error),
                     Err(GpuEncodeOutcome::EncoderRejected { reason, frame }) => {
+                        self.encode_session_refused(video_codec);
                         let pinned_gpu_only =
                             requested_video_encoder.is_some() && capability.gpu_input_only;
                         if input_policy == crate::config::VideoInputPolicy::GpuRequired

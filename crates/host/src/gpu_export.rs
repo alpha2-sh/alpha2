@@ -276,6 +276,22 @@ impl Host {
         crate::config::configured_gpu_encode(hazard)
     }
 
+    #[cfg_attr(
+        not(target_os = "windows"),
+        expect(
+            clippy::unused_self,
+            reason = "only Windows keeps answers between runs"
+        )
+    )]
+    pub(crate) fn encode_session_refused(&self, codec: alpha2_native::NativeVideoCodec) {
+        #[cfg(target_os = "windows")]
+        if let Some(shared) = &self.shared_d3d12 {
+            crate::d3d12va_probe::session_refused(shared, codec);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = codec;
+    }
+
     fn only_the_gpu_path_encodes(
         &self,
         capability: &HardwareEncodeCapability,
@@ -347,6 +363,10 @@ impl Host {
 
         let open_started = Instant::now();
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Output, "encoder open");
+        #[cfg(target_os = "windows")]
+        if let Some(shared) = &self.shared_d3d12 {
+            crate::d3d12va_probe::session_opens(shared, capability.codec);
+        }
         let (session, mut input) = device
             .open(&HardwareEncodeRequest {
                 width: size.width,
@@ -364,6 +384,11 @@ impl Host {
                     bit_rate: audio_rate.bitrate,
                 }),
             })
+            .inspect_err(|error| {
+                if !matches!(error, HardwareEncodeOpenError::Busy(_)) {
+                    self.encode_session_refused(capability.codec);
+                }
+            })
             .map_err(|error| match error {
                 HardwareEncodeOpenError::Refused(reason) => GpuEncodeOutcome::Unavailable(reason),
                 HardwareEncodeOpenError::Busy(reason) => GpuEncodeOutcome::Busy(reason),
@@ -372,6 +397,15 @@ impl Host {
                 }
             })?;
         let encoder_open = open_started.elapsed();
+        #[cfg(target_os = "windows")]
+        let progress = &mut |reported: crate::protocol::Progress| {
+            if let Some(shared) = &self.shared_d3d12
+                && reported.completed > 0
+            {
+                crate::d3d12va_probe::session_encoded(shared, capability.codec);
+            }
+            progress(reported)
+        };
         #[cfg(target_os = "linux")]
         if let Some(shared) = &self.shared_vulkan {
             self.note_vulkan_encoded(crate::smaller_export::LargestEncoded {
