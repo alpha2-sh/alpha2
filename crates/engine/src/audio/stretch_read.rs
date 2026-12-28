@@ -390,7 +390,8 @@ impl<'a> GrainMap<'a> {
             out.fill(0.0);
             return;
         };
-        let SourcePiece { block, planes, .. } = piece;
+        let block = piece.block;
+        let planes = SourcePlanes::unchecked(block);
         let mix = piece.downmix.channel(channel);
         let covered = |plane: usize| {
             let first = usize::try_from(earliest - block.start_sample).ok()?;
@@ -398,12 +399,8 @@ impl<'a> GrainMap<'a> {
         };
         match mix.unity().and_then(covered) {
             Some(samples) => {
-                if planes.sound {
-                    out.copy_from_slice(samples);
-                } else {
-                    for (out, &sample) in out.iter_mut().zip(samples) {
-                        *out = sound_sample(sample);
-                    }
+                for (out, &sample) in out.iter_mut().zip(samples) {
+                    *out = sound_sample(sample);
                 }
                 if self.reversed {
                     out.reverse();
@@ -412,7 +409,7 @@ impl<'a> GrainMap<'a> {
             None => {
                 for (at, out) in (low..high).zip(out) {
                     let index = self.source(at) - block.start_sample;
-                    *out = mixed_sample(mix, *planes, index);
+                    *out = mixed_sample(mix, planes, index);
                 }
             }
         }
@@ -435,7 +432,6 @@ impl<'a> GrainMap<'a> {
 struct SourcePiece<'a> {
     requested_end: i64,
     block: &'a AudioBlock,
-    planes: SourcePlanes<'a>,
     downmix: Downmix,
 }
 
@@ -625,7 +621,6 @@ impl AudioRenderer {
             pieces.push(SourcePiece {
                 requested_end: to,
                 block: span.block,
-                planes: SourcePlanes::of(span.block, from, to),
                 downmix,
             });
         }
