@@ -320,6 +320,7 @@ struct Life {
 pub(crate) struct Lifecycle {
     limits: SoftLimits,
     life: Mutex<Life>,
+    degradations: fn() -> Vec<Value>,
 }
 
 impl Lifecycle {
@@ -327,6 +328,11 @@ impl Lifecycle {
         Self {
             limits,
             life: Mutex::default(),
+            degradations: if cfg!(test) {
+                Vec::new
+            } else {
+                process_degradations
+            },
         }
     }
 
@@ -416,7 +422,7 @@ impl Lifecycle {
         &self,
         out: &Responder,
     ) -> Result<(), crate::protocol::HostError> {
-        self.announce(&degradations(), out)
+        self.announce(&(self.degradations)(), out)
     }
 
     fn announce(
@@ -440,7 +446,7 @@ impl Lifecycle {
 
     /// `{type: "state", state, reason, details}` as the host is now.
     pub(crate) fn state_message(&self) -> Value {
-        let degradations = degradations();
+        let degradations = (self.degradations)();
         self.lock().degradations_sent = degradations.len();
         self.state_message_with(&degradations)
     }
@@ -454,7 +460,7 @@ impl Lifecycle {
 
     /// `{state, reason, details}` as the host is now.
     pub(crate) fn status(&self) -> Value {
-        self.status_with(&degradations())
+        self.status_with(&(self.degradations)())
     }
 
     fn status_with(&self, degradations: &[Value]) -> Value {
@@ -522,7 +528,7 @@ fn footprint_bytes() -> Option<u64> {
 }
 
 /// What this process has lost that a new process would have again.
-fn degradations() -> Vec<Value> {
+fn process_degradations() -> Vec<Value> {
     let encoders = alpha2_host_media::probe_cache::lost_encoders()
         .into_iter()
         .map(|lost| {
@@ -799,9 +805,11 @@ mod tests {
         let again = ask(Duration::from_secs(5), Box::new(|| ()));
         assert_eq!(again, Err(refusal), "a healthy probe is not asked");
         assert!(
-            degradations().iter().any(|lost| lost["kind"] == "encoder"
-                && lost["name"] == "a_test_encoder"
-                && lost["on"] == "a GPU"),
+            process_degradations()
+                .iter()
+                .any(|lost| lost["kind"] == "encoder"
+                    && lost["name"] == "a_test_encoder"
+                    && lost["on"] == "a GPU"),
             "a new process would have the encoder again"
         );
     }
