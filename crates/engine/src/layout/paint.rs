@@ -680,8 +680,16 @@ impl Picture {
         }
     }
 
-    fn view_of(self, items: &[Building], clip: Option<&[VectorOp]>, place: Placement) -> View {
-        if let ([Building::Text { layered: false, .. }], None) = (items, clip) {
+    fn view_of(
+        self,
+        items: &[Building],
+        clip: Option<&[VectorOp]>,
+        place: Placement,
+        blend_mode: BlendMode,
+    ) -> View {
+        if let ([Building::Text { layered: false, .. }], None, BlendMode::Normal) =
+            (items, clip, blend_mode)
+        {
             return View::Window(Placement::IDENTITY);
         }
         let laid_out = content_reach(items, clip, Reach::WithoutShadowsAndPlacements);
@@ -829,7 +837,7 @@ impl Picture {
             None => (self, Placement::IDENTITY),
             Some(own) => {
                 let whole = self.view.place().then(own);
-                let view = self.view_of(&items, clip.as_deref(), whole);
+                let view = self.view_of(&items, clip.as_deref(), whole, blend_mode);
                 let place = match view {
                     View::Window(window) => seen_through(whole, window),
                     View::InPlace(_) => Placement {
