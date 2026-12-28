@@ -2738,7 +2738,37 @@ fn a_command_runs_on_a_thread_with_room_for_deep_recursion() {
         }
     }
     // 1 + 2 + ... + 48 = 1176, which is 152 modulo 256.
-    assert_eq!(on_command_thread(|| deep(48)).expect("no overflow"), 152);
+    assert_eq!(
+        on_command_thread(crate::COMMAND_STACK_BYTES, || deep(48)).expect("no overflow"),
+        152
+    );
+}
+
+#[test]
+#[ignore = "run by a_command_without_a_thread_says_why"]
+fn command_without_a_thread() {
+    assert!(on_command_thread(crate::NO_SUCH_STACK_BYTES, || ()).is_err());
+}
+
+#[test]
+fn a_command_without_a_thread_says_why() {
+    let child = "command_without_a_thread";
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            &format!("tests::requests::{child}"),
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    alpha2_test_support::assert_child_ran(&output, child);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("alpha2-host: the command thread did not start: "),
+        "{stderr}"
+    );
 }
 
 #[test]

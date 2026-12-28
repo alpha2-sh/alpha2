@@ -173,29 +173,32 @@ static ALLOCATOR: alpha2_os::LimitedAllocator = alpha2_os::LimitedAllocator;
 
 fn main() -> ExitCode {
     alpha2_os::stop_std_handle_inheritance();
-    match on_command_thread(|| {
+    match on_command_thread(COMMAND_STACK_BYTES, || {
         let mut host = None;
         let result = run(&mut host);
         conclude(result, host)
     }) {
         Ok(code) => ExitCode::from(code),
-        // The panic hook has printed the panic.
         Err(_) => ExitCode::from(101),
     }
 }
 
-/// Runs `command` on the `alpha2-main` thread with [`COMMAND_STACK_BYTES`] of stack on every OS.
+/// Runs `command` on the `alpha2-main` thread with `stack_bytes` of stack on every OS.
 ///
 /// # Errors
-/// The thread's panic, or the error of a thread that could not be started.
+/// The thread's panic, or the error of a thread that could not be started; both are printed.
 fn on_command_thread<T: Send + 'static>(
+    stack_bytes: usize,
     command: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Box<dyn std::any::Any + Send>> {
     std::thread::Builder::new()
         .name("alpha2-main".to_owned())
-        .stack_size(COMMAND_STACK_BYTES)
+        .stack_size(stack_bytes)
         .spawn(command)
-        .map_err(|error| Box::new(error) as Box<dyn std::any::Any + Send>)?
+        .map_err(|error| {
+            alpha2_os::diagnostic!("alpha2-host: the command thread did not start: {error}");
+            Box::new(error) as Box<dyn std::any::Any + Send>
+        })?
         .join()
 }
 
