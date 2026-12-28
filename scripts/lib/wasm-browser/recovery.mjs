@@ -1,6 +1,7 @@
 // GPU-loss recovery through two GPU process crashes. Chrome withdraws GPU access after a page's
 // second reset, so this case keeps Chrome's 3D API blocking on.
 
+const PAST_ONE_RESET_MS = 1_100;
 const RECOVERY_WAIT_MS = 20_000;
 
 // Crashes Chrome's GPU process whenever the page sets its title to `crash-<n>`.
@@ -156,6 +157,7 @@ const first = await recoverAfter(1);
 const lumaFirst = first.recovered ? await luma() : null;
 const liveAfterFirst = { prefetch: await decodeLive("prefetch"), recovery: await decodeLive("device-recovery") };
 const afterFirst = { choice: backend.rendererChoice, losses: pageGpuLosses.count(), surfaces };
+await new Promise((resolve) => setTimeout(resolve, ${PAST_ONE_RESET_MS}));
 document.title = "crash-2";
 const second = await recoverAfter(2);
 const lumaSecond = second.recovered ? await luma() : null;
