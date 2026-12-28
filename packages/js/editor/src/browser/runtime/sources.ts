@@ -7,7 +7,10 @@
 // WebCodecs cannot open or frames that keep failing.
 
 import { decoderCursorKey } from "alpha2/frame-supply";
-import type { FrameSupplyRasterFrame } from "alpha2/frame-supply";
+import type {
+  FrameSupplyRasterFrame,
+  OpaquePicture,
+} from "alpha2/frame-supply";
 import type { ChromaSiting } from "alpha2/hdr-frames";
 import type {
   Extensions,
@@ -337,6 +340,8 @@ export class SourcePixels {
     { readonly asset: SourceAssetLike; readonly fonts: readonly SourceFont[] }
   >();
 
+  readonly #opaque = new WeakMap<SourceAssetLike, OpaquePicture | null>();
+
   readonly decoderLimit: number;
   readonly rasterBudgetBytes: number;
   readonly providerSourceBytes: number;
@@ -450,6 +455,10 @@ export class SourcePixels {
     return content;
   }
 
+  opaqueOf(asset: SourceAssetLike): OpaquePicture | null {
+    return this.#opaque.get(asset) ?? null;
+  }
+
   invalidate(assetId: string): void {
     const entry = this.#rasters.get(assetId);
     if (entry) this.#dropRaster(assetId, entry);
@@ -545,7 +554,7 @@ export class SourcePixels {
         source:
           provider.format === "animated_image"
             ? this.#openReader(asset, provider)
-            : openProvider(asset, provider, this.extensionWasmUrls, fonts),
+            : this.#openProvider(asset, provider, fonts),
       };
       // Keep provider reports, but retry load or read failures next frame.
       opening.source.catch((error: unknown) => {
@@ -586,7 +595,10 @@ export class SourcePixels {
       frame = await extensions.withResources(
         read,
         () => source.needs(ticks),
-        () => source.render(ticks, fit),
+        () => {
+          if (keepsFrames(provider)) source.setFrameShare(this.#frameShare());
+          return source.render(ticks, fit);
+        },
       );
     } catch (error) {
       // The provider module restarted, or is restarting, after another source stopped it, so
@@ -638,6 +650,28 @@ export class SourcePixels {
     return result;
   }
 
+  #openProvider(
+    asset: SourceAssetLike,
+    provider: ProviderSource,
+    fonts: readonly SourceFont[] | null,
+  ): Promise<OpenedProviderHandle> {
+    return openProvider(asset, provider, this.extensionWasmUrls, fonts, () =>
+      this.#frameShare(),
+    );
+  }
+
+  /**
+   * What each asset that keeps decoded frames may hold: an equal share of `providerSourceBytes`
+   * for those shown by this frame or the previous one, as on the native host.
+   */
+  #frameShare(): number {
+    const shown = new Set<string>();
+    for (const opened of this.#providers.values())
+      if (opened.frame >= this.#frame - 1 && keepsFrames(opened.provider))
+        shown.add(opened.assetId);
+    return this.providerSourceBytes / Math.max(shown.size, 1);
+  }
+
   /**
    * An animated-image reader of its own (see `providerKey`), made from what the asset's readers
    * share so the file is decoded once, as on the native host.
@@ -661,7 +695,7 @@ export class SourcePixels {
       if (this.#readerMakers.get(asset.id) === made)
         this.#dropReaderMaker(asset.id);
     } else if (made) this.#dropReaderMaker(asset.id);
-    const opening = openProvider(asset, provider, this.extensionWasmUrls, null);
+    const opening = this.#openProvider(asset, provider, null);
     const entry: ReaderMakerEntry = {
       asset,
       provider,
@@ -1179,6 +1213,7 @@ export class SourcePixels {
       throw new Error(`the decoder of ${decoder.sourceId} was closed`);
     }
     decoder.video = video;
+    this.#opaque.set(decoder.asset, video.opaquePicture);
     shared.play();
   }
 
@@ -1771,6 +1806,12 @@ export function sameProviderSettings(a: unknown, b: unknown): boolean {
   return same;
 }
 
+function keepsFrames(provider: ProviderSource): boolean {
+  return (
+    provider.format === "animated_image" || provider.format === "image_sequence"
+  );
+}
+
 /** Whether a provider source's pixels depend on the fonts: an SVG's text. */
 function drawsText(provider: ProviderSource | undefined): boolean {
   return provider?.format === "svg";
@@ -1799,6 +1840,7 @@ async function openProvider(
   provider: ProviderSource,
   wasmUrl: string | URL | ExtensionWasmUrls | undefined,
   fonts: readonly SourceFont[] | null,
+  frameShare: () => number,
 ): Promise<OpenedProviderHandle> {
   const retryable = (error: unknown): Error => {
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -1834,7 +1876,7 @@ async function openProvider(
       // One module serves preview and export sources whose fonts may differ, so set them in the
       // same task as the open.
       if (fonts) extensions.setFonts(fonts.map((font) => font.bytes));
-      return extensions.open(provider, own);
+      return extensions.open(provider, own, frameShare());
     },
   );
   return { source, extensions, read };

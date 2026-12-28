@@ -91,6 +91,9 @@ fn a_track_ends_cleanly_only_with_all_its_packets() {
         for (track, count) in tracks.iter().zip(&counts) {
             let (packets, end) = packets_to_the_cut(&mut cut, track.id);
             assert_eq!(end == End::Whole, packets.len() == *count, "{length}");
+            let last = packets.iter().map(|packet| packet.pts + packet.duration);
+            let presented = cut.presented_end(track.id).expect("end");
+            assert_eq!(presented, last.max(), "{length}");
         }
     }
 }

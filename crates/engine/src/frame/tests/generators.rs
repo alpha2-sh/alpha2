@@ -121,6 +121,7 @@ fn generator_whose_red_is_its_time_in_seconds() -> EffectDef {
         wgsl_body: "fn generate(uv: vec2f) -> vec4f { \
                     return vec4f(f32(time_ticks().x) / 120000.0, 0.0, 0.0, 1.0); }"
             .into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
         description: None,

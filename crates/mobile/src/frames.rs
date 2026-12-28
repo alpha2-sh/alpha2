@@ -456,7 +456,7 @@ fn draw(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub(crate) size: (u32, u32),
-    pub(crate) duration_ticks: Option<i64>,
+    pub(crate) end_ticks: Option<i64>,
 }
 
 fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Error> {
@@ -479,18 +479,15 @@ fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Er
                 format!("{}: no picture to read", path.display()),
             )
         })?;
-    let duration_ticks = probe
-        .tracks
-        .iter()
-        .find(|track| track.video.is_some())
-        .and_then(|track| track.duration_ticks)
-        .or(probe
-            .fingerprint
-            .duration_ticks
-            .map(alpha2_time::MediaTime::ticks));
+    let mut pictures = probe.tracks.iter().filter(|track| track.video.is_some());
+    let end_ticks = pictures
+        .clone()
+        .find(|track| track.default)
+        .or_else(|| pictures.next())
+        .and_then(|track| track.end_ticks);
     Ok(Shown {
         size: (video.width, video.height),
-        duration_ticks,
+        end_ticks,
     })
 }
 
@@ -508,7 +505,7 @@ pub(crate) fn clip_project(
     let (width, height) = delivered_size(shown.size, size);
     let end = match kind {
         MediaKind::Image => 1,
-        _ => shown.duration_ticks.unwrap_or(i64::MAX / 2).max(1),
+        _ => shown.end_ticks.unwrap_or(i64::MAX / 2).max(1),
     };
     let mut settings = serde_json::to_value(&project.settings).map_err(internal)?;
     settings["width"] = width.into();
@@ -532,9 +529,9 @@ fn internal(error: impl std::fmt::Display) -> Alpha2Error {
 }
 
 pub(crate) fn clip_time(kind: MediaKind, shown: Shown, time: i64) -> i64 {
-    match (kind, shown.duration_ticks) {
+    match (kind, shown.end_ticks) {
         (MediaKind::Image, _) => 0,
-        (_, Some(duration)) => time.min(duration - 1).max(0),
+        (_, Some(end)) => time.min(end - 1).max(0),
         (_, None) => time,
     }
 }

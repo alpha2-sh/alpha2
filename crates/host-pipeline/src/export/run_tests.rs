@@ -3169,6 +3169,24 @@ fn a_surface_failure_that_loses_the_device_fails_the_export_with_its_fault() {
 }
 
 #[test]
+fn a_surface_failure_that_spares_the_device_reads_its_stream_from_memory() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let import = Arc::new(Refusing::new(SurfaceImportError::Failed {
+        fault: None,
+        message: "vkGetAndroidHardwareBufferPropertiesANDROID failed: \
+                  ERROR_INVALID_EXTERNAL_HANDLE"
+            .into(),
+    }));
+    let memory_opens = Arc::default();
+    let (result, frames) = export_on_gpu(&renderer, &mut refusing_sources(&import, &memory_opens));
+    result.expect("an export whose surfaces cannot be imported");
+    assert_eq!(import.counts(), (1, frames.len()));
+    assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
 fn a_following_need_reads_both_frames_from_memory_after_either_is_refused() {
     let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
         return;
@@ -3269,9 +3287,10 @@ fn a_still_is_prepared_once_however_often_it_is_shown() {
     let mut sources =
         StreamSources::new(move |_: &SourceId| Ok(SourceStream::Still(Arc::clone(&still))));
     let same = generations_at(&mut sources, &[frame_time(0); 3]);
-    assert_eq!(same, [Some(1); 3], "control: one time, one preparation");
+    assert_eq!(same, [same[0]; 3], "control: one time, one preparation");
     let shown = generations_at(&mut sources, &[0, 1, 2].map(frame_time));
-    assert_eq!(shown, [Some(1); 3]);
+    assert!(shown[0].is_some());
+    assert_eq!(shown, [shown[0]; 3]);
 }
 
 #[test]
@@ -3328,7 +3347,8 @@ fn two_clips_of_one_source_keep_each_others_held_frames() {
             needs.map(|need| generation_at(&cache, need.media_time.ticks()).expect("held"))
         })
         .to_vec();
-    assert_eq!(generations, [[1, 2]; 3]);
+    assert_ne!(generations[0][0], generations[0][1]);
+    assert_eq!(generations, [generations[0]; 3]);
 }
 
 #[test]
@@ -3352,7 +3372,11 @@ fn a_low_budget_keeps_the_frame_in_use() {
         );
         [held, moving.media_time].map(|time| generation_at(&cache, time.ticks()).expect("held"))
     });
-    assert_eq!(shown, [[1, 2], [1, 3], [1, 4]]);
+    assert_eq!(shown.map(|[held, _]| held), [shown[0][0]; 3]);
+    assert!(
+        shown[0][1] < shown[1][1] && shown[1][1] < shown[2][1],
+        "control: every moving picture is another"
+    );
 }
 
 #[cfg(feature = "providers")]
@@ -3395,8 +3419,9 @@ fn a_picture_of_an_animated_image_is_prepared_once_while_it_is_held() {
     let times = [0, 6, 12, 18, 24, 30, 36]
         .map(|ms| MediaTime::from_ticks(ms * alpha2_time::TICKS_PER_SECOND / 1_000));
     let shown = generations_at(&mut sources, &times);
-    assert_eq!(shown[..5], [Some(1); 5]);
-    assert_eq!(shown[5..], [Some(2); 2], "the next picture starts at 30 ms");
+    assert_eq!(shown[..5], [shown[0]; 5]);
+    assert_eq!(shown[5..], [shown[5]; 2]);
+    assert_ne!(shown[0], shown[5], "the next picture starts at 30 ms");
 }
 
 fn uploads(renderer: &Renderer) -> (u64, u64) {

@@ -140,7 +140,7 @@ fn the_gpu_budget_counts_the_ring_the_surfaces_and_what_the_handoff_retains() {
         "{scaled}"
     );
     assert!(
-        !scaled.contains("ALPHA2_EXPORT_IN_FLIGHT_BYTES"),
+        scaled.ends_with("raise memory.inFlightBytes or ALPHA2_EXPORT_IN_FLIGHT_BYTES"),
         "{scaled}"
     );
 
@@ -160,6 +160,63 @@ fn the_gpu_budget_counts_the_ring_the_surfaces_and_what_the_handoff_retains() {
     )
     .expect("unpinned");
     assert_eq!(unpinned.encode_channel_depth, 3);
+}
+
+#[cfg(feature = "hwencode")]
+#[test]
+fn a_default_budget_rises_to_what_an_8k_frame_needs_when_only_the_gpu_path_encodes() {
+    use crate::memory::BudgetSource;
+    use crate::metrics::{gpu_encode_least_bytes, gpu_encode_pipeline_limits};
+    let capability = alpha2_native::HardwareEncodeCapability {
+        encoder: "hevc_vulkan",
+        codec: NativeVideoCodec::Hevc,
+        maximum: (8192, 8192),
+        ..nv12_capability()
+    };
+    let size = RenderSize::new(7680, 4320).expect("size");
+    let least = gpu_encode_least_bytes(&capability, size);
+    let of = |source| InFlightBudget {
+        bytes: 256 << 20,
+        source,
+        scale: 1.0,
+        unscaled: 256 << 20,
+    };
+    let limits = |source, adapter, only_gpu: bool| {
+        gpu_encode_pipeline_limits(
+            &capability,
+            size,
+            of(source).raised_on_gpu(least, adapter, || only_gpu),
+            None,
+        )
+    };
+    let raised = limits(BudgetSource::Default, None, true).expect("raised");
+    assert_eq!(raised.byte_budget, least);
+    assert_eq!(raised.gpu.expect("gpu budget").reserved_bytes(), least);
+    limits(BudgetSource::Machine, Some(least), true).expect("the adapter holds it");
+    limits(BudgetSource::Default, None, false).expect_err("another encoder serves it");
+    limits(BudgetSource::Default, Some(400_000_000), true).expect_err("more than the adapter has");
+    for asked in [BudgetSource::Request, BudgetSource::Environment] {
+        let reason = limits(asked, None, true).expect_err("an explicit budget refuses");
+        assert!(reason.contains("memory.inFlightBytes"), "{reason}");
+    }
+}
+
+#[cfg(feature = "hwencode")]
+#[test]
+fn a_default_budget_that_holds_the_gpu_path_asks_for_no_other_encoder() {
+    let capability = nv12_capability();
+    let size = RenderSize::new(1920, 1080).expect("size");
+    let budget = InFlightBudget {
+        bytes: 256 << 20,
+        source: crate::memory::BudgetSource::Default,
+        scale: 1.0,
+        unscaled: 256 << 20,
+    };
+    let least = crate::metrics::gpu_encode_least_bytes(&capability, size);
+    assert_eq!(
+        budget.raised_on_gpu(least, None, || panic!("asked for another encoder")),
+        budget
+    );
 }
 
 /// The `VideoToolbox` shape: no plane ring, the renderer draws into the encoder's output-size
@@ -505,14 +562,22 @@ fn rejection_request(directory: &std::path::Path, policy: &str) -> Value {
 
 #[cfg(feature = "hwencode")]
 #[test]
-fn a_rejected_gpu_frame_restarts_the_export_on_the_readback_path() {
+fn a_rejected_gpu_frame_or_flush_restarts_the_export_on_the_readback_path() {
+    use crate::encode::GpuCall;
     let _gpu = gpu_test_lock();
     let Some((mut host, _)) = gpu_output_host(VideoDecodePolicy::Software) else {
         return;
     };
+    for (rejected, frame) in [(GpuCall::Frame(5), 5), (GpuCall::Flush, 11)] {
+        restarts_on_the_readback_path(&mut host, rejected, frame);
+    }
+}
+
+#[cfg(feature = "hwencode")]
+fn restarts_on_the_readback_path(host: &mut Host, rejected: crate::encode::GpuCall, frame: u64) {
     let directory = scratch_directory("rejected-restart");
     let request = rejection_request(&directory, "auto");
-    let _rejecting = crate::encode::reject_gpu_frame(5);
+    let _rejecting = crate::encode::reject_gpu_call(rejected);
     let mut events = Vec::new();
     let result = host
         .handle(
@@ -525,11 +590,11 @@ fn a_rejected_gpu_frame_restarts_the_export_on_the_readback_path() {
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     assert_eq!(result["videoPipeline"], "readback", "{result}");
     let fallback = &result["gpuOutputPathFallback"];
-    assert_eq!(fallback["frame"], 5, "{result}");
+    assert_eq!(fallback["frame"], frame, "{result}");
     assert!(
         fallback["reason"]
             .as_str()
-            .is_some_and(|reason| reason.contains("injected rejected frame 5")),
+            .is_some_and(|reason| reason.contains(&format!("injected rejected frame {frame}"))),
         "{result}"
     );
     assert!(
@@ -543,7 +608,11 @@ fn a_rejected_gpu_frame_restarts_the_export_on_the_readback_path() {
     let last = events.last().expect("progress");
     assert_eq!(last.completed, last.total, "{events:?}");
     assert_eq!(decoded_luma(&directory.join("out.mp4")).len(), 12);
-    std::fs::remove_dir_all(&directory).ok();
+    let left: Vec<_> = std::fs::read_dir(&directory)
+        .expect("directory")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["out.mp4"], "{rejected:?}");
 }
 
 #[cfg(feature = "hwencode")]
@@ -555,7 +624,7 @@ fn gpu_required_does_not_restart_after_a_rejected_frame() {
     };
     let directory = scratch_directory("rejected-required");
     let request = rejection_request(&directory, "gpu-required");
-    let _rejecting = crate::encode::reject_gpu_frame(5);
+    let _rejecting = crate::encode::reject_gpu_call(crate::encode::GpuCall::Frame(5));
     let error = host
         .handle(
             parse_request(&request.to_string()).expect("request"),

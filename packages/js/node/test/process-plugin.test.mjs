@@ -311,6 +311,30 @@ test("processPlugin defaults params to {} and overwrite to false, and refuses in
       }),
       { code: "INVALID_INPUT", message: /overwrite/ },
     );
+
+    for (const fields of [
+      { allowNative: "false" },
+      { allowNative: 1 },
+      { allowNative: null },
+      { forceWasm: "0" },
+      { allow_native: true },
+    ])
+      await assert.rejects(
+        client.processPlugin({
+          project: PROJECT,
+          plugin: {
+            manifest: "https://plugins.test/m.json",
+            sha256: "e".repeat(64),
+            ...fields,
+          },
+          input: { from: "source", range: { start: 0, end: 1 } },
+          outputs: { audio: "out.wav" },
+        }),
+        {
+          code: "INVALID_INPUT",
+          message: new RegExp(`plugin.*${Object.keys(fields)[0]}`),
+        },
+      );
   } finally {
     await client.close();
   }

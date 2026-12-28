@@ -170,6 +170,10 @@ def expected_progress(times: list[int], end: int) -> list[ExtractProgress]:
     ]
 
 
+def shown_from(stream: dict[str, Any]) -> list[list[Any]]:
+    return [[max(0, time - stream["slack"]), digest] for time, digest in stream["frames"]]
+
+
 def test_the_python_digest_fixture_records_the_bytes_the_rust_reader_pins(
     client: HostClient,
 ) -> None:
@@ -192,9 +196,10 @@ def test_the_python_digest_fixture_records_the_bytes_the_rust_reader_pins(
             ]
             for i, time in enumerate(found["times"])
         ]
-        assert hashes == pinned[name], name
+        assert hashes == shown_from(pinned[name]), name
         assert found["made_from"], name
-        assert progress == expected_progress([time for time, _ in pinned[name]], 40_000), name
+        times = [time for time, _ in pinned[name]["frames"]]
+        assert progress == expected_progress(times, 40_000), name
 
 
 def test_an_invalid_emit_is_refused(client: HostClient) -> None:
@@ -432,7 +437,7 @@ def test_a_plugin_the_host_runs_records_the_bytes_the_rust_reader_pins(
             ]
             for i, time in enumerate(found["times"])
         ]
-        assert hashes == pinned["h264-bt709-copy.mp4"]
+        assert hashes == shown_from(pinned["h264-bt709-copy.mp4"])
         assert found["made_by"]["plugin"]["version"] == "0.1.0"
         with pytest.raises(Alpha2HostError) as raised:
             plugin_client.extract(

@@ -10,6 +10,7 @@ mod audio_routing;
 mod bounded;
 mod caption;
 mod caption_import;
+mod character_references;
 mod checks;
 mod composition;
 mod data;

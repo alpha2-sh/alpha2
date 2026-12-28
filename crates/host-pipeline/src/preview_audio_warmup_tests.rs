@@ -93,10 +93,6 @@ impl WindowedAudioDecoder for SlowStream {
     fn speakers(&self) -> SpeakerLayout {
         self.stream.speakers()
     }
-
-    fn audio_duration(&self) -> Option<MediaTime> {
-        self.stream.audio_duration()
-    }
 }
 
 type SlowSources = WindowedAudioSources<SlowStream>;

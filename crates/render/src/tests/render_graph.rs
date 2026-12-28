@@ -1,6 +1,7 @@
 //! The render graph: node kinds, what a graph or invocation refuses, and its cache key.
 
 use super::*;
+use crate::{CpuImage, CpuRenderer, CpuSource};
 
 fn assert_graph_pool_after_readback(renderer: &Renderer, base_available: usize) {
     let uses_pack = renderer.intermediate_format() == wgpu::TextureFormat::Rgba16Float;
@@ -26,7 +27,7 @@ fn render_graph_unifies_transition_effect_and_composition_nodes() {
         params: Vec::new(),
             resources: Vec::new(),
         wgsl_body: "fn transition(uv: vec2f) -> vec4f { return mix(from_color(uv), to_color(uv), progress()); }".into(),
-        tier_min: CapabilityTier::TierB,
+        time_scale: None, tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()), description: None,
     }))
     .expect("crossfade compiles");
@@ -413,5 +414,61 @@ fn a_graph_cache_key_changes_with_the_quality_and_storage_that_change_its_pixels
         assert_eq!(key(&eight_bit), export, "the same storage");
     } else {
         assert_ne!(key(&eight_bit), export, "intermediate format");
+    }
+}
+
+fn copied(size: RenderSize, source: SourceView<'_>, extent: RenderSize) -> RenderGraph<'_> {
+    let mut graph = RenderGraph::new(size);
+    let source = graph.add_source(source);
+    let copy = graph
+        .add_internal_effect(
+            crate::builtins::GAUSSIAN_BLUR_PASS_ID,
+            source,
+            EffectParams::new()
+                .with("step", ParamValue::Vec2([0.0, 0.0]))
+                .with("sigma", ParamValue::Float(0.0)),
+            EffectRuntime::default(),
+            extent,
+        )
+        .expect("pass");
+    assert_eq!(graph.extent(copy), extent);
+    graph.set_output(copy).expect("output");
+    graph
+}
+
+#[test]
+fn a_node_of_its_own_size_is_drawn_at_that_size() {
+    let _lock = gpu_test_lock();
+    let size = RenderSize::new(32, 16).expect("size");
+    let quarter = RenderSize::new(8, 4).expect("size");
+    let block = |x: u32, y: u32| {
+        [x * 30, y * 60, (x + y) * 20, 255].map(|value| u8::try_from(value).expect("a byte"))
+    };
+    let blocks = |size: RenderSize, side: u32| {
+        (0..size.height)
+            .flat_map(|y| (0..size.width).flat_map(move |x| block(x / side, y / side)))
+            .collect::<Vec<_>>()
+    };
+    let picture = blocks(size, 4);
+    let [_, rgba8] = gpus_by_intermediate();
+    let mut renderer = Renderer::new(rgba8);
+    renderer.register_builtins().expect("built-ins");
+    let texture = rgba_image_texture(&renderer, size, &picture);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let cpu_source = CpuSource::image(Arc::new(
+        CpuImage::from_premultiplied_rgba8(size, &picture).expect("picture"),
+    ));
+    let cpu = CpuRenderer::new(2);
+    for (extent, side) in [(size, 4), (quarter, 1)] {
+        let drawn = renderer
+            .execute_graph(&copied(size, SourceView::from_wgpu(&view), extent))
+            .expect("the GPU draws it");
+        assert_eq!(drawn.size, extent);
+        assert_eq!(read_stored(&renderer, &drawn), blocks(extent, side));
+        let drawn = cpu
+            .execute_graph(&copied(size, SourceView::cpu(&cpu_source), extent))
+            .expect("the CPU draws it");
+        assert_eq!(drawn.size(), extent);
+        assert_eq!(drawn.read_rgba8(), blocks(extent, side));
     }
 }

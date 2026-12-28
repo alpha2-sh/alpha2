@@ -4,15 +4,15 @@
 //! The engine asks only for a source's media for a purpose; an [`AssetResolver`] answers for
 //! originals and a [`DerivativeProvider`] for proxies.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use alpha2_assets::{
-    AssetCatalog, AssetEntry, AudioStreamFacts, ConformIssue, ConformReport, FrameRateEvidence,
-    MediaPurpose, OriginalState, ProxyState, ProxyVariant, Selection, conform_sources,
+    AssetCatalog, AssetEntry, AudioStreamFacts, ConformIssue, ConformReport, MediaPurpose,
+    OriginalState, ProxyState, ProxyVariant, Selection, conform_sources,
 };
 use alpha2_extensions::Registry;
 use alpha2_media::{SourceId, StreamKind};
@@ -124,6 +124,7 @@ pub struct ResolvedMedia {
     pub paths: HashMap<String, SourceLocation>,
     /// As the probe read them, so the export sizes a decode session without opening the file.
     pub video_frames: HashMap<String, VideoFrameSize>,
+    pub opaque_sources: HashMap<SourceId, alpha2_eval::OpaqueSource>,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -144,6 +145,33 @@ impl VideoFrameSize {
                 .unwrap_or_else(|| pixels.saturating_mul(3).div_ceil(2)),
         })
     }
+}
+
+#[derive(Copy, Clone)]
+struct StoredVideo {
+    frame: VideoFrameSize,
+    opaque: Option<alpha2_eval::OpaqueSource>,
+}
+
+impl StoredVideo {
+    fn of(video: &alpha2_media::StreamInfo) -> Option<Self> {
+        Some(Self {
+            frame: VideoFrameSize::of(video)?,
+            opaque: opaque_source(video),
+        })
+    }
+}
+
+fn opaque_source(video: &alpha2_media::StreamInfo) -> Option<alpha2_eval::OpaqueSource> {
+    let format_is_known = video.frame_bytes.is_some();
+    let opaque = video.alpha.is_none() && format_is_known
+        || alpha2_native::alpha_dropped_reason(video).is_some();
+    let (width, height) = video.dimensions.filter(|_| opaque)?;
+    let aspect = video.sample_aspect_ratio;
+    Some(alpha2_eval::OpaqueSource {
+        size: video.orientation.displayed_size(width, height),
+        pixel_aspect: video.orientation.displayed_size(aspect.num, aspect.den),
+    })
 }
 
 /// An original is hashed only when the project recorded a hash to compare, since hashing is a full
@@ -183,15 +211,16 @@ pub fn resolve_sources(
     let mut assets = Vec::new();
     let mut proxy_paths = HashMap::new();
     let mut originals = HashMap::<SourceId, SourceLocation>::new();
-    let mut frames = HashMap::<SourceLocation, VideoFrameSize>::new();
+    let mut frames = HashMap::<SourceLocation, StoredVideo>::new();
     let wanted = sources
         .iter()
         .map(|source| source.id.clone())
-        .collect::<Vec<_>>();
+        .collect::<HashSet<_>>();
     for source in sources
         .into_iter()
         .filter(|source| source.is_host_supplied())
     {
+        stop_check()?;
         let hash_recorded = source
             .fingerprint
             .as_ref()
@@ -214,7 +243,7 @@ pub fn resolve_sources(
             continue;
         }
         let still = source.kind == MediaKind::Image;
-        let mut alpha_dropped = None;
+        let mut probed = None;
         let state = match &original {
             None => OriginalState::Offline { path: None },
             Some(Located::Offline(shown)) => OriginalState::Offline {
@@ -225,22 +254,26 @@ pub fn resolve_sources(
             },
             Some(Located::Found(location)) => {
                 let hash = hash_recorded && (location.path().is_some() || resolver.hashes_remote());
-                let (state, found, alpha) = original_state(location, hash, still, hardware)?;
-                frames.extend(found.map(|found| (location.clone(), found)));
-                alpha_dropped = alpha;
-                state
+                match original_media(location, hash, still, hardware)? {
+                    Ok(media) => {
+                        frames.extend(media.frames.map(|found| (location.clone(), found)));
+                        let fingerprint = media.fingerprint.clone();
+                        probed = Some(media);
+                        OriginalState::Online { fingerprint }
+                    }
+                    Err(state) => state,
+                }
             }
         };
         let mut entry = AssetEntry::new(source.id.clone(), 0, state);
-        entry.alpha_dropped = alpha_dropped.map(str::to_owned);
-        if let (OriginalState::Online { .. }, Some(Located::Found(location))) =
-            (&entry.original, &original)
-        {
-            entry.audio_streams = audio_streams(location)?;
+        if let Some(media) = probed {
+            entry.alpha_dropped = media.alpha_dropped.map(str::to_owned);
+            entry.audio_streams = Some(media.audio_streams);
         }
         add_proxies(&mut entry, proxies, hardware, &mut frames, &mut proxy_paths);
         assets.push(entry);
     }
+    stop_check()?;
     let catalog = AssetCatalog::new(assets);
     let report = conform_sources(
         project,
@@ -264,23 +297,50 @@ pub fn resolve_sources(
             Some((source.source_id.as_str().to_owned(), path))
         })
         .collect::<HashMap<_, _>>();
-    let video_frames = paths
-        .iter()
-        .filter_map(|(id, path)| Some((id.clone(), *frames.get(path)?)))
-        .collect();
     Ok(ResolvedMedia {
         catalog,
         report,
+        video_frames: selected_videos(&paths, &frames, |id, video| {
+            Some((id.to_owned(), video.frame))
+        }),
+        opaque_sources: selected_videos(&paths, &frames, |id, video| {
+            Some((SourceId::new(id).ok()?, video.opaque?))
+        }),
         paths,
-        video_frames,
     })
+}
+
+fn stop_check() -> Result<(), HostError> {
+    crate::heartbeat::beat_request();
+    if crate::termination::request_stopped() {
+        return Err(cancelled());
+    }
+    Ok(())
+}
+
+fn cancelled() -> HostError {
+    HostError::new(
+        "CANCELLED",
+        "the request was cancelled while it read its media",
+    )
+}
+
+fn selected_videos<K: Eq + std::hash::Hash, V>(
+    paths: &HashMap<String, SourceLocation>,
+    videos: &HashMap<SourceLocation, StoredVideo>,
+    read: impl Fn(&str, &StoredVideo) -> Option<(K, V)>,
+) -> HashMap<K, V> {
+    paths
+        .iter()
+        .filter_map(|(id, path)| read(id, videos.get(path)?))
+        .collect()
 }
 
 fn add_proxies(
     entry: &mut AssetEntry,
     proxies: &[ProxyRequest],
     hardware: &HardwareVideoDecode,
-    frames: &mut HashMap<SourceLocation, VideoFrameSize>,
+    frames: &mut HashMap<SourceLocation, StoredVideo>,
     proxy_paths: &mut HashMap<String, SourceLocation>,
 ) {
     for (index, proxy) in proxies.iter().enumerate() {
@@ -299,8 +359,15 @@ fn offline(path: &Path) -> OriginalState {
     }
 }
 
-/// One line per blocking issue, for a person: the path an offline source was looked up at (with a
-/// same-name sibling in another Unicode normalization), and why a source is unsupported.
+fn serialized_name(value: impl serde::Serialize) -> String {
+    let value = serde_json::to_value(value).unwrap_or_default();
+    let name = value.get("kind").unwrap_or(&value);
+    name.as_str().unwrap_or_default().replace('_', " ")
+}
+
+/// One line per blocking issue, for a person: the parts of a fingerprint that differ, the path an
+/// offline source was looked up at (with a same-name sibling in another Unicode normalization), and
+/// why a source is unsupported.
 pub fn blocking_summary(report: &ConformReport) -> String {
     let issues = report
         .blocking()
@@ -320,13 +387,11 @@ pub fn blocking_summary(report: &ConformReport) -> String {
             ConformIssue::AudioSelection { clip, reason } => {
                 format!("{source}: clip {clip} plays missing audio ({reason})")
             }
-            _ => {
-                let kind = serde_json::to_value(issue)
-                    .ok()
-                    .and_then(|value| value.get("kind")?.as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                format!("{source}: {}", kind.replace('_', " "))
+            ConformIssue::FingerprintMismatch { fields, .. } => {
+                let fields = fields.iter().map(serialized_name).collect::<Vec<_>>();
+                format!("{source}: fingerprint mismatch ({})", fields.join(", "))
             }
+            _ => format!("{source}: {}", serialized_name(issue)),
         })
         .collect::<Vec<_>>();
     format!("the project's media is not ready: {}", issues.join("; "))
@@ -403,7 +468,7 @@ fn provider_original(
             registry
                 .open(
                     provider,
-                    Some(bytes.clone().into()),
+                    Some(bytes.clone()),
                     std::sync::Arc::new(alpha2_extensions::NoResources),
                 )
                 .map(|source| source.report().clone()),
@@ -529,29 +594,27 @@ fn sequence_original(
     })
 }
 
-fn original_state(
+fn original_media(
     location: &SourceLocation,
     hash: bool,
     still: bool,
     hardware: &HardwareVideoDecode,
-) -> Result<(OriginalState, Option<VideoFrameSize>, Option<&'static str>), HostError> {
+) -> Result<Result<ProbedMedia, OriginalState>, HostError> {
     if let Some(path) = location.path()
         && !path.is_file()
     {
-        return Ok((offline(path), None, None));
+        return Ok(Err(offline(path)));
     }
-    Ok(match probe_media(location, hash, still, hardware) {
-        Ok((fingerprint, frames, alpha)) => (OriginalState::Online { fingerprint }, frames, alpha),
-        Err(ProbeFailure::Unsupported(reason)) => {
-            (OriginalState::Unsupported { reason }, None, None)
-        }
-        Err(ProbeFailure::Request(error)) => return Err(error),
-    })
+    match probe_media(location, hash, still, hardware) {
+        Ok(media) => Ok(Ok(media)),
+        Err(ProbeFailure::Unsupported(reason)) => Ok(Err(OriginalState::Unsupported { reason })),
+        Err(ProbeFailure::Request(error)) => Err(error),
+    }
 }
 
 /// Why a probe found no media: the source is not usable, or the request failed (a remote source
 /// that changed or could not be read, a cancel).
-enum ProbeFailure {
+pub enum ProbeFailure {
     Unsupported(String),
     Request(HostError),
 }
@@ -559,10 +622,7 @@ enum ProbeFailure {
 impl ProbeFailure {
     fn of(error: alpha2_media::DecodeError) -> Self {
         match error {
-            alpha2_media::DecodeError::Cancelled => Self::Request(HostError::new(
-                "CANCELLED",
-                "the request was cancelled while it read its media",
-            )),
+            alpha2_media::DecodeError::Cancelled => Self::Request(cancelled()),
             alpha2_media::DecodeError::Source(failure) => {
                 Self::Request(crate::media_policy::source_error(&failure))
             }
@@ -571,40 +631,28 @@ impl ProbeFailure {
     }
 }
 
-/// Every audio stream of the media at `location` in demuxer order, which `audio.stream` counts
-/// over; `None` when it cannot be probed.
-fn audio_streams(location: &SourceLocation) -> Result<Option<Vec<AudioStreamFacts>>, HostError> {
-    let probe = match alpha2_native::probe(location) {
-        Ok(probe) => probe,
-        Err(error) => {
-            return match ProbeFailure::of(error) {
-                ProbeFailure::Request(error) => Err(error),
-                ProbeFailure::Unsupported(_) => Ok(None),
-            };
-        }
-    };
+/// Every audio stream in demuxer order, which `audio.stream` counts over.
+fn audio_streams(probe: &alpha2_native::ProbeResult) -> Vec<AudioStreamFacts> {
     let default = probe.selected_audio_ordinal();
-    Ok(Some(
-        probe
-            .audio_streams()
-            .zip(0_u32..)
-            .map(|(stream, ordinal)| {
-                let mut facts =
-                    AudioStreamFacts::new(stream.channels.unwrap_or(0), Some(ordinal) == default);
-                facts.codec = Some(stream.codec.clone());
-                facts.language.clone_from(&stream.language);
-                facts.title.clone_from(&stream.title);
-                facts
-            })
-            .collect(),
-    ))
+    probe
+        .audio_streams()
+        .zip(0_u32..)
+        .map(|(stream, ordinal)| {
+            let mut facts =
+                AudioStreamFacts::new(stream.channels.unwrap_or(0), Some(ordinal) == default);
+            facts.codec = Some(stream.codec.clone());
+            facts.language.clone_from(&stream.language);
+            facts.title.clone_from(&stream.title);
+            facts
+        })
+        .collect()
 }
 
 fn proxy_variant(
     id: &str,
     proxy: &ProxyRequest,
     hardware: &HardwareVideoDecode,
-) -> (ProxyVariant, Option<VideoFrameSize>) {
+) -> (ProxyVariant, Option<StoredVideo>) {
     let found = proxy
         .path
         .is_file()
@@ -619,7 +667,7 @@ fn proxy_variant(
         .ok_or_else(|| "the proxy file is missing".to_owned())
         .and_then(|result| result);
     let (state, shape, frames) = match found {
-        Ok((fingerprint, frames, _)) => (ProxyState::Ready, Some(fingerprint), frames),
+        Ok(media) => (ProxyState::Ready, Some(media.fingerprint), media.frames),
         Err(reason) => (ProxyState::Failed { reason }, None, None),
     };
     let streams = shape.as_ref().and_then(|shape| shape.streams.as_ref());
@@ -660,18 +708,19 @@ pub fn fingerprint(
     hardware: &HardwareVideoDecode,
 ) -> Result<MediaFingerprint, String> {
     probe_media(&SourceLocation::from(path), hash, still, hardware)
-        .map(|(fingerprint, _, _)| fingerprint)
+        .map(|media| media.fingerprint)
         .map_err(|failure| match failure {
             ProbeFailure::Unsupported(reason) => reason,
             ProbeFailure::Request(error) => error.message,
         })
 }
 
-type ProbedMedia = (
-    MediaFingerprint,
-    Option<VideoFrameSize>,
-    Option<&'static str>,
-);
+struct ProbedMedia {
+    fingerprint: MediaFingerprint,
+    frames: Option<StoredVideo>,
+    alpha_dropped: Option<&'static str>,
+    audio_streams: Vec<AudioStreamFacts>,
+}
 
 fn probe_media(
     location: &SourceLocation,
@@ -680,11 +729,23 @@ fn probe_media(
     hardware: &HardwareVideoDecode,
 ) -> Result<ProbedMedia, ProbeFailure> {
     crate::heartbeat::request_step(crate::heartbeat::RequestSide::Input, "conform");
-    let byte_length = location
-        .byte_length()
-        .map_err(|error| ProbeFailure::Unsupported(error.to_string()))?;
-    let probe = alpha2_native::probe(location).map_err(ProbeFailure::of)?;
-    let stored_frames = probe.selected_video_stream().and_then(VideoFrameSize::of);
+    let cancel = crate::termination::export_cancel();
+    let measure = || alpha2_native::file_facts(location, still, &cancel).map_err(ProbeFailure::of);
+    let kept = location
+        .path()
+        .and_then(|path| crate::evidence::store().read(path, still, SystemTime::now()));
+    let (facts, content_sha256) = if let Some(mut read) = kept {
+        let facts = read.facts(measure)?;
+        let hashed = hash.then(|| read.sha256(|file| sha256(file))).transpose();
+        read.keep();
+        (facts, hashed?)
+    } else {
+        let facts = std::sync::Arc::new(measure()?);
+        let hashed = hash.then(|| content_hash(location)).transpose()?;
+        (facts, hashed)
+    };
+    let probe = &facts.probe;
+    let stored_frames = probe.selected_video_stream().and_then(StoredVideo::of);
     let video = probe
         .selected_video_stream()
         .filter(|video| video.kind == StreamKind::Video);
@@ -697,60 +758,31 @@ fn probe_media(
     let audio = probe
         .selected_audio_stream()
         .filter(|audio| audio.kind == StreamKind::Audio);
-    let rate = match video {
-        Some(video) if !still => measured_rate(location, video.index)?,
-        _ => None,
-    };
     let video_shape = video.and_then(|video| {
         let (width, height) = video.dimensions?;
         let (width, height) = video.sample_aspect_ratio.square_pixel_size(width, height);
         let (width, height) = video.orientation.displayed_size(width, height);
-        Some(VideoStreamShape::new(width, height, rate))
+        Some(VideoStreamShape::new(width, height, facts.frame_rate))
     });
     let audio_shape =
         audio.and_then(|audio| Some(AudioStreamShape::new(audio.channels?, audio.sample_rate?)));
     let fingerprint = MediaFingerprint {
-        content_sha256: hash.then(|| sha256(location)).transpose()?,
-        byte_length: Some(byte_length),
+        content_sha256,
+        byte_length: Some(facts.byte_length),
         modified_ms: modified_ms(location),
         streams: (video_shape.is_some() || audio_shape.is_some()).then_some(StreamTopology {
             video: video_shape,
             audio: audio_shape,
         }),
-        // As a browser demuxer reports it: a transport stream that starts at 1.4 s and lasts 2 s
-        // ends at 3.4 s.
-        duration_ticks: probe
-            .duration
-            .filter(|_| !still)
-            .map(|duration| {
-                probe
-                    .start
-                    .map_or(0, alpha2_time::MediaTime::ticks)
-                    .saturating_add(duration.ticks())
-                    .max(0)
-            })
-            .map(MediaTime::from_ticks),
+        duration_ticks: facts.end,
         color: video.and_then(|video| video.color),
     };
-    let alpha_dropped = video.and_then(alpha2_native::alpha_dropped_reason);
-    Ok((fingerprint, stored_frames, alpha_dropped))
-}
-
-/// `None` when it cannot be measured, as a browser then records none.
-fn measured_rate(
-    location: &SourceLocation,
-    index: usize,
-) -> Result<Option<alpha2_time::FrameRate>, ProbeFailure> {
-    let mut evidence = FrameRateEvidence::new();
-    let visited = alpha2_native::visit_packet_times(location, index, |seconds| {
-        crate::heartbeat::beat_request();
-        evidence.push(seconds)
-    });
-    match visited.map_err(ProbeFailure::of) {
-        Ok(()) => Ok(evidence.rate()),
-        Err(ProbeFailure::Unsupported(_)) => Ok(None),
-        Err(failure) => Err(failure),
-    }
+    Ok(ProbedMedia {
+        fingerprint,
+        frames: stored_frames,
+        alpha_dropped: video.and_then(alpha2_native::alpha_dropped_reason),
+        audio_streams: audio_streams(probe),
+    })
 }
 
 /// Milliseconds each 1 MiB of hashing takes on top of its work, for a step whose length is known.
@@ -758,24 +790,32 @@ fn measured_rate(
 pub static INJECT_HASH_CHUNK_DELAY_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-fn sha256(location: &SourceLocation) -> Result<String, ProbeFailure> {
-    let failed = |error: std::io::Error| match alpha2_host_media::remote::decode_error(&error) {
+fn unread(error: &std::io::Error) -> ProbeFailure {
+    match alpha2_host_media::remote::decode_error(error) {
         Some(error) => ProbeFailure::of(error),
         None => ProbeFailure::Unsupported(error.to_string()),
-    };
-    let mut file: Box<dyn Read> = match location {
-        SourceLocation::File(path) => Box::new(File::open(path).map_err(failed)?),
-        SourceLocation::Remote(object) => Box::new(object.stream()),
-    };
+    }
+}
+
+fn content_hash(location: &SourceLocation) -> Result<String, ProbeFailure> {
+    match location {
+        SourceLocation::File(path) => {
+            sha256(&mut File::open(path).map_err(|error| unread(&error))?)
+        }
+        SourceLocation::Remote(object) => sha256(&mut object.stream()),
+    }
+}
+
+pub fn sha256(file: &mut dyn Read) -> Result<String, ProbeFailure> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 20];
     loop {
-        crate::heartbeat::beat_request();
+        stop_check().map_err(ProbeFailure::Request)?;
         #[cfg(test)]
         std::thread::sleep(std::time::Duration::from_millis(
             INJECT_HASH_CHUNK_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed),
         ));
-        let read = file.read(&mut buffer).map_err(failed)?;
+        let read = file.read(&mut buffer).map_err(|error| unread(&error))?;
         if read == 0 {
             break;
         }

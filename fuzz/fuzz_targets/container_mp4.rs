@@ -38,5 +38,6 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(Some(_)) = reader.seek(track.id, last_pts / 2) {
             let _ = reader.next_packet(track.id);
         }
+        let _ = reader.presented_end(track.id);
     }
 });

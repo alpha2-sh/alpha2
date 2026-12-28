@@ -13,6 +13,7 @@ import {
   type AudioLayoutBinding,
   decoderOrderKeyFromWasm,
 } from "./audio-layout.js";
+import { defaultAudioTrack } from "./mediabunny/shared.js";
 
 /**
  * A short 48 kHz file whose plane `k`, in `FFmpeg`'s order, holds only tone `tones[k]`. Written by
@@ -169,7 +170,7 @@ async function decodeWithMediabunny(file: Uint8Array): Promise<DecodedFixture> {
     formats: ALL_FORMATS,
   });
   try {
-    const track = await input.getPrimaryAudioTrack();
+    const track = await defaultAudioTrack(input);
     if (track === null) throw new Error("the fixture has no audio track");
     const chunks: Float32Array[][] = [];
     let sampleRate = track.sampleRate;

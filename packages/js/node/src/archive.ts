@@ -85,7 +85,7 @@ class Writer {
     await mkdir(dirname(path), { recursive: true, mode: 0o755 });
     const handle = await open(path, "wx", mode & 0o111 ? 0o755 : 0o644);
     try {
-      for await (const chunk of chunks) await handle.write(chunk);
+      for await (const chunk of chunks) await handle.writeFile(chunk);
     } finally {
       await handle.close();
     }

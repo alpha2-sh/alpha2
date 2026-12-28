@@ -289,7 +289,7 @@ impl Recovery {
         detail: Option<String>,
     ) -> Result<(), DecodeError> {
         if self.diagnostics.corrupt_packets.len() >= 1024 {
-            return Err(DecodeError::Adapter(
+            return Err(DecodeError::Damaged(
                 "corruption diagnostic budget exceeded".into(),
             ));
         }
@@ -307,12 +307,12 @@ impl Recovery {
         self.video_damage |= stage.starts_with("video");
         self.consecutive += 1;
         if self.policy == DecodePolicy::Strict {
-            return Err(DecodeError::Adapter(format!(
+            return Err(DecodeError::Damaged(format!(
                 "corrupt input at {stage} (strict decode policy)"
             )));
         }
         if self.consecutive > 32 {
-            return Err(DecodeError::Adapter(
+            return Err(DecodeError::Damaged(
                 "consecutive corruption budget exceeded".into(),
             ));
         }
@@ -349,7 +349,7 @@ impl Recovery {
     /// No healthy frame since the open or seek.
     pub fn damaged_tail(&self, kind: &str) -> Result<(), DecodeError> {
         if self.healthy_frames == 0 {
-            return Err(DecodeError::Adapter(format!(
+            return Err(DecodeError::Damaged(format!(
                 "damaged {kind} has no recoverable frames"
             )));
         }
@@ -372,7 +372,7 @@ impl Recovery {
             self.stalled += 1;
         }
         if self.stalled > 256 {
-            return Err(DecodeError::Adapter(
+            return Err(DecodeError::Damaged(
                 "decoder PTS progress budget exceeded".into(),
             ));
         }
@@ -398,7 +398,7 @@ impl Recovery {
         reason: &'static str,
     ) -> Result<(), DecodeError> {
         if self.concealed_audio_gaps >= MAX_AUDIO_RECORDS {
-            return Err(DecodeError::Adapter(
+            return Err(DecodeError::Damaged(
                 "audio gap diagnostic budget exceeded".into(),
             ));
         }

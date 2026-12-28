@@ -218,6 +218,7 @@ fn trun(
     let mut offset = defaults.base_data_offset.wrapping_add_signed(data_offset);
     let previous = index.entries.last().map(|entry| entry.dts);
     index.has_stts = true;
+    index.edit_end = None;
     if flags & SAMPLE_CTS != 0 {
         index.has_ctts = true;
     }

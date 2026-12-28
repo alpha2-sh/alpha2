@@ -196,6 +196,7 @@ fn host_code_class(host_code: &str, native: Option<&str>) -> Option<FailureClass
         | "MEDIA_RANGE_UNSUPPORTED"
         | "MEDIA_REJECTED"
         | "MEDIA_CHANGED"
+        | "MEDIA_DAMAGED"
         // Another export is writing the same output; retrying meets it again until that one ends.
         | "OUTPUT_IN_USE" => Some(class("INVALID_INPUT", "unknown")),
         // A slow client, or a plugin's server, may answer in time on another attempt.

@@ -11,7 +11,9 @@ use crate::video_encode::VideoEncodeConfig;
 use alpha2_ffmpeg_bridge::{EncoderContext, LogLine};
 pub use alpha2_host_media::codecs::{NativeAudioCodec, NativeVideoCodec};
 pub(crate) use alpha2_host_media::encode_policy::keyframe_interval;
-pub(crate) use alpha2_host_media::probe_cache::{ProbeCache, cached_probe, mode_label};
+pub(crate) use alpha2_host_media::probe_cache::{
+    ProbeCache, cached_probe, mode_label, record_running,
+};
 use alpha2_media::{ColorMetadata, EncodeError, EncoderRefusal, OpenFailureKind, SpeakerLayout};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecRef};
 use rsmpeg::avutil::AVRational;
@@ -119,6 +121,10 @@ impl VideoEncoderCandidate {
         self.encoder.name().to_string_lossy().into_owned()
     }
 
+    fn opening_proves(&self) -> bool {
+        self.on_hardware && self.name().ends_with("_nvenc")
+    }
+
     pub(crate) fn codec(&self) -> NativeVideoCodec {
         [
             NativeVideoCodec::H264,
@@ -197,6 +203,16 @@ impl NativeVideoEncoderFallback {
             kind: self.kind,
             reason: self.detail.clone(),
         }
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "{} {} ({}): {}",
+            self.encoder_name,
+            mode_label(self.hardware_accelerated),
+            self.reason.as_str(),
+            self.detail
+        )
     }
 }
 
@@ -365,31 +381,62 @@ pub struct EncoderInventory {
 /// Only this codec's encoders are open-probed.
 #[must_use]
 pub fn video_encoder_inventory(codec: NativeVideoCodec) -> EncoderInventory {
-    let (choices, refused) = available_video_encoders(codec);
-    let usable = choices
-        .into_iter()
-        .enumerate()
-        .map(|(index, choice)| {
-            let encoder_name = choice.name();
-            let (minimum_width, minimum_height) = encoder_minimum_dimensions(&encoder_name);
-            NativeVideoEncoderCapability {
-                codec,
-                class: choice.class(),
-                hardware_accelerated: choice.on_hardware(),
-                preferred: index == 0,
-                encoder_name,
-                minimum_width,
-                minimum_height,
-                library: match &choice {
-                    VideoEncoderChoice::Ffmpeg(_) => None,
-                    VideoEncoderChoice::OpenH264(library) => {
-                        Some(NativeEncoderLibrary::openh264(library))
-                    }
-                },
+    let mut inventory = EncoderInventory::default();
+    for choice in video_encoder_choices(codec, None) {
+        match choice.runs_here() {
+            Ok(()) => {
+                let preferred = inventory.usable.is_empty();
+                inventory.usable.push(choice.capability(codec, preferred));
             }
-        })
-        .collect();
-    EncoderInventory { usable, refused }
+            Err(refusal) => inventory.refused.push(refusal),
+        }
+    }
+    inventory
+}
+
+/// What may answer for an encoder that must open to prove it runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EncoderProof {
+    /// A test encode.
+    TestEncode,
+    /// The caller's own session, opened next, where opening it proves the encoder (NVENC); a test
+    /// encode for the others.
+    ExportSession,
+}
+
+/// The encoder of `codec` an export takes: `requested_name`, or the most preferred one that runs.
+///
+/// Encoders behind it are not asked.
+///
+/// # Errors
+/// The refusals of the encoders asked, when none runs; empty when none is registered.
+pub fn first_video_encoder(
+    codec: NativeVideoCodec,
+    requested_name: Option<&str>,
+    proof: EncoderProof,
+) -> Result<NativeVideoEncoderCapability, Vec<EncoderRefusal>> {
+    first_running(
+        video_encoder_choices(codec, requested_name),
+        |choice| match proof {
+            EncoderProof::TestEncode => choice.runs_here(),
+            EncoderProof::ExportSession => choice.runs_or_opens_next(),
+        },
+    )
+    .map(|choice| choice.capability(codec, true))
+}
+
+pub(crate) fn first_running(
+    choices: Vec<VideoEncoderChoice>,
+    mut runs: impl FnMut(&VideoEncoderChoice) -> Result<(), EncoderRefusal>,
+) -> Result<VideoEncoderChoice, Vec<EncoderRefusal>> {
+    let mut refused = Vec::new();
+    for choice in choices {
+        match runs(&choice) {
+            Ok(()) => return Ok(choice),
+            Err(refusal) => refused.push(refusal),
+        }
+    }
+    Err(refused)
 }
 
 /// One encoder an export can try: a registered `FFmpeg` one, or `OpenH264`.
@@ -419,40 +466,72 @@ impl VideoEncoderChoice {
             Self::OpenH264(_) => NativeEncoderClass::Software,
         }
     }
+
+    fn capability(&self, codec: NativeVideoCodec, preferred: bool) -> NativeVideoEncoderCapability {
+        let encoder_name = self.name();
+        let (minimum_width, minimum_height) = encoder_minimum_dimensions(&encoder_name);
+        NativeVideoEncoderCapability {
+            codec,
+            class: self.class(),
+            hardware_accelerated: self.on_hardware(),
+            preferred,
+            encoder_name,
+            minimum_width,
+            minimum_height,
+            library: match self {
+                Self::Ffmpeg(_) => None,
+                Self::OpenH264(library) => Some(NativeEncoderLibrary::openh264(library)),
+            },
+        }
+    }
+
+    fn runs_here(&self) -> Result<(), EncoderRefusal> {
+        match self {
+            Self::Ffmpeg(candidate) => encoder_runs_here(candidate, &candidate.name()),
+            Self::OpenH264(_) => Ok(()),
+        }
+    }
+
+    fn runs_or_opens_next(&self) -> Result<(), EncoderRefusal> {
+        match self {
+            Self::Ffmpeg(candidate) if candidate.opening_proves() => {
+                probe_outcome(candidate, &candidate.name(), false).unwrap_or(Ok(()))
+            }
+            _ => self.runs_here(),
+        }
+    }
+
+    fn opened(&self) {
+        if let Self::Ffmpeg(candidate) = self
+            && candidate.opening_proves()
+        {
+            record_running(&PROBE_VERDICTS, &candidate.name(), candidate.on_hardware);
+        }
+    }
 }
 
-/// Every encoder for `codec` this machine runs, most preferred first, plus the probe refusals.
-/// `OpenH264` comes last because `libx264` compresses better where present.
-pub(crate) fn available_video_encoders(
+/// Most preferred first and not yet asked whether they run. `OpenH264` comes last because
+/// `libx264` compresses better where present.
+pub(crate) fn video_encoder_choices(
     codec: NativeVideoCodec,
-) -> (Vec<VideoEncoderChoice>, Vec<EncoderRefusal>) {
-    let (mut choices, refused) = compatible_encoders(registered_video_encoders(codec));
+    requested_name: Option<&str>,
+) -> Vec<VideoEncoderChoice> {
+    let wanted = |name: &str| requested_name.is_none_or(|requested| requested == name);
+    let mut choices = registered_video_encoders(codec)
+        .into_iter()
+        .filter(|candidate| {
+            let name = candidate.name();
+            wanted(&name) && registration_is_compatible(candidate, &name)
+        })
+        .map(VideoEncoderChoice::Ffmpeg)
+        .collect::<Vec<_>>();
     if codec == NativeVideoCodec::H264
+        && wanted(crate::OPENH264_ENCODER_NAME)
         && let Some(library) = crate::openh264_status().library()
     {
         choices.push(VideoEncoderChoice::OpenH264(std::sync::Arc::clone(library)));
     }
-    (choices, refused)
-}
-
-/// `candidates` split into those that run here and probe refusals; ones the registration
-/// rules out are in neither.
-fn compatible_encoders(
-    candidates: Vec<VideoEncoderCandidate>,
-) -> (Vec<VideoEncoderChoice>, Vec<EncoderRefusal>) {
-    let mut choices = Vec::new();
-    let mut refused = Vec::new();
-    for candidate in candidates {
-        let name = candidate.name();
-        if !registration_is_compatible(&candidate, &name) {
-            continue;
-        }
-        match encoder_runs_here(&candidate, &name) {
-            Ok(()) => choices.push(VideoEncoderChoice::Ffmpeg(candidate)),
-            Err(refusal) => refused.push(refusal),
-        }
-    }
-    (choices, refused)
+    choices
 }
 
 /// One codec's hardware decode registration for this platform's backend.
@@ -705,23 +784,44 @@ fn encoder_runs_here(candidate: &VideoEncoderCandidate, name: &str) -> Result<()
     probe_outcome(candidate, name, true).unwrap_or(Ok(()))
 }
 
+static PROBE_VERDICTS: LazyLock<ProbeCache> = LazyLock::new(Mutex::default);
+
 /// `Some(Ok)` for an encoder that needs no probe or passed one, `Some(Err)` for one that failed,
 /// and `None` for one not probed yet when `probe` is unset.
-fn probe_outcome(
+pub(crate) fn probe_outcome(
     candidate: &VideoEncoderCandidate,
     name: &str,
     probe: bool,
 ) -> Option<Result<(), EncoderRefusal>> {
-    static VERDICTS: LazyLock<ProbeCache> = LazyLock::new(Mutex::default);
     if !needs_open_probe(candidate.on_hardware, name) {
         return Some(Ok(()));
     }
+    #[cfg(test)]
+    if probe {
+        ASKED_TO_RUN.with_borrow_mut(|asked| asked.push(name.to_owned()));
+    }
     cached_probe(
-        &VERDICTS,
+        &PROBE_VERDICTS,
         name,
         candidate.on_hardware,
         probe.then_some(|| probe_open(candidate, name)),
     )
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ASKED_TO_RUN: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static REFUSED_OPEN: std::cell::Cell<Option<(&'static str, &'static str)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn refused_open(name: &str) -> Option<&'static str> {
+    REFUSED_OPEN
+        .get()
+        .filter(|(refused, _)| *refused == name)
+        .map(|(_, error)| error)
 }
 
 /// Encodes one probe frame and classifies a failure from what the encoder logged.
@@ -729,6 +829,10 @@ pub(crate) fn probe_open(
     candidate: &VideoEncoderCandidate,
     name: &str,
 ) -> Result<(), (OpenFailureKind, String)> {
+    #[cfg(test)]
+    if let Some(error) = refused_open(name) {
+        return Err((classify_open_failure(name, error, &[]), error.to_owned()));
+    }
     let mut b_frames = requested_b_frames(name);
     loop {
         let mark = alpha2_ffmpeg_bridge::log_mark();
@@ -1029,122 +1133,50 @@ fn refusal_list(refusals: &[EncoderRefusal]) -> String {
         .join("; ")
 }
 
-/// [`video_encoder_candidates_and_refusals`] without the refusals.
-#[cfg(test)]
+/// The encoders an export of `codec` tries in order, not yet asked whether they run.
+///
+/// A pinned encoder is tried alone (no silent substitution), each way it runs.
 pub(crate) fn video_encoder_candidates(
     codec: NativeVideoCodec,
     requested_name: Option<&str>,
 ) -> Result<Vec<VideoEncoderChoice>, EncodeError> {
-    video_encoder_candidates_and_refusals(codec, requested_name).map(|(candidates, _)| candidates)
-}
-
-/// Encoders to try for `codec`, most preferred first, and the probe refusals left out.
-///
-/// A pinned encoder is tried alone (no silent substitution), each way it runs.
-fn video_encoder_candidates_and_refusals(
-    codec: NativeVideoCodec,
-    requested_name: Option<&str>,
-) -> Result<(Vec<VideoEncoderChoice>, Vec<EncoderRefusal>), EncodeError> {
-    if requested_name == Some(crate::OPENH264_ENCODER_NAME) {
+    let choices = video_encoder_choices(codec, requested_name);
+    let Some(name) = requested_name else {
+        return Ok(choices);
+    };
+    if !choices.is_empty() {
+        return Ok(choices);
+    }
+    let another_codec = || {
+        EncodeError::Adapter(format!(
+            "video encoder {name} does not implement {}",
+            codec.as_str()
+        ))
+    };
+    if name == crate::OPENH264_ENCODER_NAME {
         if codec != NativeVideoCodec::H264 {
-            return Err(EncodeError::Adapter(format!(
-                "video encoder {} does not implement {}",
-                crate::OPENH264_ENCODER_NAME,
-                codec.as_str()
-            )));
+            return Err(another_codec());
         }
         let status = crate::openh264_status();
-        return match status.library() {
-            Some(library) => Ok((
-                vec![VideoEncoderChoice::OpenH264(std::sync::Arc::clone(library))],
-                Vec::new(),
-            )),
-            None => Err(EncodeError::Adapter(format!(
-                "video encoder {} is unavailable: {}{}",
-                crate::OPENH264_ENCODER_NAME,
-                status.reason().unwrap_or_default(),
-                status
-                    .remedy()
-                    .map(|remedy| format!("; {remedy}"))
-                    .unwrap_or_default()
-            ))),
-        };
+        return Err(EncodeError::Adapter(format!(
+            "video encoder {name} is unavailable: {}{}",
+            status.reason().unwrap_or_default(),
+            status
+                .remedy()
+                .map(|remedy| format!("; {remedy}"))
+                .unwrap_or_default()
+        )));
     }
-    if let Some(name) = requested_name {
-        let encoder = select_video_encoder(codec, Some(name))?;
-        let (candidates, refused) = compatible_encoders(
-            registered_video_encoders(codec)
-                .into_iter()
-                .filter(|candidate| candidate.encoder.as_ptr() == encoder.as_ptr())
-                .collect(),
-        );
-        if candidates.is_empty() && !refused.is_empty() {
-            return Err(EncodeError::EncodersRefused {
-                message: refusal_list(&refused),
-                refusals: refused,
-            });
-        }
-        return Ok((candidates, refused));
-    }
-    let (candidates, refused) = available_video_encoders(codec);
-    if candidates.is_empty() {
-        return Err(unavailable_codec_error(codec, refused));
-    }
-    Ok((candidates, refused))
-}
-
-/// The one encoder an export opens without fallback: the pinned `requested_name` (which must
-/// implement `codec` and be advertised), else the codec's preferred encoder.
-pub(crate) fn select_video_encoder(
-    codec: NativeVideoCodec,
-    requested_name: Option<&str>,
-) -> Result<AVCodecRef<'static>, EncodeError> {
-    if let Some(name) = requested_name {
-        let name_c = CString::new(name)
-            .map_err(|_| EncodeError::Adapter("video encoder name contains a NUL byte".into()))?;
-        let encoder = AVCodec::find_encoder_by_name(&name_c)
-            .ok_or_else(|| EncodeError::Adapter(format!("video encoder {name} is unavailable")))?;
-        if encoder.id != codec.codec_id() {
-            return Err(EncodeError::Adapter(format!(
-                "video encoder {name} does not implement {}",
-                codec.as_str()
-            )));
-        }
-        let inventory = video_encoder_inventory(codec);
-        if !inventory
-            .usable
-            .iter()
-            .any(|capability| capability.encoder_name == name)
-        {
-            let refused = inventory
-                .refused
-                .into_iter()
-                .filter(|refusal| refusal.encoder == name)
-                .collect::<Vec<_>>();
-            if !refused.is_empty() {
-                return Err(EncodeError::EncodersRefused {
-                    message: refusal_list(&refused),
-                    refusals: refused,
-                });
-            }
-            return Err(EncodeError::Adapter(format!(
-                "video encoder {name} is not compatible with the native encode path"
-            )));
-        }
-        return Ok(encoder);
-    }
-
-    let inventory = video_encoder_inventory(codec);
-    let Some(capability) = inventory
-        .usable
-        .into_iter()
-        .find(|capability| capability.library.is_none())
-    else {
-        return Err(unavailable_codec_error(codec, inventory.refused));
-    };
-    let name = CString::new(capability.encoder_name)
+    let name_c = CString::new(name)
         .map_err(|_| EncodeError::Adapter("video encoder name contains a NUL byte".into()))?;
-    AVCodec::find_encoder_by_name(&name).ok_or_else(|| unavailable_codec_error(codec, Vec::new()))
+    let encoder = AVCodec::find_encoder_by_name(&name_c)
+        .ok_or_else(|| EncodeError::Adapter(format!("video encoder {name} is unavailable")))?;
+    if encoder.id != codec.codec_id() {
+        return Err(another_codec());
+    }
+    Err(EncodeError::Adapter(format!(
+        "video encoder {name} is not compatible with the native encode path"
+    )))
 }
 
 /// What one sink needs to open its video encoder.
@@ -1210,42 +1242,24 @@ pub(crate) fn open_video_encoder(
     ),
     EncodeError,
 > {
-    let (candidates, refused) =
-        video_encoder_candidates_and_refusals(request.config.codec, request.requested_name)?;
-    match open_first_video_encoder(request, candidates) {
-        Ok((backend, selection)) => Ok((
-            crate::video_backend::TaggedVideoEncoder::new(backend, request.config.color)?,
-            with_probe_refusals(selection, refused),
-        )),
-        // Probe refusals come first; a busy one among them decides the class.
-        Err(EncodeError::EncodersRefused {
-            message,
-            refusals: opened,
-        }) if !refused.is_empty() => Err(EncodeError::EncodersRefused {
-            message: format!("{}; {message}", refusal_list(&refused)),
-            refusals: refused.into_iter().chain(opened).collect(),
-        }),
-        Err(error) => Err(error),
-    }
+    let candidates = video_encoder_candidates(request.config.codec, request.requested_name)?;
+    let (backend, selection) = open_first_video_encoder(request, candidates)?;
+    Ok((
+        crate::video_backend::TaggedVideoEncoder::new(backend, request.config.color)?,
+        selection,
+    ))
 }
 
-/// `selection` with the encoders its probes passed over listed first among the rejected ones.
-pub(crate) fn with_probe_refusals(
-    mut selection: NativeVideoEncoderSelection,
-    refused: Vec<EncoderRefusal>,
-) -> NativeVideoEncoderSelection {
-    selection.rejected = refused
-        .into_iter()
-        .map(|refusal| NativeVideoEncoderFallback {
+impl From<EncoderRefusal> for NativeVideoEncoderFallback {
+    fn from(refusal: EncoderRefusal) -> Self {
+        Self {
             encoder_name: refusal.encoder,
             hardware_accelerated: refusal.hardware_accelerated,
             reason: NativeEncoderRejection::OpenFailed,
             kind: refusal.kind,
             detail: refusal.reason,
-        })
-        .chain(selection.rejected)
-        .collect();
-    selection
+        }
+    }
 }
 
 /// An opened encoder, how it runs the rate control, and its CPU workers.
@@ -1268,12 +1282,17 @@ pub(crate) fn open_first_video_encoder(
     ),
     EncodeError,
 > {
-    let mut rejected = Vec::new();
-    let last = candidates.len().saturating_sub(1);
-    for (index, candidate) in candidates.into_iter().enumerate() {
+    let mut rejected: Vec<NativeVideoEncoderFallback> = Vec::new();
+    let mut opened_any = false;
+    for candidate in candidates {
+        if let Err(refusal) = candidate.runs_or_opens_next() {
+            rejected.push(refusal.into());
+            continue;
+        }
         let name = candidate.name();
         let class = candidate.class();
         let mark = alpha2_ffmpeg_bridge::log_mark();
+        opened_any = true;
         let opened = match &candidate {
             VideoEncoderChoice::Ffmpeg(candidate) => {
                 open_one_video_encoder(request, candidate, &name).map(
@@ -1290,6 +1309,7 @@ pub(crate) fn open_first_video_encoder(
         };
         match opened {
             Ok(opened) => {
+                candidate.opened();
                 return Ok((
                     opened.backend,
                     NativeVideoEncoderSelection {
@@ -1305,58 +1325,71 @@ pub(crate) fn open_first_video_encoder(
                 ));
             }
             Err((reason, error)) => {
-                let (kind, detail) = rejection_kind(&name, reason, &error, mark);
-                if index == last {
-                    let earlier = rejected
-                        .iter()
-                        .map(|fallback: &NativeVideoEncoderFallback| {
-                            format!(
-                                "{} {} ({}): {}",
-                                fallback.encoder_name,
-                                mode_label(fallback.hardware_accelerated),
-                                fallback.reason.as_str(),
-                                fallback.detail
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    let prefix = if earlier.is_empty() {
-                        String::new()
-                    } else {
-                        format!("after {}; ", earlier.join("; "))
-                    };
-                    let message = format!(
-                        "{prefix}{name} {} ({}): {detail}",
-                        mode_label(candidate.on_hardware()),
-                        reason.as_str()
-                    );
-                    let refusals = rejected
-                        .iter()
-                        .map(NativeVideoEncoderFallback::refusal)
-                        .chain([EncoderRefusal {
-                            encoder: name,
-                            hardware_accelerated: candidate.on_hardware(),
-                            kind,
-                            reason: detail,
-                        }])
-                        .collect();
-                    return Err(EncodeError::EncodersRefused { message, refusals });
-                }
+                let fallback = rejection(&candidate, name, reason, &error, mark);
                 alpha2_os::diagnostic!(
-                    "alpha2 native export: video encoder {name} {} ({}) rejected: {detail}",
-                    mode_label(candidate.on_hardware()),
-                    reason.as_str()
+                    "alpha2 native export: video encoder {} rejected",
+                    fallback.describe()
                 );
-                rejected.push(NativeVideoEncoderFallback {
-                    encoder_name: name,
-                    hardware_accelerated: candidate.on_hardware(),
-                    reason,
-                    kind,
-                    detail,
-                });
+                rejected.push(fallback);
             }
         }
     }
-    Err(unavailable_codec_error(request.config.codec, Vec::new()))
+    Err(no_encoder_opened(request, &rejected, opened_any))
+}
+
+fn no_encoder_opened(
+    request: &VideoEncoderOpenRequest<'_>,
+    rejected: &[NativeVideoEncoderFallback],
+    opened_any: bool,
+) -> EncodeError {
+    let refusals = rejected
+        .iter()
+        .map(NativeVideoEncoderFallback::refusal)
+        .collect::<Vec<_>>();
+    let Some((last, earlier)) = rejected.split_last() else {
+        return unavailable_codec_error(request.config.codec, refusals);
+    };
+    if !opened_any && request.requested_name.is_none() {
+        return unavailable_codec_error(request.config.codec, refusals);
+    }
+    let earlier = earlier
+        .iter()
+        .map(NativeVideoEncoderFallback::describe)
+        .collect::<Vec<_>>();
+    let prefix = if earlier.is_empty() {
+        String::new()
+    } else {
+        format!("after {}; ", earlier.join("; "))
+    };
+    EncodeError::EncodersRefused {
+        message: format!("{prefix}{}", last.describe()),
+        refusals,
+    }
+}
+
+fn rejection(
+    candidate: &VideoEncoderChoice,
+    name: String,
+    reason: NativeEncoderRejection,
+    error: &EncodeError,
+    mark: alpha2_ffmpeg_bridge::LogMark,
+) -> NativeVideoEncoderFallback {
+    let (kind, detail) = rejection_kind(&name, reason, error, mark);
+    if reason == NativeEncoderRejection::OpenFailed
+        && kind != OpenFailureKind::Busy
+        && let VideoEncoderChoice::Ffmpeg(candidate) = candidate
+        && candidate.opening_proves()
+        && let Err(refusal) = encoder_runs_here(candidate, &name)
+    {
+        return refusal.into();
+    }
+    NativeVideoEncoderFallback {
+        encoder_name: name,
+        hardware_accelerated: candidate.on_hardware(),
+        reason,
+        kind,
+        detail,
+    }
 }
 
 /// What a rejection of `name` is evidence of, and its detail. Open failures are classified from the
@@ -1476,6 +1509,13 @@ fn open_one_video_encoder(
     })?;
     validate_encoder_dimensions(name, request.config.width, request.config.height)
         .map_err(|error| (NativeEncoderRejection::Dimensions, error))?;
+    #[cfg(test)]
+    if let Some(error) = refused_open(name) {
+        return Err((
+            NativeEncoderRejection::OpenFailed,
+            EncodeError::Adapter(error.to_owned()),
+        ));
+    }
     let refused = match crate::rate_control::quantizer_request(name, request.config.rate_control) {
         None => None,
         Some(Err(reason)) => Some(reason),

@@ -5,6 +5,7 @@ use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use alpha2_host_media::probe_cache::{LostEncoder, record_lost_encoder};
 use alpha2_media::{BitrateMode, ColorMetadata, EncodeError, VideoRateControl};
 use alpha2_native_gpu::{D3D12EncodeCodec, D3D12EncodeExtent, SharedD3D12Context};
 use alpha2_time::MediaTime;
@@ -477,16 +478,6 @@ impl ProbeStall {
 /// `E_OUTOFMEMORY` in an answer means the device was busy, so the answer is not cached.
 const BUSY_HRESULT: &str = "0x8007000E";
 
-/// Why D3D12VA is off on each adapter whose test encode timed out in this process.
-pub fn d3d12va_timeouts() -> Vec<String> {
-    TIMED_OUT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .values()
-        .cloned()
-        .collect()
-}
-
 fn timed_out_on(adapter: ProbedAdapter) -> Option<String> {
     TIMED_OUT
         .lock()
@@ -581,6 +572,16 @@ const CODEC_RETAINED_SURFACES: usize = 0;
 /// drivers occasionally hang or crash inside encode submission, so this encodes a single frame; a
 /// caller that must survive a crash installs [`set_d3d12va_test_encode_runner`].
 fn test_encode(shared: &SharedD3D12Context, encoder: Encoder) -> Result<(), String> {
+    let adapter = shared.gpu().capabilities().adapter_name.clone();
+    if let Some(runner) = RUNNER.get() {
+        let answer = runner(shared, encoder.codec).map_err(|error| {
+            format!(
+                "{} did not open and encode on {adapter}: {error}",
+                encoder.name
+            )
+        });
+        return accepted(answer, &adapter);
+    }
     let adapter_key = ProbedAdapter::of(shared);
     if let Some(reason) = timed_out_on(adapter_key) {
         return Err(reason);
@@ -594,18 +595,7 @@ fn test_encode(shared: &SharedD3D12Context, encoder: Encoder) -> Result<(), Stri
         return Err(reason);
     }
     if let Some((_, answer)) = probed.iter().find(|(probed, _)| *probed == key) {
-        return accepted(answer.clone(), &shared.gpu().capabilities().adapter_name);
-    }
-    let adapter = shared.gpu().capabilities().adapter_name.clone();
-    if let Some(runner) = RUNNER.get() {
-        let answer = runner(shared, encoder.codec).map_err(|error| {
-            format!(
-                "{} did not open and encode on {adapter}: {error}",
-                encoder.name
-            )
-        });
-        keep_answer(&mut probed, key, &answer);
-        return accepted(answer, &adapter);
+        return accepted(answer.clone(), &adapter);
     }
     let (sender, receiver) = std::sync::mpsc::channel();
     let worker = shared.clone();
@@ -647,6 +637,11 @@ fn test_encode(shared: &SharedD3D12Context, encoder: Encoder) -> Result<(), Stri
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(adapter_key, reason.clone());
+            record_lost_encoder(LostEncoder {
+                name: encoder.name.to_owned(),
+                on: adapter,
+                reason: reason.clone(),
+            });
             return Err(reason);
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(format!(
@@ -1199,40 +1194,31 @@ impl D3D12EncodeSession {
         let mark = alpha2_ffmpeg_bridge::log_mark();
         let index = self.sent;
         let sent = timed(&mut self.stages.video_send_frame, || {
-            #[cfg(test)]
-            if tests::send_fails_at(index) {
-                return Err(RsmpegError::AVError(-22));
-            }
-            self.context.send_frame(Some(&frame.frame))
+            super::send_frame(&mut self.context, Some((index, &frame.frame)))
         });
         self.sent += 1;
         if let Err(error) = sent {
-            return Err(self.call_failed("send_frame", index, &error, Some(frame), mark));
+            return Err(self.call_failed("send_frame", &error, Some(frame), mark));
         }
-        self.drain()
+        self.drain(None)
     }
 
-    /// The error for `call` failing on frame `index`: a lost device if the device was removed, else
-    /// a rejected frame, with what the session and `FFmpeg` said.
+    /// The error for `call` failing: a lost device if the device was removed, else a rejected frame,
+    /// with what the session and `FFmpeg` said.
     fn call_failed(
         &self,
-        call: &str,
-        index: u64,
+        call: &'static str,
         error: &RsmpegError,
         frame: Option<&D3D12EncoderFrame>,
         mark: alpha2_ffmpeg_bridge::LogMark,
     ) -> EncodeError {
-        let encoder = self.selection.encoder_name.clone();
-        let adapter = self.shared.adapter_label();
-        if let Some(reason) = self.shared.device_removed_reason() {
-            return EncodeError::Gpu {
-                fault: alpha2_media::GpuFault::DeviceLost,
-                message: format!(
-                    "{encoder} {call} on {adapter} failed ({error}): the device was removed ({})",
-                    alpha2_native_gpu::hresult_text(reason)
-                ),
-            };
-        }
+        let encoder = self.selection.encoder_name.as_str();
+        let removed = self.shared.device_removed_reason().map(|reason| {
+            format!(
+                "the device was removed ({})",
+                alpha2_native_gpu::hresult_text(reason)
+            )
+        });
         let fence = frame.map_or_else(
             || "none".to_owned(),
             |frame| {
@@ -1242,21 +1228,23 @@ impl D3D12EncodeSession {
                 )
             },
         );
-        let lines = alpha2_ffmpeg_bridge::log_since(mark, &[encoder.as_str(), "d3d12va"]);
-        EncodeError::EncoderRejected {
-            message: format!(
-                "{encoder} rejected frame {index} ({}x{}) on {adapter} at {call}: {error}; pool \
-                 allocated {}, acquired {}, copier slot {}, frame fence {fence}{}",
-                self.size.0,
-                self.size.1,
-                self.pool.allocated.load(Ordering::Relaxed),
-                self.pool.acquired.load(Ordering::Relaxed),
-                self.pool.slot.load(Ordering::Relaxed),
-                alpha2_ffmpeg_bridge::log_detail(&lines),
-            ),
+        let lines = alpha2_ffmpeg_bridge::log_since(mark, &[encoder, "d3d12va"]);
+        let detail = format!(
+            "; pool allocated {}, acquired {}, copier slot {}, frame fence {fence}{}",
+            self.pool.allocated.load(Ordering::Relaxed),
+            self.pool.acquired.load(Ordering::Relaxed),
+            self.pool.slot.load(Ordering::Relaxed),
+            alpha2_ffmpeg_bridge::log_detail(&lines),
+        );
+        super::RefusedCall {
             encoder,
-            frame: index,
+            call,
+            last_sent: self.sent.saturating_sub(1),
+            size: self.size,
+            adapter: &self.shared.adapter_label(),
+            error,
         }
+        .into_error(removed.as_deref(), &detail)
     }
 
     pub(super) fn write_audio(
@@ -1272,10 +1260,10 @@ impl D3D12EncodeSession {
         // Every audio packet must exist before the muxer decides the final interleave.
         self.muxer.finish_audio()?;
         crate::encode::beat_encode_call();
-        self.context
-            .send_frame(None)
-            .map_err(encode_adapter_error)?;
-        self.drain()?;
+        let mark = alpha2_ffmpeg_bridge::log_mark();
+        super::send_frame(&mut self.context, None)
+            .map_err(|error| self.call_failed("the flush", &error, None, mark))?;
+        self.drain(Some(cancel))?;
         let tail = self.bitstream.flush()?;
         self.write_video(tail)?;
         self.muxer.write_ready_audio(true, &mut self.stages)?;
@@ -1290,8 +1278,9 @@ impl D3D12EncodeSession {
         self.muxer.abort();
     }
 
-    fn drain(&mut self) -> Result<(), EncodeError> {
+    fn drain(&mut self, flush: Option<&alpha2_media::CancelToken>) -> Result<(), EncodeError> {
         loop {
+            crate::encode::refuse_cancelled(flush)?;
             let mark = alpha2_ffmpeg_bridge::log_mark();
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.context.receive_packet()
@@ -1305,8 +1294,7 @@ impl D3D12EncodeSession {
                     return self.muxer.write_ready_audio(false, &mut self.stages);
                 }
                 Err(error) => {
-                    let last = self.sent.saturating_sub(1);
-                    return Err(self.call_failed("receive_packet", last, &error, None, mark));
+                    return Err(self.call_failed("receive_packet", &error, None, mark));
                 }
             }
         }

@@ -95,6 +95,40 @@ export function sampleAspectForStream(
   }
 }
 
+/** A picture size in luma samples. */
+export interface PictureSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * The coded picture of an H.264 or HEVC stream less the crop its SPS declares, read from
+ * `description` or else the first packet. `undefined` for other codecs, or when the SPS does not
+ * parse or crops everything.
+ */
+export function visibleSizeForStream(
+  codec: string | null | undefined,
+  description?: AllowSharedBufferSource | null,
+  firstPacket?: AllowSharedBufferSource | null,
+): PictureSize | undefined {
+  try {
+    switch (codecFamily(codec)) {
+      case "avc": {
+        const sps = avcSps(description, firstPacket);
+        return sps === undefined ? undefined : h264SpsPicture(sps).visible;
+      }
+      case "hevc": {
+        const sps = hevcSps(description, firstPacket);
+        return sps === undefined ? undefined : hevcSpsPicture(sps).visible;
+      }
+      default:
+        return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 function codecFamily(codec: string | null | undefined): string | undefined {
   const family = codec?.split(".")[0]?.toLowerCase();
   switch (family) {
@@ -186,13 +220,46 @@ export function h264SpsSiting(nal: Uint8Array): ChromaSiting {
   return h264Sps(nal).siting;
 }
 
+function visibleSize(
+  bits: BitReader,
+  coded: PictureSize,
+  cropUnitX: number,
+  cropUnitY: number,
+): PictureSize | undefined {
+  if (!bits.flag()) return coded;
+  const columns = bits.ue() + bits.ue();
+  const rows = bits.ue() + bits.ue();
+  const width = coded.width - columns * cropUnitX;
+  const height = coded.height - rows * cropUnitY;
+  return width > 0 && height > 0 ? { width, height } : undefined;
+}
+
+/** `SubWidthC` and `SubHeightC` (H.264 table 6-1, HEVC table 6-1). */
+function chromaUnits(chromaFormat: number): readonly [number, number] {
+  return [
+    chromaFormat === 1 || chromaFormat === 2 ? 2 : 1,
+    chromaFormat === 1 ? 2 : 1,
+  ];
+}
+
 function h264Sps(nal: Uint8Array): VuiFacts {
+  const { bits } = h264SpsPicture(nal);
+  // Without VUI, H.264 infers type 0.
+  if (!bits.flag()) return { siting: "left", aspect: undefined };
+  return commonVui(bits, "left");
+}
+
+function h264SpsPicture(nal: Uint8Array): {
+  readonly bits: BitReader;
+  readonly visible: PictureSize | undefined;
+} {
   const bits = new BitReader(unescape(nal.subarray(1)));
   const profile = bits.bits(8);
   bits.skip(16); // constraint flags, level_idc
   bits.ue(); // seq_parameter_set_id
+  let chromaFormat = 1;
   if (H264_HIGH_PROFILES.has(profile)) {
-    const chromaFormat = bits.ue();
+    chromaFormat = bits.ue();
     if (chromaFormat === 3) bits.skip(1); // separate_colour_plane_flag
     bits.ue(); // bit_depth_luma_minus8
     bits.ue(); // bit_depth_chroma_minus8
@@ -218,20 +285,19 @@ function h264Sps(nal: Uint8Array): VuiFacts {
   }
   bits.ue(); // max_num_ref_frames
   bits.skip(1); // gaps_in_frame_num_value_allowed_flag
-  bits.ue(); // pic_width_in_mbs_minus1
-  bits.ue(); // pic_height_in_map_units_minus1
-  if (!bits.flag()) bits.skip(1); // frame_mbs_only_flag, mb_adaptive_frame_field_flag
+  const width = (bits.ue() + 1) * 16; // pic_width_in_mbs_minus1
+  const mapUnits = bits.ue() + 1; // pic_height_in_map_units_minus1
+  const fieldRows = bits.flag() ? 1 : 2; // frame_mbs_only_flag
+  if (fieldRows === 2) bits.skip(1); // mb_adaptive_frame_field_flag
   bits.skip(1); // direct_8x8_inference_flag
-  if (bits.flag()) {
-    // frame_cropping_flag
-    bits.ue();
-    bits.ue();
-    bits.ue();
-    bits.ue();
-  }
-  // Without VUI, H.264 infers type 0.
-  if (!bits.flag()) return { siting: "left", aspect: undefined };
-  return commonVui(bits, "left");
+  const [unitX, unitY] = chromaUnits(chromaFormat);
+  const visible = visibleSize(
+    bits,
+    { width, height: mapUnits * 16 * fieldRows },
+    unitX,
+    unitY * fieldRows,
+  );
+  return { bits, visible };
 }
 
 function skipH264ScalingList(bits: BitReader, size: number): void {
@@ -360,7 +426,12 @@ export function hevcSpsSiting(nal: Uint8Array): ChromaSiting {
   return hevcSpsFacts(nal).siting;
 }
 
-function hevcSpsFacts(nal: Uint8Array): VuiFacts {
+function hevcSpsPicture(nal: Uint8Array): {
+  readonly bits: BitReader;
+  readonly subLayers: number;
+  readonly chromaFormat: number;
+  readonly visible: PictureSize | undefined;
+} {
   const bits = new BitReader(unescape(nal.subarray(2)));
   bits.skip(4); // sps_video_parameter_set_id
   const subLayers = bits.bits(3); // sps_max_sub_layers_minus1
@@ -369,15 +440,18 @@ function hevcSpsFacts(nal: Uint8Array): VuiFacts {
   bits.ue(); // sps_seq_parameter_set_id
   const chromaFormat = bits.ue();
   if (chromaFormat === 3) bits.skip(1); // separate_colour_plane_flag
-  bits.ue(); // pic_width_in_luma_samples
-  bits.ue(); // pic_height_in_luma_samples
-  if (bits.flag()) {
-    // conformance_window_flag
-    bits.ue();
-    bits.ue();
-    bits.ue();
-    bits.ue();
-  }
+  const width = bits.ue(); // pic_width_in_luma_samples
+  const height = bits.ue(); // pic_height_in_luma_samples
+  const visible = visibleSize(
+    bits,
+    { width, height },
+    ...chromaUnits(chromaFormat),
+  );
+  return { bits, subLayers, chromaFormat, visible };
+}
+
+function hevcSpsFacts(nal: Uint8Array): VuiFacts {
+  const { bits, subLayers, chromaFormat } = hevcSpsPicture(nal);
   bits.ue(); // bit_depth_luma_minus8
   bits.ue(); // bit_depth_chroma_minus8
   const pocLsbBits = bits.ue() + 4;

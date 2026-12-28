@@ -38,6 +38,26 @@ const TEXT_CACHE_DOMAIN: u64 = 0x6361_7074_696f_6e73;
 /// Next font set identity; every store and every added font takes a new one.
 static NEXT_FONT_SET: AtomicU64 = AtomicU64::new(1);
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a clamped reach in pixels"
+)]
+fn shadow_reach<'s>(shadows: impl Iterator<Item = &'s ShadowPixels>) -> [u32; 4] {
+    shadows
+        .fold([0.0_f32; 4], |held, shadow| {
+            let reach = alpha2_render::gaussian_reach_pixels(shadow.sigma) + 1.0;
+            let [x, y] = shadow.offset;
+            [
+                held[0].max(reach - x),
+                held[1].max(reach - y),
+                held[2].max(reach + x),
+                held[3].max(reach + y),
+            ]
+        })
+        .map(|side| side.ceil() as u32)
+}
+
 /// Rasterized texts kept between frames, beyond those of the current frame.
 const RETAINED_TEXTS: usize = 16;
 
@@ -652,6 +672,9 @@ impl TextTextures {
                     Some(crate::layout::paint::TextBox {
                         corner: entry.corner,
                         size: [entry.width, entry.height],
+                        shadow_reach: shadow_reach(
+                            draw.shadows.iter().chain(draw.run_shadows.iter().flatten()),
+                        ),
                     })
                 }
             });
@@ -811,7 +834,7 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
     let generators = frame
         .visual
         .iter()
-        .filter(|clip| frame.draws(clip))
+        .filter(|clip| clip.drawn)
         .flat_map(|clip| {
             let own = clip
                 .generator
@@ -934,7 +957,7 @@ pub(crate) fn frame_layouts<'f>(
     frame
         .visual
         .iter()
-        .filter(|clip| frame.draws(clip))
+        .filter(|clip| clip.drawn)
         .flat_map(|clip| {
             let own = clip
                 .plan

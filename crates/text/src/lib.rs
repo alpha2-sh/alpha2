@@ -27,6 +27,7 @@ mod boxes;
 mod charstring;
 mod color;
 mod coverage;
+mod distance;
 mod font_check;
 mod fonts;
 mod gradient;
@@ -72,9 +73,9 @@ pub(crate) use outline::{
 #[cfg(test)]
 pub(crate) use outline::{OUTLINES_READ, OutlineSink};
 pub(crate) use raster::{
-    GlyphLayer, PixelLook, RequestLook, bleed_boxes, compose, decoration_extents, dilate,
-    dilation_taps, disc_extent, drawn_boxes, over, place_color_glyph, place_glyph, premultiplied,
-    run_layers, stroke_bands, stroke_radius,
+    GlyphLayer, PixelLook, RequestLook, band_radii, bleed_boxes, compose, decoration_extents,
+    disc_extent, drawn_boxes, over, place_color_glyph, place_glyph, premultiplied, run_layers,
+    stroke_bands, stroke_radius,
 };
 #[cfg(test)]
 pub(crate) use shaping::{Cluster, ShapeSegment, itemize, shape_paragraph};
@@ -82,7 +83,7 @@ pub(crate) use shaping::{normalize, normalize_mapped};
 #[cfg(test)]
 pub(crate) use types::box_height;
 pub(crate) use types::{
-    LETTER_SPACING_RANGE, MAX_FONT_SIZE, MAX_RASTER_BYTES, MAX_STROKE_EXTENT, MAX_TEXT_BYTES,
+    LETTER_SPACING_RANGE, MAX_RASTER_BYTES, MAX_TEXT_BYTES, banding_bytes_per_pixel,
     checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes, validate_request,
 };
 
@@ -722,7 +723,9 @@ impl TextRasterizer {
         let colors = placed
             .iter()
             .any(|(key, ..)| !matches!(drawings[key], Drawing::Outline(_)));
-        let canvas_bytes = raster_bytes_per_pixel(request, request.strokes.len(), colors);
+        let strokes = request.strokes.len();
+        let canvas_bytes = raster_bytes_per_pixel(request, strokes, colors)
+            .max(banding_bytes_per_pixel(strokes, colors));
         let pixel_count = raster_pixels(width, height, canvas_bytes)?;
         let glyph_bytes = placed
             .iter()
@@ -741,7 +744,7 @@ impl TextRasterizer {
             return Err(TextRasterError::TooLarge);
         }
         let mut work = Work::default();
-        work.charge(dilation_taps(width.into(), height.into(), &request.strokes))?;
+        work.charge_bands(pixel_count as u64, request.strokes.len())?;
         for (key, origin, scale, pixels) in &placed {
             drawings[key].charge(&mut work, *origin, *scale, *pixels)?;
         }

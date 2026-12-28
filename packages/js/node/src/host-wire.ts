@@ -40,11 +40,23 @@ export interface Attachment {
   readonly data: Buffer;
 }
 
-/** Throws what `JSON.stringify` throws for a value it cannot write, such as a BigInt. */
+/**
+ * `message`, with the JSON text `project` as its `project` when given. Throws what
+ * `JSON.stringify` throws for a value it cannot write, such as a BigInt.
+ */
 export function encodeMessage(
   message: Readonly<Record<string, unknown>>,
+  project?: string,
 ): Frame {
-  const header = Buffer.from(JSON.stringify(message), "utf8");
+  let json = JSON.stringify(message);
+  if (project !== undefined) {
+    if ("project" in message || json === "{}")
+      throw new TypeError(
+        "a project goes into a message that has other fields and no project",
+      );
+    json = `{"project":${project},${json.slice(1)}`;
+  }
+  const header = Buffer.from(json, "utf8");
   const prefix = Buffer.alloc(PREFIX_BYTES);
   prefix.writeUInt32LE(header.length, 0);
   prefix.writeUInt32LE(0, 4);

@@ -82,11 +82,15 @@ impl KeptRenderer {
         }
     }
 
-    fn lost(&self) -> bool {
+    pub(crate) fn lost(&self) -> bool {
         self.log.device_lost() || self.drawing.gpu_lost()
     }
 
     fn end_job(&self) {
+        match &self.drawing {
+            Drawing::Gpu(renderer, _) => renderer.set_result_cache_budget(0),
+            Drawing::Cpu(renderer, _) => renderer.set_result_cache_budget(0),
+        }
         if let Drawing::Gpu(renderer, Some(frames)) = &self.drawing
             && renderer.reclaim_external_leases().is_ok()
         {
@@ -354,6 +358,56 @@ mod tests {
             std::fs::read(directory.join("still.png")).expect("png"),
             first_png
         );
+    }
+
+    #[test]
+    fn a_kept_renderer_shows_the_second_calls_picture() {
+        let directory = scratch("second-picture");
+        let blurred = serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": {"width": 96, "height": 64, "frame_rate": {"num": 30, "den": 1},
+                         "sample_rate": 48000},
+            "sources": [{"id": "still", "kind": "image", "locator": "asset://still"}],
+            "compositions": [{"id": "blur", "output": "e", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "e", "op": {"type": "effect", "input": "clip",
+                                   "effect": {"id": "alpha2.effect.gaussian-blur", "version": 1}}}]}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                {"id": "c", "source_id": "still", "composition": {"id": "blur"},
+                 "timeline_range": {"start": 0, "end": 240_000},
+                 "source_range": {"start": 0, "end": 240_000}}]}]}
+        })
+        .to_string();
+        let draw = |engine: &Alpha2, picture: &str| {
+            let output = directory.join("still.png");
+            let request = StillsRequest {
+                project_json: blurred.clone(),
+                assets: HashMap::from([(
+                    "still".to_owned(),
+                    tests_file(picture).to_string_lossy().into_owned(),
+                )]),
+                stills: vec![StillEntry {
+                    time_ticks: 0,
+                    output_path: output.to_string_lossy().into_owned(),
+                }],
+                overwrite: true,
+                ..StillsRequest::default()
+            };
+            engine.stills(request).expect("still");
+            std::fs::read(output).expect("png")
+        };
+        let pictures = [
+            "corpus/parity-image.png",
+            "corpus/cross_topology_parity.png",
+        ];
+        for config in [cpu(), EngineConfig::default()] {
+            let kept = session(config.clone());
+            let shown = pictures.map(|picture| draw(&kept, picture));
+            let alone = pictures.map(|picture| draw(&session(config.clone()), picture));
+            assert_eq!(kept.kept().opened(), 1);
+            assert_ne!(shown[0], shown[1]);
+            assert!(shown == alone, "a call shows an earlier call's picture");
+        }
     }
 
     #[test]

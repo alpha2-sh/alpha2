@@ -29,7 +29,7 @@ The client looks for `alpha2-host` (`alpha2-host.exe` on Windows) in this order:
 5. the archive of this package's version in the cache (the `cacheDirectory` option, else the directory above);
 6. the directories on `PATH`.
 
-When none has it, the client throws an `Alpha2HostError` with code `HOST_NOT_FOUND`. `installHost` rejects with an `Alpha2HostInstallError` instead, whose `code` is `UNSUPPORTED_PLATFORM`, `DOWNLOAD_FAILED`, `CHECKSUM_MISMATCH`, `EXTRACT_FAILED` or `ABORTED`.
+When none has it, the client throws an `Alpha2HostError` with code `HOST_NOT_FOUND`. `installHost` rejects with an `Alpha2HostInstallError` instead, whose `code` is `UNSUPPORTED_PLATFORM`, `CACHE_NOT_WRITABLE`, `DOWNLOAD_FAILED`, `CHECKSUM_MISMATCH`, `EXTRACT_FAILED` or `ABORTED`. Its message shows a mirror's address without login and query.
 
 Node.js 22.21 or later (24.5 or later on Node 24).
 
@@ -80,7 +80,7 @@ const { encode } = (await client.getCapabilities()).capabilities;
 if (encode.h264.status !== "available") console.warn(encode.h264.reason, encode.h264.remedy);
 ```
 
-- Capability answers are cached per host environment (`videoDecode`, `renderer`, and environment variables).
+- Capability answers are cached per client and pair of modes (`videoDecode`, `renderer`).
 - `videoDecode` (`software`, `auto`, `hardware-required`; default `auto`) selects decode strategy. Under `auto`, a stalled hardware decoder triggers a software-decode retry.
 - `renderer` (`auto`, `gpu`, `cpu`; falls back to `ALPHA2_RENDERER`, then `auto`):
   - `auto`: hardware GPU if available, otherwise CPU (never software GPU adapters).
@@ -121,7 +121,7 @@ const { dataSets } = await client.extract(
 
 `begin`, `pass`, `audio` and `end` are the other steps; any may return a promise. `request.params` is checked against the descriptor's `params_schema` first. Output the project would refuse fails with `INVALID_EMIT`, a step that throws with `EXTRACTOR_FAILED`, and a step slower than the host's `--extract-step-timeout` (the client's `extractStepTimeoutMs`, `Infinity` for no limit) with `EXTRACTOR_TIMEOUT`. `signal` and `onProgress` work as for exports. An extraction's progress has `stage` (`begin`, `pass` or `end`), `pass`, `completed`, `total` (`null` for source frames) and `covered` of `span` ticks.
 
-- **Plugins**: To run a [plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) inside the host, pass `plugin: { manifest, sha256 }` without an `extractor`. Configure host policy via the client `plugins` option: `mode` (`off`, `wasm` default, `native`), `origins` (`"none"` or allowed `https:` origins), `root` (local manifest directory or `"none"`), `isolation` (`process` default or `in-process`), `resourceRoot` (`"none"` default, `"any"`, or a directory), `gpu` (`auto` default, `off`, or `force`, for native plugin GPU access), `warmWorkers` (`true` default on multi-request hosts; `false` disposes each isolated native worker after its run), `callTimeoutMs` (one plugin call's limit), `memoryLimitBytes` (a wasm plugin's memory cap, at most 2 GiB), and `privateAddresses` (`refuse` default or `allow`, for plugin downloads). Native artifacts require `mode: "native"` and `allowNative: true` per request. Supply resource slots via `plugin.supplied` (slot name to path); failures return `PLUGIN_*` codes with `error.details`.
+- **Plugins**: To run a [plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) inside the host, pass `plugin: { manifest, sha256 }` without an `extractor`. By default the host reads no manifest: a local one needs `new Alpha2NodeClient({ plugins: { root: "plugins" } })`, one on the network `plugins: { origins: ["https://plugins.example"] }`. Configure host policy via the client `plugins` option: `mode` (`off`, `wasm` default, `native`), `origins` (`"none"` default, `"manifest"` for any `https:` origin with its files on the same one, or a list of allowed `https:` origins), `root` (`"none"` default, `"any"`, or the directory local manifests must lie under), `isolation` (`process` default or `in-process`), `resourceRoot` (`"none"` default, `"any"`, or a directory), `gpu` (`auto` default, `off`, or `force`, for native plugin GPU access), `warmWorkers` (`true` default on multi-request hosts; `false` disposes each isolated native worker after its run), `callTimeoutMs` (one plugin call's limit), `memoryLimitBytes` (a wasm plugin's memory cap, at most 2 GiB), and `privateAddresses` (`refuse` default or `allow`, for plugin downloads). Native artifacts require `mode: "native"` and `allowNative: true` per request. Supply resource slots via `plugin.supplied` (slot name to path); failures return `PLUGIN_*` codes with `error.details`.
 - **Processor plugins**: `client.processPlugin({ project, assets, plugin, input, params, outputs, overwrite, signal, onProgress })` runs a processor plugin inside the host and writes each requested derived-media output (`audio` as WAV, `video_matte` as MP4) to its path in `outputs`. Existing outputs are refused unless `overwrite: true` is set, and overwriting an input is always refused; multiple outputs publish only once every sink succeeds. Each output reports its `path`, `sha256`, `bytes`, `frames`, media parameters, and `codec` (`vp9`, `h264`, or `av1`) for `video_matte`; `madeBy.plugin` is in the project model's `MadeByPlugin` shape.
 - **Remote media**: `https:` URLs in `assets` or `resources` are read by range when permitted via `remoteMedia: { origins: ["https://media.example"] }` (passes `--media-origins`; `"none"` by default) and optional `privateAddresses: "allow"`. Remote failures return `MEDIA_*` codes; see [Remote media](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#remote-media).
 
@@ -144,7 +144,7 @@ Kept moments render as before for clip picture and sound, clip keyframes, captio
 
 `client.diagnose({ document, text, options })` reports every problem in a project, compose spec, template or plugin manifest, in the host and without a GPU: the same report as `diagnoseProject` in `alpha2`, with a `code`, `path`, `span`, `message`, `help` and `fixes` per problem, and the engine's verdict in `valid`. `text` need not be JSON. `options` takes `fix`, `text`, `excerpt` and `limit`, and for a spec `facts`, `templates` and `theme`; `fonts` lists a spec's font files. A document with problems resolves.
 
-`alpha2-node diagnose FILE` prints the same report as text and exits 1 when the document has an error: `--kind` names the document kind (taken from the document otherwise), `--fix` applies the fixes that cannot change its meaning, `--output PATH` writes the fixed document, and `--json` prints the report as JSON.
+`alpha2-node diagnose FILE` prints the same report as text and exits 1 when the document has an error: `--kind` names the document kind (taken from the document otherwise), `--fix` applies the fixes that cannot change its meaning, `--output PATH` writes the fixed document, `--json` prints the report as JSON, and `--limit N` bounds the diagnostics. A spec also takes `--facts FILE` and a repeatable `--font FILE`. The files are UTF-8, or UTF-16 with a byte order mark. It exits 2 when the document cannot be diagnosed or the output not written.
 
 ## Software H.264 (OpenH264)
 
@@ -184,11 +184,13 @@ Startup failures that retries cannot fix:
 
 ## Concurrency
 
-`concurrency` (default 1) is how many host processes a client runs at once, and so how many exports share the GPU. Each host runs one request at a time and is kept for the next one. A host reads its environment when it starts, so it serves only requests that would start a host with the same environment: the same `videoDecode`, `renderer` and environment variables (`process.env` when the request is made). A request for another environment gets a host of its own, and at the limit an idle host of another environment is ended to make room. Other requests wait for a host to come free.
+`concurrency` (default 1) is how many host processes a client runs at once, and so how many exports share the GPU. Each host runs one request at a time and is kept for the next one. A host serves only requests with the `videoDecode` and `renderer` it started with. A request with other modes gets a host of its own, and at the limit an idle host of other modes is ended to make room. Other requests wait for a host to come free.
+
+A client copies `process.env` when it is made and starts every host with that copy, so changing a variable later has no effect on it. To use a changed environment, make a new `Alpha2NodeClient`.
 
 A host decides when a new process would serve better, for example once its memory has grown, and reports that it is draining. The client sends no more requests to a draining host or one that has exited, and starts a new host when it needs one. A request the host turned away while draining (`HOST_RETIRING`) goes to another host. A request whose host exits while running it fails and is not sent again, since only the caller knows whether running an export again is safe.
 
-Idle hosts do not keep Node.js running. `await client.close()` ends a client's hosts; later requests start new ones. The module-level `exportProject(request, options)`, `still`, `stills` and `getCapabilities(options)` share one client, and its hosts, per host binary, `concurrency`, `hostStartTimeoutMs`, `cacheDirectory`, `extractStepTimeoutMs` and the `plugins` and `remoteMedia` policies.
+Idle hosts do not keep Node.js running. `await client.close()` ends a client's hosts; later requests start new ones. The module-level `exportProject(request, options)`, `still`, `stills` and `getCapabilities(options)` share one client, and its hosts, per host binary, `concurrency`, `hostStartTimeoutMs`, `cacheDirectory`, `extractStepTimeoutMs` and the `plugins` and `remoteMedia` policies. That client copies `process.env` at the first such call.
 
 ## Releases
 

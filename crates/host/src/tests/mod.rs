@@ -6,7 +6,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::audio::pad_audio_window_to_declared_end;
 use crate::audio::{WindowedAudioSources, merge_sample_ranges};
 use crate::decode::{
     BackwardRun, DecodeBudgetState, DecodeScheduler, ExportDecodeState, HardwareFallbackCounts,
@@ -59,6 +58,7 @@ mod device_lost;
 mod diagnose;
 mod edit;
 mod encoder_refusal;
+mod evidence;
 mod export_pipeline;
 mod extract;
 mod failures;
@@ -74,6 +74,7 @@ mod outputs;
 mod paths;
 mod plugins;
 mod providers;
+mod readback_failure;
 mod remote_media;
 mod render_cache;
 mod rendering;

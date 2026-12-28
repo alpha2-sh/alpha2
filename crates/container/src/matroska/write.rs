@@ -754,6 +754,7 @@ fn audio_parts(audio: &AudioTrack, webm: bool) -> Result<Parts, MuxError> {
             private.put_slice(&audio.codec_private);
             "A_AAC"
         }
+        AudioCodec::Mp2 => "A_MPEG/L2",
         AudioCodec::Mp3 => "A_MPEG/L3",
         AudioCodec::Flac => {
             private.put_slice(&audio.codec_private);

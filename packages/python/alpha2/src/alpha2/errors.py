@@ -87,6 +87,7 @@ _CODE_CLASSES: dict[str, tuple[str, str]] = {
     "MEDIA_RANGE_UNSUPPORTED": _PERMANENT,
     "MEDIA_REJECTED": _PERMANENT,
     "MEDIA_CHANGED": _PERMANENT,
+    "MEDIA_DAMAGED": _PERMANENT,
     "CANCELLED": ("CANCELLED", "unknown"),
     "RESOURCE_LIMIT": ("RESOURCE_LIMIT", "unknown"),
     "GPU_INIT_FAILED": _UNKNOWN,
@@ -261,8 +262,8 @@ class Alpha2AbortError(Alpha2HostError):
 class Alpha2HostInstallError(Exception):
     """An :func:`alpha2.install_host` failure. Nothing it was installing is left in the cache.
 
-    ``code`` is ``UNSUPPORTED_PLATFORM``, ``DOWNLOAD_FAILED``, ``CHECKSUM_MISMATCH``,
-    ``EXTRACT_FAILED`` or ``ABORTED``.
+    ``code`` is ``UNSUPPORTED_PLATFORM``, ``CACHE_NOT_WRITABLE``, ``DOWNLOAD_FAILED``,
+    ``CHECKSUM_MISMATCH``, ``EXTRACT_FAILED`` or ``ABORTED``.
     """
 
     code: str

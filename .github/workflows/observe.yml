@@ -226,6 +226,10 @@ jobs:
             -p alpha2-android-media -p alpha2-mobile --lib --message-format=json |
             jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' |
             xargs -I{} cp {} target/mobile-tests/
+          cargo test --locked --no-run --target x86_64-linux-android \
+            -p alpha2-native-gpu --features ahb-import --lib --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' |
+            xargs -I{} cp {} target/mobile-tests/
           ls -la target/mobile-tests
       - name: Install Gradle 8.11 for the library's instrumentation tests
         if: matrix.instrumentation

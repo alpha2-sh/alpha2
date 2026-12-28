@@ -20,6 +20,7 @@ import {
   h264SpsSiting,
   hevcSpsSiting,
   sampleAspectForStream,
+  visibleSizeForStream,
 } from "../dist/chroma-siting.js";
 import { WebCodecsVideoDecoder } from "../dist/media.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
@@ -170,6 +171,23 @@ test("a stream's parameter sets say the shape of its samples, as FFmpeg's decode
     ),
     undefined,
   );
+});
+
+test("a stream's visible size is its coded picture less the crop", async () => {
+  for (const [name, size] of [
+    ["h264-bt709-crop-bottom.mp4", { width: 128, height: 90 }],
+    ["h264-bt709-crop-left.mp4", { width: 120, height: 96 }],
+    ["h264-bt709-copy.ts", { width: 128, height: 96 }],
+    ["hevc-hvc1.mp4", { width: 64, height: 48 }],
+    ["vp9.webm", undefined],
+  ]) {
+    const { codec, description, packet } = await streamOf(name);
+    assert.deepEqual(
+      visibleSizeForStream(codec, description, packet),
+      size,
+      name,
+    );
+  }
 });
 
 test("an hvcC record of configuration version 0 reads like version 1", async () => {

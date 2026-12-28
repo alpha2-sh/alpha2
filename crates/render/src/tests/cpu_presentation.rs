@@ -775,3 +775,150 @@ fn a_finite_linear_frame_is_presented_without_a_copy() {
         .expect("present");
     assert_eq!(Arc::strong_count(&pixels), 1);
 }
+
+#[derive(Copy, Clone, Debug)]
+enum Fit {
+    PresentedRgba,
+    PresentedI420,
+    Composited,
+}
+
+fn white_row_on_black(size: RenderSize, row: u32) -> (Vec<u8>, OwnedPlanes) {
+    let per_row = |lit: u8, dark: u8| {
+        (0..size.height).flat_map(move |y| {
+            std::iter::repeat_n(if y == row { lit } else { dark }, size.width as usize)
+        })
+    };
+    let rgba = per_row(255, 0).flat_map(|v| [v, v, v, 255]).collect();
+    let chroma = (size.width.div_ceil(2), size.height.div_ceil(2));
+    let flat = vec![128; (chroma.0 * chroma.1) as usize];
+    let planes = OwnedPlanes {
+        format: YuvFormat::I420,
+        planes: vec![
+            (per_row(235, 16).collect(), size.width),
+            (flat.clone(), chroma.0),
+            (flat, chroma.0),
+        ],
+        alpha: None,
+        size,
+        color: sdr(
+            ColorMatrix::Bt709,
+            ColorRange::Limited,
+            ColorPrimaries::Bt709,
+        ),
+    };
+    (rgba, planes)
+}
+
+fn fitted_white_row(
+    parity: &Parity,
+    fit: Fit,
+    size: RenderSize,
+    canvas: RenderSize,
+    row: u32,
+) -> [Vec<u8>; 2] {
+    let (rgba, planes) = white_row_on_black(size, row);
+    let output = match fit {
+        Fit::Composited => size,
+        Fit::PresentedRgba | Fit::PresentedI420 => canvas,
+    };
+    let presentation = presentation(size, output);
+    let prepared = match fit {
+        Fit::PresentedI420 => {
+            parity
+                .gpu
+                .prepare_yuv_presented(planes.frame(), presentation, ColorPolicy::RejectHdr)
+                .expect("GPU presents")
+                .0
+        }
+        Fit::PresentedRgba | Fit::Composited => {
+            let upload = parity.gpu.upload_rgba8(size, &rgba).expect("upload");
+            parity
+                .gpu
+                .prepare_rgba_presented(upload, size, presentation, SourceAlpha::Straight)
+                .expect("GPU presents")
+        }
+    };
+    let (texture, pending) = prepared.into_parts();
+    if let Some(pending) = &pending {
+        assert!(parity.gpu.submit_pending_source(pending));
+    }
+    let gpu_picture = parity
+        .gpu
+        .execute_graph(&identity_graph(SourceView::from(&texture), canvas))
+        .expect("GPU draws");
+    let source = match fit {
+        Fit::PresentedI420 => {
+            parity
+                .cpu
+                .present_yuv(Arc::new(planes), presentation, ColorPolicy::RejectHdr)
+                .expect("CPU presents")
+                .0
+        }
+        Fit::PresentedRgba | Fit::Composited => parity
+            .cpu
+            .present_rgba8(Arc::new(rgba), size, 0, presentation, SourceAlpha::Straight)
+            .expect("CPU presents"),
+    };
+    let cpu_picture = parity
+        .cpu
+        .execute_graph(&identity_graph(SourceView::cpu(&source), canvas))
+        .expect("CPU draws");
+    [
+        cpu_picture.read_rgba8(),
+        parity.gpu.read_rgba8(&gpu_picture).expect("readback"),
+    ]
+}
+
+const FITS: [Fit; 3] = [Fit::PresentedRgba, Fit::PresentedI420, Fit::Composited];
+
+fn white_row_peaks(parity: &Parity, fit: Fit, height: u32) -> [(u8, u8); 2] {
+    let (size, canvas) = (sized(8, height), sized(8, 1080));
+    let first = height / 2;
+    let mut peaks = [(u8::MAX, 0); 2];
+    for row in first..first + 24 {
+        for (range, drawn) in peaks
+            .iter_mut()
+            .zip(fitted_white_row(parity, fit, size, canvas, row))
+        {
+            let peak = drawn.chunks(4).map(|pixel| pixel[0]).max().unwrap_or(0);
+            *range = (range.0.min(peak), range.1.max(peak));
+        }
+    }
+    peaks
+}
+
+#[test]
+fn a_thin_line_keeps_its_contrast_when_a_source_is_fitted_one_to_two_times_smaller() {
+    let parity = Parity::new();
+    for height in [1600, 1964, 2000, 2160, 2200] {
+        for fit in FITS {
+            let peaks = white_row_peaks(&parity, fit, height);
+            println!("{height} rows in 1080, {fit:?}: {peaks:?} (CPU, GPU)");
+            for (darkest, brightest) in peaks {
+                assert!(
+                    u16::from(brightest) <= 2 * u16::from(darkest) + 2,
+                    "{height} rows in 1080, {fit:?}: {darkest} to {brightest}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn both_renderers_read_a_fitted_source_with_the_same_samples() {
+    let parity = Parity::new();
+    for height in [1080, 1440, 1501, 1523, 2160, 2171] {
+        for fit in FITS {
+            for row in [height / 2, height / 2 + 1, height / 2 + 2] {
+                let [cpu, gpu] =
+                    fitted_white_row(&parity, fit, sized(8, height), sized(8, 1080), row);
+                let worst = cpu.iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(
+                    worst.unwrap_or(0) <= 3,
+                    "{height} rows in 1080, {fit:?}, row {row}: {worst:?}"
+                );
+            }
+        }
+    }
+}

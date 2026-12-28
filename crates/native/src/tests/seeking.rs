@@ -94,20 +94,6 @@ fn timestamp_conversion_is_exact_at_common_time_bases() {
     );
 }
 
-#[test]
-fn a_rounded_stream_tail_ends_at_the_container_duration() {
-    let stream_end = MediaTime::from_ticks(309_613_304);
-    let container_end = MediaTime::from_ticks(309_613_680);
-    assert_eq!(
-        effective_media_duration(Some(stream_end), Some(container_end)),
-        Some(container_end)
-    );
-    assert_eq!(
-        effective_media_duration(Some(stream_end), None),
-        Some(stream_end)
-    );
-}
-
 /// A transport stream whose duration `FFmpeg` estimates from its last raw packet ends at its last
 /// parsed frame, as `ffprobe -show_packets` reports. A stated container duration is kept.
 #[test]
@@ -118,10 +104,48 @@ fn a_transport_stream_ends_at_its_last_parsed_frame() {
         ("h264-bt709-copy.ts", 416_000),
         ("h264-bt709-copy.mp4", 240_000),
     ] {
-        let probed = probe(corpus(name)).expect("probe");
-        let ended =
-            probed.start.map_or(0, MediaTime::ticks) + probed.duration.expect("duration").ticks();
-        assert_eq!(ended, end, "{name}");
+        let facts = file_facts(corpus(name), false, &CancelToken::default()).expect("facts");
+        assert_eq!(facts.end, Some(MediaTime::from_ticks(end)), "{name}");
+    }
+}
+
+/// `FFmpeg` divides the size of raw AAC by the bit rate of its first frames.
+#[test]
+fn speech_after_silence_has_its_own_length() {
+    const SILENT_STEREO_BLOCK: [u8; 6] = [0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c];
+    let speech = std::fs::read(corpus("audio-adts.aac")).expect("fixture");
+    let mut silence = speech[..7].to_vec();
+    let length = u8::try_from(silence.len() + SILENT_STEREO_BLOCK.len()).expect("frame length");
+    silence[3] &= 0xfc;
+    silence[4] = length >> 3;
+    silence[5] = (length << 5) | (silence[5] & 0x1f);
+    silence.extend_from_slice(&SILENT_STEREO_BLOCK);
+    let (silent_frames, copies) = (56, 30);
+    let path = output_path("speech-after-silence").with_extension("aac");
+    std::fs::write(
+        &path,
+        [silence.repeat(silent_frames), speech.repeat(copies)].concat(),
+    )
+    .expect("write");
+    let facts = file_facts(&path, false, &CancelToken::default()).expect("facts");
+    std::fs::remove_file(&path).ok();
+    let frames = i64::try_from(silent_frames + 20 * copies).expect("frames");
+    assert_eq!(facts.end, Some(MediaTime::from_ticks(frames * 2_560)));
+}
+
+#[test]
+fn the_facts_of_a_file_take_one_input() {
+    let opened = || crate::decode::INPUTS_OPENED.with(std::cell::Cell::get);
+    for name in [
+        "h264-bt709-copy.mp4",
+        "h264-bt709-copy.mkv",
+        "h264-bt709-copy.ts",
+    ] {
+        let before = opened();
+        let facts = file_facts(corpus(name), false, &CancelToken::default()).expect("facts");
+        assert_eq!(opened() - before, 1, "{name}");
+        assert_eq!(facts.frame_rate, FrameRate::new(30, 1).ok(), "{name}");
+        assert_eq!(facts.video_end, facts.end, "{name}");
     }
 }
 

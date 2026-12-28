@@ -26,9 +26,11 @@ pub use audio::layout::{
     decoder_order_key, dts_speakers, flac_comment_speakers, flac_description_speakers,
     opus_mapping_family, speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
 };
-pub use audio::{WavWriter, vorbis_order, wave_channel_layout};
+pub use audio::{
+    MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavWriter, vorbis_order, wave_channel_layout,
+};
 pub use error::{DemuxError, MuxError};
-pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter};
+pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds};
 pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
 pub use mp4::{Mp4Flavor, Mp4Reader, Mp4Writer};
 
@@ -104,6 +106,8 @@ pub struct PcmFormat {
 pub enum AudioCodec {
     /// AAC; `codec_private` is the `AudioSpecificConfig`.
     Aac,
+    /// MPEG-1/2 Layer II; no `codec_private`.
+    Mp2,
     /// MPEG-1/2 Layer III; no `codec_private`.
     Mp3,
     /// Opus; `codec_private` is the `OpusHead` (identification header).
@@ -124,6 +128,17 @@ pub enum AudioCodec {
     Dts,
     /// Anything else, by its four-character code or Matroska codec ID's first four bytes.
     Other(FourCc),
+}
+
+impl AudioCodec {
+    /// Whether alpha2 plays this codec as a source's sound, on one host or another.
+    #[must_use]
+    pub const fn is_source_sound(self) -> bool {
+        match self {
+            Self::Other(FourCc(code)) => matches!(&code, b"alaw" | b"ulaw"),
+            _ => true,
+        }
+    }
 }
 
 /// A video track's picture facts.
@@ -199,7 +214,8 @@ pub struct TrackInfo {
     pub kind: TrackKind,
     /// Units per second of its timestamps.
     pub timescale: u32,
-    /// Presentation duration in `timescale` units, after edits, when known.
+    /// Presentation duration in `timescale` units, after edits, when the file states it.
+    /// [`ContainerReader::presented_end`] measures it from the packets.
     pub duration: Option<i64>,
     /// ISO 639-2 language, when tagged and not `und`.
     pub language: Option<String>,
@@ -255,13 +271,12 @@ pub trait ContainerReader: Send {
         None
     }
 
-    /// The index into [`Self::tracks`] of the default video track: the first enabled video
-    /// track flagged default, else the first video track.
+    /// The index into [`Self::tracks`] of the default video track, as [`default_track`] finds it.
     fn default_video(&self) -> Option<usize> {
         default_track(self.tracks(), TrackKind::Video)
     }
 
-    /// The index into [`Self::tracks`] of the default audio track, by the same rule.
+    /// The index into [`Self::tracks`] of the default audio track, as [`default_track`] finds it.
     fn default_audio(&self) -> Option<usize> {
         default_track(self.tracks(), TrackKind::Audio)
     }
@@ -301,6 +316,60 @@ pub trait ContainerReader: Send {
     /// An unknown track, damaged data, or a read failure. [`DemuxError::Truncated`] where the file
     /// ends before the track's samples do; every further call answers the same until a seek.
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError>;
+
+    /// Where the last shown packet of `track` ends, in its timescale: the latest presentation time
+    /// plus duration less end discard, cut where the container's last edit ends. `None` for a
+    /// track that shows no packet.
+    ///
+    /// Moves the read position of `track`. A reader that answers from an index or from the end of
+    /// the file gives the time a walk over every packet gives.
+    ///
+    /// # Errors
+    /// An unknown track, damaged data, or a read failure.
+    fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
+        walked_end(self, track)
+    }
+
+    /// Whether [`Self::presented_end`] reads the file from its first byte to its last, since only
+    /// the frames tell how long it is.
+    fn end_needs_every_frame(&self) -> bool {
+        false
+    }
+}
+
+fn walked_end<R: ContainerReader + ?Sized>(
+    reader: &mut R,
+    track: TrackId,
+) -> Result<Option<i64>, DemuxError> {
+    reader.seek(track, i64::MIN)?;
+    let info = reader
+        .tracks()
+        .iter()
+        .find(|info| info.id == track)
+        .cloned()
+        .ok_or(DemuxError::NoSuchTrack(track.0))?;
+    let mut latest = None;
+    loop {
+        match reader.next_packet(track) {
+            Ok(Some(packet)) if packet.hidden => {}
+            Ok(Some(packet)) => latest = latest.max(Some(packet_end(&info, &packet))),
+            Ok(None) | Err(DemuxError::Truncated { .. }) => return Ok(latest),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn packet_end(track: &TrackInfo, packet: &Packet) -> i64 {
+    let rate = track.audio.as_ref().map_or(0, |audio| audio.sample_rate);
+    let discard = audio::rescale(
+        i64::from(packet.discard.1),
+        i64::from(track.timescale),
+        i64::from(rate),
+    );
+    packet
+        .pts
+        .saturating_add(packet.duration)
+        .saturating_sub(discard)
 }
 
 /// A muxer: writes tracks' packets into one file.
@@ -327,13 +396,21 @@ pub trait ContainerWriter: Send {
     fn finish(self: Box<Self>) -> Result<(), MuxError>;
 }
 
-/// The first enabled track of `kind` flagged default, else the first of `kind`.
+/// The first track of `kind` flagged default, else the first of `kind`. Sound alpha2 does not play
+/// ([`AudioCodec::is_source_sound`]) is passed over; a video track counts whatever its codec.
 #[must_use]
 pub fn default_track(tracks: &[TrackInfo], kind: TrackKind) -> Option<usize> {
+    let readable = |track: &TrackInfo| {
+        track.kind == kind
+            && track
+                .audio
+                .as_ref()
+                .is_none_or(|audio| audio.codec.is_source_sound())
+    };
     tracks
         .iter()
-        .position(|track| track.kind == kind && track.enabled && track.default)
-        .or_else(|| tracks.iter().position(|track| track.kind == kind))
+        .position(|track| readable(track) && track.default)
+        .or_else(|| tracks.iter().position(readable))
 }
 
 /// The container formats this layer reads, as a sniff of the first bytes finds them.

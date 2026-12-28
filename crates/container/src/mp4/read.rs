@@ -304,6 +304,12 @@ impl Mp4Reader {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn edit_end(&self, track: TrackId) -> Option<i64> {
+        let position = self.tracks.iter().position(|info| info.id == track)?;
+        self.states[position].index.edit_end
+    }
+
     fn state(&mut self, track: TrackId) -> Result<usize, DemuxError> {
         self.tracks
             .iter()
@@ -331,6 +337,9 @@ fn frame_rate(index: &Index, timescale: u32) -> Option<FrameRate> {
         .flatten()
 }
 
+/// Bytes of an E-AC-3 syncframe up to its `numblkscod`.
+const EAC3_HEADER: u64 = 5;
+
 /// The frame length of an E-AC-3 syncframe, from its `numblkscod`.
 fn eac3_samples(data: &[u8]) -> Option<i64> {
     if data.get(..2)? != [0x0b, 0x77] {
@@ -346,8 +355,9 @@ fn eac3_samples(data: &[u8]) -> Option<i64> {
 }
 
 impl TrackState {
-    /// The packet times of entry `at`, as `FFmpeg` hands them out.
-    fn times(&self, at: usize, data: &[u8]) -> (i64, i64, i64) {
+    /// The packet times of entry `at`, as `FFmpeg` hands them out. `head` opens its packet, which
+    /// has `len` bytes.
+    fn times(&self, at: usize, head: &[u8], len: u64) -> (i64, i64, i64) {
         let index = &self.index;
         let entry = index.entries[at];
         let dts = entry.dts;
@@ -375,7 +385,7 @@ impl TrackState {
         match self.family {
             Family::Ac3 => duration = 1536,
             Family::Eac3 => {
-                if let Some(samples) = eac3_samples(data) {
+                if let Some(samples) = eac3_samples(head) {
                     duration = index::rescale(
                         samples,
                         i64::from(self.timescale),
@@ -388,7 +398,7 @@ impl TrackState {
         if duration <= 0 {
             duration = match self.family {
                 Family::Pcm(frame) if frame > 0 => {
-                    i64::try_from(data.len()).unwrap_or(0) / i64::from(frame)
+                    i64::try_from(len).unwrap_or(0) / i64::from(frame)
                 }
                 _ => duration.max(0),
             };
@@ -403,6 +413,16 @@ impl TrackState {
                 Family::IntraOnly | Family::Pcm(_) | Family::Ac3 | Family::Eac3
             )
             || self.kind == TrackKind::Other
+    }
+
+    /// The entries [`Mp4Reader::next_packet`] hands out: those before the first the file does not
+    /// hold whole.
+    fn stored(&self, file_len: u64) -> &[index::Entry] {
+        let entries = &self.index.entries;
+        let missing = entries
+            .iter()
+            .position(|entry| u64::from(entry.size) > file_len.saturating_sub(entry.pos));
+        &entries[..missing.unwrap_or(entries.len())]
     }
 
     /// Skip-samples after seeking to entry `at`: what is left of the priming.
@@ -468,16 +488,16 @@ impl ContainerReader for Mp4Reader {
             .rev()
             .find(|at| {
                 state.index.entries[*at].flags & index::DISCARD == 0
-                    && state.times(*at, &[]).0 <= pts
+                    && state.times(*at, &[], 0).0 <= pts
             })
             .unwrap_or(0);
         let chosen = (0..=shown)
             .rev()
-            .find(|at| state.keyframe(*at) && state.times(*at, &[]).0 <= pts)
+            .find(|at| state.keyframe(*at) && state.times(*at, &[], 0).0 <= pts)
             .unwrap_or(0);
         state.next = chosen;
         state.pending_skip = state.skip_after_seek(chosen);
-        Ok(Some(state.times(chosen, &[]).0))
+        Ok(Some(state.times(chosen, &[], 0).0))
     }
 
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
@@ -491,22 +511,24 @@ impl ContainerReader for Mp4Reader {
             return Err(DemuxError::Truncated {
                 track: track.0,
                 at: at.checked_sub(1).map(|last| {
-                    let (pts, _, duration) = state.times(last, &[]);
+                    let len = u64::from(state.index.entries[last].size);
+                    let (pts, _, duration) = state.times(last, &[], len);
                     pts.saturating_add(duration)
                 }),
             });
         };
-        if u64::from(entry.size) > self.file_len.saturating_sub(entry.pos) {
+        let len = u64::from(entry.size);
+        if len > self.file_len.saturating_sub(entry.pos) {
             return Err(DemuxError::Truncated {
                 track: track.0,
-                at: Some(state.times(at, &[]).0),
+                at: Some(state.times(at, &[], len).0),
             });
         }
         let mut data = vec![0; usize::try_from(entry.size).unwrap_or(0)];
         self.source.seek(SeekFrom::Start(entry.pos))?;
         self.source.read_exact(&mut data)?;
         let state = &mut self.states[position];
-        let (pts, dts, duration) = state.times(at, &data);
+        let (pts, dts, duration) = state.times(at, &data, len);
         let keyframe = state.keyframe(at);
         let hidden = entry.flags & index::DISCARD != 0;
         state.next = at + 1;
@@ -522,5 +544,41 @@ impl ContainerReader for Mp4Reader {
             hidden,
             description: entry.description,
         }))
+    }
+
+    fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
+        let position = self.state(track)?;
+        let state = &self.states[position];
+        let shown = state
+            .stored(self.file_len)
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.flags & index::DISCARD == 0);
+        let latest = if state.family == Family::Eac3 {
+            // Only the frame header tells how many samples an E-AC-3 packet holds.
+            let Some((at, entry)) = shown.max_by_key(|(at, _)| state.times(*at, &[], 0).0) else {
+                return Ok(None);
+            };
+            let len = u64::from(entry.size);
+            let mut head = Vec::new();
+            self.source.seek(SeekFrom::Start(entry.pos))?;
+            (&mut self.source)
+                .take(len.min(EAC3_HEADER))
+                .read_to_end(&mut head)?;
+            let (pts, _, duration) = state.times(at, &head, len);
+            Some(pts.saturating_add(duration))
+        } else {
+            shown
+                .map(|(at, entry)| {
+                    let len = self.file_len.saturating_sub(entry.pos);
+                    let (pts, _, duration) = state.times(at, &[], len.min(u64::from(entry.size)));
+                    pts.saturating_add(duration)
+                })
+                .max()
+        };
+        Ok(match state.index.edit_end {
+            Some(limit) => latest.map(|end| end.min(limit)),
+            None => latest,
+        })
     }
 }

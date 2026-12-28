@@ -786,15 +786,6 @@ fn a_seek_to_the_end_needs_no_request() {
 }
 
 #[test]
-fn a_shown_url_has_no_user_info_query_or_fragment() {
-    assert_eq!(
-        shown_url("https://user:pass@media.example:8443/a/b.mov?sig=1#t=2"),
-        "https://media.example:8443/a/b.mov"
-    );
-    assert_eq!(shown_url("/srv/take:1.mov"), "/srv/take:1.mov");
-}
-
-#[test]
 fn a_server_that_answers_shorter_ranges_is_read_or_refused_at_the_probe() {
     const CAP: u64 = 64 * 1024;
     let clock = Arc::new(ManualClock::default());

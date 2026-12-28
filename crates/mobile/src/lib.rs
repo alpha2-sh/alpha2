@@ -15,6 +15,7 @@ uniffi::setup_scaffolding!();
 #[cfg(feature = "compose")]
 mod compose;
 mod conform;
+mod covers;
 mod diagnostics;
 mod edit;
 mod effects;

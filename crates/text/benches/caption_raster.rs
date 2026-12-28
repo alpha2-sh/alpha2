@@ -256,9 +256,9 @@ fn run(
         emoji_policy: EmojiPolicy::Color,
         content_version: 1,
         strokes: (outline > 0.0)
-            .then(|| TextStroke {
+            .then_some(TextStroke {
                 color: [0, 0, 0, 255],
-                width: (outline * font_size).min(64.0),
+                width: outline * font_size,
             })
             .into_iter()
             .collect(),

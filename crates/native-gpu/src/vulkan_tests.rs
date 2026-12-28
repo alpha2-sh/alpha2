@@ -26,6 +26,54 @@ fn the_shared_device_index_is_a_loader_index_of_an_adapter_that_shares() {
     }
 }
 
+#[test]
+fn choosing_the_shared_device_makes_one_instance() {
+    let _device = in_process_device();
+    let made = |work: &mut dyn FnMut()| {
+        let before = super::HAL_INSTANCES.with(std::cell::Cell::get);
+        work();
+        super::HAL_INSTANCES.with(std::cell::Cell::get) - before
+    };
+    let Ok(candidates) = super::vulkan_candidates() else {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::Vulkan,
+            "no Vulkan instance"
+        );
+        return;
+    };
+    let Some(sharing) = candidates
+        .iter()
+        .find(|candidate| candidate.shares.is_ok())
+        .map(|candidate| candidate.index)
+    else {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::Vulkan,
+            "no adapter carries the shared device"
+        );
+        return;
+    };
+    let chosen = made(&mut || {
+        let choice =
+            super::choose_shared_vulkan(&alpha2_gpu::AdapterPolicy::Index(sharing), true, true)
+                .expect("a Vulkan instance");
+        assert!(choice.context.is_some(), "{:?}", choice.unavailable);
+    });
+    assert_eq!(chosen, 1);
+    let named = made(&mut || {
+        super::SharedVulkanContext::create_on(sharing).expect("the shared device");
+    });
+    assert_eq!(named, 1);
+    let second_try = made(&mut || {
+        let mut adapters = super::VulkanAdapters::unlisted();
+        super::SharedVulkanContext::create_adopting(&mut adapters, sharing, |_, _, _, _| {
+            Err(wgpu_hal::DeviceError::OutOfMemory)
+        })
+        .expect_err("the first device fails");
+        super::SharedVulkanContext::create_from(&mut adapters, sharing).expect("the next opens");
+    });
+    assert_eq!(second_try, 1);
+}
+
 fn family(flags: ash::vk::QueueFlags) -> super::QueueFamily {
     super::QueueFamily { flags, count: 1 }
 }

@@ -643,8 +643,8 @@ fn exr_block_refused(file: &[u8], what: &str) {
     let (probed, opened) = exr_outcomes(file);
     for outcome in [probed, opened] {
         assert!(
-            outcome.starts_with("too large: a part decodes blocks of")
-                && outcome.ends_with("more than 268435456"),
+            outcome.starts_with("too large: the shown part decodes blocks of")
+                && outcome.contains("more than 268435456"),
             "{what}: {outcome}"
         );
     }
@@ -677,17 +677,57 @@ fn an_exr_part_whose_blocks_hold_too_many_channels_is_refused_before_a_chunk_is_
         &exr_file(&[tile(1920, 1080, 40, ExrChunks::Zeros)]),
         "a valid tile of 40 extra channels",
     );
-    // The bound holds for parts that are not shown, whose chunks are never read.
-    exr_block_refused(
-        &exr_file(&[
-            ExrPart {
-                tiled: false,
-                ..tile(8, 8, 0, ExrChunks::Zeros)
-            },
-            tile(3840, 2160, 400, ExrChunks::Empty),
-        ]),
-        "a second part",
-    );
+}
+
+#[cfg(feature = "exr")]
+#[test]
+fn a_heavy_part_that_is_not_shown_does_not_refuse_the_file() {
+    use super::hostile::{ExrChunks, ExrPart, exr_file};
+    let shown = ExrPart {
+        width: 64,
+        height: 32,
+        extra: 0,
+        tiled: false,
+        chunks: ExrChunks::Zeros,
+    };
+    let heavy = |extra, chunks| ExrPart {
+        width: 3840,
+        height: 2160,
+        extra,
+        tiled: true,
+        chunks,
+    };
+    for data_part in [
+        heavy(36, ExrChunks::Empty),
+        heavy(400, ExrChunks::Claim(2_000_000_000)),
+        ExrPart {
+            tiled: false,
+            ..heavy(36, ExrChunks::Empty)
+        },
+    ] {
+        let report = exr_source(exr_file(&[shown, data_part]).into(), None);
+        assert_eq!((report.width, report.height), (64, 32));
+        assert!(matches!(
+            &report.diagnostics[..],
+            [Diagnostic::UnsupportedFeature { feature, count: 1, .. }]
+                if feature == "more than one part"
+        ));
+    }
+
+    for file in [
+        exr_file(&[heavy(36, ExrChunks::Empty), shown]),
+        exr_file(&[heavy(36, ExrChunks::Empty)]),
+    ] {
+        let (probed, opened) = exr_outcomes(&file);
+        assert_eq!(probed, opened);
+        assert!(
+            opened.starts_with("too large: ")
+                && opened.contains("39 channels")
+                && opened.contains("3 are shown")
+                && opened.contains("a part of their own"),
+            "{opened}"
+        );
+    }
 }
 
 #[cfg(feature = "exr")]

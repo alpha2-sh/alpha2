@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections import abc
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -1303,12 +1304,13 @@ def gather_facts(
     *,
     known: Mapping[str, Any] | None = None,
     client: _client.HostClient | None = None,
+    cancel: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Facts about ``spec``'s files not already in ``known``: media via the host's ``conform`` (no
     GPU), caption files read as UTF-8, at most ``MAX_PROJECT_JSON_BYTES`` each.
 
     Raises :class:`~alpha2.Alpha2ComposeError` for a file the host cannot read or a caption file
-    that is not text or is too long.
+    that is not text or is too long, and :class:`~alpha2.Alpha2AbortError` once ``cancel`` is set.
     """
     facts: dict[str, Any] = {
         "media": dict((known or {}).get("media", {})),
@@ -1352,7 +1354,8 @@ def gather_facts(
             },
         }
         assets = {source["id"]: source["locator"] for source in sources}
-        answer = (client.conform if client is not None else _client.conform)(probe, assets=assets)
+        conform = client.conform if client is not None else _client.conform
+        answer = conform(probe, assets=assets, cancel=cancel)
         found = {entry["source_id"]: entry["original"] for entry in answer["catalog"]["assets"]}
         for source in sources:
             path = source["locator"]
@@ -1502,6 +1505,7 @@ def compile(  # noqa: A001 - the module's verb, as `re.compile`
     fonts: abc.Sequence[PathLike] | None = None,
     client: _client.HostClient | None = None,
     templates: abc.Sequence[Mapping[str, Any]] = (),
+    cancel: threading.Event | None = None,
 ) -> Compiled:
     """Compile ``spec`` into a :class:`Compiled` project.
 
@@ -1510,12 +1514,13 @@ def compile(  # noqa: A001 - the module's verb, as `re.compile`
     - ``fonts``: font paths used for layout measurement and forwarded via :attr:`Compiled.fonts`.
     - ``templates``: extra ``owner/name`` templates alongside :data:`TEMPLATES` (bind first with
       :func:`bind`).
+    - ``cancel``: stops the fetching of facts with :class:`~alpha2.Alpha2AbortError`.
     - Raises :class:`~alpha2.Alpha2ComposeError` if compilation fails.
     """
     if templates:
         spec = bind(json.loads(_spec_json(spec)), templates=templates)
     document = _spec_json(spec)
-    gathered = gather_facts(json.loads(document), known=facts, client=client)
+    gathered = gather_facts(json.loads(document), known=facts, client=client, cancel=cancel)
     font_paths = [os.fspath(font) for font in fonts or ()]
     font_bytes = [Path(font).read_bytes() for font in font_paths]
     try:
@@ -1584,9 +1589,10 @@ class Video:
         facts: Mapping[str, Any] | None = None,
         fonts: abc.Sequence[PathLike] | None = None,
         client: _client.HostClient | None = None,
+        cancel: threading.Event | None = None,
     ) -> Compiled:
         """The spec compiled (:func:`compile`)."""
-        return compile(self, facts=facts, fonts=fonts, client=client)
+        return compile(self, facts=facts, fonts=fonts, client=client, cancel=cancel)
 
     def to_json(self) -> str:
         """The spec as JSON text, as every alpha2 binding reads it."""

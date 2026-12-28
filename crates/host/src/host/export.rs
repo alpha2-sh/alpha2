@@ -36,6 +36,7 @@ use alpha2_engine::{
     AudioRenderer, EngineProject, ExportStep, ExportStepTimings, Exporter, FrameProvider,
     FramesWithText, QualityProfile,
 };
+use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_media::{CancelToken, EncodeEvent, SpeakerLayout};
 use alpha2_model::{MediaKind, Project};
 use alpha2_native::{
@@ -49,9 +50,7 @@ use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 use serde_json::{Value, json};
 
 use super::Host;
-use super::cache::{
-    CacheLookup, CacheReads, render_cache_lookup, result_cache_budget, result_cache_json,
-};
+use super::cache::{CacheLookup, CacheReads, render_cache_lookup, result_cache_json};
 use super::report::{effective_range_json, publish_json};
 use super::requests::written_path;
 
@@ -119,7 +118,7 @@ impl Host {
             0
         } else {
             (u64::from(size.width) * u64::from(size.height) * picture_bytes_per_pixel)
-                .saturating_add(result_cache_budget(
+                .saturating_add(result_cache_bytes(
                     size,
                     self.renderer.intermediate_format(),
                 ))
@@ -319,7 +318,7 @@ impl Host {
             ));
         }
         // The request scope in every source key, not a clear, keeps requests apart.
-        self.reserve_result_cache(result_cache_budget(
+        self.reserve_result_cache(result_cache_bytes(
             size,
             self.renderer.intermediate_format(),
         ));
@@ -475,8 +474,8 @@ impl Host {
             #[cfg(feature = "hwencode")]
             Ok((device, capability)) => {
                 let attempt = self
-                    .gpu_output_capability()
-                    .and_then(|_| readback_only_switches(pipeline_enabled))
+                    .gpu_encode_gate()
+                    .and_then(|()| readback_only_switches(pipeline_enabled))
                     .map_err(GpuEncodeOutcome::Unavailable)
                     .and_then(|()| {
                         let transcode = crate::yuv_transcode::yuv_transcode_plan(
@@ -500,6 +499,7 @@ impl Host {
                             output,
                             (started, gpu_probe),
                             (&device, &capability),
+                            requested_video_encoder,
                             &transcode,
                             pipeline_failure,
                             progress,
@@ -565,6 +565,7 @@ impl Host {
                     }
                     Err(GpuEncodeOutcome::Failed(error)) => return Err(error),
                     Err(GpuEncodeOutcome::EncoderRejected { reason, frame }) => {
+                        self.encode_session_refused(video_codec);
                         let pinned_gpu_only =
                             requested_video_encoder.is_some() && capability.gpu_input_only;
                         if input_policy == crate::config::VideoInputPolicy::GpuRequired
@@ -659,66 +660,58 @@ impl Host {
                 .ok()
             });
         let mut cache_reads = CacheReads::default();
-        // Only now, and only this codec's: an encoder that must be opened to prove it runs (NVENC)
-        // is opened only for an export that can use it.
-        let inventory_started = Instant::now();
+        let encoder_probe_started = Instant::now();
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Output, "encoder probe");
-        let inventory = alpha2_native::video_encoder_inventory(video_codec);
-        let encoder_probe = gpu_probe.saturating_add(inventory_started.elapsed());
-        let video_encoder = inventory
-            .usable
-            .into_iter()
-            .find(|capability| {
-                requested_video_encoder.is_none_or(|name| capability.encoder_name == name)
-            })
-            .ok_or_else(|| {
-                // A busy encoder is a refusal that ends; the rest are this machine's setup.
-                let busy = inventory
-                    .refused
-                    .iter()
-                    .filter(|refusal| {
-                        refusal.kind == alpha2_native::OpenFailureKind::Busy
-                            && requested_video_encoder.is_none_or(|name| refusal.encoder == name)
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if let Some(busy) = crate::encoder_refusal::encoders_refused_error(
-                    video_codec,
-                    (size.width, size.height),
-                    &busy,
-                    gpu_busy.as_ref(),
-                    None,
-                ) {
-                    return busy;
-                }
-                HostPipelineError::coded(
-                    "INVALID_INPUT",
-                    match requested_video_encoder {
-                        Some(name) if name == alpha2_native::OPENH264_ENCODER_NAME => {
-                            let status = alpha2_native::openh264_status();
-                            format!(
-                                "video encoder {name} is unavailable for {}: OpenH264 is {} ({}){}",
-                                video_codec.as_str(),
-                                status.as_str(),
-                                status.reason().unwrap_or_default(),
-                                status
-                                    .remedy()
-                                    .map(|remedy| format!("; {remedy}"))
-                                    .unwrap_or_default()
-                            )
-                        }
-                        Some(name) => format!(
-                            "video encoder {name} is unavailable for {}",
-                            video_codec.as_str()
-                        ),
-                        None => alpha2_native::no_video_encoder_message(
-                            video_codec,
-                            &codec_capabilities().video,
-                            Some(&gpu_output_unavailable),
-                        ),
-                    },
-                )
-            })?;
+        let first = alpha2_native::first_video_encoder(
+            video_codec,
+            requested_video_encoder,
+            alpha2_native::EncoderProof::ExportSession,
+        );
+        let encoder_probe = gpu_probe.saturating_add(encoder_probe_started.elapsed());
+        let no_encoder = |refused: &[alpha2_native::EncoderRefusal]| {
+            let busy = refused
+                .iter()
+                .filter(|refusal| refusal.kind == alpha2_native::OpenFailureKind::Busy)
+                .cloned()
+                .collect::<Vec<_>>();
+            if let Some(busy) = crate::encoder_refusal::encoders_refused_error(
+                video_codec,
+                (size.width, size.height),
+                &busy,
+                gpu_busy.as_ref(),
+                None,
+            ) {
+                return busy;
+            }
+            HostPipelineError::coded(
+                "INVALID_INPUT",
+                match requested_video_encoder {
+                    Some(name) if name == alpha2_native::OPENH264_ENCODER_NAME => {
+                        let status = alpha2_native::openh264_status();
+                        format!(
+                            "video encoder {name} is unavailable for {}: OpenH264 is {} ({}){}",
+                            video_codec.as_str(),
+                            status.as_str(),
+                            status.reason().unwrap_or_default(),
+                            status
+                                .remedy()
+                                .map(|remedy| format!("; {remedy}"))
+                                .unwrap_or_default()
+                        )
+                    }
+                    Some(name) => format!(
+                        "video encoder {name} is unavailable for {}",
+                        video_codec.as_str()
+                    ),
+                    None => alpha2_native::no_video_encoder_message(
+                        video_codec,
+                        &codec_capabilities().video,
+                        Some(&gpu_output_unavailable),
+                    ),
+                },
+            )
+        };
+        let video_encoder = first.map_err(|refused| no_encoder(&refused))?;
         let video_encoder_name = video_encoder.encoder_name.clone();
         let providers = self.export_providers(&project, size);
         let mut synchronous_frames = (!pipeline_enabled)
@@ -791,6 +784,13 @@ impl Host {
                 )
             {
                 return refused;
+            }
+            if let alpha2_media::EncodeError::EncodersRefused { refusals, .. } = &error
+                && refusals
+                    .iter()
+                    .all(|refusal| refusal.kind == alpha2_native::OpenFailureKind::Absent)
+            {
+                return no_encoder(refusals);
             }
             HostPipelineError::from_error(error)
         };

@@ -13,6 +13,7 @@ pub mod codecs;
 pub mod encode;
 pub mod encode_policy;
 pub mod encode_watch;
+pub mod ends;
 pub mod export_policy;
 pub mod panic_text;
 pub mod parameter_sets;

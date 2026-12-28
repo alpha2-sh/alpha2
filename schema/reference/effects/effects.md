@@ -414,7 +414,7 @@ Adds a soft glow around the bright parts: what each sRGB-encoded channel has abo
 | `threshold` | Threshold | `float` | 0 to 1 | 0.01 | `0.6` | normalized | yes |  | Channel value, from 0 to 1 on sRGB-encoded values, above which a channel adds to the glow; 0 makes the whole picture glow, 1 none of it. |
 | `intensity` | Intensity | `float` | 0 to 3 | 0.01 | `0.8` | normalized | yes |  | Strength of the glow added back: 0 adds nothing, higher values brighten it, clipped at white. |
 | `radius` | Radius | `float` | 0 to 0.06 | 0.001 | `0.012` | normalized | yes |  | Twice the standard deviation of the glow's blur, as a fraction of the picture's shorter side; 0 adds the bright parts unblurred. |
-| `knee` | Knee | `float` | 0 to 1 | 0.01 | `0` | normalized | yes |  | Width of brightness over which the glow fades in around `threshold`, starting half of it below; 0 is a hard threshold. |
+| `knee` | Knee | `float` | 0 to 1 | 0.01 | `0` | normalized | yes |  | Width of brightness over which the glow fades in around `threshold`, starting half of it below; 0 is a hard threshold. It counts up to twice `threshold`, so black never glows. |
 | `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Tint of the glow added back, its alpha a strength; white keeps the picture's own colors. |
 
 ## alpha2.effect.film-grain
@@ -595,7 +595,7 @@ Adds star-shaped streaks of light across the bright parts, like a star filter on
 | Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
 |---|---|---|---|---|---|---|---|---|---|
 | `threshold` | Threshold | `float` | 0 to 1 | 0.01 | `0.7` | normalized | yes |  | Channel value, from 0 to 1 on sRGB-encoded values, above which a channel throws streaks; 0 makes the whole picture streak, 1 none of it. |
-| `knee` | Knee | `float` | 0 to 1 | 0.01 | `0.1` | normalized | yes |  | Width of brightness over which the streaks fade in around `threshold`, starting half of it below; 0 is a hard threshold. |
+| `knee` | Knee | `float` | 0 to 1 | 0.01 | `0.1` | normalized | yes |  | Width of brightness over which the streaks fade in around `threshold`, starting half of it below; 0 is a hard threshold. It counts up to twice `threshold`, so black never streaks. |
 | `arms` | Arms | `enum` |  |  | `1` | enum | no | `two` (0), `four` (1), `six` (2), `eight` (3) | Number of streaks from each bright point, in opposite pairs spaced evenly around the circle. |
 | `length` | Length | `float` | 0 to 0.5 | 0.001 | `0.15` | normalized | yes |  | Twice the standard deviation of each streak's falloff, as a fraction of the picture's shorter side; 0 adds the bright parts without streaks. |
 | `angle` | Angle | `float` | -360 to 360 | 1 | `0` | degrees | yes |  | Direction of the first pair of streaks in degrees, counter-clockwise on screen from horizontal: 0 is horizontal, 45 a diagonal. |

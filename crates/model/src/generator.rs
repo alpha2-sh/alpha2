@@ -227,7 +227,7 @@ impl<'de> Deserialize<'de> for Paint {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         // Only the presence of a tag tells the two forms apart.
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let value = crate::bounded::unique_value(deserializer)?;
         if value.get("type").is_some() {
             Self::deserialize(value).map_err(D::Error::custom)
         } else {
@@ -270,6 +270,22 @@ pub enum Spread {
 }
 
 impl Generator {
+    /// Whether this is a fill whose paint is opaque everywhere, which covers the whole frame.
+    #[must_use]
+    pub fn is_opaque_fill(&self) -> bool {
+        let Self::Fill { paint } = self else {
+            return false;
+        };
+        match paint {
+            Paint::Solid { color } => color.alpha >= 1.0,
+            Paint::LinearGradient { stops, .. }
+            | Paint::RadialGradient { stops, .. }
+            | Paint::ConicGradient { stops, .. } => {
+                stops.iter().all(|stop| stop.color.alpha >= 1.0)
+            }
+        }
+    }
+
     /// The names of the generator node inputs a layout's image boxes show.
     #[must_use]
     pub fn image_inputs(&self) -> std::collections::BTreeSet<&str> {

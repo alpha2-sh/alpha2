@@ -9,6 +9,8 @@ use alpha2_gpu::lossy::LossSwitch;
 struct Devices {
     enabled: bool,
     lose_next_after: Option<u64>,
+    refused_opens: usize,
+    losses: usize,
     switches: Vec<LossSwitch>,
 }
 
@@ -33,6 +35,27 @@ impl LossyDevices {
         let mut devices = self.lock();
         devices.enabled = true;
         devices.lose_next_after = Some(submissions);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn refuse_opens(&self, count: usize) {
+        self.lock().refused_opens = count;
+    }
+
+    pub(crate) fn refuses_open(&self) -> bool {
+        let mut devices = self.lock();
+        let refuses = devices.refused_opens > 0;
+        devices.refused_opens = devices.refused_opens.saturating_sub(1);
+        refuses
+    }
+
+    pub(crate) fn saw_loss(&self) {
+        self.lock().losses += 1;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn losses(&self) -> usize {
+        self.lock().losses
     }
 
     pub(crate) fn opened(&self, switch: LossSwitch) {

@@ -192,6 +192,7 @@ impl EffectRequest {
                 })
                 .collect(),
             wgsl_body: self.wgsl_body,
+            time_scale: None,
             tier_min: match self.tier_min {
                 TierRequest::A => CapabilityTier::TierA,
                 TierRequest::B => CapabilityTier::TierB,

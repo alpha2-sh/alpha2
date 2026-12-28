@@ -21,6 +21,8 @@ mod config;
 mod cpu_frames;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod d3d12va_probe;
+#[cfg(any(test, all(target_os = "windows", feature = "hwencode")))]
+mod d3d12va_store;
 mod decode;
 mod diagnose_request;
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
@@ -28,6 +30,7 @@ mod dx12_adapters;
 mod encode;
 mod encoder_refusal;
 mod error;
+mod evidence;
 mod export_decode;
 mod extract_request;
 mod failure;
@@ -573,8 +576,23 @@ pub(crate) fn create_host_on(
     renderer: crate::config::RendererPolicy,
     adapter_policy: &crate::adapter_choice::AdapterPolicy,
 ) -> Result<Host, HostError> {
+    create_host_that_encodes(
+        policy,
+        renderer,
+        adapter_policy,
+        &crate::adapter_choice::ENCODE_CODECS,
+    )
+}
+
+pub(crate) fn create_host_that_encodes(
+    policy: VideoDecodePolicy,
+    renderer: crate::config::RendererPolicy,
+    adapter_policy: &crate::adapter_choice::AdapterPolicy,
+    tested_codecs: &[alpha2_native::NativeVideoCodec],
+) -> Result<Host, HostError> {
     use crate::config::RendererPolicy;
-    let create_gpu_host = |policy| create_gpu_host_with_adapter(policy, adapter_policy, renderer);
+    let create_gpu_host =
+        |policy| create_gpu_host_with_adapter(policy, adapter_policy, renderer, tested_codecs);
     match renderer {
         RendererPolicy::Gpu => match create_gpu_host(policy)? {
             GpuHostStart::Started(host) => Ok(*host),
@@ -808,6 +826,14 @@ fn create_gpu_host_with_adapter(
     policy: VideoDecodePolicy,
     adapter_policy: &crate::adapter_choice::AdapterPolicy,
     renderer_policy: crate::config::RendererPolicy,
+    #[cfg_attr(
+        not(all(target_os = "windows", feature = "hwdevice")),
+        expect(
+            unused_variables,
+            reason = "only a DX12 host tests encoders at its start"
+        )
+    )]
+    tested_codecs: &[alpha2_native::NativeVideoCodec],
 ) -> Result<GpuHostStart, HostError> {
     // Without hardware decode, `hardware-required` would decode every frame in software under the
     // mode's name.
@@ -940,7 +966,7 @@ fn create_gpu_host_with_adapter(
         d3d12_devices(policy, dx12_unavailable, &mut dx12)?;
     // Started now, so the children open their devices while this host makes its renderer.
     #[cfg(all(target_os = "windows", feature = "hwencode"))]
-    let test_encodes = start_test_encodes(shared_d3d12.as_ref(), encode_on_gpu);
+    start_test_encodes(shared_d3d12.as_ref(), encode_on_gpu, tested_codecs);
     // This binary owns its stderr, so it prints device events itself and keeps the latest for a
     // failure report.
     let gpu_log = std::sync::Arc::new(alpha2_gpu::GpuDiagnosticLog::default());
@@ -1044,12 +1070,8 @@ fn create_gpu_host_with_adapter(
     host.device_mut().encode_adapters =
         crate::adapter_choice::EncodeAdapterNotes::new(no_encode_device, Some(&report));
     host.device_mut().adapter_choice = Some(report);
-    #[cfg(all(target_os = "windows", feature = "hwencode"))]
-    if let Some(test_encodes) = test_encodes {
-        test_encodes.finish();
-    }
     #[cfg(all(target_os = "windows", feature = "hwdevice"))]
-    report_dx12_encode(&host, encode_on_gpu);
+    report_dx12_encode(&host, encode_on_gpu, tested_codecs);
     report_adapter_choice(&host);
     host.device_mut().gpu_log = gpu_log;
     if let Err(reason) = crate::host::hold_host_binary() {
@@ -1198,49 +1220,87 @@ fn d3d12_devices(
     Ok((shared, decode_unavailable, no_encode_device))
 }
 
-/// Runs in child processes in parallel; what an export is offered, and every later question, is
-/// answered from them.
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 fn start_test_encodes(
     shared: Option<&alpha2_native_gpu::SharedD3D12Context>,
     encode_on_gpu: bool,
-) -> Option<crate::d3d12va_probe::Prewarm> {
-    let shared = shared.filter(|_| encode_on_gpu)?;
+    codecs: &[alpha2_native::NativeVideoCodec],
+) {
+    let Some(shared) = shared.filter(|_| encode_on_gpu) else {
+        return;
+    };
     #[cfg(test)]
     if crate::d3d12va_probe::injected() {
         crate::d3d12va_probe::prewarm_injected(
             &shared.gpu().capabilities().adapter_name,
             shared.adapter().map_or(0, |identity| identity.luid),
         );
-        return None;
+        return;
     }
-    let codecs: Vec<_> = crate::adapter_choice::ENCODE_CODECS
-        .into_iter()
+    let codecs: Vec<_> = codecs
+        .iter()
+        .copied()
         .filter(|codec| crate::d3d12va_probe::device_encodes(shared, *codec).is_ok())
         .collect();
-    Some(crate::d3d12va_probe::start_prewarm(
+    crate::d3d12va_probe::start_prewarm(
         shared,
         &codecs,
         crate::config::configured_gpu_wait_timeout(),
-    ))
+    );
 }
 
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 #[cfg_attr(not(feature = "hwencode"), allow(unused_variables))]
-fn report_dx12_encode(host: &Host, encode_on_gpu: bool) {
+fn report_dx12_encode(
+    host: &Host,
+    encode_on_gpu: bool,
+    codecs: &[alpha2_native::NativeVideoCodec],
+) {
+    let report = |encode: &str| alpha2_os::diagnostic!("alpha2-host GPU encode: {encode}");
     #[cfg(feature = "hwencode")]
-    let encode = if encode_on_gpu {
-        gpu_encode_diagnostic(
-            &host.renderer.adapter().name,
-            &host.gpu_output_codecs(),
-            host.gpu_output_capability().err(),
-        )
-    } else {
-        "off (ALPHA2_GPU_ENCODE is off)".to_owned()
-    };
+    {
+        if !encode_on_gpu {
+            return report("off (ALPHA2_GPU_ENCODE is off)");
+        }
+        if codecs.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        if crate::d3d12va_probe::injected() {
+            return;
+        }
+        let adapter = host.renderer.adapter().name;
+        let Some(device) = host.hardware_encode_device() else {
+            return report(&gpu_encode_diagnostic(
+                &adapter,
+                &[],
+                host.gpu_output_capability().err(),
+            ));
+        };
+        let codecs = codecs.to_vec();
+        let notes = host.encode_adapters.clone();
+        let _ = std::thread::Builder::new()
+            .name("alpha2 encoder report".to_owned())
+            .spawn(move || {
+                let (capabilities, refusals): (Vec<_>, Vec<_>) = codecs
+                    .into_iter()
+                    .map(|codec| {
+                        device
+                            .capability(codec)
+                            .map_err(|reason| notes.explain(codec, reason))
+                    })
+                    .partition(Result::is_ok);
+                let capabilities: Vec<_> = capabilities.into_iter().flatten().collect();
+                let refusals: Vec<_> = refusals.into_iter().filter_map(Result::err).collect();
+                report(&gpu_encode_diagnostic(
+                    &adapter,
+                    &capabilities,
+                    Some(refusals.join("; ")),
+                ));
+            });
+    }
     #[cfg(not(feature = "hwencode"))]
-    let encode = "unavailable: this host was built without hardware encode".to_owned();
-    alpha2_os::diagnostic!("alpha2-host GPU encode: {encode}");
+    report("unavailable: this host was built without hardware encode");
 }
 
 fn report_adapter_choice(host: &Host) {

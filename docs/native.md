@@ -72,11 +72,11 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
   alpha2-host export --project project.json --asset image-1=image.png --out tutorial.mp4
   ```
 
-- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Takes `--project`, `--asset`, `--proxy`, `--frames`, `--resource`, `--video-decode`, `--purpose` and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)) plus the media policy flags. Each command refuses the other's flags with `INVALID_INPUT` (`export` does not take `--purpose`; `conform` takes none of the output, encode or render flags).
+- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Takes `--project`, `--asset`, `--proxy`, `--frames`, `--video-decode`, `--purpose` and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)) plus the media policy flags. Each command refuses the other's flags with `INVALID_INPUT` (`export` does not take `--purpose`; `conform` takes none of the output, encode or render flags).
 - `alpha2-host probe-gpu-encode [<width> [<height>]]`: diagnostic checking whether the GPU-resident encode path opens and encodes a test frame (default `1920x1080`; tests every adapter on Windows).
 - `alpha2-host serve`: runs the length-prefixed stdio [host protocol](host-protocol.md). On Linux with glibc, caps the allocator at 2 arenas unless `MALLOC_ARENA_MAX` is set. The CPU renderer reuses frame buffers within a request and frees them when the request ends.
 
-Project (`--project`), effects (`--effects`), and `.cube` LUT files are read as UTF-8 (with or without BOM) or UTF-16 with BOM (such as Windows PowerShell 5.1 `Out-File`). Legacy code-page files fail with `INVALID_INPUT` naming the file and first non-UTF-8 byte; unreadable files fail with `IO_ERROR`. `python -m alpha2` and the editor apply the same rule to project and caption files.
+Project (`--project`), effects (`--effects`), and `.cube` LUT files are read as UTF-8 (with or without BOM) or UTF-16 with BOM (such as Windows PowerShell 5.1 `Out-File`). Legacy code-page files fail with `INVALID_INPUT` naming the file and first non-UTF-8 byte; unreadable files fail with `IO_ERROR`. `python -m alpha2`, its MCP server, `alpha2-node diagnose` and the editor apply the same rule to the JSON and caption files they read.
 
 ### `export` flags
 
@@ -94,11 +94,13 @@ Project (`--project`), effects (`--effects`), and `.cube` LUT files are read as 
 | `--video-quantizer <n>` | `videoQuality.quantizer` (paired with a bitrate in `--video-quality`) |
 | `--video-encoder <name>` | `videoEncoder` |
 | `--audio-quality <level\|bps>` | `audioQuality` |
+| `--include-audio` | `includeAudio: true` (the default) |
 | `--no-audio` | `includeAudio: false` |
 | `--no-video` | `includeVideo: false`; writes mix only without opening a GPU/renderer (`.mp4`/`.m4a` with `M4A` major brand, `.mov`, `.mkv`, `.webm`, or `.wav` in 32-bit float PCM or `--audio-codec pcm-s24`/`pcm-s16` rounded half-to-even, clipped, not dithered) |
 | `--stem track:<id>[:pre]=<path>` / `--stem bus:<id>[:pre]=<path>` | `stems` (up to 32); writes a track or bus signal over the same range before the master (no master effects, loudness, or limiter); `:pre` taps before fader and pan |
 | `--proxy <source-id>=<path>` | `proxies` |
 | `--frames <source-id>=<path>,...` | `frames` (empty path for a gap) |
+| `--resource <source-id> <locator> <path\|https-url>` | `resources` entry: the file or `https:` URL that stands for `locator` in the source |
 | `--media <original\|proxies>` | `media` |
 | `--font <path>` | `fonts` |
 | `--effects <path>` | `effects` |
@@ -221,7 +223,7 @@ Sources open only supported containers and decode only through a fixed FFmpeg de
 
 ### Remote media
 
-`alpha2-host serve`, `export`, and `conform` read `https:` URLs in `assets` and `resources` (`--asset`, `--resource`) by byte range when allowed by `--media-origins https://host[:port],...` (default `none`). `--media-private-addresses allow` permits non-global addresses (refused by default). Servers must serve `206` ranges with a numeric total and a strong `ETag` or `Last-Modified` (version changes fail with `MEDIA_CHANGED`). Signed URL queries are sent and redacted from messages. `@alpha2-sh/node` (`remoteMedia: { origins, privateAddresses }`) and Python (`remote_media={"origins": [...], "private_addresses": ...}`) pass these flags. See [Host protocol: Remote media](host-protocol.md#remote-media) and [Security: SSRF and private-address rules](security.md#ssrf-and-private-address-rules).
+`alpha2-host serve`, `export`, and `conform` read `https:` URLs in `assets` (`--asset`) by byte range, and `serve` and `export` also in `resources` (`--resource`), when allowed by `--media-origins https://host[:port],...` (default `none`). `--media-private-addresses allow` permits non-global addresses (refused by default). Servers must serve `206` ranges with a numeric total and a strong `ETag` or `Last-Modified` (version changes fail with `MEDIA_CHANGED`). Signed URL queries are sent and redacted from messages. `@alpha2-sh/node` (`remoteMedia: { origins, privateAddresses }`) and Python (`remote_media={"origins": [...], "private_addresses": ...}`) pass these flags. See [Host protocol: Remote media](host-protocol.md#remote-media), [Media facts: Remote files](media-facts.md#remote-files) and [Security: SSRF and private-address rules](security.md#ssrf-and-private-address-rules).
 
 ### Decoder sessions
 
@@ -230,6 +232,7 @@ An export keeps one open video decoder session per simultaneously read video str
 - Sessions are bounded by `memory.decoderSessionBytes` (else `ALPHA2_DECODER_SESSION_BYTES`, else 4 GiB scaled to machine/container memory and `memory.scale`) divided by the largest video's estimated session size (one decoded picture in native format, 10-bit weighted 2x over 8-bit, times `2 * threads + 4`). Oversized sessions reduce decoder threads down to 1.
 - When a clip stops reading a video that a later or concurrent clip still reads, its session stays open, idle, and the next clip of that video takes it over instead of opening the file again: it decodes on from where the earlier clip stopped when the cut moves at most 2 s forward, and seeks the same session otherwise (identical output). An idle session counts toward the session limit and is the first to close when a slot is needed.
 - Sessions close once the timeline no longer reads that video. When concurrent reads exceed the session limit, the session needed furthest in the future is closed and reopened from its preceding keyframe when needed again (identical output, slower decode).
+- A clip hidden for a frame is not read, uploaded or drawn: one at zero opacity or scale, and any clip, transition or caption under a clip that covers the canvas. A clip covers when it shows its source plainly (full opacity, no transform, blend mode, mask, matte, composition, correction, motion blur or frame mixing, and not in a transition) and is a generated opaque fill, or an image or video without alpha whose displayed shape is the canvas's. The host reads alpha and shape from the header of the file it decodes, so a stream that changes its shape midway counts by its first. A hidden clip may still hold a session, which the limit counts from the timeline.
 - Results report `performance.decoderSessions`, `decoderSessionLimit` (`workload`, `memory`, `override`, or `cap`), `decoderSessionPeak`, `decoderSessionReopens`, `decoderHandovers` (sessions a clip took over from an earlier clip of the same video; a seek on a taken-over session still counts in `decodeSeeks`), and (when rotation occurred) `decoderSessionsShort` in `decodeDiagnostics`.
 
 ### Encoders
@@ -238,9 +241,9 @@ The bundled LGPL FFmpeg runtime includes CPU encoders `libvpx-vp9` (VP9), `libsv
 
 Because the runtime is LGPL, it ships no built-in software H.264 encoder. H.264 and HEVC come from:
 
-- **Linux**: Vulkan Video (`h264_vulkan`, `hevc_vulkan`, GPU-resident only) and NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc` on NVIDIA GPUs with an encoder, driver >= 530.41.03, verified by a test encode at probe time so encoderless GPUs like A100/H100 or containers without `video` capability fail cleanly).
+- **Linux**: Vulkan Video (`h264_vulkan`, `hevc_vulkan`, GPU-resident only) and NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc` on NVIDIA GPUs with an encoder, driver >= 530.41.03). `capabilities` verifies NVENC by a test encode; an export's own encoder session verifies it, so an encoderless GPU (A100/H100) or a container without the `video` capability gives way to the next encoder.
 - **macOS**: VideoToolbox hardware encoder.
-- **Windows**: Media Foundation `h264_mf` (software transform unless `ALPHA2_VIDEO_ENCODER_HYBRID=hardware`), D3D12 Video (GPU-resident), and NVENC (driver >= 531.61).
+- **Windows**: Media Foundation `h264_mf` (software transform unless `ALPHA2_VIDEO_ENCODER_HYBRID=hardware`), D3D12 Video (GPU-resident), and NVENC (driver >= 531.61). D3D12 encoders are tested with one frame in a child process when a host starts; a successful test is stored in `<cache>/d3d12va-test-encodes/` of [the host cache](#the-host-cache) for that adapter, driver, Windows, FFmpeg and host version and reused by later hosts. A refusal is not stored, and a host that dies in its first session on a stored answer makes the next one test again. The folder can be deleted at any time.
 - **All platforms**: OpenH264 when installed (below).
 
 Selection order: hardware encoders, then `libx264` (source builds linked against system FFmpeg), then OpenH264. If no encoder accepts the frames, export fails with `INVALID_INPUT` explaining why and listing remedies (also reported upfront in `capabilities.encode.h264`: `available`, `gpu-only`, or `unavailable` with `reason` and `remedy`). Pinning a GPU-only encoder (`--video-encoder h264_vulkan` or `h264_d3d12va`) without its shared device fails with `GPU_OUTPUT_UNAVAILABLE`.

@@ -147,14 +147,7 @@ impl Painting {
 
     fn reach_of_each_command_and_of_closing_what_is_left_open(&self, place: &Place) -> Vec<Reach> {
         let whole = Window::whole(place.width, place.height);
-        let over_the_box = self.commands.len().saturating_mul(whole.area()) <= WHOLE_BOX_PIXELS;
-        let window = |shape: Shape| {
-            if over_the_box {
-                whole
-            } else {
-                self.window(shape, place)
-            }
-        };
+        let window = |shape: Shape| self.window(shape, place);
         let mut clips = Vec::<Window>::new();
         let mut layers = vec![(Window::default(), CompositeMode::SourceOver)];
         let mut reaches = Vec::with_capacity(self.commands.len());
@@ -540,8 +533,6 @@ struct Recorder<'f, 'a> {
 const MAX_PAINT_COMMANDS: usize = 4_096;
 
 const MAX_PAINT_SEGMENTS: usize = 4 * MAX_GLYPH_SEGMENTS;
-
-const WHOLE_BOX_PIXELS: usize = 1 << 18;
 
 /// Most layers a painting may nest; each takes 16 bytes per pixel of the glyph box.
 const MAX_PAINT_LAYERS: usize = 8;

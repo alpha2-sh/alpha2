@@ -13,7 +13,7 @@ use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 
 use crate::convert::adapter_error;
-use crate::decode::{open_input, probe_context};
+use crate::decode::{open_input, probe_context, read_failure};
 
 /// Result of a bounded Vulkan hardware decode and surface probe.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -77,7 +77,7 @@ pub fn probe_vulkan_decode(
     }
     let source = source.into();
     let mut input = open_input(&source)?;
-    let selected = probe_context(&input, &source)?
+    let selected = probe_context(&input, &source)
         .selected_video
         .ok_or_else(|| DecodeError::Unsupported("source has no video stream".into()))?;
     input.discard_all_but(selected);
@@ -258,7 +258,10 @@ fn decode_next_raw(
         }
         let Some(packet) = input
             .read_packet()
-            .map_err(|error| crate::decode::demux_error(input, error))?
+            .map_err(|error| match input.take_read_error() {
+                Some(failure) => read_failure(&failure),
+                None => adapter_error(error),
+            })?
         else {
             *demux_eof = true;
             continue;

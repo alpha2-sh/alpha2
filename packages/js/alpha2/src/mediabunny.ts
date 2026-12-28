@@ -12,6 +12,7 @@ export type {
   AudioResamplerBinding,
   MediabunnyInput,
 } from "./mediabunny/shared.js";
+export { defaultAudioTrack, defaultVideoTrack } from "./mediabunny/shared.js";
 export {
   MediabunnyVideoDecoder,
   type MediabunnyVideoDecoderOptions,

@@ -99,16 +99,7 @@ fn paths(files: &HashMap<String, String>) -> HashMap<String, PathBuf> {
         .collect()
 }
 
-pub(crate) fn render_each(
-    request: &StillsRequest,
-    (gate, cancel): (&PauseGate, &CancelToken),
-    (kept_slot, config, fonts): (&KeptSlot, &EngineConfig, &[LoadedFont]),
-    (video, preference): (Option<Arc<dyn VideoBackends>>, DecodePreference),
-    budget: &FrameBudget,
-    times: impl IntoIterator<Item = (usize, i64)>,
-    mut sink: impl FnMut(usize, Frame, &dyn Fn() -> bool) -> Result<Put<Frame>, Alpha2Error>,
-) -> Result<Drawn, Alpha2Error> {
-    let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
+fn projects(request: &StillsRequest) -> Result<(Project, EngineProject), Alpha2Error> {
     let mut project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     if let Some(size) = request.size {
@@ -124,6 +115,20 @@ pub(crate) fn render_each(
     )?;
     let snapshot = EngineProject::new(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    Ok((project, snapshot))
+}
+
+pub(crate) fn render_each(
+    request: &StillsRequest,
+    (gate, cancel): (&PauseGate, &CancelToken),
+    (kept_slot, config, fonts): (&KeptSlot, &EngineConfig, &[LoadedFont]),
+    (video, preference): (Option<Arc<dyn VideoBackends>>, DecodePreference),
+    budget: &FrameBudget,
+    times: impl IntoIterator<Item = (usize, i64)>,
+    mut sink: impl FnMut(usize, Frame, &dyn Fn() -> bool) -> Result<Put<Frame>, Alpha2Error>,
+) -> Result<Drawn, Alpha2Error> {
+    let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
+    let (project, mut snapshot) = projects(request)?;
     let settings = &project.settings;
     let size = QualityProfile::export()
         .render_size(settings)
@@ -131,14 +136,24 @@ pub(crate) fn render_each(
     let color = alpha2_engine::color_policy(&settings.color);
     let assets = paths(&request.assets);
     let effect_assets = paths(&request.effect_assets);
+    let kept_peak = snapshot.timeline_range().map_or(0, |range| {
+        alpha2_host_pipeline::cursor::visual_decode_reads(&project, range).kept_peak
+    });
     let mut pending = times.into_iter();
     let mut retry = None;
     let mut undelivered = None;
     let mut step = 0u64;
     let mut opened_in = None;
+    let mut opaque = crate::covers::OpaqueFiles::default();
+    let mut replaced_device = false;
     loop {
         let drawn = kept_slot.with((gate, cancel), config, |kept| {
-            kept.prepare((&project, &snapshot), &effect_assets, effects.clone())?;
+            let prepared = kept.prepare((&project, &snapshot), &effect_assets, effects.clone());
+            if prepared.is_err() && !replaced_device && kept.lost() {
+                replaced_device = true;
+                return Ok(None);
+            }
+            prepared?;
             if opened_in.is_none() {
                 opened_in = kept.opened_for_this_job();
             }
@@ -150,6 +165,7 @@ pub(crate) fn render_each(
                 (size.width, size.height),
                 PROVIDER_SOURCE_BYTES,
             ));
+            providers.share_budget(kept_peak);
             let gpu_frames = drawing.gpu_frames();
             let video = gpu_frames.map_or_else(
                 || video.clone(),
@@ -170,6 +186,7 @@ pub(crate) fn render_each(
                     retry = Some((key, time));
                     return Ok(None);
                 }
+                opaque.state_at(time, &mut snapshot, &assets, cancel);
                 let frame = frame_at(
                     (&snapshot, request.alpha),
                     drawing,
@@ -182,6 +199,11 @@ pub(crate) fn render_each(
                 cache.unpin();
                 if frame.is_err() && cancel.is_cancelled() {
                     return Err(Alpha2Error::Aborted);
+                }
+                if frame.is_err() && !replaced_device && kept.lost() {
+                    replaced_device = true;
+                    retry = Some((key, time));
+                    return Ok(None);
                 }
                 let gives_way = || gate.is_paused() || kept_slot.is_wanted();
                 if let Put::Back(frame) = sink(key, frame, &gives_way)? {
@@ -232,6 +254,7 @@ fn frame_at(
         .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
     let needs = needs.first().map_or(&[][..], |frame| &frame.needs[..]);
     cache.follow(budget, sources.held_bytes());
+    drawing.as_export().keep_pictures(budget, size);
     cache
         .fill(
             drawing.as_export(),

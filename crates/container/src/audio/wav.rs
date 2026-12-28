@@ -22,7 +22,6 @@ struct Format {
     tag: u16,
     channels: u16,
     sample_rate: u32,
-    byte_rate: u32,
     block_align: u16,
     bits: u16,
     mask: Option<u32>,
@@ -47,7 +46,6 @@ fn parse_format(body: &[u8]) -> Result<Format, DemuxError> {
         tag: le16(body, 0),
         channels: le16(body, 2),
         sample_rate: le32(body, 4),
-        byte_rate: le32(body, 8),
         block_align: le16(body, 12),
         bits: if body.len() >= 16 { le16(body, 14) } else { 8 },
         mask: None,
@@ -83,8 +81,6 @@ fn parse_format(body: &[u8]) -> Result<Format, DemuxError> {
 #[derive(Clone, Copy)]
 struct Data {
     start: u64,
-    /// The declared size; 0 when unknown.
-    size: u64,
     end: u64,
 }
 
@@ -118,14 +114,12 @@ fn chunks(input: &mut Input) -> Result<(Format, Data), DemuxError> {
             if size == 0 || size == 0xffff_ffff {
                 data = Some(Data {
                     start: body,
-                    size: 0,
                     end: u64::MAX,
                 });
                 break;
             }
             data = Some(Data {
                 start: body,
-                size,
                 end: next,
             });
         }
@@ -185,18 +179,8 @@ pub(super) fn open(mut input: Input) -> Result<Box<dyn ContainerReader>, DemuxEr
         )));
     }
     let len = input.len();
-    let duration = if data.size > 0 && data.end <= len {
-        Some(i64::try_from(data.size).unwrap_or(i64::MAX) / align)
-    } else if format.byte_rate > 0 {
-        let size = i64::try_from(len.saturating_sub(data.start)).unwrap_or(i64::MAX);
-        Some(super::rescale(
-            size,
-            8 * rate,
-            i64::from(format.byte_rate) * 8,
-        ))
-    } else {
-        None
-    };
+    let stored = data.end.min(len).saturating_sub(data.start);
+    let duration = i64::try_from(stored).unwrap_or(i64::MAX) / align;
     let audio = AudioTrack {
         codec: AudioCodec::Pcm(PcmFormat {
             bits: u16::try_from(container * 8).unwrap_or(u16::MAX),
@@ -226,7 +210,7 @@ pub(super) fn open(mut input: Input) -> Result<Box<dyn ContainerReader>, DemuxEr
     };
     let facts = Facts {
         timescale: format.sample_rate,
-        duration,
+        duration: Some(duration),
         language: None,
         title: None,
         audio,
@@ -324,5 +308,25 @@ impl Framer for WavFramer {
                 pts,
             },
         )))
+    }
+
+    fn resume_near(
+        &mut self,
+        input: &mut Input,
+        from: u64,
+    ) -> Result<Option<WavState>, DemuxError> {
+        let end = self.first.end.min(input.len());
+        if from >= end {
+            return Ok(None);
+        }
+        let index = from.saturating_sub(self.first.start) / self.packet;
+        let full = i64::try_from(self.packet).unwrap_or(i64::MAX) * 8 / self.frame_bits;
+        Ok(Some(WavState {
+            pos: self.first.start + index * self.packet,
+            end: self.first.end,
+            pts: i64::try_from(index)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(full),
+        }))
     }
 }

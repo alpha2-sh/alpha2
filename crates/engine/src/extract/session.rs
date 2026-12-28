@@ -49,8 +49,8 @@ pub enum Need {
     SourceAudio {
         /// The source.
         source: SourceId,
-        /// Its audio stream ordinal.
-        stream: u32,
+        /// Its audio stream ordinal, the default track when absent.
+        stream: Option<u32>,
         /// The first frame, in samples at `rate` from source time zero.
         start_sample: i64,
         /// How many frames.
@@ -519,7 +519,7 @@ enum Input {
     },
     SourceAudio {
         source: SourceId,
-        stream: u32,
+        stream: Option<u32>,
         rate: u32,
         channels: AudioChannels,
         block: u32,
@@ -890,7 +890,7 @@ impl InputStepper {
                     }
                     Input::SourceAudio {
                         source,
-                        stream: read.stream.unwrap_or(0),
+                        stream: read.stream,
                         rate,
                         channels: layout,
                         block: *block_frames,

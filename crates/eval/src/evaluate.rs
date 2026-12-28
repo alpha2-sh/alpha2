@@ -4,6 +4,7 @@ use crate::{
 };
 use alpha2_model::{Project, TrackKind};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
+use std::collections::{HashMap, HashSet};
 
 /// Evaluates visual and audio clip descriptions at one timeline timestamp.
 ///
@@ -36,7 +37,7 @@ pub fn evaluate<'a>(
         .filter(|entry| entry.track_kind == TrackKind::Audio)
         .count();
     // A caption lies over the clips of the tracks before it.
-    let captions = index
+    let mut captions = index
         .captions
         .iter()
         .filter_map(|track| {
@@ -91,6 +92,14 @@ pub fn evaluate<'a>(
             progress,
         }
     }));
+    let shutter = crate::FrameShutter::new(project.settings.shutter, frame_rate);
+    Visibility {
+        shutter: &shutter,
+        time,
+        canvas: (project.settings.width, project.settings.height),
+        opaque_sources: &index.opaque_sources,
+    }
+    .mark(&mut visual, &mut transitions, &mut captions);
     Ok(FrameDesc {
         time,
         background: Some(project.settings.background),
@@ -100,11 +109,105 @@ pub fn evaluate<'a>(
         audio,
         transitions,
         captions,
-        shutter: Some(crate::FrameShutter::new(
-            project.settings.shutter,
-            project.settings.frame_rate,
-        )),
+        shutter: Some(shutter),
     })
+}
+
+struct Visibility<'a> {
+    shutter: &'a crate::FrameShutter,
+    time: MediaTime,
+    canvas: (u32, u32),
+    opaque_sources: &'a HashMap<alpha2_media::SourceId, crate::OpaqueSource>,
+}
+
+impl Visibility<'_> {
+    fn is_visible(&self, clip: &ActiveClip<'_>) -> bool {
+        let aspect = f64::from(self.canvas.0) / f64::from(self.canvas.1.max(1));
+        clip.visual.is_some_and(|visual| visual.is_visible())
+            || clip.motion.is_some_and(|properties| {
+                crate::shutter::is_visible_at_any_sample(
+                    properties,
+                    self.shutter,
+                    self.time,
+                    aspect,
+                    &clip.data,
+                )
+            })
+    }
+
+    fn covers(&self, clip: &ActiveClip<'_>) -> bool {
+        let identity = |visual: crate::EvaluatedVisual| {
+            visual
+                == crate::EvaluatedVisual {
+                    position: alpha2_model::Vec2::new(0.5, 0.5),
+                    anchor: alpha2_model::Vec2::new(0.5, 0.5),
+                    scale: alpha2_model::Vec2::new(1.0, 1.0),
+                    rotation_degrees: 0.0,
+                    opacity: 1.0,
+                }
+        };
+        clip.visual.is_some_and(identity)
+            && clip.motion.is_none()
+            && clip.composition.is_none()
+            && clip.correction.is_none()
+            && clip.matte.is_none()
+            && clip.masks.is_empty()
+            && clip.blend_mode == alpha2_model::ClipBlendMode::Normal
+            && clip.frame_interpolation.is_hold()
+            && (clip
+                .generator
+                .is_some_and(alpha2_model::Generator::is_opaque_fill)
+                || clip.has_host_picture()
+                    && self
+                        .opaque_sources
+                        .get(clip.source_id)
+                        .is_some_and(|source| source.fills(self.canvas)))
+    }
+
+    fn mark(
+        &self,
+        visual: &mut [ActiveClip<'_>],
+        transitions: &mut Vec<ActiveTransition<'_>>,
+        captions: &mut Vec<ActiveCaption<'_>>,
+    ) {
+        let mixed = transitions
+            .iter()
+            .flat_map(|transition| [transition.from_clip, transition.to_clip])
+            .collect::<HashSet<_>>();
+        let cover = visual
+            .iter()
+            .rposition(|clip| !clip.is_matte && !mixed.contains(clip.clip_id) && self.covers(clip));
+        let hidden = cover.unwrap_or(0);
+        let mut mattes = HashMap::new();
+        let mut named = Vec::new();
+        for (position, clip) in visual.iter_mut().enumerate() {
+            if clip.is_matte {
+                mattes.insert(clip.clip_id, position);
+                continue;
+            }
+            clip.drawn =
+                position >= hidden && (mixed.contains(clip.clip_id) || self.is_visible(clip));
+            named.extend(clip.matte.filter(|_| clip.drawn).map(|matte| &matte.source));
+        }
+        while let Some(matte) = named.pop() {
+            let Some(position) = mattes.remove(matte) else {
+                continue;
+            };
+            visual[position].drawn = true;
+            named.extend(visual[position].matte.map(|matte| &matte.source));
+        }
+        if let Some(cover) = cover {
+            let under = visual[..cover]
+                .iter()
+                .filter(|clip| !clip.drawn)
+                .map(|clip| clip.clip_id)
+                .collect::<HashSet<_>>();
+            transitions.retain(|transition| {
+                !(under.contains(transition.from_clip) && under.contains(transition.to_clip))
+            });
+            captions.retain(|caption| caption.layers_below > cover);
+        }
+    }
 }
 
 fn active_clip<'a>(
@@ -140,6 +243,7 @@ fn active_clip<'a>(
         masks: &entry.masks,
         matte: entry.matte.as_ref(),
         is_matte: entry.is_matte,
+        drawn: false,
         adjustment: entry.adjustment,
         generator: entry.generator.as_deref(),
         plan: entry.plan.as_deref(),
@@ -242,8 +346,8 @@ fn centred_progress(range: TimeRange, frame_rate: FrameRate, time: MediaTime) ->
 /// sources and audio clips need no frames. A visual clip needs its own source only when it draws
 /// it ([`ActiveClip::needs_source`]) plus every source its composition reads, and its own source
 /// once more per step that draws the clip at another time inside the clip
-/// ([`ActiveComposition::shifted_clips`]), each with the step as its reader. A matte clip needs
-/// frames only while an active clip names it ([`FrameDesc::draws`]).
+/// ([`ActiveComposition::shifted_clips`]), each with the step as its reader. A clip that is not
+/// drawn ([`ActiveClip::drawn`]) needs none.
 ///
 /// # Errors
 ///
@@ -255,7 +359,7 @@ pub fn frame_needs(
 ) -> Result<Vec<FrameNeed>, EvalError> {
     let frame = evaluate(project, index, time)?;
     let mut needs = Needs::default();
-    for item in frame.visual.iter().filter(|item| frame.draws(item)) {
+    for item in frame.visual.iter().filter(|item| item.drawn) {
         let mixes = !item.frame_interpolation.is_hold();
         if item.needs_source() {
             needs.ask(
@@ -323,7 +427,7 @@ struct Needs<'a> {
     list: Vec<FrameNeed>,
     /// Positions in `list` of the needs past the first [`SCANNED_NEEDS`], borrowing IDs so
     /// lookups clone nothing.
-    hashed: std::collections::HashMap<(&'a alpha2_media::SourceId, MediaTime), usize>,
+    hashed: HashMap<(&'a alpha2_media::SourceId, MediaTime), usize>,
 }
 
 impl<'a> Needs<'a> {

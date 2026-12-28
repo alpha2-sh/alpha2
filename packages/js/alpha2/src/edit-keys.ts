@@ -7,6 +7,7 @@ import {
   materializedKeys,
   type KeyedNumber,
 } from "./curve-keys.js";
+import { isRemoved, rangeAfter, shiftOf, type Removal } from "./edit-ranges.js";
 import { shortestFloat32 } from "./float32.js";
 import {
   MAX_KEYFRAMES,
@@ -38,17 +39,7 @@ function partKeys(keys: Keys, from: number, to: number): Keyframe<number>[] {
   return partKeysBetween(start, end, from, to);
 }
 
-/** Sorted, disjoint, non-empty `[start, end)` tick ranges. */
-type Removal = readonly (readonly [number, number])[];
-
 type Range = readonly [min: number, max: number];
-
-function shiftOf(tick: number, removal: Removal): number {
-  let shift = 0;
-  for (const [from, to] of removal)
-    shift += to <= tick ? to - from : from < tick ? tick - from : 0;
-  return shift;
-}
 
 const repeats = (side: Extrapolation) =>
   side === "repeat" || side === "repeat_offset" || side === "ping_pong";
@@ -119,11 +110,9 @@ export function closeKeys(
   );
   if (!keyed) return TOO_MANY_KEYS;
   const old = keyed.keyframes;
-  const removed = (tick: number) =>
-    removal.some(([from, to]) => from <= tick && tick < to);
   const at: [number, number | undefined][] = [];
   old.forEach((key, index) => {
-    if (!removed(key.time)) at.push([key.time, index]);
+    if (!isRemoved(key.time, removal)) at.push([key.time, index]);
   });
   for (const [from, to] of removal) {
     if (from - 1 - shiftOf(from - 1, removal) >= 0)
@@ -138,12 +127,15 @@ export function closeKeys(
     (entry, index) => index === 0 || at[index - 1][0] !== entry[0],
   );
   const moved = (tick: number) => tick - shiftOf(tick, removal);
+  const cutBetween = (tick: number, next: number) => {
+    const index = rangeAfter(tick, removal);
+    const following = removal[index]?.[0] <= tick ? index + 1 : index;
+    return removal[following]?.[1] <= next;
+  };
   const keyframes = unique.flatMap(([tick, kept], position) => {
     const next = unique[position + 1]?.[0];
     const own = kept === undefined ? undefined : old[kept];
-    const acrossACut =
-      next !== undefined &&
-      removal.some(([from, to]) => tick < from && to <= next);
+    const acrossACut = next !== undefined && cutBetween(tick, next);
     const part =
       next === undefined || acrossACut ? [] : partKeys(old, tick, next);
     const interpolation: Interpolation = acrossACut

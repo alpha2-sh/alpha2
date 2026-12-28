@@ -107,6 +107,7 @@ impl wgpu::rwh::HasDisplayHandle for PlatformDisplay {
 
 /// An instance on `backends` that can create window surfaces.
 pub(crate) fn window_instance(backends: wgpu::Backends) -> wgpu::Instance {
+    let _turn = alpha2_gpu::serialize_acquisition();
     wgpu::Instance::new(
         alpha2_gpu::instance_descriptor(backends).with_display_handle(Box::new(PlatformDisplay)),
     )

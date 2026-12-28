@@ -667,13 +667,12 @@ fn validate_project_effects(
 
 /// Every effect `frame` draws, by id and version.
 fn frame_effects<'a>(frame: &'a FrameDesc) -> impl Iterator<Item = (&'a str, u32)> {
-    let composition_effects = frame
-        .visual
-        .iter()
+    let drawn = || frame.visual.iter().filter(|clip| clip.drawn);
+    let composition_effects = drawn()
         .flat_map(|clip| clip.composition.into_iter().chain(clip.source_composition))
         .flat_map(|composition| composition.plan().effects())
         .map(|effect| (effect.id.as_str(), effect.version));
-    let generator_effects = frame.visual.iter().filter_map(|clip| match clip.generator {
+    let generator_effects = drawn().filter_map(|clip| match clip.generator {
         Some(Generator::Effect { effect })
             if clip
                 .composition
@@ -842,7 +841,7 @@ struct PlacedText<'t> {
 
 impl<'t> PlacedText<'t> {
     fn add_to(self, graph: &mut RenderGraph<'t>) -> Result<RenderNodeId, RenderError> {
-        let layer = text_layer(graph, self.texture, self.visual)?;
+        let layer = text_layer(graph, self.texture, self.visual, 1.0)?;
         graph
             .add_composite(vec![layer])
             .map_err(GraphError::into_render_error)
@@ -863,13 +862,14 @@ fn keyed_source<'t>(
 /// A prepared text placed on the graph's picture by `visual`, as one layer.
 ///
 /// Without shadows or bleeding boxes the layer is the keyed texture itself. Otherwise it is a
-/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
-/// placed glyphs, so offset and blur are in picture pixels; with caster planes each plane casts
-/// its own list, the first plane's lowest.
+/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs.
+/// Shadows are cast by the placed glyphs, their offset and blur in picture pixels times
+/// `shadow_scale`; with caster planes each plane casts its own list, the first plane's lowest.
 pub(crate) fn text_layer<'t>(
     graph: &mut RenderGraph<'t>,
     texture: TextTexture<'t>,
     visual: LayerTransform,
+    shadow_scale: f32,
 ) -> Result<GraphLayer, RenderError> {
     let glyphs = keyed_source(graph, texture.texture, texture.cache_key);
     let casters = texture
@@ -913,6 +913,7 @@ pub(crate) fn text_layer<'t>(
     }
     if texture.casters.is_empty() {
         for shadow in texture.shadows.iter().rev() {
+            let shadow = shadow.scaled(shadow_scale);
             let cast = graph
                 .add_shadow(placed, shadow.offset, shadow.sigma, shadow.color)
                 .map_err(GraphError::into_render_error)?;
@@ -929,6 +930,7 @@ pub(crate) fn text_layer<'t>(
             }])
             .map_err(GraphError::into_render_error)?;
         for shadow in caster.shadows.iter().rev() {
+            let shadow = shadow.scaled(shadow_scale);
             let cast = graph
                 .add_shadow(plane, shadow.offset, shadow.sigma, shadow.color)
                 .map_err(GraphError::into_render_error)?;
@@ -996,9 +998,8 @@ fn available_textures<'frame, 'eval, 'texture>(
             mix,
         })
     };
-    // A matte no active clip names is drawn nowhere; it needs no frame.
     for (layer, clip) in frame.visual.iter().enumerate() {
-        if !frame.draws(clip) {
+        if !clip.drawn {
             continue;
         }
         let mut textures = ClipFrames {
@@ -1153,7 +1154,13 @@ fn caption_graph_layer<'a>(
     graph: &mut RenderGraph<'a>,
     caption: &CaptionLayer<'a>,
 ) -> Result<GraphLayer, RenderError> {
-    text_layer(graph, caption.texture, caption.visual)
+    let layer = text_layer(graph, caption.texture, caption.visual, 1.0)?;
+    if graph.node_kind(layer.source) != Some(RenderNodeKind::Source) {
+        graph
+            .set_cache_intent(layer.source, CacheIntent::Auto)
+            .map_err(GraphError::into_render_error)?;
+    }
+    Ok(layer)
 }
 
 fn caption_layers<'a>(
@@ -1575,6 +1582,11 @@ fn adjusted_scene<'a>(
             (Some(covered), opacity)
         }
     };
+    if let Some(mask) = mask {
+        graph
+            .set_cache_intent(mask, CacheIntent::Auto)
+            .map_err(GraphError::into_render_error)?;
+    }
     let scene = if mask.is_none() && opacity >= 1.0 {
         adjusted
     } else {
@@ -1773,6 +1785,7 @@ fn generator_effect_node<'a>(
     let runtime = effect_runtime(
         renderer,
         &id,
+        &params,
         EffectRuntime {
             time: picture_time,
             ..runtime
@@ -1953,7 +1966,7 @@ fn step_node<'a>(
             let id = project_effect_id(renderer, &effect.id, effect.version)?;
             let active = ActiveEffect::new(effect, time, context);
             let params = effect_params(renderer, &id, active);
-            let runtime = effect_runtime(renderer, &id, runtime);
+            let runtime = effect_runtime(renderer, &id, &params, runtime);
             let mut named = EffectInputs::new();
             for (name, step) in inputs {
                 named.insert(name.as_str(), input(*step)?);
@@ -1979,7 +1992,7 @@ fn step_node<'a>(
             let params = effect_params(renderer, &id, active);
             let runtime = EffectRuntime {
                 progress: sample_scalar(progress, time, &context).clamp(0.0, 1.0),
-                ..effect_runtime(renderer, &id, runtime)
+                ..effect_runtime(renderer, &id, &params, runtime)
             };
             graph.add_transition_with_resources(
                 id,
@@ -2123,6 +2136,11 @@ fn mask_node(
         let coverage = graph
             .add_gaussian_pixels(coverage, sigma, timeless(runtime))
             .map_err(GraphError::into_render_error)?;
+        if sigma > 0.0 {
+            graph
+                .set_cache_intent(coverage, CacheIntent::Auto)
+                .map_err(GraphError::into_render_error)?;
+        }
         coverages.push((coverage, mask.invert, mask.mode));
     }
     coverage_mask(graph, source, &coverages)
@@ -2199,14 +2217,13 @@ fn alone(graph: &mut RenderGraph<'_>, layer: GraphLayer) -> Result<RenderNodeId,
         .map_err(GraphError::into_render_error)
 }
 
-/// Drops the frame time from `runtime` when `effect` cannot read it
-/// ([`Renderer::effect_reads_time`]), so its cache key holds across frames.
 fn effect_runtime(
     renderer: &dyn EffectCatalog,
     effect: &EffectId,
+    params: &EffectParams<'_>,
     runtime: EffectRuntime,
 ) -> EffectRuntime {
-    if renderer.effect_reads_time(effect) {
+    if renderer.effect_moves(effect, params) {
         runtime
     } else {
         EffectRuntime {
@@ -2362,7 +2379,7 @@ fn compile_frame_input<'a>(
                 let params = effect_params(renderer, &id, transition.effect);
                 let runtime = EffectRuntime {
                     progress: transition.progress,
-                    ..effect_runtime(renderer, &id, runtime)
+                    ..effect_runtime(renderer, &id, &params, runtime)
                 };
                 compiled[current] = Some(
                     graph

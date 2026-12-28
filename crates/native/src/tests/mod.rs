@@ -19,13 +19,13 @@ use rsmpeg::ffi;
 use super::*;
 use crate::capabilities::{
     NativeEncoderClass, encoder_class, encoder_is_compatible, encoder_max_b_frames,
-    select_video_encoder, video_encoder_candidates,
+    video_encoder_candidates,
 };
 use crate::convert::{
     orientation_from_display, reject_unused_decode_options, rotation_from_display, timestamp,
     unused_option_names, video_decoder_options, video_encoder_options,
 };
-use crate::decode::{effective_media_duration, normalize_audio_frame_layout};
+use crate::decode::normalize_audio_frame_layout;
 use alpha2_ffmpeg_bridge::DisplayRotation;
 
 pub(crate) fn float_wav_header(
@@ -259,7 +259,7 @@ fn hardware_decode_context() -> Option<HeldDevice<alpha2_native_gpu::SharedVulka
 /// Held by every test that creates a Vulkan device (its own or `FFmpeg`'s) for the device's
 /// life: NVIDIA's driver can deadlock or crash when two devices are created and destroyed
 /// concurrently in one process.
-fn vulkan_device_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn vulkan_device_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

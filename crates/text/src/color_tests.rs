@@ -530,7 +530,7 @@ const EVERY_MODE: [CompositeMode; 28] = [
 ];
 
 #[test]
-fn a_painting_draws_the_same_bytes_and_a_large_one_the_same_to_rounding() {
+fn a_painting_draws_as_over_its_whole_box_to_rounding() {
     let origin = [0.375, 40.25];
     let same = |painting: &Painting, scale: f32, what: &str| {
         let pixels = PixelBox::of(painting.bounds().expect("bounds"), origin, scale);
@@ -542,27 +542,25 @@ fn a_painting_draws_the_same_bytes_and_a_large_one_the_same_to_rounding() {
             .filter(|(drawn, whole)| drawn != whole)
             .map(|(drawn, whole)| drawn.abs_diff(*whole))
             .collect::<Vec<_>>();
-        let large = painting.commands.len() * drawn.len() / 4 > WHOLE_BOX_PIXELS;
-        let allowed = if large { drawn.len() / 1_000 } else { 0 };
+        let allowed = drawn.len().div_ceil(1_000);
         assert!(
             apart.len() <= allowed && apart.iter().all(|apart| *apart == 1),
             "{what} at {scale}: {apart:?}"
         );
-        large
     };
     let bytes = std::fs::read("../../tests/fonts/Alpha2FixtureEmojiColr.ttf").expect("fixture");
     let face = ttf_parser::Face::parse(&bytes, 0).expect("parses");
-    let mut paintings = [0, 0];
+    let mut paintings = 0;
     for glyph in 0..face.number_of_glyphs() {
         for (size, shear) in [(17.0, 0.25), (90.0, 0.0)] {
             if let Some(painting) = Painting::of(&face, glyph, [40, 80, 120, 255], shear) {
                 let scale = size / f32::from(face.units_per_em());
-                let large = same(&painting, scale, &format!("glyph {glyph}"));
-                paintings[usize::from(large)] += 1;
+                same(&painting, scale, &format!("glyph {glyph}"));
+                paintings += 1;
             }
         }
     }
-    assert!(paintings.iter().all(|count| *count > 4), "{paintings:?}");
+    assert!(paintings > 8, "{paintings}");
 
     let square = |x: f32, y: f32, side: f32| {
         let corners = [[x, y], [x + side, y], [x + side, y + side], [x, y + side]];
@@ -614,9 +612,8 @@ fn a_painting_draws_the_same_bytes_and_a_large_one_the_same_to_rounding() {
                 commands,
                 bounds: Some([0.0, 0.0, 40.0, 45.0]),
             };
-            for (scale, large) in [(0.9, false), (6.5, true)] {
-                let what = format!("{mode:?}, clipped {clipped}");
-                assert_eq!(same(&painting, scale, &what), large);
+            for scale in [0.9, 6.5] {
+                same(&painting, scale, &format!("{mode:?}, clipped {clipped}"));
             }
         }
     }

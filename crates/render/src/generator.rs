@@ -143,6 +143,7 @@ pub fn generator_definition() -> EffectDef {
         params,
         resources: Vec::new(),
         wgsl_body: generator_body(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(crate::builtins::ALPHA2_EFFECT_LICENSE.into()),
         description: None,

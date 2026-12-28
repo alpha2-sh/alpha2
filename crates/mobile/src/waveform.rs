@@ -35,6 +35,8 @@ pub struct Waveform {
     pub frames: u64,
     /// The stream's samples per second, which the buckets count in.
     pub sample_rate: u32,
+    /// Where the first bucket starts on the file's timeline, in samples of `sample_rate`.
+    pub start_sample: i64,
     /// The levels, finest first.
     pub levels: Vec<WaveformLevel>,
 }
@@ -171,6 +173,7 @@ pub(crate) fn summarize(
         usize::try_from(request.levels).unwrap_or(0),
     )
     .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    let mut start_sample = None;
     loop {
         gate.wait(cancel);
         if cancel.is_cancelled() {
@@ -179,6 +182,7 @@ pub(crate) fn summarize(
         let Some(block) = stream.next_block(cancel)? else {
             break;
         };
+        start_sample.get_or_insert(block.start_sample);
         let planes = block.channels.iter().map(Vec::as_slice).collect::<Vec<_>>();
         summary
             .push(&planes)
@@ -188,6 +192,7 @@ pub(crate) fn summarize(
     Ok(Waveform {
         frames: waveform.frames,
         sample_rate,
+        start_sample: start_sample.unwrap_or(0),
         levels: waveform
             .levels
             .into_iter()

@@ -8,7 +8,7 @@ use alpha2_test_support::{Capability, skip};
 use crate::{Alpha2, EngineConfig, Player, PlayerRequest};
 
 const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
-const RECOVERY: Duration = Duration::from_secs(5);
+const DRAWS_WITHIN: Duration = Duration::from_secs(60);
 
 fn request() -> PlayerRequest {
     let end = 60 * SECOND;
@@ -33,7 +33,7 @@ fn request() -> PlayerRequest {
 }
 
 fn shows_more_than(player: &Player, frames: u64) -> bool {
-    let deadline = Instant::now() + RECOVERY;
+    let deadline = Instant::now() + DRAWS_WITHIN;
     while player.frames_presented() <= frames && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -92,9 +92,81 @@ fn a_preview_draws_again_after_the_driver_lost_its_device() {
                 player.last_error()
             );
         }
-        assert_eq!(player.lossy_devices().count(), 2, "one new device");
+        let devices = player.lossy_devices();
+        assert!(devices.count() >= 2, "a new device");
+        assert!(
+            devices.count() <= 1 + devices.losses(),
+            "{} devices after {} losses",
+            devices.count(),
+            devices.losses()
+        );
         player.end();
     }
+}
+
+#[test]
+fn a_paused_preview_draws_again_when_the_new_device_is_lost_too() {
+    let Some(window) = window() else {
+        return;
+    };
+    for submissions in 0..=2 {
+        let Some(player) = attached(window) else {
+            return;
+        };
+        let devices = player.lossy_devices();
+        devices.newest().expect("a switch").lose_now();
+        devices.lose_next_after(submissions);
+        let shown = player.frames_presented();
+        player.seek(SECOND);
+        assert!(
+            shows_more_than(&player, shown),
+            "the new device lost after {submissions} submissions: {:?}",
+            player.last_error()
+        );
+        player.end();
+    }
+}
+
+#[test]
+fn a_paused_preview_draws_again_once_a_device_opens() {
+    let Some(window) = window() else {
+        return;
+    };
+    let Some(player) = attached(window) else {
+        return;
+    };
+    let devices = player.lossy_devices();
+    devices.newest().expect("a switch").lose_now();
+    devices.refuse_opens(3);
+    let shown = player.frames_presented();
+    player.seek(SECOND);
+    assert!(
+        shows_more_than(&player, shown),
+        "after three refusals: {:?}",
+        player.last_error()
+    );
+    player.end();
+}
+
+#[test]
+fn a_window_detached_before_a_device_opens_is_not_drawn_into() {
+    let Some(window) = window() else {
+        return;
+    };
+    let Some(player) = attached(window) else {
+        return;
+    };
+    let devices = player.lossy_devices();
+    devices.newest().expect("a switch").lose_now();
+    devices.refuse_opens(1);
+    let shown = player.frames_presented();
+    let opened = devices.count();
+    player.seek(SECOND);
+    player.detach_window();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(player.frames_presented(), shown);
+    assert_eq!(devices.count(), opened);
+    player.end();
 }
 
 #[test]

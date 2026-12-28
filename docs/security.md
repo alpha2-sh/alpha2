@@ -19,7 +19,7 @@ A project document names no file and no URL: sources are IDs, and request maps (
 - Every path in a request is opened on the host file system with the host process's rights: `assets`, `proxies`, `frames`, `resources`, `effectAssets`, `fonts`, `output`, `outputs`, each stem's and still's `output`, and `renderCache.directory`.
 - None of these fields has a root directory or allow-list. The only path-confined fields are `plugin.manifest` (`--plugin-root`, default `none`) and `plugin.supplied` (`--plugin-resource-root`, default `none`).
 - Values in `assets` or `resources` starting with `https://` are treated as remote URLs; `http://` is refused there, and every other path field refuses URLs.
-- A request can read any file the host can read by naming it as media (rendered output and `conform` reports expose existence, size, modification time, stream facts, and SHA-256 when recorded in the project) and can replace any writable regular file when `overwrite` is set.
+- A request can read any file the host can read by naming it as media (rendered output and `conform` reports expose existence, size, modification time, stream facts, and SHA-256 when recorded in the project) and can replace any writable regular file when `overwrite` is set. A recorded SHA-256 guards against mix-ups, not against a file made to pass for another: a host does not hash a file again whose identity, length and times are unchanged.
 - Compose specs and template data choose media and caption paths, and clients forward compiled `assets` to the host as-is. Services accepting untrusted paths, specs, or template data must validate every path before sending requests (as [the MCP server](#the-mcp-server) does).
 - Outputs are written beside their target path and moved into place when complete. Existing files are replaced only with `overwrite` and only if they are regular files; an output matching any request input is refused.
 
@@ -90,7 +90,7 @@ Runtime effects are WGSL shaders executed on the GPU. The engine validates defin
 
 ### Shared host processes
 
-`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 100,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, document parser, or native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
+`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 100,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, what it measured of local files ([`conform`](host-protocol.md#conform)), and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, document parser, or native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
 
 - Route requests from mutually untrusted tenants to separate host processes (one host per tenant).
 - Route untrusted external input to a disposable process: `alpha2-host serve --max-running 1 --max-requests 1`. For PDF pages and FFmpeg decoders, process disposal is the only containment boundary.

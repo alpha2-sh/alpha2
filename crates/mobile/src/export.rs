@@ -306,7 +306,7 @@ fn attempt(
     let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-    let snapshot = EngineProject::new(project.clone())
+    let mut snapshot = EngineProject::new(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let output = PathBuf::from(&request.output_path);
     let format = alpha2_media::resolve_export_format(&alpha2_media::ExportFormatRequest {
@@ -358,6 +358,17 @@ fn attempt(
         project.sources.iter().any(MediaSource::is_audible),
     )?;
     let range = export_range(&snapshot, request.start_ticks, request.end_ticks)?;
+    let assets = request
+        .assets
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect::<HashMap<_, _>>();
+    snapshot.set_opaque_sources(crate::covers::OpaqueFiles::default().of(
+        &snapshot,
+        range,
+        &assets,
+        &job.cancel,
+    ));
     let mut exporter = Exporter::new(
         &snapshot,
         range,
@@ -380,11 +391,6 @@ fn attempt(
         (size.width, size.height),
         rate,
     )?;
-    let assets = request
-        .assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect::<HashMap<_, _>>();
     let effect_assets = request
         .effect_assets
         .iter()
@@ -550,9 +556,11 @@ fn attempt(
     // The limit sits above the peak of cursors reading at once, so it only catches a leak.
     let alpha2_host_pipeline::cursor::VisualDecodeReads {
         decoder_peak: peak,
+        kept_peak,
         reads,
         ..
     } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+    providers.share_budget(kept_peak);
     let mut sources = StreamSources::new(source_opener(
         &project,
         assets.clone(),
@@ -583,6 +591,13 @@ fn attempt(
         ExportError::Encode(error) => encode(error),
         error => Failure::Other(export_error_to_alpha2(error)),
     })?;
+    #[cfg(test)]
+    if let Drawing::Gpu(renderer, _) = &drawing {
+        hooks::PASSES
+            .lock()
+            .expect("lock")
+            .insert(output.clone(), renderer.diagnostics().graph_passes);
+    }
     let decode_diagnostics = layer_diagnostics(sources.dropped_layers());
     let decoder_handovers = sources.handovers();
     let decoders = decoders_json(&sources.decoders());
@@ -643,9 +658,13 @@ const fn withheld_targets() -> bool {
 
 #[cfg(test)]
 pub(crate) mod hooks {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
 
     pub(crate) static WITHHOLD_TARGETS: AtomicBool = AtomicBool::new(false);
+    pub(crate) static PASSES: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 }
 
 pub(crate) fn export_error_to_alpha2(error: ExportError) -> Alpha2Error {
@@ -1678,6 +1697,136 @@ mod tests {
             return None;
         }
         Some(drawn)
+    }
+
+    fn passes_of_a_held_picture(
+        name: &str,
+        (width, height): (u32, u32),
+        frames: i64,
+        blurred: bool,
+    ) -> Option<(u64, std::time::Duration)> {
+        let end = frames * alpha2_time::TICKS_PER_SECOND / 30;
+        let constant = |value: serde_json::Value| json!({"mode": "constant", "value": value});
+        let radius = constant(json!({"type": "float", "value": 0.05}));
+        let mut clip = json!({"id": "c", "source_id": "s",
+            "timeline_range": {"start": 0, "end": end}, "source_range": {"start": 0, "end": end}});
+        if blurred {
+            clip["composition"] = json!({"id": "blur"});
+        }
+        let project = json!({
+            "schema_version": 1, "id": "held", "name": "Held",
+            "settings": {"width": width, "height": height,
+                         "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [{"id": "s", "kind": "generated", "generator": {"type": "shapes", "items": [
+                {"type": "rectangle", "center": constant(json!({"x": 0.5, "y": 0.5})),
+                 "size": constant(json!({"x": 0.4, "y": 0.4}))},
+                {"type": "fill", "paint": constant(json!("#ffffff"))}]}}],
+            "compositions": [{"id": "blur", "output": "e", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "e", "op": {"type": "effect", "input": "clip", "effect": {
+                    "id": "alpha2.effect.gaussian-blur", "version": 1,
+                    "params": {"radius": radius}}}}]}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [clip]}]}
+        });
+        let output =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-{name}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+        let started = std::time::Instant::now();
+        let outcome = run_on(
+            &Arc::new(Encoders::default()),
+            crate::ExportRequest {
+                project_json: project.to_string(),
+                output_path: output.to_string_lossy().into_owned(),
+                video_codec: Some("h264".into()),
+                include_audio: false,
+                ..crate::ExportRequest::default()
+            },
+            crate::RendererMode::Gpu,
+        );
+        let took = started.elapsed();
+        let _ = std::fs::remove_file(&output);
+        on_a_gpu((outcome, true))?.0.expect("export");
+        let passes = hooks::PASSES.lock().expect("lock").remove(&output);
+        Some((passes.expect("drawn by the GPU"), took))
+    }
+
+    #[test]
+    fn a_held_blurred_picture_is_drawn_once() {
+        let passes = |frames| passes_of_a_held_picture("held", (320, 180), frames, true);
+        let (Some((one, _)), Some((ten, _))) = (passes(1), passes(10)) else {
+            return;
+        };
+        assert!(ten <= one + 9, "{one} passes for one frame, {ten} for ten");
+    }
+
+    #[test]
+    fn an_export_does_not_read_what_a_cover_hides() {
+        let directory =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-covered", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let broken = directory.join("broken.jpg");
+        std::fs::write(&broken, b"not a picture").expect("a file");
+        let asset = |path: &Path| path.to_string_lossy().into_owned();
+        let export = |width: u32| {
+            let track = |id: &str| {
+                json!({"id": id, "name": id, "kind": "video", "clips": [{
+                    "id": id, "source_id": id,
+                    "timeline_range": {"start": 0, "end": 12_000},
+                    "source_range": {"start": 0, "end": 12_000}}]})
+            };
+            let source = |id: &str| json!({"id": id, "kind": "image", "locator": id});
+            let output = directory.join("covered.mp4");
+            run_on(
+                &Arc::new(Encoders::default()),
+                crate::ExportRequest {
+                    project_json: json!({
+                        "schema_version": 1, "id": "p", "name": "P",
+                        "settings": {"width": width, "height": 48,
+                                     "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                        "sources": [source("under"), source("cover")],
+                        "timeline": {"tracks": [track("under"), track("cover")]}
+                    })
+                    .to_string(),
+                    assets: HashMap::from([
+                        ("under".to_owned(), asset(&broken)),
+                        (
+                            "cover".to_owned(),
+                            asset(&alpha2_test_support::corpus("icc-display-p3.jpg")),
+                        ),
+                    ]),
+                    output_path: asset(&output),
+                    video_codec: Some("h264".into()),
+                    include_audio: false,
+                    overwrite: true,
+                    ..crate::ExportRequest::default()
+                },
+                crate::RendererMode::Cpu,
+            )
+        };
+        let covered = export(64);
+        let bordered = export(66);
+        let _ = std::fs::remove_dir_all(&directory);
+        covered.expect("the broken file is hidden");
+        assert!(bordered.is_err(), "control: it shows beside the picture");
+    }
+
+    #[test]
+    #[ignore = "a measurement"]
+    fn the_cost_of_a_held_blurred_picture() {
+        let frame = |blurred| {
+            let took = |frames| {
+                passes_of_a_held_picture("cost", (1920, 1080), frames, blurred)
+                    .expect("a GPU")
+                    .1
+            };
+            took(2);
+            (took(91).saturating_sub(took(1))).as_secs_f64() * 1_000.0 / 90.0
+        };
+        println!(
+            "ms a frame: {:.2} blurred, {:.2} not",
+            frame(true),
+            frame(false)
+        );
     }
 
     #[test]

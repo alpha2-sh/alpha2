@@ -251,6 +251,9 @@ def _diagnose(arguments: argparse.Namespace) -> int:
         _report(f"{command}: INVALID_INPUT: {error}")
         return _DIAGNOSE_FAILED
     kind = arguments.kind or document_kind(text)
+    if kind != "spec" and (facts is not None or arguments.font):
+        _report(f"{command}: --facts and --font are a spec's")
+        return _DIAGNOSE_FAILED
     options: dict[str, Any] = {
         "fix": arguments.fix,
         "text": not arguments.json,
@@ -259,14 +262,8 @@ def _diagnose(arguments: argparse.Namespace) -> int:
     report: Report
     try:
         if kind == "project":
-            if facts is not None or arguments.font:
-                _report(f"{command}: --facts and --font are a spec's")
-                return _DIAGNOSE_FAILED
             report = diagnose_project(text, **options)
         elif kind == "plugin_manifest":
-            if facts is not None or arguments.font:
-                _report(f"{command}: --facts and --font are a spec's")
-                return _DIAGNOSE_FAILED
             report = diagnose_plugin_manifest(text, **options)
         elif kind == "spec":
             report = compose.diagnose(
@@ -278,7 +275,7 @@ def _diagnose(arguments: argparse.Namespace) -> int:
         _report(f"{command}: INVALID_INPUT: {error}")
         return _DIAGNOSE_FAILED
     if arguments.json:
-        print(json.dumps(report, indent=2, ensure_ascii=False))
+        print(json.dumps(report, indent=2))
     else:
         print(report.get("text", ""), end="")
     if arguments.output is not None:

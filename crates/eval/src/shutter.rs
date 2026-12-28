@@ -30,6 +30,20 @@ pub fn sample_shutter(
     }));
 }
 
+pub(crate) fn is_visible_at_any_sample(
+    properties: &VisualProperties,
+    shutter: &FrameShutter,
+    time: MediaTime,
+    aspect: f64,
+    context: &SampleContext<'_>,
+) -> bool {
+    let samples = shutter.shutter.samples;
+    (0..samples).any(|index| {
+        let instant = shutter.sample_time(time, index, samples);
+        crate::sample_visual(properties, instant, aspect, context).is_visible()
+    })
+}
+
 #[cfg(test)]
 #[path = "shutter_tests.rs"]
 mod tests;

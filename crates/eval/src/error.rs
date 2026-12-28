@@ -108,6 +108,7 @@ impl fmt::Display for EvalError {
     reason = "independent facts about one clip"
 )]
 pub(crate) struct IndexedClip {
+    pub(crate) never_drawn: bool,
     pub(crate) clip_id: ClipId,
     pub(crate) source_id: SourceId,
     pub(crate) track_id: TrackId,

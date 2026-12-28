@@ -908,7 +908,6 @@ fn thumbnail(
         _ => return Err(usage()),
     };
     ensure_no_more(args)?;
-    let probed = probe(std::path::Path::new(path)).map_err(|error| format!("{error:?}"))?;
     let mut decoder = decoding.video(path)?;
     let cancel = CancelToken::default();
     let span = if at.is_none() {
@@ -916,10 +915,9 @@ fn thumbnail(
             .peek_video_pts(&cancel)
             .map_err(|error| format!("{error:?}"))?
             .ok_or_else(|| "source contains no video frame".to_owned())?;
-        let stream = probed
-            .selected_video_stream()
-            .and_then(|stream| stream.duration);
-        Some((first, video_length(stream, probed.duration, first)?))
+        let facts = alpha2_native::file_facts(std::path::Path::new(path), false, &cancel)
+            .map_err(|error| format!("{error:?}"))?;
+        Some((first, video_length(facts.video_end.or(facts.end), first)?))
     } else {
         None
     };
@@ -967,17 +965,14 @@ fn thumbnail(
     write_png(&output, &frame)
 }
 
-/// How long the video lasts from its first frame at `first`: its own duration, else the container's
-/// minus the time before that frame. Non-positive or over a year is refused.
+/// How long the video lasts from its first frame at `first`. Non-positive or over a year is refused.
 fn video_length(
-    stream: Option<alpha2_time::MediaTime>,
-    container: Option<alpha2_time::MediaTime>,
+    end: Option<alpha2_time::MediaTime>,
     first: alpha2_time::MediaTime,
 ) -> Result<alpha2_time::MediaTime, String> {
     const YEAR_TICKS: i64 = 365 * 24 * 3_600 * alpha2_time::TICKS_PER_SECOND;
-    let length = stream
-        .map(alpha2_time::MediaTime::ticks)
-        .or_else(|| container.map(|duration| duration.ticks().saturating_sub(first.ticks())))
+    let length = end
+        .map(|end| end.ticks().saturating_sub(first.ticks()))
         .ok_or_else(|| "the video's duration is unknown".to_owned())?;
     if !(1..=YEAR_TICKS).contains(&length) {
         return Err(format!(
