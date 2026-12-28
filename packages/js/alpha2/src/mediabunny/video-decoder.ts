@@ -27,6 +27,7 @@ import { mediaSource } from "../media-source.js";
 import { streamChromaSiting, videoTrackFacts } from "./probe.js";
 import {
   DEFAULT_STALL_TIMEOUT_MS,
+  defaultVideoTrack,
   type MediabunnyInput,
   TICKS_PER_SECOND,
   trackPresentationSlack,
@@ -140,7 +141,7 @@ async function openVideoTrack(
   const source: Source = mediaSource(resource);
   const input = new Input({ source, formats: ALL_FORMATS });
   try {
-    const track = await input.getPrimaryVideoTrack();
+    const track = await defaultVideoTrack(input);
     if (track === null) throw new Error("mediabunny input has no video track");
     if (!(await track.canDecode())) return { input, track };
     // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.

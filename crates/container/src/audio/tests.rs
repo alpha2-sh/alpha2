@@ -477,6 +477,56 @@ fn tags_after_the_audio_do_not_count_against_the_frame_count() {
     );
 }
 
+fn seconds(ticks: i64, timescale: u32) -> f64 {
+    f64::from(i32::try_from(ticks).expect("ticks")) / f64::from(timescale)
+}
+
+fn end_from_edges(data: &[u8]) -> (Option<f64>, Option<f64>) {
+    let from = id3v2_len(data).map_or(0, |len| usize::try_from(len).expect("tag"));
+    let edges = mpeg::Mp3Edges {
+        head: &data[from..data.len().min(from + mpeg::MP3_HEAD_BYTES)],
+        tail: &data[data.len() - mpeg::MP3_TAIL_BYTES..],
+        byte_length: (data.len() - from) as u64,
+    };
+    let mut reader = open_bytes(data.to_vec()).expect("open");
+    let timescale = reader.tracks()[0].timescale;
+    let last = read_all(reader.as_mut()).pop().expect("a packet");
+    let last_frame = (
+        seconds(last.pts, timescale),
+        seconds(last.pts + last.duration, timescale),
+    );
+    (
+        edges.presented_end(None),
+        edges.presented_end(Some(last_frame)),
+    )
+}
+
+#[test]
+fn the_edges_of_an_mp3_say_where_the_whole_file_ends() {
+    let ticks = |end: Option<f64>| end.map(|end| (end * 120_000.0).round());
+    let tagged = read("audio-mp3-lame.mp3");
+    let (counted, walked) = end_from_edges(&tagged);
+    assert_eq!((ticks(counted), counted), (Some(63_007.0), walked));
+
+    let mut appended = tagged;
+    let junk = appended.len() / 4;
+    appended.resize(appended.len() + junk, 0);
+    let (counted, walked) = end_from_edges(&appended);
+    assert_eq!(counted, None);
+    let whole = end_ticks(appended).expect("end");
+    assert_eq!(
+        ticks(walked),
+        Some(f64::from(i32::try_from(whole).expect("ticks")))
+    );
+
+    let (counted, walked) = end_from_edges(&mp3_frames([9; 600]));
+    assert_eq!(counted, None);
+    assert_eq!(
+        ticks(walked),
+        Some((600.0 * 1152.0 * 120_000.0 / 44_100.0_f64).round())
+    );
+}
+
 /// A WAVE file with an extensible `fmt ` chunk, a padded odd chunk and `data`.
 fn wave(bits: u16, valid: u16, mask: u32, channels: u16, data: &[u8]) -> Vec<u8> {
     let align = channels * bits / 8;

@@ -5,14 +5,17 @@ use alpha2_ffmpeg_bridge::DemuxInput;
 use alpha2_host_media::ends::{MAX_COUNTED_REMOTE_BYTES, media_ends};
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_media::request_watch::beat_request;
-use alpha2_media::{CancelToken, DecodeError};
+use alpha2_host_media::{StillFormat, StillInfo};
+use alpha2_media::{CancelToken, DecodeError, SampleAspectRatio, StreamInfo, StreamKind};
 use alpha2_time::{FrameRate, MediaTime};
 use rsmpeg::avcodec::AVPacket;
 use rsmpeg::avutil::av_rescale_q;
 use rsmpeg::ffi;
 
 use crate::convert::tick_base;
-use crate::decode::{ProbeResult, demux_failure, interrupt_on_cancel, open_input, probe_context};
+use crate::decode::{
+    ProbeResult, demux_failure, interrupt_on_cancel, open_input, probe_context, still_info,
+};
 
 /// `FFmpeg`'s `DURATION_MAX_READ_SIZE`, the first tail read; doubled up to five times while it
 /// holds no timed packet.
@@ -54,9 +57,18 @@ pub fn file_facts(
     let byte_length = source
         .byte_length()
         .map_err(|error| DecodeError::Unsupported(error.to_string()))?;
+    if still && let Some(info) = still_info(&source)? {
+        return Ok(FileFacts {
+            probe: still_probe(&info),
+            frame_rate: None,
+            end: None,
+            video_end: None,
+            byte_length,
+        });
+    }
     let mut input = open_input(&source)?;
     interrupt_on_cancel(&input, cancel);
-    let probe = probe_context(&input, &source)?;
+    let probe = probe_context(&input, &source);
     let mut facts = FileFacts {
         probe,
         frame_rate: None,
@@ -85,6 +97,39 @@ pub fn file_facts(
     facts.end = ends.file;
     facts.video_end = ends.video;
     Ok(facts)
+}
+
+fn still_probe(still: &StillInfo) -> ProbeResult {
+    let (format, codec) = match still.format {
+        StillFormat::Png => ("png_pipe", "png"),
+        StillFormat::Jpeg => ("jpeg_pipe", "mjpeg"),
+        StillFormat::WebP => ("webp_pipe", "webp"),
+    };
+    let pixels = u64::from(still.width) * u64::from(still.height);
+    ProbeResult {
+        format: format.to_owned(),
+        duration: None,
+        start: None,
+        streams: vec![StreamInfo {
+            index: 0,
+            kind: StreamKind::Video,
+            codec: codec.to_owned(),
+            duration: None,
+            dimensions: Some((still.width, still.height)),
+            frame_rate: None,
+            sample_rate: None,
+            channels: None,
+            orientation: still.orientation,
+            sample_aspect_ratio: SampleAspectRatio::default(),
+            color: None,
+            frame_bytes: Some(pixels * 4 * u64::from(still.bit_depth) / 8),
+            alpha: None,
+            language: None,
+            title: None,
+        }],
+        selected_video: Some(0),
+        selected_audio: None,
+    }
 }
 
 fn container_position(input: &DemuxInput, index: usize, tracks: usize) -> Option<usize> {

@@ -312,9 +312,7 @@ fn probe_container(
 ) -> Result<MediaProbe, ProbeError> {
     let tracks = reader.tracks().to_vec();
     let video_index = reader.default_video();
-    let audio_index = reader
-        .default_audio()
-        .filter(|&index| tracks[index].audio.as_ref().is_some_and(decodable));
+    let audio_index = reader.default_audio();
     let mut video_shape = None;
     let mut color = None;
     if let Some(track) = video_index.map(|index| &tracks[index]) {
@@ -412,10 +410,6 @@ fn measured_rate(
         }
     }
     Ok(evidence.rate())
-}
-
-const fn decodable(audio: &alpha2_container::AudioTrack) -> bool {
-    !matches!(audio.codec, AudioCodec::Other(_))
 }
 
 fn sequence_of(video: &VideoTrack) -> Option<SequenceFacts> {
@@ -522,6 +516,7 @@ fn track_codec(track: &TrackInfo) -> String {
     };
     match audio.codec {
         AudioCodec::Aac => "aac".into(),
+        AudioCodec::Mp2 => "mp2".into(),
         AudioCodec::Mp3 => "mp3".into(),
         AudioCodec::Opus => "opus".into(),
         AudioCodec::Vorbis => "vorbis".into(),

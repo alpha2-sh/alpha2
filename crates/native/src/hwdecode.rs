@@ -77,7 +77,7 @@ pub fn probe_vulkan_decode(
     }
     let source = source.into();
     let mut input = open_input(&source)?;
-    let selected = probe_context(&input, &source)?
+    let selected = probe_context(&input, &source)
         .selected_video
         .ok_or_else(|| DecodeError::Unsupported("source has no video stream".into()))?;
     input.discard_all_but(selected);

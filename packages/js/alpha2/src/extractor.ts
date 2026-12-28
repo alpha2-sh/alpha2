@@ -119,6 +119,7 @@ export interface ExtractRun {
     }[];
     readonly size?: number;
     readonly frame_rate?: { readonly num: number; readonly den: number };
+    /** An audio stream's position among the source's; the default track when absent. */
     readonly stream?: number;
     readonly sample_rate?: number;
     readonly channels?: "mono" | "source";

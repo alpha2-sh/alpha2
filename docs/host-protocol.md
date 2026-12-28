@@ -176,6 +176,7 @@ Inspects which media each project source would read and reports blocking issues,
 
 - Returns `{ "catalog": ..., "report": ... }` (`AssetCatalog` and `ConformReport` in `alpha2/assets`). `report.ready` is `false` if any issue blocks.
 - An `offline` original and its `offline` issue include `path` when provided. `CONFORM_FAILED` messages format as `<source>: offline (<path> not found)` and note sibling files matching under different Unicode normalization when present.
+- What a host measured of a local file, and its SHA-256, are reused by later requests of the same host while the file's identity, length, modification time and change time are unchanged and its last change was at least 3 seconds before it was read. A write that leaves all four unchanged (through a memory map on some network file systems) is not seen. `--max-requests 1` reads every file fresh.
 - Local paths are passed to FFmpeg as absolute `file:` URLs, so filenames like `take:1.mov` are never parsed as protocols.
 
 ## Remote media
@@ -344,7 +345,7 @@ Compiles compose specs and binds templates without a GPU or media reads (same AP
 | `requirements` | `spec` | `{media, texts}` (files needing `facts` via `conform`) |
 | `templates` | none | `{templates}` (built-in `alpha2/` templates) |
 
-`facts` has shape `{"media": {path: {width, height, frame_rate, duration_ticks, has_audio}}, "texts": {path: text}}` (unmuted videos require `has_audio`). Compile/bind failures return `INVALID_INPUT` with `details: {path, problem}` (e.g., `spec.body.children[2].path`, `data.title`).
+`facts` has shape `{"media": {path: {width, height, frame_rate, duration_ticks, has_audio}}, "texts": {path: text}}` (unmuted videos require `has_audio`). `duration_ticks` is absent for a file whose [length](media-facts.md#length) cannot be measured; a `media` or `audio` node of such a file needs `trim_end`, `music_bed` refuses it, and a slideshow gives `seconds` instead of `fit_to`. Compile/bind failures return `INVALID_INPUT` with `details: {path, problem}` (e.g., `spec.body.children[2].path`, `data.title`).
 
 ## `edit`
 
@@ -407,7 +408,7 @@ Runs an extractor over a source or the timeline and returns validated data sets.
 | --- | --- | --- | --- |
 | `project` | project document | required | Project document. |
 | `assets` | `{ "<source-id>": "<path>" or "<https URL>" }` | required | As for `export`. Source inputs read only their own source even if unused on the timeline. |
-| `request` | extract request | required | `{ "extractor", "version", "params"?, "input", "outputs" }`. `input`: `from` (`source` + `source_id`, or `timeline`), `range` (ticks), `passes` (`[{ "start", "direction" }]`), video `size`/`frame_rate` (timeline defaults to project rate; source defaults to every decoded frame, or a grid delivering each frame once at its PTS), audio `sample_rate`/`channels` (`mono` or `source`), source `stream` (default first), timeline `node`/`tap`. `outputs` maps output names to data set IDs. |
+| `request` | extract request | required | `{ "extractor", "version", "params"?, "input", "outputs" }`. `input`: `from` (`source` + `source_id`, or `timeline`), `range` (ticks), `passes` (`[{ "start", "direction" }]`), video `size`/`frame_rate` (timeline defaults to project rate; source defaults to every decoded frame, or a grid delivering each frame once at its PTS), audio `sample_rate`/`channels` (`mono` or `source`), source `stream` (absent: the [default track](media-facts.md#default-track)), timeline `node`/`tap`. `outputs` maps output names to data set IDs. |
 | `descriptor` | extractor descriptor | | For client-side extractors (mutually exclusive with `plugin`): `id`, `version`, `input` (`from`, `media`: `video` with `format` `rgba8`/`luma8` and `max_size` default 960, or `audio` with `format` `f32`, optional `sample_rate`/`channels`, `block_frames` 64-65536 default 1024), `params_schema`, and `outputs` (`name`, `kind`, `channels`, `interpolation`, plus UI-only `suggest`, `label`, `description`). |
 | `plugin` | `{ "manifest", "sha256", "allow_native"?, "force_wasm"?, "supplied"? }` | | For host-run plugins (mutually exclusive with `descriptor`; see [Plugins](#plugins)). `supplied` maps slot names to absolute paths (`{}` default; relative paths fail with `INVALID_REQUEST`). |
 | `proxies`, `frames`, `media`, `resources`, `effectAssets`, `fonts`, `effects`, `remoteContentHash` | as for `export` | | `made_from` always records the original's fingerprint even when reading proxies. |
@@ -488,7 +489,7 @@ Runs a `kind: "processor"` [plugin](plugin-abi.md) over a source or the timeline
 | `project` | project document | required | Project document. |
 | `assets` | `{ "<source-id>": "<path>" or "<https URL>" }` | required | As for `export`. Source inputs read only their own source even if unused on the timeline. |
 | `plugin` | `{ "manifest", "sha256", "allow_native"?, "force_wasm"?, "supplied"? }` | required | Processor plugin to load and run. Passing a `kind: "extractor"` plugin fails with `PLUGIN_LOAD_FAILED`. |
-| `input` | request input | required | Same shape as `extract`: `from` (`source` + `source_id`, or `timeline`), `range` (ticks), `passes`, video `size`/`frame_rate`, audio `sample_rate`/`channels`, source `stream`, and timeline `node`/`tap`. |
+| `input` | request input | required | Same shape as `extract`: `from` (`source` + `source_id`, or `timeline`), `range` (ticks), `passes`, video `size`/`frame_rate`, audio `sample_rate`/`channels`, source `stream` (absent: the default track), and timeline `node`/`tap`. |
 | `params` | object | `{}` | Parameters passed to the processor plugin and used to resolve `lazy` + `when` pinned resources before `begin`. |
 | `outputs` | `{ "<output-name>": "<absolute path>" }` | required | Non-empty map from declared media output names in `descriptor.outputs` to unique non-empty absolute destination paths (URLs, duplicate paths, and paths matching any request input or `plugin.supplied` path fail with `INVALID_REQUEST`). Existing files are replaced only when `overwrite` is `true` and only if they are regular files. |
 | `overwrite` | boolean | `false` | Replace existing regular output files. Without `overwrite: true`, an existing destination fails with `IO_ERROR`. |
@@ -514,7 +515,7 @@ Send a `cancel` request naming the target `requestId` in `target`:
 
 Answered immediately upon receipt (without waiting for running requests) with `{"protocolVersion":2,"requestId":"1:cancel","ok":true,"result":{"target":"1","state":"running"},"hostState":"ready"}`:
 
-- `running`: stops the active export, still, extraction, processor run, or remote-media `conform`, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. Local-only `conform` and `capabilities` finish normally.
+- `running`: stops the active export, still, extraction, processor run, or `conform`, also while it reads or hashes its media, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. `capabilities` finishes normally.
 - `pending`: records the cancel (retaining the latest 1,024 entries); if a matching request arrives or starts later, it is answered `CANCELLED` without running.
 
 Additional control and signal rules:

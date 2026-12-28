@@ -247,6 +247,83 @@ report({
 `;
 }
 
+export function editorDefaultAudioTrack() {
+  return `${prelude}
+const T = 120000;
+const heard = {};
+for (const name of ["audio-default-second.mov", "audio-two-defaults.mov"]) {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, waveforms: false, runtimeAssets });
+  const file = new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
+  const { assetIds: [id] } = await bridge.importFiles([file]);
+  const placed = editor.dispatch({ type: "track.add", track: { id: "t", kind: "audio", name: "T", clips: [
+    { id: "c", source_id: id, timeline_range: { start: 0, end: T }, source_range: { start: 0, end: T } }] } });
+  if (placed.ok === false) throw placed.error;
+  heard[name] = {
+    recorded: editor.document.assets[id].fingerprint?.streams?.audio?.sample_rate,
+  };
+  /** @type {["source" | "timeline", object][]} */
+  const inputs = [["source", { source_id: id }], ["timeline", {}]];
+  for (const [from, input] of inputs) {
+    let changes = 0;
+    let frames = 0;
+    let last = 0;
+    /** @type {import("/packages/js/alpha2/dist/extractor.js").Extractor} */
+    const extractor = {
+      describe: () => ({
+        id: "alpha2.test.tone", version: 1,
+        input: { media: "audio", from: ["source", "timeline"], format: "f32", block_frames: 1024, channels: "mono" },
+        params_schema: { type: "object" },
+        outputs: [{ name: "frames", kind: "scalars", channels: ["n"], interpolation: "hold" }],
+      }),
+      audio(block, out) {
+        for (const value of block.samples) {
+          if (value === 0) continue;
+          if (last !== 0 && value > 0 !== last > 0) changes += 1;
+          last = value;
+        }
+        frames += block.frames;
+        out.sample("frames", block.start, [block.frames]);
+      },
+    };
+    await bridge.extract({ extractor: "alpha2.test.tone", version: 1,
+      input: { from, range: { start: 0, end: T }, ...input }, outputs: { frames: "frames" } }, { extractor });
+    heard[name][from] = Math.round((changes * 48000) / frames / 20) * 10;
+  }
+  await bridge.dispose();
+  editor.dispose();
+}
+const expected = {
+  "audio-default-second.mov": { recorded: 12000, source: 880, timeline: 880 },
+  "audio-two-defaults.mov": { recorded: 8000, source: 440, timeline: 440 },
+};
+report({ ok: JSON.stringify(heard) === JSON.stringify(expected), heard });
+`;
+}
+
+export function editorImportFacts() {
+  return `${prelude}
+const recorded = {};
+const expected = {
+  "audio-he-aac-v2.aac": { channels: 2, sample_rate: 48000, ends: 256000 },
+  "audio-mp3-lame.mp3": { channels: 1, sample_rate: 44100, ends: 63007 },
+  "video-ima4.mov": { ends: 68000 },
+  "audio-pts-ahead.mkv": { channels: 1, sample_rate: 44100 },
+};
+for (const name of Object.keys(expected)) {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, waveforms: false, runtimeAssets });
+  const file = new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
+  const { assetIds: [id] } = await bridge.importFiles([file], { thumbnail: false });
+  const { streams, duration_ticks } = editor.document.assets[id].fingerprint;
+  recorded[name] = { ...streams.audio, ends: duration_ticks };
+  await bridge.dispose();
+  editor.dispose();
+}
+report({ ok: JSON.stringify(recorded) === JSON.stringify(expected), recorded });
+`;
+}
+
 // bridge.applyEdit called before the engine has loaded waits for it, then commits one step.
 export function editorApplyEdit() {
   return `${prelude}

@@ -404,3 +404,82 @@ fn webp_variants_decode_like_the_ffmpeg_host() {
     });
     compare_written(&paths);
 }
+
+#[test]
+fn a_probe_opens_a_still_once() {
+    let opened = || crate::decode::INPUTS_OPENED.with(std::cell::Cell::get);
+    let mut counts = Vec::new();
+    for name in [
+        "h264-bt709-audio-longer.mp4",
+        "exif-orientation-6.jpg",
+        "parity-image.png",
+        "webp-lossy-alpha-250x100.webp",
+    ] {
+        let before = opened();
+        probe(corpus(name)).expect("probes");
+        counts.push((name, opened() - before));
+    }
+    assert!(counts.iter().all(|(_, opens)| *opens == 1), "{counts:?}");
+}
+
+#[test]
+fn the_facts_of_a_still_open_no_decoder() {
+    let opened = || crate::decode::INPUTS_OPENED.with(std::cell::Cell::get);
+    for name in [
+        "exif-orientation-6.jpg",
+        "parity-image.png",
+        "webp-lossy-alpha-250x100.webp",
+    ] {
+        let probed = probe(corpus(name)).expect("probes");
+        let before = opened();
+        let facts = file_facts(corpus(name), true, &CancelToken::default()).expect("facts");
+        assert_eq!(opened(), before, "{name}");
+        let (shown, expected) = (&facts.probe.streams[0], &probed.streams[0]);
+        assert_eq!(facts.probe.format, probed.format, "{name}");
+        assert_eq!(shown.codec, expected.codec, "{name}");
+        assert_eq!(shown.dimensions, expected.dimensions, "{name}");
+        assert_eq!(shown.orientation, expected.orientation, "{name}");
+        assert_eq!((facts.frame_rate, facts.end), (None, None), "{name}");
+    }
+}
+
+#[test]
+fn a_turn_stored_after_the_picture_is_read() {
+    const TURN_RIGHT: [u8; 26] = [
+        b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let filler = vec![0; 1 << 21];
+    let read = |name: &str| std::fs::read(corpus(name)).expect("fixture");
+
+    let mut png = read("parity-image.png");
+    let end = png.len() - 12;
+    let tail = png.split_off(end);
+    for (kind, data) in [(b"fiLl", &filler[..]), (b"eXIf", &TURN_RIGHT[..])] {
+        png.extend_from_slice(&u32::try_from(data.len()).expect("length").to_be_bytes());
+        png.extend_from_slice(kind);
+        png.extend_from_slice(data);
+        png.extend_from_slice(&[0; 4]);
+    }
+    png.extend_from_slice(&tail);
+
+    let mut webp = read("webp-lossy-alpha-250x100.webp");
+    for (kind, data) in [(b"FILL", &filler[..]), (b"EXIF", &TURN_RIGHT[..])] {
+        webp.extend_from_slice(kind);
+        webp.extend_from_slice(&u32::try_from(data.len()).expect("length").to_le_bytes());
+        webp.extend_from_slice(data);
+    }
+    let riff = u32::try_from(webp.len() - 8).expect("length");
+    webp[4..8].copy_from_slice(&riff.to_le_bytes());
+
+    for (extension, bytes) in [("png", png), ("webp", webp)] {
+        let path = output_path("late-turn").with_extension(extension);
+        std::fs::write(&path, bytes).expect("write");
+        let facts = file_facts(&path, true, &CancelToken::default()).expect("facts");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(
+            facts.probe.streams[0].orientation.rotation,
+            Rotation::Deg90,
+            "{extension}"
+        );
+    }
+}

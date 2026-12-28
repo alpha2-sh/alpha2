@@ -16,6 +16,7 @@ import {
   MEMORY_OUTPUT_COPIES,
   WritableFileDestination,
 } from "alpha2/export-destination";
+import { defaultAudioTrack, defaultVideoTrack } from "alpha2/mediabunny";
 import { MAX_CANVAS_DIMENSION } from "alpha2/project";
 import { EditorError } from "../../core/document.js";
 import { mediaSource } from "./range-file.js";
@@ -261,7 +262,7 @@ export class ProxyStore {
     const onAbort = () => cancel();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const video = await input.getPrimaryVideoTrack();
+      const video = await defaultVideoTrack(input);
       if (!video) throw withoutVideo(file);
       const space = await video.getColorSpace().catch(() => null);
       // The browser's scaler tone-maps HDR its own way, so the proxy would not match the original.
@@ -273,7 +274,7 @@ export class ProxyStore {
         );
       // Proxies have square pixels, so use the original's displayed size.
       const target = proxyTargetSize(await displaySize(video), longEdge);
-      const audio = await input.getPrimaryAudioTrack();
+      const audio = await defaultAudioTrack(input);
       // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
       // proxy.
       const audioCodec =
@@ -295,17 +296,21 @@ export class ProxyStore {
         const conversion = await Conversion.init({
           input,
           output,
-          tracks: "primary",
+          tracks: "all",
           // Without it a conversion starts at the first frame, shifting an original with a late
           // one.
           trim: { start: 0 },
-          video: {
-            width: target.width,
-            height: target.height,
-            fit: "fill",
-            keyFrameInterval: 1,
-          },
-          audio: { codec: audioCodec },
+          video: (track) =>
+            track === video
+              ? {
+                  width: target.width,
+                  height: target.height,
+                  fit: "fill",
+                  keyFrameInterval: 1,
+                }
+              : { discard: true },
+          audio: (track) =>
+            track === audio ? { codec: audioCodec } : { discard: true },
           showWarnings: false,
         });
         if (!conversion.isValid)
@@ -507,7 +512,7 @@ export class ProxyStore {
 async function targetSizeOf(file, longEdge) {
   const input = new Input({ source: mediaSource(file), formats: ALL_FORMATS });
   try {
-    const video = await input.getPrimaryVideoTrack();
+    const video = await defaultVideoTrack(input);
     if (!video) throw withoutVideo(file);
     return proxyTargetSize(await displaySize(video), longEdge);
   } finally {

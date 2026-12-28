@@ -61,6 +61,8 @@ pub struct StillInfo {
     pub height: u32,
     /// How the picture is shown upright, from its Exif `Orientation`.
     pub orientation: Orientation,
+    /// Bits per stored sample: 16 for a 16-bit PNG, else 8.
+    pub bit_depth: u8,
 }
 
 /// A decoded still picture.
@@ -115,17 +117,18 @@ impl DecodedStill {
 /// the engine's frame limits; [`DecodeError::Adapter`] for malformed headers.
 pub fn probe_still(bytes: &[u8]) -> Result<StillInfo, DecodeError> {
     let format = still_format(bytes).ok_or_else(not_a_still)?;
-    let (width, height) = contained(format, || match format {
-        StillFormat::Png => Ok(png_decoder(Cursor::new(bytes))
-            .read_header_info()
-            .map_err(|error| png_error(&error))?
-            .size()),
+    let (width, height, bit_depth) = contained(format, || match format {
+        StillFormat::Png => png_header(Cursor::new(bytes)),
         StillFormat::Jpeg => {
             let mut decoder = jpeg_decoder(bytes);
             decoder.decode_headers().map_err(jpeg_error)?;
-            jpeg_size(&decoder)
+            let (width, height) = jpeg_size(&decoder)?;
+            Ok((width, height, 8))
         }
-        StillFormat::WebP => Ok(webp_decoder(Cursor::new(bytes))?.dimensions()),
+        StillFormat::WebP => {
+            let (width, height) = webp_decoder(Cursor::new(bytes))?.dimensions();
+            Ok((width, height, 8))
+        }
     })?;
     check_size(format, width, height)?;
     Ok(StillInfo {
@@ -133,6 +136,7 @@ pub fn probe_still(bytes: &[u8]) -> Result<StillInfo, DecodeError> {
         width,
         height,
         orientation: orientation(format, bytes),
+        bit_depth,
     })
 }
 
@@ -203,15 +207,12 @@ pub fn probe_still_file<R: Read + Seek>(file: &mut R) -> Result<StillInfo, Decod
     let read = usize::try_from(length.min(12)).unwrap_or(12);
     walk.read(0, &mut head[..read])?;
     let format = still_format(&head[..read]).ok_or_else(not_a_still)?;
+    let mut bit_depth = 8;
     let (width, height, exif) = match format {
         StillFormat::Png => {
-            let size = contained(format, || {
-                Ok(png_decoder(walk.restart()?)
-                    .read_header_info()
-                    .map_err(|error| png_error(&error))?
-                    .size())
-            })?;
-            (size.0, size.1, png_file_exif(&mut walk)?)
+            let header = contained(format, || png_header(walk.restart()?))?;
+            bit_depth = header.2;
+            (header.0, header.1, png_file_exif(&mut walk)?)
         }
         StillFormat::Jpeg => jpeg_file_headers(&mut walk)?,
         StillFormat::WebP => {
@@ -225,6 +226,7 @@ pub fn probe_still_file<R: Read + Seek>(file: &mut R) -> Result<StillInfo, Decod
         width,
         height,
         orientation: exif_orientation_of(exif.as_deref()),
+        bit_depth,
     })
 }
 
@@ -411,18 +413,17 @@ fn jpeg_file_headers<R: Read + Seek>(
 /// As [`probe_still`], [`DecodeError::Unsupported`] for an animated WebP, and
 /// [`DecodeError::Adapter`] for undecodable samples, including those a decoder panics on.
 pub fn decode_still(bytes: &[u8]) -> Result<DecodedStill, DecodeError> {
-    let format = still_format(bytes).ok_or_else(not_a_still)?;
-    let (width, height, rgba) = contained(format, || match format {
+    let info = probe_still(bytes)?;
+    let (width, height, rgba) = contained(info.format, || match info.format {
         StillFormat::Png => decode_png(bytes),
         StillFormat::Jpeg => decode_jpeg(bytes),
         StillFormat::WebP => decode_webp(bytes),
     })?;
     Ok(DecodedStill {
         info: StillInfo {
-            format,
             width,
             height,
-            orientation: orientation(format, bytes),
+            ..info
         },
         rgba,
     })
@@ -500,6 +501,19 @@ fn png_decoder<R: BufRead + Seek>(reader: R) -> png::Decoder<R> {
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
     decoder
+}
+
+fn png_header<R: BufRead + Seek>(reader: R) -> Result<(u32, u32, u8), DecodeError> {
+    let mut decoder = png_decoder(reader);
+    let info = decoder
+        .read_header_info()
+        .map_err(|error| png_error(&error))?;
+    let bit_depth = if info.bit_depth == png::BitDepth::Sixteen {
+        16
+    } else {
+        8
+    };
+    Ok((info.width, info.height, bit_depth))
 }
 
 fn png_error(error: &png::DecodingError) -> DecodeError {

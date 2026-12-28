@@ -109,10 +109,13 @@ fn every_corpus_file_ends_where_the_evidence_table_says() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases/media-evidence-corpus.json");
     let table: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(table).expect("table")).expect("JSON");
-    let lengths = table["lengths"].as_array().expect("lengths");
-    assert!(lengths.len() > 100, "{} lengths", lengths.len());
-    for case in lengths {
+    let files = table["files"].as_array().expect("files");
+    assert!(files.len() > 150, "{} files", files.len());
+    for case in files {
         let name = case["file"].as_str().expect("file");
+        if Path::new(name).extension().is_some_and(|kind| kind == "ts") {
+            continue;
+        }
         assert_eq!(
             local_end(&corpus(name)).map(MediaTime::ticks),
             case["duration_ticks"].as_i64(),

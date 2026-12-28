@@ -31,7 +31,10 @@ import {
   streamChromaSiting,
   videoTrackFacts,
 } from "./mediabunny.js";
-import { trackPresentationSlack } from "./mediabunny/shared.js";
+import {
+  defaultVideoTrack,
+  trackPresentationSlack,
+} from "./mediabunny/shared.js";
 import type {
   TimelineAudio,
   TimelineFrame,
@@ -90,7 +93,7 @@ export class SourceFrames {
       formats: ALL_FORMATS,
     });
     try {
-      const track = await input.getPrimaryVideoTrack();
+      const track = await defaultVideoTrack(input);
       if (track === null)
         throw coded("INVALID_INPUT", "the source has no video track");
       if (!(await track.canDecode())) {
@@ -355,7 +358,7 @@ export async function supplySessionNeed(
     let decoder = audio.get(id);
     if (decoder === undefined) {
       decoder = await MediabunnyAudioDecoder.open(id, resource(id), binding, {
-        stream: need.stream ?? 0,
+        ...(need.stream === undefined ? {} : { stream: need.stream }),
       });
       audio.set(id, decoder);
     }
