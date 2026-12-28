@@ -331,7 +331,10 @@ interface PreviewEngine {
   }>;
   supply(
     seconds: number,
-    options: { readonly context: PreviewRenderContext },
+    options: {
+      readonly context: PreviewRenderContext;
+      readonly signal?: AbortSignal;
+    },
   ): Promise<unknown>;
   beginExportFrame(): ExportRenderTicket;
   readRgbaAt(
@@ -3934,7 +3937,10 @@ export function createBrowserBridge(
                     ...estimate,
                   }),
                 supplyFrame: (seconds) =>
-                  renderer.supply(seconds, { context: context(project, lib) }),
+                  renderer.supply(seconds, {
+                    context: context(project, lib),
+                    signal,
+                  }),
                 renderFrame: () => renderer.beginExportFrame(),
                 sourceTransfer: () => renderer.sourceTransfer,
                 videoEncoder: attempt.videoEncoder,

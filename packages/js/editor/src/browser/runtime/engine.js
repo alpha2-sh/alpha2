@@ -406,7 +406,7 @@ export class Engine {
    * engine owns the frame schedule. Uploads stay until `beginExportFrame` renders their frame;
    * retiring them earlier could make a frame evict its own first uploads and wait forever.
    */
-  async supply(seconds, { context }) {
+  async supply(seconds, { context, signal }) {
     if (!this.#registry) throw new Error("the renderer is not initialized");
     await this.sources.release(context.liveSourceIds);
     const supplied = await this.#supply.supply(
@@ -418,9 +418,10 @@ export class Engine {
         liveSourceIds: context.liveSourceIds,
         opaqueOf: this.#opaqueOf,
         getLayer: context.getLayer,
-        pixelsFor: this.sources.pixelsFor,
+        pixelsFor: (layer, at, options) =>
+          this.sources.pixelsFor(layer, at, { ...options, signal }),
         retainVideoConsumers: this.sources.retainConsumers,
-        isCurrent: () => true,
+        isCurrent: () => signal?.aborted !== true,
       },
     );
     if (supplied) this.#exportUploads.push(...supplied.uploaded);

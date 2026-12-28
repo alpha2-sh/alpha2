@@ -727,9 +727,11 @@ export async function exportTimeline({
             }
             const supplyStarted = performance.now();
             enter("decode", produced + pendingReadbacks.length);
-            await supplyFrame(
-              Number(ticket.timeTicks) / 120_000,
-              ticket.missingSources,
+            await cancellable(
+              supplyFrame(
+                Number(ticket.timeTicks) / 120_000,
+                ticket.missingSources,
+              ),
             );
             metrics.sourceSupplyMs += performance.now() - supplyStarted;
             continue;

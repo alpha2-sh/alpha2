@@ -1213,6 +1213,76 @@ report({
 `;
 }
 
+export function editorExportCancelWhileServerHangs() {
+  return `${prelude}${workerPreview}${heldClip}
+const wait = Number(new URL(location.href).searchParams.get("wait") ?? 12000);
+const SOUND_START = 40 * 120000;
+const heldSound = async () => {
+  const url = "/__held/" + crypto.randomUUID() + ".wav";
+  const dataBytes = 60 * 48000 * 4;
+  const header = new DataView(new ArrayBuffer(44));
+  const text = (at, value) => [...value].forEach((letter, index) => header.setUint8(at + index, letter.charCodeAt(0)));
+  text(0, "RIFF"); header.setUint32(4, 36 + dataBytes, true); text(8, "WAVEfmt ");
+  header.setUint32(16, 16, true); header.setUint16(20, 1, true); header.setUint16(22, 2, true);
+  header.setUint32(24, 48000, true); header.setUint32(28, 192000, true);
+  header.setUint16(32, 4, true); header.setUint16(34, 16, true);
+  text(36, "data"); header.setUint32(40, dataBytes, true);
+  await fetch(url, { method: "PUT", body: new Blob([header, new Uint8Array(dataBytes)]) });
+  return url;
+};
+const placeSound = (editor, id) => {
+  const placed = editor.dispatch({ type: "track.add", track: { id: "a", kind: "audio", name: "A",
+    clips: [{ id: "c", source_id: id, timeline_range: { start: 0, end: 120000 }, source_range: { start: SOUND_START, end: SOUND_START + 120000 } }] } });
+  if (placed.ok === false) throw placed.error;
+};
+const readsOf = async (url) => (await (await fetch(url + "?ranges")).json()).length;
+const within = (promise, ms) => Promise.race([
+  promise.then(() => "settled", (/** @type {any} */ error) => "rejected " + (error?.code ?? error?.name ?? error)),
+  new Promise((resolve) => setTimeout(resolve, ms, "still pending after " + ms + " ms")),
+]);
+const run = async ({ hangs, waveforms = false, sound = false }) => {
+  const url = await (sound ? heldSound() : heldClip());
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker }, audio: false, waveforms });
+  if (!sound) await bridge.bindPreview(document.createElement("canvas"));
+  const { assetIds: [id] } = await bridge.importFiles([{ url, name: sound ? "sound.wav" : "clip.mp4" }]);
+  (sound ? placeSound : place)(editor, id);
+  if (!sound) await bridge.seek(0);
+  await bridge.conform("export_original");
+  if (hangs) await fetch(url + "?hang", { method: "POST" });
+  const before = await readsOf(url);
+  const options = { ...(sound ? { video: false, container: "wav" } : {}), output: { kind: "memory" } };
+  const job = bridge.startExport(/** @type {any} */ (options));
+  void job.result.catch(() => {});
+  const deadline = performance.now() + 20000;
+  while (performance.now() < deadline && job.progress.phase !== "completed"
+    && !(hangs ? (await readsOf(url)) > before : job.progress.phase === "rendering" && job.progress.fraction > 0))
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  const at = { ...job.progress, reads: (await readsOf(url)) - before };
+  const started = performance.now();
+  const cancel = await within(job.cancel(), wait);
+  const cancelMs = Math.round(performance.now() - started);
+  let next = "starts";
+  try {
+    void bridge.startExport(/** @type {any} */ (options)).result.catch(() => {});
+  } catch (error) {
+    next = error.code;
+  }
+  return { at, cancel, cancelMs, next, dispose: await within(bridge.dispose(), 5000) };
+};
+const answering = await run({ hangs: false });
+const rows = {
+  opening: await run({ hangs: true }),
+  reading: await run({ hangs: true, waveforms: true }),
+  sound: await run({ hangs: true, sound: true }),
+};
+report({
+  ok: Object.values(rows).every(({ at, cancel, next, dispose }) => at.reads > 0 && cancel === "settled" && next === "starts" && dispose === "settled"),
+  answering, ...rows,
+});
+`;
+}
+
 const countedChunks = `
 let chunks = 0;
 let decoders = 0;
