@@ -311,15 +311,14 @@ impl StretchReader {
     }
 
     /// Searches the offsets of `segment` ahead of a [`Self::render`] that uses them, with the
-    /// `position` and `search` of that render, reading its [`Stretch::chain`] only.
+    /// `position` and `search` of that render, reading its [`Stretch::chain`] only. The offsets are
+    /// kept until the next [`Self::render`], which drops what it does not use.
     pub fn search_segment(
         &mut self,
         segment: i64,
         position: impl Fn(i64) -> i64,
         mut search: impl FnMut(SearchSignal, i64, &mut [f32]),
     ) {
-        self.segments
-            .retain(|kept| (segment - 1..=segment + 1).contains(&kept.index));
         let all = place(STRETCH_SEGMENT_GRAINS);
         let own = self.searched(segment, all, &position, &mut search);
         if self.searched_whole(segment - 1) {

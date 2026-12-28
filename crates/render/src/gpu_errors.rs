@@ -186,8 +186,28 @@ pub(crate) type ScopeErrors = Answer<Vec<wgpu::Error>>;
 
 #[derive(Debug)]
 pub(crate) struct CreationFailure {
-    pub(crate) kind: GpuErrorKind,
-    pub(crate) message: Arc<str>,
+    kind: GpuErrorKind,
+    message: Arc<str>,
+    may_pass: bool,
+}
+
+impl CreationFailure {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn by_device(kind: GpuErrorKind, message: impl Into<Arc<str>>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            may_pass: kind == GpuErrorKind::OutOfMemory,
+        }
+    }
+
+    pub(crate) fn without_a_thread(refusal: &std::io::Error) -> Self {
+        Self {
+            kind: GpuErrorKind::Internal,
+            message: refusal.to_string().into(),
+            may_pass: true,
+        }
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(clippy::unnecessary_wraps))]
@@ -204,10 +224,10 @@ pub(crate) fn create_checked<T>(
         let out_of_memory = resolved(out_of_memory.pop());
         let internal = resolved(internal.pop());
         match out_of_memory.or(internal).or(validation) {
-            Some(error) => Err(CreationFailure {
-                kind: GpuErrorKind::of(&error),
-                message: error.to_string().trim().into(),
-            }),
+            Some(error) => Err(CreationFailure::by_device(
+                GpuErrorKind::of(&error),
+                error.to_string().trim(),
+            )),
             None => Ok(created),
         }
     }
@@ -267,7 +287,11 @@ impl<T> PipelineSlot<T> {
         if let Some(refusal) = self.refusal().as_ref().filter(|last| last.repeated) {
             return Err(refusal.error.clone());
         }
-        let CreationFailure { kind, message } = match create() {
+        let CreationFailure {
+            kind,
+            message,
+            may_pass,
+        } = match create() {
             Ok(value) => return Ok(self.ready.get_or_init(|| value)),
             Err(failure) => failure,
         };
@@ -277,7 +301,7 @@ impl<T> PipelineSlot<T> {
             message,
         };
         let mut refusal = self.refusal();
-        *refusal = (kind != GpuErrorKind::OutOfMemory).then(|| Refusal {
+        *refusal = (!may_pass).then(|| Refusal {
             error: error.clone(),
             repeated: refusal.as_ref().is_some_and(|last| last.error == error),
         });
@@ -400,10 +424,7 @@ mod tests {
     ) -> RenderError {
         slot.get_or_create("a pass", || {
             *tries += 1;
-            Err(CreationFailure {
-                kind,
-                message: message.into(),
-            })
+            Err(CreationFailure::by_device(kind, message))
         })
         .expect_err("refused")
     }
@@ -427,6 +448,27 @@ mod tests {
             failing(&slot, GpuErrorKind::OutOfMemory, "full", &mut tries);
         }
         assert_eq!(tries, 5);
+        assert_eq!(slot.get_or_create("a pass", || Ok(1)), Ok(&1));
+    }
+
+    #[test]
+    fn a_pipeline_that_got_no_thread_is_tried_every_time() {
+        let slot = PipelineSlot::<u8>::default();
+        let refused = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+        for _ in 0..3 {
+            let error = slot
+                .get_or_create("a pass", || {
+                    Err(CreationFailure::without_a_thread(&refused))
+                })
+                .expect_err("refused");
+            assert!(matches!(
+                error,
+                RenderError::PipelineCreation {
+                    kind: GpuErrorKind::Internal,
+                    ..
+                }
+            ));
+        }
         assert_eq!(slot.get_or_create("a pass", || Ok(1)), Ok(&1));
     }
 }

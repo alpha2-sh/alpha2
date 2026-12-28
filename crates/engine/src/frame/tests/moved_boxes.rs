@@ -100,6 +100,20 @@ fn shadowed(left: f32, top: f32, extra: &str) -> String {
     )
 }
 
+fn blended_text(left: f32, top: f32, extra: &str) -> String {
+    text(
+        "HI",
+        0.5,
+        &format!(
+            r#", "position": "absolute", "inset": {{ "left": {}, "top": {} }},
+               "fill": {}, "blend_mode": "difference" {extra}"#,
+            len(left),
+            len(top),
+            solid(1.0, 1.0, 1.0, 1.0)
+        ),
+    )
+}
+
 type Card = fn(f32, f32, &str) -> String;
 
 const CARDS: [(&str, Card); 5] = [
@@ -114,7 +128,8 @@ const CARDS: [(&str, Card); 5] = [
 fn a_box_laid_out_past_the_canvas_is_drawn_where_it_moves_to() {
     let _lock = gpu_test_lock();
     let mut both = Both::new();
-    for (what, card) in CARDS {
+    let blended: (&str, Card) = ("blended text", blended_text);
+    for (what, card) in CARDS.into_iter().chain([blended]) {
         let still = both.draw(&alone(&card(0.6, 0.2, &moved(0.0, 0.0))));
         for (side, left, top) in [
             ("right", 1.9, 0.2),

@@ -386,10 +386,7 @@ impl Renderer {
                     )
                 })
             })
-            .map_err(|error| CreationFailure {
-                kind: alpha2_gpu::GpuErrorKind::Internal,
-                message: error.to_string().into(),
-            })?
+            .map_err(|refusal| CreationFailure::without_a_thread(&refusal))?
         };
         effect
             .pipeline

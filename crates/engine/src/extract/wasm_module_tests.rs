@@ -371,8 +371,11 @@ fn a_module_that_grows_exports_the_growth_flag_and_stays_valid() {
     let mut with_global = growing(&[], &GROW_MEMORY);
     with_global.globals = vec![0x01, I32, 0x00, 0x41, 0x05, 0x0b];
     with_global.global_exports = vec!["five"];
+    let mut with_no_globals = growing(&[], &GROW_MEMORY);
+    with_no_globals.globals = vec![0x00];
     for (name, module) in [
         ("memory", growing(&[], &GROW_MEMORY)),
+        ("an empty global section", with_no_globals),
         ("both", growing(&two_tables, &both)),
         ("a global of its own", with_global),
     ] {

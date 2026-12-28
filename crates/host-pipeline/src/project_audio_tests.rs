@@ -845,6 +845,68 @@ fn a_fast_stretched_clip_fits_the_window_budget() {
     }
 }
 
+fn far_raised_clip(start_sample: i64, block_size: usize) -> Vec<u32> {
+    use alpha2_model::AudioEffect;
+    use alpha2_time::TimeRange;
+    const MOST_STEPS: u32 = 400;
+    let snapshot = audio_project_with(0.5, |project| {
+        let clip = &mut project.timeline.tracks[0].clips[0];
+        clip.timeline_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(6)).expect("range");
+        clip.source_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(24)).expect("range");
+        clip.audio.preserve_pitch = false;
+        clip.audio.pitch_cents = 2_400.0;
+        project.audio.effects = vec![AudioEffect::Reverb {
+            room_size: 0.1,
+            damping: 0.4,
+            mix: 0.2.into(),
+        }];
+    });
+    let mut sources = humming(1 << 30, alpha2_media::SpeakerLayout::MONO);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, block_size).expect("renderer");
+    let mut steps = 0;
+    settle_project_audio(
+        &mut renderer,
+        &snapshot,
+        &mut sources,
+        start_sample,
+        &CancelToken::default(),
+        || {
+            steps += 1;
+            assert!(steps < MOST_STEPS, "no end from {start_sample}");
+            Ok::<(), ProjectAudioError>(())
+        },
+    )
+    .expect("settles");
+    let needs = renderer
+        .audio_needs(&snapshot, start_sample, block_size)
+        .expect("needs");
+    sources
+        .prepare(&needs, &CancelToken::default())
+        .expect("fits");
+    renderer
+        .render(
+            &snapshot,
+            start_sample,
+            block_size,
+            &sources,
+            TransportState::Playing,
+        )
+        .expect("renders");
+    let mixed = &renderer.channel(0)[..block_size];
+    mixed.iter().map(|sample| sample.to_bits()).collect()
+}
+
+#[test]
+fn an_export_of_a_far_raised_clip_settles_from_any_sample() {
+    for start in [48_000, 55_919] {
+        let whole = far_raised_clip(start, 4_096);
+        assert_eq!(whole[..512], far_raised_clip(start, 512), "from {start}");
+        assert!(whole.iter().any(|&bits| f32::from_bits(bits).abs() > 0.01));
+    }
+}
+
 #[test]
 fn six_fast_stretched_stereo_clips_fit_the_window_budget_from_their_middle() {
     use alpha2_model::{ClipId, TimeMap, TrackId};
