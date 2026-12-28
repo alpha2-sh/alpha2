@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { ALL_FORMATS, BlobSource, Input } from "mediabunny";
 
 import { runExtractor } from "../dist/extract.js";
+import { runProcessor } from "../dist/process.js";
 import { defaultAudioTrack, defaultVideoTrack } from "../dist/mediabunny.js";
 import { recordSkip, suiteOf } from "../../../../scripts/lib/capabilities.mjs";
 import {
@@ -332,4 +333,84 @@ test("packaged wasm matches native surface conformance for plain stereo WAV mono
     },
   );
   assert.equal(await dataHash(result.dataSets), fixture.sha256);
+});
+
+async function abortedRun(wasm, { abortIn, reason, processor = false }) {
+  const controller = new AbortController();
+  const blob = buildStereoWav();
+  const slice = blob.slice.bind(blob);
+  let armed = false;
+  blob.slice = (...range) => {
+    if (abortIn === "decode" && armed) controller.abort(reason);
+    return slice(...range);
+  };
+  const run = {
+    begin() {
+      armed = true;
+      if (abortIn !== "begin") return undefined;
+      setImmediate(() => controller.abort(reason));
+      return new Promise(() => {});
+    },
+    audio() {
+      if (abortIn === "step") controller.abort(reason);
+    },
+  };
+  const input = {
+    from: "source",
+    source_id: "a",
+    range: { start: 0, end: 5_120 },
+  };
+  const request = {
+    binding: wasm,
+    audioBinding: wasm,
+    project,
+    media: { a: blob },
+    signal: controller.signal,
+  };
+  const outcome = processor
+    ? runProcessor(
+        { ...request, request: { input } },
+        {
+          ...run,
+          describe: () => ({
+            ...audioDescriptor,
+            outputs: [
+              { name: "o", kind: "audio", format: "f32", channels: "source" },
+            ],
+          }),
+        },
+      )
+    : runExtractor(
+        {
+          ...request,
+          request: {
+            extractor: audioDescriptor.id,
+            version: 1,
+            input,
+            outputs: { count: "d" },
+          },
+        },
+        { ...run, describe: () => audioDescriptor },
+      );
+  return outcome.then(
+    () => "resolved",
+    (error) => `${error.name} ${error.code}: ${error.message}`,
+  );
+}
+
+test("an abort ends a run with ABORTED wherever it lands", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
+  assert.equal(await abortedRun(wasm, {}), "resolved");
+  for (const [processor, message] of [
+    [false, "Error ABORTED: the extraction was cancelled"],
+    [true, "Error ABORTED: the processor run was cancelled"],
+  ])
+    for (const abortIn of ["begin", "decode", "step"])
+      for (const reason of [undefined, new Error("closed")])
+        assert.equal(
+          await abortedRun(wasm, { abortIn, reason, processor }),
+          message,
+          abortIn,
+        );
 });

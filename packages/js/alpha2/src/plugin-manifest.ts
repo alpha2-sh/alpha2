@@ -196,6 +196,7 @@ export function resolveLazyResources(
 export interface PluginBinding {
   parsePluginManifest(text: string): string;
   pluginDescriptor(text: string): string;
+  pluginOutputCaps(descriptor: string): string;
   preparePluginModule(bytes: Uint8Array, memoryBytes: number): Uint8Array;
 }
 

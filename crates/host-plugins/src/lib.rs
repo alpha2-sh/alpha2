@@ -30,14 +30,13 @@ use std::time::Duration;
 
 use alpha2_engine::extract::{
     ArtifactKind, AudioInput, Descriptor, Emitter, Extractor, ExtractorError, ManifestError,
-    OutputSpec, PassInfo, PluginArtifact, PluginKind, PluginManifest, RunContext, VideoFormat,
-    VideoInput, WASM_TARGET, resolve_lazy_resources,
+    OutputCap, OutputKind, OutputSpec, PassInfo, PluginArtifact, PluginKind, PluginManifest,
+    RunContext, VideoFormat, VideoInput, WASM_TARGET, resolve_lazy_resources,
 };
 use alpha2_engine::process::{ProcessEmitter, Processor};
 use alpha2_media::{CancelToken, shown_url};
 use alpha2_model::{
-    DataInterval, DataKind, DataWord, MAX_DATA_CHANNELS, MAX_DATA_LABEL_BYTES, MadeByPlugin,
-    SuppliedFile,
+    DataInterval, DataWord, MAX_DATA_CHANNELS, MAX_DATA_LABEL_BYTES, MadeByPlugin, SuppliedFile,
 };
 use alpha2_plugin_abi::records::{
     AUDIO_BLOCK, DEFAULT_MAX_AUDIO_CHANNELS, DEFAULT_MAX_AUDIO_FRAMES, DEFAULT_MAX_MASK_PIXELS,
@@ -45,7 +44,6 @@ use alpha2_plugin_abi::records::{
 };
 use alpha2_plugin_abi::{direction, status, video_format};
 use alpha2_time::MediaTime;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use alpha2_engine::extract::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
@@ -770,74 +768,17 @@ trait Transport {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(crate) enum OutputKind {
-    Sample,
-    Word,
-    Interval,
-    Audio,
-    VideoMatte,
-}
-
-impl OutputKind {
-    const fn accepts_tag(self, tag: u8) -> bool {
-        match self {
-            Self::Sample => tag == SAMPLE,
-            Self::Word => tag == WORD,
-            Self::Interval => tag == INTERVAL,
-            Self::Audio => tag == AUDIO_BLOCK,
-            Self::VideoMatte => tag == MASK_FRAME,
-        }
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Sample => "sample",
-            Self::Word => "word",
-            Self::Interval => "interval",
-            Self::Audio => "audio",
-            Self::VideoMatte => "video_matte",
-        }
+const fn accepts_tag(kind: OutputKind, tag: u8) -> bool {
+    match kind {
+        OutputKind::Sample => tag == SAMPLE,
+        OutputKind::Word => tag == WORD,
+        OutputKind::Interval => tag == INTERVAL,
+        OutputKind::Audio => tag == AUDIO_BLOCK,
+        OutputKind::VideoMatte => tag == MASK_FRAME,
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(crate) struct OutputCap {
-    name: String,
-    items: usize,
-    kind: OutputKind,
-}
-
-const MAX_MEDIA_RECORDS_PER_CALL: usize = 65_536;
 const MAX_CALL_EMIT_BYTES: usize = 256 << 20;
-
-fn output_kind(output: &OutputSpec) -> OutputKind {
-    match output {
-        OutputSpec::Data(data) => match data.kind {
-            DataKind::Points | DataKind::Scalars | DataKind::Similarity => OutputKind::Sample,
-            DataKind::Words => OutputKind::Word,
-            DataKind::Intervals => OutputKind::Interval,
-        },
-        OutputSpec::Audio { .. } => OutputKind::Audio,
-        OutputSpec::VideoMatte { .. } => OutputKind::VideoMatte,
-    }
-}
-
-fn output_caps(descriptor: &Descriptor) -> Vec<OutputCap> {
-    descriptor
-        .outputs
-        .iter()
-        .map(|output| OutputCap {
-            name: output.name().to_owned(),
-            items: if output.is_media() {
-                MAX_MEDIA_RECORDS_PER_CALL
-            } else {
-                output.max_items()
-            },
-            kind: output_kind(output),
-        })
-        .collect()
-}
 
 const _: () = assert!(DEFAULT_MAX_AUDIO_CHANNELS == alpha2_media::MAX_AUDIO_CHANNELS);
 
@@ -935,7 +876,7 @@ impl Collected {
                     format!("the plugin emitted to output {output}, which it does not declare"),
                 );
             };
-            if !cap.kind.accepts_tag(header.tag) {
+            if !accepts_tag(cap.kind, header.tag) {
                 return self.refuse(
                     start,
                     start_bytes,
@@ -1230,7 +1171,7 @@ fn load_kind(
     if cancel.is_cancelled() {
         return Err(PluginError::new(CANCELLED, "the plugin load was cancelled"));
     }
-    let caps = output_caps(&manifest.descriptor);
+    let caps = manifest.descriptor.output_caps();
     let native = matches!(
         artifact.kind,
         ArtifactKind::Cdylib | ArtifactKind::Staticlib

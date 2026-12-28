@@ -868,7 +868,6 @@ enum OutputSinkState {
         path: PathBuf,
         frame_rate: FrameRate,
         range_start: i64,
-        origin_ticks: Option<i64>,
         sink: Option<Box<MobileMatteSink>>,
         width: Option<u32>,
         height: Option<u32>,
@@ -1055,7 +1054,6 @@ impl<'a> MobileMediaSinks<'a> {
                     path: path.clone(),
                     frame_rate,
                     range_start: range_start.ticks(),
-                    origin_ticks: None,
                     sink: None,
                     width: None,
                     height: None,
@@ -1241,7 +1239,6 @@ impl MediaSink for MobileMediaSinks<'_> {
             path,
             frame_rate,
             range_start,
-            origin_ticks,
             sink,
             width: stored_width,
             height: stored_height,
@@ -1272,8 +1269,7 @@ impl MediaSink for MobileMediaSinks<'_> {
             *stored_height = Some(height);
             sink.insert(Box::new(created))
         };
-        let origin = *origin_ticks.get_or_insert((*range_start).min(time.ticks()));
-        let pts = MediaTime(time.ticks().saturating_sub(origin));
+        let pts = MediaTime(time.ticks().saturating_sub(*range_start).max(0));
         matte_sink
             .write_luma8(pts, data, cancel)
             .map_err(|error| stash(Alpha2Error::from(error)))
@@ -2588,6 +2584,48 @@ pub(crate) mod tests {
             .publish_all(&matte_summaries)
             .expect("publish matte");
         assert_eq!(matte_entries["matte"]["codec"], json!("h264"));
+    }
+
+    #[test]
+    fn matte_sink_counts_from_the_range_start() {
+        let matte_desc: Descriptor = serde_json::from_value(json!({
+            "id": "com.example.matte",
+            "version": 1,
+            "input": { "media": "video", "from": ["source"], "format": "rgba8" },
+            "outputs": [{ "name": "matte", "kind": "video_matte", "format": "luma8" }]
+        }))
+        .expect("matte descriptor");
+        let cancel = CancelToken::default();
+        for (range_start, expected) in [(0, [0, 1000, 2000]), (2000, [0, 500, 1500])] {
+            let dir = scratch_dir("matte-range-start");
+            let path = dir.join("matte.mp4");
+            let (encoders, state) = RecordingVideoEncoders::new();
+            let mut sinks = MobileMediaSinks::new(
+                &matte_desc,
+                &BTreeMap::from([("matte".to_owned(), path)]),
+                FrameRate::new(30, 1).expect("fps"),
+                MediaTime(range_start),
+                ExistingOutput::Refuse,
+                Some(Arc::new(encoders)),
+                &cancel,
+            )
+            .expect("matte sinks");
+            for time in [0, 4000, 8000] {
+                sinks
+                    .mask_frame(
+                        "matte",
+                        MediaTime(time),
+                        64,
+                        64,
+                        MaskFormat::Luma8,
+                        &[128; 64 * 64],
+                    )
+                    .expect("mask frame");
+            }
+            let recorded = state.lock().unwrap_or_else(PoisonError::into_inner);
+            let times: Vec<_> = recorded.frames.iter().map(|frame| frame.pts).collect();
+            assert_eq!(times, expected, "from {range_start}");
+        }
     }
 
     #[test]

@@ -836,7 +836,7 @@ test("extractors refuse media emits and processor plugins refuse extractor handl
   await ext.begin(CONTEXT);
   assert.throws(() => ext.end({ sample() {}, word() {}, interval() {} }), {
     code: "INVALID_EMIT",
-    message: /extractor plugins cannot emit mask_frame/,
+    message: /incompatible record to sample output levels/,
   });
 
   const processorDesc = {
@@ -897,7 +897,7 @@ test("extractors refuse media emits and processor plugins refuse extractor handl
   await proc.begin(CONTEXT);
   assert.throws(() => proc.end({ audioBlock() {}, maskFrame() {} }), {
     code: "INVALID_EMIT",
-    message: /processor plugins cannot emit sample/,
+    message: /incompatible record to audio output audio/,
   });
 });
 
@@ -1692,4 +1692,68 @@ test("runProcessor enforces ProcessSession emit rules with host error codes", as
   } finally {
     fake.restore();
   }
+});
+
+async function writtenMatte(options, ticks) {
+  const fake = installFakeWebCodecs();
+  let blob;
+  try {
+    const writer = new MatteVideoWriter(options);
+    const data = new Uint8Array(16).fill(255);
+    for (const time of ticks)
+      await writer.writeFrame({
+        time,
+        width: 4,
+        height: 4,
+        format: MASK_FORMAT_LUMA8,
+        data,
+      });
+    ({ blob } = await writer.finish());
+  } finally {
+    fake.restore();
+  }
+  const input = new Input({
+    source: new BlobSource(blob),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    const times = [];
+    for await (const packet of new EncodedPacketSink(track).packets())
+      times.push(packet.timestamp * 120_000);
+    return times.map((time) => Math.round(time * 1000) / 1000);
+  } finally {
+    input.dispose();
+  }
+}
+
+for (const [name, sourceStep, num] of [
+  ["30 in 30", 4000, 30],
+  ["29.97 in 30", 4004, 30],
+  ["23.976 in 30", 5005, 30],
+  ["24 in 30", 5000, 30],
+  ["25 in 30", 4800, 30],
+  ["60 in 30", 2000, 30],
+  ["30 in 24", 4000, 24],
+])
+  test(`a matte keeps its source's frame times, ${name}`, async () => {
+    const ticks = Array.from(
+      { length: Math.floor((33 * 120_000) / sourceStep) },
+      (_, index) => index * sourceStep,
+    );
+    assert.deepEqual(
+      await writtenMatte({ frameRate: { num, den: 1 } }, ticks),
+      ticks,
+    );
+  });
+
+test("masks one tick apart stay two times in a matte", async () => {
+  const ticks = [0, 4000, 4001, 8000];
+  assert.deepEqual(await writtenMatte({}, ticks), ticks);
+});
+
+test("a matte counts from the range start, also when the first frame begins before it", async () => {
+  const from = (rangeStart, ticks) => writtenMatte({ rangeStart }, ticks);
+  assert.deepEqual(await from(4000, [4000, 8000, 12000]), [0, 4000, 8000]);
+  assert.deepEqual(await from(2000, [0, 4000, 8000]), [0, 2000, 6000]);
 });
