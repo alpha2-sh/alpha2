@@ -577,7 +577,7 @@ fn attempt(
         .and_then(GpuFrames::encoder_targets)
         .filter(|_| !withheld_targets());
     let mut pictures = Pictures { job, encoded: 0 };
-    export_video(
+    let drawn = export_video(
         &snapshot,
         &mut exporter,
         (drawing.as_export(), targets.as_deref_mut()),
@@ -630,6 +630,7 @@ fn attempt(
         "surfaceFrames": surface_frames,
         "surfaceFallbacks": surface_fallbacks,
         "framesRenderedInPlace": in_place,
+        "framesOverlapped": drawn.frames_overlapped,
         "decodeDiagnostics": decode_diagnostics,
         "decoderHandovers": decoder_handovers,
         "decoders": decoders,

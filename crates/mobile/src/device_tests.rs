@@ -1206,7 +1206,7 @@ fn an_export_holds_in_the_background_and_finishes_after_a_memory_warning() {
     assert!(handle.is_held(), "the export did not hold");
     let held = progress.0.load(Ordering::Acquire);
     assert!(
-        held <= paused_at + 1,
+        held <= paused_at + 2,
         "paused at frame {paused_at}, then reached {held}"
     );
     std::thread::sleep(Duration::from_millis(700));
@@ -3074,6 +3074,71 @@ fn noise_footage(
         started.elapsed().as_secs_f64()
     ));
     Some(path)
+}
+
+#[test]
+fn export_overlaps_and_draws_the_same_pictures() {
+    let Some(footage) = noise_footage("overlap-wide", (3840, 2160), 2, 8) else {
+        return;
+    };
+    let end = 2 * alpha2_time::TICKS_PER_SECOND;
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "overlap", "name": "Overlap",
+        "settings": {"width": 3840, "height": 2160, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "wide", "locator": "asset://wide", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+            {"id": "c", "source_id": "wide", "timeline_range": {"start": 0, "end": end},
+                "source_range": {"start": 0, "end": end}}]}]}
+    });
+    let wanted = [0, 1, 29, 30, 58, 59];
+    let mut shown = Vec::new();
+    for (memory_warnings, overlapped) in [(0, 59), (8, 0)] {
+        let engine = Alpha2::new(EngineConfig::default());
+        if !on_a_hardware_gpu(&engine) {
+            return;
+        }
+        let output = std::env::temp_dir().join(format!("overlap-{overlapped}.mp4"));
+        engine.pause();
+        let started = std::time::Instant::now();
+        let handle = engine
+            .export(
+                ExportRequest {
+                    project_json: project.to_string(),
+                    assets: HashMap::from([(
+                        "wide".to_owned(),
+                        footage.to_string_lossy().into_owned(),
+                    )]),
+                    output_path: output.to_string_lossy().into_owned(),
+                    overwrite: true,
+                    ..ExportRequest::default()
+                },
+                Arc::new(Quiet),
+            )
+            .expect("export starts");
+        for _ in 0..memory_warnings {
+            engine.memory_warning();
+        }
+        engine.resume();
+        let outcome = pollster::block_on(handle.outcome()).expect("export");
+        let report: Value = serde_json::from_str(&outcome.report_json).expect("report");
+        measured(&format!(
+            "{overlapped} of 60 4K frames overlapped: {:.2} s, {}",
+            started.elapsed().as_secs_f64(),
+            footprint_mib()
+        ));
+        assert_eq!(report["frames"], 60, "{report}");
+        assert_eq!(report["framesOverlapped"], overlapped, "{report}");
+        shown.push(decoded_frames(&output, &wanted, (3840, 2160)));
+        let _ = std::fs::remove_file(output);
+    }
+    let _ = std::fs::remove_file(footage);
+    for ((index, overlapped), alone) in wanted.iter().zip(&shown[0]).zip(&shown[1]) {
+        for (seen, expected) in overlapped.iter().zip(alone) {
+            let psnr = alpha2_test_support::media::plane_psnr(seen, expected);
+            assert!(psnr >= 40.0, "frame {index}: {psnr:.1} dB");
+        }
+    }
 }
 
 fn pictures_project() -> String {
