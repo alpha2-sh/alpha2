@@ -11,8 +11,8 @@ mod program;
 mod tests;
 
 pub use child::{
-    CancelCheck, Ended, Killed, LiveWorker, SHUTDOWN_GRACE, StartError, WorkerKind, ended,
-    spawn_reaper,
+    CancelCheck, Ended, HandedRegion, Killed, LiveWorker, SHUTDOWN_GRACE, StartError, WorkerKind,
+    ended, spawn_reaper,
 };
 pub use entry::{BROKEN_WIRE_EXIT, Input, RegionHandle, descriptors_pending, enter, take_region};
 pub use frame::{Frame, MAX_PREAMBLE_BYTES, WireError, read_frame, skip_to_magic, write_frame};

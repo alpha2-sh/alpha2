@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use alpha2_engine::extract::AudioInput;
 use alpha2_host_worker::{
-    CancelCheck, IdlePool, Killed, LiveWorker, Parked, SHUTDOWN_GRACE, WorkerKind,
+    CancelCheck, HandedRegion, IdlePool, Killed, LiveWorker, Parked, SHUTDOWN_GRACE, WorkerKind,
 };
 use alpha2_media::CancelToken;
 use alpha2_model::SuppliedFile;
@@ -425,7 +425,11 @@ impl ProcessTransport {
         let mut latched: Option<PluginError> = None;
         self.arm(deadline);
         let written = match self.worker.as_mut() {
-            Some(worker) => worker.live.write(tag, parts, region),
+            Some(worker) => {
+                worker
+                    .live
+                    .write(tag, parts, region.map(|region| region as &dyn HandedRegion))
+            }
             None => Err(WireError::Closed { clean: true }),
         };
         let reply = written.and_then(|()| {
