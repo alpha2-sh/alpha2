@@ -1018,6 +1018,18 @@ fn frame_bytes(frame: &NativeVideoFrame) -> u64 {
     frame.retained_bytes()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DecodePlace {
+    Hardware,
+    Software,
+}
+
+struct NextReverseWindow {
+    share: u64,
+    times: Vec<MediaTime>,
+    place: DecodePlace,
+}
+
 pub struct ExportDecodedPosition {
     pub requested: MediaTime,
     pub frame: Arc<NativeVideoFrame>,
@@ -1285,17 +1297,73 @@ impl ExportDecodeState {
         cursor: &DecodeCursorKey,
         kind: MediaKind,
         requested: MediaTime,
+        following: bool,
     ) -> Result<(), HostPipelineError> {
-        if kind == MediaKind::Video
-            && let Some(parked) = self.cheapest_parked(&cursor.0, requested)
-        {
+        if kind != MediaKind::Video {
+            self.evict_decoder_session();
+            let decoder = self.open_decoder(&cursor.0, kind)?;
+            self.insert_session(cursor, kind, decoder);
+            return Ok(());
+        }
+        let place = self.decode_place(cursor, requested, following);
+        if let Some(parked) = self.cheapest_parked(&cursor.0, place, requested) {
             self.adopt(&parked, cursor);
             return Ok(());
         }
         self.evict_decoder_session();
-        let decoder = self.open_decoder(&cursor.0, kind)?;
+        let decoder = self.open_video(&cursor.0, place)?;
         self.insert_session(cursor, kind, decoder);
         Ok(())
+    }
+
+    fn decode_place(
+        &self,
+        cursor: &DecodeCursorKey,
+        requested: MediaTime,
+        following: bool,
+    ) -> DecodePlace {
+        if !self.has_hardware_context() || self.software_only.contains(&cursor.0) {
+            return DecodePlace::Software;
+        }
+        if self.requires_hardware() {
+            return DecodePlace::Hardware;
+        }
+        let sized = self.reverse_hardware_surfaces == 0 || self.known_frame_bytes(cursor).is_some();
+        match self.next_reverse_window(cursor, requested, following) {
+            Some(window) if sized => window.place,
+            _ => DecodePlace::Hardware,
+        }
+    }
+
+    const fn has_hardware_context(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "hwdecode"))]
+        return self.shared_vulkan.is_some();
+        #[cfg(all(target_os = "macos", feature = "hwdecode"))]
+        return self.shared_metal.is_some();
+        #[cfg(all(target_os = "windows", feature = "hwdecode"))]
+        return self.shared_d3d12.is_some();
+        #[cfg(not(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        )))]
+        false
+    }
+
+    fn open_video(
+        &mut self,
+        source: &SourceId,
+        place: DecodePlace,
+    ) -> Result<NativeExportDecoder, HostPipelineError> {
+        if place == DecodePlace::Hardware || self.software_only.contains(source) {
+            return self.open_decoder(source, MediaKind::Video);
+        }
+        if self.has_hardware_context() {
+            self.record_fallback(
+                HardwareDecodeFallback::ReverseWindow,
+                "a reverse window decodes in software",
+            );
+        }
+        self.open_software(source)
     }
 
     fn insert_session(
@@ -1339,14 +1407,18 @@ impl ExportDecodeState {
         }
     }
 
-    fn cheapest_parked(&self, source: &SourceId, requested: MediaTime) -> Option<DecodeCursorKey> {
-        let software_only = self.software_only.contains(source);
+    fn cheapest_parked(
+        &self,
+        source: &SourceId,
+        place: DecodePlace,
+        requested: MediaTime,
+    ) -> Option<DecodeCursorKey> {
         self.decoders
             .iter()
             .filter(|(cursor, decoder)| {
                 &cursor.0 == source
                     && self.reads.finished(cursor, self.job_time)
-                    && !(software_only && decoder.is_hardware())
+                    && decoder.is_hardware() == (place == DecodePlace::Hardware)
             })
             .map(|(cursor, _)| {
                 let stopped = self.decoded.get(cursor).map(|position| position.requested);
@@ -1380,16 +1452,7 @@ impl ExportDecodeState {
         source: &SourceId,
         kind: MediaKind,
     ) -> Result<NativeExportDecoder, HostPipelineError> {
-        let path = self
-            .paths
-            .get(source)
-            .ok_or_else(|| {
-                HostPipelineError::missing_input(format!(
-                    "missing source path for {}",
-                    source.as_str()
-                ))
-            })?
-            .clone();
+        let path = self.source_path(source)?.clone();
         self.heartbeat.beat();
         #[cfg(all(
             any(target_os = "linux", target_os = "macos", target_os = "windows"),
@@ -1467,13 +1530,7 @@ impl ExportDecodeState {
             feature = "hwdecode"
         )))]
         let _ = kind;
-        self.heartbeat.beat();
-        Ok(crate::recovery::export(
-            self.open_software(source, &path)?,
-            source,
-            &path,
-            &self.decoding,
-        ))
+        self.open_software(source)
     }
 
     #[cfg(all(
@@ -1504,11 +1561,9 @@ impl ExportDecodeState {
         ))
     }
 
-    fn open_software(
-        &self,
-        source: &SourceId,
-        path: &alpha2_host_media::remote::SourceLocation,
-    ) -> Result<NativeExportDecoder, HostPipelineError> {
+    fn open_software(&self, source: &SourceId) -> Result<NativeExportDecoder, HostPipelineError> {
+        let path = self.source_path(source)?;
+        self.heartbeat.beat();
         let decoder = NativeExportDecoder::open_with_threads(path, self.decoder_threads)
             .map_err(HostPipelineError::from_error)?
             .with_declared_color(self.declared_colors.get(source).copied())
@@ -1516,7 +1571,21 @@ impl ExportDecodeState {
         if let Some(dropped) = decoder.dropped_layer() {
             self.decoding.note_dropped_layer(source, dropped);
         }
-        Ok(decoder)
+        Ok(crate::recovery::export(
+            decoder,
+            source,
+            path,
+            &self.decoding,
+        ))
+    }
+
+    fn source_path(
+        &self,
+        source: &SourceId,
+    ) -> Result<&alpha2_host_media::remote::SourceLocation, HostPipelineError> {
+        self.paths.get(source).ok_or_else(|| {
+            HostPipelineError::missing_input(format!("missing source path for {}", source.as_str()))
+        })
     }
 
     fn record_fallback(&mut self, reason: HardwareDecodeFallback, message: &str) {
@@ -1560,19 +1629,7 @@ impl ExportDecodeState {
         self.decoders.remove(cursor);
         self.decoded.remove(cursor);
         self.drop_reverse_window(cursor);
-        let path = self.paths.get(&cursor.0).ok_or_else(|| {
-            HostPipelineError::missing_input(format!(
-                "missing source path for {}",
-                cursor.0.as_str()
-            ))
-        })?;
-        self.heartbeat.beat();
-        let decoder = crate::recovery::export(
-            self.open_software(&cursor.0, path)?,
-            &cursor.0,
-            path,
-            &self.decoding,
-        );
+        let decoder = self.open_software(&cursor.0)?;
         self.decoders.insert(cursor.clone(), decoder);
         Ok(())
     }
@@ -1630,7 +1687,7 @@ impl ExportDecodeState {
         }
         let cursor = decode_cursor_key(need);
         if !self.decoders.contains_key(&cursor) {
-            self.open_session(&cursor, kind, need.media_time)?;
+            self.open_session(&cursor, kind, need.media_time, need.following)?;
         }
         self.session_clock = self.session_clock.saturating_add(1);
         self.session_use.insert(cursor.clone(), self.session_clock);
@@ -1904,6 +1961,11 @@ impl ExportDecodeState {
     /// What the last window measured, else the current frame, else the probe's picture size, else
     /// 8-bit 4:2:0.
     fn expected_frame_bytes(&self, cursor: &DecodeCursorKey) -> u64 {
+        self.known_frame_bytes(cursor)
+            .unwrap_or(DEFAULT_REVERSE_FRAME_BYTES)
+    }
+
+    fn known_frame_bytes(&self, cursor: &DecodeCursorKey) -> Option<u64> {
         self.reverse_frame_bytes
             .get(cursor)
             .copied()
@@ -1913,7 +1975,13 @@ impl ExportDecodeState {
                     .map(|position| position.frame.retained_bytes())
             })
             .or_else(|| {
-                self.decoders.get(cursor).and_then(|decoder| {
+                let session = self.decoders.get(cursor).or_else(|| {
+                    self.decoders
+                        .iter()
+                        .find(|(open, _)| open.0 == cursor.0)
+                        .map(|(_, decoder)| decoder)
+                });
+                session.and_then(|decoder| {
                     decoder
                         .streams()
                         .iter()
@@ -1923,26 +1991,18 @@ impl ExportDecodeState {
                 })
             })
             .filter(|bytes| *bytes > 0)
-            .unwrap_or(DEFAULT_REVERSE_FRAME_BYTES)
     }
 
-    /// Decodes the next window of `cursor`'s backward run.
-    ///
-    /// The window holds the highest planned times at or below `requested` that fit this cursor's
-    /// share of the reverse cache, decoded forward once from the preceding keyframe. A long run
-    /// decodes each keyframe interval about `interval / window` times rather than once per frame.
-    /// A hardware session holds a surface per frame, so its window is capped by the surface cap.
-    #[allow(clippy::too_many_lines)]
-    fn build_reverse_window(
-        &mut self,
+    fn next_reverse_window(
+        &self,
         cursor: &DecodeCursorKey,
         requested: MediaTime,
         following: bool,
-        cancel: &CancelToken,
-    ) -> Result<(), DecodeVideoFailure> {
-        let source = &cursor.0;
-        if self.kinds.get(source) != Some(&MediaKind::Video) {
-            return Ok(());
+    ) -> Option<NextReverseWindow> {
+        let plan = self.reverse_plans.get(cursor)?;
+        let plan = &plan[..plan.partition_point(|time| *time <= requested)];
+        if plan.last() != Some(&requested) {
+            return None;
         }
         // Every cursor running backward this frame gets an equal share; a plan whose cursor this
         // frame does not ask for takes none.
@@ -1963,22 +2023,46 @@ impl ExportDecodeState {
         if self.requires_hardware() {
             capacity = capacity.min(surfaces.max(1));
         }
-        let ordered = self
-            .reverse_plans
-            .get(cursor)
-            .map(|plan| plan[plan.len().saturating_sub(capacity)..].to_vec())
-            .unwrap_or_default();
-        if ordered.last() != Some(&requested) {
+        let times = plan[plan.len().saturating_sub(capacity)..].to_vec();
+        let place = if times.len() <= surfaces {
+            DecodePlace::Hardware
+        } else {
+            DecodePlace::Software
+        };
+        Some(NextReverseWindow {
+            share,
+            times,
+            place,
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn build_reverse_window(
+        &mut self,
+        cursor: &DecodeCursorKey,
+        requested: MediaTime,
+        following: bool,
+        cancel: &CancelToken,
+    ) -> Result<(), DecodeVideoFailure> {
+        let source = &cursor.0;
+        if self.kinds.get(source) != Some(&MediaKind::Video) {
             return Ok(());
         }
-        let hardware_window = ordered.len() <= surfaces;
-        if !hardware_window && self.requires_hardware() {
+        let Some(NextReverseWindow {
+            share,
+            times: ordered,
+            place,
+        }) = self.next_reverse_window(cursor, requested, following)
+        else {
+            return Ok(());
+        };
+        if place == DecodePlace::Software && self.requires_hardware() {
             return Err(DecodeVideoFailure::Fatal(HostPipelineError::new(format!(
                 "hardware decode is required but source {} runs backward and ALPHA2_REVERSE_DECODE_SURFACES allows no reverse window",
                 source.as_str()
             ))));
         }
-        if !hardware_window
+        if place == DecodePlace::Software
             && self
                 .decoders
                 .get(cursor)
@@ -1986,32 +2070,12 @@ impl ExportDecodeState {
         {
             self.decoders.remove(cursor);
             self.decoded.remove(cursor);
-            self.record_fallback(
-                HardwareDecodeFallback::ReverseWindow,
-                "a reverse window decodes in software",
-            );
         }
         if !self.decoders.contains_key(cursor) {
             self.evict_decoder_session();
-            let decoder = if hardware_window {
-                self.open_decoder(source, MediaKind::Video)
-                    .map_err(DecodeVideoFailure::Fatal)?
-            } else {
-                let path = self.paths.get(source).ok_or_else(|| {
-                    DecodeVideoFailure::Fatal(HostPipelineError::missing_input(format!(
-                        "missing source path for {}",
-                        source.as_str()
-                    )))
-                })?;
-                self.heartbeat.beat();
-                crate::recovery::export(
-                    self.open_software(source, path)
-                        .map_err(DecodeVideoFailure::Fatal)?,
-                    source,
-                    path,
-                    &self.decoding,
-                )
-            };
+            let decoder = self
+                .open_video(source, place)
+                .map_err(DecodeVideoFailure::Fatal)?;
             self.insert_session(cursor, MediaKind::Video, decoder);
         }
         self.drop_reverse_window(cursor);
