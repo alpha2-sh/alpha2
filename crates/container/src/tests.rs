@@ -208,3 +208,42 @@ fn presented_ends_of_known_files() {
         assert_eq!(end, Some(ticks), "{name}");
     }
 }
+
+/// Every measurement in which a read fails is an I/O error, and asked again the same reader gives
+/// the ends of the whole file. Returns how many failed.
+pub(crate) fn check_failed_reads(data: &[u8]) -> usize {
+    let mut whole = open_source(Box::new(Cursor::new(data.to_vec()))).expect("a container");
+    let tracks = whole.tracks().to_vec();
+    let ends = tracks
+        .iter()
+        .map(|track| whole.presented_end(track.id).expect("an end"))
+        .collect::<Vec<_>>();
+    let mut failures = 0;
+    for part in 0..=16 {
+        let at = (data.len() as u64 - 1) * part / 16;
+        let (source, failed) = alpha2_test_support::FailsOnce::at(at, data.to_vec());
+        let failed = || failed.load(Ordering::Relaxed);
+        let opened = open_source(Box::new(source));
+        if failed() {
+            assert!(matches!(opened, Err(DemuxError::Io(_))), "open: byte {at}");
+            continue;
+        }
+        let mut reader = opened.expect("a container");
+        for (track, end) in tracks.iter().zip(&ends) {
+            let before = failed();
+            let found = reader.presented_end(track.id);
+            if failed() == before {
+                assert_eq!(found.expect("an end"), *end, "byte {at}");
+                continue;
+            }
+            assert!(
+                matches!(found, Err(DemuxError::Io(_))),
+                "byte {at}: {found:?}"
+            );
+            let again = reader.presented_end(track.id).expect("an end");
+            assert_eq!(again, *end, "byte {at}, asked again");
+            failures += 1;
+        }
+    }
+    failures
+}

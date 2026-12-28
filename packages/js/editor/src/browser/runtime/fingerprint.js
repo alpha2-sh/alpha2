@@ -11,6 +11,7 @@ import { validFrameRate } from "alpha2/project";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
 import { engineLoader, mediaEndTicks } from "./media-end.js";
 import { mediaSource } from "./range-file.js";
+import { orUnstated } from "./read-failure.js";
 
 /**
  * The fingerprint of `file` as media of `kind`. `size` is an image's decoded size; video and audio
@@ -52,6 +53,7 @@ export async function fingerprintFile(file, kind, options = {}) {
 /**
  * What the demuxer sees: the shapes of the default tracks, duration and declared color. `audio` is
  * recorded in place of a header that leaves out its spectral band replication or parametric stereo.
+ * Rejects when the file could not be read.
  * @param {import("./media-end.js").MediaFile} file
  * @param {{ audio?: SoundShape | null, engine?: () => Promise<import("./media-end.js").EngineWasm> }} [options]
  */
@@ -69,14 +71,14 @@ export async function probeEvidence(
     const streams = {};
     let color;
     if (video) {
-      const rate = rationalRate(await presentedRate(video).catch(() => null));
+      const rate = rationalRate(await orUnstated(presentedRate(video)));
       const shown = await displaySize(video);
       streams.video = {
         width: shown.width,
         height: shown.height,
         ...(rate ? { frame_rate: rate } : {}),
       };
-      const space = await video.getColorSpace().catch(() => null);
+      const space = await orUnstated(video.getColorSpace());
       if (
         space &&
         (space.primaries || space.transfer || space.matrix || space.fullRange)
@@ -129,12 +131,12 @@ function decodesTo(header, decoded) {
  * @returns {Promise<{ width: number, height: number }>}
  */
 export async function displaySize(track) {
-  const declared = await track.getPixelAspectRatio().catch(() => null);
-  const config = await track.getDecoderConfig().catch(() => null);
+  const declared = await orUnstated(track.getPixelAspectRatio());
+  const config = await orUnstated(track.getDecoderConfig());
   const description = config?.description ?? undefined;
   const first =
     description === undefined
-      ? await new EncodedPacketSink(track).getFirstPacket().catch(() => null)
+      ? await orUnstated(new EncodedPacketSink(track).getFirstPacket())
       : null;
   const stream = /** @type {const} */ ([
     config?.codec ?? track.codec,

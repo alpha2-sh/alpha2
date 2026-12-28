@@ -441,3 +441,21 @@ fn the_end_of_a_long_file_is_read_from_its_tail() {
         assert!(read < most, "{read} bytes read with cues {cues:?}");
     }
 }
+
+#[test]
+fn a_failed_read_of_a_matroska_file_is_an_error_of_its_end() {
+    let frame = vec![0; 1 << 18];
+    let clusters = (0..32)
+        .map(|second| {
+            cluster(
+                second * 1_000,
+                true,
+                &[block_group(PICTURES, 1_000, &frame)],
+            )
+        })
+        .collect::<Vec<_>>();
+    for cues in [None, Some(PICTURES)] {
+        let data = segment(&[PICTURES], None, &clusters, cues);
+        assert!(crate::tests::check_failed_reads(&data) > 0);
+    }
+}

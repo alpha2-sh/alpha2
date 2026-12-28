@@ -340,3 +340,31 @@ fn a_still_one_byte_over_the_cap_is_refused_as_unsupported() {
         "{opened:?}"
     );
 }
+
+#[test]
+fn a_failed_read_is_an_unreadable_file() {
+    for (name, still) in [
+        ("audio-adts.aac", false),
+        ("audio-mp3-mpeg2-id3v1.mp3", false),
+        ("h264-bt709-copy.mp4", false),
+        ("exif-orientation-6.jpg", true),
+    ] {
+        let bytes = std::fs::read(corpus(name)).expect("corpus file");
+        let mut failures = 0;
+        for part in 0..32 {
+            let at = bytes.len() as u64 * part / 32;
+            let (source, failed) = alpha2_test_support::FailsOnce::at(at, bytes.clone());
+            let probed = probe_source(source, still, &CancelToken::default());
+            if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                assert!(
+                    matches!(&probed, Err(ProbeError::Unreadable(_))),
+                    "{name}: {probed:?}"
+                );
+                failures += 1;
+            } else {
+                assert_eq!(probed.expect(name).tracks, probe(name).tracks, "{name}");
+            }
+        }
+        assert!(failures > 0, "{name}");
+    }
+}

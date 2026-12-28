@@ -483,3 +483,26 @@ fn a_turn_stored_after_the_picture_is_read() {
         );
     }
 }
+
+#[test]
+fn a_failed_read_of_a_still_is_not_a_file_that_is_no_still() {
+    let name = "exif-orientation-6.jpg";
+    let bytes = std::fs::read(corpus(name)).expect("still");
+    let right = crate::decode::still_info(&corpus(name).into()).expect("read");
+    assert!(right.is_some());
+    let mut failures = 0;
+    for at in 0..bytes.len() as u64 {
+        let (source, failed) = alpha2_test_support::FailsOnce::at(at, bytes.clone());
+        let found = crate::decode::read_still_info(source);
+        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+            assert!(
+                matches!(&found, Err(DecodeError::Adapter(_))),
+                "byte {at}: {found:?}"
+            );
+            failures += 1;
+        } else {
+            assert_eq!(found, Ok(right));
+        }
+    }
+    assert!(failures > 0);
+}
