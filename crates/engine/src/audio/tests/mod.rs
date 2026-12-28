@@ -10,6 +10,7 @@ use alpha2_time::FrameRate;
 mod automation;
 mod buses_and_ducking;
 mod channels;
+mod checkpoint;
 mod continuity;
 mod edge_cases;
 mod effect_budget;

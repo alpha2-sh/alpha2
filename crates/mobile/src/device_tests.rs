@@ -1988,11 +1988,76 @@ fn footage_request(path: &std::path::Path, seconds: i64) -> crate::PlayerRequest
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn long_gop() -> PathBuf {
+    tests_dir().join("corpus/h264-4k-long-gop.mp4")
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn long_gop_request() -> crate::PlayerRequest {
-    footage_request(
-        &tests_dir().join("corpus/h264-4k-long-gop.mp4"),
-        SWEPT_SECONDS,
-    )
+    footage_request(&long_gop(), SWEPT_SECONDS)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+struct TrimDrag<'a> {
+    footage: &'a std::path::Path,
+    later: bool,
+    by_updates: bool,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl TrimDrag<'_> {
+    const SHOWN: i64 = 2 * alpha2_time::TICKS_PER_SECOND;
+
+    fn trimmed(&self, start: i64) -> crate::PlayerRequest {
+        let mut request = footage_request(self.footage, SWEPT_SECONDS);
+        let mut project: Value = serde_json::from_str(&request.project_json).expect("JSON");
+        let clip = &mut project["timeline"]["tracks"][0]["clips"][0];
+        clip["timeline_range"] = serde_json::json!({"start": 0, "end": Self::SHOWN});
+        clip["source_range"] = serde_json::json!({"start": start, "end": start + Self::SHOWN});
+        request.project_json = project.to_string();
+        request
+    }
+
+    fn pictures_shown(&self, player: &crate::Player, wait: Wait<'_>) -> u64 {
+        use std::time::{Duration, Instant};
+
+        const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
+
+        let (from, step) = if self.later {
+            (SECOND, SECOND * 16 / 1_000)
+        } else {
+            (7 * SECOND, -SECOND * 16 / 1_000)
+        };
+        let show = |source_ticks: i64| {
+            if self.by_updates {
+                player.update(self.trimmed(source_ticks)).expect("update");
+            } else {
+                player.seek(source_ticks);
+            }
+        };
+        let shown = || player.frames_presented() + player.frames_dropped();
+        let before = shown();
+        show(from);
+        assert!(wait(10, &|| shown() > before), "{:?}", player.last_error());
+        wait(1, &|| false);
+        let before = shown();
+        let started = Instant::now();
+        let mut asked = 0;
+        while started.elapsed() < Duration::from_secs(2) {
+            asked += 1;
+            show(from + i64::from(asked) * step);
+            let next = started + SEEK_INTERVAL * asked;
+            wait(1, &|| Instant::now() >= next);
+        }
+        let pictures = shown() - before;
+        measured(&format!(
+            "a drag of 2 s to {} frames of {}: {asked} {}, {pictures} pictures",
+            if self.later { "later" } else { "earlier" },
+            self.footage.file_name().unwrap_or_default().display(),
+            if self.by_updates { "updates" } else { "seeks" }
+        ));
+        pictures
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2423,6 +2488,55 @@ macro_rules! measurements {
             });
         }
 
+        fn a_trim_drag_shows_pictures(footage: &std::path::Path, later: bool) {
+            let shown = [true, false].map(|by_updates| {
+                let engine = Alpha2::new(EngineConfig::default());
+                let mut pictures = None;
+                if super::on_a_hardware_gpu(&engine) {
+                    let request = super::footage_request(footage, super::SWEPT_SECONDS);
+                    $on(engine, request, |player, wait, _| {
+                        let drag = super::TrimDrag {
+                            footage,
+                            later,
+                            by_updates,
+                        };
+                        pictures = Some(drag.pictures_shown(player, wait));
+                    });
+                }
+                pictures
+            });
+            if let [Some(by_updates), Some(by_seeks)] = shown {
+                assert!(
+                    by_updates >= 20 || by_updates * 2 >= by_seeks,
+                    "a drag of 2 s shows {by_updates} pictures by updates and {by_seeks} by seeks"
+                );
+            }
+        }
+
+        #[test]
+        fn a_trim_drag_to_later_frames_shows_pictures_over_short_gops() {
+            if let Some(footage) = super::noise_footage("trimmed", (3840, 2160), 10, 8) {
+                a_trim_drag_shows_pictures(&footage, true);
+            }
+        }
+
+        #[test]
+        fn a_trim_drag_to_earlier_frames_shows_pictures_over_short_gops() {
+            if let Some(footage) = super::noise_footage("trimmed", (3840, 2160), 10, 8) {
+                a_trim_drag_shows_pictures(&footage, false);
+            }
+        }
+
+        #[test]
+        fn a_trim_drag_to_later_frames_shows_pictures_over_one_long_gop() {
+            a_trim_drag_shows_pictures(&super::long_gop(), true);
+        }
+
+        #[test]
+        fn a_trim_drag_to_earlier_frames_shows_pictures_over_one_long_gop() {
+            a_trim_drag_shows_pictures(&super::long_gop(), false);
+        }
+
         #[test]
         fn measure_memory_over_reopened_sources() {
             on_long_gop(|player, wait, _| super::measured_reopened_sources(player, wait));
@@ -2583,6 +2697,31 @@ fn ending_while_an_animation_opens(player: &crate::Player, control: &crate::Play
     let _ = std::fs::remove_file(path);
     eprintln!("end() while an animation opened took {took:?}, usually {usual:?}");
     assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn seeks_beside_updates_of_another_thread_are_drawn(player: &crate::Player, wait: Wait<'_>) {
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..200 {
+                barrier.wait();
+                player.update(video_request(120_000, None)).expect("update");
+                barrier.wait();
+            }
+        });
+        let mut lost = Vec::new();
+        for round in 0..200 {
+            let ticks = 4_000 * (1 + round % 25);
+            barrier.wait();
+            player.seek(ticks);
+            barrier.wait();
+            if !wait(5, &|| player.position_ticks() == ticks) {
+                lost.push((round, ticks, player.position_ticks()));
+            }
+        }
+        assert!(lost.is_empty(), "{lost:?}: {:?}", player.last_error());
+    });
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -3256,7 +3395,7 @@ fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>
     assert_eq!(player.frames_presented(), shown);
 }
 
-fn measured(line: &str) {
+pub(crate) fn measured(line: &str) {
     use std::io::Write;
 
     // Rust's test harness captures the print macros only, not writes to the stderr handle.
@@ -3959,7 +4098,12 @@ fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn write_pcm(path: &std::path::Path, rate: u32, frames: u32, sample: impl Fn(u32) -> i16) {
+pub(crate) fn write_pcm(
+    path: &std::path::Path,
+    rate: u32,
+    frames: u32,
+    sample: impl Fn(u32) -> i16,
+) {
     use std::io::Write;
 
     let bytes = frames * 2;
@@ -4620,6 +4764,17 @@ mod reader_window {
     }
 
     #[test]
+    fn seeks_beside_updates_of_another_thread_are_drawn() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| {
+                super::seeks_beside_updates_of_another_thread_are_drawn(player, wait);
+            },
+        );
+    }
+
+    #[test]
     fn an_update_while_playing_goes_on_playing() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -5157,6 +5312,17 @@ mod metal_layer {
             engine,
             super::video_request(120_000, None),
             |player, _, _| super::ending_while_an_animation_opens(player, &control),
+        );
+    }
+
+    #[test]
+    fn seeks_beside_updates_of_another_thread_are_drawn() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| {
+                super::seeks_beside_updates_of_another_thread_are_drawn(player, wait);
+            },
         );
     }
 
@@ -6192,7 +6358,7 @@ fn the_phone_footage_is_online_with_a_size_a_rate_and_a_duration() {
     );
 }
 
-fn sound_project(seconds: i64, clips: i64) -> String {
+pub(crate) fn sound_project(seconds: i64, clips: i64) -> String {
     use serde_json::json;
 
     const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
@@ -6218,7 +6384,7 @@ fn sound_project(seconds: i64, clips: i64) -> String {
     .to_string()
 }
 
-fn sound_export_time(
+pub(crate) fn sound_export_time(
     project: String,
     sound: &std::path::Path,
     output: &std::path::Path,

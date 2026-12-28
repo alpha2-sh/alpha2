@@ -169,7 +169,7 @@ impl Preview {
     }
 
     pub(super) fn update(&mut self, showing: Showing) {
-        self.apply(Command::Update(Box::new(showing), CancelToken::default()));
+        self.apply(Command::Update(Box::new(showing), 0));
     }
 
     pub(super) fn play(&mut self) {
@@ -395,7 +395,7 @@ fn an_audio_offset_moves_the_heard_position() {
 #[test]
 fn an_audio_offset_beyond_two_seconds_is_refused() {
     let engine = Alpha2::new(crate::EngineConfig::default());
-    let player = Player::new(engine, sound_showing(&[], 30, 0).request).expect("player");
+    let player = Player::new(engine, (*sound_showing(&[], 30, 0).request).clone()).expect("player");
     for ms in [-2_001, 2_001, i32::MIN, i32::MAX] {
         assert!(matches!(
             player.set_audio_offset(ms),
