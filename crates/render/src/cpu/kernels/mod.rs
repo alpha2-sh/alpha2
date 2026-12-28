@@ -161,6 +161,29 @@ impl KernelContext<'_> {
         self.texels[1].sample(uv[0], uv[1])
     }
 
+    /// `sample_src(uv)` or `from_color(uv)` at the centre of pixel `(x, y)`: the texel itself at
+    /// output size, as a GPU sampler's fixed-point coordinates land exactly on the centre.
+    #[inline]
+    #[allow(clippy::wrong_self_convention)]
+    pub(crate) fn from_here(&self, x: u32, y: u32) -> [f32; 4] {
+        self.here(self.source_a, 0, x, y)
+    }
+
+    /// `to_color(uv)` at the centre of pixel `(x, y)`.
+    #[inline]
+    pub(crate) fn to_here(&self, x: u32, y: u32) -> [f32; 4] {
+        self.here(self.source_b, 1, x, y)
+    }
+
+    #[inline]
+    fn here(&self, image: &CpuImage, side: usize, x: u32, y: u32) -> [f32; 4] {
+        if image.size() == self.size {
+            return self.texels[side].texel(x, y);
+        }
+        let [u, v] = pixel_uv(self.size, x, y);
+        self.texels[side].sample(u, v)
+    }
+
     /// The lookup table bound as `name`.
     pub(crate) fn lut(&self, name: &str) -> Option<&CpuLut> {
         self.resources

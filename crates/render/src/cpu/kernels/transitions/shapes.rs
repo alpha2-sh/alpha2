@@ -2,8 +2,8 @@
 
 use super::{
     KernelContext, PI, Rgba, Transition, Vec2, atan2f, builtin_aa_ramp, builtin_aa_step,
-    builtin_premultiply, cosf, dot, fract, fwidth_fine, gl_from_color, gl_to_color, gl_uv, length,
-    mix, mix4, select, sinf, sub, transition_row,
+    builtin_premultiply, cosf, dot, fract, fwidth_fine, gl_uv, length, mix, mix4, select, sinf,
+    sub, transition_row,
 };
 use crate::RenderSize;
 use crate::cpu::kernels::{builtin_floor_mod, pixel_uv};
@@ -51,15 +51,14 @@ fn box_transition(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let x2 = select(select(1.0, p, left), 1.0 - inset, centered);
     let y2 = select(select(p, 1.0, top), 1.0 - inset, centered);
     let size = context.size;
-    transition_row(context, y, x0, out, |x, uv| {
+    transition_row(context, y, x0, out, |x, _| {
         let in_rect = gl_aa_step(size, x, y, |uv| (x1, uv[0]))
             * gl_aa_step(size, x, y, |uv| (uv[0], x2))
             * gl_aa_step(size, x, y, |uv| (y1, uv[1]))
             * gl_aa_step(size, x, y, |uv| (uv[1], y2));
-        let uv = gl_uv(uv);
         mix4(
-            gl_from_color(context, uv),
-            gl_to_color(context, uv),
+            context.from_here(x, y),
+            context.to_here(x, y),
             select(in_rect, 1.0 - in_rect, rect_in),
         )
     });
@@ -85,7 +84,7 @@ fn chessboard(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             select(0.0, wipe, checker > 0.5),
             first,
         );
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), amount)
+        mix4(context.from_here(x, y), context.to_here(x, y), amount)
     });
 }
 
@@ -118,10 +117,9 @@ fn bow_tie_shapes(
     incoming: impl Fn(Vec2) -> f32,
 ) {
     let size = context.size;
-    transition_row(context, y, x0, out, |x, uv| {
+    transition_row(context, y, x0, out, |x, _| {
         let shown = gl_aa_step(size, x, y, |uv| (0.0, incoming(uv)));
-        let uv = gl_uv(uv);
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), shown)
+        mix4(context.from_here(x, y), context.to_here(x, y), shown)
     });
 }
 
@@ -217,7 +215,7 @@ const FRAGMENT_VELOCITIES: [Vec2; 10] = [
 fn fragment(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let duration = 8.0;
     let travel = (context.progress() * duration - 0.5).clamp(0.0, duration);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         for (site, velocity) in FRAGMENT_SITES.iter().zip(FRAGMENT_VELOCITIES) {
             let shifted = [uv[0] - velocity[0] * travel, uv[1] - velocity[1] * travel];
@@ -234,7 +232,7 @@ fn fragment(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
                 return context.from_color([shifted[0], 1.0 - shifted[1]]);
             }
         }
-        gl_to_color(context, uv)
+        context.to_here(x, y)
     });
 }
 
@@ -242,18 +240,13 @@ fn polar_function(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let progress = context.progress();
     let segments = context.float("segments").round_ties_even();
     let size = context.size;
-    transition_row(context, y, x0, out, |x, uv| {
+    transition_row(context, y, x0, out, |x, _| {
         let outside = gl_aa_step(size, x, y, |uv| {
             let angle = atan2f(uv[1] - 0.5, uv[0] - 0.5) - 0.5 * PI;
             let radius = (cosf(segments * angle) + 4.0) / 4.0;
             (radius * progress, length(sub(uv, [0.5, 0.5])))
         });
-        let uv = gl_uv(uv);
-        mix4(
-            gl_to_color(context, uv),
-            gl_from_color(context, uv),
-            outside,
-        )
+        mix4(context.to_here(x, y), context.from_here(x, y), outside)
     });
 }
 
@@ -271,13 +264,12 @@ fn rectangle(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let bg_color = builtin_premultiply(context.vec4("bg_color"));
     let t = (1.0 - 2.0 * progress).abs();
-    transition_row(context, y, x0, out, |x, uv| {
+    transition_row(context, y, x0, out, |x, _| {
         let coverage = box_coverage(context.size, x, y, t);
-        let uv = gl_uv(uv);
         let image = if progress < 0.5 {
-            gl_from_color(context, uv)
+            context.from_here(x, y)
         } else {
-            gl_to_color(context, uv)
+            context.to_here(x, y)
         };
         mix4(image, bg_color, coverage)
     });
@@ -287,13 +279,12 @@ fn rectangle_crop(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let progress = context.progress();
     let bg_color = builtin_premultiply(context.vec4("bg_color"));
     let t = 1.0 - 2.0 * (progress - 0.5).abs();
-    transition_row(context, y, x0, out, |x, uv| {
+    transition_row(context, y, x0, out, |x, _| {
         let coverage = box_coverage(context.size, x, y, t);
-        let uv = gl_uv(uv);
         let image = if progress < 0.5 {
-            gl_from_color(context, uv)
+            context.from_here(x, y)
         } else {
-            gl_to_color(context, uv)
+            context.to_here(x, y)
         };
         mix4(image, bg_color, 1.0 - coverage)
     });
@@ -325,12 +316,11 @@ fn star_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         rotated[0] * 0.3 - rotated[1].abs()
     };
     let size = context.size;
-    transition_row(context, y, x0, out, |x, uv| {
+    transition_row(context, y, x0, out, |x, _| {
         let inner = gl_aa_step(size, x, y, |uv| (-scaled, star_value(uv)));
         let outer = gl_aa_step(size, x, y, |uv| (-(scaled + thickness), star_value(uv)));
-        let uv = gl_uv(uv);
-        let bordered = mix4(gl_from_color(context, uv), border_color, outer);
-        mix4(bordered, gl_to_color(context, uv), inner)
+        let bordered = mix4(context.from_here(x, y), border_color, outer);
+        mix4(bordered, context.to_here(x, y), inner)
     });
 }
 
@@ -398,8 +388,8 @@ fn shape_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let m = shape_metric(point(uv), shape, aspect);
         let outside = builtin_aa_ramp(edge - softness, edge, m, footprint);
         mix4(
-            context.from_color(uv),
-            context.to_color(uv),
+            context.from_here(x, y),
+            context.to_here(x, y),
             select(1.0 - outside, outside, closing),
         )
     });

@@ -55,7 +55,7 @@ pub(super) fn effect_row(
     for (offset, pixel) in out.iter_mut().enumerate() {
         #[allow(clippy::cast_possible_truncation)]
         let x = x0 + offset as u32;
-        let src = centre(context.source_a, context.size, x, y);
+        let src = context.from_here(x, y);
         *pixel = effect(x, pixel_uv(context.size, x, y), src);
     }
 }

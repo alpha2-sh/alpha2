@@ -61,10 +61,9 @@ fn color_phase(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         context.vec4("to_step"),
         context.progress(),
     );
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        let source = gl_from_color(context, uv);
-        let destination = gl_to_color(context, uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let source = context.from_here(x, y);
+        let destination = context.to_here(x, y);
         // Each channel has its own coverage in the colour phase; recover its colour before applying
         // the common alpha.
         let mut rgb = [0.0; 3];
@@ -88,10 +87,9 @@ fn fade_color(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let color_phase = context.float("color_phase");
     let from_amount = 1.0 - builtin_smoothstep(0.0, 1.0 - color_phase, progress);
     let to_amount = builtin_smoothstep(color_phase, 1.0, progress);
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        let from_mix = mix4(color, gl_from_color(context, uv), from_amount);
-        let to_mix = mix4(color, gl_to_color(context, uv), to_amount);
+    transition_row(context, y, x0, out, |x, _| {
+        let from_mix = mix4(color, context.from_here(x, y), from_amount);
+        let to_mix = mix4(color, context.to_here(x, y), to_amount);
         mix4(from_mix, to_mix, progress)
     });
 }
@@ -105,10 +103,9 @@ fn fade_grayscale(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let intensity = context.float("intensity");
     let from_amount = 1.0 - builtin_smoothstep(0.0, 1.0 - intensity, progress);
     let to_amount = builtin_smoothstep(intensity, 1.0, progress);
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        let source_color = gl_from_color(context, uv);
-        let target_color = gl_to_color(context, uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let source_color = context.from_here(x, y);
+        let target_color = context.to_here(x, y);
         let gray = grayscale(source_color);
         let gray_from = [gray, gray, gray, source_color[3]];
         let gray = grayscale(target_color);
@@ -135,10 +132,10 @@ fn morph_offset(color: Rgba) -> Vec2 {
 fn morph(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let strength = context.float("strength");
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let from_offset = morph_offset(gl_from_color(context, uv));
-        let to_offset = morph_offset(gl_to_color(context, uv));
+        let from_offset = morph_offset(context.from_here(x, y));
+        let to_offset = morph_offset(context.to_here(x, y));
         let offset = scale(
             [
                 mix(from_offset[0], to_offset[0], 0.5),
@@ -159,7 +156,7 @@ fn ripple(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let amplitude = context.float("amplitude");
     let speed = context.float("speed");
     let amount = smoothstep(0.2, 1.0, progress);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let direction = sub(uv, [0.5, 0.5]);
         let distance_from_center = length(direction);
@@ -170,7 +167,7 @@ fn ripple(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         ];
         mix4(
             gl_from_color(context, add(uv, offset)),
-            gl_to_color(context, uv),
+            context.to_here(x, y),
             amount,
         )
     });
@@ -187,7 +184,7 @@ fn squeeze(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let squeezed_y = squeezed(uv);
         let coverage = builtin_interval_coverage(squeezed_y, width);
         if coverage <= 0.0 {
-            return gl_to_color(context, uv);
+            return context.to_here(x, y);
         }
         let sample_uv = [uv[0], squeezed_y];
         let center = gl_from_color(context, sample_uv);
@@ -196,7 +193,7 @@ fn squeeze(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         // Cover all three displaced channels, including fringes outside the centre sample.
         let alpha = center[3].max(negative[3].max(positive[3]));
         mix4(
-            gl_to_color(context, uv),
+            context.to_here(x, y),
             [negative[0], center[1], positive[2], alpha],
             coverage,
         )
@@ -208,12 +205,12 @@ fn simple_zoom(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let quickness = context.float("zoom_quickness").clamp(0.2, 1.0);
     let zoom = 1.0 - smoothstep(0.0, quickness, progress);
     let amount = smoothstep(quickness - 0.2, 1.0, progress);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let zoomed = add([0.5, 0.5], scale(sub(uv, [0.5, 0.5]), zoom));
         mix4(
             gl_from_color(context, zoomed),
-            gl_to_color(context, uv),
+            context.to_here(x, y),
             amount,
         )
     });
@@ -234,9 +231,9 @@ fn circle_crop(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         });
         let uv = gl_uv(uv);
         let image = if progress >= 0.5 {
-            gl_to_color(context, uv)
+            context.to_here(x, y)
         } else {
-            gl_from_color(context, uv)
+            context.from_here(x, y)
         };
         let coverage = (1.0 - builtin_aa_step(radius, distance_from_center(uv), width))
             * select(0.0, 1.0, radius > 0.0);
@@ -250,10 +247,9 @@ const COLOUR_DISTANCE_SOFTNESS: f32 = 0.02;
 fn colour_distance(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let to_amount = powf(progress, context.float("power"));
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        let source_color = gl_from_color(context, uv);
-        let target_color = gl_to_color(context, uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let source_color = context.from_here(x, y);
+        let target_color = context.to_here(x, y);
         let a = builtin_straight(source_color);
         let b = builtin_straight(target_color);
         let difference = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -293,7 +289,7 @@ fn polka_dots_curtain(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [R
         let uv = gl_uv(uv);
         let (edge, value) = terms(uv);
         let mask = 1.0 - builtin_aa_step(edge, value, width);
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -324,7 +320,7 @@ fn directional_warp(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgb
 fn block_dissolve(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let block_size = context.float("block_size");
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let block = [uv[0] / block_size, uv[1] / block_size];
         let threshold = builtin_unit(builtin_hash3(
@@ -333,8 +329,8 @@ fn block_dissolve(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
             0,
         ));
         mix4(
-            gl_from_color(context, uv),
-            gl_to_color(context, uv),
+            context.from_here(x, y),
+            context.to_here(x, y),
             step(threshold, progress),
         )
     });
@@ -345,7 +341,7 @@ fn random_squares(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let progress = context.progress();
     let size = context.vec2("size").map(|size| size.floor().max(1.0));
     let smoothness = context.float("smoothness");
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let cells = [size[0] * uv[0], size[1] * uv[1]];
         let threshold = builtin_unit(builtin_hash3(
@@ -354,7 +350,7 @@ fn random_squares(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
             0,
         ));
         let mask = builtin_smoothstep(0.0, -smoothness, threshold - progress * (1.0 + smoothness));
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -362,10 +358,10 @@ fn random_squares(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
 fn burn_noise(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let burn_color = builtin_premultiply(context.vec4("burn_color"));
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let source = gl_from_color(context, uv);
-        let destination = gl_to_color(context, uv);
+        let source = context.from_here(x, y);
+        let destination = context.to_here(x, y);
         let p = scale(uv, 4.0);
         let n = 0.5 * builtin_value_noise(p, 0)
             + 0.25 * builtin_value_noise(scale(p, 2.0), 1)
@@ -396,11 +392,7 @@ fn perlin(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let width = fwidth_fine(context.size, x, y, |uv| noise(gl_uv(uv)));
         let uv = gl_uv(uv);
         let q = builtin_aa_smoothstep(p - smoothness, p + smoothness, noise(uv), width);
-        mix4(
-            gl_from_color(context, uv),
-            gl_to_color(context, uv),
-            1.0 - q,
-        )
+        mix4(context.from_here(x, y), context.to_here(x, y), 1.0 - q)
     });
 }
 
@@ -554,10 +546,9 @@ fn overexposure(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
     let flash = sinf(PI * progress) * context.float("strength");
     let from_m = 1.0 - progress + flash;
     let to_m = progress + flash;
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        let source = gl_from_color(context, uv);
-        let destination = gl_to_color(context, uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let source = context.from_here(x, y);
+        let destination = context.to_here(x, y);
         builtin_valid([
             source[0] * from_m + destination[0] * to_m,
             source[1] * from_m + destination[1] * to_m,
@@ -592,10 +583,9 @@ fn advanced_mosaic(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba
 fn burn(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let glow = builtin_premultiply(context.vec4("color"));
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        let source = gl_from_color(context, uv);
-        let destination = gl_to_color(context, uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let source = context.from_here(x, y);
+        let destination = context.to_here(x, y);
         let mut color = [0.0; 4];
         for channel in 0..3 {
             let lit_from = source[channel] + progress * glow[channel] * source[3];
@@ -616,7 +606,7 @@ fn crosshatch(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let resolution = context.resolution();
     let fade_out = builtin_smoothstep(1.0 - fade_edge, 1.0, progress);
     let fade_in = builtin_smoothstep(0.0, fade_edge, progress);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let pixel = [
             (uv[0] * resolution[0]).floor().max(0.0) as u32,
@@ -627,7 +617,7 @@ fn crosshatch(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let dist = distance(center, uv) / threshold;
         let r = progress - row.min(column);
         let amount = mix(0.0, mix(step(dist, r), 1.0, fade_out), fade_in);
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), amount)
+        mix4(context.from_here(x, y), context.to_here(x, y), amount)
     });
 }
 
@@ -684,22 +674,22 @@ fn crazy_parametric_fun(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut 
     let b = context.float("b");
     let amplitude = context.float("amplitude");
     let smoothness = context.float("smoothness");
-    let x = (a - b) * polynomial_sin(progress + FRAC_PI_2)
+    let x_curve = (a - b) * polynomial_sin(progress + FRAC_PI_2)
         + b * polynomial_sin(progress * ((a / b) - 1.0) + FRAC_PI_2);
     let y_curve =
         (a - b) * polynomial_sin(progress) - b * polynomial_sin(progress * ((a / b) - 1.0));
     let amount = builtin_smoothstep(0.2, 1.0, progress);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let dir = sub(uv, [0.5, 0.5]);
         let dist = length(dir);
         let offset = [
-            dir[0] * polynomial_sin(progress * dist * amplitude * x) / smoothness,
+            dir[0] * polynomial_sin(progress * dist * amplitude * x_curve) / smoothness,
             dir[1] * polynomial_sin(progress * dist * amplitude * y_curve) / smoothness,
         ];
         mix4(
             gl_from_color(context, add(uv, offset)),
-            gl_to_color(context, uv),
+            context.to_here(x, y),
             amount,
         )
     });
@@ -727,7 +717,7 @@ fn edge(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let thickness = context.float("edge_thickness");
     let brightness = context.float("edge_brightness");
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let mut from_taps = [[0.0; 3]; 9];
         let mut to_taps = [[0.0; 3]; 9];
@@ -744,8 +734,8 @@ fn edge(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
                 to_taps[index] = [to[0], to[1], to[2]];
             }
         }
-        let source = gl_from_color(context, uv);
-        let target = gl_to_color(context, uv);
+        let source = context.from_here(x, y);
+        let target = context.to_here(x, y);
         let start = mix4(
             source,
             edge_color(&from_taps, source, brightness),
@@ -833,7 +823,7 @@ fn kaleidoscope(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
     let angle = context.float("angle");
     let power = context.float("power");
     let amount = 1.0 - 2.0 * (progress - 0.5).abs();
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let mut p = sub(uv, [0.5, 0.5]);
         let mut t = powf(progress, power) * speed;
@@ -844,11 +834,7 @@ fn kaleidoscope(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
             p = p.map(|v| (builtin_floor_mod(v, 2.0) - 1.0).abs());
         }
         mix4(
-            mix4(
-                gl_from_color(context, uv),
-                gl_to_color(context, uv),
-                progress,
-            ),
+            mix4(context.from_here(x, y), context.to_here(x, y), progress),
             mix4(gl_from_color(context, p), gl_to_color(context, p), progress),
             amount,
         )
@@ -862,10 +848,9 @@ fn luma_burn(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let hot = context.vec4("hot_color");
     let power = context.float("power");
     let intensity = context.float("intensity");
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        let source = gl_from_color(context, uv);
-        let target = gl_to_color(context, uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let source = context.from_here(x, y);
+        let target = context.to_here(x, y);
         let straight = builtin_straight(source);
         let burn = 0.5 + 0.5 * (0.299 * straight[0] + 0.587 * straight[1] + 0.114 * straight[2]);
         let show = burn - progress;
@@ -889,13 +874,13 @@ fn luminance_melt(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let threshold = context.float("l_threshold");
     let above = context.boolean("above");
     let width = context.resolution()[0];
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let noise = 2.0 * builtin_value_noise([uv[0], 0.0], 0) - 1.0;
         let dist = distance(center, uv) - progress * expf(noise);
         let column = builtin_unit(builtin_hash(builtin_cell(uv[0] * width)));
         let r = progress - column;
-        let source = gl_from_color(context, uv);
+        let source = context.from_here(x, y);
         let straight = builtin_straight(source);
         let luminance = straight[0] * 0.299 + straight[1] * 0.587 + straight[2] * 0.114;
         let bright = if above {
@@ -908,7 +893,7 @@ fn luminance_melt(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
         } else {
             progress * progress * progress
         };
-        mix4(source, gl_to_color(context, uv), m)
+        mix4(source, context.to_here(x, y), m)
     });
 }
 
@@ -974,7 +959,7 @@ fn power_kaleido(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba])
 fn random_noise(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let resolution = context.resolution();
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let pixel = [uv[0] * resolution[0], uv[1] * resolution[1]];
         let random = builtin_unit(builtin_hash3(
@@ -983,7 +968,7 @@ fn random_noise(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
             0,
         ));
         let amount = (random + progress).floor();
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), amount)
+        mix4(context.from_here(x, y), context.to_here(x, y), amount)
     });
 }
 
@@ -1045,8 +1030,8 @@ fn undulating_burn_out(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [
         let uv = gl_uv(uv);
         let r = wave(uv);
         let dist = distance(center, uv);
-        let source = gl_from_color(context, uv);
-        let target = gl_to_color(context, uv);
+        let source = context.from_here(x, y);
+        let target = context.to_here(x, y);
         let smooth = mix4(
             source,
             target,
@@ -1078,8 +1063,8 @@ fn water_drop(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let dist = length(direction);
         let outside = builtin_aa_step(progress, dist, width);
         let offset = scale(direction, sinf(dist * amplitude - progress * speed));
-        let target = gl_to_color(context, uv);
-        let still = mix4(gl_from_color(context, uv), target, progress);
+        let target = context.to_here(x, y);
+        let still = mix4(context.from_here(x, y), target, progress);
         let rippled = mix4(gl_from_color(context, add(uv, offset)), target, progress);
         mix4(rippled, still, outside)
     });

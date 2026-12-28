@@ -587,13 +587,13 @@ impl CpuKernel for GlowCombine {
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let intensity = context.float("intensity");
         let color = context.vec4("color");
-        let size = context.size;
+        let _ = context.size;
         #[expect(clippy::float_cmp, reason = "the defaults draw as before")]
         let white = color == [1.0; 4];
         if white {
             return transition_row(context, y, x0, out, |x, _| {
-                let src = centre(context.source_a, size, x, y);
-                let bloom = centre(context.source_b, size, x, y);
+                let src = context.from_here(x, y);
+                let bloom = context.to_here(x, y);
                 let base = straight(src, 0.0001);
                 let rgb = [0, 1, 2].map(|c| saturate(base[c] + bloom[c] * intensity));
                 premultiplied(rgb, src[3])
@@ -602,8 +602,8 @@ impl CpuKernel for GlowCombine {
         let strength = color[3] * intensity;
         let tint = [0, 1, 2].map(|c| color[c] * strength);
         transition_row(context, y, x0, out, |x, _| {
-            let src = centre(context.source_a, size, x, y);
-            let bloom = centre(context.source_b, size, x, y);
+            let src = context.from_here(x, y);
+            let bloom = context.to_here(x, y);
             let base = straight(src, 0.0001);
             let rgb = [0, 1, 2].map(|c| saturate(base[c] + bloom[c] * tint[c]));
             premultiplied(rgb, src[3])
@@ -622,13 +622,13 @@ impl CpuKernel for UnsharpCombine {
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let amount = context.float("amount");
         let threshold = context.float("threshold");
-        let size = context.size;
+        let _ = context.size;
         transition_row(context, y, x0, out, |x, _| {
-            let src = centre(context.source_a, size, x, y);
+            let src = context.from_here(x, y);
             if src[3] <= 0.0001 {
                 return src;
             }
-            let blurred = centre(context.source_b, size, x, y);
+            let blurred = context.to_here(x, y);
             let center = [src[0] / src[3], src[1] / src[3], src[2] / src[3]];
             let around = if blurred[3] > 0.0001 {
                 [0, 1, 2].map(|c| blurred[c] / blurred[3])
@@ -715,10 +715,10 @@ impl CpuKernel for TrackMatte {
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let luma = context.boolean("luma");
         let inverted = context.boolean("inverted");
-        let size = context.size;
+        let _ = context.size;
         transition_row(context, y, x0, out, |x, _| {
-            let picture = centre(context.source_a, size, x, y);
-            let matte = centre(context.source_b, size, x, y);
+            let picture = context.from_here(x, y);
+            let matte = context.to_here(x, y);
             let mut coverage = matte[3];
             if luma {
                 let alpha = matte[3].max(0.000_001);
@@ -972,13 +972,13 @@ impl CpuKernel for ShadowCombine {
 
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let shadow_only = context.boolean("shadow_only");
-        let size = context.size;
+        let _ = context.size;
         transition_row(context, y, x0, out, |x, _| {
-            let shadow = centre(context.source_b, size, x, y);
+            let shadow = context.to_here(x, y);
             if shadow_only {
                 return shadow;
             }
-            let src = centre(context.source_a, size, x, y);
+            let src = context.from_here(x, y);
             let rest = 1.0 - src[3];
             [0, 1, 2, 3].map(|c| src[c] + shadow[c] * rest)
         });

@@ -222,10 +222,10 @@ pub(crate) fn transition_row(
     shade: impl Fn(u32, [f32; 2]) -> [f32; 4],
 ) {
     if context.progress() <= 0.0 {
-        return shade_row(context, y, x0, out, |_, uv| context.from_color(uv));
+        return shade_row(context, y, x0, out, |x, _| context.from_here(x, y));
     }
     if context.progress() >= 1.0 {
-        return shade_row(context, y, x0, out, |_, uv| context.to_color(uv));
+        return shade_row(context, y, x0, out, |x, _| context.to_here(x, y));
     }
     shade_row(context, y, x0, out, shade);
 }

@@ -4,8 +4,8 @@ use super::shapes::gl_aa_step;
 use super::{
     KernelContext, PI, Rgba, Transition, Vec2, atan2f, builtin_aa_pulse, builtin_aa_smoothstep,
     builtin_aa_step, builtin_angle_width, builtin_smoothstep, cosf, dot, fract, fwidth_fine,
-    gl_from_color, gl_to_color, gl_uv, l1_direction, length, mix, mix4, pcg, select, sinf,
-    smoothstep, step, sub, transition_row,
+    gl_from_color, gl_uv, l1_direction, length, mix, mix4, pcg, select, sinf, smoothstep, step,
+    sub, transition_row,
 };
 use crate::cpu::kernels::{
     builtin_cell, builtin_hash, builtin_hash3, builtin_unit, builtin_value_noise,
@@ -46,7 +46,7 @@ fn wipe(
         let width = fwidth_fine(context.size, x, y, |uv| progress - edge(gl_uv(uv)));
         let uv = gl_uv(uv);
         let mask = builtin_aa_step(edge(uv), progress, width);
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -77,7 +77,7 @@ fn window_blinds(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba])
         let phase = progress * (1.0 + 0.5 * coverage);
         let amount = mix(phase, progress, settle);
         // `amount` exceeds 1 while the stripes run ahead, so clamp to premultiplied range.
-        let mixed = mix4(gl_from_color(context, uv), gl_to_color(context, uv), amount);
+        let mixed = mix4(context.from_here(x, y), context.to_here(x, y), amount);
         let alpha = mixed[3].clamp(0.0, 1.0);
         [
             mixed[0].max(0.0).min(alpha),
@@ -99,7 +99,7 @@ fn window_slice(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
     };
     // Only the mask is integrated, keeping image details at pixel centres.
     let count = context.max_filter_samples().clamp(1.0, 16.0);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let mut mask = 0.0;
         for i in 0..count as u32 {
@@ -107,7 +107,7 @@ fn window_slice(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
             mask += mask_at(uv[0] + offset);
         }
         mask /= count;
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -121,15 +121,15 @@ fn wind(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let row = (uv_y * resolution[1]).floor().max(0.0) as u32;
         (pcg(row) >> 8) as f32 / 16_777_216.0
     };
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let x = select(uv[0], 1.0 - uv[0], reversed);
+        let along = select(uv[0], 1.0 - uv[0], reversed);
         let mask = builtin_smoothstep(
             0.0,
             -size,
-            x * (1.0 - size) + size * random(uv[1]) - progress * (1.0 + size),
+            along * (1.0 - size) + size * random(uv[1]) - progress * (1.0 + size),
         );
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -141,7 +141,7 @@ fn pinwheel(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     #[allow(clippy::approx_constant)]
     let period = 3.1415_f32 / 4.0;
     let duty = (progress / period).clamp(0.0, 1.0);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let circle_position = atan2f(uv[1] - 0.5, uv[0] - 0.5) + progress * speed;
         let mask = builtin_aa_pulse(
@@ -149,7 +149,7 @@ fn pinwheel(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             duty,
             builtin_angle_width(sub(uv, [0.5, 0.5]), resolution) / period,
         );
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -186,7 +186,7 @@ fn heart(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             let (edge, value) = heart_terms(uv, center, size);
             builtin_aa_step(edge, value, width)
         };
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -213,7 +213,7 @@ fn barn_door(
         let width = fwidth_fine(context.size, x, y, |uv| s(gl_uv(uv)));
         let uv = gl_uv(uv);
         let amount = builtin_aa_smoothstep(edge0, edge1, s(uv), width);
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), amount)
+        mix4(context.from_here(x, y), context.to_here(x, y), amount)
     });
 }
 
@@ -257,7 +257,7 @@ fn screen_melt(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let landed = (0.5 + (phase + uv[1] - 1.0) / width).clamp(0.0, 1.0);
         mix4(
             gl_from_color(context, [uv[0], uv[1] + phase]),
-            gl_to_color(context, uv),
+            context.to_here(x, y),
             landed,
         )
     });
@@ -283,7 +283,7 @@ fn squares_wire(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
         let gap = pr / 2.0;
         let a = builtin_aa_pulse(grid[0] - gap, 1.0 - pr, width[0])
             * builtin_aa_pulse(grid[1] - gap, 1.0 - pr, width[1]);
-        mix4(gl_from_color(context, p), gl_to_color(context, p), a)
+        mix4(context.from_here(x, y), context.to_here(x, y), a)
     });
 }
 
@@ -298,11 +298,7 @@ fn static_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     transition_row(context, y, x0, out, |x, uv| {
         let mix_ratio = 1.0 - gl_aa_step(size, x, y, |uv| (progress, edge(uv)));
         let uv = gl_uv(uv);
-        let wiped = mix4(
-            gl_from_color(context, uv),
-            gl_to_color(context, uv),
-            mix_ratio,
-        );
+        let wiped = mix4(context.from_here(x, y), context.to_here(x, y), mix_ratio);
         let envelope = builtin_smoothstep(progress - span, progress, edge(uv))
             * (1.0 - builtin_smoothstep(progress, progress + span, edge(uv)));
         let value = builtin_unit(builtin_hash3(
@@ -338,7 +334,7 @@ fn zoom_wipe(
                 [0.5 + (uv[0] - 0.5) * zoom, 0.5 + (uv[1] - 0.5) * zoom],
             )
         } else {
-            mix4(gl_from_color(context, uv), gl_to_color(context, uv), wiped)
+            mix4(context.from_here(x, y), context.to_here(x, y), wiped)
         }
     });
 }
@@ -414,8 +410,8 @@ fn gradient_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba])
         let hard = builtin_aa_step(value, t, width);
         let soft = builtin_smoothstep(value, value + softness, t);
         mix4(
-            context.from_color(uv),
-            context.to_color(uv),
+            context.from_here(x, y),
+            context.to_here(x, y),
             select(soft, hard, softness == 0.0),
         )
     });

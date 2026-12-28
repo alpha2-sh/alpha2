@@ -252,7 +252,7 @@ fn grid_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             let fading = progress / pause;
             return mix4(
                 bg,
-                gl_from_color(context, p),
+                context.from_here(x, y),
                 mix(1.0 - fading, 1.0, off_divider),
             );
         }
@@ -270,7 +270,7 @@ fn grid_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             return mix4(bg, mix4(bg, image, on_card), off_divider);
         }
         let fading = (progress - 1.0 + pause) / pause;
-        mix4(bg, gl_to_color(context, p), mix(fading, 1.0, off_divider))
+        mix4(bg, context.to_here(x, y), mix(fading, 1.0, off_divider))
     });
 }
 
@@ -320,12 +320,9 @@ fn tiles_wave(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             global_uv[axis] = tile[axis] * tile_size[axis] + card_point * tile_size[axis];
         }
         let (card, around) = if outgoing {
-            (
-                gl_from_color(context, global_uv),
-                gl_from_color(context, uv),
-            )
+            (gl_from_color(context, global_uv), context.from_here(x, y))
         } else {
-            (gl_to_color(context, global_uv), gl_to_color(context, uv))
+            (gl_to_color(context, global_uv), context.to_here(x, y))
         };
         mix4(around, card, coverage)
     });
@@ -357,7 +354,7 @@ fn book_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             let skew_x = (p[0] - 0.5) / book_flip_divisor(progress - 0.5) * 0.5 + 0.5;
             let skew_y = (p[1] - 0.5) / (0.5 + (1.0 - progress) * (0.5 - p[0]) / 0.5) * 0.5 + 0.5;
             mix4(
-                gl_from_color(context, p),
+                context.from_here(x, y),
                 shaded(gl_to_color(context, [skew_x, skew_y])),
                 turned,
             )
@@ -366,7 +363,7 @@ fn book_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             let skew_y = (p[1] - 0.5) / (0.5 + progress * (p[0] - 0.5) / 0.5) * 0.5 + 0.5;
             mix4(
                 shaded(gl_from_color(context, [skew_x, skew_y])),
-                gl_to_color(context, p),
+                context.to_here(x, y),
                 turned,
             )
         }
@@ -441,7 +438,7 @@ fn page_peel(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let front = context.from_color(front_uv);
         let back = context.from_color(back_uv);
         let whitened = mix4(back, [back[3]; 4], back_shade);
-        let incoming = context.to_color(uv);
+        let incoming = context.to_here(px, y);
         let face_up = mix4(
             incoming,
             [

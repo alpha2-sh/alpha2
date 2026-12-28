@@ -7,7 +7,7 @@ use crate::{
     ParamSpec, ParamType, ParamValue, RenderGraph, RenderSize, SourceView,
 };
 
-struct Random(u32);
+pub(super) struct Random(pub(super) u32);
 
 impl Random {
     fn next(&mut self) -> u32 {
@@ -25,12 +25,13 @@ impl Random {
     }
 }
 
-struct Layer {
-    boxed: CpuSource,
-    padded: CpuSource,
+pub(super) struct Layer {
+    pub(super) boxed: CpuSource,
+    pub(super) padded: CpuSource,
+    pub(super) bits: Vec<[u16; 4]>,
 }
 
-fn layer(size: RenderSize, bounds: PixelBox, random: &mut Random) -> Layer {
+pub(super) fn layer(size: RenderSize, bounds: PixelBox, random: &mut Random) -> Layer {
     let half = |value: f32| half::f16::from_f32(value).to_bits();
     let pixels = (0..bounds.pixels())
         .map(|_| {
@@ -44,14 +45,12 @@ fn layer(size: RenderSize, bounds: PixelBox, random: &mut Random) -> Layer {
         })
         .collect::<Vec<_>>();
     let boxed = CpuImage::new(size, bounds, Pixels::Half(pixels));
-    let padded = CpuImage::new(
-        size,
-        PixelBox::whole(size),
-        Pixels::Half(boxed.stored_bits()),
-    );
+    let bits = boxed.stored_bits();
+    let padded = CpuImage::new(size, PixelBox::whole(size), Pixels::Half(bits.clone()));
     Layer {
         boxed: CpuSource::image(Arc::new(boxed)),
         padded: CpuSource::image(Arc::new(padded)),
+        bits,
     }
 }
 
@@ -98,7 +97,7 @@ fn random_values(definition: &EffectDef, random: &mut Random) -> Values {
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn drawn(
+pub(super) fn drawn(
     renderer: &CpuRenderer,
     size: RenderSize,
     definition: &EffectDef,
@@ -133,7 +132,7 @@ fn drawn(
     renderer.execute_graph(&graph).expect("draws")
 }
 
-fn renderer() -> CpuRenderer {
+pub(super) fn renderer() -> CpuRenderer {
     let renderer = CpuRenderer::new(1);
     renderer
         .register_lut3d(LUT, &edge_two_lut())
