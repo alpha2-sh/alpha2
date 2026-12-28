@@ -27,6 +27,8 @@ pub const PARTIAL_OUTPUT_IN_USE: &str = "another export is writing this output";
 
 const TAG_PARTIAL: &str = "a2partial";
 const TAG_KEPT: &str = "a2kept";
+const STAGING_PREFIX: &str = "alpha2-stage-";
+const KEPT_STAGING_PREFIX: &str = "alpha2-kept-";
 /// The two probe files' tags; the claim renames one to the other.
 const TAG_PROBE: [&str; 2] = ["a2probe1", "a2probe2"];
 /// The most kept files one output path gets: `a2kept`, then `a2kept2` to `a2kept99`.
@@ -383,7 +385,7 @@ pub struct PartialOutput {
     target: OutputTarget,
     path: PathBuf,
     lock: Option<File>,
-    staging: Option<PathBuf>,
+    staging: Option<Staging>,
     state: PartialState,
     /// Bytes handed to the writer since the last periodic sync ([`Self::wrote`]).
     unsynced: u64,
@@ -416,11 +418,11 @@ impl PartialOutput {
         }
         let mut claimed = Self::claim_partial_locking(target, &mut alpha2_os::try_lock_exclusive)?;
         if !claimed.probe(seek)? && seek == SeekNeed::Required {
-            let staging = create_staging(&target.path)?;
+            let staging = Staging::create(&target.path)?;
             alpha2_os::diagnostic!(
                 "alpha2: {} cannot rewrite a file at an earlier offset; this export is written to {} and copied there when it is finished",
                 parent_dir(&target.path).display(),
-                staging.display()
+                staging.path.display()
             );
             claimed.staging = Some(staging);
         }
@@ -528,7 +530,9 @@ impl PartialOutput {
     /// The staging file when the folder cannot seek, the partial file otherwise.
     #[must_use]
     pub fn write_path(&self) -> &Path {
-        self.staging.as_deref().unwrap_or(&self.path)
+        self.staging
+            .as_ref()
+            .map_or(&self.path, |staging| &staging.path)
     }
 
     /// Opens [`Self::write_path`] for this process to write.
@@ -549,7 +553,7 @@ impl PartialOutput {
         match (error, &self.staging) {
             (EncodeError::Adapter(message), Some(staging)) => EncodeError::Adapter(format!(
                 "{message}; the output folder cannot be written in place, so this export was written to the staging file {} first",
-                staging.display()
+                staging.path.display()
             )),
             (error, _) => error,
         }
@@ -573,7 +577,7 @@ impl PartialOutput {
     fn sync_written(&mut self) -> std::io::Result<()> {
         let written = match &self.staging {
             // Opened for writing: Windows flushes only a handle that may write.
-            Some(staging) => OpenOptions::new().write(true).open(staging)?,
+            Some(staging) => OpenOptions::new().write(true).open(&staging.path)?,
             None => self
                 .lock
                 .as_ref()
@@ -604,14 +608,14 @@ impl PartialOutput {
         }
         self.state = PartialState::Finished;
         let staged_locally = self.staging.is_some();
-        if let Some(staging) = self.staging.clone() {
-            match self.copy_staging(&staging, cancel) {
+        if let Some(staging) = &self.staging {
+            match self.copy_staging(&staging.path, cancel) {
                 Ok(true) => {}
                 Ok(false) => {
                     self.state = PartialState::Writing;
                     return Err(cancelled_after_discard(self.discard()));
                 }
-                Err(error) => return Err(self.keep_staging(staging, &error)),
+                Err(error) => return Err(self.keep_staging(&error)),
             }
         }
         let beat_unless_cancelled = || {
@@ -758,20 +762,34 @@ impl PartialOutput {
         }
     }
 
-    /// An uncopyable staging file is itself the kept file, left in the temporary directory; the
+    /// An uncopyable staging file is itself the kept file, renamed in the temporary directory; the
     /// half-copied partial is removed.
-    fn keep_staging(&mut self, staging: PathBuf, error: &str) -> EncodeError {
-        self.staging = None;
+    fn keep_staging(&mut self, error: &str) -> EncodeError {
+        let staging = self.staging.take();
         self.state = PartialState::Writing;
         let _ = self.discard();
         self.state = PartialState::Kept;
-        EncodeError::Publish {
-            message: format!(
-                "{}: copying the finished render into {} failed: {error}",
-                self.target.path.display(),
-                self.path.display()
-            ),
-            kept: Some(staging),
+        let message = format!(
+            "{}: copying the finished render into {} failed: {error}",
+            self.target.path.display(),
+            self.path.display()
+        );
+        match staging.map(Staging::keep) {
+            None => EncodeError::Publish {
+                message,
+                kept: None,
+            },
+            Some(Ok(kept)) => EncodeError::Publish {
+                message,
+                kept: Some(kept),
+            },
+            Some(Err((staging, error))) => EncodeError::Publish {
+                message: format!(
+                    "{message}; renaming it failed too ({error}), so it is left as {}, which the next staged export removes",
+                    staging.display()
+                ),
+                kept: None,
+            },
         }
     }
 
@@ -804,7 +822,7 @@ impl PartialOutput {
 
     fn remove_staging(&mut self) {
         if let Some(staging) = self.staging.take() {
-            let _ = fs::remove_file(staging);
+            let _ = fs::remove_file(&staging.path);
         }
     }
 
@@ -901,31 +919,91 @@ fn cannot_seek(error: &std::io::Error) -> bool {
     )
 }
 
-/// A new staging file in the temporary directory with the output's extension.
-fn create_staging(final_path: &Path) -> Result<PathBuf, EncodeError> {
-    let extension = final_path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("bin");
-    for _ in 0..CLAIM_ATTEMPTS {
-        let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
-        let staging = std::env::temp_dir().join(format!(
-            "alpha2-staging-{}-{n}.{extension}",
-            std::process::id()
-        ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging)
-        {
-            Ok(_) => return Ok(staging),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(output_error_at(&staging, error)),
+struct Staging {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl Staging {
+    fn create(final_path: &Path) -> Result<Self, EncodeError> {
+        let folder = std::env::temp_dir();
+        remove_abandoned_staging(&folder);
+        let extension = final_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("bin");
+        for _ in 0..CLAIM_ATTEMPTS {
+            let path = scratch_in(&folder, STAGING_PREFIX, extension);
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = match options.open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(output_error_at(&path, error)),
+            };
+            let folder_has_no_locks = match alpha2_os::try_lock_exclusive(&file) {
+                Ok(true) => false,
+                Ok(false) => continue,
+                Err(_) => true,
+            };
+            let cleaned_before_locked = !alpha2_os::same_file(&file, &path).unwrap_or(false);
+            if folder_has_no_locks || !cleaned_before_locked {
+                return Ok(Self { path, _lock: file });
+            }
+        }
+        Err(EncodeError::Output(
+            "no staging file could be created in the temporary directory".into(),
+        ))
+    }
+
+    fn keep(self) -> Result<PathBuf, (PathBuf, std::io::Error)> {
+        let folder = parent_dir(&self.path);
+        let extension = self
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("bin");
+        let kept = scratch_in(folder, KEPT_STAGING_PREFIX, extension);
+        match publish_no_replace(&self.path, &kept, &RetryPolicy::NONE) {
+            Ok(_) => Ok(kept),
+            Err(error) => Err((self.path, error)),
         }
     }
-    Err(EncodeError::Output(
-        "no staging file could be created in the temporary directory".into(),
-    ))
+}
+
+fn scratch_in(folder: &Path, prefix: &str, extension: &str) -> PathBuf {
+    let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
+    folder.join(format!("{prefix}{}-{n}.{extension}", std::process::id()))
+}
+
+fn remove_abandoned_staging(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let named = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(STAGING_PREFIX));
+        if !named || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
+            continue;
+        };
+        if matches!(alpha2_os::try_lock_exclusive(&file), Ok(true))
+            && alpha2_os::same_file(&file, &path).unwrap_or(false)
+            && fs::remove_file(&path).is_ok()
+        {
+            alpha2_os::diagnostic!(
+                "alpha2: removed {}, a staging file no running export holds",
+                path.display()
+            );
+        }
+    }
 }
 
 /// Warns on stderr that the file to replace is open without delete sharing, so the publish waits.
@@ -1289,6 +1367,76 @@ mod tests {
         }
         fs::remove_file(&path).expect("the link is left as it was");
         assert!(!target.exists());
+    }
+
+    fn staged_claim(path: &Path) -> PartialOutput {
+        hooks::NOT_SEEKABLE.set(true);
+        let claimed = PartialOutput::claim(&OutputTarget::from(path), SeekNeed::Required);
+        hooks::NOT_SEEKABLE.set(false);
+        let claimed = claimed.expect("claim");
+        assert_ne!(
+            claimed.write_path(),
+            claimed.path,
+            "the output was not staged"
+        );
+        claimed
+            .open_file()
+            .expect("open")
+            .write_all(b"rendered")
+            .expect("write");
+        claimed
+    }
+
+    #[test]
+    fn the_next_staged_claim_removes_what_a_killed_export_left() {
+        let path = final_path("staged-killed");
+        let mut killed = staged_claim(&path);
+        let (staging, partial) = (killed.write_path().to_owned(), killed.path.clone());
+        drop((killed.lock.take(), killed.staging.take()));
+        std::mem::forget(killed);
+        assert!(staging.exists() && partial.exists());
+
+        let mut next = staged_claim(&path);
+        next.finish(&CancelToken::default()).expect("publish");
+        assert_eq!(fs::read(&path).expect("published"), b"rendered");
+        let left = (partial.exists(), staging.exists());
+        fs::remove_file(&path).ok();
+        assert_eq!(
+            left,
+            (false, false),
+            "(partial, staging) of the killed export"
+        );
+    }
+
+    #[test]
+    fn a_live_staging_file_and_a_kept_one_are_left_alone() {
+        let paths = ["staged-live", "staged-kept", "staged-next"].map(final_path);
+        let live = staged_claim(&paths[0]);
+        let mut kept = staged_claim(&paths[1]);
+        let staging = kept.write_path().to_owned();
+        let Err(EncodeError::Publish {
+            kept: Some(kept), ..
+        }) = Err::<(), _>(kept.keep_staging("the copy failed"))
+        else {
+            panic!("the staging file is kept");
+        };
+        assert!(!staging.exists(), "{}", staging.display());
+        drop(staged_claim(&paths[2]));
+        assert!(live.write_path().exists());
+        assert_eq!(fs::read(&kept).expect("the kept render"), b"rendered");
+        fs::remove_file(&kept).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let claimed = staged_claim(&final_path("staged-private"));
+        let mode = fs::metadata(claimed.write_path())
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
