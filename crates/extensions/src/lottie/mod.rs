@@ -19,7 +19,7 @@ use kurbo::{Affine, PathEl, Shape};
 use peniko::{BlendMode as PenikoBlend, Brush, Compose, Extend, GradientKind, Mix};
 use resvg::tiny_skia::{
     self, BlendMode, Color, FillRule, GradientStop, IntRect, IntSize, LineCap, LineJoin,
-    LinearGradient, Mask, Paint, PathBuilder, PathStroker, Pixmap, PixmapPaint, Point,
+    LinearGradient, Mask, Paint, PathBuilder, PathStroker, Pixmap, PixmapMut, PixmapPaint, Point,
     RadialGradient, Shader, SpreadMode, Stroke, StrokeDash, SweepGradient, Transform,
 };
 use serde_json::Value;
@@ -29,8 +29,8 @@ use velato::{Composition, RenderSink, Renderer};
 use alpha2_model::{MAX_LOTTIE_DOCUMENT_BYTES, ProviderSource};
 
 use crate::api::{
-    Diagnostic, ExtensionError, Format, FramePixels, ProbeReport, ResourceResolver, Timing,
-    VisualFrame, VisualProvider, VisualSource,
+    Diagnostic, ExtensionError, Format, FramePixels, FrameShape, ProbeReport, ResourceResolver,
+    Timing, VisualFrame, VisualProvider, VisualSource,
 };
 use crate::budget::{MAX_HELD_PIXELS, check_canvas, check_document_size, check_image_pixels};
 
@@ -689,42 +689,61 @@ struct LottieSource {
     last: Option<VisualFrame>,
 }
 
+impl LottieSource {
+    fn frame_shape(&self, time: MediaTime, fit: (u32, u32)) -> Result<FrameShape, ExtensionError> {
+        let (index, start, end) = self.report.timing.frame_at(time);
+        let (width, height) = fitted(self.report.width, self.report.height, fit);
+        check_held(self.depth, width, height)?;
+        Ok(FrameShape {
+            width,
+            height,
+            index,
+            start,
+            end,
+        })
+    }
+}
+
 impl VisualSource for LottieSource {
     fn report(&self) -> &ProbeReport {
         &self.report
     }
 
     fn render(&mut self, time: MediaTime, fit: (u32, u32)) -> Result<VisualFrame, ExtensionError> {
-        let (index, start, end) = self.report.timing.frame_at(time);
-        let (width, height) = fitted(self.report.width, self.report.height, fit);
-        check_held(self.depth, width, height)?;
-        if let Some(last) = self
-            .last
-            .as_ref()
-            .filter(|last| last.index == index && (last.width, last.height) == (width, height))
-        {
+        let shape = self.frame_shape(time, fit)?;
+        if let Some(last) = self.last.as_ref().filter(|last| {
+            last.index == shape.index && (last.width, last.height) == (shape.width, shape.height)
+        }) {
             return Ok(last.clone());
         }
-        let mut sink = SkiaSink::new(width, height, &self.images)?;
+        let mut pixels = vec![0; shape.byte_len()];
+        self.draw(&shape, &mut pixels)?;
+        let frame = shape.with_pixels(FramePixels::Rgba8(pixels.into()), Vec::new());
+        self.last = Some(frame.clone());
+        Ok(frame)
+    }
+
+    fn shape(
+        &self,
+        time: MediaTime,
+        fit: (u32, u32),
+    ) -> Option<Result<FrameShape, ExtensionError>> {
+        Some(self.frame_shape(time, fit))
+    }
+
+    fn draw(&mut self, shape: &FrameShape, memory: &mut [u8]) -> Result<(), ExtensionError> {
+        let (width, height) = (shape.width, shape.height);
+        let mut sink = SkiaSink::new(memory, width, height, &self.images)?;
         #[allow(clippy::cast_precision_loss)]
-        let frame = self.composition.frames.start + index as f64;
+        let frame = self.composition.frames.start + shape.index as f64;
         let transform = Affine::scale_non_uniform(
             f64::from(width) / f64::from(self.report.width),
             f64::from(height) / f64::from(self.report.height),
         );
         self.renderer
             .append(&self.composition, frame, transform, 1.0, &mut sink);
-        let frame = VisualFrame {
-            width,
-            height,
-            pixels: FramePixels::Rgba8(sink.finish().into()),
-            index,
-            start,
-            end,
-            diagnostics: Vec::new(),
-        };
-        self.last = Some(frame.clone());
-        Ok(frame)
+        sink.finish();
+        Ok(())
     }
 
     fn resident_bytes(&self) -> usize {
@@ -764,6 +783,8 @@ fn fitted(width: u32, height: u32, fit: (u32, u32)) -> (u32, u32) {
 struct SkiaSink<'a> {
     width: u32,
     height: u32,
+    canvas: &'a mut [u8],
+    canvas_dirty: Option<IntRect>,
     layers: Vec<Layer>,
     images: &'a HashMap<String, Arc<Pixmap>>,
     /// An all-255 mask for a clip covering the canvas, built once a frame.
@@ -792,24 +813,22 @@ struct Layer {
 
 impl<'a> SkiaSink<'a> {
     fn new(
+        canvas: &'a mut [u8],
         width: u32,
         height: u32,
         images: &'a HashMap<String, Arc<Pixmap>>,
     ) -> Result<Self, ExtensionError> {
-        let pixmap = Pixmap::new(width, height).ok_or_else(|| {
-            ExtensionError::Budget(format!("cannot rasterize at {width}x{height}"))
-        })?;
+        if PixmapMut::from_bytes(canvas, width, height).is_none() {
+            return Err(ExtensionError::Budget(format!(
+                "cannot rasterize at {width}x{height}"
+            )));
+        }
         Ok(Self {
             width,
             height,
-            layers: vec![Layer {
-                pixmap: Some(pixmap),
-                blend: BlendMode::SourceOver,
-                alpha: 1.0,
-                clip: None,
-                bounds: IntRect::from_xywh(0, 0, width, height),
-                dirty: None,
-            }],
+            canvas,
+            canvas_dirty: None,
+            layers: Vec::new(),
             images,
             covering: None,
             pool: Vec::new(),
@@ -822,14 +841,10 @@ impl<'a> SkiaSink<'a> {
         })
     }
 
-    fn finish(mut self) -> Vec<u8> {
-        while self.layers.len() > 1 {
+    fn finish(mut self) {
+        while !self.layers.is_empty() {
             self.pop_layer();
         }
-        self.layers
-            .pop()
-            .and_then(|layer| layer.pixmap)
-            .map_or_else(Vec::new, Pixmap::take)
     }
 
     /// Composites every layer whole in tests, as the reference for bounded compositing.
@@ -841,23 +856,29 @@ impl<'a> SkiaSink<'a> {
         false
     }
 
-    /// The last layer with its own pixmap.
-    fn target(&mut self) -> Option<&mut Layer> {
-        self.layers
+    fn target(&mut self) -> (PixmapMut<'_>, &mut Option<IntRect>) {
+        let own = self
+            .layers
             .iter_mut()
             .rev()
-            .find(|layer| layer.pixmap.is_some())
+            .find_map(|layer| Some((layer.pixmap.as_mut()?.as_mut(), &mut layer.dirty)));
+        own.unwrap_or_else(|| {
+            let canvas = PixmapMut::from_bytes(self.canvas, self.width, self.height);
+            (
+                canvas.expect("the size was checked"),
+                &mut self.canvas_dirty,
+            )
+        })
     }
 
-    /// The target pixmap, marking `bounds` (device pixels, `None` for all) as drawn on.
-    fn draw_on(&mut self, bounds: Option<IntRect>) -> &mut Pixmap {
+    fn draw_on(&mut self, bounds: Option<IntRect>) -> PixmapMut<'_> {
         let canvas = IntRect::from_xywh(0, 0, self.width, self.height);
-        let layer = self.target().expect("the canvas is a layer");
-        layer.dirty = match (layer.dirty, bounds.or(canvas)) {
+        let (pixels, drawn) = self.target();
+        *drawn = match (*drawn, bounds.or(canvas)) {
             (Some(dirty), Some(bounds)) => union(dirty, bounds),
             (dirty, bounds) => dirty.or(bounds),
         };
-        layer.pixmap.as_mut().expect("a layer with a pixmap")
+        pixels
     }
 
     /// Device pixels a path in `bounds` can touch through `transform`, plus a two-pixel margin
@@ -903,7 +924,7 @@ impl<'a> SkiaSink<'a> {
             && blend == BlendMode::SourceOver
             && opaque
             && !self.whole()
-            && self.target().is_some_and(|layer| layer.dirty.is_none())
+            && self.target().1.is_none()
         {
             self.layers.push(Layer {
                 pixmap: None,
@@ -1034,9 +1055,6 @@ impl RenderSink for SkiaSink<'_> {
     }
 
     fn pop_layer(&mut self) {
-        if self.layers.len() < 2 {
-            return;
-        }
         let Some(layer) = self.layers.pop() else {
             return;
         };

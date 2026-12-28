@@ -738,6 +738,32 @@ mod faults {
     }
 
     #[test]
+    fn a_reader_that_dies_while_it_draws_leaves_no_picture() {
+        let text = String::from_utf8(corpus("moving.json").to_vec()).expect("text");
+        let bytes = text
+            .replacen("moving box", "A2FAULT draw1 abort ", 1)
+            .into_bytes();
+        let policy = policy();
+        let client = ReaderClient::new(policy.clone());
+        let source = ProviderSource::Lottie { animation: None };
+        let mut here = Registry::with_defaults()
+            .open(&source, Some(bytes.clone().into()), fonts())
+            .expect("open");
+        let mut there = open(&client, &source, Some(bytes.into()), fonts()).expect("open");
+        let second = MediaTime::from_ticks(alpha2_time::TICKS_PER_SECOND / 10);
+        let good = there.render(MediaTime::ZERO, (64, 48)).expect("the first");
+        let (end, _) = end_of(there.render(second, (64, 48)).expect_err("the fault"));
+        assert!(matches!(end, ReaderEnd::Crashed { .. }), "{end:?}");
+        assert!(there.render(second, (64, 48)).is_err());
+        assert_eq!(here.render(MediaTime::ZERO, (64, 48)), Ok(good.clone()));
+        assert_ne!(
+            here.render(second, (64, 48)).expect("the second").pixels,
+            good.pixels
+        );
+        assert_eq!(processes(&policy), BTreeSet::new());
+    }
+
+    #[test]
     fn a_failed_source_fails_again_without_a_reader() {
         let policy = policy();
         let client = ReaderClient::new(policy.clone());

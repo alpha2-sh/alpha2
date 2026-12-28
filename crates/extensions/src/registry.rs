@@ -10,7 +10,8 @@ use alpha2_model::ProviderSource;
 use alpha2_time::MediaTime;
 
 use crate::api::{
-    ExtensionError, ProbeReport, SharedResolver, VisualFrame, VisualProvider, VisualSource,
+    ExtensionError, FrameShape, ProbeReport, SharedResolver, VisualFrame, VisualProvider,
+    VisualSource,
 };
 use crate::budget::FrameShare;
 
@@ -266,21 +267,46 @@ struct Contained {
     failed: Option<ExtensionError>,
 }
 
+impl Contained {
+    fn call<T>(
+        &mut self,
+        call: impl FnOnce(&mut dyn VisualSource) -> Result<T, ExtensionError>,
+    ) -> Result<T, ExtensionError> {
+        if let Some(error) = &self.failed {
+            return Err(error.clone());
+        }
+        let source = &mut *self.source;
+        catch_unwind(AssertUnwindSafe(|| call(source))).unwrap_or_else(|payload| {
+            let error = panicked(self.name, payload.as_ref());
+            self.failed = Some(error.clone());
+            Err(error)
+        })
+    }
+}
+
 impl VisualSource for Contained {
     fn report(&self) -> &ProbeReport {
         self.source.report()
     }
 
     fn render(&mut self, time: MediaTime, fit: (u32, u32)) -> Result<VisualFrame, ExtensionError> {
+        self.call(|source| source.render(time, fit))
+    }
+
+    fn shape(
+        &self,
+        time: MediaTime,
+        fit: (u32, u32),
+    ) -> Option<Result<FrameShape, ExtensionError>> {
         if let Some(error) = &self.failed {
-            return Err(error.clone());
+            return Some(Err(error.clone()));
         }
-        let source = &mut self.source;
-        catch_unwind(AssertUnwindSafe(|| source.render(time, fit))).unwrap_or_else(|payload| {
-            let error = panicked(self.name, payload.as_ref());
-            self.failed = Some(error.clone());
-            Err(error)
-        })
+        catch_unwind(AssertUnwindSafe(|| self.source.shape(time, fit)))
+            .unwrap_or_else(|payload| Some(Err(panicked(self.name, payload.as_ref()))))
+    }
+
+    fn draw(&mut self, shape: &FrameShape, memory: &mut [u8]) -> Result<(), ExtensionError> {
+        self.call(|source| source.draw(shape, memory))
     }
 
     fn needs(&self, time: MediaTime) -> Vec<String> {
