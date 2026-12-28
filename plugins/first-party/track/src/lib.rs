@@ -1,5 +1,5 @@
 //! `alpha2.track`: follows the box `region` picks on the first frame of each pass through the
-//! frames the pass delivers, emitting its centre (`center`) and the correction that holds it where it
+//! frames the pass delivers, emitting its center (`center`) and the correction that holds it where it
 //! was picked (`correction`) for every frame at the end of the run, or for every k-th frame when one
 //! data set cannot hold them all.
 //!

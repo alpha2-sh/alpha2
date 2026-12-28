@@ -370,7 +370,7 @@ fn outline_between(from: &Outline, to: &Outline, share: f32) -> Outline {
 }
 
 /// The track at every sample from its first detection to its last. Without an outline of its own, a
-/// point takes one from its nearest neighbours that have one, when they are close enough in time
+/// point takes one from its nearest neighbors that have one, when they are close enough in time
 /// for one track.
 #[must_use]
 pub fn filled(
