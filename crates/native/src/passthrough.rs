@@ -319,6 +319,7 @@ struct ScannedPacket {
     /// The stream's sample description changes here (`AV_PKT_DATA_NEW_EXTRADATA`).
     new_description: bool,
 }
+    hidden_by_an_edit_list: bool,
 
 /// Decides whether `request` can be served by copying packets.
 ///
@@ -515,6 +516,11 @@ fn plan_run(
         );
     }
     let mut presented = run.iter().map(|packet| packet.pts).collect::<Vec<_>>();
+    if run.iter().any(|packet| packet.hidden_by_an_edit_list) {
+        return Err(
+            "an edit list hides a picture of the range, and a copy would show it".to_owned(),
+        );
+    }
     presented.sort_unstable();
     if presented != expected {
         return Err(NOT_EXACTLY_ITS_FRAMES.to_owned());
@@ -1048,7 +1054,7 @@ impl ScannedPacket {
                 "a source video packet has no presentation time".to_owned(),
             ));
         }
-        let key = packet.flags & i32::try_from(ffi::AV_PKT_FLAG_KEY).unwrap_or(0) != 0;
+        let flagged = |flag: u32| packet.flags & flag.cast_signed() != 0;
         Ok(Self {
             pts: packet.pts,
             dts: if packet.dts == ffi::AV_NOPTS_VALUE {
@@ -1056,7 +1062,7 @@ impl ScannedPacket {
             } else {
                 packet.dts
             },
-            idr: key
+            idr: flagged(ffi::AV_PKT_FLAG_KEY)
                 && is_idr(
                     codec,
                     length_size,
@@ -1086,6 +1092,7 @@ fn check_audio_span(
 ) -> Result<(), String> {
     let Some(span) = span else {
         return Ok(());
+            hidden_by_an_edit_list: flagged(ffi::AV_PKT_FLAG_DISCARD),
     };
     let out_of_range = || {
         "the source's audio timestamps lie outside its video, so copying them would not play the render's mix".to_owned()

@@ -491,3 +491,41 @@ fn a_run_that_ends_with_the_video_still_copies_its_sound() {
         );
     }
 }
+
+fn source_showing_pictures_0_to_14_and_33_to_47(label: &str) -> PathBuf {
+    let path = output_path(label);
+    let mut bytes = fs::read(corpus("h264-two-edits.mp4")).expect("fixture");
+    let entries = bytes
+        .windows(4)
+        .position(|name| name == b"elst")
+        .expect("edit list")
+        + 12;
+    for (entry, media_time) in [(0, 1_024_u32), (1, 17_920)] {
+        let at = entries + entry * 12 + 4;
+        bytes[at..at + 4].copy_from_slice(&media_time.to_be_bytes());
+    }
+    fs::write(&path, bytes).expect("cut source");
+    path
+}
+
+#[test]
+fn a_copy_refuses_pictures_an_edit_list_hides() {
+    let source = source_showing_pictures_0_to_14_and_33_to_47("copy-hidden-pictures.mp4");
+    let mut decoder = NativeDecoder::open(&source).expect("open");
+    let cancel = CancelToken::default();
+    let mut shown = Vec::new();
+    loop {
+        match decoder.decode_next(&cancel).expect("decode") {
+            DecodeEvent::Video(frame) => shown.push(frame.pts.ticks() / 4_000),
+            DecodeEvent::EndOfStream => break,
+            _ => {}
+        }
+    }
+    assert_eq!(shown, (0..15).chain(17..32).collect::<Vec<_>>());
+    let name = source.to_str().expect("UTF-8");
+    copy_plan(name, 0..13, MediaTime::ZERO, false).expect("pictures 0-12 are shown and copied");
+    let reason =
+        copy_plan(name, 0..30, MediaTime::ZERO, false).expect_err("pictures 15-29 are hidden");
+    assert!(reason.contains("edit list"), "{reason}");
+    let _ = fs::remove_file(source);
+}
