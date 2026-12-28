@@ -97,7 +97,7 @@ All calls below return JSON strings. `conform()` matches the desktop host shape;
 - **Text and layout**: `engine.measureText`, `engine.textLayout` (`TextUnit`: `UTF16`/`.utf16`, `CODE_POINTS`/`.codePoints`, `UTF8`/`.utf8`), and `engine.measureLayout` (matching browser `TextMeasurer` JSON).
 - **Layer evaluation**: `evaluateLayers(projectJson, ticks)` and `player.layersAt(ticks)` return `{time, canvas, layers}` in composition order (`clip`, `track`, `source`, `draws`, `opacity`, `transform`, canvas `corners`, contained `picture` corners `[x, y]` TL/TR/BL/BR, `adjustment`, `matte`). Unconnected compositions throw `Failed` (`INCOMPLETE_COMPOSITION`).
 - **Extraction**: `engine.extract(request, extractor)` runs an app-implemented `Extractor` via `ExtractionHandle`. For packaged plugins and processors, see [Derived media and bundled plugins](#derived-media-and-bundled-plugins).
-- **Waveforms**: `engine.waveform(WaveformRequest(path, stream, baseBucket, levels))` (`levels`: `1`-`16`, each 4x coarser) returns a `WaveformHandle` producing `Waveform` (`frames`, `sampleRate`, `levels` of `bucketSamples` and per-channel `[min, max, rms]`).
+- **Waveforms**: `engine.waveform(WaveformRequest(path, stream, baseBucket, levels))` (`levels`: `1`-`16`, each 4x coarser) returns a `WaveformHandle` producing `Waveform` (`frames`, `sampleRate`, `startSample`, `levels` of `bucketSamples` and per-channel `[min, max, rms]`). The first bucket starts at `startSample` on the file's timeline, in samples of `sampleRate`.
 - **Diagnostics**: `setDiagnosticListener(listener)` receives GPU errors, CPU fallback reasons, preview errors, and panics with locations on the emitting library thread.
 
 ## Derived media and bundled plugins

@@ -83,6 +83,22 @@ fn a_waveform_of_a_tone_has_its_peaks_and_rms() {
 }
 
 #[test]
+fn a_waveform_says_where_its_sound_starts() {
+    for (name, start_sample, frames) in [
+        ("audio-surround-offset.mov", 2_400, 4_800),
+        ("audio-quad.wav", 0, 4_800),
+    ] {
+        let summary = pcm_summary(&request(&alpha2_test_support::corpus(name), 480, 1));
+        let summary = summary.expect(name);
+        assert_eq!(
+            (summary.start_sample, summary.frames),
+            (start_sample, frames),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn the_levels_are_the_browser_modules_summary_of_the_same_samples() {
     let dir = alpha2_test_support::scratch_dir("waveform-same");
     let path = dir.join("tone.wav");
