@@ -204,7 +204,7 @@ enum Command {
         ticks: i64,
         number: u64,
     },
-    Update(Box<Showing>, CancelToken),
+    Update(Box<Showing>, u64),
     Play(PlayOptions),
     Pause,
     AudioLevels(bool),
@@ -245,7 +245,11 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
     let last_levels = last(|command| matches!(command, Command::AudioLevels(..)));
     let last_offset = last(|command| matches!(command, Command::AudioOffset(..)));
     let last_scale = last(|command| matches!(command, Command::PreviewScale(..)));
-    commands
+    let first_update = commands
+        .iter()
+        .position(|command| matches!(command, Command::Update(..)));
+    let mut before_first_update = 0;
+    let mut kept = commands
         .into_iter()
         .enumerate()
         .filter(|(index, command)| {
@@ -260,7 +264,7 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
             {
                 return false;
             }
-            match command {
+            let keeps = match command {
                 Command::Seek { .. } => Some(*index) == last_seek,
                 Command::Resize { .. } => Some(*index) == last_resize,
                 Command::Update(..) => Some(*index) == last_update,
@@ -268,7 +272,11 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
                 Command::AudioOffset(..) => Some(*index) == last_offset,
                 Command::PreviewScale(..) => Some(*index) == last_scale,
                 _ => true,
+            };
+            if keeps && first_update.is_some_and(|update| *index < update) {
+                before_first_update += 1;
             }
+            keeps
         })
         .map(|(index, command)| match command {
             Command::Detach {
@@ -282,7 +290,38 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
             },
             other => other,
         })
-        .collect()
+        .collect::<Vec<_>>();
+    update_before_what_was_asked_of_it(&mut kept, before_first_update);
+    kept
+}
+
+fn update_before_what_was_asked_of_it(commands: &mut [Command], first_place: usize) {
+    let Some(place) = commands
+        .iter()
+        .position(|command| matches!(command, Command::Update(..)))
+    else {
+        return;
+    };
+    let is_asked_of_a_project = |command: &Command| {
+        matches!(
+            command,
+            Command::Seek { .. } | Command::Play(_) | Command::Detach { seek: Some(_), .. }
+        )
+    };
+    if !commands[first_place..place]
+        .iter()
+        .any(is_asked_of_a_project)
+    {
+        return;
+    }
+    commands[first_place..=place].rotate_right(1);
+    if let [Command::Update(_, newest), passed @ ..] = &mut commands[first_place..=place] {
+        for command in passed {
+            if let Command::Seek { number, .. } = command {
+                std::mem::swap(number, newest);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -410,21 +449,15 @@ impl Seeks {
         self.requested
     }
 
-    fn stop_for_update(&mut self) -> CancelToken {
+    fn supersede(&mut self) -> u64 {
         self.requested += 1;
-        self.stop_in_flight()
+        self.stop_in_flight();
+        self.requested
     }
 
-    fn stop_for_detach(&mut self) {
-        self.requested += 1;
-        let _ = self.stop_in_flight();
-    }
-
-    fn stop_in_flight(&mut self) -> CancelToken {
-        let token = CancelToken::default();
-        std::mem::replace(&mut self.token, token.clone()).cancel();
+    fn stop_in_flight(&mut self) {
+        std::mem::take(&mut self.token).cancel();
         self.in_flight = None;
-        token
     }
 
     fn token_for(&mut self, number: u64, drawing: Option<i64>) -> CancelToken {
@@ -483,17 +516,15 @@ impl Player {
     /// [`Alpha2Error::InvalidInput`] for a project that does not load, leaving the player as is.
     pub fn update(&self, request: PlayerRequest) -> Result<(), Alpha2Error> {
         let mut showing = Showing::new(request, self.engine.fonts(), 0)?;
-        let commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(commands) = commands.as_ref() {
+        self.command(|seeks| {
             showing.revision = self.revisions.fetch_add(1, Ordering::AcqRel) + 1;
             self.shared
                 .content_end
                 .store(showing.end.ticks(), Ordering::Release);
             *self.given.lock().unwrap_or_else(PoisonError::into_inner) =
                 Arc::clone(&showing.snapshot);
-            let token = self.shared.seeks().stop_for_update();
-            let _ = commands.send(Command::Update(Box::new(showing), token));
-        }
+            Command::Update(Box::new(showing), seeks.supersede())
+        });
         Ok(())
     }
 
@@ -531,8 +562,10 @@ impl Player {
 
     /// Moves to timeline tick `ticks` and shows the frame there.
     pub fn seek(&self, ticks: i64) {
-        let number = self.shared.seeks().request(ticks);
-        self.send(Command::Seek { ticks, number });
+        self.command(|seeks| Command::Seek {
+            ticks,
+            number: seeks.request(ticks),
+        });
     }
 
     /// Plays from the position at the project's rate to the end of the timeline, with its sound.
@@ -667,7 +700,7 @@ impl Player {
         self.shared.events.end();
         self.shared.stop.cancel();
         let _ = self.shared.cancel_for_detach();
-        self.shared.seeks().stop_for_update();
+        self.shared.seeks().supersede();
         drop(
             self.commands
                 .lock()
@@ -691,7 +724,7 @@ impl Player {
         let sent = {
             let commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
             let generation = self.shared.cancel_for_detach();
-            self.shared.seeks().stop_for_detach();
+            self.shared.seeks().supersede();
             commands.as_ref().is_some_and(|sender| {
                 sender
                     .send(Command::Detach {
@@ -802,12 +835,13 @@ impl Player {
     }
 
     fn send(&self, command: Command) {
-        if let Some(commands) = self
-            .commands
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
+        self.command(|_| command);
+    }
+
+    fn command(&self, make: impl FnOnce(&mut Seeks) -> Command) {
+        let commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(commands) = commands.as_ref() {
+            let command = make(&mut self.shared.seeks());
             let _ = commands.send(command);
         }
     }
@@ -2065,7 +2099,10 @@ impl State {
                 self.show(session, shared, &token);
                 shared.seeks().finish();
             }
-            Command::Update(next, token) => self.update(*next, session, shared, &token),
+            Command::Update(next, number) => {
+                let token = shared.seeks().token_for(number, None);
+                self.update(*next, session, shared, &token);
+            }
             Command::Play(options) => {
                 let from = self.play_from(&options);
                 let sounding = self.start_run(from, options, session, shared);
@@ -2751,7 +2788,8 @@ mod tests {
         let first = seeks.request(SECOND);
         let drawing = seeks.token_for(first, Some(SECOND));
         let queued = seeks.request(2 * SECOND);
-        let update = seeks.stop_for_update();
+        let update = seeks.supersede();
+        let update = seeks.token_for(update, None);
         assert!(drawing.is_cancelled(), "an update stops the seek in flight");
         assert!(seeks.token_for(queued, Some(2 * SECOND)).is_cancelled());
         assert!(!update.is_cancelled());
@@ -2789,7 +2827,8 @@ mod tests {
     fn update_does_not_cancel_render_token_but_detach_cancels_and_resets_it() {
         let shared = Shared::default();
         let playing = shared.render_token();
-        let update_token = shared.seeks().stop_for_update();
+        let update = shared.seeks().supersede();
+        let update_token = shared.seeks().token_for(update, None);
         assert!(!playing.is_cancelled());
         assert!(!update_token.is_cancelled());
         let seek_number = shared.seeks().request(SECOND);
@@ -2798,7 +2837,7 @@ mod tests {
         assert!(update_token.is_cancelled());
 
         let first = shared.cancel_for_detach();
-        shared.seeks().stop_for_detach();
+        shared.seeks().supersede();
         assert!(playing.is_cancelled());
         assert!(seek_token.is_cancelled());
         assert!(shared.render_token().is_cancelled());
@@ -2811,7 +2850,8 @@ mod tests {
 
         let (player, _dropped) = player_with_surface(Duration::ZERO);
         let in_flight = player.shared.render_token();
-        let in_flight_update = player.shared.seeks().stop_for_update();
+        let update = player.shared.seeks().supersede();
+        let in_flight_update = player.shared.seeks().token_for(update, None);
         assert!(!in_flight.is_cancelled());
         assert!(!in_flight_update.is_cancelled());
         player.detach_window();
@@ -3083,7 +3123,7 @@ mod tests {
         state.apply(Command::Play(PlayOptions::default()), &session, &shared);
         let before = state.audio.is_some();
         state.apply(
-            Command::Update(Box::new(showing(true, 1)), CancelToken::default()),
+            Command::Update(Box::new(showing(true, 1)), 0),
             &session,
             &shared,
         );
@@ -3165,7 +3205,7 @@ mod tests {
             return;
         }
         state.apply(
-            Command::Update(Box::new(showing(&project, 1)), CancelToken::default()),
+            Command::Update(Box::new(showing(&project, 1)), 0),
             &session,
             &shared,
         );
@@ -3323,10 +3363,7 @@ mod tests {
     }
 
     fn update(revision: u64) -> Command {
-        Command::Update(
-            Box::new(showing(&[("a", "a.mp4")], &[], revision)),
-            CancelToken::default(),
-        )
+        Command::Update(Box::new(showing(&[("a", "a.mp4")], &[], revision)), 0)
     }
 
     fn ids(ids: &[&str]) -> HashSet<SourceId> {
@@ -3721,7 +3758,7 @@ mod tests {
                 update(3),
                 resize(10),
             ])),
-            ["play", "seek 2", "update 3", "resize 10"]
+            ["update 3", "play", "seek 2", "resize 10"]
         );
         assert_eq!(
             names(&coalesce(vec![update(1), seek(1), update(2), seek(2)])),
@@ -3894,5 +3931,267 @@ mod tests {
         assert_eq!(scaled(None, None), 0.5);
         assert_eq!(scaled(None, Some(2.0)), 2.0);
         assert_eq!(scaled(Some(0.25), Some(2.0)), 0.25);
+    }
+
+    fn three_clips(revision: u64) -> Command {
+        let clips = [("a", "a.mp4"), ("b", "b.mp4"), ("c", "c.mp4")];
+        Command::Update(Box::new(showing(&clips, &[], revision)), 0)
+    }
+
+    fn applied(commands: Vec<Command>) -> (State, Arc<Shared>) {
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let session = test_session(&engine);
+        let shared = Arc::new(Shared::default());
+        let mut state = State::new(&session, showing(&[("a", "a.mp4")], &[], 0), &shared);
+        for command in commands {
+            state.apply(command, &session, &shared);
+        }
+        (state, shared)
+    }
+
+    #[test]
+    fn a_seek_between_two_queued_updates_lands_where_it_asked() {
+        let target = 5 * SECOND / 2;
+        let commands = || vec![three_clips(1), seek(target), three_clips(2)];
+        let (one_by_one, _) = applied(commands());
+        assert_eq!(one_by_one.position.ticks(), target, "applied one by one");
+        let (without_the_second, _) = applied(coalesce(vec![three_clips(1), seek(target)]));
+        assert_eq!(without_the_second.position.ticks(), target, "one update");
+        let (queued, _) = applied(coalesce(commands()));
+        assert_eq!(
+            queued.position.ticks(),
+            target,
+            "taken from the queue together"
+        );
+    }
+
+    #[test]
+    fn a_range_played_between_two_queued_updates_starts_where_it_asked() {
+        let range = PlayOptions {
+            start_ticks: Some(2 * SECOND),
+            end_ticks: Some(3 * SECOND),
+            ..PlayOptions::default()
+        };
+        let commands = || vec![three_clips(1), Command::Play(range), three_clips(2)];
+        let start = |state: &State| state.run.as_ref().expect("plays").from.ticks();
+        assert_eq!(start(&applied(commands()).0), 2 * SECOND, "one by one");
+        let (mut queued, _) = applied(coalesce(commands()));
+        let turn = queued.turn();
+        assert_eq!(start(&queued), 2 * SECOND, "together, the turn is {turn:?}");
+    }
+
+    fn ten_frames_a_second(clips: &[(&str, &str)]) -> PlayerRequest {
+        let mut project: serde_json::Value =
+            serde_json::from_str(&project_json(clips)).expect("JSON");
+        project["settings"]["frame_rate"] = serde_json::json!({"num": 10, "den": 1});
+        PlayerRequest {
+            project_json: project.to_string(),
+            ..PlayerRequest::default()
+        }
+    }
+
+    #[test]
+    fn a_seek_sent_between_two_updates_while_playing_lands_where_it_asked() {
+        let sought = |second_update: bool| {
+            let engine = Alpha2::new(crate::EngineConfig::default());
+            let one = [("a", "a.mp4")];
+            let three = [("a", "a.mp4"), ("b", "b.mp4"), ("c", "c.mp4")];
+            let player = Player::new(engine, ten_frames_a_second(&one)).expect("player");
+            player.play();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while player.position_ticks() < SECOND / 10 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            player.update(ten_frames_a_second(&three)).expect("update");
+            player.seek(2 * SECOND);
+            if second_update {
+                player.update(ten_frames_a_second(&three)).expect("update");
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            let position = player.position_ticks();
+            player.end();
+            position
+        };
+        let (one, two) = (sought(false), sought(true));
+        assert!(
+            (2 * SECOND..=3 * SECOND).contains(&one),
+            "one update: {one}"
+        );
+        assert!(
+            (2 * SECOND..=3 * SECOND).contains(&two),
+            "two updates: {two}"
+        );
+    }
+
+    fn queueing_player() -> (Player, Receiver<Command>) {
+        let shown = showing(&[("a", "a.mp4"), ("b", "b.mp4")], &[], 0);
+        let shared = Arc::new(Shared::default());
+        shared
+            .content_end
+            .store(shown.end.ticks(), Ordering::Release);
+        let (commands, receive) = mpsc::channel();
+        let player = Player {
+            engine: Alpha2::new(crate::EngineConfig::default()),
+            commands: Mutex::new(Some(commands)),
+            revisions: AtomicU64::new(0),
+            shared,
+            given: Mutex::new(Arc::clone(&shown.snapshot)),
+            thread: Mutex::new(None),
+        };
+        (player, receive)
+    }
+
+    struct CarriedOut {
+        order: String,
+        position: i64,
+        drawn_at: Option<i64>,
+    }
+
+    fn carried_out(player: &Player, queued: &Receiver<Command>) -> CarriedOut {
+        let commands = coalesce(queued.try_iter().collect());
+        let order = names(&commands).join(", ");
+        let (mut position, mut drawn_at) = (0, None);
+        for command in commands {
+            let number = match command {
+                Command::Seek { ticks, number } => {
+                    position = ticks;
+                    number
+                }
+                Command::Update(_, number) => number,
+                _ => panic!("another command"),
+            };
+            if !player.shared.seeks().token_for(number, None).is_cancelled() {
+                drawn_at = Some(position);
+            }
+            player.shared.seeks().finish();
+        }
+        CarriedOut {
+            order,
+            position,
+            drawn_at,
+        }
+    }
+
+    fn two_clips() -> PlayerRequest {
+        PlayerRequest {
+            project_json: project_json(&[("a", "a.mp4"), ("b", "b.mp4")]),
+            ..PlayerRequest::default()
+        }
+    }
+
+    #[test]
+    fn a_seek_beside_another_threads_call_is_drawn() {
+        type Call = fn(&Player);
+        let seek: Call = |player| player.seek(SECOND);
+        let others: [Call; 2] = [
+            |player| player.update(two_clips()).expect("update"),
+            |player| player.seek(SECOND / 2),
+        ];
+        for other in others {
+            let (player, queued) = queueing_player();
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for _ in 0..1_000 {
+                        barrier.wait();
+                        other(&player);
+                        barrier.wait();
+                    }
+                });
+                for _ in 0..1_000 {
+                    barrier.wait();
+                    seek(&player);
+                    barrier.wait();
+                    let done = carried_out(&player, &queued);
+                    assert_eq!(done.drawn_at, Some(done.position), "{}", done.order);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn calls_between_two_updates_draw_once_at_the_end() {
+        type Call = fn(&Player);
+        let update: Call = |player| player.update(two_clips()).expect("update");
+        let seek: Call = |player| player.seek(SECOND);
+        for calls in [
+            vec![update, seek, update],
+            vec![seek, update, update],
+            vec![update, update, seek],
+            vec![update, seek, update, seek, update],
+        ] {
+            let (player, queued) = queueing_player();
+            for call in calls {
+                call(&player);
+            }
+            let done = carried_out(&player, &queued);
+            assert_eq!(done.drawn_at, Some(SECOND), "{}", done.order);
+        }
+    }
+
+    fn orders(of: &[usize]) -> Vec<Vec<usize>> {
+        if of.is_empty() {
+            return vec![Vec::new()];
+        }
+        of.iter()
+            .flat_map(|&first| {
+                let rest = of.iter().copied().filter(|&other| other != first);
+                orders(&rest.collect::<Vec<_>>())
+                    .into_iter()
+                    .map(move |rest| [vec![first], rest].concat())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_order_of_two_updates_and_other_calls_keeps_what_each_call_means() {
+        let kinds = ["update 1", "update 2", "seek 5", "play", "detach"];
+        for order in orders(&[0, 1, 2, 3, 4]) {
+            let commands = order
+                .iter()
+                .map(|&kind| match kind {
+                    0 | 1 => update(u64::try_from(kind).expect("small") + 1),
+                    2 => seek(5),
+                    3 => Command::Play(PlayOptions::default()),
+                    _ => detach().0,
+                })
+                .collect();
+            let asked = order.iter().map(|&kind| kinds[kind]).collect::<Vec<_>>();
+            let done = names(&coalesce(commands));
+            let sent = |name: &str| asked.iter().position(|other| *other == name).expect("sent");
+            let at = |name: &str| done.iter().position(|other| other == name);
+            let context = format!("{asked:?} became {done:?}");
+            let last = if sent("update 1") > sent("update 2") {
+                "update 1"
+            } else {
+                "update 2"
+            };
+            let first = if last == "update 1" {
+                "update 2"
+            } else {
+                "update 1"
+            };
+            assert_eq!(at(first), None, "{context}");
+            let place = at(last).expect(&context);
+            for call in ["seek 5", "play"] {
+                let before_the_detach = sent(call) < sent("detach");
+                assert_eq!(at(call).is_none(), before_the_detach, "{context}");
+                if at(call).is_some() && sent(call) > sent(first) {
+                    assert!(at(call) > Some(place), "{context}");
+                }
+                if sent(call) < sent(first) && !before_the_detach {
+                    assert!(at(call) < Some(place), "{context}");
+                }
+            }
+            let sought = at("detach seek 5");
+            assert_eq!(
+                sought.is_some(),
+                sent("seek 5") < sent("detach"),
+                "{context}"
+            );
+            if sought.is_some() && sent("detach") > sent(first) {
+                assert!(sought > Some(place), "{context}");
+            }
+        }
     }
 }

@@ -2346,6 +2346,31 @@ fn update_while_playing(player: &Arc<crate::Player>, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn seeks_beside_updates_of_another_thread_are_drawn(player: &crate::Player, wait: Wait<'_>) {
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..200 {
+                barrier.wait();
+                player.update(video_request(120_000, None)).expect("update");
+                barrier.wait();
+            }
+        });
+        let mut lost = Vec::new();
+        for round in 0..200 {
+            let ticks = 4_000 * (1 + round % 25);
+            barrier.wait();
+            player.seek(ticks);
+            barrier.wait();
+            if !wait(5, &|| player.position_ticks() == ticks) {
+                lost.push((round, ticks, player.position_ticks()));
+            }
+        }
+        assert!(lost.is_empty(), "{lost:?}: {:?}", player.last_error());
+    });
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn update_shortening_the_timeline(player: &crate::Player, wait: Wait<'_>) {
     player.seek(100_000);
     assert!(wait(10, &|| player.position_ticks() == 100_000));
@@ -4240,6 +4265,17 @@ mod reader_window {
     }
 
     #[test]
+    fn seeks_beside_updates_of_another_thread_are_drawn() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| {
+                super::seeks_beside_updates_of_another_thread_are_drawn(player, wait);
+            },
+        );
+    }
+
+    #[test]
     fn an_update_while_playing_goes_on_playing() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -4765,6 +4801,17 @@ mod metal_layer {
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
             |player, wait, mean| super::update_while_paused(player, wait, mean),
+        );
+    }
+
+    #[test]
+    fn seeks_beside_updates_of_another_thread_are_drawn() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| {
+                super::seeks_beside_updates_of_another_thread_are_drawn(player, wait);
+            },
         );
     }
 

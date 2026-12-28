@@ -169,7 +169,7 @@ impl Preview {
     }
 
     pub(super) fn update(&mut self, showing: Showing) {
-        self.apply(Command::Update(Box::new(showing), CancelToken::default()));
+        self.apply(Command::Update(Box::new(showing), 0));
     }
 
     pub(super) fn play(&mut self) {
