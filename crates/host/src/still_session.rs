@@ -1,0 +1,343 @@
+//! Pictures of a project drawn one after another over decoders that stay open between them.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::PoisonError;
+use std::time::{Duration, Instant};
+
+use alpha2_engine::{
+    EngineProject, ExportTextureStep, Exporter, FrameProvider, FramesWithText, QualityProfile,
+};
+use alpha2_host_pipeline::export::result_cache_bytes;
+use alpha2_model::Project;
+use alpha2_render::RenderSize;
+use alpha2_time::{FrameRate, MediaTime, TimeRange};
+
+use crate::WORKER_RETRY_INTERVAL;
+use crate::cpu_frames::NativeCpuFrames;
+use crate::decode::{DecodeScheduler, DecodeWorker, DecodedFrameSet};
+use crate::encode::PipelineFailure;
+use crate::error::HostPipelineError;
+use crate::export_decode::ExportDecodePlan;
+use crate::frames::NativeGpuFrames;
+use crate::host::Host;
+use crate::metrics::ExportMetrics;
+use crate::protocol::EffectRequest;
+use crate::renderer_backend::RendererBackend;
+use crate::termination::ExportCancel;
+
+pub(crate) struct StillInputs<'a> {
+    pub project: Project,
+    pub assets: &'a HashMap<String, alpha2_host_media::remote::SourceLocation>,
+    pub effect_assets: &'a HashMap<String, PathBuf>,
+    pub effects: Vec<EffectRequest>,
+    pub alpha: bool,
+}
+
+pub(crate) enum StillTimes<'a> {
+    Listed(&'a [MediaTime]),
+    Within(TimeRange),
+}
+
+pub(crate) struct StillPixels {
+    pub time: MediaTime,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StillTimings {
+    pub decode: Duration,
+    pub render: Duration,
+}
+
+pub(crate) struct StillSession {
+    project: Project,
+    snapshot: EngineProject,
+    size: RenderSize,
+    alpha: bool,
+    gpu_frames: NativeGpuFrames,
+    cpu_frames: NativeCpuFrames,
+    worker: DecodeWorker,
+    failure: PipelineFailure,
+    cancel: ExportCancel,
+    pub metrics: ExportMetrics,
+    pub timings: StillTimings,
+}
+
+fn still_exporter(
+    snapshot: &EngineProject,
+    rate: FrameRate,
+    time: MediaTime,
+    alpha: bool,
+) -> Result<Exporter, HostPipelineError> {
+    Exporter::still(snapshot, time, rate, QualityProfile::export())
+        .map(|exporter| exporter.with_background(!alpha))
+        .map_err(HostPipelineError::from_error)
+}
+
+impl StillSession {
+    pub(crate) fn open(
+        host: &mut Host,
+        inputs: StillInputs<'_>,
+        times: &StillTimes<'_>,
+    ) -> Result<Self, HostPipelineError> {
+        let StillInputs {
+            project,
+            assets,
+            effect_assets,
+            effects,
+            alpha,
+        } = inputs;
+        let (project, snapshot) = host.prepare_project(project, effect_assets, effects)?;
+        let size = RenderSize::new(project.settings.width, project.settings.height)
+            .map_err(HostPipelineError::from_error)?;
+        let rate = project.settings.frame_rate;
+        let range = drawn_range(&snapshot, rate, times)?;
+        host.reserve_result_cache(result_cache_bytes(
+            size,
+            host.renderer.intermediate_format(),
+        ));
+        let cancel = crate::termination::export_cancel();
+        let providers = host.export_providers(&snapshot, size);
+        let decode_sources = host.decode_sources(
+            &snapshot,
+            assets,
+            range,
+            true,
+            grid_times(rate, range, times),
+        )?;
+        let plan = ExportDecodePlan::new(
+            host.export_codec_split(&decode_sources, (false, None)),
+            providers,
+        );
+        let failure = PipelineFailure::default();
+        let worker = DecodeWorker::spawn(
+            &project,
+            assets,
+            &host.decode_worker_config(&plan),
+            cancel.clone(),
+            failure.clone(),
+        )?;
+        let gpu_frames = host.export_gpu_frames(size, &snapshot);
+        let mut cpu_frames = NativeCpuFrames::new(size, host.cache_scope);
+        cpu_frames.color = gpu_frames.color;
+        cpu_frames.reductions = gpu_frames.reductions.clone();
+        Ok(Self {
+            project,
+            snapshot,
+            size,
+            alpha,
+            cancel,
+            failure,
+            worker,
+            gpu_frames,
+            cpu_frames,
+            metrics: ExportMetrics {
+                hardware_fallbacks: plan.hardware_fallbacks.clone(),
+                ..ExportMetrics::default()
+            },
+            timings: StillTimings::default(),
+        })
+    }
+
+    pub(crate) fn frame(
+        &mut self,
+        host: &Host,
+        time: MediaTime,
+    ) -> Result<StillPixels, HostPipelineError> {
+        self.check_cancel()?;
+        let mut exporter = still_exporter(
+            &self.snapshot,
+            self.project.settings.frame_rate,
+            time,
+            self.alpha,
+        )?;
+        let frame_time = exporter
+            .pending_time()
+            .ok_or_else(|| HostPipelineError::new("a still has no frame"))?;
+        let decode_started = Instant::now();
+        let mut scheduler = DecodeScheduler::new(1, &self.project);
+        scheduler.refill(&exporter, &self.snapshot, &self.worker, &mut self.metrics)?;
+        let decoded = loop {
+            if let Some(decoded) = self.worker.result_timeout(WORKER_RETRY_INTERVAL)? {
+                break decoded;
+            }
+            self.check_cancel()?;
+        };
+        let bytes = decoded.bytes;
+        let installed = self.install(host, &mut scheduler, decoded);
+        self.worker.release(bytes);
+        installed?;
+        self.timings.decode += decode_started.elapsed();
+        let render_started = Instant::now();
+        let pixels = self.draw(host, &mut exporter, frame_time)?;
+        let rgba = alpha2_host_media::tools::unpremultiplied(pixels);
+        self.timings.render += render_started.elapsed();
+        Ok(StillPixels {
+            time: frame_time,
+            width: self.size.width,
+            height: self.size.height,
+            rgba,
+        })
+    }
+
+    fn install(
+        &mut self,
+        host: &Host,
+        scheduler: &mut DecodeScheduler,
+        decoded: DecodedFrameSet,
+    ) -> Result<(), HostPipelineError> {
+        scheduler.accept(&decoded, 0)?;
+        let metrics = &mut self.metrics;
+        metrics.software_decoded_frames = metrics
+            .software_decoded_frames
+            .saturating_add(decoded.software_decoded_frames);
+        metrics.hardware_decoded_frames = metrics
+            .hardware_decoded_frames
+            .saturating_add(decoded.hardware_decoded_frames);
+        metrics
+            .hardware_fallbacks
+            .merge(&decoded.hardware_fallbacks);
+        metrics.decoder_session_reopens = metrics
+            .decoder_session_reopens
+            .saturating_add(decoded.decoder_session_reopens);
+        host.refuse_software_frames(metrics)?;
+        match &host.renderer {
+            RendererBackend::Gpu(renderer) => {
+                self.gpu_frames.install(renderer, decoded).map(|_| ())
+            }
+            RendererBackend::Cpu(renderer) => {
+                self.cpu_frames.install(renderer, decoded).map(|_| ())
+            }
+        }
+    }
+
+    fn draw(
+        &self,
+        host: &Host,
+        exporter: &mut Exporter,
+        time: MediaTime,
+    ) -> Result<Vec<u8>, HostPipelineError> {
+        let mut texts = host.texts.lock().unwrap_or_else(PoisonError::into_inner);
+        texts
+            .prepare_at_until(
+                host.renderer.text_upload(),
+                &self.snapshot,
+                time,
+                self.size,
+                &self.cancel,
+            )
+            .map_err(HostPipelineError::from_error)?;
+        let supply: &dyn FrameProvider = if host.renderer.cpu().is_some() {
+            &self.cpu_frames
+        } else {
+            &self.gpu_frames
+        };
+        let frames = FramesWithText::new(supply, &texts).with_stop(&self.cancel);
+        match &host.renderer {
+            RendererBackend::Gpu(renderer) => {
+                let texture =
+                    rendered(exporter.render_next_texture(&self.snapshot, &**renderer, &frames))?;
+                renderer
+                    .read_rgba8(&texture)
+                    .map_err(HostPipelineError::from_error)
+            }
+            RendererBackend::Cpu(renderer) => {
+                Ok(
+                    rendered(exporter.render_next_texture(&self.snapshot, &**renderer, &frames))?
+                        .read_rgba8(),
+                )
+            }
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> Result<(), HostPipelineError> {
+        self.check_cancel()?;
+        self.worker.finish()
+    }
+
+    fn check_cancel(&self) -> Result<(), HostPipelineError> {
+        if self.cancel.is_cancelled() {
+            Err(self
+                .failure
+                .cause_or(HostPipelineError::cancelled("the still was cancelled")))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn drawn_range(
+    snapshot: &EngineProject,
+    rate: FrameRate,
+    times: &StillTimes<'_>,
+) -> Result<TimeRange, HostPipelineError> {
+    let held =
+        |time| still_exporter(snapshot, rate, time, true).map(|still| still.effective_range());
+    let (first, last) = match *times {
+        StillTimes::Listed(times) => {
+            let mut frames = times.iter().map(|&time| held(time));
+            let first = frames
+                .next()
+                .ok_or_else(|| HostPipelineError::new("a still session without times"))??;
+            frames.try_fold((first, first), |(first, last), frame| {
+                let frame = frame?;
+                Ok::<_, HostPipelineError>((
+                    if frame.start() < first.start() {
+                        frame
+                    } else {
+                        first
+                    },
+                    if frame.start() > last.start() {
+                        frame
+                    } else {
+                        last
+                    },
+                ))
+            })?
+        }
+        StillTimes::Within(range) => {
+            let end = MediaTime::from_ticks(range.end().ticks().saturating_sub(1));
+            (held(range.start())?, held(end.max(range.start()))?)
+        }
+    };
+    TimeRange::new(first.start(), last.end()).map_err(HostPipelineError::from_error)
+}
+
+fn grid_times<'a>(
+    rate: FrameRate,
+    range: TimeRange,
+    times: &StillTimes<'a>,
+) -> Box<dyn Iterator<Item = MediaTime> + 'a> {
+    match *times {
+        StillTimes::Listed(times) => {
+            let mut frames = times
+                .iter()
+                .filter_map(|&time| rate.frame_start(rate.frame_at_or_before(time)?))
+                .collect::<Vec<_>>();
+            frames.sort_unstable();
+            Box::new(frames.into_iter())
+        }
+        StillTimes::Within(_) => Box::new(
+            (rate.frame_at_or_before(range.start()).unwrap_or(i64::MAX)..i64::MAX)
+                .map_while(move |frame| rate.frame_start(frame))
+                .take_while(move |time| *time < range.end()),
+        ),
+    }
+}
+
+fn rendered<I>(
+    step: Result<ExportTextureStep<I>, alpha2_engine::EngineError>,
+) -> Result<I, HostPipelineError> {
+    match step.map_err(HostPipelineError::from_error)? {
+        ExportTextureStep::Rendered { texture, .. } => Ok(texture),
+        ExportTextureStep::Waiting {
+            missing_sources, ..
+        } => Err(HostPipelineError::missing_input(format!(
+            "the still is missing sources: {missing_sources:?}"
+        ))),
+        ExportTextureStep::Complete => Err(HostPipelineError::new("a still rendered no frame")),
+    }
+}
