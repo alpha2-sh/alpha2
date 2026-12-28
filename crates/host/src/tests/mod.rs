@@ -75,6 +75,9 @@ mod paths;
 mod plugins;
 mod providers;
 mod readback_failure;
+mod reader_child;
+#[cfg(feature = "extensions")]
+mod readers;
 mod remote_media;
 mod render_cache;
 mod rendering;
@@ -328,7 +331,12 @@ fn child_messages(stdout: &[u8]) -> Vec<Value> {
 /// `serve`'s flags from `ALPHA2_TEST_SERVE_ARGS`, for a child that runs `serve`.
 fn test_serve_limits() -> crate::lifecycle::ServeOptions {
     let args = std::env::var("ALPHA2_TEST_SERVE_ARGS").unwrap_or_default();
-    crate::lifecycle::ServeOptions::from_args(args.split_whitespace().map(str::to_owned))
+    let mut args = std::iter::once("serve")
+        .chain(args.split_whitespace())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    crate::reader_policy::take_flags(&mut args).expect("ALPHA2_TEST_SERVE_ARGS");
+    crate::lifecycle::ServeOptions::from_args(args.into_iter().skip(1))
         .expect("ALPHA2_TEST_SERVE_ARGS")
 }
 

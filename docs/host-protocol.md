@@ -74,7 +74,7 @@ After each request, the host checks its soft limits configured by `serve` flags 
 | `handles` | `--max-handles <count>` | `4096` (capped at half the open-file limit on Linux/macOS) | Open file descriptors (Linux/macOS) or kernel handles (Windows) exceed this limit |
 | `idle` | `--idle-timeout <ms>` | `120000` | No request ran for this duration |
 
-Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, `input-closed`, and `defect` (after a request panicked: running requests finish, new ones go to a fresh host).
+Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, `input-closed`, `defect` (after a request panicked) and `replaced` (the host's file is another version by now, so its reader processes no longer match it). With the last two, running requests finish and new ones go to a fresh host.
 
 - Soft limits are checked between requests; during an export, the memory watchdog still enforces memory exhaustion.
 - Plugin worker memory is outside host limits and export budgets and returns to the OS when the worker exits. Shared video-frame memory (one frame per video plugin run, e.g. 8 MiB at 1920x1080 RGBA) counts toward host RSS (and Linux `RssShmem`) until the run ends.

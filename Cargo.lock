@@ -451,6 +451,7 @@ dependencies = [
  "alpha2-host-pipeline",
  "alpha2-host-plugins",
  "alpha2-host-protocol",
+ "alpha2-host-readers",
  "alpha2-host-worker",
  "alpha2-layout",
  "alpha2-media",
