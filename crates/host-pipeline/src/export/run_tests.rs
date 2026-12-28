@@ -4083,3 +4083,263 @@ fn a_seek_back_reads_the_parked_stream_of_its_own_clip() {
         "{last_clip:?}"
     );
 }
+
+#[derive(Clone, Default)]
+struct OpenedOn {
+    watched: Watched,
+    opened: Arc<std::sync::Mutex<Vec<(SourceId, std::thread::ThreadId)>>>,
+    refused: Option<SourceId>,
+    held: Option<Arc<std::sync::Barrier>>,
+}
+
+impl OpenedOn {
+    fn sources(
+        &self,
+        snapshot: &EngineProject,
+        limit: usize,
+    ) -> StreamSources<super::super::ahead::BoxedOpener> {
+        let whole = snapshot.timeline_range().expect("clips");
+        let backends = self.clone();
+        StreamSources::shared(Arc::new(move |source: &SourceId| {
+            let thread = std::thread::current().id();
+            let mut opened = backends.opened.lock().expect("lock");
+            opened.push((source.clone(), thread));
+            drop(opened);
+            if let Some(held) = &backends.held
+                && std::thread::current().name() == Some("alpha2-open-ahead")
+            {
+                held.wait();
+                held.wait();
+            }
+            if backends.refused.as_ref() == Some(source) {
+                return Err(SourceError::Unusable("no such file".into()));
+            }
+            VideoStream::open(
+                Gops::boxed(120, 60, false),
+                0,
+                Arc::new(backends.watched.clone()),
+                StreamOptions::default(),
+            )
+            .map(|stream| SourceStream::Video(Box::new(stream)))
+            .map_err(SourceError::from)
+        }))
+        .with_session_limit(limit)
+        .with_reads(crate::cursor::visual_decode_reads(snapshot.project(), whole).reads)
+    }
+
+    fn opened_here(&self) -> Vec<String> {
+        let here = std::thread::current().id();
+        let opened = self.opened.lock().expect("lock");
+        let on_this = opened.iter().filter(|(_, thread)| *thread == here);
+        on_this.map(|(source, _)| source.to_string()).collect()
+    }
+
+    fn opened(&self) -> usize {
+        self.opened.lock().expect("lock").len()
+    }
+}
+
+const AHEAD: i64 = 15;
+
+fn settled<F>(sources: &StreamSources<F>) {
+    while sources
+        .opening
+        .as_ref()
+        .is_some_and(|opening| !opening.is_finished())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+struct Playing<'a, F> {
+    sources: StreamSources<F>,
+    snapshot: &'a EngineProject,
+    looped: Option<TimeRange>,
+    index: u64,
+}
+
+impl<'a, F> Playing<'a, F>
+where
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
+{
+    const fn new(sources: StreamSources<F>, snapshot: &'a EngineProject) -> Self {
+        Self {
+            sources,
+            snapshot,
+            looped: None,
+            index: 0,
+        }
+    }
+
+    fn play(&mut self, frames: impl IntoIterator<Item = i64>) -> Result<(), SourceError> {
+        for frame in frames {
+            let time = frame_time(frame);
+            self.index += 1;
+            self.sources.park_finished(time);
+            for need in self.snapshot.frame_needs(time).expect("needs") {
+                self.sources
+                    .frame(&need, self.index, &CancelToken::default())?;
+            }
+            let window = (time, frame_time(frame + AHEAD));
+            self.sources.open_ahead(self.snapshot, window, self.looped);
+            settled(&self.sources);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_cut_to_another_file_finds_it_open() {
+    let split = clips_project(&[
+        (0, FIRST_PIECE, 0),
+        (FIRST_PIECE, SECOND_PIECE, FIRST_PIECE),
+    ]);
+    let other = second_source_for(&split, 1);
+    let files = OpenedOn::default();
+    let mut playing = Playing::new(files.sources(&other, 3), &other);
+    playing.play(0..FIRST_PIECE).expect("plays");
+    assert_eq!((files.opened(), files.opened_here()), (2, vec!["v".into()]));
+    files.watched.take_seen();
+    playing.play(FIRST_PIECE..=FIRST_PIECE).expect("plays");
+    assert!(submitted(&files.watched.take_seen()).len() <= 1);
+    assert_eq!(files.opened(), 2);
+}
+
+#[test]
+fn a_plain_split_opens_nothing_ahead() {
+    let split = clips_project(&[(0, 20, 0), (20, 20, 20), (40, 20, 40)]);
+    let files = OpenedOn::default();
+    let mut playing = Playing::new(files.sources(&split, 3), &split);
+    playing.play(0..60).expect("plays");
+    assert_eq!((files.opened(), playing.sources.handovers()), (1, 2));
+}
+
+#[test]
+fn jumps_inside_one_file_take_turns_on_two_streams() {
+    let jumps = clips_project(&[(0, 20, 0), (20, 20, 95), (40, 20, 5), (60, 20, 90)]);
+    let files = OpenedOn::default();
+    let mut playing = Playing::new(files.sources(&jumps, 3), &jumps);
+    playing.play(0..80).expect("plays");
+    assert_eq!((files.opened(), files.opened_here()), (2, vec!["v".into()]));
+    assert_eq!(playing.sources.open_streams(), 2);
+}
+
+#[test]
+fn a_loop_finds_its_start_open() {
+    let one = clips_project(&[(0, 40, 70)]);
+    let files = OpenedOn::default();
+    let mut playing = Playing::new(files.sources(&one, 3), &one);
+    playing.looped = one.timeline_range();
+    playing.play(0..40).expect("plays");
+    for _ in 0..3 {
+        files.watched.take_seen();
+        playing.play(0..1).expect("plays");
+        assert!(submitted(&files.watched.take_seen()).len() <= 1);
+        playing.play(1..40).expect("plays");
+    }
+    assert_eq!((files.opened(), files.opened_here()), (2, vec!["v".into()]));
+}
+
+#[test]
+fn no_more_streams_than_the_limit_are_open() {
+    let mut cuts = clips_project(&(0..6).map(|clip| (clip * 20, 20, 0)).collect::<Vec<_>>())
+        .project()
+        .clone();
+    cuts.sources.clear();
+    for clip in &mut cuts.timeline.tracks[0].clips {
+        clip.source_id = SourceId::new(format!("s{}", clip.id)).expect("id");
+        let source = clip.source_id.clone();
+        cuts.sources
+            .push(MediaSource::new(source, "asset://v", MediaKind::Video));
+    }
+    let cuts = EngineProject::new(cuts).expect("project");
+    for (limit, ahead) in [(3, 5), (2, 5), (1, 0)] {
+        let files = OpenedOn::default();
+        let mut playing = Playing::new(files.sources(&cuts, limit), &cuts);
+        for frame in 0..120 {
+            playing.play(frame..=frame).expect("plays");
+            assert!(playing.sources.open_streams() <= limit, "at frame {frame}");
+        }
+        assert_eq!(files.opened(), 6);
+        assert_eq!(files.opened_here().len(), 6 - ahead, "limit {limit}");
+    }
+}
+
+#[test]
+fn a_failed_opening_ahead_is_reported_when_its_frame_is_due() {
+    let split = clips_project(&[(0, 20, 0), (20, 20, 20)]);
+    let other = second_source_for(&split, 1);
+    let files = OpenedOn {
+        refused: Some(SourceId::new("w").expect("id")),
+        ..OpenedOn::default()
+    };
+    let mut playing = Playing::new(files.sources(&other, 3), &other);
+    playing.play(0..20).expect("the first clip plays");
+    assert_eq!(files.opened(), 2, "tried once ahead");
+    let error = playing.play(20..21).expect_err("no file");
+    assert_eq!(error.to_string(), "no such file");
+    assert_eq!(files.opened_here(), ["v", "w"]);
+}
+
+#[test]
+fn an_opening_ahead_given_up_is_neither_waited_for_nor_used() {
+    let split = clips_project(&[(0, 20, 0), (20, 20, 20)]);
+    let other = second_source_for(&split, 1);
+    let held = Arc::new(std::sync::Barrier::new(2));
+    let files = OpenedOn {
+        held: Some(Arc::clone(&held)),
+        ..OpenedOn::default()
+    };
+    let mut sources = files.sources(&other, 4);
+    let need = |frame: i64| {
+        other
+            .frame_needs(frame_time(frame))
+            .expect("needs")
+            .remove(0)
+    };
+    let cancel = CancelToken::default();
+    sources.frame(&need(10), 0, &cancel).expect("a frame");
+    sources.open_ahead(&other, (frame_time(10), frame_time(25)), None);
+    held.wait();
+    assert_eq!(sources.opening_ahead(), Some(&decode_cursor_key(&need(20))));
+    sources.cancel_ahead();
+    assert_eq!(sources.opening_ahead(), None);
+    sources.frame(&need(20), 1, &cancel).expect("a frame");
+    assert_eq!(files.opened_here(), ["v", "w"]);
+    assert_eq!(sources.open_streams(), 3);
+    held.wait();
+    settled(&sources);
+    sources.frame(&need(21), 2, &cancel).expect("a frame");
+    sources.open_ahead(&other, (frame_time(21), frame_time(36)), None);
+    assert_eq!(sources.open_streams(), 2);
+}
+
+#[test]
+fn a_frame_due_while_its_stream_is_opened_waits_for_it() {
+    let split = clips_project(&[(0, 20, 0), (20, 20, 20)]);
+    let other = second_source_for(&split, 1);
+    let held = Arc::new(std::sync::Barrier::new(2));
+    let files = OpenedOn {
+        held: Some(Arc::clone(&held)),
+        ..OpenedOn::default()
+    };
+    let mut sources = files.sources(&other, 3);
+    let need = |frame: i64| {
+        other
+            .frame_needs(frame_time(frame))
+            .expect("needs")
+            .remove(0)
+    };
+    let cancel = CancelToken::default();
+    sources.frame(&need(10), 0, &cancel).expect("a frame");
+    sources.open_ahead(&other, (frame_time(10), frame_time(25)), None);
+    held.wait();
+    let superseded = CancelToken::default();
+    superseded.cancel();
+    let error = sources.frame(&need(20), 1, &superseded).map(|_| ());
+    assert!(matches!(error, Err(SourceError::Cancelled)), "{error:?}");
+    let released = std::thread::spawn(move || held.wait());
+    sources.frame(&need(20), 1, &cancel).expect("a frame");
+    released.join().expect("released");
+    assert_eq!(files.opened_here(), ["v"]);
+}

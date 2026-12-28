@@ -23,7 +23,7 @@ use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
 use alpha2_host_pipeline::audio_windows::WindowedAudioSources;
 use alpha2_host_pipeline::cursor::{CursorReads, DecodeCursorKey};
 use alpha2_host_pipeline::export::{
-    ExportError, ExportRenderer, FrameBudget, SourceError, SourceFrameCache, SourceStream,
+    BoxedOpener, ExportError, ExportRenderer, FrameBudget, SharedOpener, SourceFrameCache,
     StreamSources,
 };
 use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
@@ -952,7 +952,6 @@ struct Showing {
     end: MediaTime,
     decoder_peak: usize,
     kept_peak: usize,
-    cursors: HashSet<DecodeCursorKey>,
     reads: Arc<CursorReads>,
     effects: EffectSet,
     revision: u64,
@@ -999,8 +998,8 @@ impl Showing {
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         let rate = project.settings.frame_rate;
         let range = snapshot.timeline_range();
-        let (decoder_peak, kept_peak, cursors, decoder_reads) = range.map_or_else(
-            || (1, 0, HashSet::new(), CursorReads::default()),
+        let (decoder_peak, kept_peak, reads) = range.map_or_else(
+            || (1, 0, CursorReads::default()),
             |range| {
                 let reads = alpha2_eval::ActiveIndex::build(&project)
                     .map(|index| index.source_reads(range, |_| true))
@@ -1008,18 +1007,9 @@ impl Showing {
                 let alpha2_host_pipeline::cursor::VisualDecodeReads {
                     decoder_peak,
                     kept_peak,
-                    reads: decoder_reads,
                     ..
                 } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
-                (
-                    decoder_peak,
-                    kept_peak,
-                    reads
-                        .into_iter()
-                        .map(|read| (read.source_id, read.clip_id, read.reader))
-                        .collect(),
-                    decoder_reads,
-                )
+                (decoder_peak, kept_peak, CursorReads::new(reads))
             },
         );
         Ok(Self {
@@ -1031,8 +1021,7 @@ impl Showing {
             frame_rate: rate,
             decoder_peak,
             kept_peak,
-            cursors,
-            reads: Arc::new(decoder_reads),
+            reads: Arc::new(reads),
             effects,
             revision,
         })
@@ -1429,6 +1418,9 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
             state.position = time;
             let token = shared.render_token();
             state.show(session, shared, &token);
+            if state.has_surface() {
+                state.look_ahead();
+            }
         }
         std::thread::sleep(state.until_next_frame(frame));
     }
@@ -1450,9 +1442,6 @@ fn contained(shared: &Shared, body: impl FnOnce()) {
 }
 
 type AudioWindows = WindowedAudioSources<AudioStream>;
-
-/// Opens a source's stream for the preview.
-type OpenSource = Box<dyn FnMut(&SourceId) -> Result<SourceStream, SourceError> + Send>;
 
 struct Reopen {
     window: NativeWindow,
@@ -1480,7 +1469,7 @@ struct State {
     frames: FramePlayer<RenderedTexture>,
     quality: QualityProfile,
     cache: Option<SourceFrameCache>,
-    sources: StreamSources<OpenSource>,
+    sources: StreamSources<BoxedOpener>,
     providers: Arc<ProviderMedia>,
     texts: TextTextures,
     position: MediaTime,
@@ -1530,6 +1519,7 @@ impl TakenClock {
 }
 
 const TICKS_PER_SECOND_F64: f64 = 120_000.0;
+const OPEN_AHEAD: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Turn {
@@ -1702,6 +1692,7 @@ impl State {
         };
         self.position = self.clock_time_of(&run).min(self.showing.end);
         self.played_frame = None;
+        self.sources.cancel_ahead();
         self.quiet_output();
         set_sounding(shared, false);
         self.held = Some(run.options);
@@ -2089,6 +2080,29 @@ impl State {
         self.played_frame = Some(frame);
     }
 
+    fn look_ahead(&mut self) {
+        let Some(options) = self.run.as_ref().map(|run| run.options) else {
+            return;
+        };
+        if !options.forward() {
+            return;
+        }
+        let (start, end) = options.range(self.showing.end, self.showing.frame_rate);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "half a second of a playing rate"
+        )]
+        let played = (TICKS_PER_SECOND_F64 * OPEN_AHEAD.as_secs_f64() * options.rate) as i64;
+        let until = MediaTime::from_ticks(self.position.ticks().saturating_add(played));
+        let (until, looped) = if options.looping {
+            (until, alpha2_time::TimeRange::new(start, end).ok())
+        } else {
+            (until.min(end), None)
+        };
+        self.sources
+            .open_ahead(&self.showing.snapshot, (self.position, until), looped);
+    }
+
     fn collect_surfaces(&self) {
         if let Some(frames) = self
             .output
@@ -2114,6 +2128,7 @@ impl State {
         self.held = None;
         self.run = None;
         self.played_frame = None;
+        self.sources.cancel_ahead();
         self.quiet_output();
         shared.playing.store(false, Ordering::Release);
         set_sounding(shared, false);
@@ -2121,6 +2136,7 @@ impl State {
 
     fn detach(&mut self, ack: SyncSender<()>, generation: u64, seek: Option<i64>, shared: &Shared) {
         self.release_surface();
+        self.sources.cancel_ahead();
         if let Some(run) = self.run.take() {
             let (start, end) = run.options.range(self.showing.end, self.showing.frame_rate);
             let rate = self.showing.frame_rate;
@@ -2184,6 +2200,7 @@ impl State {
                 let time = MediaTime::from_ticks(ticks.clamp(0, self.showing.end.ticks()));
                 let playing = self.run.as_ref().map(|run| run.options).or(self.held);
                 let token = shared.seeks().token_for(number, playing.is_none());
+                self.sources.cancel_ahead();
                 self.position = time;
                 if let Some(options) = playing {
                     self.start_playing(time, options, session, shared);
@@ -2439,6 +2456,21 @@ impl State {
         Ok(())
     }
 
+    fn read_as(&mut self, next: &Showing, stale: &HashSet<SourceId>, session: &Session) {
+        self.sources.forget(stale);
+        self.sources
+            .retain_cursors(|cursor| next.reads.knows(cursor));
+        let frames = self
+            .output
+            .as_ref()
+            .and_then(|output| output.frames.as_ref());
+        self.sources
+            .set_shared_opener(opener(session, next, frames));
+        self.sources
+            .set_session_limit(next.decoder_peak + crate::export::SPARE_SESSIONS);
+        self.sources.set_reads(Arc::clone(&next.reads));
+    }
+
     fn update(
         &mut self,
         mut next: Showing,
@@ -2467,17 +2499,7 @@ impl State {
                 cache.release_sources(&stale);
             }
         }
-        self.sources.forget(&stale);
-        self.sources
-            .retain_cursors(|cursor| next.cursors.contains(cursor));
-        let frames = self
-            .output
-            .as_ref()
-            .and_then(|output| output.frames.as_ref());
-        self.sources.set_opener(opener(session, &next, frames));
-        self.sources
-            .set_session_limit(next.decoder_peak + crate::export::SPARE_SESSIONS);
-        self.sources.set_reads(Arc::clone(&next.reads));
+        self.read_as(&next, &stale, session);
         self.dropped_named.retain(|source| !stale.contains(source));
         if let Some(output) = self.output.as_ref() {
             register_resources(&mut self.resources, &output.renderer, &next, shared);
@@ -2678,8 +2700,8 @@ fn sources(
     showing: &Showing,
     providers: Arc<ProviderMedia>,
     frames: Option<&GpuFrames>,
-) -> StreamSources<OpenSource> {
-    let sources = StreamSources::new(opener(session, showing, frames))
+) -> StreamSources<BoxedOpener> {
+    let sources = StreamSources::shared(opener(session, showing, frames))
         .with_providers(providers)
         .with_reads(Arc::clone(&showing.reads))
         .with_session_limit(showing.decoder_peak + crate::export::SPARE_SESSIONS);
@@ -2689,12 +2711,12 @@ fn sources(
     }
 }
 
-fn opener(session: &Session, showing: &Showing, frames: Option<&GpuFrames>) -> OpenSource {
+fn opener(session: &Session, showing: &Showing, frames: Option<&GpuFrames>) -> SharedOpener {
     let assets = asset_paths(&showing.request);
     let video = frames
         .map(|frames| Arc::clone(&frames.decoders))
         .or_else(|| session.video.clone());
-    Box::new(crate::export::source_opener(
+    Arc::new(crate::export::source_opener(
         &showing.project,
         assets,
         video,
@@ -3923,10 +3945,10 @@ mod tests {
                 None,
             )
         };
-        assert_eq!(before.cursors, HashSet::from([clip("a"), clip("b")]));
+        assert!(before.reads.knows(&clip("a")) && before.reads.knows(&clip("b")));
         assert_eq!(before.end.ticks(), 2 * alpha2_time::TICKS_PER_SECOND);
         let after = showing(&[("b", "b.mp4")], &[], 1);
-        assert_eq!(after.cursors, HashSet::from([clip("b")]));
+        assert!(!after.reads.knows(&clip("a")) && after.reads.knows(&clip("b")));
     }
 
     #[test]

@@ -2080,6 +2080,87 @@ fn measured_sweep(player: &crate::Player, wait: Wait<'_>, source: &str, rate: i6
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+struct Pieces {
+    pieces: i64,
+    files: i64,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl Pieces {
+    const LENGTH: i64 = 6 * alpha2_time::TICKS_PER_SECOND;
+    const LONGEST_STAND: std::time::Duration = std::time::Duration::from_millis(100);
+
+    fn request(&self) -> Option<crate::PlayerRequest> {
+        let mut request = phone_footage_request(false, 1.0)?;
+        let mut project: Value = serde_json::from_str(&request.project_json).expect("JSON");
+        let whole = project["timeline"]["tracks"][0]["clips"][0].clone();
+        let length = Self::LENGTH / self.pieces;
+        let clips = (0..self.pieces).map(|piece| {
+            let range = serde_json::json!({"start": piece * length, "end": (piece + 1) * length});
+            let mut clip = whole.clone();
+            clip["id"] = format!("piece-{piece}").into();
+            clip["timeline_range"] = range.clone();
+            clip["source_range"] = range;
+            if piece % self.files != 0 {
+                clip["source_id"] = "second-source".into();
+            }
+            clip
+        });
+        project["timeline"]["tracks"][0]["clips"] = clips.collect::<Vec<_>>().into();
+        if self.files > 1 {
+            let second = serde_json::json!({"id": "second-source", "locator": "fixture://second",
+                "kind": "video"});
+            project["sources"]
+                .as_array_mut()
+                .expect("sources")
+                .push(second);
+            let footage = request.assets["video-source"].clone();
+            request.assets.insert("second-source".to_owned(), footage);
+        }
+        request.project_json = project.to_string();
+        Some(request)
+    }
+
+    fn play(&self, player: &crate::Player, wait: Wait<'_>) {
+        let timed = Arc::new(Timed::default());
+        player.set_listener(Some(Arc::clone(&timed) as Arc<dyn crate::PlayerListener>));
+        let dropped = player.frames_dropped();
+        player.play();
+        assert!(wait(5, &|| player.is_playing()));
+        assert!(
+            wait(15, &|| !player.is_playing()),
+            "{:?}",
+            player.last_error()
+        );
+        let dropped = player.frames_dropped() - dropped;
+        player.set_listener(None);
+        let events = timed.0.lock().expect("events");
+        let shown = events
+            .iter()
+            .filter_map(|(at, event)| match event {
+                crate::PlayerEvent::Frame { position_ticks, .. } => Some((*at, *position_ticks)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let length = Self::LENGTH / self.pieces;
+        let at_cuts = shown
+            .windows(2)
+            .filter(|pair| pair[0].1 / length != pair[1].1 / length)
+            .map(|pair| pair[1].0.duration_since(pair[0].0))
+            .collect::<Vec<_>>();
+        measured(&format!(
+            "6 s of the phone footage as {} pieces of {} files: {} shown, {dropped} dropped; the \
+             picture stood {at_cuts:?} at the cuts",
+            self.pieces,
+            self.files,
+            shown.len()
+        ));
+        assert_eq!(player.last_error(), None);
+        assert!(at_cuts.iter().all(|stood| *stood <= Self::LONGEST_STAND));
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn measured_reverse_play(player: &crate::Player, wait: Wait<'_>) {
     let (presented, dropped) = (player.frames_presented(), player.frames_dropped());
     player
@@ -2309,6 +2390,31 @@ macro_rules! measurements {
             on_footage(false, |player, wait, _| {
                 super::measured_update_while_paused(player, wait);
             });
+        }
+
+        fn on_pieces(pieces: i64, files: i64) {
+            let engine = Alpha2::new(EngineConfig::default());
+            let pieces = super::Pieces { pieces, files };
+            if let Some(request) = pieces.request()
+                && super::on_a_hardware_gpu(&engine)
+            {
+                $on(engine, request, |player, wait, _| pieces.play(player, wait));
+            }
+        }
+
+        #[test]
+        fn measure_playing_the_phone_footage_uncut() {
+            on_pieces(1, 1);
+        }
+
+        #[test]
+        fn a_recording_cut_into_four_plays_without_a_stop() {
+            on_pieces(4, 1);
+        }
+
+        #[test]
+        fn two_files_in_turn_play_without_a_stop() {
+            on_pieces(4, 2);
         }
 
         fn a_trim_drag_shows_pictures(footage: &std::path::Path, later: bool) {

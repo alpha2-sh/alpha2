@@ -18,6 +18,7 @@ const MOST_REORDERED: usize = 4;
 struct Decoders {
     opened: Arc<AtomicUsize>,
     packets: Arc<AtomicUsize>,
+    ahead: Arc<Mutex<()>>,
 }
 
 impl VideoBackends for Decoders {
@@ -27,6 +28,9 @@ impl VideoBackends for Decoders {
         kind: BackendKind,
     ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
         self.opened.fetch_add(1, Ordering::Relaxed);
+        if std::thread::current().name() == Some("alpha2-open-ahead") {
+            drop(self.ahead.lock().expect("lock"));
+        }
         let video = track.video.as_ref().expect("a video track");
         Ok(Box::new(Decoder {
             packets: Arc::clone(&self.packets),
@@ -106,21 +110,25 @@ impl VideoDecodeBackend for Decoder {
     }
 }
 
-fn cut_into(pieces: i64) -> Showing {
+fn cut_into(pieces: i64, files: i64) -> Showing {
     let edges = |piece: i64| piece * 30 / pieces * FRAME;
+    let file_of = |piece: i64| ["a", "b"][usize::from(piece % files != 0)];
     let clips = (0..pieces).map(|piece| {
         let range = serde_json::json!({"start": edges(piece), "end": edges(piece + 1)});
-        serde_json::json!({"id": format!("c{piece}"), "source_id": "a",
+        serde_json::json!({"id": format!("c{piece}"), "source_id": file_of(piece),
             "timeline_range": range, "source_range": range})
     });
     let mut project: serde_json::Value =
-        serde_json::from_str(&project_json(&[("a", "a.mp4")])).expect("JSON");
+        serde_json::from_str(&project_json(&[("a", "a.mp4"), ("b", "b.mp4")])).expect("JSON");
     project["timeline"]["tracks"][0]["clips"] = clips.collect::<Vec<_>>().into();
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/corpus/h264-long-gop.mp4");
+    let path = file.to_string_lossy();
     let request = PlayerRequest {
         project_json: project.to_string(),
-        assets: HashMap::from([("a".to_owned(), file.to_string_lossy().into_owned())]),
+        assets: ["a", "b"]
+            .map(|id| (id.to_owned(), path.clone().into_owned()))
+            .into(),
         ..PlayerRequest::default()
     };
     Showing::new(request, Vec::new(), 0).expect("loads")
@@ -131,7 +139,7 @@ fn played(pieces: i64) -> (usize, usize) {
     let decoders = Decoders::default();
     let mut session = test_session(&engine);
     session.video = Some(Arc::new(decoders.clone()));
-    let showing = cut_into(pieces);
+    let showing = cut_into(pieces, 1);
     let mut sources = sources(&session, &showing, Arc::new(showing.providers()), None);
     for frame in 0..30 {
         let time = MediaTime::from_ticks(frame * FRAME);
@@ -154,4 +162,66 @@ fn a_recording_cut_into_pieces_plays_from_one_open_file() {
     let whole = played(1);
     assert_eq!(whole.0, 1);
     assert_eq!(played(4), whole);
+}
+
+fn opening_ahead(state: &mut State, options: PlayOptions) -> bool {
+    state.position = MediaTime::from_ticks(12 * FRAME);
+    let rate = state.showing.frame_rate;
+    state.run = Some(Run::new(state.position, options, rate));
+    state.look_ahead();
+    state.sources.opening_ahead().is_some()
+}
+
+#[test]
+fn what_stops_or_moves_playing_gives_up_the_opening_ahead() {
+    let engine = Alpha2::new(crate::EngineConfig::default());
+    let silent = PlayOptions {
+        rate: 1.25,
+        ..PlayOptions::default()
+    };
+    let stops: [fn(&mut State, &Session, &Arc<Shared>); 4] = [
+        |state, session, shared| {
+            let number = shared.seeks().seek(0, None);
+            state.apply(Command::Seek { ticks: 0, number }, session, shared);
+        },
+        |state, session, shared| state.apply(Command::Pause, session, shared),
+        |state, _, shared| state.hold(shared),
+        |state, _, shared| state.detach(mpsc::sync_channel(1).0, 1, None, shared),
+    ];
+    for stop in stops {
+        let decoders = Decoders::default();
+        let mut session = test_session(&engine);
+        session.video = Some(Arc::new(decoders.clone()));
+        let shared = Arc::new(Shared::default());
+        let mut state = State::new(&session, cut_into(2, 2), &shared);
+        let held = decoders.ahead.lock().expect("lock");
+        assert!(opening_ahead(&mut state, silent));
+        stop(&mut state, &session, &shared);
+        assert_eq!(state.sources.opening_ahead(), None);
+        drop(held);
+    }
+}
+
+#[test]
+fn playing_opens_ahead_what_it_reaches_within_half_a_second() {
+    let engine = Alpha2::new(crate::EngineConfig::default());
+    let mut session = test_session(&engine);
+    session.video = Some(Arc::new(Decoders::default()));
+    let shared = Arc::new(Shared::default());
+    let options = |rate: f64, end: Option<i64>, looping: bool| PlayOptions {
+        rate,
+        end_ticks: end.map(|end| end * FRAME),
+        looping,
+        ..PlayOptions::default()
+    };
+    for (options, opens) in [
+        (options(1.0, None, false), true),
+        (options(0.1, None, false), false),
+        (options(-1.0, None, false), false),
+        (options(1.0, Some(14), false), false),
+        (options(1.0, Some(14), true), true),
+    ] {
+        let mut state = State::new(&session, cut_into(2, 2), &shared);
+        assert_eq!(opening_ahead(&mut state, options), opens, "{options:?}");
+    }
 }

@@ -961,7 +961,7 @@ pub(crate) fn source_opener(
     assets: HashMap<String, PathBuf>,
     video: Option<Arc<dyn VideoBackends>>,
     preference: DecodePreference,
-) -> impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + Send + 'static {
+) -> impl Fn(&SourceId) -> Result<SourceStream, SourceError> + Send + Sync + 'static {
     let declared = project
         .sources
         .iter()
