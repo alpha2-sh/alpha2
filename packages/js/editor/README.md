@@ -96,9 +96,27 @@ editor.applyExtraction({ dataSets, timings: {} }, { read });
 ```
 
 - In a page, `bridge.extract(run, { plugin, signal, onProgress })` reads original media held by the bridge and resolves with `{ result, read }` for `applyExtraction`.
-- `plugin` accepts a preloaded `loadPlugin` instance or `{ manifest, sha256, fetch? }` (`onProgress` reports `phase: "load"` while fetching, then extraction progress). The files a run's parameters ask for are fetched on the page with the same `fetch`, also when the run itself is in a worker, and kept for the next run of that instance. `bridge.extractCapabilities()` reports supported capabilities for `pluginProblem` in `alpha2/plugins`.
+- `plugin` accepts a preloaded `loadPlugin` instance or `{ manifest, sha256, fetch? }` (`onProgress` reports `phase: "load"` while fetching, then extraction progress). The files a run's parameters ask for are fetched on the page with the same `fetch`, also when the run itself is in a worker, and kept for the next run of that instance. `bridge.pluginCapabilities()` reports what the bridge runs, extractors and processors, for `pluginProblem` in `alpha2/plugins`.
 - Timeline extractions draw frames on a dedicated CPU renderer and mix audio on a dedicated engine instance (master output or `input.node`).
 - `bridge.conform()` lists data sets whose source media changed in `stale_data`; their `made_by` metadata describes how to re-run them.
+
+## Derived media
+
+A processor plugin turns media into new media: `alpha2.denoise` a cleaner voice, `alpha2.matte` the coverage of the person in a picture. `bridge.process(run, { plugin, signal, onProgress })` runs one as `bridge.extract` runs an extractor, over a source's original or the timeline, and resolves with one file per output. Nothing in the document changes until you import a file.
+
+```js
+const range = clip.source_range;
+const { outputs } = await bridge.process(
+  { params: {}, input: { from: "source", source_id: clip.source_id, range } },
+  { plugin: { manifest, sha256 } }, // alpha2.matte
+);
+const { file, madeBy } = outputs.matte;
+const { assetIds: [matteId] } = await bridge.importFiles([file], { madeBy: [madeBy] });
+```
+
+- Each output has its `file` (32-bit float WAVE, or MP4 for a matte), its `sha256` and size, and `madeBy`. The file starts at the start of the range that was read, so place it where that part of the input is.
+- A matte is the picture of its own clip: put it on a video track and point the other clip at it with `matte: { mode: "luma", source: matteClipId }`.
+- `importFiles` records `madeBy` as the source's `made_by`: the processor, its version and parameters, what it read with the fingerprint that had, and the plugin's hashes. That is all a later run needs to make the file again.
 
 ## Browser bridge
 

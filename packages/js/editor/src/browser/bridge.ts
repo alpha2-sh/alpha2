@@ -24,7 +24,9 @@ import type {
   MediaSource,
   Project,
   ProviderSource,
+  SourceMadeBy,
 } from "alpha2/project";
+import { validSourceMadeBy } from "alpha2/project";
 import type { PlaybackPolicy } from "alpha2";
 import { containerPolicy } from "alpha2/containers";
 import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
@@ -35,10 +37,24 @@ import {
   schemaProblem,
 } from "alpha2/extract";
 import type { RunExtractorRequest, TimelineAudio } from "alpha2/extract";
-import type { Extractor, ExtractResult, ExtractRun } from "alpha2/extractor";
+import type {
+  Extractor,
+  ExtractProgress,
+  ExtractResult,
+  ExtractRun,
+  Processor,
+  ProcessProgress,
+  ProcessRun,
+} from "alpha2/extractor";
+import type { ProcessBinding, ProcessResult } from "alpha2/process";
 import { raceAbort } from "alpha2/abort";
 import { loadPlugin } from "alpha2/plugins";
-import type { LoadedPlugin, PluginCapabilities } from "alpha2/plugins";
+import type {
+  LoadedPlugin,
+  PluginCapabilities,
+  PluginKind,
+  PluginLoadProgress,
+} from "alpha2/plugins";
 import type { TextBreaksBinding } from "alpha2/text";
 import type {
   BuiltinEffectCatalog,
@@ -62,7 +78,7 @@ import { ResourceRegistry } from "./resources.js";
 import type { Lease } from "./resources.js";
 import {
   ExportJob,
-  ExtractionJob,
+  PluginRunJob,
   releaseArtifact,
   requireExportFrameRate,
 } from "./jobs.js";
@@ -147,6 +163,7 @@ import type {
   AudioLevels,
   BrowserBridge,
   BrowserBridgeOptions,
+  BridgePlugin,
   BrowserExportOptions,
   BrowserMediaAdapter,
   MediaReference,
@@ -161,27 +178,47 @@ import type {
   WorkerPreview,
 } from "./types.js";
 
-type PluginRunOptions = Parameters<BrowserBridge["extract"]>[1];
-
-interface PluginRunner<Run, Own, Result> {
-  readonly operation: string;
+interface PluginRunner<Run, Own, Progress, Result> {
+  readonly kind: PluginKind;
+  readonly operation: "extract" | "process";
   readonly refusal: string;
   onPage(
     request: Omit<RunExtractorRequest, "request" | "onProgress"> & {
+      readonly binding: ProcessBinding;
       readonly request: Run;
-      readonly onProgress?: PluginRunOptions["onProgress"];
+      readonly onProgress?: (progress: Progress) => void;
     },
     target: Own | LoadedPlugin,
   ): Promise<Result>;
 }
 
-const EXTRACTION: PluginRunner<ExtractRun, Extractor, ExtractResult> = {
+const EXTRACTION: PluginRunner<
+  ExtractRun,
+  Extractor,
+  ExtractProgress,
+  ExtractResult
+> = {
+  kind: "extractor",
   operation: "extract",
   refusal: "Pass a plugin or an extractor",
   onPage: runExtractor,
 };
 
-const EXTRACT_CAPABILITIES: PluginCapabilities = Object.freeze({
+const PROCESSING: PluginRunner<
+  ProcessRun,
+  Processor,
+  ProcessProgress,
+  ProcessResult
+> = {
+  kind: "processor",
+  operation: "process",
+  refusal: "Pass a plugin or a processor",
+  onPage: async (request, target) =>
+    (await import("alpha2/process")).runProcessor(request, target),
+};
+
+const PLUGIN_CAPABILITIES: PluginCapabilities = Object.freeze({
+  kinds: Object.freeze(["extractor", "processor"] as const),
   inputs: Object.freeze({
     video: Object.freeze(["source", "timeline"] as const),
     audio: Object.freeze(["source", "timeline"] as const),
@@ -382,6 +419,7 @@ interface SeekInFlight {
 
 interface StageUnit {
   readonly name: string | null;
+  readonly madeBy?: SourceMadeBy;
   stage(signal: AbortSignal): Promise<StagedAsset & { readonly name?: string }>;
 }
 
@@ -1209,8 +1247,8 @@ export function createBrowserBridge(
       .catch(() => {});
   };
   const jobs = new Set<ExportJob>();
-  /** Running extractions, kept apart from `jobs` so an export never waits for one. */
-  const extractions = new Set<ExtractionJob<unknown>>();
+  /** Running extractors and processors, kept apart from `jobs` so an export never waits for one. */
+  const pluginRuns = new Set<PluginRunJob<unknown>>();
   let disposed = false,
     engine: PreviewEngine | null = null,
     workerPreview: WorkerPreview | null = null,
@@ -3036,18 +3074,22 @@ export function createBrowserBridge(
     {
       contentHash = true,
       thumbnail = true,
+      madeBy,
       ...options
     }: {
       signal?: AbortSignal;
       relinkId?: string;
       contentHash?: boolean;
       thumbnail?: ThumbnailOption;
+      madeBy?: readonly (SourceMadeBy | null)[];
     } = {},
   ): Promise<{ assetIds: string[] }> {
     resolveThumbnailWidth(thumbnail);
+    if (madeBy !== undefined) requireMadeBy(madeBy, files.length);
     return importUnits(
-      files.map((file) => ({
+      files.map((file, index) => ({
         name: file.name,
+        ...(madeBy?.[index] ? { madeBy: madeBy[index] } : {}),
         stage: async (signal) => {
           const opened = await openMedia(file, signal);
           let staged;
@@ -3393,8 +3435,16 @@ export function createBrowserBridge(
                   kept.color_metadata ?? runtime.colorMetadata ?? null,
                 ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
                 ...(runtime.provider ? { provider: runtime.provider } : {}),
+                ...(unit.madeBy ? { made_by: unit.madeBy } : {}),
               } as MediaSource)
             : undefined;
+        if (unit.madeBy && !source)
+          throw new EditorError(
+            "invalid_command",
+            `${fileName} becomes no source, so it has no made_by`,
+            operation,
+            id,
+          );
         commands.push({
           type: "asset.put",
           asset,
@@ -3623,10 +3673,11 @@ export function createBrowserBridge(
   }
   async function runPlugin<
     Run extends Pick<ExtractRun, "input" | "params">,
-    Own extends Pick<Extractor, "describe">,
+    Own extends Pick<Extractor | Processor, "describe">,
+    Progress,
     Result,
   >(
-    runner: PluginRunner<Run, Own, Result>,
+    runner: PluginRunner<Run, Own, Progress, Result>,
     run: Run,
     {
       plugin,
@@ -3634,12 +3685,17 @@ export function createBrowserBridge(
       signal,
       onProgress,
     }: {
-      readonly plugin: PluginRunOptions["plugin"] | undefined;
+      readonly plugin: BridgePlugin | undefined;
       readonly own: Own | undefined;
       readonly signal: AbortSignal | undefined;
-      readonly onProgress: PluginRunOptions["onProgress"];
+      readonly onProgress:
+        ((progress: PluginLoadProgress | Progress) => void) | undefined;
     },
-  ): Promise<{ readonly result: Result; readonly read: ExtractionRead }> {
+  ): Promise<{
+    readonly result: Result;
+    readonly read: ExtractionRead;
+    readonly madeFrom: MediaFingerprint | undefined;
+  }> {
     if (disposed)
       throw new EditorError("disposed", "Bridge is disposed", runner.operation);
     if ((plugin === undefined) === (own === undefined))
@@ -3689,7 +3745,7 @@ export function createBrowserBridge(
       ? undefined
       : (project.sources.find((source) => source.id === id)?.fingerprint ??
         document.assets[id]?.fingerprint);
-    const job = new ExtractionJob(
+    const job = new PluginRunJob(
       async (aborted) => {
         const loaded: LoadedPlugin | undefined =
           plugin === undefined
@@ -3766,25 +3822,27 @@ export function createBrowserBridge(
                         globalThis.location?.href,
                       ).href,
                     }),
+                kind: runner.kind,
                 plugin: loaded,
               })) as Result | null)
             : null;
-        if (inWorker !== null) return { result: inWorker, read };
+        if (inWorker !== null) return { result: inWorker, read, madeFrom };
         const binding = await loadWasm();
         const result = await runner.onPage(
           { ...reading, binding, audioBinding: binding },
           target,
         );
-        return { result, read };
+        return { result, read, madeFrom };
       },
       signal,
+      runner.operation,
       () => {
-        extractions.delete(job);
+        pluginRuns.delete(job);
         void frames?.close();
         void sound?.close();
       },
     );
-    extractions.add(job);
+    pluginRuns.add(job);
     return job.result;
   }
   /**
@@ -4284,7 +4342,7 @@ export function createBrowserBridge(
       for (const controller of analyses.values()) controller.abort();
       globalThis.document?.removeEventListener("visibilitychange", visibility);
       await Promise.all([...jobs].map((job) => job.cancel()));
-      await Promise.all([...extractions].map((job) => job.cancel()));
+      await Promise.all([...pluginRuns].map((job) => job.cancel()));
       // Its conversion stops on `lifetime`; nothing may write after teardown.
       await proxyRun?.done;
       // Before the queue drains, so a queued render waiting on the worker is rejected.
@@ -4556,16 +4614,48 @@ export function createBrowserBridge(
       if (!result.ok) throw result.error;
       return result.value;
     },
-    extractCapabilities() {
-      return EXTRACT_CAPABILITIES;
+    pluginCapabilities() {
+      return PLUGIN_CAPABILITIES;
     },
-    extract: (run, { plugin, extractor, signal, onProgress } = {}) =>
-      runPlugin(EXTRACTION, run, {
+    async extract(run, { plugin, extractor, signal, onProgress } = {}) {
+      const { result, read } = await runPlugin(EXTRACTION, run, {
         plugin,
         own: extractor,
         signal,
         onProgress,
-      }),
+      });
+      return { result, read };
+    },
+    async process(run, { plugin, processor, signal, onProgress } = {}) {
+      const { from, source_id: id = "" } = run.input;
+      const inputName =
+        from === "source" ? editor.document.assets[id]?.name : undefined;
+      const stem = inputName?.replace(/\.[^.]*$/, "") || "timeline";
+      const { result, read, madeFrom } = await runPlugin(PROCESSING, run, {
+        plugin,
+        own: processor,
+        signal,
+        onProgress,
+      });
+      const { sourceMadeBy } = await import("alpha2/process");
+      return {
+        read,
+        outputs: Object.fromEntries(
+          Object.entries(result.outputs).map(([name, { blob, ...facts }]) => [
+            name,
+            {
+              ...facts,
+              file: new File(
+                [blob],
+                `${stem}-${name}.${facts.kind === "audio" ? "wav" : "mp4"}`,
+                { type: blob.type },
+              ),
+              madeBy: sourceMadeBy(result.madeBy, name, madeFrom),
+            },
+          ]),
+        ),
+      };
+    },
     async generateProxy(id, { signal, longEdge } = {}) {
       if (disposed)
         throw new EditorError("disposed", "Bridge is disposed", "proxy", id);
@@ -5012,10 +5102,29 @@ function textAuthoringOf(asset: AssetDescriptor): unknown {
   return (authoring as Record<string, unknown>).text;
 }
 
-function isLoadedPlugin(
-  plugin: NonNullable<PluginRunOptions["plugin"]>,
-): plugin is LoadedPlugin {
+function isLoadedPlugin(plugin: BridgePlugin): plugin is LoadedPlugin {
   return "extractor" in plugin && typeof plugin.extractor === "function";
+}
+
+function requireMadeBy(
+  madeBy: readonly (SourceMadeBy | null)[],
+  files: number,
+): void {
+  if (madeBy.length !== files)
+    throw new EditorError(
+      "invalid_command",
+      `madeBy has ${madeBy.length} entries for ${files} files`,
+      "import",
+    );
+  const invalid = madeBy.findIndex(
+    (entry) => entry != null && !validSourceMadeBy(entry),
+  );
+  if (invalid !== -1)
+    throw new EditorError(
+      "invalid_command",
+      `madeBy[${invalid}] is no valid made_by of a source`,
+      "import",
+    );
 }
 
 function errorCodeOf(error: unknown): unknown {

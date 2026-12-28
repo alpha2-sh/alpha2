@@ -24,7 +24,9 @@ import {
 } from "./extractor.js";
 import {
   type MadeByPlugin,
+  type MediaFingerprint,
   type Project,
+  type SourceMadeBy,
   TICKS_PER_SECOND,
 } from "./generated/project-schema.js";
 import { PluginError } from "./plugin-manifest.js";
@@ -182,6 +184,30 @@ export interface BrowserProcessMadeBy {
   readonly params: Readonly<Record<string, unknown>>;
   readonly input: ProcessRun["input"];
   readonly plugin?: MadeByPlugin;
+}
+
+/**
+ * `madeBy` as the project records it on the source made from output `output`: a media source's
+ * `made_by`. `inputFingerprint` is the fingerprint of the source that was read, when one was.
+ */
+export function sourceMadeBy(
+  madeBy: BrowserProcessMadeBy,
+  output: string,
+  inputFingerprint?: MediaFingerprint | null,
+): SourceMadeBy {
+  const { from, source_id, range } = madeBy.input;
+  return {
+    processor: madeBy.processor,
+    version: madeBy.version,
+    output,
+    params: madeBy.params,
+    ...(from === "source" && source_id !== undefined ? { source_id } : {}),
+    range: { start: range.start, end: range.end },
+    ...(inputFingerprint == null
+      ? {}
+      : { input_fingerprint: inputFingerprint }),
+    ...(madeBy.plugin === undefined ? {} : { plugin: madeBy.plugin }),
+  };
 }
 
 /** What {@link runProcessor} runs over. */

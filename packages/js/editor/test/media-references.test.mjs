@@ -245,6 +245,7 @@ test(
       });
       const plugin = await testPlugin(wasm);
       const result = await runInWorker(fakeExtractWorker, {
+        kind: "extractor",
         plugin,
         project: {
           schema_version: 1,
@@ -294,6 +295,7 @@ test(
     const plugin = await testPlugin(wasm, VIDEO_DESCRIPTOR);
     await assert.rejects(
       runInWorker(fakeExtractWorker, {
+        kind: "extractor",
         plugin,
         project: {
           schema_version: 1,
