@@ -559,6 +559,79 @@ impl OutputSpec {
     }
 }
 
+/// The kind of record an output takes from a plugin.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputKind {
+    /// Samples, for points, scalars and similarity data.
+    Sample,
+    /// Words.
+    Word,
+    /// Intervals.
+    Interval,
+    /// Audio blocks.
+    Audio,
+    /// Mask frames.
+    VideoMatte,
+}
+
+impl OutputKind {
+    /// The kind's name, as it is serialized.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sample => "sample",
+            Self::Word => "word",
+            Self::Interval => "interval",
+            Self::Audio => "audio",
+            Self::VideoMatte => "video_matte",
+        }
+    }
+}
+
+/// What one plugin call may emit to an output.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OutputCap {
+    /// The output's name.
+    pub name: String,
+    /// The most records one call may emit to it.
+    pub items: usize,
+    /// The records it takes.
+    pub kind: OutputKind,
+}
+
+/// The most audio blocks or mask frames one plugin call may emit to a media output.
+pub const MAX_MEDIA_RECORDS_PER_CALL: usize = 65_536;
+
+impl Descriptor {
+    /// What one plugin call may emit to each output, in the order of `outputs`.
+    #[must_use]
+    pub fn output_caps(&self) -> Vec<OutputCap> {
+        self.outputs
+            .iter()
+            .map(|output| OutputCap {
+                name: output.name().to_owned(),
+                items: if output.is_media() {
+                    MAX_MEDIA_RECORDS_PER_CALL
+                } else {
+                    output.max_items()
+                },
+                kind: match output {
+                    OutputSpec::Data(data) => match data.kind {
+                        DataKind::Points | DataKind::Scalars | DataKind::Similarity => {
+                            OutputKind::Sample
+                        }
+                        DataKind::Words => OutputKind::Word,
+                        DataKind::Intervals => OutputKind::Interval,
+                    },
+                    OutputSpec::Audio { .. } => OutputKind::Audio,
+                    OutputSpec::VideoMatte { .. } => OutputKind::VideoMatte,
+                },
+            })
+            .collect()
+    }
+}
+
 /// How an output is usually used.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Hash, Serialize)]

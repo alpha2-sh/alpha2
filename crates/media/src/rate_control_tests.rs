@@ -91,13 +91,16 @@ fn an_unknown_codec_names_its_kind_and_the_names_that_kind_takes() {
             .parse::<crate::VideoCodec>()
             .expect_err("not a video codec")
             .to_string();
+        let names = crate::VideoCodec::ALL.map(crate::VideoCodec::as_str);
         assert_eq!(
             error,
             format!(
-                "unknown video codec \"{name}\"; expected one of h264, hevc, vp9, av1, mpeg4-part2"
+                "unknown video codec \"{name}\"; expected one of {}",
+                names.join(", ")
             )
         );
     }
+    assert_eq!("prores".parse(), Ok(crate::VideoCodec::ProRes));
 }
 
 #[test]

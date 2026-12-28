@@ -938,7 +938,7 @@ fn digest_load() -> (wire::Load, Vec<OutputCap>) {
     let library = built().native[0].clone();
     let sha256 = sha256_hex(&std::fs::read(&library).expect("library"));
     let descriptor: Descriptor = serde_json::from_value(descriptor_of(0)).expect("descriptor");
-    let caps = output_caps(&descriptor);
+    let caps = descriptor.output_caps();
     let load = wire::Load {
         library,
         sha256,

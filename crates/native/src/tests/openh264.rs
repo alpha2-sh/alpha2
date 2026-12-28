@@ -229,6 +229,32 @@ fn openh264_holds_a_bitrate_without_dropping_frames() {
 }
 
 #[test]
+fn openh264_reports_a_constant_rate_it_does_not_hold() {
+    if !openh264_available() {
+        return;
+    }
+    for (mode, refused) in [
+        (BitrateMode::Constant, true),
+        (BitrateMode::Variable, false),
+    ] {
+        let path = output_path(&format!("openh264-mode-{refused}"));
+        let rate = VideoRateControl {
+            bitrate: 500_000,
+            mode,
+            quantizer: None,
+        };
+        let selection = encode_pattern(
+            &path,
+            h264_config(640, 360, alpha2_media::Container::Mp4, rate),
+            Some(crate::OPENH264_ENCODER_NAME),
+            2,
+        );
+        assert_eq!(selection.mode_refused.is_some(), refused, "{selection:?}");
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn openh264_is_listed_after_ffmpeg_s_encoders_with_its_library() {
     if !openh264_available() {
         return;

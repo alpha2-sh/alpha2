@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Command, ExitStatus, Stdio};
 
-use super::{MappedRegion, SharedRegion};
+use super::{MappedRegion, MappedRegionMut, SharedRegion, WorkerRegion};
 
 const CHILD: &str = "ALPHA2_OS_TEST_REGION_CHILD";
 const PROBE: &str = "ALPHA2_OS_TEST_REGION_PROBE";
@@ -119,6 +119,24 @@ fn region_child() {
         println!("child: {}", said(&output, "probe: ").unwrap_or_default());
         return;
     }
+    if mode == "fill" {
+        let mut mapped = MappedRegionMut::open(region, len).expect("map");
+        for (at, byte) in mapped.as_mut_slice().iter_mut().enumerate() {
+            *byte = pattern(at);
+        }
+        return;
+    }
+    #[cfg(unix)]
+    if mode == "resize" {
+        use std::os::fd::AsRawFd;
+        for len in [0, 2 * LEN] {
+            let len = libc::off_t::try_from(len).expect("length");
+            // SAFETY: `ftruncate` reads no memory.
+            let changed = unsafe { libc::ftruncate(region.as_raw_fd(), len) } == 0;
+            println!("child: {}", if changed { "resized" } else { "refused" });
+        }
+        return;
+    }
     let mapped = MappedRegion::open(region, len).expect("map");
     println!("child: {:08x} {}", fnv(mapped.as_slice()), mapped.len());
     if mode == "write" {
@@ -128,7 +146,38 @@ fn region_child() {
     }
 }
 
-fn share(region: &SharedRegion, mode: &str) -> (ExitStatus, String) {
+trait Shared {
+    fn len(&self) -> usize;
+    #[cfg(unix)]
+    fn descriptor(&self) -> std::os::fd::BorrowedFd<'_>;
+    #[cfg(windows)]
+    fn share_with(&self, process: &std::process::Child) -> std::io::Result<u64>;
+}
+
+macro_rules! shared {
+    ($region:ty) => {
+        impl Shared for $region {
+            fn len(&self) -> usize {
+                self.len()
+            }
+
+            #[cfg(unix)]
+            fn descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
+                self.descriptor()
+            }
+
+            #[cfg(windows)]
+            fn share_with(&self, process: &std::process::Child) -> std::io::Result<u64> {
+                self.share_with(process)
+            }
+        }
+    };
+}
+
+shared!(SharedRegion);
+shared!(WorkerRegion);
+
+fn share(region: &impl Shared, mode: &str) -> (ExitStatus, String) {
     let _fork = crate::tests::FORK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -179,6 +228,50 @@ fn a_worker_reads_what_its_host_wrote() {
         Some(expected.as_str()),
         "{output}"
     );
+}
+
+fn copied(region: &WorkerRegion, offset: usize, len: usize) -> std::io::Result<Vec<u8>> {
+    let mut bytes = vec![std::mem::MaybeUninit::new(0xFF); len];
+    region.copy_out(offset, &mut bytes)?;
+    // SAFETY: every element was made with a value.
+    Ok(bytes
+        .iter()
+        .map(|byte| unsafe { byte.assume_init() })
+        .collect())
+}
+
+#[test]
+fn the_host_copies_what_the_worker_wrote() {
+    let region = WorkerRegion::create(LEN).expect("region");
+    assert_eq!(copied(&region, 0, LEN).expect("zeroes"), vec![0; LEN]);
+    let (status, output) = share(&region, "fill");
+    assert!(status.success(), "{status}: {output}");
+    let expected = (0..LEN).map(pattern).collect::<Vec<_>>();
+    assert_eq!(copied(&region, 0, LEN).expect("all"), expected);
+    assert_eq!(
+        copied(&region, 1000, 77).expect("a part"),
+        expected[1000..1077]
+    );
+}
+
+#[test]
+fn a_copy_past_the_region_is_refused() {
+    let region = WorkerRegion::create(LEN).expect("region");
+    for (offset, len) in [(0, LEN + 1), (LEN, 1), (LEN + 1, 0), (usize::MAX, 2)] {
+        let refused = copied(&region, offset, len).expect_err("past the region");
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    }
+    assert_eq!(copied(&region, LEN, 0).expect("nothing"), [] as [u8; 0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worker_cannot_resize_the_region() {
+    let region = WorkerRegion::create(LEN).expect("region");
+    let (status, output) = share(&region, "resize");
+    assert!(status.success(), "{status}: {output}");
+    assert_eq!(output.matches("child: refused").count(), 2, "{output}");
+    assert_eq!(copied(&region, LEN - 1, 1).expect("the last byte"), [0]);
 }
 
 #[test]
@@ -265,12 +358,17 @@ fn the_sealed_descriptor_refuses_a_writable_mapping_and_a_resize() {
 fn a_region_leaves_no_name_behind() {
     let name = format!("/a2f-test-{:08x}\0", std::process::id());
     let name = std::ffi::CStr::from_bytes_with_nul(name.as_bytes()).expect("name");
-    let made = super::platform::create_named(name, LEN).expect("region");
-    // SAFETY: `name` is a valid C string.
-    let opened = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDONLY, 0) };
-    let error = std::io::Error::last_os_error();
-    assert_eq!(opened, -1);
-    assert_eq!(error.raw_os_error(), Some(libc::ENOENT));
-    drop(made);
-    drop(super::platform::create_named(name, LEN).expect("the name is free again"));
+    for writer in [
+        super::Writer::Host,
+        super::Writer::Worker,
+        super::Writer::Host,
+    ] {
+        let made = super::platform::create_named(name, LEN, writer).expect("the name is free");
+        // SAFETY: `name` is a valid C string.
+        let opened = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDONLY, 0) };
+        let error = std::io::Error::last_os_error();
+        assert_eq!(opened, -1);
+        assert_eq!(error.raw_os_error(), Some(libc::ENOENT));
+        drop(made);
+    }
 }

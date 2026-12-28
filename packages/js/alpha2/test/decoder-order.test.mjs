@@ -202,11 +202,11 @@ test("each plane's tone names the plane of FFmpeg's order it holds", () => {
 
 test("a decoder that cannot decode the fixture leaves the order unmeasured", async () => {
   const fixture = FIXTURES["aac:3"];
-  assert.equal(
-    await measurePlaneOrder(fixture, async () => {
+  await assert.rejects(
+    measurePlaneOrder(fixture, async () => {
       throw new Error("unsupported");
     }),
-    null,
+    /unsupported/,
   );
   assert.equal(
     await measurePlaneOrder(fixture, async () => ({

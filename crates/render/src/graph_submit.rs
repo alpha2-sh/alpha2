@@ -181,8 +181,8 @@ impl Renderer {
         )
     }
 
-    /// [`Renderer::render_graph_yuv420p_timed`] packing into caller-owned NV12 plane textures
-    /// instead of a staging buffer, for feeding a hardware encoder.
+    /// [`Renderer::render_graph_yuv420p_timed`] packing into caller-owned NV12 or P010 plane
+    /// textures instead of a staging buffer, for feeding a hardware encoder.
     ///
     /// # Errors
     /// Returns [`RenderError`] for invalid graph or plane-target data.
@@ -202,7 +202,7 @@ impl Renderer {
         let source_work = begin_source_work(&frame, sources);
         let mut command_encoder = self.command_encoder("alpha2 render and NV12 pack encoder");
         let start = self
-            .prepare_graph(&command_encoder, graph, &source_work, FramePack::Nv12)
+            .prepare_graph(&command_encoder, graph, &source_work, planes.pack())
             .map_err(GraphError::into_render_error)?;
         let sample = self
             .frame_gpu_timer()

@@ -63,6 +63,9 @@ class FakeVideo extends EventTarget {
   get src() {
     return this._src;
   }
+  set currentTime(_seconds) {
+    setTimeout(() => this.dispatchEvent(new Event("seeked")), 0);
+  }
   cloneNode() {
     const behaviour = this.cloneBehaviour;
     const clone = new FakeVideo({
@@ -484,7 +487,6 @@ audioTest(
       videoWidth: 64,
       videoHeight: 36,
       readyState: 4,
-      currentTime: 0.25,
       clone: "loads",
     };
     made.length = 0;

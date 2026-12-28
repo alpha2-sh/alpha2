@@ -436,6 +436,11 @@ impl HostSupplier<'_> {
     pub(crate) fn take_host_error(&mut self, fallback: String) -> HostError {
         self.last_error
             .take()
+            .or_else(|| {
+                self.reader
+                    .take_failure()
+                    .map(HostPipelineError::from_error)
+            })
             .map_or_else(|| HostError::new("ALPHA2_ERROR", fallback), HostError::from)
     }
 }
@@ -591,8 +596,19 @@ pub(crate) fn source_video_reader(
 ///
 /// # Errors
 /// The session's refusal of the request, a supplier or protocol failure, or the extractor's.
-#[allow(clippy::too_many_lines)]
 pub fn handle(
+    host: &mut Host,
+    request: ExtractHostRequest,
+    out: &Responder,
+    options: ExtractOptions,
+) -> Result<Value, HostError> {
+    let assets = request.assets.clone();
+    extract(host, request, out, options)
+        .map_err(|error| crate::remote_media::name_source(error, &assets))
+}
+
+#[allow(clippy::too_many_lines)]
+fn extract(
     host: &mut Host,
     request: ExtractHostRequest,
     out: &Responder,

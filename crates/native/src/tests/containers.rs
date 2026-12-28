@@ -638,7 +638,7 @@ fn software_encoder_profiles_follow_the_frame_and_the_budget() {
 }
 
 /// A copy plan of the corpus H.264 stream's 60 frames into `container`, with audio offered.
-fn copy_into(container: Container) -> Result<crate::PacketCopyPlan, String> {
+pub(super) fn copy_into(container: Container) -> Result<crate::PacketCopyPlan, String> {
     let source = corpus("h264-bt709-copy.mp4");
     let frame_times = (0..60)
         .map(|frame| MediaTime::from_ticks(frame * alpha2_time::TICKS_PER_SECOND / 30))
@@ -657,6 +657,7 @@ fn copy_into(container: Container) -> Result<crate::PacketCopyPlan, String> {
         }),
         container,
     })
+    .map_err(|error| error.to_string())
 }
 
 fn video_packets(path: &Path) -> Vec<Vec<u8>> {

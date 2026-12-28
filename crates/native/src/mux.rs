@@ -268,9 +268,12 @@ impl Muxer {
         &mut self,
         packet: &mut AVPacket,
         encoder_time_base: AVRational,
+        stages: &mut EncodeStageTimings,
     ) -> Result<(), EncodeError> {
-        self.write_video_packet(packet, encoder_time_base)
-            .map_err(|error| self.partial.explain(error))
+        timed(&mut stages.video_mux_write, || {
+            self.write_video_packet(packet, encoder_time_base)
+        })
+        .map_err(|error| self.partial.explain(error))
     }
 
     fn write_video_packet(
@@ -297,7 +300,6 @@ impl Muxer {
         // A hardware encoder's time base is the frame period.
         fill_frame_duration(packet, 1);
         packet.rescale_ts(encoder_time_base, self.stream_time_base);
-        crate::encode::beat_encode_call();
         let bytes = u64::try_from(packet.size).unwrap_or(0);
         self.format
             .as_mut()
@@ -403,10 +405,11 @@ impl Muxer {
                 .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
             let bytes = u64::try_from(queued.packet.size).unwrap_or(0);
             timed(&mut stages.audio_mux_write, || {
-                format.interleaved_write_frame(&mut queued.packet)
-            })
-            .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-            self.partial.wrote(bytes)?;
+                format
+                    .interleaved_write_frame(&mut queued.packet)
+                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
+                self.partial.wrote(bytes)
+            })?;
         }
         Ok(())
     }
@@ -439,8 +442,14 @@ impl Muxer {
     /// never written (no video packet); the partial then goes. A failed publish keeps the finished
     /// file ([`EncodeError::Publish`]); `cancel` stopping its retries removes it.
     pub(crate) fn close(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
-        self.close_format()
-            .map_err(|error| self.partial.explain(error))?;
+        match self.close_format(cancel) {
+            Err(EncodeError::Cancelled) => {
+                return Err(crate::partial::cancelled_after_discard(
+                    self.partial.discard(),
+                ));
+            }
+            closed => closed.map_err(|error| self.partial.explain(error))?,
+        }
         self.published = Some(self.partial.finish(cancel)?);
         self.complete = true;
         Ok(())
@@ -450,26 +459,13 @@ impl Muxer {
         self.published
     }
 
-    fn close_format(&mut self) -> Result<(), EncodeError> {
+    fn close_format(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         if self.pending_header.is_some() {
             return Err(EncodeError::Adapter(
                 "the encoder produced no parameter sets: no video packet reached the header".into(),
             ));
         }
-        crate::encode::beat_encode_call();
-        self.format
-            .as_mut()
-            .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?
-            .write_trailer()
-            .map_err(encode_adapter_error)?;
-        // A write error reported only at close fails the export here, before the rename.
-        if let Some(output) = self.format.take() {
-            crate::encode::beat_encode_call();
-            output
-                .close()
-                .map_err(|error| encode_adapter_error_at("closing the output", error))?;
-        }
-        Ok(())
+        crate::partial::close_muxer(&mut self.format, &mut self.partial, cancel)
     }
 
     /// Discards a partial output without writing a trailer, removing the partial file.

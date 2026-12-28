@@ -2887,6 +2887,31 @@ test("nearest frames are presented once every read gave one or its answer, witho
   assert.ok(frames.every(({ closed }) => closed));
 });
 
+test("the exact frame is drawn after the nearest one was taken", async () => {
+  const { engine, log, picture, asked, options } = soughtScene([
+    { clipId: "a", sourceId: "video", mediaTimeTicks: "48000" },
+  ]);
+  const taking = Promise.withResolvers();
+  const rendered = new FrameSupply(engine).render(0n, {
+    ...options,
+    onProvisional: () => taking.promise.then(() => log.push(["taken"])),
+  });
+  await turn();
+  asked.get("a").onNearest(picture(0));
+  await turn();
+  asked.get("a").resolve(picture(400_000));
+  await turn();
+  assert.deepEqual(log.splice(0), [["upload", 48_000n, 0], ["render"]]);
+  taking.resolve();
+  await rendered;
+  assert.deepEqual(log, [
+    ["taken"],
+    ["release", 1n],
+    ["upload", 48_000n, 400_000],
+    ["render"],
+  ]);
+});
+
 test("a frame that reads more sources than decode at once is not presented early", async () => {
   const { engine, log, frames, picture, asked, options } = soughtScene(
     ["a", "b"].map((clipId) => ({

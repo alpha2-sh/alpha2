@@ -122,6 +122,53 @@ fn a_failed_copy_reports_its_step_and_a_finished_one_its_file() {
 }
 
 #[test]
+fn a_finished_copy_reports_finalizing_as_a_render_does() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("copy-progress");
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let last_messages = [("render", "mpeg4-part2"), ("require-copy", "h264")];
+    let last_messages = last_messages.map(|(strategy, codec)| {
+        let request = parse_request(
+            &json!({
+                "protocolVersion": 2, "requestId": strategy, "operation": "export",
+                "project": {
+                    "schema_version": 1, "id": "copy", "name": "Copy",
+                    "settings": {"width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                    "sources": [{"id": "video", "locator": "fixture://video", "kind": "video", "has_audio": true}],
+                    "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                        "id": "clip", "source_id": "video",
+                        "timeline_range": {"start": 0, "end": 2 * second},
+                        "source_range": {"start": 0, "end": 2 * second}
+                    }]}]},
+                    "audio": {"limiter": null}
+                },
+                "assets": {"video": corpus("h264-bt709-copy.mp4")},
+                "startTicks": 0, "endTicks": 2 * second,
+                "frameRate": {"num": 30, "den": 1},
+                "includeAudio": true,
+                "videoCodec": codec,
+                "strategy": strategy,
+                "output": directory.join(format!("{strategy}.mp4"))
+            })
+            .to_string(),
+        )
+        .expect("request");
+        let mut messages = Vec::new();
+        host.handle(request, &mut |event| {
+            messages.push((event.phase.as_str(), event.completed, event.total));
+            Ok(())
+        })
+        .expect("exports");
+        messages.pop().expect("a last message")
+    });
+    std::fs::remove_dir_all(&directory).ok();
+    let [render, copy] = last_messages;
+    assert_eq!(render, ("finalizing", 60, 60));
+    assert_eq!(copy, ("finalizing", 60, 60));
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn a_copy_is_taken_only_where_the_packets_are_the_rendered_frames() {
     use crate::config::ExportStrategy;
@@ -572,4 +619,55 @@ fn clips_cut_at_idr_pictures_are_copied_back_to_back() {
     );
     assert!(!directory.join("mid-gop.mp4").exists());
     let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn an_hevc_source_with_an_alpha_layer_is_not_copied() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("copy-alpha-layer");
+    let end = 12 * alpha2_time::TICKS_PER_SECOND / 30;
+    let mut export = |codec: &str, strategy: &str| {
+        let request = parse_request(
+            &json!({
+                "protocolVersion": 2, "requestId": "copy-alpha-layer", "operation": "export",
+                "project": {
+                    "schema_version": 1, "id": "copy", "name": "Copy",
+                    "settings": {"width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                    "sources": [{"id": "video", "locator": "fixture://video", "kind": "video"}],
+                    "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                        "id": "clip", "source_id": "video",
+                        "timeline_range": {"start": 0, "end": end},
+                        "source_range": {"start": 0, "end": end}
+                    }]}]}
+                },
+                "assets": {"video": corpus("hevc-alpha-bt709.mov")},
+                "startTicks": 0, "endTicks": end,
+                "frameRate": {"num": 30, "den": 1},
+                "includeAudio": false,
+                "videoCodec": codec,
+                "strategy": strategy,
+                "output": directory.join(format!("{codec}-{strategy}.mp4"))
+            })
+            .to_string(),
+        )
+        .expect("request");
+        host.handle(request, &mut |_| Ok(()))
+    };
+    let rendered = export("mpeg4-part2", "render").expect("render");
+    assert_eq!(
+        rendered["decodeDiagnostics"][0]["code"],
+        json!("alpha-dropped"),
+        "{rendered}"
+    );
+    let refused = export("hevc", "require-copy").map(|copied| {
+        format!(
+            "copied as {}, decodeDiagnostics {}",
+            copied["videoPipeline"], copied["decodeDiagnostics"]
+        )
+    });
+    std::fs::remove_dir_all(&directory).ok();
+    let error = refused.expect_err("the packets are not the rendered frames");
+    assert_eq!(error.code, "COPY_INELIGIBLE", "{error:?}");
+    assert!(error.message.contains("alpha"), "{error:?}");
 }

@@ -3,6 +3,7 @@
 //! connection uses, and the platform's certificate verifier.
 
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::sync::{Mutex, PoisonError};
 
 use alpha2_host_media::remote::{
@@ -17,6 +18,7 @@ pub use crate::net_policy::trust_test_root;
 use crate::net_policy::{AddressRefused, AddressRule, roots};
 
 const MAX_REDIRECTS: usize = 5;
+const MAX_REDIRECT_BODY_BYTES: u64 = 64 * 1024;
 
 fn agent(private: PrivateAddresses) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
@@ -76,6 +78,14 @@ fn header(response: &ureq::http::Response<ureq::Body>, name: &str) -> Option<Str
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
+}
+
+fn finish_short_body_to_keep_its_connection(response: ureq::http::Response<ureq::Body>) {
+    let mut body = response
+        .into_body()
+        .into_reader()
+        .take(MAX_REDIRECT_BODY_BYTES);
+    let _ = std::io::copy(&mut body, &mut std::io::sink());
 }
 
 fn is_rustls(error: &(dyn std::error::Error + 'static)) -> bool {
@@ -157,6 +167,7 @@ impl RangeTransport for MediaTransport {
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(current.clone(), target.clone());
                 }
+                finish_short_body_to_keep_its_connection(response);
                 current = target;
                 hops += 1;
                 continue;

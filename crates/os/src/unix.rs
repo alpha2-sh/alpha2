@@ -579,33 +579,45 @@ pub(crate) fn process_memory() -> ProcessMemory {
     }
 }
 
-/// `proc_pid_rusage` for footprint, and `ru_maxrss`, which macOS counts in bytes.
 #[cfg(target_os = "macos")]
-pub(crate) fn process_memory() -> ProcessMemory {
+fn usage_of(process: libc::pid_t) -> Option<libc::rusage_info_v4> {
     // SAFETY: an all-zero `rusage_info_v4` is valid; the call fills it.
     let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     // SAFETY: `usage` matches the requested flavor and outlives the call.
-    let resident = unsafe {
+    let read = unsafe {
         libc::proc_pid_rusage(
-            libc::getpid(),
+            process,
             libc::RUSAGE_INFO_V4,
             std::ptr::addr_of_mut!(usage).cast(),
         )
     } == 0;
+    read.then_some(usage)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn footprint(process: libc::pid_t) -> Option<u64> {
+    usage_of(process).map(|usage| usage.ri_phys_footprint)
+}
+
+/// `proc_pid_rusage` for footprint, and `ru_maxrss`, which macOS counts in bytes.
+#[cfg(target_os = "macos")]
+pub(crate) fn process_memory() -> ProcessMemory {
+    // SAFETY: `getpid` cannot fail.
+    let usage = usage_of(unsafe { libc::getpid() });
     // SAFETY: an all-zero `rusage` is valid; the call fills it.
     let mut own: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: `own` outlives the call.
     let peak = unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut own) } == 0;
     ProcessMemory {
-        resident_bytes: resident.then_some(usage.ri_resident_size),
+        resident_bytes: usage.map(|usage| usage.ri_resident_size),
         peak_resident_bytes: peak.then(|| u64::try_from(own.ru_maxrss).ok()).flatten(),
-        footprint_bytes: resident.then_some(usage.ri_phys_footprint),
+        footprint_bytes: usage.map(|usage| usage.ri_phys_footprint),
         // The kernel updates the lifetime maximum lazily, so it can lag the current footprint.
-        peak_footprint_bytes: resident.then_some(
+        peak_footprint_bytes: usage.map(|usage| {
             usage
                 .ri_lifetime_max_phys_footprint
-                .max(usage.ri_phys_footprint),
-        ),
+                .max(usage.ri_phys_footprint)
+        }),
     }
 }
 

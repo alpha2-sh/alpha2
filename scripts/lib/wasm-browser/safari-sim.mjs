@@ -406,13 +406,24 @@ function captureBeforeGpu() {
     globalThis.staleCaptures = (globalThis.staleCaptures ?? 0) + 1;
     return copyOf(canvas, captured.get(canvas));
   };
+  const captures = new BroadcastChannel("finished-captures");
+  const countCapture = () => {
+    globalThis.finishedCaptures = (globalThis.finishedCaptures ?? 0) + 1;
+  };
+  captures.onmessage = countCapture;
+  if ("unref" in captures) captures.unref();
+  const keep = (canvas, bitmap) => {
+    countCapture();
+    captures.postMessage(null);
+    captured.set(canvas, copyOf(canvas, bitmap));
+  };
   const { transferToImageBitmap } = OffscreenCanvas.prototype;
   OffscreenCanvas.prototype.transferToImageBitmap = function () {
     if (!queues.has(this)) return transferToImageBitmap.call(this);
     const late = working(this);
     const bitmap = transferToImageBitmap.call(this);
     if (!late) {
-      captured.set(this, copyOf(this, bitmap));
+      keep(this, bitmap);
       return bitmap;
     }
     bitmap.close();
@@ -423,7 +434,7 @@ function captureBeforeGpu() {
     if (!queues.has(source)) return create(source, ...rest);
     if (working(source)) return create(stale(source), ...rest);
     const whole = await create(source);
-    captured.set(source, copyOf(source, whole));
+    keep(source, whole);
     whole.close();
     return create(captured.get(source), ...rest);
   };

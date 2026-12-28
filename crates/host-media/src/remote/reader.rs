@@ -1,10 +1,13 @@
 //! Readers of a remote object: [`RemoteReader`] through the block cache, [`RemoteStream`] past it.
 
+use std::cell::Cell;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::time::Duration;
 
 use super::fetch::{self, Ended, Known, Progress};
+use super::flight::{Flight, FlightTable};
 use super::{BLOCK_BYTES, RemoteError, RemoteFailure, RemoteObject};
 
 const FIRST_WINDOW: u64 = 1024 * 1024;
@@ -13,65 +16,46 @@ const SEQUENTIAL_SKIP: u64 = 1024 * 1024;
 const STREAM_CHUNKS: usize = 32;
 const MAX_CONCURRENT_FETCHES: usize = 4;
 
-struct Job {
-    generation: u64,
-    next_block: u64,
-    end_block: u64,
+#[derive(Default)]
+struct FetchSlots {
+    taken: Mutex<usize>,
+    freed: Condvar,
 }
 
-struct FetchState {
-    generation: u64,
-    job: Option<Job>,
-    error: Option<RemoteError>,
-    closed: bool,
-}
-
-struct ReaderFetch {
-    state: Mutex<FetchState>,
-    arrived: Condvar,
-    progress: Progress,
-    active_fetches: Mutex<usize>,
-    fetch_done: Condvar,
-}
-
-impl ReaderFetch {
-    fn state(&self) -> MutexGuard<'_, FetchState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+impl FetchSlots {
+    fn try_take(self: &Arc<Self>) -> Option<FetchSlot> {
+        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        (*taken < MAX_CONCURRENT_FETCHES).then(|| {
+            *taken += 1;
+            FetchSlot(Arc::clone(self))
+        })
     }
 
-    fn acquire_fetch_slot(&self, shared: &super::Shared) -> bool {
-        let mut active = self
-            .active_fetches
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        while *active >= MAX_CONCURRENT_FETCHES {
-            if shared.waiting().is_err() {
-                return false;
-            }
-            active = self
-                .fetch_done
-                .wait_timeout(active, super::WAIT_POLL)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+    fn wait(&self, limit: Duration) {
+        let taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        if *taken >= MAX_CONCURRENT_FETCHES {
+            drop(
+                self.freed
+                    .wait_timeout(taken, limit)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
         }
-        *active += 1;
-        true
-    }
-
-    fn release_fetch_slot(&self) {
-        let mut active = self
-            .active_fetches
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *active = active.saturating_sub(1);
-        drop(active);
-        self.fetch_done.notify_all();
     }
 }
 
-/// A cursor over a remote object, reading blocks through the session's cache with one fetch in
-/// flight: sequential reads grow the read-ahead window from 1 MiB to 8 MiB, any other seek drops
-/// the open fetch and asks for one block.
+struct FetchSlot(Arc<FetchSlots>);
+
+impl Drop for FetchSlot {
+    fn drop(&mut self) {
+        *self.0.taken.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        self.0.freed.notify_all();
+    }
+}
+
+/// A cursor over a remote object, reading blocks through the session's cache. It waits on a range
+/// another reader of the object fetches, and else has one fetch in flight: sequential reads grow
+/// the read-ahead window from 1 MiB to 8 MiB, any other seek gives the open fetch up and asks for
+/// one block. A read-ahead that fails fails no read.
 ///
 /// A failed or cancelled read returns an [`io::Error`] that [`RemoteError::of`] reads, never one
 /// of kind [`io::ErrorKind::Interrupted`].
@@ -80,7 +64,9 @@ pub struct RemoteReader {
     position: u64,
     last_end: u64,
     window: u64,
-    fetch: Arc<ReaderFetch>,
+    own: Option<Arc<Flight>>,
+    fetch_failed: bool,
+    slots: Arc<FetchSlots>,
 }
 
 impl RemoteReader {
@@ -91,18 +77,9 @@ impl RemoteReader {
             position: 0,
             last_end: 0,
             window: BLOCK_BYTES,
-            fetch: Arc::new(ReaderFetch {
-                state: Mutex::new(FetchState {
-                    generation: 0,
-                    job: None,
-                    error: None,
-                    closed: false,
-                }),
-                arrived: Condvar::new(),
-                progress: Progress::new(),
-                active_fetches: Mutex::new(0),
-                fetch_done: Condvar::new(),
-            }),
+            own: None,
+            fetch_failed: false,
+            slots: Arc::default(),
         }
     }
 
@@ -131,173 +108,212 @@ impl RemoteReader {
         grown.min(self.object.shared.window_cap())
     }
 
-    fn start(&self, mut state: MutexGuard<'_, FetchState>, block: u64, length: u64) {
-        state.generation += 1;
-        let generation = state.generation;
-        state.job = None;
-        drop(state);
-        if !self.fetch.acquire_fetch_slot(&self.object.shared) {
-            return;
-        }
-        let mut state = self.fetch.state();
-        if state.closed || state.generation != generation || state.error.is_some() {
-            drop(state);
-            self.fetch.release_fetch_slot();
-            return;
-        }
-        let total = self.object.len();
-        let first = block * BLOCK_BYTES;
-        let end = (first + length.max(BLOCK_BYTES)).min(total);
-        state.job = Some(Job {
-            generation,
-            next_block: block,
-            end_block: end.div_ceil(BLOCK_BYTES),
-        });
-        let (object, fetch) = (Arc::clone(&self.object), Arc::clone(&self.fetch));
-        let spawned = std::thread::Builder::new()
-            .name("alpha2-remote-fetch".into())
-            .spawn(move || {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_job(&object, &fetch, generation, first, end);
-                }));
-            });
-        if let Err(error) = spawned {
-            state.job = None;
-            state.error = Some(RemoteError::new(
-                RemoteFailure::Unreachable,
-                format!("{}: no thread to fetch with: {error}", self.object.shown),
-            ));
-            drop(state);
-            self.fetch.release_fetch_slot();
+    fn abandon_own(&mut self, table: &mut FlightTable) {
+        if let Some(own) = self.own.take() {
+            table.abandon(&own);
         }
     }
 
+    fn note_failed_fetch(&mut self) {
+        if self.own.as_ref().is_some_and(|own| own.failure().is_some()) {
+            self.own = None;
+            self.fetch_failed = true;
+        }
+    }
+
+    fn start_until_a_known_block(
+        &mut self,
+        table: &mut FlightTable,
+        slot: FetchSlot,
+        block: u64,
+        window: u64,
+    ) -> Result<(), RemoteError> {
+        self.abandon_own(table);
+        let last = (block + (window / BLOCK_BYTES).max(1)).min(self.blocks());
+        let end = {
+            let cache = self.object.shared.cache();
+            (block + 1..last)
+                .find(|next| cache.contains((self.object.id, *next)) || table.is_on_its_way(*next))
+                .unwrap_or(last)
+        };
+        let flight = table.start(block, end);
+        self.own = Some(Arc::clone(&flight));
+        let object = Arc::clone(&self.object);
+        let thread_flight = Arc::clone(&flight);
+        std::thread::Builder::new()
+            .name("alpha2-remote-fetch".into())
+            .spawn(move || {
+                let _slot = slot;
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fly(&object, &thread_flight, block, end);
+                }));
+            })
+            .map(drop)
+            .map_err(|error| {
+                self.abandon_own(table);
+                table.remove(&flight);
+                RemoteError::new(
+                    RemoteFailure::Unreachable,
+                    format!("{}: no thread to fetch with: {error}", self.object.shown),
+                )
+            })
+    }
+
     fn block(&mut self, index: u64, sequential: bool) -> Result<Arc<[u8]>, RemoteError> {
-        let shared = Arc::clone(&self.object.shared);
-        let key = (self.object.id, index);
+        let object = Arc::clone(&self.object);
+        let shared = &object.shared;
+        let key = (object.id, index);
         if let Some(bytes) = shared.cache().get(key) {
             return Ok(bytes);
         }
-        {
-            let state = self.fetch.state();
-            if let Some(error) = &state.error {
-                return Err(error.clone());
-            }
-            let covered = state
-                .job
+        self.note_failed_fetch();
+        if !sequential {
+            let mut table = object.flights.table();
+            if self
+                .own
                 .as_ref()
-                .is_some_and(|job| job.next_block <= index && index < job.end_block);
-            if !covered {
-                let length = if sequential {
-                    self.window = self.grown_window();
-                    self.window
-                } else {
-                    BLOCK_BYTES
-                };
-                self.start(state, index, length);
+                .is_some_and(|own| !table.brings(own, index))
+            {
+                self.abandon_own(&mut table);
             }
         }
         shared.cache().wait_on(key);
-        let fetch = Arc::clone(&self.fetch);
-        let result = fetch::wait_for(&shared, &self.object.shown, &fetch.progress, |poll| {
-            let state = fetch.state();
-            if let Some(bytes) = shared.cache().get(key) {
-                return Some(Ok(bytes));
-            }
-            if let Some(error) = &state.error {
-                return Some(Err(error.clone()));
-            }
-            let covered = state
-                .job
-                .as_ref()
-                .is_some_and(|job| job.next_block <= index && index < job.end_block);
-            if !covered {
-                self.start(state, index, BLOCK_BYTES);
-                return None;
-            }
-            let _ = fetch
-                .arrived
-                .wait_timeout(state, poll)
-                .unwrap_or_else(PoisonError::into_inner);
-            None
-        });
+        let mut joined: Option<Arc<Flight>> = None;
+        let mut window = sequential.then(|| self.grown_window());
+        let last_byte = Cell::new(Duration::ZERO);
+        let result = fetch::wait_for(
+            shared,
+            &object.shown,
+            || last_byte.get(),
+            |poll| {
+                let mut table = object.flights.table();
+                if let Some(bytes) = shared.cache().get(key) {
+                    return Some(Ok(bytes));
+                }
+                if let Some(flight) = &joined {
+                    if let Some(failure) = flight.failure() {
+                        return Some(Err(failure.clone()));
+                    }
+                    if !table.brings(flight, index) {
+                        last_byte.set(last_byte.get().max(flight.progress.last_byte()));
+                        table.leave(flight, index);
+                        joined = None;
+                    }
+                }
+                if joined.is_none() {
+                    joined = table.join(index);
+                }
+                if joined.is_none() {
+                    let Some(slot) = self.slots.try_take() else {
+                        drop(table);
+                        self.slots.wait(poll);
+                        return None;
+                    };
+                    let length = window.take().map_or(BLOCK_BYTES, |window| {
+                        self.window = window;
+                        window
+                    });
+                    if let Err(error) =
+                        self.start_until_a_known_block(&mut table, slot, index, length)
+                    {
+                        return Some(Err(error));
+                    }
+                    joined = table.join(index);
+                }
+                object.flights.wait(table, poll);
+                if let Some(flight) = &joined {
+                    last_byte.set(last_byte.get().max(flight.progress.last_byte()));
+                }
+                None
+            },
+        );
         shared.cache().done_waiting(key);
-        if result.is_err() {
-            let mut state = self.fetch.state();
-            state.generation += 1;
-            state.job = None;
+        let mut table = object.flights.table();
+        if let Some(flight) = &joined {
+            table.leave(flight, index);
         }
+        if result.is_err() {
+            self.abandon_own(&mut table);
+        }
+        self.fetch_failed = result.is_err();
         result
     }
 
     fn read_ahead(&mut self, index: u64) {
-        let shared = Arc::clone(&self.object.shared);
-        let state = self.fetch.state();
-        if state.job.is_some() || state.error.is_some() {
+        self.note_failed_fetch();
+        if self.fetch_failed {
+            return;
+        }
+        let object = Arc::clone(&self.object);
+        let mut table = object.flights.table();
+        if self.own.as_ref().is_some_and(|own| table.is_flying(own)) {
             return;
         }
         let window = self.grown_window();
         let end = (index + window / BLOCK_BYTES).min(self.blocks());
         let missing = {
-            let cache = shared.cache();
-            (index..end).find(|block| !cache.contains((self.object.id, *block)))
+            let cache = object.shared.cache();
+            (index..end)
+                .find(|block| !cache.contains((object.id, *block)) && !table.is_on_its_way(*block))
         };
-        if let Some(block) = missing {
+        if let Some(block) = missing
+            && let Some(slot) = self.slots.try_take()
+        {
             self.window = window;
-            self.start(state, block, window);
+            self.fetch_failed = self
+                .start_until_a_known_block(&mut table, slot, block, window)
+                .is_err();
         }
     }
 }
 
-struct JobGuard<'a> {
+struct FlightGuard<'a> {
     object: &'a RemoteObject,
-    fetch: &'a ReaderFetch,
-    generation: u64,
-    completed: bool,
+    flight: &'a Arc<Flight>,
+    ended: bool,
 }
 
-impl Drop for JobGuard<'_> {
+impl FlightGuard<'_> {
+    fn end(mut self, failure: Option<RemoteError>) {
+        self.ended = true;
+        self.object.flights.end(self.flight, failure);
+    }
+}
+
+impl Drop for FlightGuard<'_> {
     fn drop(&mut self) {
-        if !self.completed {
-            let mut state = self.fetch.state();
-            if state.generation == self.generation {
-                state.job = None;
-                state.error = Some(RemoteError::new(
+        if !self.ended {
+            self.object.flights.end(
+                self.flight,
+                Some(RemoteError::new(
                     RemoteFailure::Unreachable,
                     format!("{}: fetch worker panicked", self.object.shown),
-                ));
-            }
-            drop(state);
-            self.fetch.arrived.notify_all();
+                )),
+            );
         }
-        self.fetch.release_fetch_slot();
     }
 }
 
-fn run_job(object: &RemoteObject, fetch: &ReaderFetch, generation: u64, first: u64, end: u64) {
-    let mut guard = JobGuard {
+fn fly(object: &RemoteObject, flight: &Arc<Flight>, first_block: u64, end_block: u64) {
+    let guard = FlightGuard {
         object,
-        fetch,
-        generation,
-        completed: false,
+        flight,
+        ended: false,
     };
     let shared = &object.shared;
     let total = object.len();
     let mut known = Known::Facts(object.facts.clone());
-    let mut block = first / BLOCK_BYTES;
+    let mut block = first_block;
     let mut partial = Vec::with_capacity(usize::try_from(BLOCK_BYTES).unwrap_or_default());
-    let stop = || {
-        let state = fetch.state();
-        state.closed || state.generation != generation || shared.cancel.is_cancelled()
-    };
+    let stop = || shared.cancel.is_cancelled() || !object.flights.table().is_needed(flight);
     let result = fetch::fetch_range(
         shared,
         &object.url,
         &object.shown,
         &mut known,
-        first,
-        end,
-        &fetch.progress,
+        first_block * BLOCK_BYTES,
+        (end_block * BLOCK_BYTES).min(total),
+        &flight.progress,
         &stop,
         &mut |mut chunk| {
             while !chunk.is_empty() {
@@ -315,34 +331,19 @@ fn run_job(object: &RemoteObject, fetch: &ReaderFetch, generation: u64, first: u
                     .cache()
                     .insert((object.id, block), Arc::from(std::mem::take(&mut partial)));
                 block += 1;
-                let mut state = fetch.state();
-                if let Some(job) = state
-                    .job
-                    .as_mut()
-                    .filter(|job| job.generation == generation)
-                {
-                    job.next_block = block;
-                }
-                drop(state);
-                fetch.arrived.notify_all();
+                object.flights.arrived(flight, block);
             }
             true
         },
     );
-    let mut state = fetch.state();
-    if state.generation == generation {
-        state.job = None;
-        match result {
-            Err(error) => state.error = Some(error),
-            Ok(Ended::Stopped) if shared.cancel.is_cancelled() => {
-                state.error = Some(RemoteError::cancelled());
-            }
-            Ok(_) => {}
+    match result {
+        Err(error) => guard.end(Some(error)),
+        Ok(Ended::Stopped) => guard.end(None),
+        Ok(Ended::Whole(body)) => {
+            guard.end(None);
+            body.finish_after_handing_out_the_bytes();
         }
     }
-    guard.completed = true;
-    drop(state);
-    fetch.arrived.notify_all();
 }
 
 impl Read for RemoteReader {
@@ -391,12 +392,8 @@ impl Seek for RemoteReader {
 
 impl Drop for RemoteReader {
     fn drop(&mut self) {
-        {
-            let mut state = self.fetch.state();
-            state.closed = true;
-            state.generation += 1;
-            state.job = None;
-        }
+        let object = Arc::clone(&self.object);
+        self.abandon_own(&mut object.flights.table());
         self.object.shared.readers.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -469,11 +466,17 @@ impl RemoteStream {
                         &stop,
                         &mut |chunk| sender.send(StreamMessage::Bytes(chunk.to_vec())).is_ok(),
                     );
-                    let _ = sender.send(match result {
-                        Ok(Ended::Whole) => StreamMessage::End,
-                        Ok(Ended::Stopped) => StreamMessage::Failed(RemoteError::cancelled()),
-                        Err(error) => StreamMessage::Failed(error),
-                    });
+                    let (message, body) = match result {
+                        Ok(Ended::Whole(body)) => (StreamMessage::End, Some(body)),
+                        Ok(Ended::Stopped) => {
+                            (StreamMessage::Failed(RemoteError::cancelled()), None)
+                        }
+                        Err(error) => (StreamMessage::Failed(error), None),
+                    };
+                    let _ = sender.send(message);
+                    if let Some(body) = body {
+                        body.finish_after_handing_out_the_bytes();
+                    }
                 })
                 .map_err(|error| {
                     RemoteError::new(
@@ -502,16 +505,19 @@ impl Read for RemoteStream {
             let shared = Arc::clone(&self.object.shared);
             let (shown, progress) = (self.object.shown.clone(), Arc::clone(&self.progress));
             let receiver = self.receiver().map_err(|error| error.with_url(&shown))?;
-            let message = fetch::wait_for(&shared, &shown, &progress, |poll| {
-                match receiver.recv_timeout(poll) {
+            let message = fetch::wait_for(
+                &shared,
+                &shown,
+                || progress.last_byte(),
+                |poll| match receiver.recv_timeout(poll) {
                     Ok(message) => Some(Ok(message)),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(RemoteError::new(
                         RemoteFailure::Unreachable,
                         format!("{shown}: the fetch ended without an answer"),
                     ))),
-                }
-            })
+                },
+            )
             .map_err(|error| error.with_url(&shown))?;
             match message {
                 StreamMessage::Bytes(bytes) => {
@@ -572,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn transport_panic_in_run_job_unblocks_reader_immediately() {
+    fn a_transport_panic_unblocks_the_reader_immediately() {
         let transport = Arc::new(PanicOnSecondBlock {
             total: BLOCK_BYTES * 2,
         });

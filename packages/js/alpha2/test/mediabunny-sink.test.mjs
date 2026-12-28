@@ -836,6 +836,53 @@ test("a 10-bit export asks for a codec level that holds its picture size", async
   );
 });
 
+for (const [name, extra] of [
+  ["a container that cannot hold the codec", { container: "webm" }],
+  ["a missing videoRateControl", { videoRateControl: undefined }],
+  [
+    "a 10-bit sink without a picture size",
+    { videoCodec: "hevc", videoBitDepth: 10 },
+  ],
+  ["a stall timeout of 0", { stallTimeoutMs: 0 }],
+  ["a missing audioBitrate", { audioCodec: "aac" }],
+  [
+    "an audioSampleRate of 0",
+    { audioCodec: "aac", audioBitrate: 128_000, audioSampleRate: 0 },
+  ],
+  [
+    "an audioSampleRate with PCM",
+    {
+      container: "wav",
+      videoCodec: undefined,
+      audioCodec: "pcm-s16",
+      audioSampleRate: 48_000,
+    },
+  ],
+  ["no track", { videoCodec: undefined }],
+])
+  test(`a sink refused for ${name} leaves its destination to the caller`, async () => {
+    const file = swapFile();
+    const writable = new WritableFileDestination(file).writable;
+    assert.throws(
+      () =>
+        new MediabunnySink({
+          container: "mp4",
+          videoCodec: "avc",
+          videoRateControl: { bitrate: 8_000_000, bitrateMode: "variable" },
+          videoLatencyMode: "quality",
+          destination: { kind: "stream", writable },
+          ...extra,
+        }),
+      Error,
+    );
+    const locked = writable.locked;
+    const abort = await writable.abort(new Error("refused")).then(
+      () => "aborted",
+      (error) => `${error.name}: ${error.message}`,
+    );
+    assert.deepEqual({ locked, abort }, { locked: false, abort: "aborted" });
+  });
+
 test("a 10-bit sink without a codec string needs a valid picture size and frame rate", async () => {
   const options = (extra) => ({
     container: "mp4",

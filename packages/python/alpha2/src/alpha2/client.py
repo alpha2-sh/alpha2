@@ -21,7 +21,7 @@ import threading
 import time
 import unicodedata
 import weakref
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NotRequired, TypedDict
@@ -1157,11 +1157,15 @@ class HostClient:
           ``bit_depth=10`` supports HEVC, AV1, VP9, and ProRes.
         - ``stems``: up to 32 per-track/bus audio files (requires ``include_audio``), moved into
           place atomically with ``output``.
+        - ``strategy``: ``prefer-copy`` copies the source's packets where they are the rendered
+          frames and else renders, ``require-copy`` fails with ``COPY_INELIGIBLE``; a source that
+          cannot be read fails with its own code (``MEDIA_*``) under both.
         - ``overwrite``: required to replace an existing ``output``; overwriting an input is
           always refused.
         - ``on_progress`` / ``cancel``: progress runs on the calling thread (callback exceptions
           fail with ``PROGRESS_CALLBACK_FAILED``); ``cancel`` or Ctrl-C cleans up partial files
-          and raises :class:`~alpha2.Alpha2AbortError` or ``KeyboardInterrupt``.
+          and raises :class:`~alpha2.Alpha2AbortError` or ``KeyboardInterrupt``; an export whose
+          file was already finished when ``cancel`` arrived returns.
         - ``video_decode`` / ``renderer``: override client defaults; ``auto`` decode retries once
           in software on ``DECODE_STALLED``.
         - Raises :class:`~alpha2.Alpha2ProjectValidationError` or :class:`~alpha2.Alpha2HostError`.
@@ -1801,6 +1805,7 @@ class _Host:
         self.key = key
         self.start_timeout = modes.start_timeout
         self.start_timed_out = False
+        self.start_number = 0
         self.oom_kills_at_spawn = _host_start.oom_kill_count()
         self.owner: queue.Queue[tuple[str, Any]] | None = None
         self.ready = False
@@ -1816,6 +1821,7 @@ class _Host:
         self._writes: queue.Queue[bytes | None] = queue.Queue()
         self._queued = 0
         self._written = 0
+        self._named_request: str | None = None
         self._readers = [
             threading.Thread(target=self._read_stdout, daemon=True),
             threading.Thread(target=self._read_stderr, daemon=True),
@@ -1979,8 +1985,11 @@ class _Host:
         self._writes.put(framed)
         return self._queued
 
-    def wrote(self, sent: int) -> bool:
-        return self._written >= sent
+    def name_request(self, request_id: str) -> None:
+        self._named_request = request_id
+
+    def took(self, sent: int, request_id: str) -> bool:
+        return self._written >= sent or self._named_request == request_id
 
     def close_input(self) -> None:
         self._writes.put(None)
@@ -2058,6 +2067,8 @@ class _Pool:
         self._hosts: list[_Host] = []
         self._starting = 0
         self._waiting: collections.deque[object] = collections.deque()
+        self._started = 0
+        self._started_when_lost: dict[tuple[str, str, str | None], int] = {}
         _pools.add(self)
 
     def forget_after_fork(self, null: int) -> None:
@@ -2071,6 +2082,8 @@ class _Pool:
     def received(self, host: _Host, kind: str, value: Any) -> None:
         with self._condition:
             if kind == "message":
+                if "requestId" in value:
+                    host.name_request(value["requestId"])
                 if value.get("type") == "state":
                     if host.start_timed_out:
                         return
@@ -2085,6 +2098,14 @@ class _Pool:
                     else:
                         host.ready = True
                         host.cancel_start_timer()
+                    if (
+                        kind == "message"
+                        and host.ready
+                        and self._may_regain(
+                            value["details"].get("degradations", ()), host.start_number
+                        )
+                    ):
+                        host.available = False
                 elif value.get("type") == "fatal" or value.get("hostState") == "draining":
                     host.available = False
             elif kind in ("invalid", "write-failed", "foreign"):
@@ -2094,6 +2115,15 @@ class _Pool:
             elif not host.available:
                 self._retire(host)
             self._condition.notify_all()
+
+    def _may_regain(self, degradations: Iterable[Mapping[str, Any]], start_number: int) -> bool:
+        regain = False
+        for lost in degradations:
+            loss = (lost["kind"], lost["name"], lost["on"])
+            started_then = self._started_when_lost.setdefault(loss, self._started)
+            if start_number <= started_then:
+                regain = True
+        return regain
 
     def start_expired(self, host: _Host) -> None:
         with self._condition:
@@ -2150,6 +2180,7 @@ class _Pool:
         spawned: list[_Host] = []
         fresh = False
         starting = False
+        start_number = 0
         try:
             with self._condition:
                 self._waiting.append(ticket)
@@ -2171,6 +2202,8 @@ class _Pool:
                             alive = sum(1 for host in self._hosts if host.alive)
                             if alive + self._starting < self.limit:
                                 self._starting += 1
+                                self._started += 1
+                                start_number = self._started
                                 starting = True
                                 break
                             if idle and not any(host.leaving for host in self._hosts):
@@ -2186,6 +2219,7 @@ class _Pool:
                     self._starting -= 1
                     starting = False
                     host.owner = events
+                    host.start_number = start_number
                     self._hosts.append(host)
                 host.start()
             yield host, fresh
@@ -2401,7 +2435,7 @@ class _Pool:
                     # A process the host started may keep its stdout open, so the exit event that
                     # waits for stdout can come late; the process itself says it has ended.
                     returncode = host.process.poll()
-                    if returncode is not None and not host.wrote(sent):
+                    if returncode is not None and not host.took(sent, request_id):
                         exit_status = _ended(returncode)
                         host.running = False
                         break
@@ -2575,8 +2609,10 @@ class _Pool:
                 )
                 host.running = False
             if cancelled and sent:
-                self._cancel(host, events, request_id, sent)
+                answer = self._cancel(host, events, request_id, sent)
                 host.running = False
+                if answer is not None and outcome is not None:
+                    outcome = _stopped_outcome(outcome[1], answer)
         except KeyboardInterrupt:
             # Ctrl-C cancels like an abort, so the partial file is removed; a second one kills.
             if not cancelled:
@@ -2634,7 +2670,7 @@ class _Pool:
         error = _exit_error(
             code, signal_name, tail, oom_kills_before, phase_now(), was_ready=host.ready
         )
-        if sent and not host.wrote(sent):
+        if sent and not host.took(sent, request_id):
             raise _Unsent(error)
         raise error
 
@@ -2648,11 +2684,11 @@ class _Pool:
         events: queue.Queue[tuple[str, Any]],
         request_id: str,
         sent: int,
-    ) -> None:
-        if not host.wrote(sent):
+    ) -> dict[str, Any] | None:
+        if not host.took(sent, request_id):
             # The host cannot have started a request it has not read in full.
             self._end(host)
-            return
+            return None
         host.send(_wire.frame(_wire.encode(create_cancel(request_id))))
         deadline = time.monotonic() + _CANCEL_TIMEOUT
         while time.monotonic() < deadline:
@@ -2661,16 +2697,37 @@ class _Pool:
             except queue.Empty:
                 continue
             if kind == "exit":
-                return
+                return None
             if kind == "invalid":
                 break
             if kind != "message":
                 continue
             if value.get("type") == "fatal":
-                return
+                return None
             if "ok" in value and value["requestId"] in (request_id, UNREAD_REQUEST_ID):
-                return
+                return value  # type: ignore[no-any-return]
         self._end(host)
+        return None
+
+
+def _stopped_outcome(error: Alpha2HostError, answer: dict[str, Any]) -> tuple[bool, Any]:
+    if not answer["ok"]:
+        error.details = answer["error"].get("details")
+        return False, error
+    if isinstance(error, Alpha2AbortError):
+        return True, (answer["result"], answer.get("attachments", []))
+    error.details = _finished_outputs(answer["result"])
+    return False, error
+
+
+def _finished_outputs(result: dict[str, Any]) -> dict[str, Any] | None:
+    written = [
+        result.get("output"),
+        *(stem.get("output") for stem in result.get("stems", [])),
+        *(output.get("path") for output in result.get("outputs", {}).values()),
+    ]
+    paths = [path for path in written if isinstance(path, str)]
+    return {"outputsInPlace": paths} if paths else None
 
 
 def _plugin_payload(plugin: ExtractPlugin | None) -> dict[str, Any]:

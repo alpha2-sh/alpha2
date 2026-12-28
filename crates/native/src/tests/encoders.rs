@@ -1937,3 +1937,58 @@ fn refused_nvenc_child() {
         );
     }
 }
+
+#[test]
+fn a_rate_mode_is_reported_as_the_encoder_runs_it() {
+    let mut opened = 0;
+    for codec in [
+        NativeVideoCodec::H264,
+        NativeVideoCodec::Hevc,
+        NativeVideoCodec::Vp9,
+        NativeVideoCodec::Av1,
+        NativeVideoCodec::Mpeg4Part2,
+        NativeVideoCodec::ProRes,
+    ] {
+        let container = alpha2_media::Container::ALL
+            .into_iter()
+            .find(|container| container.offers_video(codec.model()))
+            .expect("a container of the codec");
+        for capability in crate::video_encoder_inventory(codec).usable {
+            for mode in [BitrateMode::Constant, BitrateMode::Variable] {
+                let path = output_path("rate-mode").with_extension(container.extensions()[0]);
+                let _ = fs::remove_file(&path);
+                let Ok(sink) = NativeVideoEncodeSink::create_with_encoder(
+                    &path,
+                    VideoEncodeConfig {
+                        width: 320,
+                        height: 240,
+                        codec,
+                        container,
+                        rate_control: VideoRateControl {
+                            bitrate: 1_000_000,
+                            mode,
+                            quantizer: None,
+                        },
+                        ..av_config(48_000).video
+                    },
+                    &capability.encoder_name,
+                ) else {
+                    continue;
+                };
+                opened += 1;
+                let name = capability.encoder_name.as_str();
+                let runs_another = match mode {
+                    BitrateMode::Constant => name == crate::OPENH264_ENCODER_NAME,
+                    BitrateMode::Variable => name.ends_with("_mf"),
+                };
+                assert_eq!(
+                    sink.selection().mode_refused.is_some(),
+                    runs_another,
+                    "{name} {mode:?}: {:?}",
+                    sink.selection()
+                );
+            }
+        }
+    }
+    assert!(opened > 0, "no encoder opened");
+}

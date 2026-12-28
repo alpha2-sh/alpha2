@@ -12,7 +12,7 @@ use alpha2_engine::{
 use alpha2_host_media::DecodePolicy;
 use alpha2_host_media::audio_stream::{AudioBackends, AudioStream};
 use alpha2_host_media::encode::{
-    AudioEncodeConfig, AudioEncoders, EncodeSink, SoundLane, VideoEncodeConfig, VideoEncoders,
+    AudioEncodeConfig, AudioEncoders, EncodeSink, VideoEncodeConfig, VideoEncoders,
 };
 use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
 use alpha2_host_media::stills::{decode_still, read_still};
@@ -26,8 +26,8 @@ use alpha2_host_pipeline::export::{
 };
 use alpha2_host_pipeline::providers::{ProviderFiles, ProviderMedia};
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, Container, DecodeError, EncodeError, EncoderRefusal,
-    OpenFailureKind, SourceId, SpeakerLayout,
+    CancelToken, Container, DecodeError, EncodeError, EncoderRefusal, OpenFailureKind, SourceId,
+    SpeakerLayout,
 };
 use alpha2_model::{MediaKind, MediaSource, Project};
 use alpha2_render::{CpuRenderer, Renderer};
@@ -35,6 +35,7 @@ use serde_json::json;
 
 use crate::error::Alpha2Error;
 use crate::export_audio;
+use crate::export_lanes::{Lanes, MixedSound, ShrinkingWindows, SoundCount};
 use crate::export_options;
 use crate::inputs::Reads;
 use crate::platform::ExportJob;
@@ -78,7 +79,7 @@ pub(crate) fn export(job: &ExportJob, media: &MediaBackends) -> Result<ExportOut
 }
 
 /// Why an attempt stopped.
-enum Failure {
+pub(crate) enum Failure {
     /// The hardware video encoder failed; the software one may succeed.
     HardwareEncoder { encoder: String, error: EncodeError },
     /// Anything else.
@@ -91,6 +92,17 @@ impl Failure {
             Self::HardwareEncoder { error, .. } => error.into(),
             Self::Other(error) => error,
         }
+    }
+
+    pub(crate) const fn is_cancel(&self) -> bool {
+        matches!(
+            self,
+            Self::Other(Alpha2Error::Aborted)
+                | Self::HardwareEncoder {
+                    error: EncodeError::Cancelled,
+                    ..
+                }
+        )
     }
 }
 
@@ -416,7 +428,7 @@ fn attempt(
     runtime.check(&snapshot)?;
     let mut texts = text_textures(&job.fonts)?;
 
-    let mut audio_sources = if reads_sound {
+    let audio_sources = if reads_sound {
         Some(audio_windows(
             &project,
             &assets,
@@ -492,58 +504,66 @@ fn attempt(
     };
     let audio_encoder_name = audio.as_ref().map(|(encoder, _)| encoder.name().to_owned());
     let audio_bitrate = audio.as_ref().map(|(encoder, _)| encoder.bitrate());
+    let lanes = Lanes::new(&job.cancel, &job.paused);
     let (mut sink, mut sound) = EncodeSink::new(
         writer(container, file)?,
         video_encoder,
         video_config,
         audio,
-        job.cancel.clone(),
+        lanes.pictures.clone(),
     );
     let mut stems = export_audio::OpenStems::open(
         stems,
         media,
         settings.sample_rate,
         target.existing,
-        &job.cancel,
+        &lanes.sound,
     )
     .map_err(encode)?;
 
-    let mut loudness_outcome = None;
-    if let Some(sources) = audio_sources.as_mut() {
-        let window = exporter
-            .audio_window(settings.sample_rate)
-            .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
-        let taps = stems.taps();
-        let mut tap_sinks = stems.sinks();
-        loudness_outcome = export_audio::mix(
-            &snapshot,
-            &ProjectAudioRequest {
-                channels: 2,
-                start_sample: window.start_sample,
-                total_frames: window.frames,
-                block_sizes: &[AUDIO_BLOCK],
-                taps: &taps,
-            },
-            loudness,
-            sources,
-            (
-                &mut Held {
-                    sound: sound.as_mut(),
-                    job,
+    let window = exporter
+        .audio_window(settings.sample_rate)
+        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
+    let count = SoundCount::new(
+        audio_sources
+            .as_ref()
+            .map_or(0, |_| u64::try_from(window.frames).unwrap_or(0)),
+        loudness.is_some(),
+    );
+    let mix = audio_sources.map(|sources| {
+        let (lanes, count, snapshot) = (&lanes, &count, &snapshot);
+        let (lane, stems) = (sound.as_mut(), &mut stems);
+        || {
+            let taps = stems.taps();
+            export_audio::mix(
+                snapshot,
+                &ProjectAudioRequest {
+                    channels: 2,
+                    start_sample: window.start_sample,
+                    total_frames: window.frames,
+                    block_sizes: &[AUDIO_BLOCK],
+                    taps: &taps,
                 },
-                &mut tap_sinks,
-            ),
-            &job.cancel,
-            |_| {
-                job.paused.wait_while_paused(&job.cancel, &job.held);
-                Ok(())
-            },
-        )
-        .map_err(|error| match error {
-            alpha2_host_pipeline::ProjectAudioError::Sink(error) => encode(error),
-            error => Failure::Other(export_audio::mix_error(error)),
-        })?;
-    }
+                loudness,
+                &mut ShrinkingWindows::new(sources, &job.budget),
+                (
+                    &mut MixedSound {
+                        lane,
+                        gate: &job.paused,
+                        count,
+                    },
+                    &mut stems.sinks(),
+                ),
+                &lanes.sound,
+                |done| {
+                    job.paused.wait(&lanes.sound);
+                    count.measured(done);
+                    Ok(())
+                },
+            )
+            .map_err(|error| Failure::Other(export_audio::mix_error(error)))
+        }
+    });
 
     let preference = crate::session::decode_preference(job.config.video_decode);
     let providers = Arc::new(ProviderMedia::new(
@@ -580,21 +600,34 @@ fn attempt(
     let mut targets = gpu_frames
         .and_then(GpuFrames::encoder_targets)
         .filter(|_| !withheld_targets());
-    let mut pictures = Pictures { job, encoded: 0 };
-    let drawn = export_video(
-        &snapshot,
-        &mut exporter,
-        (drawing.as_export(), targets.as_deref_mut()),
-        &mut texts,
-        &mut sources,
-        &mut sink,
-        (&job.budget, &job.cancel),
-        &mut pictures,
-    )
-    .map_err(|error| match error {
-        ExportError::Encode(error) => encode(error),
-        error => Failure::Other(export_error_to_alpha2(error)),
+    let mut pictures = Pictures {
+        job,
+        cancel: &lanes.pictures,
+        count: &count,
+        encoded: 0,
+        total: exporter.progress().total,
+        told: None,
+    };
+    let (drawn, loudness_outcome) = lanes.run(&count, mix, || {
+        let drawn = export_video(
+            &snapshot,
+            &mut exporter,
+            (drawing.as_export(), targets.as_deref_mut()),
+            &mut texts,
+            &mut sources,
+            &mut sink,
+            (&job.budget, &lanes.pictures),
+            &mut pictures,
+        )
+        .map_err(|error| match error {
+            ExportError::Encode(error) => encode(error),
+            error => Failure::Other(export_error_to_alpha2(error)),
+        })?;
+        sink.end_pictures().map_err(encode)?;
+        pictures.wait_for_sound(&mut sink).map_err(encode)?;
+        Ok(drawn)
     })?;
+    let loudness_outcome = loudness_outcome.flatten();
     #[cfg(test)]
     if let Drawing::Gpu(renderer, _) = &drawing {
         hooks::PASSES
@@ -721,7 +754,47 @@ fn hold(job: &ExportJob) -> Result<(), Alpha2Error> {
 
 struct Pictures<'a> {
     job: &'a ExportJob,
+    cancel: &'a CancelToken,
+    count: &'a SoundCount,
     encoded: u64,
+    total: u64,
+    told: Option<ExportProgressEvent>,
+}
+
+impl Pictures<'_> {
+    fn tell(&mut self) {
+        let event = ExportProgressEvent {
+            frames_done: self.encoded,
+            frames_total: self.total,
+            sound_done: self.count.done(),
+            sound_total: self.count.total(),
+        };
+        if self.told.as_ref() != Some(&event) {
+            self.job.progress.report(event.clone(), &self.job.cancel);
+            self.told = Some(event);
+        }
+    }
+
+    fn wait_for_sound(&mut self, sink: &mut EncodeSink) -> Result<(), EncodeError> {
+        const LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
+        loop {
+            self.wait_while_held();
+            if self.cancel.is_cancelled() {
+                return Err(EncodeError::Cancelled);
+            }
+            let ended = if sink.has_all_sound() {
+                self.count.wait_for_end(LOOK)
+            } else {
+                sink.wait_for_sound(LOOK)?;
+                false
+            };
+            self.tell();
+            if ended {
+                return Ok(());
+            }
+        }
+    }
 }
 
 impl ExportHost for Pictures<'_> {
@@ -732,50 +805,16 @@ impl ExportHost for Pictures<'_> {
     fn wait_while_held(&mut self) {
         self.job
             .paused
-            .wait_while_paused(&self.job.cancel, &self.job.held);
+            .wait_while_paused(self.cancel, &self.job.held);
     }
 
-    fn report(&mut self, done: u64, total: u64) {
+    fn report(&mut self, done: u64, _total: u64) {
         self.encoded = done;
-        self.job.progress.report(
-            ExportProgressEvent {
-                frames_done: done,
-                frames_total: total,
-            },
-            &self.job.cancel,
-        );
-    }
-}
-
-/// The sink of the audio phase, which waits while the session is paused before each block.
-struct Held<'a> {
-    sound: Option<&'a mut SoundLane>,
-    job: &'a ExportJob,
-}
-
-impl AudioBlockSink for Held<'_> {
-    fn write_audio(&mut self, block: &AudioBlock, cancel: &CancelToken) -> Result<(), EncodeError> {
-        self.job
-            .paused
-            .wait_while_paused(&self.job.cancel, &self.job.held);
-        match self.sound.as_deref_mut() {
-            Some(sound) => sound.write_audio(block, cancel),
-            None => Ok(()),
-        }
+        self.tell();
     }
 
-    fn finish_audio(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
-        match self.sound.as_deref_mut() {
-            Some(sound) => sound.finish_audio(cancel),
-            None => Ok(()),
-        }
-    }
-
-    fn abort_audio(&mut self) -> Result<(), EncodeError> {
-        match self.sound.as_deref_mut() {
-            Some(sound) => sound.abort_audio(),
-            None => Ok(()),
-        }
+    fn waiting(&mut self) {
+        self.tell();
     }
 }
 

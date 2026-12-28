@@ -1,3 +1,5 @@
+import { BARS, EDITOR_HOST, FRAME_COUNT } from "./bars.mjs";
+
 const PRESENT_HELPERS = `
 // Capture in the presenting task; the next task may find the drawing buffer cleared.
 const capture = (canvas, x, y, width = 1, height = 1) => {
@@ -339,5 +341,60 @@ const more = query.has("all")
   : {};
 report({ ok: ahead.askedAtCut.length === 0 && ahead.decodedAtCut < 30 && without.askedAtCut.length === 1 && without.decodedAtCut >= 50,
   ahead, without, ...more });
+`;
+}
+
+export function editorPreviewCapturesFinishedWork(simulations = []) {
+  const simulated = simulations.length > 0;
+  return `${BARS}${EDITOR_HOST}${FRAME_COUNT}${PRESENT_HELPERS}
+if (!(await navigator.gpu?.requestAdapter())) skip("webgpu", "no WebGPU adapter");
+${simulated ? "await presentationControl((surface) => capture(surface, 4, 4), 8, 8);" : ""}
+const renderer = ${JSON.stringify(simulated ? "gpu" : "auto")};
+const seeks = Number(new URL(location.href).searchParams.get("seeks") ?? 12);
+const hashOf = async (canvas) => {
+  const copy = new OffscreenCanvas(240, 135).getContext("2d", { willReadFrequently: true });
+  copy.drawImage(canvas, 0, 0, 240, 135);
+  const digest = await crypto.subtle.digest("SHA-256", copy.getImageData(0, 0, 240, 135).data);
+  return Array.from(new Uint8Array(digest).subarray(0, 6)).join(".");
+};
+const [counted, large] = [await mediaFile("h264-frame-count-30.mp4"), await mediaFile("h264-4k-long-gop.mp4")];
+const found = {};
+const wrong = [];
+for (const [thread, simulated] of [["worker", ${JSON.stringify(simulations)}], ["page", undefined]]) {
+  const first = [];
+  for (let turn = 0; turn < 3; turn += 1) {
+    const opened = await openEditor(counted, "count.mp4", { size: [160, 96], frames: 30, simulated, renderer });
+    await opened.seek(21);
+    first.push(numberShown(opened.canvas));
+    if (turn === 2) {
+      const shown = [];
+      for (let index = 0; index < seeks; index += 1) {
+        const frame = (index * 11 + 3) % 30;
+        await opened.seek(frame);
+        shown.push([frame, numberShown(opened.canvas)]);
+      }
+      const late = shown.filter(([frame, seen]) => frame !== seen);
+      if (late.length > 0) wrong.push(thread + ": other frames after a seek " + JSON.stringify(late));
+    }
+    await opened.close();
+  }
+  if (first.some((frame) => frame !== 21)) wrong.push(thread + ": first pictures " + first.join(" "));
+  const opened = await openEditor(large, "large.mp4", { size: [960, 540], frames: 300, simulated, renderer });
+  const visits = new Map();
+  for (let index = 0; index < seeks; index += 1) {
+    const frame = [0, 150, 1, 151, 2, 0, 1, 150, 2, 151][index % 10];
+    await opened.seek(frame);
+    visits.set(frame, (visits.get(frame) ?? new Set()).add(await hashOf(opened.canvas)));
+  }
+  const { errors } = opened;
+  await opened.close();
+  const changed = [...visits].filter(([, pictures]) => pictures.size > 1).map(([frame]) => frame);
+  const different = new Set([...visits.values()].flatMap((pictures) => [...pictures])).size;
+  if (changed.length > 0) wrong.push(thread + ": frames with more than one picture " + changed.join(" "));
+  if (different < visits.size) wrong.push(thread + ": " + visits.size + " frames gave " + different + " pictures");
+  if (errors.length > 0) wrong.push(thread + ": " + errors[0]);
+  found[thread] = { first, frames: visits.size, different };
+}
+report({ ok: wrong.length === 0, wrong, found });
 `;
 }

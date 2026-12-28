@@ -415,18 +415,20 @@ fn a_still_of_a_damaged_picture_names_the_picture() {
     bytes[samples..end].fill(0xff);
     let damaged = scratch.join("damaged.png");
     std::fs::write(&damaged, bytes).expect("write");
-    let request = still_request(
-        &titled_project(),
-        &[(150_000, &scratch.join("out.png"))],
-        &json!({"assets": {"video": corpus("h264-bt709-copy.mp4"), "still": damaged}}),
-    );
-    let error = host
-        .handle(request, &mut |_| Ok(()))
-        .expect_err("the picture cannot be decoded");
-    assert!(
-        error.message.starts_with("decoding source still "),
-        "{error:?}"
-    );
+    for _ in 0..30 {
+        let request = still_request(
+            &titled_project(),
+            &[(150_000, &scratch.join("out.png"))],
+            &json!({"assets": {"video": corpus("h264-bt709-copy.mp4"), "still": damaged}}),
+        );
+        let error = host
+            .handle(request, &mut |_| Ok(()))
+            .expect_err("the picture cannot be decoded");
+        assert!(
+            error.message.starts_with("decoding source still "),
+            "{error:?}"
+        );
+    }
 }
 
 #[cfg(feature = "extensions")]

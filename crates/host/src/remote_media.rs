@@ -95,28 +95,24 @@ impl RemoteInputs {
         self.session.counts()
     }
 
-    /// The `performance` counters of the request's remote reads.
-    pub fn performance(&self) -> [(&'static str, Value); 4] {
+    pub fn add_performance(&self, result: &mut Value) {
         let counts = self.counts();
-        [
-            ("remoteBytes", json!(counts.bytes)),
-            ("remoteRequests", json!(counts.requests)),
-            ("remoteRetries", json!(counts.retries)),
-            ("remoteReadWaitMs", json!(counts.read_wait_ms)),
-        ]
+        let performance = &mut result["performance"];
+        performance["remoteBytes"] = json!(counts.bytes);
+        performance["remoteRequests"] = json!(counts.requests);
+        performance["remoteRetries"] = json!(counts.retries);
+        performance["remoteReadWaitMs"] = json!(counts.read_wait_ms);
     }
 }
 
 /// `error` naming in `details.source` the source whose URL a remote failure names, when it named
 /// none.
-pub fn name_source(mut error: HostError, assets: &HashMap<String, MediaLocation>) -> HostError {
-    let Some(details) = error.details.as_mut() else {
-        return error;
-    };
-    if !error.code.starts_with("MEDIA_") || details.get("source").is_some() {
-        return error;
-    }
-    let Some(url) = details.get("url").and_then(Value::as_str) else {
+pub fn name_source(error: HostError, assets: &HashMap<String, MediaLocation>) -> HostError {
+    let Some(url) = error
+        .details
+        .as_ref()
+        .and_then(|details| details.get("url")?.as_str())
+    else {
         return error;
     };
     let mut named = assets
@@ -129,8 +125,18 @@ pub fn name_source(mut error: HostError, assets: &HashMap<String, MediaLocation>
         .map(|(id, _)| id.as_str())
         .collect::<Vec<_>>();
     named.sort_unstable();
-    if let Some(first) = named.first() {
-        details["source"] = json!(first);
+    match named.first() {
+        Some(first) => with_source(error, first),
+        None => error,
+    }
+}
+
+pub fn with_source(mut error: HostError, source: &str) -> HostError {
+    if error.code.starts_with("MEDIA_")
+        && let Some(details) = error.details.as_mut()
+        && details.get("source").is_none()
+    {
+        details["source"] = json!(source);
     }
     error
 }
