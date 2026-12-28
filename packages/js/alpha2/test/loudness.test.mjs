@@ -330,7 +330,11 @@ test("a normalized export meters every block, then resets, applies the gain and 
   });
   calls.length = 0;
   const finished = finishExportLoudness(engine, loudness);
-  assert.deepEqual(calls, [["output report"], ["output metering", false]]);
+  assert.deepEqual(calls, [
+    ["output report"],
+    ["output metering", false],
+    ["gain", 0],
+  ]);
   assert.deepEqual(finished, {
     ...loudness,
     output: { integratedLufs: -14.1, ...summary },
@@ -380,3 +384,94 @@ test("a block that cannot be supplied stops metering and fails the normalization
     ["metering", false],
   ]);
 });
+
+function quietEngine() {
+  const rate = 48_000;
+  const seconds = 3;
+  const range = { start: 0, end: seconds * 120_000 };
+  const engine = binding.WebEffectRegistry.createCpu(undefined);
+  engine.setAudioContinuity("continue-small-gaps");
+  engine.loadProject(
+    JSON.stringify({
+      schema_version: 1,
+      id: "quiet",
+      name: "Quiet",
+      settings: {
+        width: 16,
+        height: 16,
+        frame_rate: { num: 30, den: 1 },
+        sample_rate: rate,
+      },
+      sources: [{ id: "tone", kind: "audio", locator: "fixture://tone" }],
+      timeline: {
+        tracks: [
+          {
+            id: "track",
+            name: "Track",
+            kind: "audio",
+            clips: [
+              {
+                id: "clip",
+                source_id: "tone",
+                timeline_range: range,
+                source_range: range,
+              },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  const frames = seconds * rate;
+  const samples = Float32Array.from(
+    { length: 2 * frames },
+    (_, index) =>
+      0.01 * Math.sin((2 * Math.PI * 440 * (index % frames)) / rate),
+  );
+  engine.uploadAudioBlock("tone", 0n, rate, 2, samples, true);
+  return { engine, ticks: BigInt(range.end) };
+}
+
+function mixedPeak(engine) {
+  let peak = 0;
+  for (let start = 0; start < 96_000; start += 4_096)
+    for (const sample of engine.renderAudio(BigInt(start), 4_096, true))
+      peak = Math.max(peak, Math.abs(sample));
+  return peak;
+}
+
+for (const outcome of ["finished", "failed"])
+  test(
+    `a ${outcome} normalized export leaves the engine's mix as it was`,
+    { skip: needsWasm },
+    async () => {
+      const { engine, ticks } = quietEngine();
+      const preview = mixedPeak(engine);
+      engine.beginExport(0n, ticks, 30, 1, "h264");
+      const { audioWindow } = JSON.parse(engine.exportProgress());
+      const measured = [];
+      const loudness = await normalizeExportLoudness(
+        binding,
+        engine,
+        {
+          startSample: Number(audioWindow.startSample),
+          frames: audioWindow.frames,
+        },
+        validateLoudnessTarget({ targetLufs: -20 }),
+        async (start, frames) => {
+          engine.renderAudio(BigInt(start), frames, true);
+        },
+        undefined,
+        (samples, total) => measured.push([samples, total]),
+      );
+      assert.deepEqual(measured.at(-1), [
+        audioWindow.frames,
+        audioWindow.frames,
+      ]);
+      assert.ok(mixedPeak(engine) > 3 * preview, "the target is applied");
+      if (outcome === "finished") finishExportLoudness(engine, loudness);
+      engine.endExport();
+      const after = mixedPeak(engine);
+      assert.ok(Math.abs(after - preview) < 1e-4, `${after} from ${preview}`);
+    },
+  );

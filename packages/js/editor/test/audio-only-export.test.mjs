@@ -420,6 +420,7 @@ test(
       "setOutputLoudnessMetering true",
       ...metered,
       "setOutputLoudnessMetering false",
+      "setNormalizationGainDb 0",
       "endExport",
     ]);
     const measuring = log.progress.filter(({ phase }) => phase === "measuring");

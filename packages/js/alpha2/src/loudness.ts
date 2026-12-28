@@ -6,13 +6,13 @@
  * 2. after `beginExport`, call {@link normalizeExportLoudness}: it meters the export's audio once,
  *    plans the gain, applies it and starts metering the mix as written;
  * 3. render and encode the export's audio, then call {@link finishExportLoudness} for the
- *    export result's `loudness`.
+ *    export result's `loudness`, which also removes the gain, as `endExport` does.
  *
  * By hand: call `setLoudnessMetering(true)` on the engine and render the audio once with
  * `renderAudio`, pass `JSON.parse(engine.loudnessReport())` to {@link planLoudnessNormalization},
  * and render the export with `setNormalizationGainDb(plan.gainDb)`. The plan keeps the mix under
- * the master limiter's threshold, so the limiter does not change the planned loudness. Enabling
- * metering resets the gain to zero.
+ * the master limiter's threshold, so the limiter does not change the planned loudness. The gain
+ * stays until `setNormalizationGainDb(0)`, `endExport` or the next start of metering.
  */
 
 /** Loudness measurement. A field is `null` when nothing was measurable. */
@@ -296,7 +296,7 @@ export async function normalizeExportLoudness(
 
 /**
  * `loudness` with `output`, the mix as written since {@link normalizeExportLoudness}. Call it
- * after the export's last audio block.
+ * after the export's last audio block; it removes the normalization gain.
  */
 export function finishExportLoudness(
   engine: LoudnessExportEngine,
@@ -306,6 +306,7 @@ export function finishExportLoudness(
     engine.outputLoudnessReport(),
   ) as LoudnessReport | null;
   engine.setOutputLoudnessMetering(false);
+  engine.setNormalizationGainDb(0);
   return { ...loudness, output: output === null ? null : summary(output) };
 }
 
