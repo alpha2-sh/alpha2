@@ -1419,6 +1419,18 @@ impl ContainerReader for MatroskaReader {
         }))
     }
 
+    fn keyframe_before(&self, track: TrackId, pts: i64) -> Option<i64> {
+        let index = self.state(track).ok()?;
+        if self.tracks[index].kind != crate::TrackKind::Video {
+            return None;
+        }
+        self.cues
+            .iter()
+            .rev()
+            .map(|(_, ticks)| self.states[index].cluster_time(*ticks))
+            .find(|time| *time <= pts)
+    }
+
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
         let index = self.state(track)?;
         let next = self.next_pending(index)?.map(|pending| pending.packet);

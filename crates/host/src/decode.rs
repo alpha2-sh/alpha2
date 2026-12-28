@@ -1047,8 +1047,9 @@ pub struct ExportDecodedPosition {
 }
 
 fn goes_on(decoder: &NativeExportDecoder, position: MediaTime, requested: MediaTime) -> bool {
-    let keyframe = decoder.keyframe_before(requested);
-    route(position, requested, keyframe, decoder.refill()) == Route::DecodeOn
+    route(position, requested, decoder.refill(), || {
+        decoder.keyframe_before(requested)
+    }) == Route::DecodeOn
 }
 
 impl ExportDecodeState {

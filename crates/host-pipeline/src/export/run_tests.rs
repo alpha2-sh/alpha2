@@ -2641,6 +2641,10 @@ impl ContainerReader for Gops {
         Ok(Some(keyframe))
     }
 
+    fn keyframe_before(&self, _track: TrackId, pts: i64) -> Option<i64> {
+        Some(pts.min(i64::try_from(self.decode_order.len()).ok()? - 1) / self.gop * self.gop)
+    }
+
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
         let Some(&pts) = self.decode_order.get(self.next) else {
             return Ok(None);
@@ -2869,7 +2873,7 @@ fn the_frame_answered_after_a_cancel_is_the_frame_a_fresh_seek_answers() {
     };
     let frame_ticks = alpha2_time::TICKS_PER_SECOND / 30;
     let mut continued = 0;
-    for _ in 0..600 {
+    for _ in 0..1_000 {
         let first = MediaTime::from_ticks(
             next(u64::try_from(FRAMES).expect("count")) * frame_ticks
                 + next(u64::try_from(frame_ticks).expect("ticks")),
@@ -2887,7 +2891,7 @@ fn the_frame_answered_after_a_cancel_is_the_frame_a_fresh_seek_answers() {
         watched.take_seen();
         let then = MediaTime::from_ticks(
             first.ticks()
-                + (next(90) - 30) * frame_ticks
+                + (next(30) - 10) * frame_ticks
                 + next(u64::try_from(frame_ticks).expect("ticks")),
         );
         let frame = answered(&mut sources, then, &CancelToken::default()).expect("decodes");
@@ -2955,11 +2959,11 @@ fn frames_passed_are_offered_in_order_and_the_answer_is_unchanged() {
     };
     let watched = Watched::default();
     let mut sources = watched.sources(FRAMES, GOP, true);
-    let (answer, seeking) = answered_passing(&mut sources, frame_time(50), &CancelToken::default());
-    assert_eq!(answer, Ok(fresh(frame_time(50).ticks())));
+    let (answer, seeking) = answered_passing(&mut sources, frame_time(56), &CancelToken::default());
+    assert_eq!(answer, Ok(fresh(frame_time(56).ticks())));
     assert_eq!(
         seeking.iter().map(|(frame, _)| *frame).collect::<Vec<_>>(),
-        (30..50).collect::<Vec<_>>()
+        (30..56).collect::<Vec<_>>()
     );
     let cancel = watched.cancel_after(4);
     let (cancelled, before_cancel) = answered_passing(&mut sources, frame_time(70), &cancel);
@@ -2972,7 +2976,7 @@ fn frames_passed_are_offered_in_order_and_the_answer_is_unchanged() {
         .chain(&going_on)
         .map(|(frame, _)| *frame)
         .collect::<Vec<_>>();
-    assert_eq!(continued.first(), Some(&51), "{continued:?}");
+    assert_eq!(continued.first(), Some(&57), "{continued:?}");
     assert!(
         continued.windows(2).all(|pair| pair[1] == pair[0] + 1),
         "{continued:?}"
@@ -3145,6 +3149,43 @@ fn a_request_after_a_seek_cancelled_before_its_first_frame_decodes_on_in_its_int
     let seen = watched.take_seen();
     assert!(!seen.contains(&Seen::Flush), "{seen:?}");
     assert!(!submitted(&seen).contains(&0), "{seen:?}");
+}
+
+fn packets_of_a_clip_at(speed: i64, gop: i64) -> (i64, i64) {
+    const SHOWN: i64 = 30;
+    const READ_AHEAD: i64 = 3;
+    let watched = Watched::default();
+    let mut sources = watched.sources(speed * SHOWN, gop, false);
+    let mut enough = 0;
+    for shown in 0..SHOWN {
+        let frame = shown * speed;
+        assert_eq!(
+            answered(&mut sources, frame_time(frame), &CancelToken::default()),
+            Ok(frame)
+        );
+        enough += (frame % gop + 1).min(speed) + READ_AHEAD;
+    }
+    let packets = submitted(&watched.take_seen()).len();
+    (i64::try_from(packets).expect("packets"), enough)
+}
+
+#[test]
+fn a_sped_up_clip_decodes_from_the_keyframe_nearest_each_frame() {
+    for (speed, gop) in [
+        (4, 30),
+        (40, 1),
+        (59, 1),
+        (61, 1),
+        (40, 30),
+        (59, 30),
+        (61, 30),
+    ] {
+        let (packets, enough) = packets_of_a_clip_at(speed, gop);
+        assert!(
+            packets <= enough,
+            "{speed}x of {gop}: {packets} packets, not {enough}"
+        );
+    }
 }
 
 #[test]

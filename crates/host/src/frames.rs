@@ -1150,8 +1150,9 @@ impl NativeFrames {
             .ok_or_else(|| HostPipelineError::new("decoder disappeared"))?;
         let previous = self.decoded.remove(&cursor);
         let goes_on = |position: MediaTime| {
-            let keyframe = decoder.keyframe_before(requested);
-            route(position, requested, keyframe, decoder.refill()) == Route::DecodeOn
+            route(position, requested, decoder.refill(), || {
+                decoder.keyframe_before(requested)
+            }) == Route::DecodeOn
         };
         let mut position = if let Some(position) = previous.filter(|item| goes_on(item.requested)) {
             position

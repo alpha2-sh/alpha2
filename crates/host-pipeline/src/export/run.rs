@@ -21,11 +21,11 @@ use alpha2_time::MediaTime;
 
 use super::budget::FrameBudget;
 use super::prepare::{GpuSource, SurfaceImport, SurfaceImportError, prepare_cpu, prepare_gpu};
-use crate::cursor::{CursorReads, DecodeCursorKey, decode_cursor_key};
+use crate::cursor::{CursorReads, DecodeCursorKey, Route, decode_cursor_key, route};
 use alpha2_engine::frame_store::{FramePair, FrameStore, StoredFrame, WorkingSetOverBudget};
 use alpha2_host_media::encode::{LentBuffer, PlaneBuffer, VideoSink};
 use alpha2_host_media::video_stream::{
-    BackendImage, DecoderReport, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease,
+    BackendImage, DecoderReport, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease, VideoStream,
 };
 
 /// Steps an export may wait on the same frame, refilling between them, before it fails: a frame
@@ -1394,8 +1394,7 @@ fn fill(
     Ok(())
 }
 
-/// Opens one [`alpha2_host_media::video_stream::VideoStream`] per cursor and keeps decoding forward while
-/// requests stay within the sequential gap, seeking otherwise.
+/// Opens one [`VideoStream`] per cursor and decodes forward or seeks as [`route`] answers.
 ///
 /// A cursor its reads say is finished is closed, at most a set number of video streams stay open,
 /// and one decoded still serves every cursor of its source. A closed cursor reopens with a seek.
@@ -1454,7 +1453,7 @@ fn note_decoder(
 /// What a source decodes from: a video stream, or a still shown at every time.
 pub enum SourceStream {
     /// A video track's frames.
-    Video(Box<alpha2_host_media::video_stream::VideoStream>),
+    Video(Box<VideoStream>),
     /// One picture.
     Still(Arc<DecodedVideoFrame>),
     /// Audio alone: audio clips name the source, but it has no pictures.
@@ -1780,8 +1779,7 @@ where
         let decoded = match entry.last.take() {
             Some((previous, frame)) if time < previous && frame.facts.pts <= deadline => Ok(frame),
             Some((previous, frame))
-                if crate::cursor::decodes_on(previous, time)
-                    || (same_keyframe && previous <= time) =>
+                if (same_keyframe && previous <= time) || goes_on(stream, previous, time) =>
             {
                 decode_forward(
                     stream,
@@ -1815,17 +1813,25 @@ where
     }
 }
 
+fn goes_on(stream: &VideoStream, position: MediaTime, time: MediaTime) -> bool {
+    route(position, time, stream.refill(), || {
+        stream.keyframe_before(time)
+    }) == Route::DecodeOn
+}
+
 impl<F> StreamSources<F> {
     fn cheapest_parked(&self, source: &SourceId, time: MediaTime) -> Option<DecodeCursorKey> {
         self.streams
             .iter()
-            .filter(|((parked, ..), entry)| {
-                parked == source && entry.parked && matches!(entry.stream, SourceStream::Video(_))
+            .filter(|((parked, ..), entry)| parked == source && entry.parked)
+            .filter_map(|(key, entry)| match &entry.stream {
+                SourceStream::Video(stream) => Some((key, entry, stream)),
+                _ => None,
             })
-            .map(|(key, entry)| {
+            .map(|(key, entry, stream)| {
                 let stopped = entry.last.as_ref().map(|(stopped, _)| *stopped);
                 let route = match stopped {
-                    Some(stopped) if crate::cursor::decodes_on(stopped, time) => 2,
+                    Some(stopped) if goes_on(stream, stopped, time) => 2,
                     Some(stopped) if stopped <= time => 1,
                     _ => 0,
                 };
@@ -2012,10 +2018,7 @@ struct Stopped {
 }
 
 impl Stopped {
-    fn seeking(
-        stream: &mut alpha2_host_media::video_stream::VideoStream,
-        error: DecodeError,
-    ) -> Self {
+    fn seeking(stream: &mut VideoStream, error: DecodeError) -> Self {
         Self {
             error: Box::new(error),
             reached: stream.take_passed(),
@@ -2028,7 +2031,7 @@ impl Stopped {
 /// last answered, still shown when no later frame is due. That holds for a `previous` later than
 /// `time` too: a seek before the stream's first frame answers that frame, shown until it is due.
 fn decode_forward(
-    stream: &mut alpha2_host_media::video_stream::VideoStream,
+    stream: &mut VideoStream,
     time: MediaTime,
     (previous, unanswered, following): (Option<StreamFrame>, bool, &mut Option<StreamFrame>),
     cancel: &CancelToken,

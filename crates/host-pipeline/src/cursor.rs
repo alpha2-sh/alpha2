@@ -75,21 +75,25 @@ pub enum Route {
     Seek,
 }
 
-/// The route from `position`, the time a decoder shows, to `target`. `keyframe` is the last keyframe
-/// at or before `target` the container names, and `refill` the span of the frames a seek costs until
-/// the decoder gives its first one again. Without a keyframe after `position` it is [`decodes_on`]'s
-/// answer.
+/// The route from `position`, the time a decoder shows, to `target`. `refill` is the span of the
+/// frames a seek costs until the decoder gives its first one again. `keyframe` answers the last
+/// keyframe at or before `target` the container names, and is asked only where it can matter.
+/// Without one after `position` it is [`decodes_on`]'s answer.
 #[must_use]
 pub fn route(
     position: MediaTime,
     target: MediaTime,
-    keyframe: Option<MediaTime>,
     refill: MediaTime,
+    keyframe: impl FnOnce() -> Option<MediaTime>,
 ) -> Route {
-    let on = match keyframe {
-        Some(keyframe) if (position..=target).contains(&keyframe) && keyframe > position => {
-            keyframe.ticks() - position.ticks() <= refill.ticks()
-        }
+    let gap = target.ticks().saturating_sub(position.ticks());
+    let ahead = if gap > refill.ticks() {
+        keyframe().map(|keyframe| keyframe.ticks().saturating_sub(position.ticks()))
+    } else {
+        None
+    };
+    let on = match ahead {
+        Some(ahead) if (1..=gap).contains(&ahead) => ahead <= refill.ticks(),
         _ => decodes_on(position, target),
     };
     if on { Route::DecodeOn } else { Route::Seek }
@@ -276,12 +280,9 @@ mod tests {
             (gap + 101, Some(100), Route::DecodeOn),
         ] {
             let ticks = MediaTime::from_ticks;
-            let route = route(
-                MediaTime::ZERO,
-                ticks(target),
-                keyframe.map(ticks),
-                ticks(100),
-            );
+            let route = route(MediaTime::ZERO, ticks(target), ticks(100), || {
+                keyframe.map(ticks)
+            });
             assert_eq!(route, expected, "{target} over {keyframe:?}");
         }
     }

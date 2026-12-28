@@ -415,6 +415,8 @@ impl ReorderBuffer {
 /// before its decode fails.
 const MAX_SESSION_REOPENS: u32 = 3;
 
+const SESSION_READ_AHEAD: usize = 4;
+
 /// Where a session's input stands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Input {
@@ -808,6 +810,27 @@ impl VideoStream {
     #[must_use]
     pub const fn presentation_slack(&self) -> MediaTime {
         self.slack
+    }
+
+    /// The last keyframe shown at or before `time` that the file's index names.
+    #[must_use]
+    pub fn keyframe_before(&self, time: MediaTime) -> Option<MediaTime> {
+        let pts = self.track_units_floor(time);
+        let keyframe = self.reader.keyframe_before(self.track.id, pts)?;
+        Some(to_media_time(keyframe, self.track.timescale))
+    }
+
+    /// The span of the frames a seek costs until the session gives its first one, at 30 frames a
+    /// second where the file states no rate.
+    #[must_use]
+    pub fn refill(&self) -> MediaTime {
+        let depth = reorder_depth(self.backend.as_ref(), &self.track).unwrap_or(1);
+        let frames = i64::try_from(SESSION_READ_AHEAD + depth).unwrap_or(i64::MAX);
+        let rate = self.track.video.as_ref().and_then(|video| video.frame_rate);
+        rate.map_or_else(
+            || MediaTime::from_ticks(frames.saturating_mul(TICKS_PER_SECOND / 30)),
+            |rate| rate.frame_start(frames).unwrap_or(MediaTime::ZERO),
+        )
     }
 
     /// Whether the session open now runs on hardware.
