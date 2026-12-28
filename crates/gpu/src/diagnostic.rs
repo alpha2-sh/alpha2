@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// What class of error the driver reported.
 ///
@@ -298,13 +297,19 @@ pub type GpuDiagnosticHandler = Arc<dyn Fn(GpuDiagnostic) + Send + Sync + 'stati
 /// Callbacks the device owns can hold it. In a browser it stays unset, since the page watches the
 /// device there.
 #[derive(Clone, Debug, Default)]
-pub struct LossFlag(Arc<AtomicBool>);
+pub struct LossFlag(Arc<OnceLock<web_time::Instant>>);
 
 impl LossFlag {
     /// Whether the device reported its loss.
     #[must_use]
     pub fn is_lost(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.get().is_some()
+    }
+
+    /// When the device first reported its loss.
+    #[must_use]
+    pub fn lost_at(&self) -> Option<web_time::Instant> {
+        self.0.get().copied()
     }
 }
 
@@ -350,7 +355,7 @@ impl DiagnosticHook {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn emit(&self, diagnostic: GpuDiagnostic) {
         if matches!(diagnostic, GpuDiagnostic::DeviceLost { .. }) {
-            self.lost.0.store(true, Ordering::Release);
+            self.lost.0.get_or_init(web_time::Instant::now);
         }
         let handler = self
             .handler
