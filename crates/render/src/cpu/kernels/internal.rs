@@ -539,11 +539,18 @@ impl SplineTaps {
     }
 }
 
-/// glow-threshold.wgsl: the glowing part of each pixel, opaque; transparent pixels become
-/// opaque black.
+/// glow-threshold.wgsl: the glowing part of each pixel.
 struct GlowThreshold;
 
 impl CpuKernel for GlowThreshold {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let black_glows = context.float("threshold") < context.float("knee") * 0.5;
+        if black_glows {
+            return PixelBox::whole(context.size);
+        }
+        context.source_a.bounds()
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let threshold = context.float("threshold");
         let knee = context.float("knee");
@@ -551,7 +558,7 @@ impl CpuKernel for GlowThreshold {
         if hard {
             return effect_row(context, y, x0, out, |_, _, src| {
                 let rgb = straight(src, 0.0001).map(|value| (value - threshold).max(0.0));
-                [rgb[0], rgb[1], rgb[2], 1.0]
+                [rgb[0], rgb[1], rgb[2], 0.0]
             });
         }
         let start = threshold - knee * 0.5;
@@ -560,7 +567,7 @@ impl CpuKernel for GlowThreshold {
                 let ramp = (value - start).clamp(0.0, knee);
                 (ramp * ramp / (2.0 * knee)).max(value - threshold)
             });
-            [rgb[0], rgb[1], rgb[2], 1.0]
+            [rgb[0], rgb[1], rgb[2], 0.0]
         });
     }
 }

@@ -252,6 +252,41 @@ const SMALL_LAYERS: [PixelBox; 2] = [
     },
 ];
 
+#[test]
+fn a_glow_on_a_small_layer_stays_near_it() {
+    let size = RenderSize::new(320, 180).expect("size");
+    let bounds = SMALL_LAYERS[0];
+    let small = layer(size, bounds, &mut Random(5));
+    let renderer = renderer();
+    let sources = [&small.boxed, &small.boxed];
+    for name in ["glow", "glint"] {
+        let definition = crate::builtin_effect_definitions()
+            .into_iter()
+            .find(|definition| definition.id == format!("alpha2.effect.{name}"))
+            .expect("a built-in");
+        let draw = |sources| drawn(&renderer, size, &definition, sources, &Vec::new(), 0.5);
+        let padded = draw([&small.padded, &small.padded]);
+        assert!(
+            draw(sources).stored_bits() == padded.stored_bits(),
+            "{name}"
+        );
+    }
+    let mut graph = RenderGraph::new(size);
+    let source = graph.add_source(SourceView::cpu(&small.boxed));
+    let threshold = EffectId::from_static(crate::builtins::GLOW_THRESHOLD_ID, 1);
+    let bright = graph
+        .add_effect(
+            threshold,
+            source,
+            params(&Vec::new()),
+            EffectRuntime::default(),
+        )
+        .expect("node");
+    graph.set_output(bright).expect("output");
+    let bright = renderer.execute_graph(&graph).expect("draws");
+    assert_eq!(bright.bounds(), bounds);
+}
+
 const REPEATING_OR_UNROLLING_EFFECTS: [&str; 3] = [
     "alpha2.effect.kaleidoscope",
     "alpha2.effect.offset",
