@@ -1343,6 +1343,106 @@ report({ ok: wrong.length === 0, wrong, ...rows });
 `;
 }
 
+export function editorEditWhilePlaying(threaded) {
+  return `${prelude}${workerPreview}
+const editor = createEditor();
+/** @type {string[]} */
+const reported = [];
+const bridge = createBrowserBridge({
+  editor, audio: false,
+  runtimeAssets: ${threaded} ? { ...runtimeAssets, workerFactory: recordedWorker } : runtimeAssets,
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+});
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+const id = await importVideo(bridge, await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
+const title = (/** @type {string} */ content) => ({
+  type: "asset.put",
+  asset: { id: "title", kind: "text", name: "Title", contentRevision: 0, authoring: { text: { content, fontSize: 96 } } },
+  source: { id: "title", kind: "image", locator: "browser://title" },
+});
+const clip = (/** @type {string} */ name, /** @type {string} */ source, /** @type {number} */ length) => ({
+  id: name, source_id: source, timeline_range: { start: 0, end: length }, source_range: { start: 0, end: length },
+});
+const track = (/** @type {string} */ name, /** @type {any} */ placed) => ({
+  type: "track.add", track: { id: name, kind: "video", name, clips: [placed] },
+});
+const LONG = 60 * 120000;
+const dispatch = (/** @type {any[]} */ ...commands) => {
+  const done = editor.dispatch({ type: "transaction", commands });
+  if (done.ok === false) throw done.error;
+};
+dispatch(
+  { type: "asset.put", asset: { id: "ground", kind: "generated", name: "Ground", contentRevision: 0 },
+    source: { id: "ground", kind: "generated", generator: { type: "fill",
+      paint: { type: "solid", color: { red: 0.1, green: 0.1, blue: 0.2, alpha: 1 } } } } },
+  track("v0", clip("g", "ground", LONG)), track("v1", clip("c", id, 240000)),
+  title("Title"), track("v2", clip("t", "title", LONG)),
+);
+const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let stopped = 0;
+await bridge.seek(0);
+for (let key = 1; key <= 10; key += 1) {
+  if (!bridge.playing) await bridge.play();
+  await sleep(150);
+  dispatch(title("Title " + "x".repeat(key)));
+  await sleep(200);
+  if (!bridge.playing) stopped += 1;
+}
+const typing = reported.splice(0);
+bridge.pause();
+await bridge.seek(0);
+await bridge.play();
+await sleep(150);
+dispatch({ type: "track.remove", id: "v1" }, { type: "asset.remove", id });
+await sleep(300);
+const playsOnAfterDelete = bridge.playing;
+const deleting = reported.splice(0);
+const backend = bridge.previewBackend;
+await bridge.dispose();
+report({
+  ok: stopped === 0 && typing.length === 0 && playsOnAfterDelete && deleting.length === 0,
+  backend, keys: 10, stopped, typing, playsOnAfterDelete, deleting,
+});
+`;
+}
+
+export function editorExpiredUrlMainRenderer() {
+  return `${prelude}${heldClip}
+const url = await heldClip();
+const editor = createEditor();
+/** @type {string[]} */
+const reported = [];
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false,
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message) });
+await bridge.bindPreview(document.createElement("canvas"));
+const { assetIds: [id] } = await bridge.importFiles([{ url, name: "clip.mp4" }], { thumbnail: false });
+place(editor, id);
+await fetch(url + "?fail=1000000&status=403", { method: "POST" });
+const seeks = [];
+const issues = [];
+for (const tick of [0, 40000, 80000]) {
+  seeks.push(await bridge.seek(tick).then(String, (/** @type {any} */ error) => String(error?.code)));
+  issues.push(bridge.previewIssue);
+}
+await bridge.seek(0);
+await bridge.play();
+await new Promise((resolve) => setTimeout(resolve, 500));
+const playing = bridge.playing;
+bridge.pause();
+await fetch(url + "?fail=0", { method: "POST" });
+const after = await bridge.seek(40000);
+const { previewBackend, previewIssue } = bridge;
+await bridge.dispose();
+report({
+  ok: seeks.filter((seek) => seek !== "false").concat(reported).length === 1 && issues.every((issue) => issue !== null)
+    && playing && after && previewIssue === null,
+  seeks, issues, playing, after, previewBackend, previewIssue, reported,
+});
+`;
+}
+
 const countedChunks = `
 let chunks = 0;
 let decoders = 0;

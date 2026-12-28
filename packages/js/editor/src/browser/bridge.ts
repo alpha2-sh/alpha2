@@ -91,6 +91,7 @@ import {
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
 import type { SoundShape } from "./runtime/fingerprint.js";
+import { classifyDrawError, isGpuLoss } from "./runtime/draw-errors.js";
 import { engineLoader } from "./runtime/media-end.js";
 import {
   DEFAULT_RANGE_CACHE_BYTES,
@@ -1265,7 +1266,9 @@ export function createBrowserBridge(
     }
     return descriptor?.missing ? null : original;
   }
-  const library = { get: (id: string) => previewMedia(editor.draft, id) };
+  const library = {
+    get: (id: string) => loadedAssets.get(id) ?? previewMedia(editor.draft, id),
+  };
   const key = (id: string, revision: number): string =>
     JSON.stringify([id, revision]);
   /** Font families a text style draws with: imported fonts by their registered family. */
@@ -1723,15 +1726,21 @@ export function createBrowserBridge(
           ),
       );
       await sources?.release(unchanged);
+      const shownAssets = loadedAssets;
       loadedAssets = reads;
-      loadedSelection = selectionKey;
-      if (!sameList(loadedFonts, allFonts)) {
-        const refused = engine.setCaptionFonts(allFonts);
-        loadedFonts = allFonts;
-        // Reported only when the list changes.
-        reportRefusedFonts(refused, "preview");
+      try {
+        loadedSelection = selectionKey;
+        if (!sameList(loadedFonts, allFonts)) {
+          const refused = engine.setCaptionFonts(allFonts);
+          loadedFonts = allFonts;
+          // Reported only when the list changes.
+          reportRefusedFonts(refused, "preview");
+        }
+        engine.loadProject(compiled.project);
+      } catch (error) {
+        loadedAssets = shownAssets;
+        throw error;
       }
-      engine.loadProject(compiled.project);
       audioKey =
         live &&
         supplier &&
@@ -2088,23 +2097,19 @@ export function createBrowserBridge(
       setPreviewIssue(degradedShown.length > 0 ? DEGRADED_PREVIEW_ISSUE : null);
       return rendered;
     } catch (error) {
-      if (errorCodeOf(error) === "INCOMPLETE_COMPOSITION") {
+      const deviceLost = engine?.deviceLost === true;
+      const failed = classifyDrawError(error, { worker: false, deviceLost });
+      if (failed === "composition") {
         setPreviewIssue(errorMessageOf(error));
         return false;
       }
-      // A source the preview cannot draw fails every frame it is in; report it once with its own
-      // code and keep the frame up.
-      if (isSourceError(error)) {
+      if (failed === "source") {
         const issue = errorMessageOf(error);
         if (issue === previewIssue) return false;
         setPreviewIssue(issue);
         throw error;
       }
-      const code = errorCodeOf(error);
-      const lost =
-        code === "GPU_DEVICE_LOST" ||
-        code === "GPU_DEVICE_HUNG" ||
-        engine?.deviceLost === true;
+      const lost = failed === "gpu" && (deviceLost || isGpuLoss(error));
       if (recovered || !lost || !boundCanvas || disposed) throw error;
       // The worker's report travels with its error; the main renderer reads its own.
       const report =
@@ -2207,11 +2212,12 @@ export function createBrowserBridge(
         showBitmap(result.bitmap);
         return result.rendered;
       } catch (error) {
-        // Give up the worker only for its own faults; source errors would hit the main renderer
-        // too. GPU loss goes to the recovery ladder, and a worker that loses it again on the
-        // recovered frame is let go.
-        if (!isWorkerFault(error) || (isGpuLoss(error) && !recovered))
-          throw error;
+        const failed = classifyDrawError(error, { worker: true });
+        const givenUp =
+          failed === "worker" ||
+          failed === "engine" ||
+          (recovered && isGpuLoss(error));
+        if (!givenUp) throw error;
         // The main renderer has the same project loaded and draws this frame instead.
         await abandonWorker(error);
       }
@@ -2269,36 +2275,6 @@ export function createBrowserBridge(
     void workerPreview
       ?.setTracing({ passTiming, traceUploads })
       .catch(() => {});
-  }
-  /**
-   * Whether a preview worker draw `error` is the worker's fault: fatal (wasm trap, lost or hung
-   * GPU), a codec its decoder refused (falls back to the main thread's media elements), or uncoded.
-   * A source's own coded error is not.
-   */
-  function isWorkerFault(error: unknown): boolean {
-    const code = errorCodeOf(error);
-    return (
-      errorFatalOf(error) === true ||
-      typeof code !== "string" ||
-      code === "worker_error" ||
-      code === "unsupported_codec" ||
-      code === "GPU_DEVICE_LOST" ||
-      code === "GPU_DEVICE_HUNG"
-    );
-  }
-  /** Whether `error` says the GPU was lost or hung on its work. */
-  function isGpuLoss(error: unknown): boolean {
-    const code = errorCodeOf(error);
-    return code === "GPU_DEVICE_LOST" || code === "GPU_DEVICE_HUNG";
-  }
-  /** Whether `error` is a source's coded error, which a redraw would hit again. */
-  function isSourceError(error: unknown): boolean {
-    const code = errorCodeOf(error);
-    return (
-      !isWorkerFault(error) &&
-      code !== "INCOMPLETE_COMPOSITION" &&
-      !String(code).startsWith("GPU_")
-    );
   }
   /**
    * Gives up the preview worker after `error` (failed start, load or draw). Until the next binding
@@ -4335,7 +4311,7 @@ export function createBrowserBridge(
       for (const font of [
         ...Object.values(editor.document.assets)
           .filter((a) => a.kind === "font")
-          .map((a) => library.get(a.id))
+          .map((a) => previewMedia(editor.draft, a.id))
           .filter((item): item is BridgeRuntime & { bytes: Uint8Array } =>
             Boolean(item?.bytes),
           ),
@@ -4980,7 +4956,7 @@ export function createBrowserBridge(
     getAsset: (id) =>
       (preferredPreviewMedia === "proxies" &&
         sourceView(editor.draft, id, originalOf(editor.draft, id))) ||
-      library.get(id),
+      previewMedia(editor.draft, id),
   };
 }
 
@@ -5027,12 +5003,6 @@ function errorNameOf(error: unknown): string | undefined {
     return undefined;
   const name = (error as { name?: unknown }).name;
   return typeof name === "string" ? name : undefined;
-}
-
-function errorFatalOf(error: unknown): boolean {
-  if (typeof error !== "object" || error === null || !("fatal" in error))
-    return false;
-  return (error as { fatal?: unknown }).fatal === true;
 }
 
 function lossReportOf(error: unknown): GpuLossReport | undefined {

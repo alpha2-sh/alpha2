@@ -181,7 +181,9 @@ async function askRange(file, first, last, signal) {
   ) {
     await response.body?.cancel().catch(() => {});
     const reason =
-      `bytes ${first}-${last} were answered with ${response.status} ${contentRange}`.trim();
+      response.status === 206
+        ? `its server answered a request for bytes ${first}-${last} with ${contentRange || "no Content-Range"}`
+        : `its server answered with status ${response.status}`;
     throw RETRIED_STATUSES.has(response.status)
       ? new LostAnswer(reason, retryAfterMs(response))
       : readFailure(url, reason);
@@ -227,14 +229,11 @@ async function* rangeBytes(file, first, last, signal, waits = RETRY_WAITS_MS) {
       const body = response.body.getReader();
       while (next <= last) {
         const { done, value } = await answered(body.read());
-        if (done)
-          throw new LostAnswer(
-            `the answer ended ${last + 1 - next} bytes before byte ${last}`,
-          );
+        if (done) throw new LostAnswer("its server ended an answer early");
         if (value.length > last + 1 - next)
           throw readFailure(
             file.url,
-            `more bytes came than the ${last + 1 - next} asked for`,
+            "its server sent more bytes than it was asked for",
           );
         next += value.length;
         yield value;
