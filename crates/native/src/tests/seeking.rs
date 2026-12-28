@@ -539,3 +539,35 @@ fn a_packet_read_slower_than_the_work_limit_still_gives_its_frame() {
         next.err()
     );
 }
+
+#[test]
+fn a_join_the_probe_read_past_is_still_seen() {
+    let name = "h264-two-parts-tiny.mp4";
+    let cancel = CancelToken::default();
+    let mut linear = NativeDecoder::open(corpus(name)).expect(name);
+    let mut expected = Vec::new();
+    while let DecodeEvent::Video(frame) = linear.decode_next(&cancel).expect(name) {
+        expected.push(frame);
+    }
+    assert_eq!(expected.len(), 200);
+    for first in [150, 50] {
+        let mut decoder = NativeDecoder::open(corpus(name)).expect(name);
+        for index in [first, 150, 50] {
+            let sought = decoder
+                .seek(
+                    DecodeRequest {
+                        source: alpha2_media::SourceId::new("joined").expect("source ID"),
+                        time: expected[index].pts,
+                        kind: alpha2_media::DecodeRequestKind::Seek,
+                        generation: 0,
+                    },
+                    &cancel,
+                )
+                .unwrap_or_else(|error| panic!("frame {index} after {first}: {error}"));
+            assert!(
+                sought.event == DecodeEvent::Video(expected[index].clone()),
+                "frame {index} after {first}"
+            );
+        }
+    }
+}

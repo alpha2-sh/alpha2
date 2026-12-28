@@ -694,4 +694,38 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
     -metadata title=Tone audio-mp3-mpeg2-id3v1.mp3
   "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=8000:duration=0.5 -c:a libmp3lame \
     -b:a 16k -flags:a +bitexact -id3v2_version 0 audio-mp3-mpeg25-info.mp3
+
+  part() {
+    local target="$1" source="$2" format="$3"
+    shift 3
+    "${ENCODE[@]}" -f lavfi -i "$source" -vf "format=$format" -an "$@" -fflags +bitexact \
+      -flags:v +bitexact -video_track_timescale 15360 "$target"
+  }
+  HIGH=(-c:v libx264 -profile:v high -crf 24 -bf 0 -threads 1
+    -x264-params "cabac=1:8x8dct=1:ref=3:keyint=30:scenecut=0")
+  BASELINE=(-c:v libx264 -profile:v baseline -crf 24 -threads 1
+    -x264-params "keyint=30:scenecut=0:ref=1")
+  HEVC=(-c:v libx265 -crf 28 -tag:v hvc1 -x265-params)
+  X265="log-level=none:info=0:pools=none:frame-threads=1:bframes=0:keyint=30:min-keyint=30"
+  X265+=":scenecut=0:open-gop=0"
+  part h264-two-parts-first.mp4 testsrc2=size=320x192:rate=30:duration=1 yuv420p "${HIGH[@]}"
+  part h264-two-parts-second.mp4 testsrc=size=320x192:rate=30:duration=1 yuv420p "${BASELINE[@]}"
+  part hevc-two-parts-first.mp4 testsrc2=size=320x192:rate=30:duration=1 yuv420p "${HEVC[@]}" \
+    "$X265:ctu=32:sao=1:ref=3"
+  part hevc-two-parts-second.mp4 testsrc=size=320x192:rate=30:duration=1 yuv420p "${HEVC[@]}" \
+    "$X265:ctu=16:min-cu-size=8:sao=0:ref=1:amp=0:strong-intra-smoothing=0:tskip=1:signhide=0:weightp=0"
+  for codec in h264 hevc; do
+    python3 "$here/join-mp4.py" "$codec-two-parts-first.mp4" "$codec-two-parts-second.mp4" \
+      "$codec-two-parts.mp4"
+  done
+  printf "file '%s'\n" h264-two-parts-first.mp4 h264-two-parts-second.mp4 >.two-parts.txt
+  "${FFMPEG[@]}" -f concat -i .two-parts.txt -c copy -fflags +bitexact -video_track_timescale 15360 \
+    h264-two-parts-in-band.mp4
+  part .ten-bit.mp4 testsrc=size=320x192:rate=30:duration=1 yuv420p10le -c:v libx264 \
+    -profile:v high10 -crf 24 -bf 0 -threads 1 -x264-params "keyint=30:scenecut=0:ref=1"
+  python3 "$here/join-mp4.py" h264-two-parts-first.mp4 .ten-bit.mp4 h264-two-parts-ten-bit.mp4
+  part .tiny-first.mp4 testsrc2=size=64x48:rate=30:duration=3.32 yuv420p "${HIGH[@]}"
+  part .tiny-second.mp4 testsrc=size=64x48:rate=30:duration=3.32 yuv420p "${BASELINE[@]}"
+  python3 "$here/join-mp4.py" .tiny-first.mp4 .tiny-second.mp4 h264-two-parts-tiny.mp4
+  rm -f .two-parts.txt .ten-bit.mp4 .tiny-first.mp4 .tiny-second.mp4
 fi

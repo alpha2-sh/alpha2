@@ -68,12 +68,14 @@ fn cut_state(sessions: usize) -> ExportDecodeState {
         ("video-source".to_owned(), corpus("h264-bt709-copy.mp4")),
         ("other".to_owned(), corpus("h264-long-gop.mp4")),
         ("third".to_owned(), corpus("h264-long-gop.mp4")),
+        ("joined".to_owned(), corpus("h264-two-parts.mp4")),
+        ("ten-bit".to_owned(), corpus("h264-two-parts-ten-bit.mp4")),
     ]);
     let locations = crate::tests::locations(&assets);
     let mut state =
         ExportDecodeState::new_with_limits(&project, &locations, 1, sessions, 128 << 20)
             .expect("decode state");
-    for added in ["other", "third"] {
+    for added in ["other", "third", "joined", "ten-bit"] {
         let source = SourceId::new(added).expect("source ID");
         state.paths.insert(source.clone(), locations[added].clone());
         state.kinds.insert(source, MediaKind::Video);
@@ -328,6 +330,42 @@ mod hardware {
                 decoded.hardware_pictures
             );
         }
+    }
+
+    #[test]
+    fn a_joined_file_decodes_in_hardware_over_the_join() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        let cuts = [cut("a", "joined", 0, 60, 0), cut("b", "joined", 60, 15, 45)];
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        assert_only_forward_cuts_decode_in_hardware(&state, &cuts, &decoded);
+    }
+
+    #[test]
+    fn a_later_part_the_device_does_not_decode_goes_on_in_software() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        let cuts = [cut("a", "ten-bit", 0, 60, 0)];
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        let hardware = decoded.hardware_pictures.get("a").copied().unwrap_or(0);
+        if hardware == 60 {
+            eprintln!("this device decodes 10-bit H.264");
+            return;
+        }
+        assert!((29..=30).contains(&hardware), "{hardware}");
+        assert_eq!(
+            state.hardware_fallbacks.entries().collect::<Vec<_>>(),
+            [("decoderOpenFailed", 1)]
+        );
+        let software = decode_cuts(&mut cut_state(8), &cuts, true);
+        let differ = (30..60)
+            .filter(|&frame| decoded.pictures[frame] != software.pictures[frame])
+            .count();
+        assert_eq!(differ, 0);
     }
 
     #[test]

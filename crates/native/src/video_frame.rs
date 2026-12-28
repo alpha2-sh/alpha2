@@ -963,8 +963,11 @@ impl NativeExportDecoder {
                 )))
             }
             Err(DecodeError::Unsupported(message)) => {
-                self.hardware_failure
-                    .get_or_insert(HardwareDecodeFallback::UnsupportedSurfaceFormat);
+                let reason = self
+                    .decoder()
+                    .entry_refusal
+                    .unwrap_or(HardwareDecodeFallback::UnsupportedSurfaceFormat);
+                self.hardware_failure.get_or_insert(reason);
                 Err(DecodeError::Unsupported(message))
             }
             Err(error) => Err(error),

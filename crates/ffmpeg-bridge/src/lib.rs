@@ -27,9 +27,9 @@ pub use codec::{
     EncoderContext, SampleProfile, VideoStreamDescription, bitstream_filter_list,
     check_hardware_interop, codec_parameters_extradata, hardware_device_type_name,
     hardware_interop_refusal, muxer_accepts_codec, open_codec_context, packet_block_addition,
-    packet_bytes, packet_from_bytes, packet_has_side_data, pixel_format_name,
-    runtime_configuration, runtime_version, sample_profile, set_frame_color,
-    set_output_stream_extradata, set_packet_side_data, set_stream_codec_tag,
+    packet_bytes, packet_from_bytes, packet_has_side_data, packet_side_data, pixel_format_name,
+    runtime_configuration, runtime_version, sample_profile, set_codec_parameters_extradata,
+    set_frame_color, set_output_stream_extradata, set_packet_side_data, set_stream_codec_tag,
     set_stream_display_matrix, shrink_packet_to, take_packet_side_data, video_codec_parameters,
     vp9_frame_is_keyframe,
 };
