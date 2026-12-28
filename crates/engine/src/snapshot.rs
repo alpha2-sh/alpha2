@@ -2,7 +2,7 @@ use alpha2_eval::{
     ActiveIndex, AudioSpan, AudioSpanDesc, AudioSpanScratch, EvalError, FrameDesc, FrameNeed,
     evaluate, evaluate_audio, evaluate_audio_in, frame_needs,
 };
-use alpha2_model::Project;
+use alpha2_model::{Project, ValidProject};
 use alpha2_time::{MediaTime, TimeRange};
 
 /// The next [`EngineProject::generation`].
@@ -11,7 +11,7 @@ static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// An immutable project snapshot and its reusable evaluation index.
 #[derive(Clone, Debug)]
 pub struct EngineProject {
-    project: Project,
+    project: ValidProject,
     index: ActiveIndex,
     generation: u64,
     /// [`Project::draws_text`], read once.
@@ -24,7 +24,15 @@ impl EngineProject {
     /// # Errors
     /// Returns an evaluation error when the project is structurally invalid.
     pub fn new(project: Project) -> Result<Self, EvalError> {
-        let index = ActiveIndex::build(&project)?;
+        Self::of_valid(project.try_into().map_err(EvalError::InvalidProject)?)
+    }
+
+    /// Builds the active interval index of a validated project.
+    ///
+    /// # Errors
+    /// As [`ActiveIndex::of_valid`].
+    pub fn of_valid(project: ValidProject) -> Result<Self, EvalError> {
+        let index = ActiveIndex::of_valid(&project)?;
         Ok(Self {
             draws_text: project.draws_text(),
             project,
@@ -165,6 +173,12 @@ impl EngineProject {
     #[must_use]
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// The index the snapshot evaluates its project with.
+    #[must_use]
+    pub const fn index(&self) -> &ActiveIndex {
+        &self.index
     }
 
     /// What the project's timeline-time values read their data bindings through.

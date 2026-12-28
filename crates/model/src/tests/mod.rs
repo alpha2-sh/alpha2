@@ -7,6 +7,10 @@ use crate::{
 };
 use alpha2_media::SourceId;
 
+thread_local! {
+    pub(crate) static VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 mod adjustments;
 mod audio_projects;
 mod bounds;

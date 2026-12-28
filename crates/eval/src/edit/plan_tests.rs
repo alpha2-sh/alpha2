@@ -117,7 +117,7 @@ fn a_loop_cut_whose_next_pass_starts_inside_a_transition_is_skipped_or_refused()
     )
     .expect("split");
     assert_eq!(skipped(&report), [("lp", 45, SkipReason::InTransition)]);
-    assert_eq!(edited, project);
+    assert_eq!(*edited, project);
     let (_, report) = apply(
         &project,
         &request(&split(&[40], &json!({ "clips": ["lp"] }))),
@@ -176,7 +176,7 @@ fn a_loop_split_whose_next_pass_starts_inside_the_fade_out_is_skipped() {
         assert_eq!(fade_gains(&edited, 0..70), fade_gains(&project, 0..70));
         let (edited, report) = split_at(45);
         assert_eq!(skipped(&report), [("lp", 45, SkipReason::InFade)]);
-        assert_eq!(edited, project);
+        assert_eq!(*edited, project);
     }
 }
 

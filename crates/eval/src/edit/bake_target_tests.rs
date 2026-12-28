@@ -41,7 +41,7 @@ fn every_target() -> Vec<Value> {
 
 fn bake(project: &Project, targets: &[Value]) -> Result<Project, EditError> {
     let request = serde_json::from_value(json!({ "op": "bake", "targets": targets }));
-    apply(project, &request.expect("request")).map(|(edited, _)| edited)
+    apply(project, &request.expect("request")).map(|(edited, _)| edited.into_project())
 }
 
 type Shown = Vec<(String, f32)>;

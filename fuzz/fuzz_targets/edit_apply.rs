@@ -22,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
             let text = serde_json::to_string(&edited).expect("an edited project serializes");
             let reloaded =
                 alpha2_model::Project::from_json(&text).expect("an edited project reloads");
-            assert_eq!(reloaded, edited);
+            assert_eq!(reloaded, *edited);
             assert_eq!(apply(&project, &request).ok(), Some((edited, report)));
         }
         Err(EditError::InvalidResult(error)) => {

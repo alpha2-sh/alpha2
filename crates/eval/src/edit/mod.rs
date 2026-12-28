@@ -37,7 +37,7 @@ use crate::curves;
 use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, Clip, ClipId, ClipReference, DataAnchor, DataValues, Interpolation, Keyframe,
-    Project, TimelineOwner, Track,
+    Project, TimelineOwner, Track, ValidProject,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use removal::Removal;
@@ -49,7 +49,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// [`EditError`] for a request that names something the project lacks or does not fit the
 /// operation, [`EditError::ResultTooLarge`] if the result passes a limit of the document, and
 /// [`EditError::InvalidResult`] if it fails validation otherwise.
-pub fn apply(project: &Project, request: &EditRequest) -> Result<(Project, EditReport), EditError> {
+pub fn apply(
+    project: &Project,
+    request: &EditRequest,
+) -> Result<(ValidProject, EditReport), EditError> {
     let (edited, report) = match request {
         EditRequest::RemoveRanges {
             ranges,
@@ -71,8 +74,7 @@ pub fn apply(project: &Project, request: &EditRequest) -> Result<(Project, EditR
         EditRequest::Bake { targets } => bake::bake(project, targets)?,
     };
     check_cue_counts(&edited)?;
-    edited.validate()?;
-    Ok((edited, report))
+    Ok((edited.try_into()?, report))
 }
 
 fn check_cue_counts(edited: &Project) -> Result<(), EditError> {

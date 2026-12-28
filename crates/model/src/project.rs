@@ -150,51 +150,42 @@ impl<'de> Deserialize<'de> for Project {
 }
 
 impl Project {
-    /// Parses and validates a serialized project document.
+    /// Parses and validates a serialized project document. [`crate::ValidProject::from_json`]
+    /// keeps the proof that it is valid.
     ///
-    /// `schema_version` is read first, so a document of another version reports
-    /// [`ModelError::UnsupportedSchemaVersion`] rather than a shape error.
+    /// A document of another version reports [`ModelError::UnsupportedSchemaVersion`] rather than
+    /// a shape error.
     ///
     /// # Errors
     /// [`ProjectLoadError`] for a malformed, unsupported, or structurally invalid document.
     pub fn from_json(json: &str) -> Result<Self, ProjectLoadError> {
-        if json.len() > MAX_PROJECT_JSON_BYTES {
-            return Err(ProjectLoadError::TooLarge {
-                bytes: json.len(),
-                maximum: MAX_PROJECT_JSON_BYTES,
-            });
-        }
-        Self::from_json_with(json, |wire| {
-            Self::try_from(wire).map_err(ProjectLoadError::InvalidProject)
-        })
+        crate::ValidProject::from_json(json).map(crate::ValidProject::into_project)
     }
 
     pub(crate) fn from_json_unvalidated(json: &str) -> Result<Self, ProjectLoadError> {
-        Self::from_json_with(json, |wire| Ok(Self::assemble(wire)))
-    }
-
-    fn from_json_with(
-        json: &str,
-        finish: impl FnOnce(ProjectWire) -> Result<Self, ProjectLoadError>,
-    ) -> Result<Self, ProjectLoadError> {
-        // Reads only the version and skips every other field. A failed probe leaves the error to
-        // the full parse below.
         #[derive(Deserialize)]
         struct VersionProbe {
             schema_version: u32,
         }
 
-        if let Ok(VersionProbe { schema_version }) = serde_json::from_str(json)
-            && schema_version != CURRENT_SCHEMA_VERSION
-        {
-            return Err(ProjectLoadError::InvalidProject(
-                ModelError::UnsupportedSchemaVersion {
-                    found: schema_version,
+        let unsupported = |found| {
+            ProjectLoadError::InvalidProject(ModelError::UnsupportedSchemaVersion { found })
+        };
+        let wire =
+            serde_json::from_str::<ProjectWire>(json).map_err(
+                |error| match serde_json::from_str(json) {
+                    Ok(VersionProbe { schema_version })
+                        if schema_version != CURRENT_SCHEMA_VERSION =>
+                    {
+                        unsupported(schema_version)
+                    }
+                    _ => ProjectLoadError::Json(error),
                 },
-            ));
+            )?;
+        if wire.schema_version != CURRENT_SCHEMA_VERSION {
+            return Err(unsupported(wire.schema_version));
         }
-        let wire = serde_json::from_str::<ProjectWire>(json).map_err(ProjectLoadError::Json)?;
-        finish(wire)
+        Ok(Self::assemble(wire))
     }
 
     /// The document as compact JSON, refused once it passes [`MAX_PROJECT_JSON_BYTES`], so a
@@ -432,6 +423,8 @@ impl Project {
     /// # Errors
     /// Returns the first invalid document invariant encountered.
     pub fn validate(&self) -> Result<(), ModelError> {
+        #[cfg(test)]
+        crate::tests::VALIDATIONS.set(crate::tests::VALIDATIONS.get() + 1);
         self.problems(1).into_iter().next().map_or(Ok(()), Err)
     }
 

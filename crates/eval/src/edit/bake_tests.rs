@@ -185,7 +185,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
 
     let project = with_split_center([true, true]);
     let one = json!([{ "composition": "look", "node": "fx", "property": format!("{property}.channels[1]") }]);
-    let (mut edited, _) = apply(&project, &bake_request(&one)).expect("bake a channel");
+    let (edited, _) = apply(&project, &bake_request(&one)).expect("bake a channel");
+    let mut edited = edited.into_project();
     let baked = channels(&mut edited);
     assert!(baked[0].data().is_some(), "the other channel stays bound");
     assert_eq!(
@@ -195,7 +196,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
     );
 
     let whole = json!([{ "composition": "look", "node": "fx", "property": property }]);
-    let (mut edited, _) = apply(&project, &bake_request(&whole)).expect("bake every channel");
+    let (edited, _) = apply(&project, &bake_request(&whole)).expect("bake every channel");
+    let mut edited = edited.into_project();
     let baked = channels(&mut edited);
     assert_eq!(keyed(&baked[0]), keyed(&baked[1]));
     assert_eq!(keyed(&baked[0]), Some(vec![0.5, 1.0, 0.5]));
@@ -208,7 +210,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
     }
 
     let half = with_split_center([false, true]);
-    let (mut edited, _) = apply(&half, &bake_request(&whole)).expect("bake the bound channel");
+    let (edited, _) = apply(&half, &bake_request(&whole)).expect("bake the bound channel");
+    let mut edited = edited.into_project();
     let baked = channels(&mut edited);
     assert_eq!(baked[0], alpha2_model::Animated::Constant { value: 0.25 });
     assert!(keyed(&baked[1]).is_some());
@@ -396,7 +399,7 @@ fn baked_turn(project: &Project) -> Result<Project, EditError> {
     let request = bake_request(
         &json!([{ "composition": "look", "node": "move", "property": "transform.rotation_degrees" }]),
     );
-    apply(project, &request).map(|(edited, _)| edited)
+    apply(project, &request).map(|(edited, _)| edited.into_project())
 }
 
 fn turn(project: &Project) -> &alpha2_model::Animated<f32> {

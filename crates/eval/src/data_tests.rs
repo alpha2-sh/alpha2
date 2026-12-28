@@ -1318,3 +1318,90 @@ fn lost_samples_read_alike_with_and_without_the_index_of_known_ones() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[expect(clippy::cast_precision_loss, reason = "a small whole number")]
+fn cpu_ms<T>(mut work: impl FnMut() -> T) -> f64 {
+    let now = || {
+        std::fs::read_to_string("/proc/thread-self/schedstat")
+            .expect("schedstat")
+            .split(' ')
+            .next()
+            .and_then(|value| value.parse::<u64>().ok())
+            .expect("nanoseconds")
+    };
+    (0..3)
+        .map(|_| {
+            let (before, mut runs) = (now(), 0_u32);
+            while now() - before < 100_000_000 {
+                for _ in 0..4 {
+                    std::hint::black_box(work());
+                }
+                runs += 4;
+            }
+            (now() - before) as f64 / 1e6 / f64::from(runs)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[cfg(target_os = "linux")]
+fn long_document(clips: i64, data: &Value) -> String {
+    let clips = (0..clips)
+        .map(|at| {
+            let range = json!({ "start": at * 40_000, "end": (at + 1) * 40_000 });
+            json!({ "id": format!("c{at}"), "source_id": "v", "timeline_range": range, "source_range": range,
+                "visual": { "opacity": { "mode": "keyframes", "keyframes": [
+                    { "time": 0, "value": 0.0, "interpolation": { "type": "linear" } },
+                    { "time": 8_000, "value": 1.0, "interpolation": { "type": "hold" } }] } } })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": data,
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": clips }] }
+    })
+    .to_string()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a measurement, for a release build"]
+#[expect(clippy::cast_precision_loss, reason = "a small whole number")]
+fn loading_and_indexing_reads_and_checks_a_document_once() {
+    let samples = 300_000_i64;
+    let points = json!([{ "id": "track", "anchor": { "type": "source", "source_id": "v" }, "kind": "points",
+        "interpolation": "linear", "channels": ["a"],
+        "times": (0..samples).map(|at| at * 4_000).collect::<Vec<_>>(),
+        "values": (0..samples * 2).map(|at| f64::from(u32::try_from(at % 9_973).expect("small")) / 9_973.0).collect::<Vec<_>>() }]);
+    let words = json!([{ "id": "speech", "anchor": { "type": "source", "source_id": "v" }, "kind": "words",
+        "words": (0..10_000).map(|at| json!({ "start": at * 40_000, "end": at * 40_000 + 30_000, "text": "word" })).collect::<Vec<_>>() }]);
+    let mut wasted = Vec::new();
+    for (name, text) in [
+        ("300,000 points, 2,000 clips", long_document(2_000, &points)),
+        ("10,000 words, 1,000 clips", long_document(1_000, &words)),
+        ("4,000 clips", long_document(4_000, &json!([]))),
+        ("100 clips", long_document(100, &json!([]))),
+    ] {
+        let parse = cpu_ms(|| serde_json::from_str::<Project>(&text).expect("valid"));
+        let project = alpha2_model::ValidProject::from_json(&text).expect("valid");
+        let build = cpu_ms(|| ActiveIndex::build(&project).expect("index"));
+        let validate = cpu_ms(|| project.validate().expect("valid"));
+        let index = build - validate;
+        let both = cpu_ms(|| {
+            let loaded = alpha2_model::ValidProject::from_json(&text).expect("valid");
+            ActiveIndex::of_valid(&loaded).expect("index")
+        });
+        let share = (both - parse - index) / both * 100.0;
+        println!(
+            "{name}: {:.2} MB, parse and check {parse:.3} ms, index {index:.3} ms, both {both:.3} ms, a second check would take {validate:.3} ms: {share:.0} % is neither",
+            text.len() as f64 / 1e6
+        );
+        wasted.push(share);
+    }
+    assert!(
+        wasted.iter().all(|share| *share < 10.0),
+        "{wasted:?} percent"
+    );
+}

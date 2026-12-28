@@ -371,7 +371,7 @@ pub(super) fn remove(
     target: Target,
     ripple: Ripple,
 ) -> (Project, EditReport) {
-    apply(
+    let (edited, report) = apply(
         project,
         &EditRequest::RemoveRanges {
             ranges,
@@ -382,7 +382,8 @@ pub(super) fn remove(
             min_duration: MediaTime::ZERO,
         },
     )
-    .expect("edit")
+    .expect("edit");
+    (edited.into_project(), report)
 }
 
 pub(super) fn timeline_list(ranges: &[(i64, i64)]) -> Ranges {
