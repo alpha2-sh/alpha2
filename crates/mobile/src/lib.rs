@@ -28,6 +28,7 @@ mod error;
 )]
 mod export;
 mod export_audio;
+mod export_lanes;
 mod export_options;
 mod extract;
 #[cfg(test)]

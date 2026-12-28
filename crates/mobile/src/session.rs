@@ -221,8 +221,13 @@ impl Default for ExportRequest {
 pub struct ExportProgressEvent {
     /// Frames encoded so far.
     pub frames_done: u64,
-    /// Frames the export encodes in all.
+    /// Frames the export encodes in all; 0 without video.
     pub frames_total: u64,
+    /// Samples per channel of the sound measured and mixed so far.
+    pub sound_done: u64,
+    /// Samples per channel of the sound to measure and mix in all, 0 without sound. With a
+    /// loudness target the sound is measured before it is mixed, and its range counts twice.
+    pub sound_total: u64,
 }
 
 /// Why an app's progress callback failed.
@@ -247,7 +252,7 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for ProgressFailure {
 /// Receives an export's progress on a library thread.
 #[uniffi::export(with_foreign)]
 pub trait ExportProgress: Send + Sync {
-    /// Called after frames are encoded; keep it short.
+    /// Called as frames are encoded and sound is mixed; keep it short.
     ///
     /// # Errors
     /// A failure, or anything the callback throws, stops the export with nothing published, and

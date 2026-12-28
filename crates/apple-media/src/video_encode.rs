@@ -480,7 +480,7 @@ fn configure(
 }
 
 fn lends(input: Input, config: &VideoEncodeConfig) -> bool {
-    input == Input::Planar8 && config.color.range != ColorRange::Full
+    matches!(input, Input::Planar8 | Input::P010) && config.color.range != ColorRange::Full
 }
 
 struct Lent {

@@ -126,6 +126,14 @@ rm -f .rate-change-a.aac .rate-change-b.aac
 "${FFMPEG[@]}" -f lavfi -i sine=frequency=997:sample_rate=44100:duration=0.4 \
   -vn -c:a aac -b:a 96k audio-only-aac-priming.m4a
 
+"${FFMPEG[@]}" -f lavfi -i sine=frequency=440:sample_rate=44100:duration=1 \
+  -f lavfi -i sine=frequency=660:sample_rate=44100:duration=1 \
+  -filter_complex '[0][1]join=inputs=2:channel_layout=stereo,atrim=end_sample=44032' \
+  -c:a aac -b:a 96k -flags:a +bitexact -movie_timescale 44100 aac-joined-first.m4a
+"${FFMPEG[@]}" -f lavfi -i sine=frequency=880:sample_rate=48000:duration=1 \
+  -c:a aac -b:a 64k -flags:a +bitexact aac-joined-second.m4a
+python3 "$here/join-sound-mp4.py" aac-joined-first.m4a aac-joined-second.m4a aac-joined.m4a
+
 # Clean audio timestamp gaps: frames in [1 s, 2 s) dropped before encoding.
 "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=3,asetnsamples=n=960:p=0,aselect='not(between(t,1,1.999))'" \
   -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact audio-gap.mkv

@@ -698,7 +698,50 @@ fn a_render_into_the_encoder_planes_is_what_the_pixel_buffer_holds() {
 }
 
 #[test]
-fn only_an_iosurface_backed_eight_bit_video_range_buffer_is_an_encoder_target() {
+fn a_render_into_ten_bit_encoder_planes_is_what_the_pixel_buffer_holds() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    for (width, height) in [(64_usize, 32_usize), (66, 34)] {
+        for [luma, u, v] in [[64_u16, 512, 960], [1023, 0, 1], [0, 1023, 511]] {
+            let kept = pixel_buffer(width, height, PIXEL_FORMAT_420_10_VIDEO_RANGE, true);
+            validated(&context, || {
+                // SAFETY: `kept` is a live buffer for the call.
+                let planes =
+                    unsafe { context.pixel_buffer_planes(kept.0) }.expect("encoder planes");
+                assert_eq!(planes.luma.format(), wgpu::TextureFormat::R16Uint);
+                assert_eq!(planes.chroma.format(), wgpu::TextureFormat::Rg16Uint);
+                let stored = |code: u16| f64::from(code << 6);
+                clear_planes(&context, &planes, stored(luma), (stored(u), stored(v)));
+            });
+            let mismatches = with_planes(&kept, |plane, bytes, stride| {
+                let (columns, rows, expected) = if plane == 0 {
+                    (width, height, vec![luma])
+                } else {
+                    (width.div_ceil(2), height.div_ceil(2), vec![u, v])
+                };
+                let expected = expected
+                    .iter()
+                    .flat_map(|code| (code << 6).to_le_bytes())
+                    .collect::<Vec<_>>();
+                bytes
+                    .chunks(stride)
+                    .take(rows)
+                    .flat_map(|row| row[..columns * expected.len()].chunks(expected.len()))
+                    .filter(|sample| *sample != expected)
+                    .count()
+            });
+            assert_eq!(
+                mismatches,
+                [0, 0],
+                "{width}x{height}: samples the render did not write"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_an_iosurface_backed_video_range_buffer_is_an_encoder_target() {
     let Some(context) = shared_context() else {
         return;
     };
@@ -706,8 +749,8 @@ fn only_an_iosurface_backed_eight_bit_video_range_buffer_is_an_encoder_target() 
         ("420f", pixel_buffer(64, 32, NV12_FULL, true), -2),
         ("BGRA", pixel_buffer(64, 32, BGRA, true), -2),
         (
-            "x420",
-            pixel_buffer(64, 32, PIXEL_FORMAT_420_10_VIDEO_RANGE, true),
+            "xf20",
+            pixel_buffer(64, 32, PIXEL_FORMAT_420_10_FULL_RANGE, true),
             -2,
         ),
         (
@@ -779,7 +822,7 @@ fn helper_codes_have_words() {
             "Metal returned no texture",
             "no IOSurface",
             "not two planes",
-            "not 8-bit video-range NV12",
+            "not video-range NV12 or P010",
             "bad argument",
         ]
     );
