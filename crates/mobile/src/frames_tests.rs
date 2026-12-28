@@ -678,6 +678,7 @@ fn peak_memory() -> u64 {
         * 1024
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn gif_of_40_one_pixel_frames_on_a_1080p_canvas() -> Vec<u8> {
     let mut bytes = b"GIF89a\x80\x07\x38\x04\x80\0\0\x10\x20\x30\xff\xff\xff".to_vec();
     for frame in 0..40_u8 {
