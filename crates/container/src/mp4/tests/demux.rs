@@ -153,6 +153,7 @@ fn video_track(width: u32, height: u32) -> TrackInfo {
             frame_rate: None,
             alpha: false,
             reorder_depth: None,
+            largest_packet: None,
         }),
         audio: None,
     }
@@ -185,6 +186,7 @@ fn written(track: &TrackInfo, frames: i64) -> Vec<u8> {
                 data: Bytes::from(vec![u8::try_from(frame % 256).unwrap_or(0); 10]),
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             })
             .expect("write");
     }
@@ -328,6 +330,7 @@ fn aac_written(config: &'static [u8], channels: u32) -> Vec<u8> {
                 data: Bytes::from_static(&[0x21, 0x10, 0x04, 0x60]),
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             })
             .expect("write");
     }
@@ -412,6 +415,7 @@ fn three_reordered_gops_shown_one_frame_late() -> Vec<u8> {
                     data: Bytes::from(vec![u8::try_from(picture).unwrap_or(0); 10]),
                     discard: (0, 0),
                     hidden: false,
+                    description: 0,
                 })
                 .expect("write");
         }
@@ -491,4 +495,70 @@ fn seeking_into_a_later_edit_starts_at_its_pre_roll_keyframe() {
             .collect::<Vec<_>>();
         assert_eq!(shown, [15, 13, 14, 17, 16], "{target}");
     }
+}
+
+const TWO_ENTRIES: &str = "h264-bt709-two-stsd.mp4";
+
+#[test]
+fn packets_name_the_entry_they_were_coded_with() {
+    let mut reader = open(TWO_ENTRIES);
+    let track = TrackId(1);
+    let named = packets(&mut reader, track)
+        .iter()
+        .map(|packet| packet.description)
+        .collect::<Vec<_>>();
+    assert_eq!(named, [[0; 30], [1; 30]].concat());
+    reader.seek(track, 20_000).expect("seek");
+    let landing = reader.next_packet(track).expect("packet").expect("some");
+    assert_eq!((landing.pts, landing.description), (15_360, 1));
+
+    let first = reader.description(track, 0).expect("the first");
+    assert_eq!(first, reader.tracks()[0]);
+    let second = reader.description(track, 1).expect("the second");
+    let record = |info: &TrackInfo| info.video.as_ref().expect("video").codec_private.clone();
+    assert_ne!(record(&first), record(&second));
+    assert_eq!(
+        second.video.as_ref().expect("video").frame_rate,
+        first.video.as_ref().expect("video").frame_rate
+    );
+    assert!(matches!(
+        reader.description(track, 2),
+        Err(DemuxError::Invalid(_))
+    ));
+    assert!(matches!(
+        reader.description(TrackId(9), 0),
+        Err(DemuxError::NoSuchTrack(9))
+    ));
+}
+
+#[test]
+fn a_broken_second_entry_fails_only_when_asked_for() {
+    let mut bytes = std::fs::read(corpus_dir().join(TWO_ENTRIES)).expect("a corpus file");
+    let second = bytes
+        .windows(4)
+        .rposition(|window| window == b"avc1")
+        .expect("the second entry");
+    let width = second + 4 + 24;
+    assert_eq!(bytes[width..width + 4], [0, 128, 0, 96], "128 by 96");
+    bytes[width..width + 4].fill(0xff);
+    let mut reader = Mp4Reader::new(Cursor::new(bytes)).expect("the file opens");
+    assert_eq!(packets(&mut reader, TrackId(1)).len(), 60);
+    assert!(matches!(
+        reader.description(TrackId(1), 1),
+        Err(DemuxError::Invalid(_))
+    ));
+}
+
+#[test]
+fn the_largest_packet_covers_every_entry() {
+    let mut reader = open(TWO_ENTRIES);
+    let largest = track_of(&reader, TrackKind::Video)
+        .video
+        .and_then(|video| video.largest_packet);
+    let read = packets(&mut reader, TrackId(1))
+        .iter()
+        .map(|packet| u32::try_from(packet.data.len()).expect("small"))
+        .max();
+    assert!(largest.is_some());
+    assert_eq!(largest, read);
 }

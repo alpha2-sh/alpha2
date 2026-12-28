@@ -493,6 +493,7 @@ fn the_container_wave_writer_writes_the_desktops_files() {
                     data: data.into(),
                     discard: (0, 0),
                     hidden: false,
+                    description: 0,
                 })
                 .expect("packet");
             writer.finish().expect("finish");

@@ -10,7 +10,10 @@ use super::describe::{self, Family};
 use super::fragment::{self, FragmentTrack};
 use super::index::{self, Index, KEY};
 use super::movie::{self, Brands};
-use crate::{ContainerReader, DemuxError, FourCc, Packet, Source, TrackId, TrackInfo, TrackKind};
+use crate::{
+    AudioTrack, ContainerReader, DemuxError, FourCc, Packet, Source, TrackId, TrackInfo, TrackKind,
+    VideoTrack,
+};
 
 /// The largest `moov` or `moof` box read into memory.
 const MAX_HEADER_BOX: u64 = 256 << 20;
@@ -33,6 +36,7 @@ struct TrackState {
     next: usize,
     /// Skip-samples for the next packet delivered.
     pending_skip: u32,
+    trak_without_tables: movie::Trak,
 }
 
 impl std::fmt::Debug for Mp4Reader {
@@ -139,6 +143,37 @@ fn scan(source: &mut dyn Source, file_len: u64) -> Result<TopLevel, DemuxError> 
     Ok((brands, moov, moofs))
 }
 
+fn read_fragments(
+    source: &mut dyn Source,
+    fragments: &[TopBox],
+    movie: &movie::Movie,
+    states: &mut [TrackState],
+    context: &mut index::Context,
+) -> Result<(), DemuxError> {
+    for top in fragments {
+        let fragment_box = load(source, top)?;
+        let mut views = states
+            .iter_mut()
+            .zip(&movie.tracks)
+            .map(|(state, trak)| FragmentTrack {
+                track_id: trak.track_id,
+                pseudo_entry: trak.pseudo_entry,
+                sample_entries: trak.entries.len(),
+                index: &mut state.index,
+            })
+            .collect::<Vec<_>>();
+        fragment::read_moof(
+            &fragment_box,
+            top.at,
+            &movie.trex,
+            &mut views,
+            context.file_len,
+            &mut context.entries_left,
+        )?;
+    }
+    Ok(())
+}
+
 impl Mp4Reader {
     /// Opens the MP4 file at `path`.
     ///
@@ -175,7 +210,7 @@ impl Mp4Reader {
             if trak.timescale == 0 {
                 trak.timescale = movie.timescale.max(1);
             }
-            let described = describe::describe(&trak)?;
+            let described = describe::describe(&trak, 0)?;
             let layout = index::Layout {
                 kind: described.kind,
                 family: described.family,
@@ -203,6 +238,11 @@ impl Mp4Reader {
                 timescale: trak.timescale,
                 next: 0,
                 pending_skip: 0,
+                trak_without_tables: movie::Trak {
+                    tables: movie::Tables::default(),
+                    other: Vec::new(),
+                    ..trak
+                },
             });
         }
         if let Some((track, priming)) = movie.smpb
@@ -210,26 +250,13 @@ impl Mp4Reader {
         {
             state.index.start_pad = i64::from(priming);
         }
-        for top in &fragments {
-            let fragment_box = load(source.as_mut(), top)?;
-            let mut views = states
-                .iter_mut()
-                .zip(&movie.tracks)
-                .map(|(state, trak)| FragmentTrack {
-                    track_id: trak.track_id,
-                    pseudo_entry: trak.pseudo_entry,
-                    index: &mut state.index,
-                })
-                .collect::<Vec<_>>();
-            fragment::read_moof(
-                &fragment_box,
-                top.at,
-                &movie.trex,
-                &mut views,
-                file_len,
-                &mut context.entries_left,
-            )?;
-        }
+        read_fragments(
+            source.as_mut(),
+            &fragments,
+            &movie,
+            &mut states,
+            &mut context,
+        )?;
         for (track, state) in tracks.iter_mut().zip(&mut states) {
             if state.family == Family::Aac {
                 state.index.skip_samples = state.index.start_pad;
@@ -243,6 +270,7 @@ impl Mp4Reader {
             }
             if let Some(video) = &mut track.video {
                 video.frame_rate = frame_rate(&state.index, state.timescale);
+                video.largest_packet = state.index.entries.iter().map(|entry| entry.size).max();
             }
         }
         Ok(Self {
@@ -394,6 +422,38 @@ impl ContainerReader for Mp4Reader {
         &self.tracks
     }
 
+    fn description(&self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+        let (info, state) = self
+            .tracks
+            .iter()
+            .zip(&self.states)
+            .find(|(info, _)| info.id == track)
+            .ok_or(DemuxError::NoSuchTrack(track.0))?;
+        if index == 0 {
+            return Ok(info.clone());
+        }
+        let entry = index as usize;
+        let described = describe::describe(&state.trak_without_tables, entry)?;
+        if entry >= state.trak_without_tables.entries.len() || described.kind != info.kind {
+            return Err(DemuxError::Invalid(format!(
+                "sample description {index} of track {} is not one alpha2 reads",
+                track.0
+            )));
+        }
+        Ok(TrackInfo {
+            video: described.video.map(|video| VideoTrack {
+                frame_rate: info.video.as_ref().and_then(|video| video.frame_rate),
+                largest_packet: info.video.as_ref().and_then(|video| video.largest_packet),
+                ..video
+            }),
+            audio: described.audio.map(|audio| AudioTrack {
+                priming: info.audio.as_ref().map_or(0, |audio| audio.priming),
+                ..audio
+            }),
+            ..info.clone()
+        })
+    }
+
     fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
         let position = self.state(track)?;
         let state = &mut self.states[position];
@@ -448,6 +508,7 @@ impl ContainerReader for Mp4Reader {
             data: Bytes::from(data),
             discard: (skip, 0),
             hidden,
+            description: entry.description,
         }))
     }
 

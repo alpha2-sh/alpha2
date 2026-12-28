@@ -36,6 +36,7 @@ fn video_info(codec: VideoCodec) -> TrackInfo {
             frame_rate: alpha2_time::FrameRate::new(30, 1).ok(),
             alpha: false,
             reorder_depth: None,
+            largest_packet: None,
         }),
         audio: None,
     }
@@ -75,6 +76,7 @@ fn frame(track: TrackId, pts: i64, dts: i64, keyframe: bool) -> Packet {
         data: Bytes::from_static(b"\0\0\0\x01frame"),
         discard: (0, 0),
         hidden: false,
+        description: 0,
     }
 }
 
@@ -376,6 +378,7 @@ fn seeks_land_on_their_track_when_the_other_track_runs_on_after_it() {
                     data: samples.clone(),
                     discard: (0, 0),
                     hidden: false,
+                    description: 0,
                 })
                 .expect("audio frame");
         }

@@ -106,6 +106,7 @@ impl ContainerReader for Pcm {
             data: Bytes::from(data),
             discard,
             hidden,
+            description: 0,
         }))
     }
 }
@@ -628,6 +629,7 @@ impl ContainerReader for MonoCoreAac {
             data: Bytes::from_static(&[0x21, 0x10]),
             discard: (0, 0),
             hidden: false,
+            description: 0,
         }))
     }
 }

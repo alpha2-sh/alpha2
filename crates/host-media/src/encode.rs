@@ -520,6 +520,7 @@ impl EncodeSink {
                 frame_rate: Some(config.frame_rate),
                 alpha: config.layout.alpha,
                 reorder_depth: None,
+                largest_packet: None,
             }),
             audio: None,
         })
@@ -627,6 +628,7 @@ impl EncodeSink {
                 data: packet.data,
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             };
             self.video_written = Some(packet.dts);
             self.writer()?.write(packet)?;
@@ -663,6 +665,7 @@ impl EncodeSink {
                     data: packet.data,
                     discard: (0, 0),
                     hidden: false,
+                    description: 0,
                 };
                 self.writer()?.write(packet)?;
             }

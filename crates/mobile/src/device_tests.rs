@@ -727,6 +727,121 @@ fn a_hold_sample_starts_when_its_frame_is_shown_on_this_device() {
     assert_eq!(times[..4], [0, 3_899, 7_979, 11_939]);
 }
 
+fn read_with(
+    path: &std::path::Path,
+    preference: alpha2_host_media::video_stream::DecodePreference,
+) -> String {
+    use alpha2_host_media::video_stream::{StreamOptions, VideoStream};
+    let decoders = crate::platform::current()
+        .video_decoders()
+        .expect("this platform has video decoders");
+    let options = StreamOptions {
+        preference,
+        ..StreamOptions::default()
+    };
+    let mut stream = match VideoStream::open_file(path, decoders, options) {
+        Ok(stream) => stream,
+        Err(error) => return format!("does not open: {error}"),
+    };
+    let cancel = alpha2_media::CancelToken::default();
+    let mut frames = 0;
+    loop {
+        match stream.next(&cancel) {
+            Ok(Some(_)) => frames += 1,
+            Ok(None) => return format!("{frames} frames"),
+            Err(error) => return format!("fails after {frames} frames: {error}"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Drawn(std::sync::Mutex<(u32, Option<String>)>);
+
+impl crate::FramesListener for Drawn {
+    fn on_frame(&self, _frame: crate::FrameResult) -> Result<(), crate::ListenerFailure> {
+        self.0.lock().expect("drawn").0 += 1;
+        Ok(())
+    }
+
+    fn on_failed(
+        &self,
+        _index: u32,
+        code: String,
+        reason: String,
+    ) -> Result<(), crate::ListenerFailure> {
+        let mut drawn = self.0.lock().expect("drawn");
+        drawn.1.get_or_insert(format!("{code}: {reason}"));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_ten_bit_hevc_source_is_extracted_as_it_is_drawn() {
+    use crate::extract_cases::{Digest, case, request, settled, table};
+    use alpha2_host_media::video_stream::DecodePreference;
+    let table = table();
+    let case = case(&table, "digest-source-hevc-hvc1");
+    let mut refused = Vec::new();
+    for (name, expected) in [("hevc-hvc1.mp4", 6), ("hevc-main10-hlg.mp4", 10)] {
+        let file = tests_dir().join("corpus").join(name);
+        let path = file.to_string_lossy().into_owned();
+        for preference in [DecodePreference::Hardware, DecodePreference::Software] {
+            measured(&format!(
+                "{name}: {preference:?} decoder: {}",
+                read_with(&file, preference)
+            ));
+        }
+        let listener = Arc::new(Drawn::default());
+        let drawn = Alpha2::new(EngineConfig::default())
+            .frames(
+                crate::FramesRequest {
+                    project_json: source_project("video"),
+                    assets: HashMap::from([("v".to_owned(), path.clone())]),
+                    from: crate::FramesFrom::Source {
+                        source_id: "v".into(),
+                    },
+                    size: 96,
+                    entries: [0, 4_000, 20_000]
+                        .map(|time_ticks| crate::FrameEntry {
+                            time_ticks,
+                            path: None,
+                        })
+                        .to_vec(),
+                    ..crate::FramesRequest::default()
+                },
+                Arc::clone(&listener) as Arc<dyn crate::FramesListener>,
+            )
+            .and_then(|handle| pollster::block_on(handle.outcome()));
+        let (made, failure) = std::mem::take(&mut *listener.0.lock().expect("drawn"));
+        measured(&format!(
+            "{name}: frames() draws {made} of 3 pictures: {}",
+            drawn
+                .err()
+                .map(|error| error.to_string())
+                .or(failure)
+                .unwrap_or_else(|| "done".into())
+        ));
+
+        let extractor = Arc::new(Digest::new(&case));
+        let mut asked = request(&table, &case);
+        asked.assets = HashMap::from([("v".to_owned(), path)]);
+        let outcome = cpu_engine()
+            .extract(asked, Arc::clone(&extractor) as Arc<dyn crate::Extractor>)
+            .and_then(|handle| settled(handle, 60));
+        let given = extractor.frames.load(std::sync::atomic::Ordering::SeqCst);
+        measured(&format!(
+            "{name}: extract() gives {given} of {expected} frames: {}",
+            outcome
+                .as_ref()
+                .map_or_else(ToString::to_string, |_| "data".into())
+        ));
+        if made == 3 && (outcome.is_err() || given != expected) {
+            refused.push(name);
+        }
+    }
+    assert_eq!(refused, Vec::<&str>::new(), "drawn, but not extracted");
+}
+
 #[test]
 fn a_cancel_during_a_source_extraction_aborts_it() {
     use crate::extract_cases::{Digest, case, request, settled, table};

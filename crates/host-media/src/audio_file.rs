@@ -261,6 +261,7 @@ impl AudioFileSink {
                 data: packet.data,
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             })?;
         }
         Ok(())
@@ -299,6 +300,7 @@ impl AudioFileSink {
             data: bytes::Bytes::copy_from_slice(&pcm.interleaved),
             discard: (0, 0),
             hidden: false,
+            description: 0,
         })?;
         Ok(())
     }

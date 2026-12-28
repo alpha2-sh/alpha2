@@ -885,8 +885,8 @@ pub(crate) fn source_opener(
                 Arc::clone(video),
                 StreamOptions {
                     preference,
-                    policy: DecodePolicy::default(),
                     declared_color: color,
+                    ..StreamOptions::default()
                 },
             ),
             None => open_still(path)?.ok_or_else(|| {
