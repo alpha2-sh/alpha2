@@ -60,11 +60,12 @@ Additional network rules:
 
 ## Cache directory permissions
 
-Private cache directories (such as `ALPHA2_PLUGIN_CACHE` and its `native/` subdirectory) are created and verified by `alpha2_os::create_private_directory`:
+Private cache directories (such as `ALPHA2_PLUGIN_CACHE` and its `native/` and `compiled/` subdirectories) are created and verified by `alpha2_os::create_private_directory`:
 
 - **Unix**: checks `symlink_metadata`, refuses symlinks and group/other permission bits, enforces mode `0700` owned by the current user, and verifies ancestor directories are not world-writable without the sticky bit.
 - **Windows**: applies a protected DACL granting access to the current user, `SYSTEM`, and `Administrators` to the directory and to every missing parent it creates, refuses reparse points, requires the current user as owner (or `Administrators` when the process runs with that group enabled), and refuses an allow ACE granting any write right to anyone else, as well as ACE types it cannot check; deny ACEs are ignored. Existing parents are not examined. A directory refused this way names the SID that can write it; remove that ACE (`icacls <dir> /remove <sid>`) or point the cache elsewhere.
 - **macOS native plugin cache**: native plugin copies cached under `native/` are ad-hoc signed with `codesign --force --sign - --identifier <sha256>` and paired with an atomic `.signed-sha256` sidecar whose digest is verified before loading. A host signed with library validation cannot load them; see [Signing the macOS host into an application](native.md#signing-the-macos-host-into-an-application).
+- **Compiled wasm modules**: `compiled/` holds machine code that the host runs in its own process. Its digest finds damage but not tampering, since whoever can write a file can write its digest. Only the directory's permissions protect it: do not share one `ALPHA2_PLUGIN_CACHE` between hosts of different trust.
 
 ## Plugin isolation
 

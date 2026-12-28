@@ -632,7 +632,7 @@ fn process(
         input.source_id.as_ref(),
         remote_content_hash,
     )?;
-    let renderer = alpha2_render::CpuRenderer::new(1);
+    let renderer = alpha2_render::CpuRenderer::new(crate::config::configured_render_threads());
     let source = input.source_id.clone();
     let path = |id: &alpha2_media::SourceId| paths.get(id.as_str()).cloned();
     let video = match (&source, &descriptor.input) {
@@ -698,6 +698,7 @@ fn process(
         effect_assets: &effect_assets,
         effects,
         range: input.range,
+        rate: frame_rate,
         session: None,
     });
     let mut supplier = HostSupplier {
