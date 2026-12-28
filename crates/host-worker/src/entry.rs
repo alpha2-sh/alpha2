@@ -41,6 +41,7 @@ pub fn enter(title: &str) -> (BufReader<Input>, BufWriter<File>) {
         alpha2_os::exit_without_handlers(termination.exit_code());
     });
     let _ = alpha2_os::watch_parent();
+    super::program::restore_process_name();
     alpha2_os::disable_crash_dumps();
     alpha2_os::prefer_out_of_memory_kill();
     (BufReader::new(input), BufWriter::new(output))

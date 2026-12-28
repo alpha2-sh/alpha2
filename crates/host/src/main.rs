@@ -279,8 +279,19 @@ fn exit_unflushed(code: u8) -> ! {
     std::process::exit(i32::from(code));
 }
 
+/// Never returns under a hidden subcommand this host starts its own workers with.
+fn run_as_worker() {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|command| command == crate::plugin_policy::PLUGIN_WORKER)
+    {
+        alpha2_host_plugins::worker::main();
+    }
+}
+
 /// Leaves the GPU host it made, if any, in `host` for [`conclude`] to release.
 fn run(host: &mut Option<Host>) -> Result<(), HostError> {
+    run_as_worker();
     #[cfg(windows)]
     configure_dx12_compiler();
     let mut arguments = decoder_policy(utf8_arguments(env::args_os().skip(1))?);
@@ -295,7 +306,6 @@ fn run(host: &mut Option<Host>) -> Result<(), HostError> {
         }
         Some("export") => export_cli(args.collect(), host),
         Some("conform") => conform_cli(args.collect()),
-        Some(crate::plugin_policy::PLUGIN_WORKER) => alpha2_host_plugins::worker::main(),
         #[cfg(all(target_os = "linux", feature = "hwencode"))]
         Some("probe-gpu-encode") => probe_gpu_encode(args.collect()),
         #[cfg(all(target_os = "macos", feature = "hwencode"))]

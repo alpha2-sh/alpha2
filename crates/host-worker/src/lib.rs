@@ -6,6 +6,9 @@ mod child;
 mod entry;
 mod frame;
 mod pool;
+mod program;
+#[cfg(test)]
+mod tests;
 
 pub use child::{
     CancelCheck, Ended, Killed, LiveWorker, SHUTDOWN_GRACE, StartError, WorkerKind, ended,
@@ -14,3 +17,4 @@ pub use child::{
 pub use entry::{BROKEN_WIRE_EXIT, Input, RegionHandle, descriptors_pending, enter, take_region};
 pub use frame::{Frame, MAX_PREAMBLE_BYTES, WireError, read_frame, skip_to_magic, write_frame};
 pub use pool::{IdlePool, Parked};
+pub use program::own_program;

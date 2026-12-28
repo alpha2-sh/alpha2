@@ -318,6 +318,7 @@ impl LiveWorker {
     ) -> Result<Self, StartError> {
         command.stderr(Stdio::piped());
         alpha2_os::own_process_tree(&mut command);
+        super::program::name_as_own(&mut command);
         let channel = open_channel(&mut command)
             .map_err(|error| StartError(format!("the {}'s channel: {error}", kind.title)))?;
         let program = command.get_program().to_owned();
