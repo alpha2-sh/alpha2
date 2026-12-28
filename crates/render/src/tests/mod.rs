@@ -163,7 +163,7 @@ fn graph_counts(renderer: &Renderer) -> (u64, u64, u64) {
 }
 
 fn rgba_readback_pipeline_count(renderer: &Renderer) -> usize {
-    usize::from(renderer.intermediate_format() == wgpu::TextureFormat::Rgba16Float)
+    usize::from(renderer.packs_rgba8_readback(renderer.intermediate_format()))
 }
 
 fn full_range_bt709() -> ColorMetadata {
@@ -316,8 +316,21 @@ fn nv12_test_planes(
     (y, uv)
 }
 
+/// Mesa's llvmpipe over OpenGL copies a texture without waiting for its draws once it was sampled.
+fn finish_draws(renderer: &Renderer) {
+    renderer
+        .gpu
+        .device()
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .expect("poll");
+}
+
 /// The intermediate texels exactly as stored, without row padding.
 fn read_stored(renderer: &Renderer, target: &RenderedTexture) -> Vec<u8> {
+    finish_draws(renderer);
     let texel = match target.format {
         wgpu::TextureFormat::Rgba16Float => 8,
         wgpu::TextureFormat::Rgba8Unorm => 4,
@@ -374,6 +387,7 @@ fn read_stored(renderer: &Renderer, target: &RenderedTexture) -> Vec<u8> {
 
 fn read_rgba16f(renderer: &Renderer, target: &RenderedTexture) -> Vec<f32> {
     assert_eq!(target.format, wgpu::TextureFormat::Rgba16Float);
+    finish_draws(renderer);
     let device = renderer.gpu.device();
     let row = target.size.width * 8;
     let padded =

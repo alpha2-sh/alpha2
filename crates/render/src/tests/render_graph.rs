@@ -4,7 +4,7 @@ use super::*;
 use crate::{CpuImage, CpuRenderer, CpuSource};
 
 fn assert_graph_pool_after_readback(renderer: &Renderer, base_available: usize) {
-    let uses_pack = renderer.intermediate_format() == wgpu::TextureFormat::Rgba16Float;
+    let uses_pack = renderer.packs_rgba8_readback(renderer.intermediate_format());
     let pool = renderer.texture_pool_stats();
     assert_eq!(pool.created, 2 + u64::from(uses_pack));
     assert_eq!(pool.reused, 1);
