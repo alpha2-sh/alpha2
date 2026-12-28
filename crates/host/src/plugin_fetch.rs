@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use alpha2_engine::extract::{MAX_MANIFEST_BYTES, Reference, reference};
 use alpha2_host_plugins::{Fetch, Fetched, PluginError, codes, sha256_hex};
-use alpha2_media::shown_url;
+use alpha2_media::{CancelToken, shown_url};
 use sha2::{Digest, Sha256};
 use ureq::unversioned::transport::DefaultConnector;
 
@@ -21,8 +21,8 @@ use crate::plugin_policy::{Origin, PluginPolicy};
 
 /// How long one download may take, connecting included.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
-/// How long connecting and waiting for the response head may each take; a cancel is seen only
-/// between body chunks, so this bounds how late it is seen before the body starts.
+/// How long connecting and waiting for the response head may each take, and each read of a body: a
+/// cancel is seen only between them.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The cache size past which least recently used files are removed, when
 /// `ALPHA2_PLUGIN_CACHE_QUOTA` names none.
@@ -34,7 +34,6 @@ const EVICTION_GRACE: Duration = Duration::from_secs(3600);
 static PARTIALS: AtomicU64 = AtomicU64::new(0);
 /// Redirect hops one download follows at most.
 const MAX_REDIRECTS: usize = 5;
-/// Bytes read from a body or a file at a time.
 const CHUNK_BYTES: usize = 64 * 1024;
 
 /// What one GET answered.
@@ -108,6 +107,10 @@ enum Location {
     Path(PathBuf),
 }
 
+fn load_failed(path: &Path, error: &std::io::Error) -> PluginError {
+    PluginError::new(codes::LOAD_FAILED, format!("{}: {error}", path.display()))
+}
+
 fn fetch_failed(message: impl Into<String>) -> PluginError {
     PluginError::new(codes::FETCH_FAILED, message)
 }
@@ -115,6 +118,66 @@ fn fetch_failed(message: impl Into<String>) -> PluginError {
 /// A message about `url` from a library that may repeat it, with the URL shown as [`shown_url`].
 fn redacted(url: &str, message: &str) -> String {
     message.replace(url, &shown_url(url))
+}
+
+struct Transfer<'a> {
+    cancel: &'a CancelToken,
+}
+
+impl Transfer<'_> {
+    fn step(&self) -> Result<(), PluginError> {
+        crate::heartbeat::beat_request();
+        if self.cancel.is_cancelled() {
+            return Err(PluginError::new(
+                alpha2_host_plugins::CANCELLED,
+                "the plugin load was cancelled",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_chunk(
+        &self,
+        reader: &mut impl Read,
+        buffer: &mut [u8],
+    ) -> Result<std::io::Result<usize>, PluginError> {
+        loop {
+            self.step()?;
+            match reader.read(buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                read => return Ok(read),
+            }
+        }
+    }
+
+    fn read_bounded(
+        &self,
+        reader: impl Read,
+        limit: u64,
+    ) -> Result<std::io::Result<Option<Vec<u8>>>, PluginError> {
+        let mut reader = reader.take(limit.saturating_add(1));
+        let mut bytes = Vec::new();
+        let mut buffer = vec![0; CHUNK_BYTES];
+        loop {
+            match self.read_chunk(&mut reader, &mut buffer)? {
+                Ok(0) => return Ok(Ok((bytes.len() as u64 <= limit).then_some(bytes))),
+                Ok(read) => bytes.extend_from_slice(&buffer[..read]),
+                Err(error) => return Ok(Err(error)),
+            }
+        }
+    }
+
+    fn sha256(&self, mut reader: impl Read) -> Result<std::io::Result<String>, PluginError> {
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0; CHUNK_BYTES];
+        loop {
+            match self.read_chunk(&mut reader, &mut buffer)? {
+                Ok(0) => return Ok(Ok(hex(&hasher.finalize()))),
+                Ok(read) => hasher.update(&buffer[..read]),
+                Err(error) => return Ok(Err(error)),
+            }
+        }
+    }
 }
 
 /// A `file:` URL's path, percent-decoded, without the slash before a Windows drive letter.
@@ -221,6 +284,7 @@ fn open(
     url: &str,
     policy: &PluginPolicy,
     manifest: Option<&Origin>,
+    transfer: &Transfer<'_>,
 ) -> Result<Box<dyn Read + Send>, PluginError> {
     let mut current = url.to_owned();
     for _ in 0..=MAX_REDIRECTS {
@@ -231,6 +295,7 @@ fn open(
         {
             return Err(policy.origin_refusal(&shown_url(&current), origin.as_ref()));
         }
+        transfer.step()?;
         match download.get(&current).map_err(|error| match error {
             DownloadError::Refused(reason) => PluginError::new(
                 codes::REFUSED,
@@ -252,15 +317,6 @@ fn open(
     )))
 }
 
-/// Reads at most `limit` bytes of `reader`; `None` when there are more.
-fn read_bounded(reader: impl Read, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
-    let mut bytes = Vec::new();
-    reader
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    Ok((bytes.len() as u64 <= limit).then_some(bytes))
-}
-
 /// The manifest at `location` (an `https:` URL, a `file:` URL or a path), checked against
 /// `sha256`, and the base its relative URLs resolve against: the requested URL, also after a
 /// redirect.
@@ -268,20 +324,24 @@ fn read_bounded(reader: impl Read, limit: u64) -> std::io::Result<Option<Vec<u8>
 /// # Errors
 /// `PLUGIN_REFUSED` when `policy` refuses the location, checked before anything is read or
 /// contacted; `PLUGIN_FETCH_FAILED` when it cannot be read, is not a regular file or is longer than
-/// `MAX_MANIFEST_BYTES`; `PLUGIN_HASH_MISMATCH` when its hash differs.
+/// `MAX_MANIFEST_BYTES`; `PLUGIN_HASH_MISMATCH` when its hash differs; `CANCELLED` once `cancel`
+/// is set.
 pub fn manifest(
     location: &str,
     sha256: &str,
     download: &dyn Download,
     policy: &PluginPolicy,
+    cancel: &CancelToken,
 ) -> Result<(String, Base), PluginError> {
+    let transfer = Transfer { cancel };
     let limit = MAX_MANIFEST_BYTES as u64;
     let too_long = |what: &str| fetch_failed(format!("{what}: longer than {limit} bytes"));
     let (bytes, base) = match manifest_location(location)? {
         Location::Url(url) => {
             let origin = policy.check_manifest_url(&url)?;
-            let body = open(download, &url, policy, Some(&origin))?;
-            let bytes = read_bounded(body, limit)
+            let body = open(download, &url, policy, Some(&origin), &transfer)?;
+            let bytes = transfer
+                .read_bounded(body, limit)?
                 .map_err(|error| fetch_failed(format!("{}: {error}", shown_url(&url))))?
                 .ok_or_else(|| too_long(&shown_url(&url)))?;
             (bytes, Base::Url(url))
@@ -297,7 +357,8 @@ pub fn manifest(
                     path.display()
                 )));
             }
-            let bytes = read_bounded(file, limit)
+            let bytes = transfer
+                .read_bounded(file, limit)?
                 .map_err(failed)?
                 .ok_or_else(|| too_long(&path.display().to_string()))?;
             let directory = canonical
@@ -345,31 +406,23 @@ fn cache_quota() -> u64 {
 }
 
 /// Whether `file` holds the `size` bytes with the pinned `sha256`.
-fn holds(file: &Path, sha256: &str, size: u64) -> bool {
+fn holds(
+    file: &Path,
+    sha256: &str,
+    size: u64,
+    transfer: &Transfer<'_>,
+) -> Result<bool, PluginError> {
     let Ok(file) = File::open(file) else {
-        return false;
+        return Ok(false);
     };
     if file
         .metadata()
         .map_or(true, |metadata| metadata.len() != size)
     {
-        return false;
+        return Ok(false);
     }
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0; CHUNK_BYTES];
-    let mut reader = file.take(size.saturating_add(1));
-    let mut read = 0_u64;
-    loop {
-        match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => {
-                read += n as u64;
-                hasher.update(&buffer[..n]);
-            }
-            Err(_) => return false,
-        }
-    }
-    read == size && hex(&hasher.finalize()) == sha256
+    let found = transfer.sha256(file.take(size.saturating_add(1)))?;
+    Ok(found.is_ok_and(|found| found == sha256))
 }
 
 fn hex(digest: &[u8]) -> String {
@@ -433,7 +486,7 @@ pub struct Fetcher {
     quota: u64,
     download: Arc<dyn Download>,
     policy: &'static PluginPolicy,
-    cancel: alpha2_media::CancelToken,
+    cancel: CancelToken,
 }
 
 impl Fetcher {
@@ -457,13 +510,19 @@ impl Fetcher {
             quota: cache_quota(),
             download,
             policy,
-            cancel: alpha2_media::CancelToken::default(),
+            cancel: CancelToken::default(),
+        }
+    }
+
+    const fn transfer(&self) -> Transfer<'_> {
+        Transfer {
+            cancel: &self.cancel,
         }
     }
 
     /// Stops a download once `cancel` is set.
     #[must_use]
-    pub fn with_cancel(mut self, cancel: alpha2_media::CancelToken) -> Self {
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
         self.cancel = cancel;
         self
     }
@@ -497,7 +556,7 @@ impl Fetcher {
             || sha256.to_owned(),
             |extension| format!("{sha256}.{extension}"),
         ));
-        if holds(&file, sha256, size) {
+        if holds(&file, sha256, size, &self.transfer())? {
             touch(&file);
             return Ok(file);
         }
@@ -506,11 +565,10 @@ impl Fetcher {
             std::process::id(),
             PARTIALS.fetch_add(1, Ordering::Relaxed)
         ));
-        let written =
-            self.download_into(url, &partial, sha256, size, &|| self.cancel.is_cancelled());
+        let written = self.download_into(url, &partial, sha256, size);
         let published = written.and_then(|()| match std::fs::rename(&partial, &file) {
             Ok(()) => Ok(()),
-            Err(_) if holds(&file, sha256, size) => Ok(()),
+            Err(_) if holds(&file, sha256, size, &self.transfer())? => Ok(()),
             Err(error) => Err(fetch_failed(format!("{}: {error}", file.display()))),
         });
         if published.is_err() {
@@ -522,14 +580,13 @@ impl Fetcher {
     }
 
     /// Streams `url` into a new file at `partial`, which holds the pinned bytes when this returns
-    /// `Ok`. Stops once more than `size` bytes arrive, or when `should_stop` says so.
+    /// `Ok`. Stops once more than `size` bytes arrive, or at the cancel.
     fn download_into(
         &self,
         url: &str,
         partial: &Path,
         sha256: &str,
         size: u64,
-        should_stop: &dyn Fn() -> bool,
     ) -> Result<(), PluginError> {
         let failed =
             |error: String| fetch_failed(format!("{}: {}", shown_url(url), redacted(url, &error)));
@@ -547,21 +604,21 @@ impl Fetcher {
             .create_new(true)
             .open(partial)
             .map_err(|error| fetch_failed(format!("{}: {error}", partial.display())))?;
-        let mut body = open(&*self.download, url, self.policy, self.origin.as_ref())?;
+        let transfer = self.transfer();
+        let mut body = open(
+            &*self.download,
+            url,
+            self.policy,
+            self.origin.as_ref(),
+            &transfer,
+        )?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0; CHUNK_BYTES];
         let mut received = 0_u64;
         loop {
-            if should_stop() {
-                return Err(PluginError::new(
-                    alpha2_host_plugins::CANCELLED,
-                    format!("the download of {} was cancelled", shown_url(url)),
-                ));
-            }
-            let n = match body.read(&mut buffer) {
+            let n = match transfer.read_chunk(&mut body, &mut buffer)? {
                 Ok(0) => break,
                 Ok(n) => n,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(failed(error.to_string())),
             };
             received += n as u64;
@@ -629,6 +686,10 @@ impl Fetch for Fetcher {
         })
     }
 
+    fn step(&mut self) -> Result<(), PluginError> {
+        self.transfer().step()
+    }
+
     /// Loads from `<cache>/native/<sha256>.<extension>`, written from the checked bytes. An existing
     /// copy is never opened for writing: Windows refuses that while another host has it loaded, and
     /// a mapped file must not change.
@@ -652,7 +713,7 @@ impl Fetch for Fetcher {
             .unwrap_or(std::env::consts::DLL_EXTENSION);
         let file = directory.join(format!("{sha256}.{extension}"));
         let size = bytes.len() as u64;
-        if usable_native_copy(&file, sha256, size) {
+        if usable_native_copy(&file, sha256, size, &self.transfer())? {
             return Ok(file);
         }
         let partial = directory.join(format!(
@@ -661,17 +722,17 @@ impl Fetch for Fetcher {
             PARTIALS.fetch_add(1, Ordering::Relaxed)
         ));
         let placed =
-            write_native_copy(&partial, &file, bytes, sha256).and_then(|()| match std::fs::rename(
-                &partial, &file,
-            ) {
-                Ok(()) => Ok(()),
-                Err(_) if usable_native_copy(&file, sha256, size) => Ok(()),
-                Err(error) => Err(format!("{}: {error}", file.display())),
+            write_native_copy(&partial, &file, bytes, sha256, &self.transfer()).and_then(|()| {
+                match std::fs::rename(&partial, &file) {
+                    Ok(()) => Ok(()),
+                    Err(_) if usable_native_copy(&file, sha256, size, &self.transfer())? => Ok(()),
+                    Err(error) => Err(load_failed(&file, &error)),
+                }
             });
         if placed.is_err() {
             let _ = std::fs::remove_file(&partial);
         }
-        placed.map_err(failed)?;
+        placed?;
         Ok(file)
     }
 }
@@ -682,46 +743,36 @@ fn signed_digest_path(file: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn sha256_file(file: &Path) -> std::io::Result<String> {
-    let mut reader = File::open(file)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0; CHUNK_BYTES];
-    loop {
-        let n = reader.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-    Ok(hex(&hasher.finalize()))
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
 }
 
-fn verify_signed_digest(file: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(file) else {
-        return false;
-    };
-    if !meta.file_type().is_file() {
-        return false;
-    }
+fn verify_signed_digest(file: &Path, transfer: &Transfer<'_>) -> Result<bool, PluginError> {
     let sidecar = signed_digest_path(file);
-    let Ok(sidecar_meta) = std::fs::symlink_metadata(&sidecar) else {
-        return false;
-    };
-    if !sidecar_meta.file_type().is_file() {
-        return false;
+    if !is_regular_file(file) || !is_regular_file(&sidecar) {
+        return Ok(false);
     }
-    let Ok(expected) = std::fs::read_to_string(&sidecar) else {
-        return false;
+    let (Ok(expected), Ok(file)) = (std::fs::read_to_string(&sidecar), File::open(file)) else {
+        return Ok(false);
     };
     let expected = expected.trim();
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
+        return Ok(false);
     }
-    sha256_file(file).is_ok_and(|actual| actual == expected)
+    Ok(transfer
+        .sha256(file)?
+        .is_ok_and(|actual| actual == expected))
 }
 
-fn write_signed_digest(file: &Path, signed: &Path) -> Result<(), String> {
-    let digest = sha256_file(signed).map_err(|error| format!("{}: {error}", signed.display()))?;
+fn write_signed_digest(
+    file: &Path,
+    signed: &Path,
+    transfer: &Transfer<'_>,
+) -> Result<(), PluginError> {
+    let unread = |error: std::io::Error| load_failed(signed, &error);
+    let digest = transfer
+        .sha256(File::open(signed).map_err(unread)?)?
+        .map_err(unread)?;
     let sidecar = signed_digest_path(file);
     let partial = file.with_file_name(format!(
         "{}.{}.{}.signed-sha256.partial",
@@ -739,10 +790,9 @@ fn write_signed_digest(file: &Path, signed: &Path) -> Result<(), String> {
             out.write_all(digest.as_bytes())
                 .and_then(|()| out.sync_all())
         })
-        .map_err(|error| format!("{}: {error}", partial.display()))
+        .map_err(|error| load_failed(&partial, &error))
         .and_then(|()| {
-            std::fs::rename(&partial, &sidecar)
-                .map_err(|error| format!("{}: {error}", sidecar.display()))
+            std::fs::rename(&partial, &sidecar).map_err(|error| load_failed(&sidecar, &error))
         });
     if written.is_err() {
         let _ = std::fs::remove_file(&partial);
@@ -752,22 +802,24 @@ fn write_signed_digest(file: &Path, signed: &Path) -> Result<(), String> {
 
 /// Whether the copy at `file` may load: it holds the pinned bytes, or on macOS, where signing
 /// changes them, its signed SHA-256 sidecar and ad hoc signature verify.
-fn usable_native_copy(file: &Path, sha256: &str, size: u64) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(file) else {
-        return false;
-    };
-    if !meta.file_type().is_file() {
-        return false;
+fn usable_native_copy(
+    file: &Path,
+    sha256: &str,
+    size: u64,
+    transfer: &Transfer<'_>,
+) -> Result<bool, PluginError> {
+    if !is_regular_file(file) {
+        return Ok(false);
     }
     if cfg!(target_os = "macos") {
-        verify_signed_digest(file)
+        Ok(verify_signed_digest(file, transfer)?
             && std::process::Command::new("/usr/bin/codesign")
                 .arg("--verify")
                 .arg(file)
                 .status()
-                .is_ok_and(|status| status.success())
+                .is_ok_and(|status| status.success()))
     } else {
-        holds(file, sha256, size)
+        holds(file, sha256, size, transfer)
     }
 }
 
@@ -778,23 +830,27 @@ fn write_native_copy(
     file: &Path,
     bytes: &[u8],
     sha256: &str,
-) -> Result<(), String> {
+    transfer: &Transfer<'_>,
+) -> Result<(), PluginError> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(partial)
         .and_then(|mut out| out.write_all(bytes).and_then(|()| out.sync_all()))
-        .map_err(|error| format!("{}: {error}", partial.display()))?;
+        .map_err(|error| load_failed(partial, &error))?;
     if cfg!(target_os = "macos") {
         let status = std::process::Command::new("/usr/bin/codesign")
             .args(["--force", "--sign", "-", "--identifier", sha256])
             .arg(partial)
             .status()
-            .map_err(|error| format!("codesign: {error}"))?;
+            .map_err(|error| load_failed(Path::new("codesign"), &error))?;
         if !status.success() {
-            return Err(format!("codesign failed for {}", partial.display()));
+            return Err(PluginError::new(
+                codes::LOAD_FAILED,
+                format!("codesign failed for {}", partial.display()),
+            ));
         }
-        write_signed_digest(file, partial)?;
+        write_signed_digest(file, partial, transfer)?;
     }
     Ok(())
 }
@@ -868,6 +924,15 @@ mod tests {
                 None => Answer::Body(Box::new(std::io::Cursor::new(body))),
             })
         }
+    }
+
+    fn manifest(
+        location: &str,
+        sha256: &str,
+        download: &dyn Download,
+        policy: &PluginPolicy,
+    ) -> Result<(String, Base), PluginError> {
+        super::manifest(location, sha256, download, policy, &CancelToken::default())
     }
 
     const URL: &str = "https://example.com/p/a.wasm";
@@ -973,45 +1038,72 @@ mod tests {
         assert_eq!(names(&cache.0), Vec::<String>::new());
     }
 
+    struct CancelledInItsThirdRead(CancelToken);
+
+    impl Download for CancelledInItsThirdRead {
+        fn get(&self, _: &str) -> Result<Answer, DownloadError> {
+            struct Body(CancelToken, usize);
+            impl Read for Body {
+                fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                    self.1 += 1;
+                    assert!(self.1 <= 3, "read again after the cancel");
+                    if self.1 == 3 {
+                        self.0.cancel();
+                    }
+                    buffer[0] = 7;
+                    Ok(1)
+                }
+            }
+            Ok(Answer::Body(Box::new(Body(self.0.clone(), 0))))
+        }
+    }
+
     #[test]
     fn a_slow_body_stops_on_the_cancel() {
-        /// 64 KiB a millisecond.
-        struct Slow;
-        impl Read for Slow {
-            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-                std::thread::sleep(Duration::from_millis(1));
-                buffer.fill(7);
-                Ok(buffer.len())
-            }
-        }
-        struct Endless;
-        impl Download for Endless {
-            fn get(&self, _: &str) -> Result<Answer, DownloadError> {
-                Ok(Answer::Body(Box::new(Slow)))
-            }
-        }
         let cache = Scratch::new("cancel");
-        let cancel = alpha2_media::CancelToken::default();
+        let cancel = CancelToken::default();
         let mut fetcher = Fetcher::new(
             Base::Url(MANIFEST.to_owned()),
             Some(cache.0.clone()),
-            Arc::new(Endless),
+            Arc::new(CancelledInItsThirdRead(cancel.clone())),
             manifest_policy(),
         )
-        .with_cancel(cancel.clone());
-        let started = std::time::Instant::now();
-        let error = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(100));
-                cancel.cancel();
-            });
-            fetcher
-                .fetch("a.wasm", &"0".repeat(64), 256 << 20)
-                .expect_err("cancelled")
-        });
+        .with_cancel(cancel);
+        let error = fetcher
+            .fetch("a.wasm", &"0".repeat(64), 256 << 20)
+            .expect_err("cancelled");
         assert_eq!(error.code, alpha2_host_plugins::CANCELLED, "{error}");
-        assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(names(&cache.0), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_slow_manifest_stops_on_the_cancel() {
+        let cancel = CancelToken::default();
+        let error = super::manifest(
+            MANIFEST,
+            &"0".repeat(64),
+            &CancelledInItsThirdRead(cancel.clone()),
+            manifest_policy(),
+            &cancel,
+        )
+        .expect_err("cancelled");
+        assert_eq!(error.code, alpha2_host_plugins::CANCELLED, "{error}");
+    }
+
+    #[test]
+    fn a_cancelled_load_hashes_no_cached_file() {
+        let cache = Scratch::new("cancelled-hash");
+        let pinned = sha256_hex(b"x");
+        fetcher(&cache.0, b"x")
+            .fetch("a.wasm", &pinned, 1)
+            .expect("fetched");
+        let cancel = CancelToken::default();
+        cancel.cancel();
+        let error = fetcher(&cache.0, b"")
+            .with_cancel(cancel)
+            .fetch("a.wasm", &pinned, 1)
+            .expect_err("cancelled");
+        assert_eq!(error.code, alpha2_host_plugins::CANCELLED, "{error}");
     }
 
     #[test]
@@ -1659,17 +1751,19 @@ mod tests {
 
     #[test]
     fn signed_digest_sidecar_detects_tampering_and_symlinks() {
+        let cancel = CancelToken::default();
+        let transfer = Transfer { cancel: &cancel };
         let dir = Scratch::new("signed-digest");
         std::fs::create_dir_all(&dir.0).expect("dir");
         let binary = dir.0.join("deadbeef.dylib");
         let partial = dir.0.join("deadbeef.partial");
         std::fs::write(&partial, b"signed-binary").expect("partial");
-        write_signed_digest(&binary, &partial).expect("sidecar");
+        write_signed_digest(&binary, &partial, &transfer).expect("sidecar");
         std::fs::rename(&partial, &binary).expect("rename");
-        assert!(verify_signed_digest(&binary));
+        assert!(verify_signed_digest(&binary, &transfer).expect("checked"));
 
         std::fs::write(&binary, b"tampered-binary").expect("tamper");
-        assert!(!verify_signed_digest(&binary));
+        assert!(!verify_signed_digest(&binary, &transfer).expect("checked"));
 
         #[cfg(unix)]
         {
@@ -1677,7 +1771,7 @@ mod tests {
             std::fs::write(&other, b"signed-binary").expect("other");
             std::fs::remove_file(&binary).expect("remove");
             std::os::unix::fs::symlink(&other, &binary).expect("symlink");
-            assert!(!verify_signed_digest(&binary));
+            assert!(!verify_signed_digest(&binary, &transfer).expect("checked"));
         }
     }
 

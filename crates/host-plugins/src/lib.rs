@@ -595,6 +595,14 @@ pub trait Fetch {
     /// `PLUGIN_FETCH_FAILED`, or `PLUGIN_HASH_MISMATCH` when the fetcher checks too.
     fn fetch(&mut self, url: &str, sha256: &str, bytes: u64) -> Result<Fetched, PluginError>;
 
+    /// Called before each part of a file the loader hashes, which may take minutes.
+    ///
+    /// # Errors
+    /// [`CANCELLED`] to end the load.
+    fn step(&mut self) -> Result<(), PluginError> {
+        Ok(())
+    }
+
     /// The file to load for the native artifact read from `verified`, whose checked `bytes` have
     /// the pinned `sha256`. In process it is called only when this process has not loaded that
     /// artifact yet, and the library then stays loaded until the process exits; with
@@ -626,7 +634,7 @@ fn check_pinned(
         sha256: found,
         bytes: total,
         ..
-    } = resources::hash_file(&path, size.saturating_add(1), || Ok(()), |_, _| true)?;
+    } = resources::hash_file(&path, size.saturating_add(1), || fetch.step(), |_, _| true)?;
     if total != size || found != sha256 {
         return Err(PluginError::new(
             codes::HASH_MISMATCH,

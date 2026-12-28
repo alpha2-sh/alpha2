@@ -837,9 +837,14 @@ pub(crate) fn load_plugin_with<T>(
         ));
     }
     let download = crate::plugin_fetch::https(operator.private_addresses);
-    let (text, base) =
-        crate::plugin_fetch::manifest(&plugin.manifest, &plugin.sha256, &*download, operator)
-            .map_err(plugin_error)?;
+    let (text, base) = crate::plugin_fetch::manifest(
+        &plugin.manifest,
+        &plugin.sha256,
+        &*download,
+        operator,
+        cancel,
+    )
+    .map_err(plugin_error)?;
     let manifest = plugins::parse_manifest(&text).map_err(plugin_error)?;
     let policy = plugins::Policy {
         allow_native: plugin.allow_native && operator.allows_native(),

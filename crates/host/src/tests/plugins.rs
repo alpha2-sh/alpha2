@@ -2894,3 +2894,58 @@ fn process_plugin_claims_its_outputs_before_the_plugin_loads() {
     assert!(progress.is_empty(), "the processor ran: {progress:?}");
     host.shutdown_plugin_workers();
 }
+
+#[test]
+fn a_manifest_that_arrives_slowly_does_not_retire_the_host() {
+    use super::https_server::{HttpsServer, TestRequest, TestResponse};
+    use super::requests::{SERVE_CHILD, ServeChild};
+    let directory = scratch_directory("slow-manifest");
+    let body = br#"{"not": "a manifest of ours"}"#.to_vec();
+    let pinned = sha256_hex(&body);
+    let server = HttpsServer::start_paced(
+        move |_: &TestRequest| {
+            let mut response = TestResponse::status(200);
+            response.body.clone_from(&body);
+            response
+        },
+        (15, Duration::from_millis(400)),
+    );
+    let root = directory.join("root.der");
+    std::fs::write(&root, server.root()).expect("root");
+    let serve_args = format!(
+        "--plugins wasm --plugin-origins {} --plugin-private-addresses allow",
+        server.origin()
+    );
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "4000"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+            ("ALPHA2_TEST_TRUST_ROOT", root.to_str().expect("utf-8")),
+            ("ALPHA2_RENDERER", "cpu"),
+        ],
+    );
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    serving.write(
+        &json!({
+            "protocolVersion": 2, "requestId": "slow", "operation": "extract",
+            "project": project(), "assets": {"v": directory.join("v.mp4")},
+            "plugin": {"manifest": server.url("/p/manifest.json"), "sha256": pinned},
+            "request": {
+                "extractor": "alpha2.test.digest", "version": 1,
+                "input": {"from": "source", "source_id": "v", "range": {"start": 0, "end": 4000}},
+                "outputs": {"digest": "d"},
+            },
+        })
+        .to_string(),
+    );
+    let answer = loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message["requestId"] == "slow" {
+            break message;
+        }
+    };
+    assert_eq!(answer["error"]["code"], "PLUGIN_LOAD_FAILED", "{answer}");
+    assert_eq!(answer["hostState"], "ready", "{answer}");
+    assert_eq!(serving.finish(), Some(0));
+}
