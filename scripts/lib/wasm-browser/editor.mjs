@@ -1283,6 +1283,66 @@ report({
 `;
 }
 
+export function editorFailedReads() {
+  return `${prelude}${workerPreview}${heldClip}
+const heldPicture = async () => {
+  const drawing = new OffscreenCanvas(64, 36);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (drawing.getContext("2d"));
+  context.fillStyle = "red";
+  context.fillRect(0, 0, 64, 36);
+  const url = "/__held/" + crypto.randomUUID() + ".png";
+  await fetch(url, { method: "PUT", body: await drawing.convertToBlob({ type: "image/png" }) });
+  return url;
+};
+const placePicture = (editor, id) => {
+  const span = { start: 0, end: 120000 };
+  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+  if (placed.ok === false) throw placed.error;
+};
+const outcome = (/** @type {Promise<boolean>} */ seek) => seek.then((drawn) => drawn, (/** @type {any} */ error) => String(error?.code ?? error));
+const run = async ({ picture = false, fail, status = 503 }) => {
+  const url = await (picture ? heldPicture() : heldClip()) + "?key=secret";
+  const editor = createEditor();
+  /** @type {string[]} */
+  const reported = [];
+  const bridge = createBrowserBridge({ editor, runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker }, audio: false,
+    onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message) });
+  await bridge.bindPreview(document.createElement("canvas"));
+  const { assetIds: [id] } = await bridge.importFiles([{ url, name: picture ? "logo.png" : "clip.mp4" }], { thumbnail: false });
+  await fetch(url + "&fail=" + fail + "&status=" + status, { method: "POST" });
+  (picture ? placePicture : place)(editor, id);
+  const during = await outcome(bridge.seek(0));
+  const issue = bridge.previewIssue;
+  const refused = await (await fetch(url + "&ranges=refused")).json();
+  await fetch(url + "&fail=0", { method: "POST" });
+  const after = await outcome(bridge.seek(4000));
+  const seen = { during, issue, refused, after, backend: bridge.previewBackend, reported,
+    fallbacks: bridge.diagnostics.host.decodeFallbackFrames };
+  await bridge.dispose();
+  return seen;
+};
+const rows = {
+  answers: await run({ fail: 0 }),
+  busy: await run({ fail: 3 }),
+  down: await run({ fail: 1000 }),
+  missing: await run({ fail: 1000, status: 404 }),
+  busyPicture: await run({ picture: true, fail: 3 }),
+  missingPicture: await run({ picture: true, fail: 1000, status: 404 }),
+};
+const { answers, busy, down, missing, busyPicture, missingPicture } = rows;
+const wrong = [
+  ...Object.entries(rows).filter(([, { backend, after }]) => backend !== "worker" || after !== true).map(([name]) => name + " lost the worker or the frame after"),
+  ...Object.entries({ answers, busy, busyPicture }).filter(([, { during, reported }]) => during !== true || reported.length > 0).map(([name]) => name + " did not draw"),
+  ...Object.entries({ down, missing, missingPicture }).filter(([, { during, issue, reported }]) =>
+    during !== "unreadable_media" || issue === null || reported.length > 0).map(([name]) => name + " did not say once why"),
+  ...Object.entries({ missing, missingPicture }).filter(([, { refused }]) => refused < 1 || refused > 3).map(([name]) => name + " was asked for again"),
+  ...Object.entries(rows).filter(([, { issue }]) => String(issue).includes("secret")).map(([name]) => name + " told the URL's query"),
+];
+report({ ok: wrong.length === 0, wrong, ...rows });
+`;
+}
+
 const countedChunks = `
 let chunks = 0;
 let decoders = 0;

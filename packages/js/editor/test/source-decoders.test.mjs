@@ -201,6 +201,53 @@ test("a decoder that cannot open falls back for good at once", async (t) => {
   ]);
 });
 
+for (const [what, failure] of [
+  [
+    "a server that does not answer",
+    () =>
+      Object.assign(new Error("Cannot read s.mp4"), {
+        code: "unreadable_media",
+      }),
+  ],
+  [
+    "a local file that is gone",
+    () => new DOMException("The file could not be read", "NotReadableError"),
+  ],
+  [
+    "a decoder's report of a failed read",
+    () =>
+      Object.assign(
+        new Error("decode failed", {
+          cause: new DOMException("gone", "NotFoundError"),
+        }),
+        { code: "DECODE_FAILED" },
+      ),
+  ],
+])
+  test(`${what} rejects the frame and keeps the decoder path`, async (t) => {
+    const opened = fakeDecoders(t);
+    const open = MediabunnyVideoDecoder.open;
+    let unreadable = true;
+    let opens = 0;
+    MediabunnyVideoDecoder.open = async (...args) => {
+      opens += 1;
+      if (unreadable) throw failure();
+      return open(...args);
+    };
+    const pixels = sourcePixels(null);
+    const asset = { id: "s", kind: "video", file: { name: "s.mp4" } };
+    for (let failed = 0; failed < 5; failed += 1)
+      await assert.rejects(
+        frame(pixels, asset, failed / 30, { sourceId: "s" }),
+        { code: "unreadable_media" },
+      );
+    assert.equal(opens, 5);
+    assert.deepEqual(pixels.decodeFallbacks, []);
+    unreadable = false;
+    await frame(pixels, asset, 1, { sourceId: "s" });
+    assert.equal(opened.length, 1);
+  });
+
 test("a file whose first read failed is opened again by a later frame", async (t) => {
   const opened = fakeDecoders(t);
   const open = MediabunnyVideoDecoder.open;

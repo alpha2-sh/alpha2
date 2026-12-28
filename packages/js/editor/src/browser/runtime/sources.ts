@@ -27,6 +27,7 @@ import type { MediabunnyVideoDecoderOptions } from "alpha2/mediabunny";
 import type { BrowserDecodedFrame } from "alpha2/media";
 import type { ProviderSource } from "alpha2/project";
 import type { BrowserTextTexture } from "alpha2/text";
+import { EditorError } from "../../core/document.js";
 import {
   containRect,
   elementFrameError,
@@ -35,10 +36,13 @@ import {
   unloadVideo,
 } from "./preview-utils.js";
 import {
+  awaitsRange,
   isRangeFile,
+  localReadFailure,
   type PlaybackReader,
   type RangeFile,
   rangeKeyOf,
+  readingFile,
   reviveRangeFile,
 } from "./range-file.js";
 import { decodeStill, stillRaster } from "./still.js";
@@ -50,10 +54,6 @@ const MAX_DECODE_FAILURES = 3;
 const DECODER_REFUSALS: ReadonlySet<unknown> = new Set([
   "DECODE_UNAVAILABLE",
   "software_decode_unavailable",
-]);
-const MEDIA_REFUSALS: ReadonlySet<unknown> = new Set([
-  "media_changed",
-  "unreadable_media",
 ]);
 const DEFAULT_MAX_IDLE_CURSORS = 4;
 const MAX_IDLE_CURSORS_PER_SOURCE = 2;
@@ -1123,17 +1123,25 @@ export class SourcePixels {
       decoder.seconds = seconds;
       return { video, decoded: await video.refill(request, signal, nearest) };
     };
-    const givesUp = (error: unknown): boolean =>
-      decoder.closed ||
-      signal?.aborted === true ||
-      MEDIA_REFUSALS.has(errorCodeOf(error));
+    const throwIfNoDecoderHelps = (error: unknown): void => {
+      if (
+        decoder.closed ||
+        signal?.aborted === true ||
+        errorCodeOf(error) === "media_changed"
+      )
+        throw error;
+      const unread = readFailureOf(asset.file as MediaFile, error);
+      if (unread === undefined) return;
+      this.#discardOpened(decoder);
+      throw unread;
+    };
     const cannotOpen = (error: unknown): boolean =>
       decoder.video === null && DECODER_REFUSALS.has(errorCodeOf(error));
     let answered;
     try {
       answered = await read(onNearest);
     } catch (failure) {
-      if (givesUp(failure)) throw failure;
+      throwIfNoDecoderHelps(failure);
       if (cannotOpen(failure)) return this.#fallBack(decoder, failure, true);
       // Retry a failed read (stall, decoder error) once with a new decoder, which a stalled
       // decoder's surfaces do not hold up.
@@ -1141,7 +1149,7 @@ export class SourcePixels {
       try {
         answered = await read();
       } catch (error) {
-        if (givesUp(error)) throw error;
+        throwIfNoDecoderHelps(error);
         decoder.failures = (decoder.failures ?? 0) + 1;
         const permanent =
           cannotOpen(error) || decoder.failures >= MAX_DECODE_FAILURES;
@@ -1828,6 +1836,25 @@ function errorNameOf(error: unknown): string | undefined {
   return typeof name === "string" ? name : undefined;
 }
 
+function readFailureOf(file: MediaFile, error: unknown): Error | undefined {
+  const cause = error instanceof Error ? error.cause : undefined;
+  for (const reason of [error, cause]) {
+    if (errorCodeOf(reason) === "unreadable_media") return reason as Error;
+    const local = localReadFailure(file, reason);
+    if (local) return local;
+  }
+  return errorCodeOf(error) === "DECODE_STALLED" && awaitsRange(file)
+    ? new EditorError(
+        "unreadable_media",
+        `Cannot read ${file.name}: its server had not answered when the decoder ran out of data`,
+        "read",
+        undefined,
+        true,
+        { cause: error },
+      )
+    : undefined;
+}
+
 function errorCodeOf(error: unknown): unknown {
   if (typeof error !== "object" || error === null || !("code" in error))
     return undefined;
@@ -1981,7 +2008,9 @@ async function openProvider(
     const file = asset.frameFiles?.get(locator);
     if (!file) throw new Error(`${asset.id} has no file for frame ${locator}`);
     try {
-      return new Uint8Array(await file.arrayBuffer());
+      return new Uint8Array(
+        await readingFile(file, (own) => own.arrayBuffer()),
+      );
     } catch (error) {
       throw retryable(error);
     }
@@ -1994,7 +2023,9 @@ async function openProvider(
     await extensions.ready();
     await extensions.prepare(provider);
     own = asset.file
-      ? new Uint8Array(await asset.file.arrayBuffer())
+      ? new Uint8Array(
+          await readingFile(asset.file, (file) => file.arrayBuffer()),
+        )
       : undefined;
   } catch (error) {
     throw retryable(error);

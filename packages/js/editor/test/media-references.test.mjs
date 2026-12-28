@@ -1016,3 +1016,188 @@ for (const [what, tag, size, etag, changed] of [
         assert.deepEqual([...(answer.value ?? answer)], [1, 1, 1], name);
       }
   });
+
+const ranged = (first, last, total, body = undefined) =>
+  new Response(body ?? new Uint8Array(last - first + 1).fill(7), {
+    status: 206,
+    headers: { "content-range": `bytes ${first}-${last}/${total}` },
+  });
+
+const breaking = (bytes) => {
+  let sent = false;
+  return new ReadableStream({
+    pull(controller) {
+      if (sent) return controller.error(new TypeError("network error"));
+      sent = true;
+      controller.enqueue(new Uint8Array(bytes).fill(7));
+    },
+  });
+};
+
+const ending = (bytes) => new Blob([new Uint8Array(bytes).fill(7)]).stream();
+
+function answeredRanges(t, answers, size = 3 * BLOCK) {
+  const asked = [];
+  const waits = [];
+  t.mock.method(globalThis, "setTimeout", (done, ms) => {
+    waits.push(ms);
+    queueMicrotask(done);
+    return 0;
+  });
+  t.mock.method(globalThis, "fetch", async (_url, { headers }) => {
+    const [first, last] = /(\d+)-(\d+)/
+      .exec(headers.range)
+      .slice(1)
+      .map(Number);
+    asked.push([first, last]);
+    const answer = answers[asked.length - 1] ?? answers.at(-1);
+    return answer(first, last, size);
+  });
+  const file = new RangeFile({
+    url: `https://user:word@media.test/${crypto.randomUUID()}.mp4?key=secret`,
+    name: "clip.mp4",
+    size,
+    lastModified: 1,
+  });
+  t.after(() => dropRangeBlocks(file));
+  return { file, asked, waits };
+}
+
+const status =
+  (code, headers = {}) =>
+  () =>
+    new Response(null, { status: code, headers });
+
+test("a range is asked for again after a busy server or a lost connection", async (t) => {
+  const { file, asked, waits } = answeredRanges(t, [
+    status(503),
+    () => Promise.reject(new TypeError("Failed to fetch")),
+    status(429, { "retry-after": "1" }),
+    ranged,
+  ]);
+  const bytes = await file.read(0, 10);
+  assert.deepEqual([...bytes], new Array(10).fill(7));
+  assert.equal(asked.length, 4);
+  assert.deepEqual(waits, [250, 500, 1_000]);
+});
+
+test("a server that stays busy fails the read after four tries, with the address but not its secrets", async (t) => {
+  const { file, asked, waits } = answeredRanges(t, [
+    status(503, { "retry-after": "3600" }),
+  ]);
+  await assert.rejects(file.read(0, 10), (error) => {
+    assert.equal(error.code, "unreadable_media");
+    assert.match(error.message, /https:\/\/media\.test\/.*503/);
+    assert.doesNotMatch(error.message, /secret|word/);
+    return true;
+  });
+  assert.equal(asked.length, 4);
+  assert.equal(
+    waits.reduce((sum, ms) => sum + ms, 0),
+    1_750,
+  );
+});
+
+test("a range refused with 404 is asked for once", async (t) => {
+  const { file, asked } = answeredRanges(t, [status(404)]);
+  await assert.rejects(file.read(0, 10), { code: "unreadable_media" });
+  assert.equal(asked.length, 1);
+});
+
+for (const [end, body] of [
+  ["ends early", ending],
+  ["breaks", breaking],
+])
+  test(`a body that ${end} goes on at the byte that did not come`, async (t) => {
+    const answers = [
+      (first, last, total) =>
+        ranged(first, last, total, body(BLOCK + BLOCK / 2)),
+      ranged,
+    ];
+    const cached = answeredRanges(t, answers);
+    const bytes = await cached.file.read(0, 3 * BLOCK);
+    assert.ok(bytes.every((value) => value === 7));
+    assert.deepEqual(cached.asked, [
+      [0, 3 * BLOCK - 1],
+      [BLOCK + BLOCK / 2, 3 * BLOCK - 1],
+    ]);
+    t.mock.restoreAll();
+    for (const read of [
+      async (file) => file.uncached().read(0, 3 * BLOCK),
+      async (file) => new Uint8Array(await (await file.blob()).arrayBuffer()),
+      async (file) =>
+        new Uint8Array(await new Response(file.stream()).arrayBuffer()),
+    ]) {
+      const whole = answeredRanges(t, answers);
+      const bytes = await read(whole.file);
+      assert.equal(bytes.length, 3 * BLOCK);
+      assert.ok(bytes.every((value) => value === 7));
+      assert.equal(whole.asked.length, 2);
+      t.mock.restoreAll();
+    }
+  });
+
+test("an aborted read does not wait for its next try", async (t) => {
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async () => {
+    asked.push(0);
+    return new Response(null, { status: 503 });
+  });
+  const cleared = t.mock.method(globalThis, "clearTimeout");
+  const stop = new AbortController();
+  const file = new RangeFile({
+    url: "https://media.test/clip.mp4",
+    name: "clip.mp4",
+    size: BLOCK,
+    lastModified: 1,
+  }).withSignal(stop.signal);
+  const read = file.uncached().read(0, 10);
+  await settle();
+  const before = cleared.mock.callCount();
+  stop.abort(new Error("no longer needed"));
+  await assert.rejects(read, /no longer needed/);
+  await settle();
+  assert.equal(asked.length, 1);
+  assert.ok(cleared.mock.callCount() > before);
+});
+
+test("a read without a byte for ten seconds of active time fails", async (t) => {
+  let now = 0;
+  const ticks = new Set();
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setInterval", (tick) => {
+    ticks.add(tick);
+    return tick;
+  });
+  t.mock.method(globalThis, "clearInterval", (tick) => ticks.delete(tick));
+  const signals = [];
+  t.mock.method(globalThis, "fetch", (_url, { signal }) => {
+    signals.push(signal);
+    return new Promise(() => {});
+  });
+  const file = new RangeFile({
+    url: "https://media.test/silent.mp4",
+    name: "silent.mp4",
+    size: BLOCK,
+    lastModified: 1,
+  });
+  t.after(() => dropRangeBlocks(file));
+  const pass = async (ms) => {
+    now += ms;
+    for (const tick of [...ticks]) tick();
+    await settle();
+  };
+  let failed = null;
+  const read = file.read(0, 10).catch((error) => {
+    failed = error;
+  });
+  await pass(60_000);
+  for (let second = 0; second < 8; second += 1) await pass(1_000);
+  assert.equal(failed, null);
+  for (let second = 0; second < 3; second += 1) await pass(1_000);
+  await read;
+  assert.equal(failed.code, "unreadable_media");
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(ticks.size, 0);
+});
