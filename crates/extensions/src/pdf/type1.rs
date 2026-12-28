@@ -11,6 +11,12 @@ const CHARSTRING_KEY: u16 = 4330;
 
 const MAX_PRIVATE_PARTS: usize = 4;
 
+const MAX_PRIVATE_BYTES: usize = 64 << 20;
+
+const MAX_ENCRYPTIONS: usize = 8;
+
+const MAX_COMMENT_BYTES: usize = 2048;
+
 #[derive(Default)]
 pub(super) struct Charstrings {
     parts: Vec<Part>,
@@ -18,12 +24,24 @@ pub(super) struct Charstrings {
 
 struct Part {
     private: Vec<u8>,
-    random_bytes_of_encrypted: Option<usize>,
+    encryptions: Vec<Encryption>,
+}
+
+enum Entry<'p> {
+    Charstring(&'p [u8]),
+    Unread,
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Encryption {
+    None,
+    After { random_bytes: usize },
 }
 
 pub(super) fn charstrings(font: &[u8]) -> Charstrings {
     let parts = private_parts(font).into_iter().map(|private| Part {
-        random_bytes_of_encrypted: random_bytes(&private),
+        encryptions: encryptions(&private),
         private,
     });
     Charstrings {
@@ -37,21 +55,27 @@ impl Charstrings {
         bytes.sum()
     }
 
-    pub(super) fn writes_notdef(&self) -> bool {
-        let mut parts = self.parts.iter();
-        parts.any(|part| memmem::find(&part.private, b"/.notdef").is_some())
+    pub(super) fn lacks_notdef(&self) -> bool {
+        let writes = |part: &Part| memmem::find(&part.private, b"/.notdef").is_some();
+        !self.parts.is_empty() && !self.parts.iter().any(writes)
     }
 
     pub(super) fn visit_what_reads_as(
         &self,
         name: &str,
-        mut visit: impl FnMut(&[u8]) -> ControlFlow<()>,
+        mut visit: impl FnMut(Option<&[u8]>) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         for name in spellings(name) {
             for part in &self.parts {
                 for at in memmem::find_iter(&part.private, &name) {
-                    if let Some(charstring) = charstring(&part.private[at + name.len()..]) {
-                        visit(&part.decoded(charstring))?;
+                    match entry(&part.private[at + name.len()..]) {
+                        Entry::Charstring(charstring) => {
+                            for encryption in &part.encryptions {
+                                visit(Some(&encryption.decoded(charstring)))?;
+                            }
+                        }
+                        Entry::Unread => visit(None)?,
+                        Entry::Other => {}
                     }
                 }
             }
@@ -60,14 +84,14 @@ impl Charstrings {
     }
 }
 
-impl Part {
-    fn decoded<'p>(&self, charstring: &'p [u8]) -> Cow<'p, [u8]> {
-        self.random_bytes_of_encrypted
-            .map_or(Cow::Borrowed(charstring), |random| {
-                decrypted(charstring.iter().copied(), CHARSTRING_KEY)
-                    .skip(random)
-                    .collect()
-            })
+impl Encryption {
+    fn decoded(self, charstring: &[u8]) -> Cow<'_, [u8]> {
+        match self {
+            Self::None => Cow::Borrowed(charstring),
+            Self::After { random_bytes } => decrypted(charstring.iter().copied(), CHARSTRING_KEY)
+                .skip(random_bytes)
+                .collect(),
+        }
     }
 }
 
@@ -83,24 +107,66 @@ fn spellings(name: &str) -> Vec<Vec<u8>> {
     spellings
 }
 
-fn random_bytes(private: &[u8]) -> Option<usize> {
+fn encryptions(private: &[u8]) -> Vec<Encryption> {
     const KEY: &[u8] = b"/lenIV";
-    let Some(at) = memmem::find(private, KEY) else {
-        return Some(4);
-    };
-    let value = private[at + KEY.len()..].trim_ascii_start();
-    if value.starts_with(b"-") {
-        return None;
+    let mut found = vec![Encryption::After { random_bytes: 4 }];
+    for at in memmem::find_iter(private, KEY) {
+        let Some(value) = to_the_next_token(&private[at + KEY.len()..]) else {
+            return Vec::new();
+        };
+        let Some((value, _)) = number(value) else {
+            continue;
+        };
+        let encryption = usize::try_from(value).map_or(Encryption::None, |random_bytes| {
+            Encryption::After { random_bytes }
+        });
+        if !found.contains(&encryption) {
+            found.push(encryption);
+        }
+        if found.len() > MAX_ENCRYPTIONS {
+            return Vec::new();
+        }
     }
-    Some(number(value).map_or(4, |(value, _)| value))
+    found
 }
 
-fn charstring(after_name: &[u8]) -> Option<&[u8]> {
-    after_name.first().filter(|byte| ends_a_token(**byte))?;
-    let (length, rest) = number(after_name.trim_ascii_start())?;
-    let rest = rest.trim_ascii_start();
-    let end = rest.iter().position(u8::is_ascii_whitespace)?;
-    rest.get(end + 1..)?.get(..length)
+fn entry(after_name: &[u8]) -> Entry<'_> {
+    if !after_name.first().is_some_and(|byte| ends_a_token(*byte)) {
+        return Entry::Other;
+    }
+    to_the_next_token(after_name).map_or(Entry::Unread, |length| {
+        binary_token(length).map_or(Entry::Other, Entry::Charstring)
+    })
+}
+
+/// read-fonts 0.46.0 knows a binary token by `RD` or `-|` after its length.
+fn binary_token(length: &[u8]) -> Option<&[u8]> {
+    let (length, rest) = number(length)?;
+    let rest = without_whitespace(rest);
+    let rest = rest
+        .strip_prefix(b"RD")
+        .or_else(|| rest.strip_prefix(b"-|"))?;
+    rest.get(1..)?.get(..usize::try_from(length).ok()?)
+}
+
+fn to_the_next_token(mut text: &[u8]) -> Option<&[u8]> {
+    loop {
+        text = without_whitespace(text);
+        text = match text {
+            [b'%', comment @ ..] => {
+                let start = &comment[..comment.len().min(MAX_COMMENT_BYTES)];
+                let end = memchr::memchr2(b'\n', b'\r', start)?;
+                &comment[end..]
+            }
+            [b'<', b'<', rest @ ..] | [b'>', b'>', rest @ ..] => rest,
+            _ => return Some(text),
+        };
+    }
+}
+
+fn without_whitespace(text: &[u8]) -> &[u8] {
+    let is_token = |byte: &u8| !matches!(byte, b' ' | b'\n' | b'\r' | b'\t' | b'\0' | 0x0c);
+    &text[text.iter().position(is_token).unwrap_or(text.len())..]
 }
 
 const fn ends_a_token(byte: u8) -> bool {
@@ -111,28 +177,41 @@ const fn ends_a_token(byte: u8) -> bool {
         )
 }
 
-fn number(text: &[u8]) -> Option<(usize, &[u8])> {
-    let digits = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
-    let (digits, rest) = text.split_at(digits);
-    let value = std::str::from_utf8(digits).ok()?.parse().ok()?;
+fn number(text: &[u8]) -> Option<(i64, &[u8])> {
+    let end = text.iter().position(|byte| ends_a_token(*byte))?;
+    let (token, rest) = text.split_at(end);
+    let token = std::str::from_utf8(token).ok()?;
+    let value = match token.split_once('#') {
+        Some((radix, digits)) => {
+            let radix = radix
+                .parse()
+                .ok()
+                .filter(|radix| (2..=36).contains(radix))?;
+            i64::from_str_radix(digits, radix).ok()?
+        }
+        None => token.parse().ok()?,
+    };
     Some((value, rest))
 }
 
 fn private_parts(font: &[u8]) -> Vec<Vec<u8>> {
     if let Some(binary) = binary_segments(font) {
+        if binary.len() > MAX_PRIVATE_BYTES {
+            return Vec::new();
+        }
         return vec![private(binary.into_iter())];
     }
-    let starts: Vec<usize> = memmem::find_iter(font, b"eexec")
-        .map(|at| at + b"eexec".len())
+    let texts: Vec<&[u8]> = memmem::find_iter(font, b"eexec")
         .take(MAX_PRIVATE_PARTS + 1)
+        .map(|at| encrypted_text(&font[at + b"eexec".len()..]))
         .collect();
-    if starts.len() > MAX_PRIVATE_PARTS {
+    let bytes: usize = texts.iter().map(|text| text.len()).sum();
+    if texts.len() > MAX_PRIVATE_PARTS || bytes > MAX_PRIVATE_BYTES {
         return Vec::new();
     }
-    starts
+    texts
         .into_iter()
-        .map(|start| {
-            let text = font[start..].trim_ascii_start();
+        .map(|text| {
             if text.len() > 3 && text[..4].iter().all(u8::is_ascii_hexdigit) {
                 private(bytes_of_hex(text).into_iter())
             } else {
@@ -140,6 +219,28 @@ fn private_parts(font: &[u8]) -> Vec<Vec<u8>> {
             }
         })
         .collect()
+}
+
+/// read-fonts 0.46.0 stops at a carriage return that no line feed follows (`find_eexec_data`).
+fn encrypted_text(after_eexec: &[u8]) -> &[u8] {
+    let mut line_feed = None;
+    let start = after_eexec
+        .iter()
+        .enumerate()
+        .position(|(at, byte)| match byte {
+            b' ' | b'\t' => false,
+            b'\n' => {
+                line_feed = Some(at);
+                false
+            }
+            b'\r' => {
+                let next = || memchr::memchr(b'\n', &after_eexec[at..]).map(|next| next + at);
+                line_feed = line_feed.or_else(next);
+                line_feed.is_none_or(|line_feed| line_feed < at)
+            }
+            _ => true,
+        });
+    &after_eexec[start.unwrap_or(after_eexec.len())..]
 }
 
 fn private(encrypted: impl Iterator<Item = u8>) -> Vec<u8> {

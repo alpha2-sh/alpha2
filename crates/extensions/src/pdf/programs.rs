@@ -28,6 +28,9 @@ const SEARCHED_BYTES_A_STEP: u64 = 256;
 
 const STEPS_OF_AN_UNCOUNTED_GLYPH: u64 = 1 << 15;
 
+/// read-fonts 0.46.0 stops a charstring after 1,000,000 operations (`MAX_OPERATIONS`).
+const STEPS_OF_AN_UNREAD_CHARSTRING: u64 = 1_000_000 / CHARSTRING_BYTES_A_STEP;
+
 const NEVER: u64 = u64::MAX;
 
 const MAX_COMPOSITE_DEPTH: usize = 64;
@@ -152,9 +155,15 @@ impl Program {
         let Some(name) = font.glyph_name(glyph) else {
             return steps;
         };
+        if name == ".notdef" && self.charstrings.lacks_notdef() {
+            steps.drawn = 0;
+            return steps;
+        }
         let mut longest = None;
         let _ = self.charstrings.visit_what_reads_as(name, |charstring| {
-            let drawn = charstring_steps(font, charstring);
+            let drawn = charstring.map_or(STEPS_OF_AN_UNREAD_CHARSTRING, |charstring| {
+                charstring_steps(font, charstring)
+            });
             longest = longest.max(Some(drawn));
             steps.counting = steps.counting.saturating_add(1 + drawn);
             if steps.counting > most {
@@ -163,11 +172,7 @@ impl Program {
                 ControlFlow::Continue(())
             }
         });
-        // read-fonts 0.46.0 makes up a missing `.notdef`.
-        let is_made_up = || name == ".notdef" && !self.charstrings.writes_notdef();
-        if let Some(steps_drawn) = longest.or_else(|| is_made_up().then_some(0)) {
-            steps.drawn = steps_drawn;
-        }
+        steps.drawn = longest.unwrap_or(STEPS_OF_AN_UNREAD_CHARSTRING);
         steps
     }
 }

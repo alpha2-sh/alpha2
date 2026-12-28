@@ -175,7 +175,7 @@ fn lottie_seeds() -> Seeds {
 
 #[cfg(feature = "pdf")]
 fn pdf_seeds() -> Seeds {
-    vec![
+    let mut seeds = vec![
         ("forms-1000.pdf", pdf_forms(1000, 3, PDF_RECTANGLE)),
         ("forms-46.pdf", pdf_forms(46, 3, PDF_RECTANGLE)),
         ("empty-forms-1000.pdf", pdf_forms(1000, 3, b"")),
@@ -208,23 +208,7 @@ fn pdf_seeds() -> Seeds {
         ("pages-doubling.pdf", pdf_doubling_pages(60)),
         ("glyphs-filled.pdf", pdf_embedded_glyphs(0, 100)),
         ("glyphs-stroked.pdf", pdf_embedded_glyphs(1, 100_000)),
-        ("nested-charstrings.pdf", pdf_nested_charstrings(20_000)),
-        ("repeated-charstring.pdf", pdf_repeated_charstring(100_000)),
-        (
-            "shared-font-program.pdf",
-            pdf_shared_font_streams(400, 20 << 20, 0),
-        ),
-        (
-            "shared-character-map.pdf",
-            pdf_shared_font_streams(2000, 0, 2 << 20),
-        ),
-        (
-            "endless-metrics.pdf",
-            pdf_font_with_metrics("/W [0 4294967295 5]"),
-        ),
         ("nested-tiles.pdf", pdf_nested_tiles(250)),
-        ("text-in-any-font.pdf", pdf_text_in_any_font(16 << 20, 4000)),
-        ("cyclic-glyphs.pdf", pdf_cyclic_glyphs(400, 4)),
         ("jbig2-references.pdf", pdf_jbig2_references(100_000)),
         (
             "jpx-palette.pdf",
@@ -269,6 +253,38 @@ fn pdf_seeds() -> Seeds {
                 1,
             ),
         ),
+    ];
+    seeds.extend(pdf_font_seeds());
+    seeds
+}
+
+#[cfg(feature = "pdf")]
+fn pdf_font_seeds() -> Seeds {
+    vec![
+        ("nested-charstrings.pdf", pdf_nested_charstrings(20_000)),
+        ("repeated-charstring.pdf", pdf_repeated_charstring(100_000)),
+        (
+            "hidden-charstring.pdf",
+            pdf_hidden_charstring(20_000, ["", ""], "A % comment\n"),
+        ),
+        (
+            "uncounted-charstring.pdf",
+            pdf_hidden_charstring(2000, ["% eexec eexec eexec eexec\n", ""], "A"),
+        ),
+        (
+            "shared-font-program.pdf",
+            pdf_shared_font_streams(400, 20 << 20, 0),
+        ),
+        (
+            "shared-character-map.pdf",
+            pdf_shared_font_streams(2000, 0, 2 << 20),
+        ),
+        (
+            "endless-metrics.pdf",
+            pdf_font_with_metrics("/W [0 4294967295 5]"),
+        ),
+        ("text-in-any-font.pdf", pdf_text_in_any_font(16 << 20, 4000)),
+        ("cyclic-glyphs.pdf", pdf_cyclic_glyphs(400, 4)),
     ]
 }
 
@@ -1768,6 +1784,16 @@ pub(crate) fn type1_encrypted(plain: &[u8], mut key: u16) -> Vec<u8> {
 
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_type1_font(glyph: &str, copies: usize, after: &[u8]) -> Vec<Vec<u8>> {
+    pdf_type1_font_with(["", ""], glyph, copies, after)
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_type1_font_with(
+    [header, private_header]: [&str; 2],
+    glyph: &str,
+    copies: usize,
+    after: &[u8],
+) -> Vec<Vec<u8>> {
     const CALLS: usize = 30;
     const RETURN: u8 = 11;
     let hstem = [139, 139, 1];
@@ -1776,7 +1802,8 @@ pub(crate) fn pdf_type1_font(glyph: &str, copies: usize, after: &[u8]) -> Vec<Ve
         let call = [139 + called, 10];
         subrs.push([&call.repeat(CALLS)[..], &[RETURN]].concat());
     }
-    let mut private = b"dup /Private 8 dict dup begin /lenIV 4 def /Subrs 4 array\n".to_vec();
+    let mut private = private_header.as_bytes().to_vec();
+    private.extend(b"dup /Private 8 dict dup begin /lenIV 4 def /Subrs 4 array\n");
     let mut write = |before: String, code: &[u8], after: &[u8]| {
         let code = type1_encrypted(code, 4330);
         private.extend_from_slice(format!("{before} {} RD ", code.len()).as_bytes());
@@ -1798,9 +1825,11 @@ pub(crate) fn pdf_type1_font(glyph: &str, copies: usize, after: &[u8]) -> Vec<Ve
     }
     private.extend_from_slice(b"end end\n");
     private.extend_from_slice(after);
-    let mut font = b"%!PS-AdobeFont-1.0: A\n/FontName /A def /FontMatrix [0.001 0 0 0.001 0 0] \
-                     readonly def /Encoding StandardEncoding def\ncurrentfile eexec\n"
-        .to_vec();
+    let mut font = format!(
+        "%!PS-AdobeFont-1.0: A\n{header}/FontName /A def /FontMatrix [0.001 0 0 0.001 0 0] \
+         readonly def /Encoding StandardEncoding def\ncurrentfile eexec\n"
+    )
+    .into_bytes();
     font.extend(type1_encrypted(&private, 55665));
     vec![
         b"<< /Type /Font /Subtype /Type1 /BaseFont /A /FirstChar 65 /LastChar 65 /Widths [100] \
@@ -1912,6 +1941,16 @@ pub(crate) fn jbig2_huffman_dictionary(width: u32, height: u32) -> Vec<u8> {
     bits.put_length(0);
     bits.put_length(1);
     jbig2_dictionary(1, 1, 1, &bits.finish())
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_hidden_charstring(shown: usize, headers: [&str; 2], glyph: &str) -> Vec<u8> {
+    let decoy = b"/A 1 RD \x0e ND\n";
+    pdf_one_page(
+        "<< /Font << /F 5 0 R >> >>",
+        format!("BT /F 12 Tf 1 1 Td ({}) Tj ET", "A".repeat(shown)).as_bytes(),
+        &pdf_type1_font_with(headers, glyph, 1, decoy),
+    )
 }
 
 #[cfg(feature = "pdf")]

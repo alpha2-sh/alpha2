@@ -4,8 +4,9 @@ use std::sync::Arc;
 use alpha2_model::{ProviderSource, Rgba};
 
 use super::hostile::{
-    glyf_composed_of, glyf_header, pdf_font_descriptor, pdf_font_with_metrics, pdf_one_page,
-    pdf_repeated_charstring, pdf_shared_font_streams, pdf_truetype_font, pdf_type1_font, sfnt_font,
+    glyf_composed_of, glyf_header, pdf_font_descriptor, pdf_font_with_metrics,
+    pdf_hidden_charstring, pdf_one_page, pdf_repeated_charstring, pdf_shared_font_streams,
+    pdf_truetype_font, pdf_type1_font, sfnt_font,
 };
 use crate::{ExtensionError, NoResources, Registry};
 
@@ -217,6 +218,23 @@ fn a_type_1_charstring_counts_with_the_subroutines_it_calls() {
 fn every_charstring_of_a_type_1_name_counts() {
     opened(pdf_repeated_charstring(3)).expect("one glyph");
     refused_saying(pdf_repeated_charstring(100_000), STEPS);
+}
+
+#[test]
+fn a_type_1_charstring_counts_however_its_font_writes_it() {
+    let long_comment = format!("A % {}\n", "x".repeat(5000));
+    for (headers, glyph) in [
+        (["", ""], "A"),
+        (["", ""], "A % comment\n"),
+        (["", ""], "A << >>\0"),
+        (["", ""], &long_comment),
+        (["", "% /lenIV 9 \n"], "A"),
+        (["% eexec\n", ""], "A"),
+        (["% eexec eexec eexec eexec\n", ""], "A"),
+    ] {
+        opened(pdf_hidden_charstring(1, headers, glyph)).expect("one glyph");
+        refused_saying(pdf_hidden_charstring(1000, headers, glyph), STEPS);
+    }
 }
 
 #[test]
