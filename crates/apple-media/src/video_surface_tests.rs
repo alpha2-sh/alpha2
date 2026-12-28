@@ -55,6 +55,16 @@ fn samples(plane: &Plane, components: usize, sample: usize) -> Vec<&[u8]> {
         .collect()
 }
 
+fn differing(expected: &[&[u8]], seen: &[&[u8]]) -> Vec<((usize, usize), u8)> {
+    let rows = expected.iter().zip(seen).enumerate();
+    rows.flat_map(|(row, (expected, seen))| {
+        let bytes = expected.iter().zip(*seen).enumerate();
+        bytes.map(move |(byte, (a, b))| ((row, byte), a.abs_diff(*b)))
+    })
+    .filter(|&(_, by)| by > 0)
+    .collect()
+}
+
 fn compare(name: &str) -> (usize, usize) {
     let cpu = frames(name, VideoOutput::Cpu);
     assert!(
@@ -91,10 +101,21 @@ fn compare(name: &str) -> (usize, usize) {
                 (seen.width, seen.height),
                 "{name} frame {index} plane {plane}"
             );
-            assert!(
-                samples(expected, components, sample) == samples(seen, components, sample),
-                "{name} frame {index} plane {plane}: samples differ"
+            let (expected, seen) = (
+                samples(expected, components, sample),
+                samples(seen, components, sample),
             );
+            if expected != seen {
+                let off = differing(&expected, &seen);
+                panic!(
+                    "{name} frame {index} plane {plane}: {} bytes differ, by up to {:?}, from \
+                     (row, byte) {:?} to {:?}",
+                    off.len(),
+                    off.iter().map(|&(_, by)| by).max(),
+                    off.first().map(|&(at, _)| at),
+                    off.last().map(|&(at, _)| at),
+                );
+            }
         }
         index += 1;
     }
