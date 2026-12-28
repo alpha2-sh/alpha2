@@ -877,12 +877,19 @@ fn export_range(
     start: Option<i64>,
     end: Option<i64>,
 ) -> Result<alpha2_time::TimeRange, Alpha2Error> {
-    let whole = snapshot
-        .project()
-        .default_export_range()
-        .ok_or_else(|| Alpha2Error::invalid("the timeline is empty"))?;
-    let start = start.map_or(whole.start(), alpha2_time::MediaTime::from_ticks);
-    let end = end.map_or(whole.end(), alpha2_time::MediaTime::from_ticks);
+    let (start, end) = if let (Some(start), Some(end)) = (start, end) {
+        (start, end)
+    } else {
+        let whole = snapshot
+            .project()
+            .default_export_range()
+            .ok_or_else(|| Alpha2Error::invalid("the timeline is empty"))?;
+        (
+            start.unwrap_or(whole.start().ticks()),
+            end.unwrap_or(whole.end().ticks()),
+        )
+    };
+    let [start, end] = [start, end].map(alpha2_time::MediaTime::from_ticks);
     alpha2_time::TimeRange::new(start, end)
         .map_err(|error| Alpha2Error::invalid(format!("export range: {error}")))
 }
@@ -1883,6 +1890,52 @@ mod tests {
         assert_eq!(opened(&encoders), (vec![false], 1));
         let _ = std::fs::remove_file(kept);
         let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn an_explicit_range_of_an_empty_timeline_exports() {
+        let second = alpha2_time::TICKS_PER_SECOND;
+        let exported = |start_ticks, end_ticks| {
+            let output = temp_output("empty-timeline.mkv");
+            let request = crate::ExportRequest {
+                project_json: json!({
+                    "schema_version": 1, "id": "p", "name": "P",
+                    "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1},
+                        "sample_rate": 48000},
+                    "sources": [], "timeline": {"tracks": []}
+                })
+                .to_string(),
+                output_path: output.to_string_lossy().into_owned(),
+                video_codec: Some("vp9".into()),
+                start_ticks,
+                end_ticks,
+                ..crate::ExportRequest::default()
+            };
+            let outcome = run_decoding(
+                &Arc::new(Encoders::default()),
+                request,
+                crate::RendererMode::Cpu,
+                Arc::new(NoDecoders),
+            );
+            let _ = std::fs::remove_file(output);
+            outcome.map(|outcome| {
+                let report: serde_json::Value =
+                    serde_json::from_str(&outcome.report_json).expect("report");
+                report["frames"].clone()
+            })
+        };
+        assert_eq!(
+            exported(Some(second), Some(3 * second)).expect("exports"),
+            json!(60)
+        );
+        for (start, end) in [(None, None), (Some(0), None), (None, Some(second))] {
+            let answer = exported(start, end);
+            assert!(
+                matches!(&answer, Err(Alpha2Error::InvalidInput { problems })
+                    if problems == &["the timeline is empty"]),
+                "{answer:?}"
+            );
+        }
     }
 
     fn grid_project(width: u32, height: u32) -> String {
