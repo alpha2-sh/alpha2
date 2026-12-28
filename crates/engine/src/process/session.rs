@@ -351,7 +351,7 @@ impl ProcessSession {
     /// The run's context, for the processor's `begin`.
     #[must_use]
     pub fn context(&self) -> RunContext {
-        self.stepper.context()
+        self.stepper.context(&self.request.params)
     }
 
     /// The descriptor the session runs.

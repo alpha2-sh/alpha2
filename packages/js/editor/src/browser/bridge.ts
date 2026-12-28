@@ -4492,9 +4492,7 @@ export function createBrowserBridge(
               : null;
           if (inWorker !== null) return { result: inWorker, read };
           const binding = await loadWasm();
-          const activeExtractor = loaded
-            ? loaded.extractor(run.params)
-            : extractor;
+          const activeExtractor = loaded ?? extractor;
           if (!activeExtractor)
             throw new EditorError(
               "invalid_command",

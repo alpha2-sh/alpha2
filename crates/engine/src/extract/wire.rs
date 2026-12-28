@@ -105,6 +105,7 @@ pub fn emit_from_json(value: &Value) -> Result<Emit, String> {
 #[must_use]
 pub fn client_context_json(context: &RunContext) -> Value {
     json!({
+        "params": context.params,
         "range": context.range,
         "passes": context.passes,
         "from": context.from,

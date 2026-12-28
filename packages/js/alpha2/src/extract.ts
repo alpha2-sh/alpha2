@@ -32,7 +32,8 @@ import {
   TICKS_PER_SECOND,
 } from "./generated/project-schema.js";
 import { MediabunnyAudioDecoder } from "./mediabunny.js";
-import { beginStep, endingAborted, step } from "./run-steps.js";
+import type { LoadedPlugin } from "./plugins.js";
+import { beginStep, endingAborted, isLoadedPlugin, step } from "./run-steps.js";
 import type { SourceAudio } from "./source-audio.js";
 import type { SourceFrames } from "./source-frames.js";
 
@@ -354,9 +355,9 @@ export function mediaAudioSupply(
 }
 
 /**
- * Runs `extractor` over `request.request` in the page or a worker: source frames are decoded in
- * software where the browser's software decoder reads the source, by the browser's own choice of
- * decoder otherwise, and presented by the engine exactly as the native hosts present them, so the
+ * Runs `target`, an extractor or a loaded extractor plugin, over `request.request` in the page or a
+ * worker: source frames are decoded in software where the browser's software decoder reads the
+ * source, by the browser's own choice of decoder otherwise, and presented by the engine exactly as the native hosts present them, so the
  * data matches theirs byte for byte; timeline frames come from `request.timelineFrame` and the
  * timeline's sound from `request.timelineAudio`. Resolves with the data sets the session
  * validated and, in `sourceDecode`, how each source was decoded.
@@ -370,18 +371,19 @@ export function mediaAudioSupply(
  */
 export function runExtractor(
   request: RunExtractorRequest,
-  extractor: Extractor,
+  target: Extractor | LoadedPlugin,
 ): Promise<ExtractResult> {
   return endingAborted(request.signal, "the extraction was cancelled", () =>
-    extraction(request, extractor),
+    extraction(request, target),
   );
 }
 
 async function extraction(
   request: RunExtractorRequest,
-  extractor: Extractor,
+  target: Extractor | LoadedPlugin,
 ): Promise<ExtractResult> {
   const started = performance.now();
+  const extractor = isLoadedPlugin(target) ? target.extractor() : target;
   const descriptor = extractor.describe();
   if (
     descriptor.outputs.some(

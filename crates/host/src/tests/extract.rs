@@ -160,12 +160,24 @@ fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
 fn a_client_extractor_gives_the_data_the_rust_one_does() {
     let _gpu = gpu_test_lock();
     let mut serving = ServeChild::start(SERVE_CHILD, &[]);
-    serving.write(&extract("x", 40_000));
-    let (answer, steps) = run_client(&mut serving, "x", |_, _| None);
+    let params = json!({ "level": 0.5 });
+    let mut request: Value = serde_json::from_str(&extract("x", 40_000)).expect("request");
+    request["request"]["params"] = params.clone();
+    serving.write(&request.to_string());
+    let mut told = Value::Null;
+    let (answer, steps) = run_client(&mut serving, "x", |_, message| {
+        if message["step"] == "begin" {
+            told = message["context"]["params"].clone();
+        }
+        None
+    });
     assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(told, params);
     let sets: Vec<alpha2_model::DataSet> =
         serde_json::from_value(answer["result"]["dataSets"].clone()).expect("data sets");
     let mut expected = in_process(40_000);
+    let made_by = expected[0].made_by.as_mut().expect("made by");
+    made_by.params = params.as_object().expect("object").clone();
     // The host records the conformed original; the in-process run was given none.
     expected[0].made_from.clone_from(&sets[0].made_from);
     assert_eq!(sets, expected);

@@ -90,7 +90,7 @@ export function installExtractWorker(scope) {
           onProgress: (progress) =>
             scope.postMessage({ type: "progress", progress }),
         },
-        plugin.extractor(data.request.params),
+        plugin,
       );
       scope.postMessage({ type: "done", result });
     } catch (error) {

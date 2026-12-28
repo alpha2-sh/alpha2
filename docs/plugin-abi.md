@@ -89,7 +89,7 @@ Interfaces ignore unknown keywords, including future `x-alpha2-` additions. Chan
 
 ## Browsers
 
-`loadPlugin` in `alpha2/plugins` runs only the wasm artifact, supporting both extractors (`plugin.extractor(params)`) and processors (`plugin.processor(params)`).
+`loadPlugin` in `alpha2/plugins` runs only the wasm artifact, supporting both extractors and processors. `runExtractor` and `runProcessor` take the loaded plugin itself, or `plugin.extractor(params?)` and `plugin.processor(params?)`. The plugin always gets the params of the run's request; a run whose request has other params than a given `params` rejects with `INVALID_INPUT`.
 
 - `loadPlugin` skips `lazy: true` pinned resources at load time. Before invoking synchronous `alpha2_begin`, the runner's `async begin(context)` evaluates `when` against effective `params`, fetches and SHA-256-verifies any uncached matching resources (reporting `onProgress`), and caches them on the loaded plugin. Call `await plugin.prefetch(params, options)` ahead of time to pre-populate lazy resources before handing a plugin to a worker via `transferablePlugin`.
 - `supplied` accepts a `File` for `file` slots, and a `FileSystemDirectoryHandle` or `<input webkitdirectory>` `File` list (keyed by `webkitRelativePath`) for `directory` slots.

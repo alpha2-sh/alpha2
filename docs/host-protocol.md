@@ -429,7 +429,7 @@ The host sends one `extract.step` at a time and waits for `extract.ack`:
 
 | `step` | Fields | Notes |
 | --- | --- | --- |
-| `begin` | `context`: `range`, `passes`, `from`, `video` (`size`, `format`) or `audio` (`rate`, `channels`, `blockFrames`), `frameRate` (`null` if not timeline/gridded) | Once, first. Load models here. |
+| `begin` | `context`: `params` (the request's, `{}` without any), `range`, `passes`, `from`, `video` (`size`, `format`) or `audio` (`rate`, `channels`, `blockFrames`), `frameRate` (`null` if not timeline/gridded) | Once, first. Load models here. |
 | `pass` | `pass`, `direction` (`forward` or `backward`) | Start of each pass. |
 | `video` | `time`, `width`, `height`, `format`; 1 attachment | Tightly packed `rgba8` (straight alpha, sRGB) or `luma8`, top row first, longer side <= `size`; a source's frames are read with its declared `color_metadata`, as renders are. `time` is PTS in ticks. |
 | `audio` | `start`, `startSample`, `frames`, `rate`, `channels`; 1 attachment | Planar little-endian `f32` samples, channel after channel. |

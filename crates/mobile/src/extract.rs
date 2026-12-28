@@ -85,7 +85,7 @@ pub struct ExtractAudioBlock {
 pub trait Extractor: Send + Sync {
     /// The descriptor, as JSON.
     fn describe(&self) -> String;
-    /// The run begins with its context JSON: range, passes, clock, delivered video or audio.
+    /// The run begins with its context JSON: params, range, passes, clock, delivered video or audio.
     ///
     /// # Errors
     /// The extractor cannot run.

@@ -492,6 +492,8 @@ impl GpuHints {
 /// What the extractor is told when the run begins.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunContext {
+    /// The request's params, which fit the descriptor's `params_schema`.
+    pub params: serde_json::Map<String, serde_json::Value>,
     /// The interval read.
     pub range: TimeRange,
     /// The passes, in order.
@@ -945,7 +947,10 @@ impl InputStepper {
         Ok((stepper, source))
     }
 
-    pub(crate) fn context(&self) -> RunContext {
+    pub(crate) fn context(
+        &self,
+        params: &serde_json::Map<String, serde_json::Value>,
+    ) -> RunContext {
         let (video, audio, frame_rate) = match &self.input {
             Input::SourceVideo {
                 size, format, grid, ..
@@ -967,6 +972,7 @@ impl InputStepper {
             } => (None, Some((*rate, *channels, *block)), None),
         };
         RunContext {
+            params: params.clone(),
             range: self.range,
             passes: self.passes.clone(),
             from: self.from,
@@ -1555,7 +1561,7 @@ impl ExtractSession {
     /// The run's context, for the extractor's `begin`.
     #[must_use]
     pub fn context(&self) -> RunContext {
-        self.stepper.context()
+        self.stepper.context(&self.request.params)
     }
 
     /// The descriptor the session runs.

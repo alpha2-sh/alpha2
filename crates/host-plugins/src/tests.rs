@@ -3302,6 +3302,7 @@ fn wasm_plugin_always_receives_disabled_gpu_hints() {
     plugin.0.transport = Box::new(CaptureBegin(std::sync::Arc::clone(&captured)));
 
     let mut ctx = RunContext {
+        params: serde_json::Map::new(),
         range: alpha2_time::TimeRange::new(MediaTime(0), MediaTime(4_000)).expect("range"),
         passes: vec![alpha2_engine::extract::Pass {
             start: MediaTime(0),

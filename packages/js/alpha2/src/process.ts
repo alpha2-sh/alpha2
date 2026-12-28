@@ -37,7 +37,7 @@ import {
   packLuma8ToI420,
 } from "./process-media.js";
 import { Sha256 } from "./sha256.js";
-import { beginStep, endingAborted, step } from "./run-steps.js";
+import { beginStep, endingAborted, isLoadedPlugin, step } from "./run-steps.js";
 import type { SourceAudio } from "./source-audio.js";
 import type { SourceFrames } from "./source-frames.js";
 
@@ -538,12 +538,6 @@ export class MatteVideoWriter {
   }
 }
 
-function isLoadedPlugin(
-  target: Processor | LoadedPlugin,
-): target is LoadedPlugin {
-  return "processor" in target && typeof target.processor === "function";
-}
-
 function requireSafeInt(value: number, what: string): bigint {
   if (!Number.isSafeInteger(value))
     throw new PluginError("INVALID_EMIT", `${what} must be an integer`);
@@ -579,9 +573,7 @@ async function processing(
   target: Processor | LoadedPlugin,
 ): Promise<ProcessResult> {
   const started = performance.now();
-  const processor = isLoadedPlugin(target)
-    ? target.processor(request.request.params)
-    : target;
+  const processor = isLoadedPlugin(target) ? target.processor() : target;
   const descriptor = processor.describe();
   if (
     descriptor.outputs.length === 0 ||
