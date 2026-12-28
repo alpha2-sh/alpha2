@@ -2413,6 +2413,128 @@
     }
    ]
   },
+  "audio-eac3-three-blocks.mp4": {
+   "tracks": [
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "5.0(side)",
+     "channels": 5,
+     "codec": "eac3",
+     "codec_tag": "ec-3",
+     "default": true,
+     "discarded": 0,
+     "duration": 23712,
+     "first_packets": [
+      [
+       -256,
+       -256,
+       1536,
+       1,
+       6144,
+       "6d4bb03920c56d6e68bc97e1fd978543393f9e339fcf94fd46ac1d6eb69e8374",
+       256,
+       0,
+       0
+      ],
+      [
+       1280,
+       1280,
+       1536,
+       1,
+       6144,
+       "33fdab9b309f5e371977326e0cc67dc6e7af785f3fa0e0270ae8b9e43799636c",
+       0,
+       0,
+       0
+      ],
+      [
+       2816,
+       2816,
+       1536,
+       1,
+       6144,
+       "7a8569ec100b24100ad8821924edaa76954bbb873748169bd5c4dd0ae11dcd32",
+       0,
+       0,
+       0
+      ],
+      [
+       4352,
+       4352,
+       1536,
+       1,
+       6144,
+       "e6737aad9befa5c982f708e7b96862ace527edcadd96e07e4a019f06aa54760c",
+       0,
+       0,
+       0
+      ],
+      [
+       5888,
+       5888,
+       1536,
+       1,
+       6144,
+       "a039490ef088a6c8679bb7bb1ab0f7f6a756d393068d90ece5fb9ce967287a82",
+       0,
+       0,
+       0
+      ],
+      [
+       7424,
+       7424,
+       1536,
+       1,
+       6144,
+       "528b893fb0de64144a5fee7463a43f2f15295261bc45cb95d3276f899ecd35f9",
+       0,
+       0,
+       0
+      ],
+      [
+       8960,
+       8960,
+       1536,
+       1,
+       6144,
+       "bb7533bd003976527f80abc39beb3036ed2916e08ed01ca4ff5dbafe6d36fbea",
+       0,
+       0,
+       0
+      ],
+      [
+       10496,
+       10496,
+       1536,
+       1,
+       6144,
+       "7a8569ec100b24100ad8821924edaa76954bbb873748169bd5c4dd0ae11dcd32",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 1,
+     "index": 0,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 16,
+     "packets_sha256": "9ca4e7493a719017b7c8088b25947ae7af9c3d2126912b2c1a28a252dac5b2fc",
+     "sample_rate": 48000,
+     "speakers": [
+      "FL",
+      "FR",
+      "FC",
+      "SL",
+      "SR"
+     ],
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
   "audio-he-aac-v2.m4a": {
    "remux": {
     "tracks": [

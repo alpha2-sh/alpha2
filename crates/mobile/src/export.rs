@@ -419,6 +419,11 @@ fn attempt(
         },
     )?;
 
+    let window = exporter
+        .audio_window(settings.sample_rate)
+        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
+    export_audio::check_stem_lengths(&stems, settings.sample_rate, window.frames)?;
+
     hold(job)?;
     let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames, None)?;
     export_options::check_intermediate(pixels, drawing.intermediate_format())?;
@@ -521,9 +526,6 @@ fn attempt(
     )
     .map_err(encode)?;
 
-    let window = exporter
-        .audio_window(settings.sample_rate)
-        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
     let count = SoundCount::new(
         audio_sources
             .as_ref()

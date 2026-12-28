@@ -20,7 +20,7 @@ macro_rules! out {
 use alpha2_media::{
     AudioBlock, BitrateMode, CancelToken, ColorMatrix, ColorMetadata, ColorRange, Container,
     DecodeEvent, DecodeRequest, DecodeRequestKind, DecodedVideoFrame, Decoder, EncodeEvent,
-    EncodeSink, PixelFormat, Rotation, SourceId, VideoRateControl,
+    EncodeSink, PcmSampleFormat, PixelFormat, Rotation, SourceId, VideoRateControl,
 };
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
 use alpha2_native::probe_vulkan_decode;
@@ -29,6 +29,7 @@ use alpha2_native::{
     NativeVideoEncodeSink, NativeWavEncodeSink, VideoDisplay, VideoEncodeConfig,
     codec_capabilities, probe, probe_video_encoders,
 };
+use alpha2_time::TICKS_PER_SECOND;
 
 fn main() -> ExitCode {
     let mut decoding = Decoding::default();
@@ -294,6 +295,15 @@ fn run(mut args: Vec<String>, decoding: &mut Decoding) -> Result<(), String> {
 /// silence for a later stream start.
 fn export_audio(decoding: &Decoding, path: &str, output: &str) -> Result<(), String> {
     let mut decoder = decoding.audio(path, 48_000)?;
+    let speakers = decoder.speakers();
+    let check_length = |frames: i64| {
+        let frames = u64::try_from(frames).unwrap_or(0);
+        NativeWavEncodeSink::check_length(48_000, &speakers, PcmSampleFormat::F32, frames)
+            .map_err(|error| format!("{error:?}"))
+    };
+    if let Some(end) = decoder.stated_end() {
+        check_length(end.ticks().saturating_mul(48_000) / TICKS_PER_SECOND)?;
+    }
     // Write the source's speakers: a channel mask for any non-default layout.
     let mut sink = NativeWavEncodeSink::create_with_speakers(output, 48_000, decoder.speakers())
         .map_err(|error| format!("{error:?}"))?;
@@ -310,7 +320,7 @@ fn export_audio(decoding: &Decoding, path: &str, output: &str) -> Result<(), Str
                 // the sink refuses a WAV past 4 GiB before writing it; a start that alone
                 // exceeds it is refused up front.
                 if written == 0 {
-                    check_wav_start(block.start_sample, block.sample_rate, block.channels.len())?;
+                    check_length(block.start_sample)?;
                 }
                 while block.start_sample > written {
                     let gap = usize::try_from(block.start_sample - written)
@@ -348,19 +358,6 @@ fn export_audio(decoding: &Decoding, path: &str, output: &str) -> Result<(), Str
         }
     }
     sink.finish(&cancel).map_err(|error| format!("{error:?}"))
-}
-
-/// Refuses a WAV whose leading silence alone exceeds the 4 GiB a RIFF file holds.
-fn check_wav_start(start: i64, rate: u32, channels: usize) -> Result<(), String> {
-    let bytes = i128::from(start) * i128::try_from(channels).unwrap_or(i128::MAX) * 4;
-    if bytes + 44 > i128::from(u32::MAX) {
-        #[allow(clippy::cast_precision_loss)]
-        let seconds = start as f64 / f64::from(rate);
-        return Err(format!(
-            "the audio starts {seconds:.1} s into the source, and a WAV from the source's time zero would pass the 4 GiB a WAV file holds"
-        ));
-    }
-    Ok(())
 }
 
 const SILENCE_CHUNK_FRAMES: usize = 1 << 16;

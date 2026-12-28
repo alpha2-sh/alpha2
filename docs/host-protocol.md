@@ -242,7 +242,7 @@ Each container supports only codecs decoded by mainstream players (first listed 
 | `webm` | `vp9`, `av1` | `opus` |
 | `wav` | none | `pcm-f32`, `pcm-s24`, `pcm-s16` |
 
-- Unknown containers, mismatched extensions, unsupported container/codec combinations, video in `wav`, or codecs unavailable in the host's FFmpeg fail with `INVALID_INPUT` before opening outputs.
+- Unknown containers, mismatched extensions, unsupported container/codec combinations, video in `wav`, codecs unavailable in the host's FFmpeg, or more sound than the 4 GiB a `wav` holds (3.1 hours of stereo `pcm-f32`) fail with `INVALID_INPUT` before opening outputs.
 - `capabilities.encode.containers` reports the same table (`id`, `extensions`, `audioOnlyExtensions`, `video`, `audio`, `defaultVideoCodec`, `defaultAudioCodec`), alongside `encode.video`, `encode.audio`, and `encode.output` (`{ "alpha", "tenBit" }`).
 - `mp4` and `mov` files have their index (`moov`) before the media data, so a player can start one from a plain link before it has the whole file. The host moves it there while `finalizing`, which writes the media data a second time in place.
 - Matroska and WebM store millisecond timestamps, so frames align to the frame grid within 0.5 ms.

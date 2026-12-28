@@ -290,7 +290,7 @@ Cisco's binary license is reproduced in `THIRD_PARTY_NOTICES.md`.
 | `alpha2 render <media> <out.png>` | Writes the first video frame as PNG. |
 | `alpha2 thumbnail <media> <out.png> [--auto \| --at <seconds>]` | Writes one PNG frame at a source timestamp or (`--auto`, default) the sharpest non-black/non-white frame among 9 sampled frames. |
 | `alpha2 transcode <media> <out.mp4\|.mov\|.mkv\|.webm> [--proxy half\|quarter] [--video-codec <id>]` | Re-encodes video at full, half, or quarter size into the extension's container (defaults to container codec if a CPU-input encoder exists, else another supported codec, printing which). |
-| `alpha2 export-audio <media> <out.wav>` | Decodes audio resampled to 48 kHz into a WAV file starting at time 0. |
+| `alpha2 export-audio <media> <out.wav>` | Decodes audio resampled to 48 kHz into a WAV file of 32-bit float samples starting at time 0. A WAV file holds 4 GiB: 3.1 hours of stereo, 62 minutes of 5.1. A longer source is refused before the file is made. |
 | `alpha2 waveform <media> [bucket-ms] [levels]` | Prints JSON waveform summaries (min, max, RMS per bucket; default 10 ms and 6 levels, each 4x coarser). |
 
 - Decoding commands accept `--decode-policy strict|tolerant` (default `ALPHA2_DECODE_POLICY`, else `strict`): `strict` fails on first damaged input; `tolerant` skips damaged input and reports counts at the end.

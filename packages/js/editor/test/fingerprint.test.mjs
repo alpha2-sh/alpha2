@@ -189,7 +189,7 @@ test(
       localFileFailingOnce(mp3),
       remoteFileRefusedOnce(t, mp3),
     ]) {
-      await assert.rejects(measured(file), /The file changed|answered with 404/);
+      await assert.rejects(measured(file), /The file changed|status 404/);
       assert.equal(await measured(file), whole);
     }
   },

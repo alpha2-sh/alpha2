@@ -1,5 +1,7 @@
 //! Audio decode, resampling, and seeks, and the WAV and AAC sinks.
 
+use alpha2_media::PcmSampleFormat;
+
 use super::*;
 
 #[test]
@@ -916,7 +918,7 @@ fn a_wav_refuses_the_block_that_would_pass_the_riff_limit() {
         .expect("up to the limit");
     let written = fs::metadata(partial_beside(&path)).map_or(0, |file| file.len());
     let refused = sink.write_audio(&tone_block(1_000, 1, 48_000), &cancel);
-    crate::encode::RIFF_LIMIT.with(|limit| limit.set(u64::from(u32::MAX)));
+    crate::encode::RIFF_LIMIT.with(|limit| limit.set(u32::MAX));
     let error = refused.expect_err("one frame past the limit");
     assert!(error.to_string().contains("4 GiB"), "{error}");
     assert_eq!(
@@ -928,6 +930,27 @@ fn a_wav_refuses_the_block_that_would_pass_the_riff_limit() {
     assert!(!path.exists() && !partial_beside(&path).exists());
     assert!(float_wav_header(48_000, 2, u32::MAX - 35).is_err());
     assert!(float_wav_header(48_000, 2, u32::MAX - 36).is_ok());
+}
+
+#[test]
+fn a_wav_that_cannot_fit_is_refused_before_its_file_exists() {
+    let samples = PcmSampleFormat::F32;
+    let stereo = alpha2_media::SpeakerLayout::STEREO;
+    crate::encode::RIFF_LIMIT.with(|limit| limit.set(36 + 1_000 * 8));
+    let fits = NativeWavEncodeSink::check_length(48_000, &stereo, samples, 1_000);
+    let refused = NativeWavEncodeSink::check_length(48_000, &stereo, samples, 1_001);
+    crate::encode::RIFF_LIMIT.with(|limit| limit.set(u32::MAX));
+    assert!(fits.is_ok());
+    let error = refused.expect_err("one frame past the limit");
+    assert!(error.to_string().contains("4 GiB"), "{error}");
+    let hours = 3_600 * 48_000;
+    assert!(NativeWavEncodeSink::check_length(48_000, &stereo, samples, 3 * hours).is_ok());
+    assert!(NativeWavEncodeSink::check_length(48_000, &stereo, samples, 4 * hours).is_err());
+    let surround = alpha2_media::SpeakerLayout::default_for(6).expect("5.1");
+    assert!(NativeWavEncodeSink::check_length(48_000, &surround, samples, hours).is_ok());
+    assert!(
+        NativeWavEncodeSink::check_length(48_000, &surround, samples, hours * 21 / 20).is_err()
+    );
 }
 
 #[test]
