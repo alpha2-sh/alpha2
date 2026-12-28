@@ -472,6 +472,7 @@ fn provider_original(
         ));
     }
     if !provider.reads_file() {
+        let _watched = crate::termination::watch_provider_calls();
         let opened = opened_report(&*crate::reader_policy::opener(), provider, None);
         return described(source, opened, |report| MediaFingerprint {
             content_sha256: None,
@@ -520,6 +521,7 @@ fn provider_original(
         }
     };
     let opener = crate::reader_policy::opener();
+    let _watched = crate::termination::watch_provider_calls();
     // A Lottie source shows the animation it names, or its package's first, and a PDF source the
     // page it names, so describe that one.
     let found = match provider {
@@ -584,6 +586,7 @@ fn described(
         .with_details(serde_json::Value::Object(
             alpha2_host_pipeline::providers::reader_details(end),
         ))),
+        Err(ExtensionError::Cancelled) => Err(cancelled()),
         Err(error) => Ok(OriginalState::Unsupported {
             reason: error.to_string(),
         }),

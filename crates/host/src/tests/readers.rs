@@ -403,3 +403,26 @@ fn a_font_that_ends_its_reader_fails_its_request_and_the_host_serves_on() {
     assert_eq!(answered["ok"], true, "{answered}");
     assert_eq!(serving.finish(), Some(0));
 }
+
+#[test]
+fn a_cancel_ends_the_reader_of_a_conform() {
+    let directory = scratch_directory("readers-conform-cancel");
+    let mut serving = serve("");
+    serving.write(
+        &json!({
+            "protocolVersion": 2, "requestId": "hang", "operation": "conform",
+            "project": project(),
+            "assets": {"logo": svg(&directory, "hang.svg", "probe loop")},
+        })
+        .to_string(),
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    serving.write(
+        &json!({ "protocolVersion": 2, "requestId": "c", "operation": "cancel", "target": "hang" })
+            .to_string(),
+    );
+    let answered = answer(&serving, "hang");
+    assert_eq!(answered["error"]["code"], "CANCELLED", "{answered}");
+    assert_eq!(answered["hostState"], "ready", "{answered}");
+    assert_eq!(serving.finish(), Some(0));
+}
