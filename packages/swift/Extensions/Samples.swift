@@ -19,6 +19,8 @@ extension ExtractAudioBlock {
 
 private func floats(_ bytes: Data) -> [Float] {
     [Float](unsafeUninitializedCapacity: bytes.count / MemoryLayout<Float>.stride) { floats, count in
-        count = bytes.copyBytes(to: floats) / MemoryLayout<Float>.stride
+        let target = UnsafeMutableRawBufferPointer(floats)
+        bytes.withUnsafeBytes { target.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0.prefix(target.count))) }
+        count = floats.count
     }
 }
