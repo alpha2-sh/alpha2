@@ -8,26 +8,6 @@ pub const STRETCH_SEGMENT_GRAINS: i64 = 32;
 /// Grains a segment's chain runs before its first, from offset zero.
 pub const STRETCH_WARMUP_GRAINS: i64 = 8;
 
-/// `samples` from index `start`; silent elsewhere and wherever a sample is not finite.
-#[derive(Clone, Copy, Debug)]
-pub struct StretchSignal<'a> {
-    /// Index of the first sample.
-    pub start: i64,
-    /// The samples.
-    pub samples: &'a [f32],
-}
-
-impl StretchSignal<'_> {
-    fn at(&self, index: i64) -> f32 {
-        let value = index
-            .checked_sub(self.start)
-            .and_then(|at| usize::try_from(at).ok())
-            .and_then(|at| self.samples.get(at).copied())
-            .unwrap_or(0.0);
-        if value.is_finite() { value } else { 0.0 }
-    }
-}
-
 /// WSOLA's grid at one sample rate.
 #[derive(Clone, Debug)]
 pub struct Stretch {
@@ -105,7 +85,7 @@ impl Stretch {
 
     /// The signal samples `[from, to)` that deciding and reading grains `first ..= last` can
     /// touch, with grain `k` at `position(k)`.
-    pub fn reach(&self, first: i64, last: i64, position: impl Fn(i64) -> i64) -> (i64, i64) {
+    fn reach(&self, first: i64, last: i64, position: impl Fn(i64) -> i64) -> (i64, i64) {
         let span = self.window() + self.tolerance;
         let mut from = i64::MAX;
         let mut to = i64::MIN;
@@ -135,90 +115,28 @@ impl Stretch {
         reach
     }
 
-    /// The offsets `segment`'s chain gives its grains, in order, searched on `mono`.
-    pub fn offsets(
+    fn offsets(
         &self,
         segment: i64,
         position: impl Fn(i64) -> i64,
-        mono: StretchSignal<'_>,
+        mut mono: impl FnMut(i64, &mut [f32]),
     ) -> Vec<i64> {
         let (first, last) = Self::chain(segment);
         let own = segment * STRETCH_SEGMENT_GRAINS;
-        let (from, to) = self.reach(first, last, &position);
-        // Sums of four samples from each index, for the coarse search.
-        let boxes: Vec<f32> = (from..to)
-            .map(|index| {
-                ((mono.at(index) + mono.at(index + 1)) + mono.at(index + 2)) + mono.at(index + 3)
-            })
-            .collect();
-        let boxes = StretchSignal {
-            start: from,
-            samples: &boxes,
-        };
+        let mut search = Search::new(self);
         let mut offsets = Vec::with_capacity(usize::try_from(STRETCH_SEGMENT_GRAINS).unwrap_or(0));
         let mut read = position(first);
         for grain in first + 1..=last {
             let at = position(grain);
-            let offset = self.search(read + self.hop, at, mono, boxes);
+            mono(read + self.hop, &mut search.reference);
+            mono(at - self.tolerance, &mut search.candidates);
+            let offset = search.best_offset();
             read = at + offset;
             if grain >= own {
                 offsets.push(offset);
             }
         }
         offsets
-    }
-
-    /// The offset within the tolerance with the largest normalized correlation between `at` and
-    /// `reference`; ties go to the smallest magnitude, then the negative.
-    fn search(
-        &self,
-        reference: i64,
-        at: i64,
-        mono: StretchSignal<'_>,
-        boxes: StretchSignal<'_>,
-    ) -> i64 {
-        let length = self.window();
-        let coarse = self.tolerance / 4;
-        let mut best = (0, f64::NEG_INFINITY);
-        for step in nearest_first(-coarse, coarse) {
-            let score = correlation(boxes, reference, at + 4 * step, length / 4, 4);
-            if score > best.1 {
-                best = (step, score);
-            }
-        }
-        let centre = 4 * best.0;
-        let mut best = (0, f64::NEG_INFINITY);
-        let low = (centre - 4).max(-self.tolerance);
-        let high = (centre + 4).min(self.tolerance);
-        for offset in nearest_first(low, high) {
-            let score = correlation(mono, reference, at + offset, length, 1);
-            if score > best.1 {
-                best = (offset, score);
-            }
-        }
-        best.0
-    }
-
-    /// Adds each windowed grain `(k, read)` from `signal` into `output`, which starts at output
-    /// sample `first`.
-    pub fn overlap_add(
-        &self,
-        first: i64,
-        output: &mut [f32],
-        grains: impl IntoIterator<Item = (i64, i64)>,
-        signal: StretchSignal<'_>,
-    ) {
-        let end = first + i64::try_from(output.len()).unwrap_or(i64::MAX);
-        for (grain, read) in grains {
-            let start = grain * self.hop;
-            let from = start.max(first);
-            let to = (start + self.window()).min(end);
-            for sample in from..to {
-                let index = usize::try_from(sample - start).unwrap_or(0);
-                let out = usize::try_from(sample - first).unwrap_or(0);
-                output[out] += self.window[index] * signal.at(read + (sample - start));
-            }
-        }
     }
 }
 
@@ -245,15 +163,18 @@ impl StretchReader {
         &self.stretch
     }
 
-    /// Adds output samples from `first` into each of `outputs` from the matching `channels`
-    /// signal, searching on `mono`. Outputs should start silent.
+    /// Adds output samples from `first` into each of `outputs`, which should start silent.
+    ///
+    /// `channel(output, from, samples)` writes the signal of one output from index `from`, and
+    /// `mono(from, samples)` the signal the offsets are searched on. Only the windows a read uses
+    /// are asked for, all inside [`Stretch::reach_output`]. Samples that are not finite are silent.
     pub fn render(
         &mut self,
         first: i64,
         outputs: &mut [&mut [f32]],
         position: impl Fn(i64) -> i64,
-        channels: &[StretchSignal<'_>],
-        mono: StretchSignal<'_>,
+        mut channel: impl FnMut(usize, i64, &mut [f32]),
+        mut mono: impl FnMut(i64, &mut [f32]),
     ) {
         let Some(length) = outputs.first().map(|output| output.len()) else {
             return;
@@ -261,59 +182,173 @@ impl StretchReader {
         if length == 0 {
             return;
         }
-        let end = first + i64::try_from(length).unwrap_or(i64::MAX);
+        let end = first + whole(length);
         let (low, high) = self.stretch.grains(first, end);
         let segments = Stretch::segment(low)..=Stretch::segment(high);
         self.segments
             .retain(|(segment, _)| segments.contains(segment));
-        for segment in segments.clone() {
+        for segment in segments {
             if !self.segments.iter().any(|(kept, _)| *kept == segment) {
-                let offsets = self.stretch.offsets(segment, &position, mono);
+                let offsets = self.stretch.offsets(segment, &position, &mut mono);
                 self.segments.push((segment, offsets));
             }
         }
-        let offset = |grain: i64| {
-            let segment = Stretch::segment(grain);
-            let index = grain - segment * STRETCH_SEGMENT_GRAINS;
-            self.segments
-                .iter()
-                .find(|(kept, _)| *kept == segment)
-                .and_then(|(_, offsets)| offsets.get(usize::try_from(index).ok()?).copied())
-                .unwrap_or(0)
-        };
-        let reads: Vec<(i64, i64)> = (low..=high)
-            .map(|grain| (grain, position(grain) + offset(grain)))
-            .collect();
-        for (output, signal) in outputs.iter_mut().zip(channels) {
-            self.stretch
-                .overlap_add(first, output, reads.iter().copied(), *signal);
+        let mut samples = vec![0.0; self.stretch.window.len()];
+        for grain in low..=high {
+            let start = grain * self.stretch.hop;
+            let from = start.max(first);
+            let to = (start + self.stretch.window()).min(end);
+            if from >= to {
+                continue;
+            }
+            let samples = &mut samples[..place(to - from)];
+            let weights = &self.stretch.window[place(from - start)..];
+            let read = position(grain) + self.offset(grain) + (from - start);
+            for (index, output) in outputs.iter_mut().enumerate() {
+                channel(index, read, samples);
+                silence_non_finite(samples);
+                let output = output[place(from - first)..].iter_mut();
+                for ((output, weight), sample) in output.zip(weights).zip(&*samples) {
+                    *output += weight * sample;
+                }
+            }
+        }
+    }
+
+    fn offset(&self, grain: i64) -> i64 {
+        let segment = Stretch::segment(grain);
+        let index = place(grain - segment * STRETCH_SEGMENT_GRAINS);
+        self.segments
+            .iter()
+            .find(|(kept, _)| *kept == segment)
+            .and_then(|(_, offsets)| offsets.get(index).copied())
+            .unwrap_or(0)
+    }
+}
+
+struct Search {
+    tolerance: usize,
+    reference: Vec<f32>,
+    candidates: Vec<f32>,
+    wide_reference: Vec<f64>,
+    wide_candidates: Vec<f64>,
+    scores: Vec<f64>,
+}
+
+impl Search {
+    fn new(stretch: &Stretch) -> Self {
+        let window = stretch.window.len();
+        let tolerance = place(stretch.tolerance);
+        Self {
+            tolerance,
+            reference: vec![0.0; window],
+            candidates: vec![0.0; window + 2 * tolerance],
+            wide_reference: Vec::with_capacity(window),
+            wide_candidates: Vec::with_capacity(window + 2 * tolerance),
+            scores: Vec::with_capacity(2 * tolerance + 1),
+        }
+    }
+
+    fn best_offset(&mut self) -> i64 {
+        silence_non_finite(&mut self.reference);
+        silence_non_finite(&mut self.candidates);
+
+        let coarse = self.tolerance / 4;
+        sums_of_four(&self.reference, &mut self.wide_reference);
+        sums_of_four(
+            &self.candidates[self.tolerance - 4 * coarse..],
+            &mut self.wide_candidates,
+        );
+        self.correlate(2 * coarse + 1);
+        let center = 4 * nearest_of_the_largest(&self.scores, -whole(coarse));
+
+        let low = (center - 4).max(-whole(self.tolerance));
+        let high = (center + 4).min(whole(self.tolerance));
+        let count = place(high - low + 1);
+        let from = place(low + whole(self.tolerance));
+        let to = from + self.reference.len() + count - 1;
+        widen(&self.reference, &mut self.wide_reference);
+        widen(&self.candidates[from..to], &mut self.wide_candidates);
+        self.correlate(count);
+        nearest_of_the_largest(&self.scores, low)
+    }
+
+    fn correlate(&mut self, count: usize) {
+        const LANES: usize = 8;
+        self.scores.clear();
+        for at in (0..count).step_by(LANES) {
+            let lanes = (count - at).min(LANES);
+            let mut dot = [0.0_f64; LANES];
+            let mut energy = [0.0_f64; LANES];
+            let candidates = &self.wide_candidates[at..];
+            if lanes == LANES {
+                for (x, y) in self.wide_reference.iter().zip(candidates.windows(LANES)) {
+                    let Some(y) = y.first_chunk::<LANES>() else {
+                        continue;
+                    };
+                    for lane in 0..LANES {
+                        dot[lane] += x * y[lane];
+                        energy[lane] += y[lane] * y[lane];
+                    }
+                }
+            } else {
+                for lane in 0..lanes {
+                    for (x, y) in self.wide_reference.iter().zip(&candidates[lane..]) {
+                        dot[lane] += x * y;
+                        energy[lane] += y * y;
+                    }
+                }
+            }
+            self.scores
+                .extend(dot.iter().zip(energy).take(lanes).map(|(dot, energy)| {
+                    if energy > 0.0 {
+                        dot / energy.sqrt()
+                    } else {
+                        0.0
+                    }
+                }));
         }
     }
 }
 
-/// `low ..= high` in order of magnitude, negatives first.
-fn nearest_first(low: i64, high: i64) -> impl Iterator<Item = i64> {
-    let mut values: Vec<i64> = (low..=high).collect();
-    values.sort_by_key(|&value| (value.abs(), value));
-    values.into_iter()
+fn silence_non_finite(samples: &mut [f32]) {
+    for sample in samples {
+        if !sample.is_finite() {
+            *sample = 0.0;
+        }
+    }
 }
 
-/// Correlation of `count` samples `stride` apart from `a` and `b`, normalized by the root energy
-/// at `b`; zero where silent.
-fn correlation(signal: StretchSignal<'_>, a: i64, b: i64, count: i64, stride: i64) -> f64 {
-    let mut dot = 0.0_f64;
-    let mut energy = 0.0_f64;
-    for index in 0..count {
-        let x = f64::from(signal.at(a + index * stride));
-        let y = f64::from(signal.at(b + index * stride));
-        dot += x * y;
-        energy += y * y;
+fn sums_of_four(samples: &[f32], sums: &mut Vec<f64>) {
+    sums.clear();
+    sums.extend(samples.as_chunks::<4>().0.iter().map(|four| {
+        let sum = ((four[0] + four[1]) + four[2]) + four[3];
+        if sum.is_finite() { f64::from(sum) } else { 0.0 }
+    }));
+}
+
+fn widen(samples: &[f32], wide: &mut Vec<f64>) {
+    wide.clear();
+    wide.extend(samples.iter().map(|&sample| f64::from(sample)));
+}
+
+fn nearest_of_the_largest(scores: &[f64], low: i64) -> i64 {
+    let mut best = (0, f64::NEG_INFINITY);
+    for (at, &score) in (low..).zip(scores) {
+        let nearer = (at.abs(), at) < (i64::abs(best.0), best.0);
+        if score > best.1 || (score >= best.1 && nearer) {
+            best = (at, score);
+        }
     }
-    if energy > 0.0 {
-        dot / energy.sqrt()
-    } else {
-        0.0
-    }
+    best.0
+}
+
+fn whole(count: usize) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
+}
+
+fn place(index: i64) -> usize {
+    usize::try_from(index).unwrap_or(0)
 }
 
 #[cfg(test)]

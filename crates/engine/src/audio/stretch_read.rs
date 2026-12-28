@@ -6,14 +6,14 @@
 
 use std::collections::HashMap;
 
-use alpha2_audio::{Interpolator, Stretch, StretchReader, StretchSignal};
+use alpha2_audio::{Interpolator, Stretch, StretchReader};
 use alpha2_eval::{ActiveAudioClip, TimeCurve};
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId};
 use alpha2_model::{AudioRead, ClipId, TimeMap};
 use alpha2_time::{TICKS_PER_SECOND, TimeRange};
 
 use super::{AudioRenderer, Fill, SourceMap, filtered, mixed_sample, sample_at_or_after};
-use crate::downmix::Downmix;
+use crate::downmix::ChannelMix;
 
 pub(super) fn read_of(clip: &ActiveAudioClip) -> AudioRead {
     clip.audio
@@ -344,31 +344,35 @@ impl<'a> GrainMap<'a> {
         if self.reversed { -at } else { at }
     }
 
-    fn folded(
-        &self,
-        (from, to): (i64, i64),
-        downmix: &Downmix,
-        source: &AudioBlock,
-        channels: usize,
-    ) -> Vec<Vec<f32>> {
-        (0..channels)
-            .map(|channel| {
-                let mix = downmix.channel(channel);
-                (from..to)
-                    .map(|at| {
-                        if at < self.bounds.0 || at >= self.bounds.1 {
-                            0.0
-                        } else {
-                            mixed_sample(
-                                mix,
-                                &source.channels,
-                                self.source(at) - source.start_sample,
-                            )
-                        }
-                    })
-                    .collect()
-            })
-            .collect()
+    fn fold(&self, from: i64, mix: &ChannelMix, source: &AudioBlock, out: &mut [f32]) {
+        let to = from.saturating_add(i64::try_from(out.len()).unwrap_or(i64::MAX));
+        let low = self.bounds.0.clamp(from, to);
+        let high = self.bounds.1.clamp(low, to);
+        let place = |at: i64| usize::try_from(at - from).unwrap_or(0);
+        out[..place(low)].fill(0.0);
+        out[place(high)..].fill(0.0);
+        let out = &mut out[place(low)..place(high)];
+        let earliest = if self.reversed { 1 - high } else { low } - source.start_sample;
+        let covered = |plane: usize| {
+            let first = usize::try_from(earliest).ok()?;
+            source.channels[plane].get(first..first.checked_add(out.len())?)
+        };
+        match mix.unity().and_then(covered) {
+            Some(samples) => {
+                for (out, &sample) in out.iter_mut().zip(samples) {
+                    *out = if sample.is_finite() { sample } else { 0.0 };
+                }
+                if self.reversed {
+                    out.reverse();
+                }
+            }
+            None => {
+                for (at, out) in (low..high).zip(out) {
+                    let index = self.source(at) - source.start_sample;
+                    *out = mixed_sample(mix, &source.channels, index);
+                }
+            }
+        }
     }
 
     /// The source samples of read positions `[from, to)` clamped to the source range.
@@ -391,8 +395,6 @@ struct Window<'a> {
     /// The stretch's first output sample.
     first: i64,
     stretched_frames: usize,
-    /// The read positions the stretch can touch, `[from, to)`.
-    read: (i64, i64),
     source: Option<(i64, i64)>,
     clip_first: i64,
     resampling: Option<Resampling>,
@@ -442,7 +444,6 @@ fn window<'a>(
         grains,
         first,
         stretched_frames: usize::try_from(end.checked_sub(first)?).ok()?,
-        read,
         source,
         clip_first,
         resampling,
@@ -559,23 +560,7 @@ impl AudioRenderer {
         }
 
         let grains = &window.grains;
-        let (from, _) = window.read;
         let channels = self.layout.channels();
-        let planes = grains.folded(window.read, &downmix, source, channels);
-        // The search runs on the channel mean, summed in channel order.
-        #[allow(clippy::cast_precision_loss)]
-        let scale = 1.0 / channels as f32;
-        let mono: Vec<f32> = (0..planes[0].len())
-            .map(|index| planes.iter().map(|plane| plane[index]).sum::<f32>() * scale)
-            .collect();
-        let signals: Vec<StretchSignal<'_>> = planes
-            .iter()
-            .map(|plane| StretchSignal {
-                start: from,
-                samples: plane,
-            })
-            .collect();
-
         let reader = reader_for(
             &mut self.stretch_slots,
             clip,
@@ -596,14 +581,26 @@ impl AudioRenderer {
                 .map(|plane| &mut plane[offset..offset + count])
                 .collect()
         };
+        #[allow(clippy::cast_precision_loss)]
+        let scale = 1.0 / channels as f32;
+        let mut plane = Vec::new();
         reader.render(
             window.first,
             &mut outputs,
             |grain| grains.position(grain).unwrap_or(0),
-            &signals,
-            StretchSignal {
-                start: from,
-                samples: &mono,
+            |channel, from, out| grains.fold(from, downmix.channel(channel), source, out),
+            |from, mean| {
+                mean.fill(0.0);
+                plane.resize(mean.len(), 0.0);
+                for channel in 0..channels {
+                    grains.fold(from, downmix.channel(channel), source, &mut plane);
+                    for (mean, sample) in mean.iter_mut().zip(&plane) {
+                        *mean += sample;
+                    }
+                }
+                for mean in mean {
+                    *mean *= scale;
+                }
             },
         );
         let Some(resampling) = &window.resampling else {
