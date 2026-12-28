@@ -43,7 +43,7 @@ fn without_sizes(mut data: Vec<u8>, element: u32) -> Vec<u8> {
 
 fn ends(data: &[u8]) -> Vec<(usize, bool)> {
     let mut reader = matroska(data);
-    reader
+    let ends = reader
         .tracks()
         .to_vec()
         .iter()
@@ -51,7 +51,19 @@ fn ends(data: &[u8]) -> Vec<(usize, bool)> {
             let (packets, end) = packets_to_the_cut(&mut reader, track.id);
             (packets.len(), end != End::Whole)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let cut = ends.iter().any(|(_, cut)| *cut);
+    assert_eq!(matroska(data).is_cut_off(None).expect("read"), cut);
+    let clusters = data
+        .windows(4)
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == id::CLUSTER.to_be_bytes())
+        .map(|(at, _)| u64::try_from(at).expect("fits"));
+    for from in clusters.chain([u64::try_from(data.len()).expect("fits") + 9]) {
+        let mut reader = matroska(data);
+        assert_eq!(reader.is_cut_off(Some(from)).expect("read"), cut, "{from}");
+    }
+    ends
 }
 
 #[test]
@@ -89,6 +101,7 @@ fn a_track_ends_cleanly_only_with_all_its_packets() {
             assert_eq!(end == End::Whole, length >= media, "{length}");
             assert!(length < media || packets.len() == *count, "{length}");
         }
+        assert_eq!(reader.is_cut_off(None).expect("read"), length < media);
     }
 }
 

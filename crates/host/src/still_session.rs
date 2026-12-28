@@ -9,6 +9,7 @@ use alpha2_engine::{
     EngineProject, ExportTextureStep, Exporter, FrameProvider, FramesWithText, QualityProfile,
 };
 use alpha2_host_pipeline::export::result_cache_bytes;
+use alpha2_media::PixelLayout;
 use alpha2_model::Project;
 use alpha2_render::RenderSize;
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
@@ -101,13 +102,14 @@ impl StillSession {
         ));
         let cancel = crate::termination::export_cancel();
         let providers = host.export_providers(&snapshot, size);
-        let decode_sources = host.decode_sources(
+        let mut decode_sources = host.decode_sources(
             &snapshot,
             assets,
             range,
             true,
             grid_times(rate, range, times),
         )?;
+        host.admit_render(&mut decode_sources, (size, PixelLayout::YUV420P))?;
         let plan = ExportDecodePlan::new(
             host.export_codec_split(&decode_sources, (false, None)),
             providers,

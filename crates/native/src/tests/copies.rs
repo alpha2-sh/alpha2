@@ -113,7 +113,7 @@ fn a_yuv_transcode_takes_any_codec_whose_pictures_already_are_the_output() {
 
 /// `h264-bt709-copy.mp4` remuxed into fragments, with the first audio fragment's `tfdt` (taken
 /// unchecked by the demuxer) set to `audio_start`.
-fn fragmented_copy_source(label: &str, audio_start: Option<i64>) -> PathBuf {
+pub(super) fn fragmented_copy_source(label: &str, audio_start: Option<i64>) -> PathBuf {
     let path = output_path(label);
     let _ = fs::remove_file(&path);
     let mut input = rsmpeg::avformat::AVFormatContextInput::open(
