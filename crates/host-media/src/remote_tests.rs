@@ -827,3 +827,36 @@ fn a_range_that_starts_elsewhere_fails_as_media_changed() {
     assert_eq!(failure(&error), RemoteFailure::Changed);
     assert_eq!(script.requests().len(), 2, "never retried");
 }
+
+struct NeverEnding {
+    bytes: std::io::Cursor<Vec<u8>>,
+    after: Hanging,
+}
+
+impl Read for NeverEnding {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        match self.bytes.read(buffer)? {
+            0 => self.after.read(buffer),
+            read => Ok(read),
+        }
+    }
+}
+
+#[test]
+fn a_body_that_never_ends_does_not_hold_the_reader() {
+    let released = Arc::new(AtomicBool::new(false));
+    let hanging = Arc::clone(&released);
+    let script = Script::with_hook(MIB, move |script, request, _| {
+        let body = NeverEnding {
+            bytes: std::io::Cursor::new(script.range_bytes(request)),
+            after: Hanging {
+                released: Arc::clone(&hanging),
+            },
+        };
+        Some(Ok(script.served(request, Box::new(body))))
+    });
+    let object = session(&script).open(URL).unwrap();
+    assert_eq!(read_all(&mut object.reader()).unwrap(), content(MIB));
+    assert_eq!(read_all(&mut object.stream()).unwrap(), content(MIB));
+    released.store(true, Ordering::Release);
+}

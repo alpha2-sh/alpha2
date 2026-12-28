@@ -549,3 +549,70 @@ fn shared_transport_refuses_301_to_disallowed_origin_on_repeated_reads() {
         assert_eq!(elsewhere.connections(), 0);
     }
 }
+
+fn read_whole(server: &HttpsServer, path: &str) -> (u64, usize, usize) {
+    let policy = MediaPolicy {
+        origins: MediaOrigins::List(vec![
+            crate::origin::Origin::of_url(&server.origin()).expect("origin"),
+        ]),
+        private_addresses: PrivateAddresses::Allow,
+    };
+    let cancel = crate::termination::export_cancel();
+    let session = alpha2_host_media::remote::RemoteSession::new(
+        Arc::new(crate::media_fetch::MediaTransport::new(policy)),
+        (*cancel).clone(),
+        alpha2_host_media::remote::DEFAULT_CACHE_BYTES,
+    );
+    let object = session.open(&server.url(path)).expect("the object opens");
+    let mut reader = object.reader();
+    let (mut total, mut chunk) = (0, vec![0; 64 * 1024]);
+    loop {
+        match std::io::Read::read(&mut reader, &mut chunk).expect("a read") {
+            0 => break,
+            read => total += read as u64,
+        }
+    }
+    (total, server.requests().len(), server.connections())
+}
+
+fn assert_connections_are_shared((total, requests, connections): (u64, usize, usize)) {
+    assert_eq!(total, 64 << 20);
+    assert!(requests > 8, "{requests} requests");
+    assert!(
+        connections <= 4,
+        "{requests} requests opened {connections} connections"
+    );
+}
+
+#[test]
+fn the_ranges_of_one_source_share_connections() {
+    let (server, _) = serving(vec![7; 64 << 20]);
+    assert_connections_are_shared(read_whole(&server, "/take.mp4"));
+}
+
+fn read_whole_redirected(body: &'static [u8]) -> (u64, usize, usize) {
+    let etag = Arc::new(Mutex::new("\"v1\"".to_owned()));
+    let answer = ranges(Arc::new(vec![7; 64 << 20]), etag);
+    let server = HttpsServer::start(move |request: &TestRequest| {
+        if request.path == "/take.mp4" {
+            TestResponse {
+                body: body.to_vec(),
+                ..TestResponse::status(302).header("Location", "/stored.mp4")
+            }
+        } else {
+            answer(request)
+        }
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    read_whole(&server, "/take.mp4")
+}
+
+#[test]
+fn ranges_behind_an_empty_redirect_share_connections() {
+    assert_connections_are_shared(read_whole_redirected(b""));
+}
+
+#[test]
+fn ranges_behind_a_redirect_with_a_page_share_connections() {
+    assert_connections_are_shared(read_whole_redirected(b"<html><body>Moved</body></html>"));
+}

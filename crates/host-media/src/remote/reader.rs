@@ -329,20 +329,26 @@ fn run_job(object: &RemoteObject, fetch: &ReaderFetch, generation: u64, first: u
             true
         },
     );
+    let mut body = None;
     let mut state = fetch.state();
+    let error = match result {
+        Err(error) => Some(error),
+        Ok(Ended::Stopped) => shared.cancel.is_cancelled().then(RemoteError::cancelled),
+        Ok(Ended::Whole(read)) => {
+            body = Some(read);
+            None
+        }
+    };
     if state.generation == generation {
         state.job = None;
-        match result {
-            Err(error) => state.error = Some(error),
-            Ok(Ended::Stopped) if shared.cancel.is_cancelled() => {
-                state.error = Some(RemoteError::cancelled());
-            }
-            Ok(_) => {}
-        }
+        state.error = error.or(state.error.take());
     }
     guard.completed = true;
     drop(state);
     fetch.arrived.notify_all();
+    if let Some(body) = body {
+        body.finish_after_handing_out_the_bytes();
+    }
 }
 
 impl Read for RemoteReader {
@@ -469,11 +475,17 @@ impl RemoteStream {
                         &stop,
                         &mut |chunk| sender.send(StreamMessage::Bytes(chunk.to_vec())).is_ok(),
                     );
-                    let _ = sender.send(match result {
-                        Ok(Ended::Whole) => StreamMessage::End,
-                        Ok(Ended::Stopped) => StreamMessage::Failed(RemoteError::cancelled()),
-                        Err(error) => StreamMessage::Failed(error),
-                    });
+                    let (message, body) = match result {
+                        Ok(Ended::Whole(body)) => (StreamMessage::End, Some(body)),
+                        Ok(Ended::Stopped) => {
+                            (StreamMessage::Failed(RemoteError::cancelled()), None)
+                        }
+                        Err(error) => (StreamMessage::Failed(error), None),
+                    };
+                    let _ = sender.send(message);
+                    if let Some(body) = body {
+                        body.finish_after_handing_out_the_bytes();
+                    }
                 })
                 .map_err(|error| {
                     RemoteError::new(

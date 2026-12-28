@@ -115,7 +115,8 @@ pub struct RangeResponse {
     pub status: u16,
     /// The headers read.
     pub headers: ResponseHeaders,
-    /// The body; dropping it drops the connection.
+    /// The body. A transport may keep the connection once a read returned 0; dropping the body
+    /// earlier drops the connection.
     pub body: Box<dyn Read + Send>,
 }
 
