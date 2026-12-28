@@ -133,9 +133,10 @@ pub struct VisualDecodeReads {
 /// [`VisualDecodeReads`] over `export_range`.
 #[must_use]
 pub fn visual_decode_reads(
-    project: &alpha2_model::Project,
+    snapshot: &alpha2_engine::EngineProject,
     export_range: TimeRange,
 ) -> VisualDecodeReads {
+    let (project, index) = (snapshot.project(), snapshot.index());
     let frame_by_frame = |provider: Option<bool>| {
         project
             .sources
@@ -164,17 +165,6 @@ pub fn visual_decode_reads(
         })
         .map(|source| &source.id)
         .collect::<std::collections::HashSet<_>>();
-    // An export validated the project already; an index it cannot build reads nothing.
-    let Ok(index) = alpha2_eval::ActiveIndex::build(project) else {
-        return VisualDecodeReads {
-            decoder_peak: 1,
-            frame_peak: 1,
-            provider_peak: 0,
-            kept_peak: 0,
-            reads: CursorReads::default(),
-            source_reads: Vec::new(),
-        };
-    };
     let decoder_peak = index
         .peak_source_reads(export_range, |source| decoded.contains(source))
         .max(1);
@@ -323,6 +313,11 @@ mod tests {
         TimeRange::new(MediaTime::from_ticks(start), MediaTime::from_ticks(end)).expect("range")
     }
 
+    fn snapshot(project: &str) -> alpha2_engine::EngineProject {
+        let project = alpha2_model::Project::from_json(project).expect("loads");
+        alpha2_engine::EngineProject::new(project).expect("valid")
+    }
+
     #[test]
     fn a_keyframe_past_the_refill_is_worth_a_seek() {
         let gap = MAX_SEQUENTIAL_DECODE_GAP.ticks();
@@ -359,7 +354,7 @@ mod tests {
             ]}}
         ], "output": "mix"});
         let project = |clip: serde_json::Value| {
-            alpha2_model::Project::from_json(
+            snapshot(
                 &json!({
                     "schema_version": 1, "id": "p", "name": "p",
                     "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
@@ -370,7 +365,6 @@ mod tests {
                 })
                 .to_string(),
             )
-            .expect("valid")
         };
         let composed = project(json!({
             "id": "c", "source_id": "a", "composition": {"id": "quad"},
@@ -405,7 +399,7 @@ mod tests {
         };
         let track = |id: &str, clips: Vec<serde_json::Value>| json!({"id": id, "name": id, "kind": "video", "clips": clips});
         let project = |tracks: Vec<serde_json::Value>| {
-            alpha2_model::Project::from_json(
+            snapshot(
                 &json!({
                     "schema_version": 1, "id": "p", "name": "p",
                     "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
@@ -425,7 +419,6 @@ mod tests {
                 })
                 .to_string(),
             )
-            .expect("valid")
         };
         let overlapping = project(vec![
             track("v", vec![clip("a", "video", 0, 120_000)]),

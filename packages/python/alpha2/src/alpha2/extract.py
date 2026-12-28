@@ -165,7 +165,8 @@ class Extractor(Protocol):
     """A client-side extractor. Only ``describe`` is required; a missing step does nothing.
 
     The optional steps are ``begin(context)``, ``pass_(index, direction)``,
-    ``video(frame, out)``, ``audio(block, out)`` and ``end(out)``. Whole-range work (speech
+    ``video(frame, out)``, ``audio(block, out)`` and ``end(out)``. ``context["params"]`` holds the
+    request's params. Whole-range work (speech
     recognition) belongs in ``end``, which may emit anywhere in the range.
     """
 

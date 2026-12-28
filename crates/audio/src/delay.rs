@@ -5,7 +5,7 @@
 
 use crate::biquad::flush_denormal;
 use crate::control::Ramp;
-use crate::{ProcessCtx, Processor, StateBlob, StateError};
+use crate::{ProcessCtx, Processor, SettlingHorizon, StateBlob, StateError};
 
 /// Longest time a [`Delay`] renders, in milliseconds; the shortest is one.
 pub const MAX_DELAY_MS: f32 = 2_000.0;
@@ -138,7 +138,7 @@ impl Processor for Delay {
         self.cursor = 0;
     }
 
-    fn history_samples(&self) -> u32 {
+    fn history_samples(&self, horizon: SettlingHorizon) -> u32 {
         let length = u32::try_from(self.lines[0].len()).unwrap_or(u32::MAX);
         let feedback = f64::from(self.feedback_and_mix[0]);
         if feedback <= 0.0 {
@@ -149,7 +149,7 @@ impl Processor for Delay {
             clippy::cast_sign_loss,
             reason = "feedback is clamped below 1, so the count is small"
         )]
-        let repeats = libm::ceil(32.0 / -libm::log(feedback)) as u32;
+        let repeats = libm::ceil(horizon.time_constants() / -libm::log(feedback)) as u32;
         length.saturating_mul(repeats)
     }
 

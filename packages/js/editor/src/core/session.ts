@@ -1,3 +1,4 @@
+import { notify } from "./notify.js";
 import type { Project } from "alpha2/project";
 import type { AppliedEdit, EditReport, EditRequest } from "alpha2/apply-edit";
 import type { ExtractResult } from "alpha2/extractor";
@@ -187,7 +188,7 @@ export class EditorSession {
   }
   #emit() {
     this.#snapshot = this.#read();
-    for (const listener of this.#listeners) listener();
+    notify(this.#listeners);
   }
   #active() {
     if (this.#disposed)

@@ -89,7 +89,7 @@ Interfaces ignore unknown keywords, including future `x-alpha2-` additions. Chan
 
 ## Browsers
 
-`loadPlugin` in `alpha2/plugins` runs only the wasm artifact, supporting both extractors (`plugin.extractor(params)`) and processors (`plugin.processor(params)`).
+`loadPlugin` in `alpha2/plugins` runs only the wasm artifact, supporting both extractors and processors. `runExtractor` and `runProcessor` take the loaded plugin itself, or `plugin.extractor(params?)` and `plugin.processor(params?)`. The plugin always gets the params of the run's request; a run whose request has other params than a given `params` rejects with `INVALID_INPUT`.
 
 - `loadPlugin` skips `lazy: true` pinned resources at load time. Before invoking synchronous `alpha2_begin`, the runner's `async begin(context)` evaluates `when` against effective `params`, fetches and SHA-256-verifies any uncached matching resources (reporting `onProgress`), and caches them on the loaded plugin. Call `await plugin.prefetch(params, options)` ahead of time to pre-populate lazy resources before handing a plugin to a worker via `transferablePlugin`.
 - `supplied` accepts a `File` for `file` slots, and a `FileSystemDirectoryHandle` or `<input webkitdirectory>` `File` list (keyed by `webkitRelativePath`) for `directory` slots.
@@ -152,7 +152,7 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
 - `video`: `{ "size", "format" }` (longer delivered edge and pixel format) for video plugins; `null` otherwise.
 - `audio`: `{ "rate", "channels", "block_frames" }` (`channels`: `mono` or `source`) for audio plugins; `null` otherwise.
 - `frame_rate`: `{ "num", "den" }` for timeline video and gridded source video; `null` otherwise.
-- `params`: request parameters forwarded unchecked by the host or browser plugin runner; plugins must validate what they read.
+- `params`: request parameters. Every host checks them against the descriptor's `params_schema` before it fetches the artifact or a resource and refuses a run that breaks it with `INVALID_INPUT`; a plugin still checks what the schema cannot say.
 - `supplied`: sorted map of filled slots (`{}` if none). A `file` slot exposes `<slot>`; a `directory` slot exposes each regular file as `<slot>/<relative path>` (with `/` separators, following symlinks such as Hugging Face `blobs/`, skipping `.`-prefixed names). Plugins should verify expected files/schemas in `begin` and fail with a clear message on mismatch.
 - `gpu` (optional additive object): host GPU policy and probed adapter hints. Missing or `null` (including on older hosts and in wasm) means `{ "allowed": false, "preference": "cpu", "adapter_class": "none", "backend": "none" }`.
 
@@ -263,7 +263,7 @@ Traps fail with `PLUGIN_TRAPPED`; exceeding memory, table, or time bounds fails 
 
 ### Fixed slots
 
-Because output channel counts are fixed by the descriptor, variable-count extractors use fixed slots. For example, `alpha2.faces` (`plugins/first-party/faces`) defines 8 slots: `faces` (`points`, 56 channels / 112 values: `face<k>.center`, `face<k>.size`, and 5 landmarks such as `face<k>.nose`), `presence` (`scalars`, 24 channels: `face<k>.present`, `face<k>.score`, `face<k>.roll_degrees`), and optional `contours` (`oval0`-`oval7`, 36 outline points each). Tracked faces keep their slot until gone; empty slots set `present` and `size` to `0` (not marked lost) and hold their last known position (or frame center if never used) so bound masks shrink smoothly in place.
+Because output channel counts are fixed by the descriptor, variable-count extractors use fixed slots. For example, `alpha2.faces` (`plugins/first-party/faces`) defines 8 slots: `faces` (`points`, 56 channels / 112 values: `face<k>.center`, `face<k>.size`, and 5 landmarks such as `face<k>.nose`), `presence` (`scalars`, 24 channels: `face<k>.present`, `face<k>.score`, `face<k>.roll_degrees`), and optional `contours` (`oval0`-`oval7`, 36 outline points each). Tracked faces keep their slot, and between two detections their place, until gone; empty slots set `present` and `size` to `0` (not marked lost) and hold their last known position (or frame center if never used) so bound masks shrink smoothly in place.
 
 ## Versions
 

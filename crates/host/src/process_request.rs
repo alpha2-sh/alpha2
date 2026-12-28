@@ -30,7 +30,7 @@ use crate::PROTOCOL_VERSION;
 use crate::error::HostPipelineError;
 use crate::extract_request::{
     ExtractOptions, HostSupplier, TimelineAudio, TimelineFrames, extract_media_step, invalid_emit,
-    load_plugin_with,
+    load_plugin_with, request_refused,
 };
 use crate::host::Host;
 use crate::request_inputs::RequestInputs;
@@ -618,12 +618,8 @@ fn process(
         input: input.clone(),
         outputs: outputs.keys().cloned().collect(),
     };
-    let session = ProcessSession::new(&parsed, &descriptor, process_request).map_err(|error| {
-        HostError::new(
-            "INVALID_REQUEST",
-            format!("invalid processPlugin request: {error}"),
-        )
-    })?;
+    let session = ProcessSession::new(&parsed, &descriptor, process_request)
+        .map_err(|error| request_refused(&error, "processPlugin"))?;
     let (paths, original) = host.extract_media(
         project.text(),
         &assets,
@@ -636,7 +632,7 @@ fn process(
         input.source_id.as_ref(),
         remote_content_hash,
     )?;
-    let renderer = alpha2_render::CpuRenderer::new(1);
+    let renderer = alpha2_render::CpuRenderer::new(crate::config::configured_render_threads());
     let source = input.source_id.clone();
     let path = |id: &alpha2_media::SourceId| paths.get(id.as_str()).cloned();
     let video = match (&source, &descriptor.input) {
@@ -702,6 +698,7 @@ fn process(
         effect_assets: &effect_assets,
         effects,
         range: input.range,
+        rate: frame_rate,
         session: None,
     });
     let mut supplier = HostSupplier {

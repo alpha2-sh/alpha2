@@ -44,7 +44,7 @@ import { readUserText } from "./text.js";
 import { EditorError } from "../../core/document.js";
 import { TEXT_DEFAULTS } from "../../core/text.js";
 import { displaySize } from "./fingerprint.js";
-import type { SoundShape } from "./fingerprint.js";
+import type { SoundShape } from "./sound-shape.js";
 import { engineLoader, mediaEndTicks } from "./media-end.js";
 import type { RangeFile, ThumbnailOption } from "../types.js";
 
@@ -616,7 +616,23 @@ export class AssetLibrary {
     asset.raster = raster;
     asset.width = raster.texture.width;
     asset.height = raster.texture.height;
-    asset.thumbnail = textThumbnail(raster);
+    const settled = {
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    };
+    Object.defineProperty(asset, "thumbnail", {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        const value = textThumbnail(raster);
+        Object.defineProperty(asset, "thumbnail", { ...settled, value });
+        return value;
+      },
+      set: (value: TextAsset["thumbnail"]) => {
+        Object.defineProperty(asset, "thumbnail", { ...settled, value });
+      },
+    });
     return asset;
   }
 

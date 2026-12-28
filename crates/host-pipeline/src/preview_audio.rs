@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use alpha2_audio::{ProcessCtx, TransportState};
+use alpha2_audio::{ProcessCtx, SettlingHorizon, TransportState};
 use alpha2_engine::{AudioCheckpoint, AudioRenderer, EngineProject, NodeLevels};
 use alpha2_media::{AudioBlock, CancelToken};
 
@@ -142,18 +142,21 @@ pub struct Mixer<S> {
     loop_start_is_of_an_older_project: bool,
 }
 
+fn live_renderer(snapshot: &EngineProject) -> Result<AudioRenderer, String> {
+    let mut renderer =
+        AudioRenderer::new(snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+    renderer.set_settling_horizon(SettlingHorizon::Live);
+    Ok(renderer)
+}
+
 impl<S: ProjectAudioSources> Mixer<S> {
     /// A stereo mix of `snapshot` reading `sources`.
     ///
     /// # Errors
     /// The renderer's refusal of the project.
-    pub fn new(snapshot: EngineProject, sources: S) -> Result<Self, String> {
-        Self::over(Arc::new(snapshot), sources)
-    }
-
-    fn over(snapshot: Arc<EngineProject>, sources: S) -> Result<Self, String> {
-        let renderer =
-            AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+    pub fn new(snapshot: impl Into<Arc<EngineProject>>, sources: S) -> Result<Self, String> {
+        let snapshot = snapshot.into();
+        let renderer = live_renderer(&snapshot)?;
         Ok(Self {
             snapshot,
             renderer,
@@ -185,10 +188,22 @@ impl<S: ProjectAudioSources> Mixer<S> {
     /// The renderer's refusal of the project; the mix is then unchanged.
     pub fn replace(
         &mut self,
-        snapshot: EngineProject,
+        snapshot: impl Into<Arc<EngineProject>>,
         rebind: impl FnOnce(&mut S),
     ) -> Result<(), String> {
-        self.replace_shared(Arc::new(snapshot), rebind)
+        let snapshot = snapshot.into();
+        if self.renderer.follow(&snapshot) {
+            self.loop_start_is_of_an_older_project = true;
+        } else {
+            let mut renderer = live_renderer(&snapshot)?;
+            renderer.set_levels(self.levels);
+            self.renderer = renderer;
+            self.mixed_to = None;
+            self.loop_start = None;
+        }
+        self.snapshot = snapshot;
+        rebind(&mut self.sources);
+        Ok(())
     }
 
     fn follow(&mut self, replacement: &Replacement<S>) -> bool {
@@ -199,26 +214,6 @@ impl<S: ProjectAudioSources> Mixer<S> {
             replacement.rebind(&mut self.sources);
         }
         follows
-    }
-
-    fn replace_shared(
-        &mut self,
-        snapshot: Arc<EngineProject>,
-        rebind: impl FnOnce(&mut S),
-    ) -> Result<(), String> {
-        if self.renderer.follow(&snapshot) {
-            self.loop_start_is_of_an_older_project = true;
-        } else {
-            let mut renderer =
-                AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
-            renderer.set_levels(self.levels);
-            self.renderer = renderer;
-            self.mixed_to = None;
-            self.loop_start = None;
-        }
-        self.snapshot = snapshot;
-        rebind(&mut self.sources);
-        Ok(())
     }
 
     fn settle(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
@@ -498,9 +493,13 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         written
     }
 
-    fn replace(&self, snapshot: EngineProject, rebind: impl Fn(&mut S) + Send + Sync + 'static) {
+    fn replace(
+        &self,
+        snapshot: impl Into<Arc<EngineProject>>,
+        rebind: impl Fn(&mut S) + Send + Sync + 'static,
+    ) {
         let replacement = Replacement {
-            snapshot: Arc::new(snapshot),
+            snapshot: snapshot.into(),
             rebinds: vec![Arc::new(rebind) as Rebind<S>],
         };
         let (control, changed) = &*self.control;
@@ -583,12 +582,13 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     /// No output device, none at the project rate, or a platform without audio output for this
     /// process (Android before the app hands over its context).
     pub fn start(
-        snapshot: EngineProject,
+        snapshot: impl Into<Arc<EngineProject>>,
         sources: S,
         start_sample: i64,
         looped: Option<(i64, i64)>,
         levels: bool,
     ) -> Result<Self, CpalHostError> {
+        let snapshot = snapshot.into();
         let rate = snapshot.project().settings.sample_rate;
         let ring = Arc::new(Ring::new());
         let host = open_output(RingSource(Arc::clone(&ring)), rate)?;
@@ -652,7 +652,7 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     /// [`Self::reposition`] takes the newest project over at once.
     pub fn replace(
         &self,
-        snapshot: EngineProject,
+        snapshot: impl Into<Arc<EngineProject>>,
         rebind: impl Fn(&mut S) + Send + Sync + 'static,
     ) {
         self.mix.replace(snapshot, rebind);

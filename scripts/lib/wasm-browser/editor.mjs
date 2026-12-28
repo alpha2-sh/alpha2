@@ -110,6 +110,97 @@ await bridge.dispose();
 `;
 }
 
+export function pluginEditorProcess() {
+  return `${prelude}
+await skipConvertedPlanes();
+const { loadPlugin } = await import("alpha2/plugins");
+const { runProcessor } = await import("alpha2/process");
+const { validateProject } = await import("alpha2/project");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const fixture = async (name) => {
+  const manifest = "/plugins/target/browser-fixtures/fixtures/" + name + "/manifest.json";
+  return { manifest, sha256: await sha256(await (await fetch(manifest)).arrayBuffer()) };
+};
+const [matteBox, audioGain] = await Promise.all(["matte-box", "audio-gain"].map(fixture));
+const editor = createEditor({ document: createDocument({
+  schema_version: 1, id: "p", name: "P",
+  settings: { width: 320, height: 180, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [], timeline: { tracks: ["m", "v", "a"].map((id) =>
+    ({ id, name: id, kind: id === "a" ? "audio" : "video", clips: [] })) },
+}) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const id = await importVideo(bridge, await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
+const speech = new File([await (await fetch("/tests/corpus/audio-3.0.wav")).blob()], "voice.wav", { type: "audio/wav" });
+const { assetIds: [voice] } = await bridge.importFiles([speech]);
+const range = { start: 0, end: 40000 };
+const spoken = { start: 0, end: 12000 };
+const place = (trackId, clip) => {
+  const placed = editor.dispatch({ type: "clip.insert", trackId, clip: { timeline_range: range, source_range: range, ...clip } });
+  if (placed.ok === false) throw placed.error;
+};
+place("a", { id: "voice", source_id: voice, timeline_range: spoken, source_range: spoken });
+
+const phases = new Set();
+/** @type {import("/packages/js/alpha2/dist/extractor.js").ProcessRun} */
+const video = { params: { width: 64, height: 64 }, input: { from: "source", source_id: id, range } };
+const matte = await bridge.process(video, { plugin: matteBox, onProgress: ({ phase }) => phases.add(phase) }).catch((error) => {
+  if (error?.code === "ENCODE_ERROR" && /no supported WebCodecs matte video encoder/i.test(error.message))
+    skip("webcodecs-video", error.message);
+  throw error;
+});
+const box = matte.outputs.matte;
+if (box.kind !== "video_matte") throw new Error("a matte");
+/** @type {import("/packages/js/alpha2/dist/extractor.js").ProcessRun} */
+const sound = { params: { gain: 0.5 }, input: { from: "timeline", range: spoken } };
+const before = workerMessages;
+const { audio } = (await bridge.process(sound, { plugin: audioGain })).outputs;
+const inWorker = before > 0 && workerMessages > before;
+
+/** @type {import("/packages/js/alpha2/dist/extractor.js").ProcessRun} */
+const ofSource = { params: { gain: 0.5 }, input: { from: "source", source_id: voice, range: spoken } };
+const loaded = await loadPlugin(wasm, audioGain.manifest, audioGain.sha256);
+const direct = await runProcessor({
+  binding: wasm, audioBinding: wasm, project: editor.document.project, request: ofSource, media: { [voice]: speech },
+}, loaded);
+const viaBridge = (await bridge.process(ofSource, { plugin: loaded })).outputs.audio;
+const sameBytes = direct.outputs.audio.sha256 === viaBridge.sha256
+  && await sha256(await viaBridge.file.arrayBuffer()) === viaBridge.sha256;
+
+const pageAudio = (await bridge.process(sound, { processor: loaded.processor() })).outputs.audio.sha256;
+
+const wrongKind = await codeOf(bridge.process(sound, { plugin: await fixture("digest") }));
+const neither = await codeOf(bridge.process(sound, {}));
+const controller = new AbortController();
+const cancelling = bridge.process(video, { plugin: matteBox, signal: controller.signal });
+controller.abort();
+const cancelled = await codeOf(cancelling);
+
+const { assetIds: [matteId, audioId] } = await bridge.importFiles(
+  [box.file, audio.file], { madeBy: [box.madeBy, audio.madeBy] });
+place("m", { id: "box", source_id: matteId });
+place("v", { id: "picture", source_id: id, matte: { mode: "luma", source: "box" } });
+const { project } = editor.document;
+const problems = validateProject(project);
+const madeBy = [matteId, audioId].map((made) => project.sources.find((source) => source.id === made)?.made_by);
+const original = project.sources.find((source) => source.id === id);
+report({
+  ok: box.width === 64 && box.frames > 1 && box.file.name === "clip-matte.mp4"
+    && phases.has("load") && phases.has("process") && inWorker && sameBytes
+    && pageAudio === audio.sha256 && audio.file.name === "timeline-audio.wav"
+    && wrongKind === "PLUGIN_LOAD_FAILED" && neither === "invalid_command" && cancelled === "cancelled"
+    && problems.length === 0
+    && madeBy[0]?.processor === "alpha2.test.matte_box" && madeBy[0].source_id === id
+    && madeBy[0].output === "matte" && madeBy[0].plugin?.manifest_sha256 === matteBox.sha256
+    && JSON.stringify(madeBy[0].input_fingerprint) === JSON.stringify(original?.fingerprint)
+    && madeBy[1]?.processor === "alpha2.test.audio_gain" && madeBy[1].source_id === undefined,
+  frames: box.frames, codec: box.codec, phases: [...phases], inWorker, sameBytes, pageAudio, audio: audio.sha256,
+  names: [box.file.name, audio.file.name], wrongKind, neither, cancelled, problems, madeBy,
+});
+await bridge.dispose();
+`;
+}
+
 export function pluginEditorTimeline() {
   return `${prelude}
 const { dataHash } = await import("/scripts/lib/surface-conformance.mjs");
@@ -118,7 +209,7 @@ const manifest = "/plugins/target/browser-fixtures/fixtures/digest/manifest.json
 const plugin = { manifest, sha256: await sha256(await (await fetch(manifest)).arrayBuffer()) };
 const generated = createEditor({ document: createDocument(table.projects[fixture.project]) });
 const drawing = createBrowserBridge({ editor: generated, runtimeAssets, audio: false });
-const capabilities = drawing.extractCapabilities();
+const capabilities = drawing.pluginCapabilities();
 const { result, read } = await drawing.extract(fixture.request, { plugin });
 const found = await dataHash(result.dataSets);
 const applied = generated.applyExtraction(result, { read }).ok;
@@ -199,7 +290,7 @@ const { result, read } = await bridge.extract(beatsRun, { plugin: beats });
 const inWorker = await dataHash(result.dataSets);
 const envelope = result.dataSets.find((set) => set.kind === "scalars")?.times.length ?? 0;
 const applied = editor.applyExtraction(result, { read }).ok;
-const capabilities = bridge.extractCapabilities();
+const capabilities = bridge.pluginCapabilities();
 await bridge.dispose();
 report({
   ok: found[mixed.name] === mixed.sha256 && found[tapped.name] === tapped.sha256
@@ -595,6 +686,105 @@ report({
   ok: after.playing && after.latencySource !== null && errors.length === 0 && after.underruns === before.underruns
     && edited.resets === 0 && edited.loads >= 12 && edited.mixes > 48 && edited.longestReplay < 4800 && advanced > 120000,
   advanced, before, after, edited, errors: errors.map((error) => String(error?.message ?? error)),
+});
+`;
+}
+
+export function editorPlayAfterHistory() {
+  return `
+const { WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+const seen = { decodedSeconds: 0, longestMix: 0 };
+const { renderAudio, uploadAudioBlock } = WebEffectRegistry.prototype;
+Object.assign(WebEffectRegistry.prototype, {
+  renderAudio(...args) {
+    const started = performance.now();
+    try {
+      return renderAudio.apply(this, args);
+    } finally {
+      seen.longestMix = Math.max(seen.longestMix, performance.now() - started);
+    }
+  },
+  uploadAudioBlock(source, start, rate, layout, samples, ends, stream) {
+    seen.decodedSeconds += samples.length / 2 / rate;
+    return uploadAudioBlock.call(this, source, start, rate, layout, samples, ends, stream);
+  },
+});
+${prelude}
+const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");
+const { AudioBufferSource, BufferTarget, canEncodeAudio, Mp4OutputFormat, Output } = await import("mediabunny");
+const RATE = 48000;
+const SECONDS = 50;
+const AT = 40 * 120000;
+const noise = new AudioBuffer({ numberOfChannels: 2, length: SECONDS * RATE, sampleRate: RATE });
+for (const channel of [0, 1])
+  noise.getChannelData(channel).forEach((_, index, samples) => { samples[index] = 0.02 * (Math.random() - 0.5); });
+const codec = (await canEncodeAudio("aac")) ? "aac" : "opus";
+const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+const encoding = new AudioBufferSource({ codec, bitrate: 128000 });
+output.addAudioTrack(encoding);
+await output.start();
+await encoding.add(noise);
+await output.finalize();
+const recording = /** @type {ArrayBuffer} */ (output.target.buffer);
+
+/** @type {any[]} */
+const errors = [];
+const editor = createEditor({ document: createEmptyDocument({ width: 64, height: 36 }) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, onError: (error) => errors.push(error) });
+const NAMES = ["music", "voice", "room"];
+const { assetIds } = await bridge.importFiles(NAMES.map((name) => new File([recording], name + ".m4a", { type: "audio/mp4" })));
+/** @type {(value: number) => { mode: "constant", value: number }} */
+const constant = (value) => ({ mode: "constant", value });
+/** @type {(release: number) => any} */
+const compressor = (release) => ({ type: "compressor", threshold_db: constant(-18), ratio: constant(4), attack_ms: 10, release_ms: release, lookahead_ms: 0 });
+const dispatch = (/** @type {any} */ command) => {
+  const result = editor.dispatch(command);
+  if (result.ok === false) throw result.error;
+};
+const span = { start: 0, end: (SECONDS - 1) * 120000 };
+dispatch({ type: "transaction", commands: [
+  { type: "asset.put", asset: { id: "color", kind: "generated", name: "Color", contentRevision: 0 },
+    source: { id: "color", kind: "generated", generator: { type: "fill",
+      paint: { type: "solid", color: { red: 0.2, green: 0.4, blue: 0.8, alpha: 1 } } } } },
+  { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: [
+    { id: "picture", source_id: "color", timeline_range: span, source_range: span }] } },
+  ...NAMES.map((name, index) => ({ type: "track.add", track: { id: name, kind: "audio", name, clips: [
+    { id: name + "-clip", source_id: assetIds[index], timeline_range: span, source_range: span }] } })),
+] });
+const wait = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+await bridge.bindPreview(document.createElement("canvas"));
+const latencySource = () =>
+  /** @type {{ host: { audioLatencySource?: string } } | null} */ (bridge.diagnostics)?.host.audioLatencySource ?? null;
+
+const playedFromFortySeconds = async (/** @type {any[]} */ effects) => {
+  dispatch({ type: "track.update", id: "music", patch: { audio: { gain: constant(1), effects } } });
+  const found = { ms: Infinity, decodedSeconds: 0, longestMix: 0, sounding: false };
+  for (let round = 0; round < 3; round += 1) {
+    bridge.pause();
+    await bridge.seek(AT);
+    await wait(100);
+    Object.assign(seen, { decodedSeconds: 0, longestMix: 0 });
+    const started = performance.now();
+    await bridge.play();
+    while (bridge.tick <= AT && performance.now() - started < 5000) await new Promise(requestAnimationFrame);
+    const ms = performance.now() - started;
+    if (ms < found.ms) Object.assign(found, seen, { ms });
+    await wait(200);
+    found.sounding = latencySource() !== null;
+  }
+  return found;
+};
+const plain = await playedFromFortySeconds([]);
+if (!plain.sounding || /did not start|could not start/.test(errors[0]?.message ?? ""))
+  skip("audio-autostart", "audio output did not start in this browser: " + (errors[0]?.message ?? "no audio clock"));
+const compressed = await playedFromFortySeconds([compressor(500)]);
+const echoed = await playedFromFortySeconds([{ type: "delay", time_ms: 500, feedback: constant(0.5), mix: constant(0.3) }]);
+bridge.pause();
+await bridge.dispose();
+report({
+  ok: errors.length === 0 && compressed.decodedSeconds - plain.decodedSeconds < 11
+    && echoed.decodedSeconds - plain.decodedSeconds < 15,
+  codec, plain, compressed, echoed, errors: errors.map((error) => String(error?.message ?? error)),
 });
 `;
 }
@@ -1235,6 +1425,11 @@ const placeSound = (editor, id) => {
     clips: [{ id: "c", source_id: id, timeline_range: { start: 0, end: 120000 }, source_range: { start: SOUND_START, end: SOUND_START + 120000 } }] } });
   if (placed.ok === false) throw placed.error;
 };
+const placeUnread = (editor, id) => {
+  const placed = editor.dispatch({ type: "track.add", track: { id: "unread", kind: "video", name: "Unread",
+    clips: [{ id: "u", source_id: id, timeline_range: { start: 0, end: 60000 }, source_range: { start: 400 * 120000, end: 400 * 120000 + 60000 } }] } });
+  if (placed.ok === false) throw placed.error;
+};
 const readsOf = async (url) => (await (await fetch(url + "?ranges")).json()).length;
 const within = (promise, ms) => Promise.race([
   promise.then(() => "settled", (/** @type {any} */ error) => "rejected " + (error?.code ?? error?.name ?? error)),
@@ -1247,10 +1442,11 @@ const run = async ({ hangs, waveforms = false, sound = false }) => {
   if (!sound) await bridge.bindPreview(document.createElement("canvas"));
   const { assetIds: [id] } = await bridge.importFiles([{ url, name: sound ? "sound.wav" : "clip.mp4" }]);
   (sound ? placeSound : place)(editor, id);
-  if (!sound) await bridge.seek(0);
+  if (!sound) await bridge.seek(90000);
   await bridge.conform("export_original");
   if (hangs) await fetch(url + "?hang", { method: "POST" });
   const before = await readsOf(url);
+  if (!sound) placeUnread(editor, id);
   const options = { ...(sound ? { video: false, container: "wav" } : {}), output: { kind: "memory" } };
   const job = bridge.startExport(/** @type {any} */ (options));
   void job.result.catch(() => {});
@@ -1710,6 +1906,60 @@ for (const [media, titles] of [[40, 15], [120, 50]]) {
   editor.dispose();
 }
 report({ ok: Object.values(seen).every(({ walksPerRefresh, assets, errors }) => walksPerRefresh.visited <= 10 * assets && errors.length === 0), steps: STEPS, seen });
+`;
+}
+
+export function editorTitleThumbnailPerStep() {
+  return `${prelude}${workerPreview}
+const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");
+const STEPS = 30;
+let pictures = 0;
+const toDataURL = HTMLCanvasElement.prototype.toDataURL;
+HTMLCanvasElement.prototype.toDataURL = function (/** @type {any[]} */ ...values) {
+  pictures += 1;
+  return toDataURL.apply(this, /** @type {any} */ (values));
+};
+const span = { start: 0, end: 240000 };
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [width, height] of [[1920, 1080], [3840, 2160]])
+  for (const inWorker of [true, false]) {
+    /** @type {string[]} */
+    const errors = [];
+    /** @type {(step: number) => import("/packages/js/editor/dist/index.js").Command} */
+    const put = (step) => ({ type: "asset.put", asset: { id: "t", kind: "text", name: "Title", contentRevision: 0,
+      authoring: { text: { content: "Lower third no. 10 " + String(step).padStart(2, "0"), fontSize: Math.round(height / 9), fontFamily: "sans-serif", color: "#ffffff" } } },
+      source: { id: "t", kind: "image", locator: "browser://t" } });
+    const editor = createEditor({ document: createEmptyDocument({ width, height }) });
+    const made = editor.dispatch({ type: "transaction", commands: [put(0), { type: "track.add", track: { id: "v", kind: "video", name: "V",
+      clips: [{ id: "c", source_id: "t", timeline_range: span, source_range: span }] } }] });
+    if (made.ok === false) throw made.error;
+    const bridge = createBrowserBridge({ editor, audio: false, runtimeAssets: inWorker ? { ...runtimeAssets, workerFactory: recordedWorker } : runtimeAssets,
+      onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+    const canvas = document.createElement("canvas");
+    document.body.replaceChildren(canvas);
+    await bridge.bindPreview(canvas);
+    await bridge.seek(0);
+    pictures = 0;
+    const gesture = editor.beginGesture();
+    for (let step = 1; step <= STEPS; step += 1) {
+      const changed = gesture.update(put(step));
+      if (changed.ok === false) throw changed.error;
+      await bridge.seek(0);
+    }
+    const unread = pictures;
+    const read = bridge.getAsset("t")?.thumbnail;
+    const again = bridge.getAsset("t")?.thumbnail;
+    gesture.cancel();
+    seen[width + "x" + height + " " + bridge.previewBackend] = { unread, made: pictures - unread, same: read === again,
+      png: String(read && "dataUrl" in read ? read.dataUrl : null).startsWith("data:image/png;base64,"), errors };
+    await bridge.dispose();
+    editor.dispose();
+  }
+report({
+  ok: Object.values(seen).every(({ unread, made, same, png, errors }) => unread === 0 && made === 1 && same && png && errors.length === 0),
+  steps: STEPS, seen,
+});
 `;
 }
 
@@ -2208,9 +2458,13 @@ const drawn = async (/** @type {boolean} */ named) => {
 const control = await drawn(true);
 const alone = await drawn(false);
 const inverted = (/** @type {number[] | undefined} */ pixel) => [204, 153, 51].every((value, i) => Math.abs((pixel?.[i] ?? -99) - value) <= 6);
+const previewed = [control, alone].every((run) => run.sought === "true" && run.reported.length === 0);
+const presents = previewed || (await presentsWebgpu());
+const refused = (/** @type {string} */ message) => /^(effect_unavailable|EFFECT_ERROR): /.test(message);
 report({
-  ok: [control, alone].every((run) => run.sought === "true" && run.exported === "ok" && inverted(run.pixel)),
-  control, alone,
+  ok: [control, alone].every((run) => run.exported === "ok" && inverted(run.pixel)
+    && (previewed || (!presents && run.reported.length > 0 && run.reported.every(refused)))),
+  presents, control, alone,
 });
 `;
 }

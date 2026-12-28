@@ -1,7 +1,9 @@
 //! Effect parameters that change over time: which chain nodes they retune, and their values at
 //! the control points a block touches.
 
-use alpha2_audio::{CONTROL_INTERVAL, ControlLane, Controls, Processor, ProcessorChain};
+use alpha2_audio::{
+    CONTROL_INTERVAL, ControlLane, Controls, Processor, ProcessorChain, SettlingHorizon,
+};
 use alpha2_eval::{SampleContext, sample_scalar};
 use alpha2_model::{Animated, Domain, Extrapolation, Interpolation};
 use alpha2_time::MediaTime;
@@ -102,7 +104,7 @@ pub(super) fn slowest_to_settle<P: Processor>(
         }
         let mut processor = make(&values);
         processor.prepare(sample_rate, 1);
-        let history = processor.history_samples();
+        let history = processor.history_samples(SettlingHorizon::Exact);
         if slowest.as_ref().is_none_or(|(most, _)| history > *most) {
             slowest = Some((history, values.clone()));
         }

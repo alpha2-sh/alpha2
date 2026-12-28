@@ -139,7 +139,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | --- | --- | --- | --- |
 | `ALPHA2_RENDERER` | Renderer: `auto`, `cpu` or `gpu`; another value is fatal at the first request needing a device | `auto` | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
 | `ALPHA2_GPU_ADAPTER` | Adapter policy: `auto`, `performance`, an index or a name substring | `auto` | [Which GPU adapter](#which-gpu-adapter) |
-| `ALPHA2_RENDER_THREADS` | CPU renderer threads | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
+| `ALPHA2_RENDER_THREADS` | CPU renderer threads, also for the source frames an extractor or processor is given | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
 | `ALPHA2_GPU_TIMEOUT_MS` | Longest GPU wait in milliseconds; the single-step stall limit is 10 s plus this | `30000` | [Host protocol: Progress, stalls, fatal errors, and exit codes](host-protocol.md#progress-stalls-fatal-errors-and-exit-codes) |
 | `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission seen running for half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
 | `ALPHA2_GPU_STRICT` | `1` panics on an uncaptured GPU error instead of dropping it (always on in debug builds) | off | - |
@@ -163,7 +163,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `ALPHA2_VIDEO_ENCODER_HYBRID` | `hardware` tries Media Foundation's hardware transform first (Windows) | software transform | [Encoders](#encoders) |
 | `ALPHA2_EXPORT_IN_FLIGHT_BYTES`, `ALPHA2_DECODE_QUEUE_BYTES`, `ALPHA2_REVERSE_DECODE_CACHE_BYTES`, `ALPHA2_AUDIO_WINDOW_BYTES`, `ALPHA2_PROVIDER_SOURCE_BYTES`, `ALPHA2_DECODER_SESSION_BYTES`, `ALPHA2_REMOTE_CACHE_BYTES` | The export byte budgets `memory.inFlightBytes`, `decodeQueueBytes`, `reverseCacheBytes`, `audioWindowBytes`, `providerSourceBytes`, `decoderSessionBytes` and `remoteCacheBytes` set per request | 256 MiB, 256 MiB, 256 MiB, 256 MiB, 512 MiB, 4 GiB, 64 MiB, scaled to the machine | [Host protocol: Memory budgets and admission](host-protocol.md#memory-budgets-and-admission) |
 | `ALPHA2_HOST_CACHE_DIR` | The host cache directory | the platform cache directory | [The host cache](#the-host-cache) |
-| `ALPHA2_PLUGIN_CACHE`, `ALPHA2_PLUGIN_CACHE_QUOTA` | Fetched plugin files, and the bytes kept before eviction | `<host cache>/plugins`, 4 GiB | [Host protocol: Plugins](host-protocol.md#plugins) |
+| `ALPHA2_PLUGIN_CACHE`, `ALPHA2_PLUGIN_CACHE_QUOTA` | Fetched plugin files and compiled wasm modules, and the bytes kept before eviction | `<host cache>/plugins`, 4 GiB | [Host protocol: Plugins](host-protocol.md#plugins) |
 | `ALPHA2_OPENH264_LIBRARY`, `ALPHA2_OPENH264_UNVERIFIED`, `ALPHA2_OPENH264` | The OpenH264 library to load, whether its hash may differ from Cisco's, and turning it off | discovered | [OpenH264](#openh264-software-h264) |
 | `ALPHA2_EXPORT_FRAMES_Y4M` | Also writes each exported 8-bit frame to this YUV4MPEG2 file | none | [Security: Running contained](security.md#running-contained) |
 | `ALPHA2_EXPORT_TRACE` | Writes per-frame export timings to this file | none | [Security: Running contained](security.md#running-contained) |

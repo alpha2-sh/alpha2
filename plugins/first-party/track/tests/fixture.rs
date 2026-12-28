@@ -141,6 +141,17 @@ fn values(values: &[Option<f32>]) -> Option<Vec<f64>> {
     )
 }
 
+fn output(name: &str) -> u32 {
+    let descriptor: Value =
+        serde_json::from_str(include_str!("../descriptor.json")).expect("descriptor");
+    let outputs = descriptor["outputs"].as_array().expect("outputs");
+    let index = outputs
+        .iter()
+        .position(|output| output["name"] == name)
+        .unwrap_or_else(|| panic!("no output {name}"));
+    index as u32
+}
+
 fn track(frames: &[Vec<u8>], passes: &[(usize, u32)], params: &Value) -> BTreeMap<usize, Sample> {
     let mut plugin = instance();
     assert_eq!(
@@ -170,7 +181,8 @@ fn track(frames: &[Vec<u8>], passes: &[(usize, u32)], params: &Value) -> BTreeMa
     }
     assert_eq!(plugin.end(), status::OK, "{:?}", plugin.take().failure);
     let mut centers = BTreeMap::new();
-    let mut motions = BTreeMap::new();
+    let mut corrections = BTreeMap::new();
+    let (center_output, correction_output) = (output("center"), output("correction"));
     for record in plugin.take().records {
         let Record::Sample {
             output,
@@ -182,14 +194,15 @@ fn track(frames: &[Vec<u8>], passes: &[(usize, u32)], params: &Value) -> BTreeMa
         };
         assert_eq!(time % FRAME_TICKS, 0, "the sample is a delivered frame's");
         let index = (time / FRAME_TICKS) as usize;
-        let fresh = match output {
-            0 => centers
+        let fresh = if u32::from(output) == center_output {
+            centers
                 .insert(index, values(&sample).map(|v| [v[0], v[1]]))
-                .is_none(),
-            1 => motions
+                .is_none()
+        } else {
+            assert_eq!(u32::from(output), correction_output);
+            corrections
                 .insert(index, values(&sample).map(|v| [v[0], v[1], v[2], v[3]]))
-                .is_none(),
-            other => panic!("output {other}"),
+                .is_none()
         };
         assert!(fresh, "frame {index} emitted twice");
     }
@@ -198,21 +211,21 @@ fn track(frames: &[Vec<u8>], passes: &[(usize, u32)], params: &Value) -> BTreeMa
     }
     assert_eq!(
         centers.keys().collect::<Vec<_>>(),
-        motions.keys().collect::<Vec<_>>(),
+        corrections.keys().collect::<Vec<_>>(),
         "every frame has both outputs"
     );
     centers
         .into_iter()
-        .zip(motions.into_values())
-        .map(|((index, center), motion)| {
-            assert_eq!(center.is_some(), motion.is_some(), "frame {index}");
-            (index, (center, motion))
+        .zip(corrections.into_values())
+        .map(|((index, center), correction)| {
+            assert_eq!(center.is_some(), correction.is_some(), "frame {index}");
+            (index, (center, correction))
         })
         .collect()
 }
 
 fn assert_tracks(index: usize, sample: &Sample, picked: Pose, pose: Pose) {
-    let (Some(center), Some(motion)) = sample else {
+    let (Some(center), Some(correction)) = sample else {
         panic!("frame {index} is lost");
     };
     let (width, height) = (WIDTH as f64, HEIGHT as f64);
@@ -223,32 +236,58 @@ fn assert_tracks(index: usize, sample: &Sample, picked: Pose, pose: Pose) {
         "frame {index}: centre ({cx:.3}, {cy:.3}) against {:?}, {centre_error:.3} px off",
         pose.centre
     );
-    let degrees = pose.degrees - picked.degrees;
-    let scale = pose.scale / picked.scale;
-    let (sin, cos) = degrees.to_radians().sin_cos();
+    let degrees = picked.degrees - pose.degrees;
+    let scale = picked.scale / pose.scale;
     let picture = (0.5 * width - 0.5, 0.5 * height - 0.5);
-    let (dx, dy) = (picture.0 - picked.centre.0, picture.1 - picked.centre.1);
-    let moved = (
-        pose.centre.0 + scale * (cos * dx - sin * dy),
-        pose.centre.1 + scale * (sin * dx + cos * dy),
+    let moved = turned_and_scaled(picture, pose.centre, degrees, scale);
+    let (tx, ty) = (
+        moved.0 + picked.centre.0 - pose.centre.0 - picture.0,
+        moved.1 + picked.centre.1 - pose.centre.1 - picture.1,
     );
-    let (tx, ty) = (moved.0 - picture.0, moved.1 - picture.1);
-    let translation_error = (motion[0] * width - tx).hypot(motion[1] * height - ty);
+    let translation_error = (correction[0] * width - tx).hypot(correction[1] * height - ty);
     assert!(
         translation_error <= TRANSLATION_PIXELS,
         "frame {index}: translation {:?} against ({tx:.3}, {ty:.3}), {translation_error:.3} px off",
-        (motion[0] * width, motion[1] * height)
+        (correction[0] * width, correction[1] * height)
     );
     assert!(
-        (motion[2] - degrees).abs() <= ROTATION_DEGREES,
+        (correction[2] - degrees).abs() <= ROTATION_DEGREES,
         "frame {index}: {} degrees against {degrees}",
-        motion[2]
+        correction[2]
     );
     assert!(
-        (motion[3] / scale - 1.0).abs() <= SCALE_SHARE,
+        (correction[3] / scale - 1.0).abs() <= SCALE_SHARE,
         "frame {index}: scale {} against {scale}",
-        motion[3]
+        correction[3]
     );
+}
+
+fn turned_and_scaled(point: (f64, f64), about: (f64, f64), degrees: f64, scale: f64) -> (f64, f64) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (dx, dy) = (point.0 - about.0, point.1 - about.1);
+    (
+        about.0 + scale * (cos * dx - sin * dy),
+        about.1 + scale * (sin * dx + cos * dy),
+    )
+}
+
+fn corrected(point: (f64, f64), [x, y, degrees, scale]: [f64; 4]) -> (f64, f64) {
+    let (width, height) = (WIDTH as f64, HEIGHT as f64);
+    let picture = (0.5 * width - 0.5, 0.5 * height - 0.5);
+    let turned = turned_and_scaled(point, picture, degrees, scale);
+    (turned.0 + x * width, turned.1 + y * height)
+}
+
+fn corners(pose: Pose) -> [(f64, f64); 4] {
+    let half = 0.5 * PATCH_SIDE;
+    [(-half, -half), (half, -half), (half, half), (-half, half)].map(|(x, y)| {
+        turned_and_scaled(
+            (pose.centre.0 + x, pose.centre.1 + y),
+            pose.centre,
+            pose.degrees,
+            pose.scale,
+        )
+    })
 }
 
 fn moving(index: usize) -> Pose {
@@ -279,6 +318,34 @@ fn a_patch_translating_rotating_and_scaling_is_tracked_from_the_first_frame() {
 }
 
 #[test]
+fn the_correction_puts_the_box_back_where_it_was_picked() {
+    let poses = (0..30).map(moving).collect::<Vec<_>>();
+    let frames = poses
+        .iter()
+        .map(|pose| render(*pose, None))
+        .collect::<Vec<_>>();
+    let found = track(
+        &frames,
+        &[(0, 0)],
+        &json!({ "region": region_inside_patch(poses[0]) }),
+    );
+    for (index, (_, correction)) in &found {
+        let correction = correction.expect("found");
+        for (corner, picked) in corners(poses[*index]).into_iter().zip(corners(poses[0])) {
+            let back = corrected(corner, correction);
+            let off = (back.0 - picked.0).hypot(back.1 - picked.1);
+            let reach = (corner.0 - 0.5 * WIDTH as f64).hypot(corner.1 - 0.5 * HEIGHT as f64);
+            let allowed =
+                TRANSLATION_PIXELS + reach * (ROTATION_DEGREES.to_radians() + SCALE_SHARE);
+            assert!(
+                off <= allowed,
+                "frame {index}: corner {corner:?} goes to {back:?}, {off:.3} px from {picked:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn passes_forward_and_backward_from_a_middle_frame_track_both_ways_from_it() {
     let poses = (0..31).map(moving).collect::<Vec<_>>();
     let frames = poses
@@ -295,9 +362,9 @@ fn passes_forward_and_backward_from_a_middle_frame_track_both_ways_from_it() {
         found.keys().copied().collect::<Vec<_>>(),
         (0..31).collect::<Vec<_>>()
     );
-    let (_, motion) = &found[&15];
+    let (_, correction) = &found[&15];
     assert_eq!(
-        *motion,
+        *correction,
         Some([0.0, 0.0, 0.0, 1.0]),
         "the picked frame is the identity"
     );
@@ -383,8 +450,12 @@ fn a_static_scene_gives_the_identity_on_every_frame() {
         picked["x"].as_f64().expect("x") + 0.5 * picked["width"].as_f64().expect("width"),
         picked["y"].as_f64().expect("y") + 0.5 * picked["height"].as_f64().expect("height"),
     ];
-    for (index, (center, motion)) in &found {
-        assert_eq!(*motion, Some([0.0, 0.0, 0.0, 1.0]), "frame {index}");
+    for (index, (center, correction)) in &found {
+        assert_eq!(*correction, Some([0.0, 0.0, 0.0, 1.0]), "frame {index}");
+        assert!(
+            correction.is_some_and(|values| values.iter().all(|value| value.is_sign_positive())),
+            "frame {index}: {correction:?}"
+        );
         let center = center.expect("found");
         for (found, expected) in center.iter().zip(expected_centre) {
             assert!((found - expected).abs() < 1e-6, "frame {index}: {center:?}");
@@ -521,7 +592,7 @@ fn a_thousand_frames_are_all_emitted_at_the_end() {
         assert!(plugin.take().records.is_empty(), "frame {index}");
     }
     assert_eq!(plugin.end(), status::OK, "{:?}", plugin.take().failure);
-    let motion_values: usize = plugin
+    let correction_values: usize = plugin
         .take()
         .records
         .into_iter()
@@ -532,5 +603,5 @@ fn a_thousand_frames_are_all_emitted_at_the_end() {
             _ => 0,
         })
         .sum();
-    assert_eq!(motion_values, frames * 4);
+    assert_eq!(correction_values, frames * 4);
 }
