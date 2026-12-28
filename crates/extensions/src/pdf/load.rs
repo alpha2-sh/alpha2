@@ -68,6 +68,7 @@ pub(super) fn check_tables(file: &[u8]) -> Result<(), ExtensionError> {
         integers: None,
         texts: Vec::new(),
         definitions: Vec::new(),
+        defined_in_the_file: 0,
         contents: Vec::new(),
         trees: HashSet::new(),
     };
@@ -76,6 +77,11 @@ pub(super) fn check_tables(file: &[u8]) -> Result<(), ExtensionError> {
     tables.classic_tables()?;
     let streams = tables.streams()?;
     tables.stream_tables(&streams)?;
+    tables
+        .definitions
+        .sort_unstable_by_key(|definition| definition.place);
+    tables.definitions.dedup();
+    tables.defined_in_the_file = tables.definitions.len();
     for stream in &streams {
         if tables.is_object_stream(stream) {
             tables.object_stream(stream)?;
@@ -118,6 +124,7 @@ struct Tables<'a> {
     integers: Option<HashMap<u32, Vec<u64>>>,
     texts: Vec<Vec<u8>>,
     definitions: Vec<Definition>,
+    defined_in_the_file: usize,
     contents: Vec<Place>,
     trees: HashSet<u32>,
 }
@@ -335,17 +342,19 @@ impl<'a> Tables<'a> {
     fn is_object_stream(&self, stream: &FoundStream) -> bool {
         stream.says_object_stream
             || stream.object.is_some_and(|object| {
-                self.is_numbered(object, |id| self.stream_holders.contains(&id))
+                self.numbers(object)
+                    .any(|number| self.stream_holders.contains(&number))
             })
     }
 
-    /// Whether an object can be read under a number `wanted` holds for: an offset may point into
-    /// the digits of a longer one, and a number written in another way may be any.
-    fn is_numbered(&self, object: Found, wanted: impl Fn(u32) -> bool) -> bool {
-        match numbers_before(self.file, object.keyword) {
-            Some(numbers) => numbers.into_iter().any(wanted),
-            None => true,
-        }
+    fn numbers(&self, object: Found) -> impl Iterator<Item = u32> + '_ {
+        let at = place(0, object.content);
+        let definitions = &self.definitions[..self.defined_in_the_file];
+        let first = definitions.partition_point(|definition| definition.place < at);
+        definitions[first..]
+            .iter()
+            .take_while(move |definition| definition.place == at)
+            .map(|definition| definition.number)
     }
 
     fn stream_tables(&mut self, streams: &[FoundStream]) -> Result<(), ExtensionError> {
@@ -580,15 +589,18 @@ impl<'a> Tables<'a> {
     /// The numbers hayro-syntax can read an object stream under, which its key is made from.
     fn numbers_of(&self, stream: &FoundStream) -> Result<Vec<(u32, u32)>, ExtensionError> {
         let object = stream.object.ok_or_else(unknown_ciphertext)?;
-        let numbers = numbers_before(self.file, object.keyword).ok_or_else(unknown_ciphertext)?;
         let digits = before_digits(self.file, before_space(self.file, object.keyword));
-        let (generation, _) = integer_at(self.file, digits).ok_or_else(unknown_ciphertext)?;
-        let whole = numbers.len().saturating_sub(1);
-        Ok(numbers
-            .into_iter()
-            .enumerate()
-            .filter(|(index, number)| *index == whole || self.stream_holders.contains(number))
-            .map(|(_, number)| (number, generation))
+        let (generation, _) = integer_at(self.file, digits)
+            .filter(|_| {
+                self.file[..digits]
+                    .last()
+                    .is_some_and(|byte| is_space(*byte))
+            })
+            .ok_or_else(unknown_ciphertext)?;
+        Ok(self
+            .numbers(object)
+            .filter(|number| stream.says_object_stream || self.stream_holders.contains(number))
+            .map(|number| (number, generation))
             .collect())
     }
 
@@ -652,7 +664,9 @@ impl<'a> Tables<'a> {
         for index in 0..self.objects.len() {
             let object = self.objects[index];
             if !self.file[object.content..].starts_with(b"<<")
-                || !self.is_numbered(object, |id| id == reference.obj_number)
+                || !self
+                    .numbers(object)
+                    .any(|number| number == reference.obj_number)
             {
                 continue;
             }
@@ -777,7 +791,7 @@ impl<'a> Tables<'a> {
                 let Some((value, _)) = integer_at(self.file, object.content) else {
                     continue;
                 };
-                for number in numbers_before(self.file, object.keyword).unwrap_or_default() {
+                for number in self.numbers(*object) {
                     integers.entry(number).or_default().push(u64::from(value));
                 }
             }
@@ -851,7 +865,9 @@ impl<'a> Tables<'a> {
         for index in 0..self.objects.len() {
             let object = self.objects[index];
             if file.get(object.content) == Some(&b'[')
-                && self.is_numbered(object, |id| self.kid_arrays.contains(&id))
+                && self
+                    .numbers(object)
+                    .any(|number| self.kid_arrays.contains(&number))
             {
                 let kids = self.compound(file, object.content)?.own_kids;
                 self.add_kids(kids)?;
@@ -1190,26 +1206,6 @@ fn name_at(data: &[u8], at: usize) -> (Vec<u8>, usize) {
         }
     }
     (name, after)
-}
-
-/// The numbers an offset can make hayro-syntax read before the `obj` at `keyword`, or `None` when
-/// they are not written as plain digits.
-fn numbers_before(data: &[u8], keyword: usize) -> Option<Vec<u32>> {
-    let generation = before_digits(data, before_space(data, keyword));
-    let end = before_space(data, generation);
-    let start = before_digits(data, end);
-    let plain = end < generation
-        && start < end
-        && !start
-            .checked_sub(1)
-            .is_some_and(|sign| matches!(data[sign], b'+' | b'-' | b'.'));
-    plain.then(|| {
-        (start..end)
-            .rev()
-            .take(10)
-            .filter_map(|from| std::str::from_utf8(&data[from..end]).ok()?.parse().ok())
-            .collect()
-    })
 }
 
 /// The bytes `Number` of hayro-syntax 0.9.0 reads.
