@@ -1,7 +1,7 @@
 //! Rendering a project into a file with a platform's decoders and encoders: the container layer
 //! reads sources and writes the output, and the platform's codecs do the rest.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ use alpha2_host_media::encode::{
 use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
 use alpha2_host_media::stills::{decode_still, read_still};
 use alpha2_host_media::video_stream::{
-    DecodePreference, StreamOptions, VideoBackends, VideoStream,
+    BackendKind, DecodePreference, DecoderReport, StreamOptions, VideoBackends, VideoStream,
 };
 use alpha2_host_pipeline::ProjectAudioRequest;
 use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio, WindowedAudioSources};
@@ -26,8 +26,8 @@ use alpha2_host_pipeline::export::{
 };
 use alpha2_host_pipeline::providers::{ProviderFiles, ProviderMedia};
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, Container, DecodeError, EncodeError, SourceId,
-    SpeakerLayout,
+    AudioBlock, AudioBlockSink, CancelToken, Container, DecodeError, EncodeError, EncoderRefusal,
+    OpenFailureKind, SourceId, SpeakerLayout,
 };
 use alpha2_model::{MediaKind, MediaSource, Project};
 use alpha2_render::{CpuRenderer, Renderer};
@@ -36,6 +36,7 @@ use serde_json::json;
 use crate::error::Alpha2Error;
 use crate::export_audio;
 use crate::export_options;
+use crate::inputs::Reads;
 use crate::platform::ExportJob;
 use crate::session::{ExportOutcome, ExportProgressEvent, RendererMode, VideoFrameMode};
 use crate::zero_copy::{DeviceRequest, GpuFrames};
@@ -59,12 +60,18 @@ const PROVIDER_SOURCE_BYTES: u64 = 512 << 20;
 
 /// Exports `job`, again on the software video encoder when the hardware video encoder failed.
 pub(crate) fn export(job: &ExportJob, media: &MediaBackends) -> Result<ExportOutcome, Alpha2Error> {
-    match attempt(job, media, false) {
-        Err(Failure::HardwareEncoder(error)) if !job.cancel.is_cancelled() => {
+    match attempt(job, media, None) {
+        Err(Failure::HardwareEncoder { encoder, error }) if !job.cancel.is_cancelled() => {
             alpha2_os::diagnostic!(
                 "alpha2 mobile export: the hardware video encoder failed ({error}); exporting again in software"
             );
-            attempt(job, media, true).map_err(Failure::into_error)
+            let broken = EncoderRefusal {
+                encoder,
+                hardware_accelerated: true,
+                kind: OpenFailureKind::Unknown,
+                reason: error.to_string(),
+            };
+            attempt(job, media, Some(broken)).map_err(Failure::into_error)
         }
         outcome => outcome.map_err(Failure::into_error),
     }
@@ -73,7 +80,7 @@ pub(crate) fn export(job: &ExportJob, media: &MediaBackends) -> Result<ExportOut
 /// Why an attempt stopped.
 enum Failure {
     /// The hardware video encoder failed; the software one may succeed.
-    HardwareEncoder(EncodeError),
+    HardwareEncoder { encoder: String, error: EncodeError },
     /// Anything else.
     Other(Alpha2Error),
 }
@@ -81,7 +88,7 @@ enum Failure {
 impl Failure {
     fn into_error(self) -> Alpha2Error {
         match self {
-            Self::HardwareEncoder(error) => error.into(),
+            Self::HardwareEncoder { error, .. } => error.into(),
             Self::Other(error) => error,
         }
     }
@@ -292,7 +299,7 @@ impl Drawing {
 fn attempt(
     job: &ExportJob,
     media: &MediaBackends,
-    software: bool,
+    broken: Option<EncoderRefusal>,
 ) -> Result<ExportOutcome, Failure> {
     let request = &job.request;
     export_audio::check(request)?;
@@ -390,6 +397,16 @@ fn attempt(
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
 
+    let has_audio = request.include_audio && project.sources.iter().any(MediaSource::is_audible);
+    let reads_sound = has_audio || !stems.is_empty();
+    request.inputs().require(
+        &project,
+        Reads {
+            pictures: true,
+            sound: reads_sound,
+        },
+    )?;
+
     hold(job)?;
     let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames, None)?;
     export_options::check_intermediate(pixels, drawing.intermediate_format())?;
@@ -399,8 +416,7 @@ fn attempt(
     runtime.check(&snapshot)?;
     let mut texts = text_textures(&job.fonts)?;
 
-    let has_audio = request.include_audio && project.sources.iter().any(MediaSource::is_audible);
-    let mut audio_sources = if has_audio || !stems.is_empty() {
+    let mut audio_sources = if reads_sound {
         Some(audio_windows(
             &project,
             &assets,
@@ -437,13 +453,26 @@ fn attempt(
         color: exporter.encoding().color,
         keyframe_interval: u32::try_from(alpha2_host_media::encode_policy::keyframe_interval(rate))
             .unwrap_or(1),
-        software,
+        software: broken.is_some(),
     };
     let video_encoder = media.video_encoders.open(&video_config).map_err(encode)?;
     let hardware = video_encoder.hardware();
     let video_encoder_name = video_encoder.name().to_owned();
+    let encoder_fallbacks = broken
+        .iter()
+        .map(|broken| encoder_fallback(broken, "encode-failed"))
+        .chain(
+            video_encoder
+                .refused()
+                .iter()
+                .map(|refused| encoder_fallback(refused, "open-failed")),
+        )
+        .collect::<Vec<_>>();
     let encode = |error: EncodeError| match error {
-        EncodeError::EncoderRejected { .. } if hardware => Failure::HardwareEncoder(error),
+        EncodeError::EncoderRejected { .. } if hardware => Failure::HardwareEncoder {
+            encoder: video_encoder_name.clone(),
+            error,
+        },
         error => Failure::Other(error.into()),
     };
     let audio_rate = has_audio
@@ -575,6 +604,7 @@ fn attempt(
     }
     let decode_diagnostics = layer_diagnostics(sources.dropped_layers());
     let decoder_handovers = sources.handovers();
+    let decoders = decoders_json(&sources.decoders());
     drop(sources);
     let surface_frames = drawing.gpu_frames().map_or(0, GpuFrames::imported);
     let surface_fallbacks = drawing.gpu_frames().map_or(0, GpuFrames::fallbacks);
@@ -590,8 +620,9 @@ fn attempt(
         "container": container.as_str(),
         "videoCodec": video_codec.as_str(),
         "videoEncoder": video_encoder_name,
+        "videoEncoderFallbacks": encoder_fallbacks,
         "hardwareEncoder": hardware,
-        "softwareRetry": software,
+        "softwareRetry": broken.is_some(),
         "audioCodec": audio_encoder_name.as_ref().map(|_| audio_codec.as_str()),
         "audioEncoder": audio_encoder_name,
         "audioBitrate": audio_bitrate,
@@ -605,6 +636,7 @@ fn attempt(
         "framesRenderedInPlace": in_place,
         "decodeDiagnostics": decode_diagnostics,
         "decoderHandovers": decoder_handovers,
+        "decoders": decoders,
         "frames": pictures.encoded,
         "width": size.width,
         "height": size.height,
@@ -748,7 +780,7 @@ impl AudioBlockSink for Held<'_> {
 
 /// The desktop export report's `layerDropped` entries for `dropped`.
 fn layer_diagnostics(
-    dropped: &std::collections::BTreeMap<SourceId, alpha2_host_media::video_stream::DroppedLayer>,
+    dropped: &BTreeMap<SourceId, alpha2_host_media::video_stream::DroppedLayer>,
 ) -> serde_json::Value {
     dropped
         .iter()
@@ -761,6 +793,42 @@ fn layer_diagnostics(
             })
         })
         .collect()
+}
+
+fn decoders_json(decoders: &BTreeMap<SourceId, Vec<DecoderReport>>) -> serde_json::Value {
+    decoders
+        .iter()
+        .flat_map(|(source, reports)| reports.iter().map(move |report| (source, report)))
+        .map(|(source, report)| {
+            let fallbacks = report
+                .fallbacks
+                .iter()
+                .map(|fallback| {
+                    json!({
+                        "component": fallback.component,
+                        "kind": fallback.kind.name(),
+                        "reason": fallback.reason,
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "source": source.as_str(),
+                "component": report.component,
+                "hardware": report.kind == BackendKind::Hardware,
+                "fallbacks": fallbacks,
+            })
+        })
+        .collect()
+}
+
+fn encoder_fallback(refusal: &EncoderRefusal, reason: &str) -> serde_json::Value {
+    json!({
+        "encoder": refusal.encoder,
+        "hardwareAccelerated": refusal.hardware_accelerated,
+        "kind": refusal.kind.as_str(),
+        "reason": reason,
+        "detail": refusal.reason,
+    })
 }
 
 /// The files the request names for the extension sources.
@@ -832,12 +900,19 @@ fn export_range(
     start: Option<i64>,
     end: Option<i64>,
 ) -> Result<alpha2_time::TimeRange, Alpha2Error> {
-    let whole = snapshot
-        .project()
-        .default_export_range()
-        .ok_or_else(|| Alpha2Error::invalid("the timeline is empty"))?;
-    let start = start.map_or(whole.start(), alpha2_time::MediaTime::from_ticks);
-    let end = end.map_or(whole.end(), alpha2_time::MediaTime::from_ticks);
+    let (start, end) = if let (Some(start), Some(end)) = (start, end) {
+        (start, end)
+    } else {
+        let whole = snapshot
+            .project()
+            .default_export_range()
+            .ok_or_else(|| Alpha2Error::invalid("the timeline is empty"))?;
+        (
+            start.unwrap_or(whole.start().ticks()),
+            end.unwrap_or(whole.end().ticks()),
+        )
+    };
+    let [start, end] = [start, end].map(alpha2_time::MediaTime::from_ticks);
     alpha2_time::TimeRange::new(start, end)
         .map_err(|error| Alpha2Error::invalid(format!("export range: {error}")))
 }
@@ -1017,6 +1092,7 @@ pub(crate) fn audio_opener(
 #[cfg(test)]
 mod tests {
     mod cut_off;
+    mod named_codecs;
 
     use alpha2_host_media::encode::{AudioEncodeBackend, EncodePoll, VideoEncodeBackend};
 
@@ -1171,6 +1247,7 @@ mod tests {
         /// The audio encoder fails every frame.
         audio_fails: bool,
         audio_finish_fails: bool,
+        refused: Vec<EncoderRefusal>,
         /// Whether each video encoder opened was asked for software.
         video_opened: std::sync::Mutex<Vec<bool>>,
         audio_opened: std::sync::atomic::AtomicUsize,
@@ -1180,6 +1257,7 @@ mod tests {
 
     struct FakeVideo {
         hardware: bool,
+        refused: Vec<EncoderRefusal>,
         fails_at: Option<u64>,
         submitted: u64,
         queued: std::collections::VecDeque<i64>,
@@ -1194,6 +1272,10 @@ mod tests {
 
         fn hardware(&self) -> bool {
             self.hardware
+        }
+
+        fn refused(&self) -> &[EncoderRefusal] {
+            &self.refused
         }
 
         fn timescale(&self) -> u32 {
@@ -1324,6 +1406,7 @@ mod tests {
             self.video_configs.lock().expect("lock").push(*config);
             Ok(Box::new(FakeVideo {
                 hardware: !config.software,
+                refused: self.refused.clone(),
                 fails_at: self.hardware_fails_at,
                 submitted: 0,
                 queued: std::collections::VecDeque::new(),
@@ -1960,6 +2043,52 @@ mod tests {
         assert_eq!(opened(&encoders), (vec![false], 1));
         let _ = std::fs::remove_file(kept);
         let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn an_explicit_range_of_an_empty_timeline_exports() {
+        let second = alpha2_time::TICKS_PER_SECOND;
+        let exported = |start_ticks, end_ticks| {
+            let output = temp_output("empty-timeline.mkv");
+            let request = crate::ExportRequest {
+                project_json: json!({
+                    "schema_version": 1, "id": "p", "name": "P",
+                    "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1},
+                        "sample_rate": 48000},
+                    "sources": [], "timeline": {"tracks": []}
+                })
+                .to_string(),
+                output_path: output.to_string_lossy().into_owned(),
+                video_codec: Some("vp9".into()),
+                start_ticks,
+                end_ticks,
+                ..crate::ExportRequest::default()
+            };
+            let outcome = run_decoding(
+                &Arc::new(Encoders::default()),
+                request,
+                crate::RendererMode::Cpu,
+                Arc::new(NoDecoders),
+            );
+            let _ = std::fs::remove_file(output);
+            outcome.map(|outcome| {
+                let report: serde_json::Value =
+                    serde_json::from_str(&outcome.report_json).expect("report");
+                report["frames"].clone()
+            })
+        };
+        assert_eq!(
+            exported(Some(second), Some(3 * second)).expect("exports"),
+            json!(60)
+        );
+        for (start, end) in [(None, None), (Some(0), None), (None, Some(second))] {
+            let answer = exported(start, end);
+            assert!(
+                matches!(&answer, Err(Alpha2Error::InvalidInput { problems })
+                    if problems == &["the timeline is empty"]),
+                "{answer:?}"
+            );
+        }
     }
 
     fn grid_project(width: u32, height: u32) -> String {

@@ -100,9 +100,15 @@ fn in_process(table: &Value, case: &Value) -> Value {
         (Some(reader), None)
     };
     let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio);
-    let sets =
-        alpha2_host_pipeline::extract::run(&project, request, &mut extractor, &mut supplier, None)
-            .expect("run");
+    let sets = alpha2_host_pipeline::extract::run(
+        &project,
+        request,
+        &mut extractor,
+        &mut supplier,
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect("run");
     serde_json::to_value(sets).expect("json")
 }
 

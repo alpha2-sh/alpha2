@@ -719,7 +719,7 @@ fn a_hold_sample_starts_when_its_frame_is_shown_on_this_device() {
         *path = file.to_string_lossy().into_owned();
     }
     let handle = cpu_engine()
-        .extract(asked, Arc::new(Digest::new(&case)))
+        .extract(asked, Arc::new(Digest::new(&case)), None)
         .expect("started");
     let sets: Value = serde_json::from_str(&settled(handle, 120).expect("extracts")).expect("json");
     let times = sets[0]["times"].as_array().expect("times");
@@ -826,7 +826,11 @@ fn a_ten_bit_hevc_source_is_extracted_as_it_is_drawn() {
         let mut asked = request(&table, &case);
         asked.assets = HashMap::from([("v".to_owned(), path)]);
         let outcome = cpu_engine()
-            .extract(asked, Arc::clone(&extractor) as Arc<dyn crate::Extractor>)
+            .extract(
+                asked,
+                Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+                None,
+            )
             .and_then(|handle| settled(handle, 60));
         let given = extractor.frames.load(std::sync::atomic::Ordering::SeqCst);
         measured(&format!(
@@ -852,6 +856,7 @@ fn a_cancel_during_a_source_extraction_aborts_it() {
         .extract(
             request(&table, &case),
             Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+            None,
         )
         .expect("started");
     let _ = extractor.cancel.set(Arc::clone(&handle));
@@ -3388,6 +3393,7 @@ fn a_source_frame_is_close_to_the_picture_an_extractor_is_given() {
         .extract(
             request(&table, &case),
             Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+            None,
         )
         .expect("started");
     settled(handle, 60).expect("extraction");
@@ -5589,7 +5595,7 @@ fn an_aac_streams_waveform_holds_each_channels_tone() {
     assert_eq!(finest.bucket_samples, 4_800);
     assert_eq!(finest.channels.len(), 4);
     for (channel, buckets) in finest.channels.iter().enumerate() {
-        let middle = &buckets[3 * 2..3 * 3];
+        let middle = &crate::samples::floats(buckets)[3 * 2..3 * 3];
         let (min, max, rms) = (middle[0], middle[1], middle[2]);
         assert!((0.25..0.35).contains(&max), "channel {channel}: max {max}");
         assert!(

@@ -25,7 +25,7 @@ use crate::cursor::{CursorReads, DecodeCursorKey, decode_cursor_key};
 use alpha2_engine::frame_store::{FramePair, FrameStore, StoredFrame, WorkingSetOverBudget};
 use alpha2_host_media::encode::{LentBuffer, PlaneBuffer, VideoSink};
 use alpha2_host_media::video_stream::{
-    BackendImage, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease,
+    BackendImage, DecoderReport, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease,
 };
 
 /// Steps an export may wait on the same frame, refilling between them, before it fails: a frame
@@ -1351,11 +1351,40 @@ pub struct StreamSources<F> {
     not_video: HashSet<SourceId>,
     /// What each source's pictures go without, noted when it first opens.
     dropped: BTreeMap<SourceId, DroppedLayer>,
+    decoders: BTreeMap<SourceId, Vec<DecoderReport>>,
     /// Prepares the decoder surfaces the streams produce.
     surfaces: Option<Arc<dyn SurfaceImport>>,
     /// Supplies the extension sources.
     #[cfg(feature = "providers")]
     providers: Option<Arc<crate::providers::ProviderMedia>>,
+}
+
+fn note_decoder(
+    decoders: &mut BTreeMap<SourceId, Vec<DecoderReport>>,
+    source: &SourceId,
+    stream: &SourceStream,
+) {
+    let SourceStream::Video(video) = stream else {
+        return;
+    };
+    let report = video.decoder_report();
+    let known = decoders.entry(source.clone()).or_default();
+    let Some(same) = known
+        .iter_mut()
+        .find(|known| (known.kind, &known.component) == (report.kind, &report.component))
+    else {
+        known.push(report);
+        return;
+    };
+    for fallback in report.fallbacks {
+        let listed = same
+            .fallbacks
+            .iter()
+            .any(|listed| (listed.kind, &listed.component) == (fallback.kind, &fallback.component));
+        if !listed {
+            same.fallbacks.push(fallback);
+        }
+    }
 }
 
 /// What a source decodes from: a video stream, or a still shown at every time.
@@ -1396,6 +1425,7 @@ where
             stills: HashMap::new(),
             not_video: HashSet::new(),
             dropped: BTreeMap::new(),
+            decoders: BTreeMap::new(),
             surfaces: None,
             #[cfg(feature = "providers")]
             providers: None,
@@ -1437,6 +1467,7 @@ where
         self.stills.retain(|source, _| !stale.contains(source));
         self.not_video.retain(|source| !stale.contains(source));
         self.dropped.retain(|source, _| !stale.contains(source));
+        self.decoders.retain(|source, _| !stale.contains(source));
         if self.streams.len() < open {
             self.collect_surfaces();
         }
@@ -1445,7 +1476,14 @@ where
     /// Closes every cursor `keep` refuses.
     pub fn retain_cursors(&mut self, keep: impl Fn(&DecodeCursorKey) -> bool) {
         let open = self.streams.len();
-        self.streams.retain(|cursor, _| keep(cursor));
+        let decoders = &mut self.decoders;
+        self.streams.retain(|cursor, entry| {
+            let kept = keep(cursor);
+            if !kept {
+                note_decoder(decoders, &cursor.0, &entry.stream);
+            }
+            kept
+        });
         if self.streams.len() < open {
             self.collect_surfaces();
         }
@@ -1483,7 +1521,9 @@ where
             else {
                 return;
             };
-            self.streams.remove(&oldest);
+            if let Some(closed) = self.streams.remove(&oldest) {
+                note_decoder(&mut self.decoders, &oldest.0, &closed.stream);
+            }
             self.collect_surfaces();
         }
     }
@@ -1529,6 +1569,17 @@ where
     #[must_use]
     pub const fn dropped_layers(&self) -> &BTreeMap<SourceId, DroppedLayer> {
         &self.dropped
+    }
+
+    /// The decoders that ended up decoding each source, one entry per decoder, with those given up
+    /// for it.
+    #[must_use]
+    pub fn decoders(&self) -> BTreeMap<SourceId, Vec<DecoderReport>> {
+        let mut decoders = self.decoders.clone();
+        for (cursor, entry) in &self.streams {
+            note_decoder(&mut decoders, &cursor.0, &entry.stream);
+        }
+        decoders
     }
 
     /// Prepares the decoder surfaces the streams produce with `import`; without it a surface
@@ -1821,12 +1872,16 @@ where
     fn release_finished(&mut self, time: MediaTime) {
         if let Some(reads) = &self.reads {
             let open = self.streams.len();
+            let decoders = &mut self.decoders;
             self.streams.retain(|cursor, entry| {
                 if !reads.finished(cursor, time) {
                     return true;
                 }
                 entry.parked = matches!(entry.stream, SourceStream::Video(_))
                     && reads.source_next_read(&cursor.0, time).is_some();
+                if !entry.parked {
+                    note_decoder(decoders, &cursor.0, &entry.stream);
+                }
                 entry.parked
             });
             if self.streams.len() < open {

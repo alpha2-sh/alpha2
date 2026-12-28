@@ -502,21 +502,24 @@ impl std::error::Error for RunError {}
 
 /// Runs `extractor` over `request` with inputs from `supplier`, and sets each source-anchored
 /// result's `made_from` to `original`, the fingerprint of the original source (also when the
-/// frames came from a proxy).
+/// frames came from a proxy). `on_progress` is told of the run as
+/// [`alpha2_engine::extract::drive_with_progress`] says.
 ///
 /// # Errors
-/// [`RunError`] for a refused request or a failed run.
+/// [`RunError`] for a refused request, a failed run, or one `on_progress` stopped.
 pub fn run(
     project: &Project,
     request: ExtractRequest,
     extractor: &mut dyn Extractor,
     supplier: &mut dyn Supplier,
     original: Option<&MediaFingerprint>,
+    on_progress: &mut dyn FnMut(&ExtractSession) -> Result<(), DriveError>,
 ) -> Result<Vec<DataSet>, RunError> {
     let descriptor = extractor.describe().clone();
     let session = ExtractSession::new(project, &descriptor, request).map_err(RunError::Request)?;
     let mut sets =
-        alpha2_engine::extract::drive(session, extractor, supplier).map_err(RunError::Drive)?;
+        alpha2_engine::extract::drive_with_progress(session, extractor, supplier, on_progress)
+            .map_err(RunError::Drive)?;
     for set in &mut sets {
         if set.anchor.source().is_some() {
             set.made_from = original.cloned();

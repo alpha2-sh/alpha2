@@ -590,6 +590,7 @@ pub struct VideoToolboxEncoder {
     frame_duration: i64,
     input: Input,
     applied: AppliedRateControl,
+    refused: Vec<EncoderRefusal>,
     /// Frames submitted and not finished, oldest first.
     kept: VecDeque<Kept>,
     lent: Arc<AtomicU64>,
@@ -704,7 +705,10 @@ impl VideoToolboxEncoder {
         let mut refusals = Vec::new();
         for candidate in candidates {
             match Self::open_with(config, codec_type, input, &candidate) {
-                Ok(session) => return Ok(session),
+                Ok(mut session) => {
+                    session.refused = refusals;
+                    return Ok(session);
+                }
                 Err(reason) => refusals.push(refusal(
                     &candidate.id,
                     candidate.hardware,
@@ -753,6 +757,7 @@ impl VideoToolboxEncoder {
             frame_duration: i64::from(time_base_num),
             input,
             applied,
+            refused: Vec::new(),
             kept: VecDeque::new(),
             lent: Arc::default(),
             generation: 0,
@@ -1080,6 +1085,10 @@ impl VideoEncodeBackend for VideoToolboxEncoder {
 
     fn hardware(&self) -> bool {
         self.hardware
+    }
+
+    fn refused(&self) -> &[EncoderRefusal] {
+        &self.refused
     }
 
     fn timescale(&self) -> u32 {

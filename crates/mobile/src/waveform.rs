@@ -12,7 +12,7 @@ use alpha2_media::{CancelToken, DecodeError};
 use crate::error::Alpha2Error;
 use crate::export::failed;
 use crate::job::Job;
-use crate::session::Alpha2;
+use crate::session::{Alpha2, PauseGate};
 
 /// What [`Alpha2::waveform`] summarizes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
@@ -47,14 +47,15 @@ pub struct WaveformLevel {
     /// Samples per bucket; the last bucket may cover fewer.
     pub bucket_samples: u64,
     /// Per channel in the stream's speaker order, `min`, `max` and `rms` of each bucket in time
-    /// order, three values per bucket.
-    pub channels: Vec<Vec<f32>>,
+    /// order: three little-endian 32-bit floats per bucket.
+    pub channels: Vec<Vec<u8>>,
 }
 
 /// A running waveform summary.
 #[derive(uniffi::Object)]
 pub struct WaveformHandle {
     job: Arc<Job<Waveform>>,
+    gate: Arc<PauseGate>,
 }
 
 #[uniffi::export]
@@ -62,6 +63,7 @@ impl WaveformHandle {
     /// Stops at the next block; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
     pub fn cancel(&self) {
         self.job.cancel_token().cancel();
+        self.gate.wake();
     }
 
     /// Whether the summary has finished, succeeded or not.
@@ -112,10 +114,12 @@ impl Alpha2 {
             .unwrap_or_else(|| Arc::new(WithPcm(PcmOnly)) as Arc<dyn AudioBackends>);
         let handle = Arc::new(WaveformHandle {
             job: Job::new("waveform"),
+            gate: self.pause_gate(),
         });
+        let gate = Arc::clone(&handle.gate);
         let cancel = handle.job.cancel_token().clone();
         handle.job.spawn("alpha2-waveform", move || {
-            summarize(&request, decoders, &cancel)
+            summarize(&request, decoders, (&gate, &cancel))
         })?;
         Ok(handle)
     }
@@ -124,7 +128,7 @@ impl Alpha2 {
 pub(crate) fn summarize(
     request: &WaveformRequest,
     decoders: Arc<dyn AudioBackends>,
-    cancel: &CancelToken,
+    (gate, cancel): (&PauseGate, &CancelToken),
 ) -> Result<Waveform, Alpha2Error> {
     let path = Path::new(&request.path);
     if !path.is_file() {
@@ -171,6 +175,7 @@ pub(crate) fn summarize(
     .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let mut start_sample = None;
     loop {
+        gate.wait(cancel);
         if cancel.is_cancelled() {
             return Err(Alpha2Error::Aborted);
         }
@@ -197,10 +202,11 @@ pub(crate) fn summarize(
                     .channels
                     .iter()
                     .map(|buckets| {
-                        buckets
-                            .iter()
-                            .flat_map(|bucket| [bucket.min, bucket.max, bucket.rms])
-                            .collect()
+                        crate::samples::bytes(
+                            buckets
+                                .iter()
+                                .flat_map(|bucket| [bucket.min, bucket.max, bucket.rms]),
+                        )
                     })
                     .collect(),
             })

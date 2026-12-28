@@ -489,6 +489,9 @@ impl Alpha2 {
         ))
         .map_err(Alpha2Error::invalid)?;
         check_still_size(request.size)?;
+        request
+            .inputs()
+            .refuse_outputs(request.stills.iter().map(|still| &still.output_path))?;
         crate::stills::render(
             &request,
             &self.paused,
@@ -758,6 +761,9 @@ fn capabilities_json(config: &EngineConfig, platform: &dyn Platform) -> Value {
 
 #[cfg(test)]
 mod tests {
+    mod missing_inputs;
+    mod own_inputs;
+
     use std::path::PathBuf;
 
     use alpha2_host_media::audio_stream::{PcmOnly, WithPcm};

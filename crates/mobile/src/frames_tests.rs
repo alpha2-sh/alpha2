@@ -239,7 +239,7 @@ impl FramesListener for Holding {
 }
 
 #[test]
-fn a_cancel_stops_after_the_frame_in_hand() {
+fn a_cancel_in_a_callback_ends_the_batch_after_it() {
     let engine = session();
     let (sent, received): (Sender<u32>, Receiver<u32>) = channel();
     let release = Arc::new(Barrier::new(2));
@@ -460,7 +460,7 @@ fn a_source_picture_is_close_to_the_picture_an_extractor_is_given() {
     let given = alpha2_host_pipeline::extract::present_for_extraction(
         &alpha2_render::CpuRenderer::new(1),
         Arc::new(still.into_video_frame()),
-        MediaTime::ZERO,
+        alpha2_time::MediaTime::ZERO,
         32,
     )
     .expect("presented");
@@ -648,6 +648,104 @@ fn two_stills_at_two_times_to_two_files_render() {
         .expect("stills");
     assert!(directory.join("first.png").is_file());
     assert!(directory.join("second.png").is_file());
+}
+
+struct Asking {
+    engine: Arc<Alpha2>,
+    ask: fn(&Arc<Alpha2>, &Path),
+    directory: PathBuf,
+    given: Mutex<Vec<u32>>,
+}
+
+impl FramesListener for Asking {
+    fn on_frame(&self, frame: FrameResult) -> Result<(), ListenerFailure> {
+        (self.ask)(&self.engine, &self.directory);
+        self.given.lock().expect("lock").push(frame.index);
+        Ok(())
+    }
+
+    fn on_failed(&self, index: u32, code: String, reason: String) -> Result<(), ListenerFailure> {
+        panic!("entry {index} failed: {code} {reason}");
+    }
+}
+
+fn finish_beside(name: &str, ask: fn(&Arc<Alpha2>, &Path)) -> Option<u64> {
+    let engine = session();
+    let directory = scratch(name);
+    let listener = Arc::new(Asking {
+        engine: Arc::clone(&engine),
+        ask,
+        directory: directory.to_path_buf(),
+        given: Mutex::default(),
+    });
+    let handle = engine
+        .frames(
+            request(64, vec![at(0), at(10_000), at(20_000)]),
+            Arc::clone(&listener) as Arc<dyn FramesListener>,
+        )
+        .expect("started");
+    let until = Instant::now() + Duration::from_secs(60);
+    while !handle.is_finished() {
+        assert!(Instant::now() < until, "the batch does not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let summary = pollster::block_on(handle.outcome()).expect("frames");
+    assert_eq!((summary.made, summary.failed), (3, 0));
+    assert_eq!(*listener.given.lock().expect("lock"), [0, 1, 2]);
+    assert_eq!(engine.kept().opened(), 1);
+    engine.kept().jobs()
+}
+
+#[test]
+fn a_slow_listener_does_not_close_the_decoders() {
+    let jobs = finish_beside("ask-nothing", |_, _| {
+        std::thread::sleep(Duration::from_millis(50));
+    });
+    assert_eq!(jobs, Some(1));
+}
+
+#[test]
+fn frames_whose_listener_asks_for_a_still_finish() {
+    finish_beside("ask-still", |engine, directory| {
+        let size = StillSize {
+            width: 64,
+            height: 36,
+        };
+        still_pixels(engine, size, 0, directory);
+    });
+}
+
+#[test]
+fn frames_whose_listener_waits_for_other_frames_finish() {
+    finish_beside("ask-frames", |engine, _| {
+        let (outcome, heard) = run(engine, request(32, vec![at(0), at(10_000)]));
+        assert_eq!(outcome.expect("frames").made, 2);
+        assert_eq!(heard.len(), 2);
+    });
+}
+
+#[test]
+fn a_listener_that_panics_ends_the_batch_as_internal() {
+    let engine = session();
+    let handle = engine
+        .frames(
+            request(64, vec![at(0), at(10_000), at(20_000)]),
+            Arc::new(Asking {
+                engine: Arc::clone(&engine),
+                ask: |_, _| panic!("the app broke"),
+                directory: PathBuf::new(),
+                given: Mutex::default(),
+            }),
+        )
+        .expect("started");
+    let outcome = pollster::block_on(handle.outcome());
+    assert!(
+        matches!(&outcome, Err(Alpha2Error::Failed { code, reason, .. })
+            if code == "INTERNAL" && reason.contains("the app broke")),
+        "{outcome:?}"
+    );
+    let (again, _) = run(&engine, request(64, vec![at(0)]));
+    assert_eq!(again.expect("frames").made, 1);
 }
 
 #[test]
