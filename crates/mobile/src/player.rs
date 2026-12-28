@@ -1319,6 +1319,7 @@ fn apply_queued(
 /// The preview thread: carries out commands, and renders while playing.
 fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared: &Arc<Shared>) {
     let mut state = State::new(session, showing, shared);
+    let mut until_next_frame = Duration::ZERO;
     loop {
         if shared.stop.is_cancelled() {
             return;
@@ -1331,11 +1332,12 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
         }
         // In the background nothing touches the GPU, but commands are still carried out: an end
         // or a detach must not wait for the app to return to the foreground.
+        let until_due = std::mem::take(&mut until_next_frame);
         let wait = if paused {
             (state.deferred.is_some() || state.held.is_some() || state.reopen.is_some())
                 .then_some(PAUSED_POLL)
         } else if state.playing() {
-            Some(Duration::ZERO)
+            Some(until_due)
         } else {
             state.reopen.as_ref().map(Reopen::wait)
         };
@@ -1404,25 +1406,8 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
             }
             Turn::Show(time) => time,
         };
-        // A frame already drawn is not drawn again: the loop waits for the next one by the clock
-        // that drives playing (the heard audio, which can lag the wall clock, or the wall clock).
-        let frame = frame_index(rate, time);
-        if let (Some(run), Some(last)) = (state.run.as_ref(), state.played_frame) {
-            let forward = run.options.forward();
-            if (forward && frame < last) || (!forward && frame > last) {
-                state.played_frame = Some(frame + if forward { -1 } else { 1 });
-            }
-        }
-        if state.played_frame != Some(frame) {
-            state.play_frame(time, shared);
-            state.position = time;
-            let token = shared.render_token();
-            state.show(session, shared, &token);
-            if state.has_surface() {
-                state.look_ahead();
-            }
-        }
-        std::thread::sleep(state.until_next_frame(frame));
+        let frame = state.draw_playing(time, session, shared);
+        until_next_frame = state.until_next_frame(frame);
     }
 }
 
@@ -1553,6 +1538,14 @@ impl Run {
             frame_rate,
             gapless: false,
         }
+    }
+
+    fn stop_position(&self, time: MediaTime, content_end: MediaTime) -> MediaTime {
+        let (start, end) = self.options.range(content_end, self.frame_rate);
+        time.clamp(
+            frame_start(self.frame_rate, start),
+            last_frame(self.frame_rate, end),
+        )
     }
 
     fn now_ms(&self) -> f64 {
@@ -1690,7 +1683,7 @@ impl State {
         let Some(run) = self.run.take() else {
             return;
         };
-        self.position = self.clock_time_of(&run).min(self.showing.end);
+        self.position = run.stop_position(self.clock_time_of(&run), self.showing.end);
         self.played_frame = None;
         self.sources.cancel_ahead();
         self.quiet_output();
@@ -2080,6 +2073,26 @@ impl State {
         self.played_frame = Some(frame);
     }
 
+    fn draw_playing(&mut self, time: MediaTime, session: &Session, shared: &Arc<Shared>) -> i64 {
+        let frame = frame_index(self.showing.frame_rate, time);
+        if let (Some(run), Some(last)) = (self.run.as_ref(), self.played_frame) {
+            let forward = run.options.forward();
+            if (forward && frame < last) || (!forward && frame > last) {
+                self.played_frame = Some(frame + if forward { -1 } else { 1 });
+            }
+        }
+        if self.played_frame != Some(frame) {
+            self.play_frame(time, shared);
+            self.position = time;
+            let token = shared.render_token();
+            self.show(session, shared, &token);
+            if self.has_surface() {
+                self.look_ahead();
+            }
+        }
+        frame
+    }
+
     fn look_ahead(&mut self) {
         let Some(options) = self.run.as_ref().map(|run| run.options) else {
             return;
@@ -2138,11 +2151,7 @@ impl State {
         self.release_surface();
         self.sources.cancel_ahead();
         if let Some(run) = self.run.take() {
-            let (start, end) = run.options.range(self.showing.end, self.showing.frame_rate);
-            let rate = self.showing.frame_rate;
-            self.position = self
-                .clock_time_of(&run)
-                .clamp(frame_start(rate, start), last_frame(rate, end));
+            self.position = run.stop_position(self.clock_time_of(&run), self.showing.end);
         }
         self.held = None;
         self.quiet_output();
@@ -2243,7 +2252,10 @@ impl State {
             }
             Command::Pause => {
                 let playing = shared.playing.load(Ordering::Acquire);
-                let time = self.clock_time().min(self.showing.end);
+                let end = self.showing.end;
+                let time = self.run.as_ref().map_or(self.position.min(end), |run| {
+                    run.stop_position(self.clock_time_of(run), end)
+                });
                 self.pause_at(time, shared);
                 let token = shared.render_token();
                 self.show(session, shared, &token);
@@ -4452,5 +4464,126 @@ mod tests {
         assert_eq!(went_back(&from(SECOND), &reads(&[("b", 0)])), None);
         let two = |a: i64, b: i64| reads(&[("a", a), ("b", b)]);
         assert_eq!(went_back(&two(0, SECOND), &two(2_000, 0)), Some(true));
+    }
+
+    const TENTH: i64 = SECOND / 10;
+
+    fn stopped_after(
+        ms: u64,
+        end_ticks: Option<i64>,
+        stop: impl Fn(&mut State, &Session, &Arc<Shared>),
+    ) -> (MediaTime, Option<PlayerEvent>) {
+        let mut project: serde_json::Value =
+            serde_json::from_str(&project_json(&[("a", "a.mp4")])).expect("JSON");
+        project["settings"]["frame_rate"] = serde_json::json!({"num": 10, "den": 1});
+        let request = PlayerRequest {
+            project_json: project.to_string(),
+            ..PlayerRequest::default()
+        };
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let session = test_session(&engine);
+        let shared = Arc::new(Shared::default());
+        let showing = Showing::new(request, Vec::new(), 0).expect("loads");
+        let mut state = State::new(&session, showing, &shared);
+        let options = PlayOptions {
+            start_ticks: Some(0),
+            end_ticks,
+            ..PlayOptions::default()
+        };
+        let mut run = Run::new(MediaTime::ZERO, options, state.showing.frame_rate);
+        run.epoch = Instant::now()
+            .checked_sub(Duration::from_millis(ms))
+            .expect("the clock is older");
+        state.run = Some(run);
+        shared.playing.store(true, Ordering::Release);
+        let said = super::sound_tests::Said::of(&shared);
+        stop(&mut state, &session, &shared);
+        assert!(state.run.is_none());
+        (state.position, said.so_far(&shared).pop())
+    }
+
+    fn pause(state: &mut State, session: &Session, shared: &Arc<Shared>) {
+        state.apply(Command::Pause, session, shared);
+    }
+
+    #[test]
+    fn a_pause_in_the_middle_stops_on_a_frame_of_the_timeline() {
+        let (position, said) = stopped_after(450, None, pause);
+        assert!((4 * TENTH..SECOND).contains(&position.ticks()));
+        let position_ticks = position.ticks();
+        assert_eq!(said, Some(PlayerEvent::Paused { position_ticks }));
+    }
+
+    #[test]
+    fn a_pause_in_the_last_frame_stops_on_it() {
+        let (position, said) = stopped_after(950, None, pause);
+        let position_ticks = 9 * TENTH;
+        assert_eq!(position.ticks(), position_ticks);
+        assert_eq!(said, Some(PlayerEvent::Paused { position_ticks }));
+    }
+
+    #[test]
+    fn a_pause_in_the_last_frame_of_a_range_stops_on_it() {
+        let (position, _) = stopped_after(450, Some(5 * TENTH), pause);
+        assert_eq!(position.ticks(), 4 * TENTH);
+    }
+
+    #[test]
+    fn a_detach_in_the_last_frame_stops_on_it() {
+        let (position, _) = stopped_after(950, None, |state, _, shared| {
+            state.detach(mpsc::sync_channel(1).0, 1, None, shared);
+        });
+        assert_eq!(position.ticks(), 9 * TENTH);
+    }
+
+    #[test]
+    fn going_to_the_background_in_the_last_frame_stops_on_it() {
+        let (position, _) = stopped_after(950, None, |state, _, shared| state.hold(shared));
+        assert_eq!(position.ticks(), 9 * TENTH);
+    }
+
+    #[test]
+    fn a_playing_preview_takes_a_command_at_once() {
+        const TURNS: u32 = 21;
+        const LONGEST_WAIT: Duration = Duration::from_millis(100);
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let request = PlayerRequest {
+            project_json: project_json(&[("a", "a.mp4"), ("b", "b.mp4")]),
+            ..PlayerRequest::default()
+        };
+        let player = Player::new(engine, request).expect("player");
+        let median_until = |playing: bool, call: &dyn Fn(&Player)| {
+            let mut took = (0..TURNS)
+                .map(|_| {
+                    let options = PlayOptions {
+                        start_ticks: Some(0),
+                        looping: true,
+                        rate: 0.1,
+                        ..PlayOptions::default()
+                    };
+                    player.play_with(options).expect("plays");
+                    while !player.is_playing() {
+                        std::thread::sleep(Duration::from_micros(50));
+                    }
+                    if !playing {
+                        player.pause();
+                        player.detach_window();
+                    }
+                    std::thread::sleep(LONGEST_WAIT / 10);
+                    let asked = Instant::now();
+                    call(&player);
+                    asked.elapsed()
+                })
+                .collect::<Vec<_>>();
+            took.sort_unstable();
+            took[took.len() / 2]
+        };
+        let idle = median_until(false, &Player::detach_window);
+        let playing = median_until(true, &Player::detach_window);
+        player.end();
+        assert!(
+            playing < idle + LONGEST_WAIT / 2,
+            "{playing:?} and {idle:?}"
+        );
     }
 }
