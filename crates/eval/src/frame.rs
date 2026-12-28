@@ -128,7 +128,8 @@ pub struct ActiveClip<'a> {
     /// Whether the frame needs the clip's picture: the clip can be seen
     /// ([`EvaluatedVisual::is_visible`], at any shutter sample when it is marked for motion blur),
     /// is a side of a running transition, or is the matte of a drawn clip. A matte is drawn for no
-    /// other reason. A clip that is not drawn needs no source and changes no pixel.
+    /// other reason. A clip under one that covers the canvas ([`OpaqueSource`]) is not drawn. A
+    /// clip that is not drawn needs no source and changes no pixel.
     pub drawn: bool,
     /// Whether the clip is an adjustment clip: it has no picture, and its composition's clip steps
     /// read the scene composited beneath it. It has no generator, plan, source composition or
@@ -186,6 +187,29 @@ impl EvaluatedVisual {
     #[must_use]
     pub fn is_visible(&self) -> bool {
         self.opacity > 0.0 && self.scale.x.abs() > f32::EPSILON && self.scale.y.abs() > f32::EPSILON
+    }
+}
+
+/// The displayed shape of a source whose pictures are opaque, as the host read it from the file it
+/// decodes ([`crate::ActiveIndex::set_opaque_sources`]).
+///
+/// A clip shown plainly from such a source covers the canvas when their shapes are equal; the
+/// clips, transitions and captions under it are then not drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpaqueSource {
+    /// Picture size, after its orientation.
+    pub size: (u32, u32),
+    /// Width to height of one pixel, after the picture's orientation.
+    pub pixel_aspect: (u32, u32),
+}
+
+impl OpaqueSource {
+    /// Whether the picture, fitted into a `width` by `height` canvas, leaves no border.
+    #[must_use]
+    pub fn fills(&self, (width, height): (u32, u32)) -> bool {
+        let product = |factors: [u32; 3]| factors.map(u128::from).iter().product::<u128>();
+        let shown = product([self.size.0, self.pixel_aspect.0, height]);
+        shown > 0 && shown == product([self.size.1, self.pixel_aspect.1, width])
     }
 }
 

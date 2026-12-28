@@ -23,6 +23,7 @@ pub struct ActiveIndex {
     pub(crate) data: crate::DataIndex,
     /// Whether the compositions together exceed [`crate::MAX_PLAN_BYTES`], so none draws.
     pub(crate) plans_too_large: bool,
+    pub(crate) opaque_sources: std::collections::HashMap<SourceId, crate::OpaqueSource>,
     curve_stretches: std::collections::HashMap<ClipId, CurveStretches>,
 }
 
@@ -34,6 +35,15 @@ struct CurveStretches {
 }
 
 impl ActiveIndex {
+    /// Tells the index which sources have only opaque pictures, replacing what it was told
+    /// before. A source not named may be transparent, so its clips hide nothing under them.
+    pub fn set_opaque_sources(
+        &mut self,
+        sources: std::collections::HashMap<SourceId, crate::OpaqueSource>,
+    ) {
+        self.opaque_sources = sources;
+    }
+
     /// The data index for sampling `project`'s timeline-time values; `project` must be the one
     /// this index was built from.
     #[must_use]
@@ -221,6 +231,7 @@ impl ActiveIndex {
             max_active,
             data: crate::DataIndex::new(project),
             plans_too_large,
+            opaque_sources: std::collections::HashMap::new(),
             curve_stretches: project
                 .timeline
                 .tracks

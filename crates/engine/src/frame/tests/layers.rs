@@ -1,6 +1,7 @@
 //! Layers: blend spaces, track mattes, masks, stacked clips, and intermediates they must not share.
 
 use super::*;
+use alpha2_render::{CpuImage, CpuRenderer, CpuSource};
 
 /// Answers each source with its own texture, so a mixed-up binding shows as a wrong colour.
 struct DistinctSources<'a> {
@@ -989,5 +990,111 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
             .zip(pixels.as_chunks::<4>().0)
             .position(|(drawn, source)| drawn != source);
         assert_eq!(wrong, None, "{width} wide: the first differing pixel");
+    }
+}
+
+#[test]
+fn the_picture_is_the_same_with_and_without_the_facts() {
+    let _lock = gpu_test_lock();
+    let covering = caption_project_with(
+        r#"{ "id": "v", "kind": "video", "locator": "v.mp4" },"#,
+        CaptionExtraTracks {
+            over_captions: r#"
+            { "id": "cover", "name": "Cover", "kind": "video", "clips": [
+              { "id": "c3", "source_id": "v", "timeline_range": { "start": 0, "end": 360000 },
+                "source_range": { "start": 0, "end": 360000 } } ] },"#,
+            ..CaptionExtraTracks::default()
+        },
+    );
+    let mut told = covering.clone();
+    told.set_opaque_sources(
+        [(
+            SourceId::new("v").expect("id"),
+            alpha2_eval::OpaqueSource {
+                size: (1920, 1080),
+                pixel_aspect: (1, 1),
+            },
+        )]
+        .into(),
+    );
+    assert_ne!(told.generation(), covering.generation());
+
+    let size = RenderSize::new(160, 90).expect("size");
+    let pixels = (0..160 * 90)
+        .flat_map(|index: u32| {
+            let [low, high, ..] = (index * 37).to_le_bytes();
+            [low, high, low ^ 0x5a, 255]
+        })
+        .collect::<Vec<_>>();
+    let mut renderer = Renderer::new(gpu());
+    renderer.register_builtins().expect("built-ins compile");
+    let texture = rgba_image_texture(&renderer, size, &pixels);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let picture = CpuSource::image(std::sync::Arc::new(
+        CpuImage::from_premultiplied_rgba8(size, &pixels).expect("picture"),
+    ));
+    let texts = || {
+        let mut texts = crate::TextTextures::new();
+        texts
+            .add_font(
+                "Alpha2 Fixture",
+                std::fs::read("../../tests/fonts/Alpha2Fixture.ttf").expect("fixture font"),
+                0,
+            )
+            .expect("font");
+        texts
+    };
+    let draw = |project: &crate::EngineProject| {
+        let frame = project.evaluate(MediaTime(6_000)).expect("frame");
+        let mut gpu_texts = texts();
+        gpu_texts.prepare(&renderer, &frame, size).expect("texts");
+        let hardware = renderer
+            .render_frame(
+                size,
+                &frame,
+                &WithTexts {
+                    texts: &gpu_texts,
+                    picture: SourceView::from_wgpu(&view),
+                },
+            )
+            .expect("renders");
+        let software = CpuRenderer::new(2);
+        let mut cpu_texts = texts();
+        cpu_texts.prepare(&software, &frame, size).expect("texts");
+        let drawn = software
+            .render_frame(
+                size,
+                &frame,
+                &WithTexts {
+                    texts: &cpu_texts,
+                    picture: SourceView::cpu(&picture),
+                },
+            )
+            .expect("renders");
+        (
+            read_rgba8(&renderer, &hardware.texture.expect("complete")),
+            drawn.texture.expect("complete").read_rgba8(),
+            frame.visual.iter().filter(|clip| clip.drawn).count(),
+        )
+    };
+    let (gpu_all, cpu_all, layers_all) = draw(&covering);
+    let (gpu_told, cpu_told, layers_told) = draw(&told);
+    assert_eq!((layers_all, layers_told), (3, 2));
+    assert!(gpu_all == gpu_told, "the GPU's picture changed");
+    assert!(cpu_all == cpu_told, "the CPU's picture changed");
+}
+
+struct WithTexts<'a> {
+    texts: &'a crate::TextTextures,
+    picture: SourceView<'a>,
+}
+
+impl FrameProvider for WithTexts<'_> {
+    fn texture_for(&self, _: &SourceId, _: MediaTime) -> Option<SourceView<'_>> {
+        Some(self.picture)
+    }
+
+    fn text(&self, key: u64) -> Option<crate::TextTexture<'_>> {
+        self.texts.get(key)
     }
 }

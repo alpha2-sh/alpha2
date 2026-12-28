@@ -54,7 +54,7 @@ pub(crate) use evaluate::ensure_index_matches;
 pub use evaluate::{evaluate, frame_needs};
 pub use frame::{
     ActiveCaption, ActiveClip, ActiveEffect, ActiveTransition, EvaluatedVisual, FrameDesc,
-    FrameNeed, FrameShutter,
+    FrameNeed, FrameShutter, OpaqueSource,
 };
 pub use index::{ActiveIndex, SourceRead};
 pub(crate) use interval_tree::{
