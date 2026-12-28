@@ -96,8 +96,9 @@ fn a_recording_without_a_length_composes() {
     std::fs::write(&path, recording).expect("write");
     let compiled = compiled_whole(&path);
     std::fs::remove_file(&path).expect("cleanup");
-    let place =
-        |text: String, path: &std::path::Path| text.replace(&*path.to_string_lossy(), "rec");
+    let place = |text: String, path: &std::path::Path| {
+        text.replace(&Value::from(path.to_string_lossy()).to_string(), "rec")
+    };
     assert_eq!(
         place(compiled.expect("compiles"), &path),
         place(compiled_whole(&stated).expect("compiles"), &stated)
