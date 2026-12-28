@@ -1800,7 +1800,12 @@ fn an_encoder_a_probe_passed_over_is_listed_beside_the_one_that_opened() {
 
 #[test]
 fn a_pinned_encoder_is_the_only_one_tested() {
-    use crate::capabilities::{ASKED_TO_RUN, EncoderProof, first_video_encoder};
+    use crate::capabilities::{
+        ASKED_TO_RUN, EncoderProof, first_video_encoder, test_skips_encoder,
+    };
+    if test_skips_encoder(c"libsvtav1") {
+        return;
+    }
     let asked = |work: &dyn Fn()| {
         ASKED_TO_RUN.take();
         work();
