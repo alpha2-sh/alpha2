@@ -138,10 +138,16 @@ pub(super) fn pcm_session(engine: &Alpha2) -> Session {
     }
 }
 
+pub(super) fn output_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(super) struct Preview {
     pub(super) session: Session,
     pub(super) shared: Arc<Shared>,
     pub(super) state: State,
+    _turn: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Preview {
@@ -154,6 +160,7 @@ impl Preview {
             session,
             shared,
             state,
+            _turn: output_turn(),
         }
     }
 
@@ -204,7 +211,8 @@ pub(super) fn an_output_opens(wav: &Wav) -> bool {
     preview.play();
     let opens = preview.sounds();
     if !opens {
-        eprintln!("no audio output opens here; skipped");
+        let error = preview.shared.error.lock().expect("error").clone();
+        alpha2_test_support::skip!(alpha2_test_support::Capability::AudioOutput, "{error:?}");
     }
     opens
 }
@@ -258,9 +266,17 @@ fn a_dead_output_is_opened_again_once_in_a_run() {
     preview.lose_output(true);
     preview.watch();
     assert!(preview.state.audio.is_none(), "opened a third time");
-    assert_eq!(
-        said.so_far(&preview.shared),
-        [true, false].map(|sounding| PlayerEvent::Playing { sounding })
+    let said = said.so_far(&preview.shared);
+    assert!(
+        matches!(
+            &said[..],
+            [
+                PlayerEvent::Playing { sounding: true },
+                PlayerEvent::Failed { .. },
+                PlayerEvent::Playing { sounding: false },
+            ]
+        ),
+        "{said:?}"
     );
 }
 
@@ -401,26 +417,43 @@ fn a_play_stays_on_its_start_until_it_is_heard() {
     let mut preview = Preview::new(sound_showing(&[&wav.0], 30, 0));
     preview.apply(Command::AudioOffset(2_000));
     preview.play();
+    let audio = preview.state.audio.as_ref().expect("an output");
     let until = Instant::now() + Duration::from_secs(60);
-    while preview
-        .state
-        .audio
-        .as_ref()
-        .is_some_and(|audio| audio.taken_run_sample() < 40_000)
-        && Instant::now() < until
-    {
-        preview.watch();
-        assert_eq!(
-            preview.state.turn(),
-            Some(Turn::Show(MediaTime::ZERO)),
-            "taken {:?}",
-            preview
-                .state
-                .audio
-                .as_ref()
-                .map(PreviewAudio::taken_run_sample)
-        );
-        std::thread::sleep(Duration::from_millis(5));
+    while audio.taken_run_sample() < 20_000 {
+        assert!(Instant::now() < until, "the output takes samples");
+        std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(preview.sounds());
+    assert!(audio.heard_run_sample() < 0);
+    assert_eq!(preview.state.clock_time(), MediaTime::ZERO);
+}
+
+fn failures_of_repeated_plays(audio: Option<&Path>) {
+    let mut preview = Preview::new(sounded_picture(audio, 1.0, 0));
+    let said = Said::of(&preview.shared);
+    for revision in 1..=3 {
+        preview.play();
+        preview.falls_silent();
+        preview.apply(Command::Pause);
+        preview.update(sounded_picture(audio, 0.5, revision));
+    }
+    let failures = said
+        .so_far(&preview.shared)
+        .into_iter()
+        .filter(|event| matches!(event, PlayerEvent::Failed { .. }))
+        .collect::<Vec<_>>();
+    let message = preview.shared.error.lock().expect("error").clone();
+    let message = message.expect("a reason");
+    assert!(message.starts_with(WITHOUT_SOUND), "{message}");
+    assert_eq!(failures, [PlayerEvent::Failed { message }]);
+}
+
+#[test]
+fn a_preview_without_an_output_says_why_once() {
+    failures_of_repeated_plays(None);
+}
+
+#[test]
+fn a_preview_whose_sound_does_not_decode_says_why_once() {
+    let aac = crate::extract_cases::tests_dir().join("corpus/audio-only-aac-priming.m4a");
+    failures_of_repeated_plays(Some(&aac));
 }

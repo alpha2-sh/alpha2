@@ -43,6 +43,8 @@ use crate::zero_copy::{DeviceRequest, GpuFrames};
 /// How [`Player::last_error`] begins when the GPU refuses the attached window.
 pub(crate) const PRESENT_REFUSED: &str = "the GPU cannot present to this window";
 
+pub(crate) const WITHOUT_SOUND: &str = "the preview plays without sound";
+
 /// How often a preview held in the background with a frame to draw checks for the app's return.
 const PAUSED_POLL: Duration = Duration::from_millis(50);
 const IDLE_SETTLE: Duration = Duration::from_millis(200);
@@ -1367,6 +1369,7 @@ struct State {
     held: Option<PlayOptions>,
     levels: bool,
     audio_offset_ms: i32,
+    silent_for: Option<String>,
     taken: TakenClock,
     /// Sources whose dropped layer a diagnostic line already named.
     dropped_named: HashSet<SourceId>,
@@ -1530,6 +1533,7 @@ impl State {
             held: None,
             levels: false,
             audio_offset_ms: 0,
+            silent_for: None,
             taken: TakenClock::default(),
             dropped_named: HashSet::new(),
             resources: HashMap::new(),
@@ -1598,6 +1602,9 @@ impl State {
         let taken = audio.taken_run_sample();
         let proven = taken.saturating_sub(i64::from(self.rate));
         self.replacement_from.take_if(|from| *from <= proven);
+        if self.sample_at(run.from) <= proven {
+            self.silent_for = None;
+        }
         let at = run.epoch;
         if let Some(error) = audio.take_replacement_error() {
             record(shared, error);
@@ -1607,11 +1614,8 @@ impl State {
         let stopped = audio.stopped();
         let from = self.clock_time();
         if let Some(failure) = stopped {
-            record(
-                shared,
-                format!("the project's audio stopped mixing: {}", failure.message),
-            );
-            self.audio = None;
+            let reason = format!("the project's audio stopped mixing: {}", failure.message);
+            self.goes_silent(reason, shared);
         } else {
             let reason = audio.stream_error().or_else(|| {
                 self.taken
@@ -1621,10 +1625,13 @@ impl State {
             let Some(reason) = reason else {
                 return;
             };
-            alpha2_os::diagnostic!("alpha2 preview: the audio output stopped ({reason})");
-            self.audio = None;
-            if self.replacement_from.is_none() {
-                self.open_sound(from, options, session);
+            let reason = format!("the audio output stopped: {reason}");
+            if self.replacement_from.is_some() {
+                self.goes_silent(reason, shared);
+            } else {
+                alpha2_os::diagnostic!("alpha2 preview: {reason}");
+                self.audio = None;
+                self.open_sound(from, options, session, shared);
                 self.replacement_from = Some(self.sample_at(from));
             }
         }
@@ -1632,7 +1639,13 @@ impl State {
         set_sounding(shared, self.audio.is_some());
     }
 
-    fn open_sound(&mut self, from: MediaTime, options: PlayOptions, session: &Session) {
+    fn open_sound(
+        &mut self,
+        from: MediaTime,
+        options: PlayOptions,
+        session: &Session,
+        shared: &Shared,
+    ) {
         let sample = self.sample_at(from);
         let looped = options.looping.then(|| {
             let (start, end) = options.range(self.showing.end, self.showing.frame_rate);
@@ -1669,7 +1682,7 @@ impl State {
                 self.audio = audio;
                 self.offset_audio();
             }
-            Err(error) => alpha2_os::diagnostic!("alpha2 preview: no audio: {error}"),
+            Err(error) => self.goes_silent(error, shared),
         }
     }
 
@@ -1892,6 +1905,14 @@ impl State {
         )
     }
 
+    fn goes_silent(&mut self, reason: String, shared: &Shared) {
+        self.audio = None;
+        if self.silent_for.as_ref() != Some(&reason) {
+            record(shared, format!("{WITHOUT_SOUND}: {reason}"));
+            self.silent_for = Some(reason);
+        }
+    }
+
     fn offset_audio(&mut self) {
         if let Some(audio) = self.audio.as_mut() {
             audio.set_offset(self.audio_offset_ms);
@@ -2040,7 +2061,7 @@ impl State {
             Command::Update(next, token) => self.update(*next, session, shared, &token),
             Command::Play(options) => {
                 let from = self.play_from(&options);
-                let sounding = self.start_run(from, options, session);
+                let sounding = self.start_run(from, options, session, shared);
                 shared.sounding.store(sounding, Ordering::Release);
                 shared.playing.store(true, Ordering::Release);
                 shared.events.post(PlayerEvent::Playing { sounding });
@@ -2088,11 +2109,17 @@ impl State {
         session: &Session,
         shared: &Shared,
     ) {
-        let sounding = self.start_run(from, options, session);
+        let sounding = self.start_run(from, options, session, shared);
         set_sounding(shared, sounding);
     }
 
-    fn start_run(&mut self, from: MediaTime, options: PlayOptions, session: &Session) -> bool {
+    fn start_run(
+        &mut self,
+        from: MediaTime,
+        options: PlayOptions,
+        session: &Session,
+        shared: &Shared,
+    ) -> bool {
         if session.paused.is_paused() {
             self.position = from;
             self.held = Some(options);
@@ -2108,7 +2135,7 @@ impl State {
             self.quiet_output();
             return false;
         }
-        self.open_sound(from, options, session);
+        self.open_sound(from, options, session, shared);
         self.restart_clock(from);
         self.audio.is_some()
     }
@@ -2346,8 +2373,7 @@ impl State {
             if !audible(&self.showing.project) {
                 self.audio = None;
             } else if let Err(error) = self.replace_audio(session, &stale) {
-                alpha2_os::diagnostic!("alpha2 preview: no audio: {error}");
-                self.audio = None;
+                self.goes_silent(error, shared);
             }
             if let Some(options) = playing {
                 let previous = (previous_end, previous_rate);
@@ -2989,6 +3015,7 @@ mod tests {
 
     #[test]
     fn an_update_that_supplies_a_missing_audio_asset_starts_the_sound() {
+        let _turn = super::sound_tests::output_turn();
         let tests = crate::extract_cases::tests_dir();
         let wav = std::env::temp_dir().join(format!(
             "alpha2-mobile-{}-preview-silence.wav",
@@ -3068,6 +3095,7 @@ mod tests {
 
     #[test]
     fn an_update_that_removes_every_sound_plays_on_by_the_wall_clock() {
+        let _turn = super::sound_tests::output_turn();
         let tests = crate::extract_cases::tests_dir();
         let wav = std::env::temp_dir().join(format!(
             "alpha2-mobile-{}-preview-unsounded.wav",

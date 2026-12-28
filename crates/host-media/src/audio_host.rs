@@ -197,7 +197,8 @@ pub struct HostAudioConfig {
     pub format: HostSampleFormat,
 }
 
-/// Selects an output that plays stereo, requiring exact project-rate `f32` support.
+/// Selects an output that plays stereo, requiring `f32` support at exactly the project's rate, or
+/// at any rate where the system converts what a stream is given (`converts_rates`, as iOS does).
 ///
 /// Prefers exactly two channels, then the fewest above two, then mono. Backends list counts
 /// differently (ALSA every count, WASAPI only the mix format's, `CoreAudio` the sum of stream
@@ -207,6 +208,7 @@ pub struct HostAudioConfig {
 pub fn negotiate_output_config(
     configs: &[HostAudioConfig],
     project_rate: u32,
+    converts_rates: bool,
 ) -> Option<HostAudioConfig> {
     configs
         .iter()
@@ -214,7 +216,8 @@ pub fn negotiate_output_config(
         .filter(|config| {
             config.format == HostSampleFormat::F32
                 && config.channels > 0
-                && (config.min_sample_rate..=config.max_sample_rate).contains(&project_rate)
+                && (converts_rates
+                    || (config.min_sample_rate..=config.max_sample_rate).contains(&project_rate))
         })
         .min_by_key(|config| match config.channels {
             2 => (0, 0),
@@ -319,7 +322,7 @@ mod realtime {
     use std::time::{Duration, Instant};
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::{SampleFormat, Stream, StreamConfig, StreamError};
+    use cpal::{BufferSize, SampleFormat, Stream, StreamConfig, StreamError};
 
     use super::delay::SmoothedDelay;
     use super::{
@@ -415,10 +418,8 @@ mod realtime {
             }
             let supported = device
                 .supported_output_configs()
-                .map_err(|error| CpalHostError::Device(error.to_string()))?
-                .collect::<Vec<_>>();
+                .map_err(|error| CpalHostError::Device(error.to_string()))?;
             let offered = supported
-                .iter()
                 .map(|config| HostAudioConfig {
                     channels: config.channels(),
                     min_sample_rate: config.min_sample_rate(),
@@ -430,15 +431,17 @@ mod realtime {
                     },
                 })
                 .collect::<Vec<_>>();
-            let chosen = negotiate_output_config(&offered, project_rate)
-                .ok_or(CpalHostError::NoCompatibleFormat)?;
-            let selected = offered
-                .iter()
-                .position(|config| *config == chosen)
-                .map(|index| supported[index])
+            // The iOS audio unit converts from the rate it is given to the route's, the only one
+            // cpal lists.
+            let converts_rates = cfg!(target_os = "ios");
+            let chosen = negotiate_output_config(&offered, project_rate, converts_rates)
                 .ok_or(CpalHostError::NoCompatibleFormat)?;
             let device_rate = project_rate;
-            let config: StreamConfig = selected.with_sample_rate(device_rate).config();
+            let config = StreamConfig {
+                channels: chosen.channels,
+                sample_rate: device_rate,
+                buffer_size: BufferSize::Default,
+            };
             let channels = usize::from(config.channels);
             let mut planar = [
                 vec![0.0_f32; max_callback_frames],
