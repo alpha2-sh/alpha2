@@ -268,9 +268,12 @@ impl Muxer {
         &mut self,
         packet: &mut AVPacket,
         encoder_time_base: AVRational,
+        stages: &mut EncodeStageTimings,
     ) -> Result<(), EncodeError> {
-        self.write_video_packet(packet, encoder_time_base)
-            .map_err(|error| self.partial.explain(error))
+        timed(&mut stages.video_mux_write, || {
+            self.write_video_packet(packet, encoder_time_base)
+        })
+        .map_err(|error| self.partial.explain(error))
     }
 
     fn write_video_packet(
@@ -297,7 +300,6 @@ impl Muxer {
         // A hardware encoder's time base is the frame period.
         fill_frame_duration(packet, 1);
         packet.rescale_ts(encoder_time_base, self.stream_time_base);
-        crate::encode::beat_encode_call();
         let bytes = u64::try_from(packet.size).unwrap_or(0);
         self.format
             .as_mut()
@@ -403,10 +405,11 @@ impl Muxer {
                 .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
             let bytes = u64::try_from(queued.packet.size).unwrap_or(0);
             timed(&mut stages.audio_mux_write, || {
-                format.interleaved_write_frame(&mut queued.packet)
-            })
-            .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-            self.partial.wrote(bytes)?;
+                format
+                    .interleaved_write_frame(&mut queued.packet)
+                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
+                self.partial.wrote(bytes)
+            })?;
         }
         Ok(())
     }

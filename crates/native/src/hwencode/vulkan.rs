@@ -782,7 +782,8 @@ impl VulkanEncodeSession {
         self.drain(Some(cancel))?;
         if let Some(bitstream) = &mut self.bitstream {
             for mut packet in bitstream.flush()? {
-                self.muxer.write_video(&mut packet, self.time_base)?;
+                self.muxer
+                    .write_video(&mut packet, self.time_base, &mut self.stages)?;
             }
         }
         self.muxer.write_ready_audio(true, &mut self.stages)?;
@@ -808,10 +809,17 @@ impl VulkanEncodeSession {
                 Ok(mut packet) => match &mut self.bitstream {
                     Some(bitstream) => {
                         for mut packet in bitstream.filter(packet)? {
-                            self.muxer.write_video(&mut packet, self.time_base)?;
+                            self.muxer.write_video(
+                                &mut packet,
+                                self.time_base,
+                                &mut self.stages,
+                            )?;
                         }
                     }
-                    None => self.muxer.write_video(&mut packet, self.time_base)?,
+                    None => {
+                        self.muxer
+                            .write_video(&mut packet, self.time_base, &mut self.stages)?
+                    }
                 },
                 Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => {
                     return self.muxer.write_ready_audio(false, &mut self.stages);

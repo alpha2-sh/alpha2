@@ -1151,7 +1151,8 @@ impl RunWriter<'_> {
                     .report
                     .bytes
                     .saturating_add(u64::try_from(packet.size).unwrap_or(0));
-                self.muxer.write_video(&mut packet, run.video_time_base)?;
+                self.muxer
+                    .write_video(&mut packet, run.video_time_base, &mut self.stages)?;
                 self.report.video_packets += 1;
                 progress(self.report.video_packets);
             } else if stream.is_some() && stream == audio_stream {
