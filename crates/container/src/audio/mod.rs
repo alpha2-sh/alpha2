@@ -65,10 +65,14 @@ pub(crate) struct Input {
     len: u64,
     window: Vec<u8>,
     start: u64,
+    header: Vec<u8>,
+    header_start: u64,
+    reads_only_headers: bool,
 }
 
 /// Bytes read around a request.
 const WINDOW: usize = 1 << 18;
+const HEADER_WINDOW: usize = 1 << 12;
 /// Bytes kept before a request.
 const BEHIND: u64 = 1 << 14;
 
@@ -80,7 +84,14 @@ impl Input {
             len,
             window: Vec::new(),
             start: 0,
+            header: Vec::new(),
+            header_start: 0,
+            reads_only_headers: false,
         })
+    }
+
+    pub(crate) fn set_reads_only_headers(&mut self, on: bool) {
+        self.reads_only_headers = on;
     }
 
     pub(crate) fn len(&self) -> u64 {
@@ -100,6 +111,9 @@ impl Input {
         let count = count.min(usize::try_from(self.len - pos).unwrap_or(usize::MAX));
         let end = pos + count as u64;
         if pos < self.start || end > self.start + self.window.len() as u64 {
+            if self.reads_only_headers && count <= HEADER_WINDOW {
+                return self.peek_header(pos, count);
+            }
             // Keep a little before `pos`, as scans step back to the frame they started from.
             let start = pos.saturating_sub(BEHIND);
             let behind = usize::try_from(pos - start).unwrap_or(0);
@@ -110,19 +124,7 @@ impl Input {
             if self.window.capacity() > size.max(WINDOW) {
                 self.window = Vec::new();
             }
-            self.window.clear();
-            self.window.resize(size, 0);
-            self.source.seek(SeekFrom::Start(start))?;
-            let mut filled = 0;
-            while filled < size {
-                match self.source.read(&mut self.window[filled..]) {
-                    Ok(0) => break,
-                    Ok(read) => filled += read,
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            self.window.truncate(filled);
+            fill(self.source.as_mut(), start, size, &mut self.window)?;
             self.start = start;
         }
         let offset = usize::try_from(pos - self.start)
@@ -130,6 +132,18 @@ impl Input {
             .min(self.window.len());
         let available = self.window.len().saturating_sub(offset).min(count);
         Ok(&self.window[offset..offset + available])
+    }
+
+    fn peek_header(&mut self, pos: u64, count: usize) -> Result<&[u8], DemuxError> {
+        let end = pos + count as u64;
+        if pos < self.header_start || end > self.header_start + self.header.len() as u64 {
+            let size = HEADER_WINDOW.min(usize::try_from(self.len - pos).unwrap_or(usize::MAX));
+            fill(self.source.as_mut(), pos, size, &mut self.header)?;
+            self.header_start = pos;
+        }
+        let offset = usize::try_from(pos - self.header_start).unwrap_or(usize::MAX);
+        let rest = self.header.get(offset..).unwrap_or_default();
+        Ok(&rest[..count.min(rest.len())])
     }
 
     /// Exactly `count` bytes at `pos`.
@@ -142,6 +156,19 @@ impl Input {
         }
         Ok(bytes)
     }
+}
+
+fn fill(
+    source: &mut dyn Source,
+    start: u64,
+    size: usize,
+    into: &mut Vec<u8>,
+) -> Result<(), DemuxError> {
+    into.clear();
+    into.reserve_exact(size);
+    source.seek(SeekFrom::Start(start))?;
+    source.take(size as u64).read_to_end(into)?;
+    Ok(())
 }
 
 /// The size of an `ID3v2` tag starting with `head`, header and footer included.
