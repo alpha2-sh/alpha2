@@ -767,6 +767,69 @@ fn a_published_video_is_synced_before_its_rename() {
     fs::remove_file(&path).expect("cleanup");
 }
 
+#[test]
+fn a_cancel_while_the_encoder_flushes_ends_cancelled() {
+    use crate::partial::hooks;
+    if !crate::encodes_pixels(
+        &crate::codec_capabilities(),
+        NativeVideoCodec::Vp9,
+        alpha2_media::PixelLayout::YUV420P,
+    ) {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::WebmEncode,
+            "this runtime lists no VP9 encoder"
+        );
+        return;
+    }
+    let mut config = av_config(48_000);
+    config.video.codec = NativeVideoCodec::Vp9;
+    config.video.container = alpha2_media::Container::Webm;
+    config.audio_codec = NativeAudioCodec::Opus;
+    let path = output_path("cancelled-flush").with_extension("webm");
+    let _ = fs::remove_file(&path);
+    let sinks: [Box<dyn EncodeSink>; 2] = [
+        Box::new(NativeVideoEncodeSink::create(&path, config.video).expect("the video sink")),
+        Box::new(
+            NativeAvEncodeSink::create(path.with_extension("av.webm"), config)
+                .expect("the audio-video sink"),
+        ),
+    ];
+    for (mut sink, path) in sinks
+        .into_iter()
+        .zip([path.clone(), path.with_extension("av.webm")])
+    {
+        for index in 0..12 {
+            sink.write(
+                EncodeEvent::Video(rgba_frame(
+                    MediaTime::from_ticks(index * alpha2_time::TICKS_PER_SECOND / 30),
+                    [40, 80, 120, 255],
+                )),
+                &CancelToken::default(),
+            )
+            .expect("frame");
+        }
+        *hooks::SLOW_SYNC.lock().expect("hook") = Some((path.clone(), 1, 0));
+        let cancel = CancelToken::default();
+        let token = cancel.clone();
+        hooks::EVENTS.set(Some(Vec::new()));
+        hooks::ON_EVENT.set(Some(Box::new(move |_| token.cancel())));
+        let finished = sink.finish(&cancel);
+        hooks::ON_EVENT.set(None);
+        *hooks::SLOW_SYNC.lock().expect("hook") = None;
+        let events = hooks::EVENTS.take().expect("recorded");
+        assert!(
+            matches!(finished, Err(EncodeError::Cancelled)),
+            "{finished:?}"
+        );
+        assert_eq!(
+            events,
+            ["periodic sync"],
+            "packets were written after the cancel"
+        );
+        assert!(!path.exists() && !partial_beside(&path).exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_cancelled_wav_write_whose_partial_cannot_be_removed_is_cancelled() {

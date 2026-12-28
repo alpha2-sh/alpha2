@@ -812,10 +812,10 @@ impl HardwareEncodeSession {
     ///
     /// # Errors
     /// Returns an adapter failure from the flush or trailer; [`EncodeError::Publish`] when the
-    /// finished file was kept beside its target; [`EncodeError::Cancelled`] when `cancel`
-    /// stopped the publish retries.
+    /// finished file was kept beside its target; [`EncodeError::Cancelled`] when `cancel` was set
+    /// before the file was moved into place, which removes the partial file.
     pub fn finish(&mut self, cancel: &alpha2_media::CancelToken) -> Result<(), EncodeError> {
-        match &mut self.0 {
+        let finished = match &mut self.0 {
             #[cfg(target_os = "linux")]
             SessionBackend::Vulkan(session) => session.finish(cancel),
             #[cfg(target_os = "macos")]
@@ -824,7 +824,11 @@ impl HardwareEncodeSession {
             SessionBackend::D3D12(session) => session.finish(cancel),
             #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             SessionBackend::Unsupported(never) => match *never {},
+        };
+        if matches!(finished, Err(EncodeError::Cancelled)) {
+            self.abort();
         }
+        finished
     }
 
     /// How the finished file was published; `None` until [`Self::finish`] has published it.

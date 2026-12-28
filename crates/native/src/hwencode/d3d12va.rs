@@ -1200,7 +1200,7 @@ impl D3D12EncodeSession {
         if let Err(error) = sent {
             return Err(self.call_failed("send_frame", &error, Some(frame), mark));
         }
-        self.drain()
+        self.drain(None)
     }
 
     /// The error for `call` failing: a lost device if the device was removed, else a rejected frame,
@@ -1263,7 +1263,7 @@ impl D3D12EncodeSession {
         let mark = alpha2_ffmpeg_bridge::log_mark();
         super::send_frame(&mut self.context, None)
             .map_err(|error| self.call_failed("the flush", &error, None, mark))?;
-        self.drain()?;
+        self.drain(Some(cancel))?;
         let tail = self.bitstream.flush()?;
         self.write_video(tail)?;
         self.muxer.write_ready_audio(true, &mut self.stages)?;
@@ -1278,8 +1278,9 @@ impl D3D12EncodeSession {
         self.muxer.abort();
     }
 
-    fn drain(&mut self) -> Result<(), EncodeError> {
+    fn drain(&mut self, flush: Option<&alpha2_media::CancelToken>) -> Result<(), EncodeError> {
         loop {
+            crate::encode::refuse_cancelled(flush)?;
             let mark = alpha2_ffmpeg_bridge::log_mark();
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.context.receive_packet()

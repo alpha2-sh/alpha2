@@ -736,7 +736,7 @@ impl VulkanEncodeSession {
             super::send_frame(&mut self.context, Some((index, &frame.0)))
         })
         .map_err(|error| self.call_failed("send_frame", &error, mark))?;
-        self.drain()
+        self.drain(None)
     }
 
     fn call_failed(
@@ -779,7 +779,7 @@ impl VulkanEncodeSession {
         let mark = alpha2_ffmpeg_bridge::log_mark();
         super::send_frame(&mut self.context, None)
             .map_err(|error| self.call_failed("the flush", &error, mark))?;
-        self.drain()?;
+        self.drain(Some(cancel))?;
         if let Some(bitstream) = &mut self.bitstream {
             for mut packet in bitstream.flush()? {
                 self.muxer.write_video(&mut packet, self.time_base)?;
@@ -797,8 +797,9 @@ impl VulkanEncodeSession {
         self.muxer.abort();
     }
 
-    fn drain(&mut self) -> Result<(), EncodeError> {
+    fn drain(&mut self, flush: Option<&alpha2_media::CancelToken>) -> Result<(), EncodeError> {
         loop {
+            crate::encode::refuse_cancelled(flush)?;
             let mark = alpha2_ffmpeg_bridge::log_mark();
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.context.receive_packet()

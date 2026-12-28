@@ -161,7 +161,11 @@ impl NativeAudioEncodeSink {
         self.published
     }
 
-    fn encode(&mut self, frame: Option<&[Vec<f32>]>) -> Result<(), EncodeError> {
+    fn encode(
+        &mut self,
+        frame: Option<&[Vec<f32>]>,
+        flush: Option<&CancelToken>,
+    ) -> Result<(), EncodeError> {
         let packets = encode_audio_block(
             &mut self.encoder,
             frame,
@@ -173,6 +177,7 @@ impl NativeAudioEncodeSink {
             .as_mut()
             .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
         for mut queued in packets {
+            crate::encode::refuse_cancelled(flush)?;
             let bytes = u64::try_from(queued.packet.size).unwrap_or(0);
             timed(&mut self.stages.audio_mux_write, || {
                 output.interleaved_write_frame(&mut queued.packet)
@@ -189,7 +194,7 @@ impl NativeAudioEncodeSink {
         }
         let frames = self.input.push(block)?;
         for frame in frames {
-            self.encode(Some(&frame))?;
+            self.encode(Some(&frame), None)?;
         }
         let taken = block.channels.first().map_or(0, Vec::len);
         self.frames_written = self
@@ -198,11 +203,11 @@ impl NativeAudioEncodeSink {
         Ok(())
     }
 
-    fn close_output(&mut self) -> Result<(), EncodeError> {
+    fn close_output(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         for frame in self.input.finish() {
-            self.encode(Some(&frame))?;
+            self.encode(Some(&frame), Some(cancel))?;
         }
-        self.encode(None)?;
+        self.encode(None, Some(cancel))?;
         beat_encode_call();
         self.output
             .as_mut()
@@ -222,10 +227,15 @@ impl NativeAudioEncodeSink {
     /// until [`Self::publish`].
     ///
     /// # Errors
-    /// When the encoder, the muxer or the file system refuses.
-    pub fn seal(&mut self) -> Result<(), EncodeError> {
-        self.close_output()
-            .map_err(|error| self.partial.explain(error))
+    /// When the encoder, the muxer or the file system refuses, and [`EncodeError::Cancelled`] with
+    /// the partial file removed when `cancel` is set during the flush.
+    pub fn seal(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
+        match self.close_output(cancel) {
+            Err(EncodeError::Cancelled) => {
+                Err(crate::partial::cancelled_after_discard(self.cleanup()))
+            }
+            closed => closed.map_err(|error| self.partial.explain(error)),
+        }
     }
 
     /// Moves the sealed file into place.
@@ -258,7 +268,7 @@ impl AudioBlockSink for NativeAudioEncodeSink {
         if cancel.is_cancelled() {
             return Err(crate::partial::cancelled_after_discard(self.cleanup()));
         }
-        self.seal()?;
+        self.seal(cancel)?;
         self.publish(cancel).map(|_| ())
     }
 
@@ -348,11 +358,12 @@ impl NativeAudioFileSink {
     /// several outputs of one export can all be whole before any is moved into place.
     ///
     /// # Errors
-    /// When the encoder, the muxer or the file system refuses.
-    pub fn seal(&mut self) -> Result<(), EncodeError> {
+    /// When the encoder, the muxer or the file system refuses, and [`EncodeError::Cancelled`] with
+    /// the partial file removed when `cancel` is set during the flush.
+    pub fn seal(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         match self {
             Self::Wav(sink) => sink.seal(),
-            Self::Encoded(sink) => sink.seal(),
+            Self::Encoded(sink) => sink.seal(cancel),
         }
     }
 

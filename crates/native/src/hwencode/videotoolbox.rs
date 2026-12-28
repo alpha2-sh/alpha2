@@ -591,7 +591,7 @@ impl VideoToolboxEncodeSession {
             super::send_frame(&mut self.context, Some((index, &frame.frame)))
         })
         .map_err(|error| self.call_failed("send_frame", &error, mark))?;
-        self.drain()
+        self.drain(None)
     }
 
     fn call_failed(
@@ -633,7 +633,7 @@ impl VideoToolboxEncodeSession {
         let mark = alpha2_ffmpeg_bridge::log_mark();
         super::send_frame(&mut self.context, None)
             .map_err(|error| self.call_failed("the flush", &error, mark))?;
-        self.drain()?;
+        self.drain(Some(cancel))?;
         self.muxer.write_ready_audio(true, &mut self.stages)?;
         self.muxer.close(cancel)
     }
@@ -646,8 +646,9 @@ impl VideoToolboxEncodeSession {
         self.muxer.abort();
     }
 
-    fn drain(&mut self) -> Result<(), EncodeError> {
+    fn drain(&mut self, flush: Option<&alpha2_media::CancelToken>) -> Result<(), EncodeError> {
         loop {
+            crate::encode::refuse_cancelled(flush)?;
             let mark = alpha2_ffmpeg_bridge::log_mark();
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.context.receive_packet()

@@ -291,7 +291,7 @@ fn audio_only_mp4_and_webm_have_one_audio_stream_and_no_video() {
                 first += count;
             }
             assert_eq!(sink.frames_written(), 48_000);
-            sink.seal().expect("seal");
+            sink.seal(&CancelToken::default()).expect("seal");
             assert!(!path.exists(), "a sealed output is not in place yet");
             assert!(partial_beside(&path).exists());
             sink.publish(&cancel).expect("publish");
@@ -413,7 +413,7 @@ fn an_aborted_or_dropped_audio_only_output_leaves_no_file() {
             sink.write_audio(&tone_block(0, 4_096, 48_000), &cancel)
                 .expect("block");
             if sealed {
-                sink.seal().expect("seal");
+                sink.seal(&CancelToken::default()).expect("seal");
                 drop(sink);
             } else {
                 sink.abort_audio().expect("abort");
@@ -532,7 +532,7 @@ fn an_encoded_audio_file_keeps_its_speaker_layout() {
     block.speakers = layout;
     block.channels.push(block.channels[0].clone());
     sink.write_audio(&block, &cancel).expect("block");
-    sink.seal().expect("seal");
+    sink.seal(&CancelToken::default()).expect("seal");
     sink.publish(&cancel).expect("publish");
     let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL");
     let input = rsmpeg::avformat::AVFormatContextInput::open(&name).expect("input");
@@ -584,7 +584,7 @@ fn a_stereo_encoded_audio_file_reads_back_front_left_and_right() {
     let mut sink = sink.expect("sink");
     sink.write_audio(&tone_block(0, 4_096, 48_000), &cancel)
         .expect("block");
-    sink.seal().expect("seal");
+    sink.seal(&CancelToken::default()).expect("seal");
     sink.publish(&cancel).expect("publish");
     let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL");
     let input = rsmpeg::avformat::AVFormatContextInput::open(&name).expect("input");
