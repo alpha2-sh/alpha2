@@ -1,20 +1,26 @@
 //! Decoded audio held in windows around what a mix reads, within a byte budget. The decoders
 //! belong to the source streams and outlive the windows they fill.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::Builder;
+use std::time::Duration;
 
+use alpha2_host_media::request_watch::{beat_request, watch_request};
 use alpha2_media::{
     AudioBlock, AudioBlockProvider, AudioSpan, CancelToken, DecodeError, DecodeEvent,
-    DecodeRequest, DecodeRequestKind, Decoder, SourceId, SpeakerLayout,
+    DecodeRequest, DecodeRequestKind, Decoder, MAX_AUDIO_CHANNELS, SourceId, SpeakerLayout,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
 /// Samples each side of a read the mix's interpolation reaches.
 pub const AUDIO_INTERPOLATION_MARGIN: i64 = 2;
 
-/// A source's audio decoder as the windows drive it.
-pub trait WindowedAudioDecoder: Decoder {
+/// A source's audio decoder as the windows drive it, from one thread at a time.
+pub trait WindowedAudioDecoder: Decoder + Send {
     /// Channels of every block it returns.
     fn channels(&self) -> usize;
     /// The speaker each channel feeds.
@@ -80,8 +86,8 @@ impl From<u64> for ByteBudget {
     }
 }
 
-/// Opens a source's audio stream (`None` is its default one) for the windows. Forked windows
-/// call it from their own threads.
+/// Opens a source's audio stream (`None` is its default one) for the windows, on any thread and for
+/// several streams at once.
 pub type OpenAudio<D> =
     Arc<dyn Fn(&SourceId, Option<u32>) -> Result<D, AudioWindowError> + Send + Sync>;
 
@@ -95,6 +101,10 @@ const AUDIO_DECODE_BLOCK_FRAMES: usize = 4_096;
 const JUMPING_DECODERS_PER_STREAM: usize = 4;
 
 const IDLE_DECODERS_OF_ALL_STREAMS: usize = 8;
+
+const MOST_STREAMS_DECODING_AT_ONCE: usize = 8;
+
+const LOOK_FOR_PROGRESS: Duration = Duration::from_millis(100);
 
 struct SourceWindow {
     id: u64,
@@ -189,6 +199,40 @@ impl<D> Default for StreamAudio<D> {
 }
 
 impl<D> StreamAudio<D> {
+    fn has_to_seek(&self, spans: &[(i64, i64)]) -> bool {
+        let is_filled = |window: &SourceWindow| {
+            let mut decoders = self.decoders.iter();
+            decoders.any(|decoder| decoder.filling.fills(window.id))
+        };
+        let reads_on = |&(start, end): &(i64, i64)| {
+            self.windows.iter().any(|window| {
+                window.continues_at(start) && (window.holds(end) || is_filled(window))
+            })
+        };
+        !spans.iter().all(reads_on)
+    }
+
+    fn most_bytes_reading(&self, spans: &[(i64, i64)], sample_rate: u32) -> u64 {
+        let channels = if self.decoders.is_empty() {
+            MAX_AUDIO_CHANNELS
+        } else {
+            self.channels
+        };
+        let blocks_around = i64::try_from(2 * AUDIO_DECODE_BLOCK_FRAMES).unwrap_or(i64::MAX);
+        let readahead = if self.windows.is_empty() {
+            0
+        } else {
+            backward_readahead(sample_rate)
+        };
+        let frames = spans.iter().fold(0_i64, |frames, &(start, end)| {
+            frames
+                .saturating_add(end.saturating_sub(start))
+                .saturating_add(blocks_around)
+                .saturating_add(readahead)
+        });
+        sample_bytes(frames, channels).saturating_add(window_bytes(&self.windows))
+    }
+
     fn drop_windows(&mut self) {
         self.windows.clear();
         for decoder in &mut self.decoders {
@@ -225,18 +269,16 @@ impl<D> StreamAudio<D> {
     }
 }
 
+fn backward_readahead(sample_rate: u32) -> i64 {
+    BACKWARD_READAHEAD_SECONDS * i64::from(sample_rate)
+}
+
 struct WindowRead<'a, D> {
     source: &'a AudioStreamKey,
     sample_rate: u32,
     open: &'a OpenAudio<D>,
     cancel: &'a CancelToken,
     number: u64,
-}
-
-impl<D> WindowRead<'_, D> {
-    fn backward_readahead(&self) -> i64 {
-        BACKWARD_READAHEAD_SECONDS * i64::from(self.sample_rate)
-    }
 }
 
 impl<D: WindowedAudioDecoder> StreamAudio<D> {
@@ -270,7 +312,9 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
         decoder.last_used = read.number;
 
         let seek_start = if backward {
-            start.saturating_sub(read.backward_readahead()).max(0)
+            start
+                .saturating_sub(backward_readahead(read.sample_rate))
+                .max(0)
         } else {
             start
         };
@@ -331,7 +375,7 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
                 decoder.filling = Filling::GrownByLaterReads(window.id);
             }
             while !window.holds(end) {
-                alpha2_host_media::request_watch::beat_request();
+                beat_request();
                 match decoder
                     .decoder
                     .decode_next(read.cancel)
@@ -348,6 +392,161 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
         }
         Ok(())
     }
+
+    fn ensure_windows(
+        &mut self,
+        read: &mut WindowRead<'_, D>,
+        spans: &[(i64, i64)],
+        budget: u64,
+    ) -> Result<(), AudioWindowError> {
+        let mut left = std::mem::take(&mut self.windows);
+        let mut kept = spans
+            .iter()
+            .map(|&(start, _)| {
+                left.iter()
+                    .position(|window| window.continues_at(start))
+                    .map(|index| left.swap_remove(index))
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
+        for window in &left {
+            self.release(window.id);
+        }
+        let reads_ahead = spans.len() <= JUMPING_DECODERS_PER_STREAM;
+        let mut left_at = left
+            .into_iter()
+            .map(|window| window.last_start)
+            .collect::<Vec<_>>();
+        for &(start, end) in spans {
+            read.number += 1;
+            let grown = kept.next().flatten();
+            let continues = grown.is_some();
+            let (mut window, backward) = if let Some(window) = grown {
+                let backward = start < window.last_start;
+                (window, backward)
+            } else {
+                let backward = left_at.pop().is_some_and(|last| {
+                    reads_ahead
+                        && start < last
+                        && last - start <= backward_readahead(read.sample_rate)
+                });
+                let window = self.jump(read, start, backward)?;
+                (window, backward)
+            };
+            window.last_start = start;
+            let held = window_bytes(&self.windows)
+                .saturating_add(window_bytes(kept.as_slice().iter().flatten()));
+            let limit = budget.saturating_sub(held);
+            self.fill(read, &mut window, end, continues, limit)?;
+            let next_reads_want_what_lies_before = backward;
+            if !next_reads_want_what_lies_before {
+                trim_audio_window(&mut window.samples, start);
+                window.covered_start = start;
+            }
+            self.windows.push(window);
+        }
+        Ok(())
+    }
+}
+
+struct StreamRead<'a, D> {
+    stream: &'a mut StreamAudio<D>,
+    read: WindowRead<'a, D>,
+    spans: Vec<(i64, i64)>,
+    most_bytes: u64,
+    outcome: Result<(), AudioWindowError>,
+}
+
+impl<D: WindowedAudioDecoder> StreamRead<'_, D> {
+    fn run(&mut self, budget: u64) {
+        let mut stream = std::mem::take(self.stream);
+        self.outcome = stream.ensure_windows(&mut self.read, &self.spans, budget);
+        let no_decoder_failed = matches!(
+            self.outcome,
+            Ok(()) | Err(AudioWindowError::ResourceLimit(_))
+        );
+        if self.outcome.is_err() {
+            stream.drop_windows();
+        }
+        if no_decoder_failed {
+            *self.stream = stream;
+        }
+    }
+}
+
+fn most_bytes<D>(reads: &[StreamRead<'_, D>]) -> u64 {
+    reads
+        .iter()
+        .fold(0_u64, |bytes, read| bytes.saturating_add(read.most_bytes))
+}
+
+fn read_in_turn<D: WindowedAudioDecoder>(
+    reads: Vec<StreamRead<'_, D>>,
+    budget: u64,
+) -> Result<(), AudioWindowError> {
+    let mut held = reads.iter().fold(0_u64, |bytes, read| {
+        bytes.saturating_add(window_bytes(&read.stream.windows))
+    });
+    for mut read in reads {
+        let others = held.saturating_sub(window_bytes(&read.stream.windows));
+        read.run(budget.saturating_sub(others));
+        read.outcome?;
+        held = others.saturating_add(window_bytes(&read.stream.windows));
+    }
+    Ok(())
+}
+
+fn read_at_once<D: WindowedAudioDecoder>(
+    mut reads: Vec<StreamRead<'_, D>>,
+    budget: u64,
+    threads: usize,
+) -> Result<(), AudioWindowError> {
+    let all = most_bytes(&reads);
+    let queue = Mutex::new(reads.iter_mut());
+    let work = || {
+        loop {
+            let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let Some(read) = next else { break };
+            let others = all.saturating_sub(read.most_bytes);
+            read.run(budget.saturating_sub(others));
+        }
+    };
+    let steps = Arc::new(AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        let (running, ended) = channel::<()>();
+        let helpers = (1..threads)
+            .map_while(|_| {
+                let (running, steps) = (running.clone(), Arc::clone(&steps));
+                let work = &work;
+                Builder::new()
+                    .name("alpha2-audio-jump".into())
+                    .spawn_scoped(scope, move || {
+                        let _running = running;
+                        let _watch = watch_request(move || {
+                            steps.fetch_add(1, Ordering::Relaxed);
+                        });
+                        work();
+                    })
+                    .ok()
+            })
+            .collect::<Vec<_>>();
+        drop(running);
+        work();
+        let mut seen = 0;
+        while ended.recv_timeout(LOOK_FOR_PROGRESS) == Err(RecvTimeoutError::Timeout) {
+            let reached = steps.load(Ordering::Relaxed);
+            if reached != seen {
+                seen = reached;
+                beat_request();
+            }
+        }
+        for helper in helpers {
+            if let Err(panic) = helper.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    });
+    reads.into_iter().try_for_each(|read| read.outcome)
 }
 
 fn seek_to<D: WindowedAudioDecoder>(
@@ -355,7 +554,7 @@ fn seek_to<D: WindowedAudioDecoder>(
     read: &WindowRead<'_, D>,
     start: i64,
 ) -> Result<Option<AudioBlock>, AudioWindowError> {
-    alpha2_host_media::request_watch::beat_request();
+    beat_request();
     let request = DecodeRequest {
         source: read.source.0.clone(),
         time: MediaTime::from_ticks(samples_to_ticks_ceil(start, read.sample_rate)),
@@ -383,7 +582,7 @@ pub struct WindowedAudioSources<D> {
     /// The rate the mix reads at.
     pub sample_rate: u32,
     open: OpenAudio<D>,
-    streams: HashMap<AudioStreamKey, StreamAudio<D>>,
+    streams: BTreeMap<AudioStreamKey, StreamAudio<D>>,
     reads: u64,
     /// A block that needs more than a scaled budget still gets up to the unscaled one
     /// ([`ByteBudget::holding`]).
@@ -402,7 +601,7 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         Self {
             sample_rate,
             open,
-            streams: HashMap::new(),
+            streams: BTreeMap::new(),
             reads: 0,
             byte_budget: byte_budget.into(),
             retained_bytes: 0,
@@ -411,16 +610,18 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
     }
 
     /// Decodes what `needs` reads, plus the interpolation margin, and drops unneeded windows.
+    /// Streams that have to seek decode at the same time where the budget holds the most they need.
     ///
     /// # Errors
     /// Fails with `RESOURCE_LIMIT` when the windows cannot fit the budget, and with the
-    /// decoder's error or a cancellation otherwise.
+    /// decoder's error or a cancellation otherwise; of several failing streams, the first by
+    /// [`AudioStreamKey`] gives the error.
     pub fn prepare(
         &mut self,
         needs: &[alpha2_engine::AudioNeed],
         cancel: &CancelToken,
     ) -> Result<(), AudioWindowError> {
-        let mut ranges = HashMap::<AudioStreamKey, Vec<(i64, i64)>>::new();
+        let mut ranges = BTreeMap::<AudioStreamKey, Vec<(i64, i64)>>::new();
         for need in needs {
             let start = ticks_to_samples(need.source_range.start().ticks(), self.sample_rate)
                 .saturating_sub(AUDIO_INTERPOLATION_MARGIN)
@@ -439,12 +640,7 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         let least = ranges.iter().fold(0_u64, |bytes, (source, spans)| {
             let channels = self.streams.get(source).map_or(1, |stream| stream.channels);
             spans.iter().fold(bytes, |bytes, &(start, end)| {
-                bytes.saturating_add(
-                    u64::try_from(end.saturating_sub(start))
-                        .unwrap_or(u64::MAX)
-                        .saturating_mul(u64::try_from(channels).unwrap_or(u64::MAX))
-                        .saturating_mul(4),
-                )
+                bytes.saturating_add(sample_bytes(end.saturating_sub(start), channels))
             })
         });
         let budget = self.byte_budget.holding(least);
@@ -458,9 +654,7 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
                 stream.drop_windows();
             }
         }
-        for (source, spans) in ranges {
-            self.ensure_windows(&source, &merge_sample_ranges(spans), budget, cancel)?;
-        }
+        self.read_streams(ranges, budget, cancel)?;
         self.close_idle_decoders();
         self.retained_bytes = self.window_bytes();
         if self.retained_bytes > budget {
@@ -472,35 +666,23 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         Ok(())
     }
 
-    fn ensure_windows(
+    fn read_streams(
         &mut self,
-        source: &AudioStreamKey,
-        spans: &[(i64, i64)],
+        mut ranges: BTreeMap<AudioStreamKey, Vec<(i64, i64)>>,
         budget: u64,
         cancel: &CancelToken,
     ) -> Result<(), AudioWindowError> {
-        let mut stream = self.streams.remove(source).unwrap_or_default();
-        let mut left = std::mem::take(&mut stream.windows);
-        let mut kept = spans
-            .iter()
-            .map(|&(start, _)| {
-                left.iter()
-                    .position(|window| window.continues_at(start))
-                    .map(|index| left.swap_remove(index))
-            })
-            .collect::<Vec<_>>()
-            .into_iter();
-        for window in &left {
-            stream.release(window.id);
+        for source in ranges.keys() {
+            if !self.streams.contains_key(source) {
+                self.streams.insert(source.clone(), StreamAudio::default());
+            }
         }
-        let reads_ahead = spans.len() <= JUMPING_DECODERS_PER_STREAM;
-        let mut left_at = left
-            .into_iter()
-            .map(|window| window.last_start)
-            .collect::<Vec<_>>();
-        let others = self.window_bytes();
-        for &(start, end) in spans {
-            self.reads += 1;
+        let mut reads = Vec::with_capacity(ranges.len());
+        let mut seeking = 0_usize;
+        for (source, stream) in &mut self.streams {
+            let Some(spans) = ranges.remove(source).map(merge_sample_ranges) else {
+                continue;
+            };
             let read = WindowRead {
                 source,
                 sample_rate: self.sample_rate,
@@ -508,33 +690,24 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
                 cancel,
                 number: self.reads,
             };
-            let grown = kept.next().flatten();
-            let continues = grown.is_some();
-            let (mut window, backward) = if let Some(window) = grown {
-                let backward = start < window.last_start;
-                (window, backward)
-            } else {
-                let backward = left_at.pop().is_some_and(|last| {
-                    reads_ahead && start < last && last - start <= read.backward_readahead()
-                });
-                let window = stream.jump(&read, start, backward)?;
-                (window, backward)
-            };
-            window.last_start = start;
-            let held = others
-                .saturating_add(window_bytes(&stream.windows))
-                .saturating_add(window_bytes(kept.as_slice().iter().flatten()));
-            let limit = budget.saturating_sub(held);
-            stream.fill(&read, &mut window, end, continues, limit)?;
-            // Reading backward, what lies before this read is what the next reads want.
-            if !backward {
-                trim_audio_window(&mut window.samples, start);
-                window.covered_start = start;
-            }
-            stream.windows.push(window);
+            self.reads += spans.len() as u64;
+            seeking += usize::from(stream.has_to_seek(&spans));
+            reads.push(StreamRead {
+                most_bytes: stream.most_bytes_reading(&spans, self.sample_rate),
+                stream,
+                read,
+                spans,
+                outcome: Ok(()),
+            });
         }
-        self.streams.insert(source.clone(), stream);
-        Ok(())
+        if seeking > 1 {
+            let threads = seeking.min(streams_decoding_at_once());
+            let no_read_can_exceed_its_share = most_bytes(&reads) <= budget;
+            if threads > 1 && no_read_can_exceed_its_share {
+                return read_at_once(reads, budget, threads);
+            }
+        }
+        read_in_turn(reads, budget)
     }
 
     fn close_idle_decoders(&mut self) {
@@ -581,7 +754,7 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         Self {
             sample_rate: self.sample_rate,
             open: Arc::clone(&self.open),
-            streams: HashMap::new(),
+            streams: BTreeMap::new(),
             reads: 0,
             byte_budget: self.byte_budget,
             retained_bytes: 0,
@@ -664,6 +837,23 @@ pub fn audio_block_frames(block: &AudioBlock) -> i64 {
         .first()
         .and_then(|channel| i64::try_from(channel.len()).ok())
         .unwrap_or(0)
+}
+
+fn sample_bytes(frames: i64, channels: usize) -> u64 {
+    u64::try_from(frames)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(u64::try_from(channels).unwrap_or(u64::MAX))
+        .saturating_mul(4)
+}
+
+fn streams_decoding_at_once() -> usize {
+    #[cfg(test)]
+    if let Some(streams) = tests::STREAMS_AT_ONCE.get() {
+        return streams;
+    }
+    std::thread::available_parallelism()
+        .map_or(1, NonZeroUsize::get)
+        .min(MOST_STREAMS_DECODING_AT_ONCE)
 }
 
 fn window_bytes<'a>(windows: impl IntoIterator<Item = &'a SourceWindow>) -> u64 {
