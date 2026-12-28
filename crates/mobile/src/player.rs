@@ -1035,6 +1035,7 @@ impl Showing {
             &self.fonts,
         );
         let providers = ProviderMedia::new(
+            std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
             &self.snapshot,
             files,
             (self.project.settings.width, self.project.settings.height),

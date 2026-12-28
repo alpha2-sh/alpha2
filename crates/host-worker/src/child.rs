@@ -6,7 +6,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use alpha2_os::{KillOnCloseJob, SharedRegion};
+use alpha2_os::{KillOnCloseJob, SharedRegion, WorkerRegion};
 
 use super::frame::{Frame, WireError, read_frame, skip_to_magic, write_frame};
 
@@ -37,6 +37,48 @@ pub struct WorkerKind {
     /// The tag of the empty frame that asks the worker to end.
     pub shutdown: u8,
 }
+
+/// Shared memory a host hands to a worker.
+#[expect(
+    clippy::len_without_is_empty,
+    reason = "a region is never made without bytes"
+)]
+pub trait HandedRegion {
+    /// Its length in bytes.
+    fn len(&self) -> usize;
+    /// The descriptor the worker maps.
+    #[cfg(unix)]
+    fn descriptor(&self) -> std::os::fd::BorrowedFd<'_>;
+    /// The value of a handle duplicated into `process`.
+    ///
+    /// # Errors
+    /// When the handle cannot be duplicated.
+    #[cfg(windows)]
+    fn share_with(&self, process: &Child) -> std::io::Result<u64>;
+}
+
+macro_rules! handed_region {
+    ($region:ty) => {
+        impl HandedRegion for $region {
+            fn len(&self) -> usize {
+                Self::len(self)
+            }
+
+            #[cfg(unix)]
+            fn descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
+                Self::descriptor(self)
+            }
+
+            #[cfg(windows)]
+            fn share_with(&self, process: &Child) -> std::io::Result<u64> {
+                Self::share_with(self, process)
+            }
+        }
+    };
+}
+
+handed_region!(SharedRegion);
+handed_region!(WorkerRegion);
 
 /// Why the host killed a worker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +327,7 @@ fn write_message(
     input: &mut WorkerInput,
     tag: u8,
     parts: &[&[u8]],
-    region: Option<&SharedRegion>,
+    region: Option<&dyn HandedRegion>,
 ) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Some(region) = region {
@@ -497,7 +539,7 @@ impl LiveWorker {
         &mut self,
         tag: u8,
         parts: &[&[u8]],
-        region: Option<&SharedRegion>,
+        region: Option<&dyn HandedRegion>,
     ) -> Result<(), WireError> {
         match &mut self.input {
             Some(input) => write_message(input, tag, parts, region)
@@ -528,7 +570,7 @@ impl LiveWorker {
     ///
     /// # Errors
     /// When the handle cannot be duplicated (Windows).
-    pub fn region_payload(&self, region: &SharedRegion) -> std::io::Result<Vec<u8>> {
+    pub fn region_payload(&self, region: &dyn HandedRegion) -> std::io::Result<Vec<u8>> {
         let length = u64::try_from(region.len())
             .unwrap_or(u64::MAX)
             .to_le_bytes();

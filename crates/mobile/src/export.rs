@@ -569,6 +569,7 @@ fn attempt(
 
     let preference = crate::session::decode_preference(job.config.video_decode);
     let providers = Arc::new(ProviderMedia::new(
+        std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
         &snapshot,
         provider_files(job),
         (size.width, size.height),

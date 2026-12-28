@@ -11,6 +11,7 @@ use alpha2_model::Project;
 use alpha2_render::{EffectId, Lut3dData};
 
 use super::Host;
+use crate::fonts::FontError;
 
 /// Why registering a runtime effect the request defined failed, when it did.
 pub struct RuntimeEffect {
@@ -42,19 +43,22 @@ impl Host {
         let alpha2_layout::FontFiles {
             faces,
             bytes: fonts,
-        } = alpha2_layout::fonts_from_files(paths).map_err(|error| match error {
-            alpha2_layout::FontFileError::Read { path, error } => {
+        } = crate::fonts::admitted_fonts(paths).map_err(|error| match error {
+            FontError::Reader(error) => error,
+            FontError::File(alpha2_layout::FontFileError::Read { path, error }) => {
                 HostPipelineError::missing_input(format!("font {}: {error}", path.display()))
             }
-            alpha2_layout::FontFileError::Invalid { path, error, .. } => HostPipelineError::coded(
-                "INVALID_INPUT",
-                format!(
-                    "font {}: {}",
-                    path.display(),
-                    alpha2_engine::TextError::Raster(error)
-                ),
-            ),
-            error => HostPipelineError::coded("INVALID_INPUT", error.to_string()),
+            FontError::File(alpha2_layout::FontFileError::Invalid { path, error, .. }) => {
+                HostPipelineError::coded(
+                    "INVALID_INPUT",
+                    format!(
+                        "font {}: {}",
+                        path.display(),
+                        alpha2_engine::TextError::Raster(error)
+                    ),
+                )
+            }
+            FontError::File(error) => HostPipelineError::coded("INVALID_INPUT", error.to_string()),
         })?;
         let mut texts = TextTextures::new();
         for face in faces {

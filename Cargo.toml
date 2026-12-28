@@ -29,6 +29,7 @@ members = [
     "crates/host-media",
     "crates/host-plugins",
     "crates/host-protocol",
+    "crates/host-readers",
     "crates/host-pipeline",
     "crates/host-worker",
     "crates/mobile",
@@ -81,6 +82,7 @@ default-members = [
     "crates/host-media",
     "crates/host-plugins",
     "crates/host-protocol",
+    "crates/host-readers",
     "crates/host-pipeline",
     "crates/host-worker",
     "crates/mobile",
@@ -149,6 +151,7 @@ alpha2-host-media = { version = "=0.14.0", path = "crates/host-media", default-f
 alpha2-host-plugins = { version = "=0.14.0", path = "crates/host-plugins", default-features = false }
 alpha2-host-protocol = { version = "=0.14.0", path = "crates/host-protocol", default-features = false }
 alpha2-host-pipeline = { version = "=0.14.0", path = "crates/host-pipeline", default-features = false }
+alpha2-host-readers = { version = "=0.14.0", path = "crates/host-readers" }
 alpha2-host-worker = { version = "=0.14.0", path = "crates/host-worker" }
 alpha2-mobile = { version = "=0.14.0", path = "crates/mobile" }
 alpha2-android-media = { version = "=0.14.0", path = "crates/android-media" }

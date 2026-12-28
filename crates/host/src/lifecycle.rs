@@ -272,6 +272,7 @@ pub(crate) enum DrainReason {
     InputClosed,
     /// A request panicked; shared state may be as the unwind left it.
     Defect,
+    Replaced,
 }
 
 impl DrainReason {
@@ -287,6 +288,7 @@ impl DrainReason {
             Self::Terminating => "terminating",
             Self::InputClosed => "input-closed",
             Self::Defect => "defect",
+            Self::Replaced => "replaced",
         }
     }
 

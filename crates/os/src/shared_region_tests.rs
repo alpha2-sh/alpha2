@@ -234,10 +234,12 @@ fn copied(region: &WorkerRegion, offset: usize, len: usize) -> std::io::Result<V
     let mut bytes = vec![std::mem::MaybeUninit::new(0xFF); len];
     region.copy_out(offset, &mut bytes)?;
     // SAFETY: every element was made with a value.
-    Ok(bytes
+    let bytes = bytes
         .iter()
         .map(|byte| unsafe { byte.assume_init() })
-        .collect())
+        .collect::<Vec<_>>();
+    assert_eq!(*region.read(offset, len)?, *bytes);
+    Ok(bytes)
 }
 
 #[test]

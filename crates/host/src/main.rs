@@ -34,6 +34,7 @@ mod evidence;
 mod export_decode;
 mod extract_request;
 mod failure;
+mod fonts;
 mod frame_output;
 mod frames;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
@@ -58,6 +59,7 @@ mod plugin_policy;
 mod process_request;
 mod protocol;
 mod providers;
+mod reader_policy;
 mod recovery;
 mod registrations;
 mod remote_media;
@@ -285,11 +287,14 @@ fn exit_unflushed(code: u8) -> ! {
 
 /// Never returns under a hidden subcommand this host starts its own workers with.
 fn run_as_worker() {
-    if env::args_os()
-        .nth(1)
-        .is_some_and(|command| command == crate::plugin_policy::PLUGIN_WORKER)
-    {
+    let Some(command) = env::args_os().nth(1) else {
+        return;
+    };
+    if command == crate::plugin_policy::PLUGIN_WORKER {
         alpha2_host_plugins::worker::main();
+    }
+    if command == crate::reader_policy::SOURCE_READER {
+        alpha2_host_readers::main();
     }
 }
 
@@ -301,6 +306,14 @@ fn run(host: &mut Option<Host>) -> Result<(), HostError> {
     let mut arguments = decoder_policy(utf8_arguments(env::args_os().skip(1))?);
     crate::media_policy::take_flags(&mut arguments)
         .map_err(|error| HostError::invalid_input(format!("{error}\n{}", usage())))?;
+    crate::reader_policy::take_flags(&mut arguments)
+        .map_err(|error| HostError::invalid_input(format!("{error}\n{}", usage())))?;
+    let result = run_command(arguments, host);
+    crate::reader_policy::shutdown();
+    result
+}
+
+fn run_command(arguments: Vec<String>, host: &mut Option<Host>) -> Result<(), HostError> {
     let mut args = arguments.into_iter();
     match args.next().as_deref() {
         Some("serve") => {
@@ -1572,6 +1585,7 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
     serving.extract = options.extract;
     let served = serve_requests(&mut serving, &requests, &out, &unusable_reason);
     serving.shutdown_plugin_workers();
+    crate::reader_policy::shutdown();
     exit_if_retired(&served);
     let _ = serving.release_replaced();
     // Released by `main` once the outcome is out.
@@ -2630,6 +2644,7 @@ fn answer(
     let reason = unusable(device)
         .or_else(|| termination::requested().map(|_| DrainReason::Terminating))
         .or_else(|| lifecycle.defect().then_some(DrainReason::Defect))
+        .or_else(|| crate::reader_policy::is_replaced().then_some(DrainReason::Replaced))
         .or(over_limit);
     if let Some(reason) = reason {
         lifecycle.drain(reason, out)?;

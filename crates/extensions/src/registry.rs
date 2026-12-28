@@ -14,6 +14,58 @@ use crate::api::{
 };
 use crate::budget::FrameShare;
 
+/// What a host opens a project's provider source from.
+pub struct OpenSource<'a> {
+    /// The source as the project names it.
+    pub source: &'a ProviderSource,
+    /// Its own bytes; `None` for an image sequence and for LaTeX.
+    pub bytes: Option<Arc<[u8]>>,
+    /// Supplies what it needs besides them.
+    pub resolver: SharedResolver,
+    /// What it may keep of the frames it decoded.
+    pub share: &'a FrameShare,
+    /// The one size every frame is asked at, when the host knows it: an opener need not keep the
+    /// file of a still picture then.
+    pub fit: Option<(u32, u32)>,
+}
+
+/// Opens provider sources for a host: the [`Registry`] in the calling thread, or a host's own that
+/// opens some of them elsewhere.
+pub trait SourceOpener: Send + Sync {
+    /// As [`Registry::supports`].
+    fn supports(&self, source: &ProviderSource) -> bool;
+
+    /// What `bytes` are, or `None` when nothing reads them.
+    fn probe(&self, bytes: &Arc<[u8]>) -> Option<Result<ProbeReport, ExtensionError>>;
+
+    /// Opens a source.
+    ///
+    /// # Errors
+    /// As [`Registry::open`], and [`ExtensionError::Reader`] from an opener that uses a process.
+    fn open(&self, open: OpenSource<'_>) -> Result<Box<dyn VisualSource>, ExtensionError>;
+
+    /// Whether each call for `source` ends by itself within a limit, so that a watchdog need not
+    /// watch it.
+    fn limits_its_calls(&self, _source: &ProviderSource) -> bool {
+        false
+    }
+}
+
+impl SourceOpener for Registry {
+    fn supports(&self, source: &ProviderSource) -> bool {
+        self.supports(source)
+    }
+
+    fn probe(&self, bytes: &Arc<[u8]>) -> Option<Result<ProbeReport, ExtensionError>> {
+        self.probe(bytes)
+            .map(|found| found.map(|(_, report)| report))
+    }
+
+    fn open(&self, open: OpenSource<'_>) -> Result<Box<dyn VisualSource>, ExtensionError> {
+        self.open_within(open.source, open.bytes, open.resolver, open.share)
+    }
+}
+
 /// The providers a host's build includes, highest priority first.
 #[derive(Default)]
 pub struct Registry {
@@ -35,6 +87,19 @@ impl Registry {
         registry.register(Box::new(crate::AnimatedImageProvider));
         #[cfg(feature = "lottie")]
         registry.register(Box::new(crate::LottieProvider));
+        #[cfg(feature = "exr")]
+        registry.register(Box::new(crate::ExrProvider));
+        registry
+    }
+
+    /// Those of [`Self::with_defaults`] that decode pixels and draw nothing: animated images and
+    /// OpenEXR. They know their files by a signature that no SVG, PDF or Lottie file starts with.
+    #[must_use]
+    pub fn rasters() -> Self {
+        #[allow(unused_mut)]
+        let mut registry = Self::default();
+        #[cfg(feature = "animated-image")]
+        registry.register(Box::new(crate::AnimatedImageProvider));
         #[cfg(feature = "exr")]
         registry.register(Box::new(crate::ExrProvider));
         registry
