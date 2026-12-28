@@ -521,7 +521,8 @@ fn cue_text(text: &str) -> Option<String> {
     (!text.trim().is_empty() && text.len() <= MAX_TEXT_CONTENT_BYTES).then_some(text)
 }
 
-/// Decodes WebVTT's named and numeric character references; unknown ones stay as written.
+/// Decodes the character references of WebVTT text: the names of HTML 4 and `apos`, and numbers.
+/// Unknown names stay as written.
 ///
 /// A reference is letters, digits, `#` and `+` closed by `;`, so each `&` looks only that
 /// far and the text is read in linear time.
@@ -552,20 +553,20 @@ fn decode_references(text: &str) -> String {
 
 /// The character a reference's name, between `&` and `;`, stands for.
 fn reference(name: &str) -> Option<char> {
-    match name {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "nbsp" => Some('\u{a0}'),
-        "lrm" => Some('\u{200e}'),
-        "rlm" => Some('\u{200f}'),
-        _ => name
-            .strip_prefix("#x")
-            .or_else(|| name.strip_prefix("#X"))
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-            .or_else(|| name.strip_prefix('#').and_then(|dec| dec.parse().ok()))
-            .and_then(char::from_u32),
-    }
+    let Some(number) = name.strip_prefix('#') else {
+        return crate::character_references::named(name);
+    };
+    let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16),
+        None => (number, 10),
+    };
+    let digits = digits.strip_prefix('+').unwrap_or(digits);
+    let is_number = !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(radix));
+    is_number.then(|| {
+        crate::character_references::numbered(
+            u32::from_str_radix(digits, radix).unwrap_or(u32::MAX),
+        )
+    })
 }
 
 /// A cue's text and what its markup says: its speaker, its runs when any carries a class or a
@@ -813,7 +814,7 @@ fn vtt_markup(body: &str, range: TimeRange) -> Marked {
         let given = match name {
             "v" => {
                 if speaker.is_none() && !annotation.is_empty() {
-                    speaker = Some(annotation.to_owned());
+                    speaker = Some(decode_references(annotation));
                 } else if !annotation.is_empty() {
                     runs.notes.extra_voices += 1;
                 }
