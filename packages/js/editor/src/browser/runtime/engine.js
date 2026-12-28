@@ -37,7 +37,7 @@ export class Engine {
   #pending = null;
   #loop = null;
   #lastFrameAt = 0;
-  #lastDiagnosticsAt = 0;
+  #lastDiagnosticsAt = -Infinity;
   #fps = [];
   #effectResources = new Map();
   #effects = new Set();
