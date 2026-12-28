@@ -6,13 +6,15 @@
 use crate::SampleContext;
 use crate::animation::{sample_paint, sample_path, sample_point, sample_scalar, sample_vec2};
 use alpha2_geometry::kurbo::{Point, Vec2};
-use alpha2_geometry::{EvaluatedGeometry, EvaluatedItem, EvaluatedTransform};
+use alpha2_geometry::{
+    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedTransform, VectorScene, build_scene,
+};
 use alpha2_model::{
     Animated, AnimatedPoint, EllipseGeometry, PathGeometry, PolystarGeometry, RectangleGeometry,
     ShapeGeometry, ShapeItem, ShapeTransform,
 };
 use alpha2_time::MediaTime;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A content tree with its static parts evaluated once.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +22,39 @@ pub struct ShapesPlan {
     items: Vec<Planned>,
     /// The whole tree, when nothing in it animates.
     fixed: Option<Arc<[EvaluatedItem]>>,
+    scenes: KeptScenes,
+}
+
+#[derive(Clone, Debug, Default)]
+struct KeptScenes(Arc<Mutex<Vec<KeptScene>>>);
+
+type KeptScene = (CanvasSize, Arc<VectorScene>);
+
+impl PartialEq for KeptScenes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl KeptScenes {
+    const SIZES: usize = 2;
+
+    fn get_or_build(
+        &self,
+        size: CanvasSize,
+        build: impl FnOnce() -> VectorScene,
+    ) -> Arc<VectorScene> {
+        let mut scenes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = scenes.iter().position(|(held, _)| *held == size);
+        let kept = match found {
+            Some(at) => scenes.remove(at),
+            None => (size, Arc::new(build())),
+        };
+        let scene = Arc::clone(&kept.1);
+        scenes.insert(0, kept);
+        scenes.truncate(Self::SIZES);
+        scene
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +75,11 @@ impl ShapesPlan {
     pub fn new(items: &[ShapeItem]) -> Self {
         let items: Vec<Planned> = items.iter().map(plan).collect();
         let fixed = all_fixed(&items);
-        Self { items, fixed }
+        Self {
+            items,
+            fixed,
+            scenes: KeptScenes::default(),
+        }
     }
 
     /// The tree at `time`. `aspect` (width per unit height) shapes motion along spatial curves.
@@ -50,6 +89,17 @@ impl ShapesPlan {
             return Arc::clone(fixed);
         }
         evaluate_planned(&self.items, time, aspect)
+    }
+
+    /// The scene the tree draws at `time` on a canvas of `size`. A tree that does not animate keeps
+    /// it for the last two sizes.
+    #[must_use]
+    pub fn scene(&self, time: MediaTime, size: CanvasSize) -> Arc<VectorScene> {
+        if let Some(fixed) = &self.fixed {
+            return self.scenes.get_or_build(size, || build_scene(fixed, size));
+        }
+        let aspect = f64::from(size.width) / f64::from(size.height);
+        Arc::new(build_scene(&self.evaluate(time, aspect), size))
     }
 
     /// Whether anything in the tree animates.

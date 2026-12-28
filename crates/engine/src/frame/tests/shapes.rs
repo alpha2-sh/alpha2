@@ -115,6 +115,34 @@ fn a_shapes_clip_animates_in_its_source_time() {
 }
 
 #[test]
+fn a_static_shape_is_built_once() {
+    let project = project(
+        &format!(
+            r#", {{ "id": "still", "kind": "generated", "generator": {} }}"#,
+            moving_square().replace(
+                &keyed(
+                    r#"{ "x": 0.25, "y": 0.5 }"#,
+                    r#"{ "x": 0.75, "y": 0.5 }"#,
+                    120_000
+                ),
+                &constant(r#"{ "x": 0.5, "y": 0.5 }"#),
+            )
+        ),
+        "",
+        &clip("still", ""),
+    );
+    let scene = |time| {
+        let frame = project.evaluate(MediaTime(time)).expect("evaluates");
+        let clip = &frame.visual[0];
+        clip.plan
+            .and_then(alpha2_eval::GeneratorPlan::shapes)
+            .expect("shapes")
+            .scene(clip.source_time, alpha2_geometry::CanvasSize::new(W, H))
+    };
+    assert!(Arc::ptr_eq(&scene(60_000), &scene(120_000)));
+}
+
+#[test]
 fn a_generator_node_runs_in_composition_time_and_a_media_node_from_its_start() {
     let _lock = gpu_test_lock();
     let renderer = renderer();

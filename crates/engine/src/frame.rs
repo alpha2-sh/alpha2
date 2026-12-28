@@ -1754,12 +1754,10 @@ fn shifted_clip_picture<'a>(
 /// A shapes generator's picture at picture time `time`, drawn as a vector scene at graph size.
 fn shapes_node(graph: &mut RenderGraph<'_>, plan: &ShapesPlan, time: MediaTime) -> RenderNodeId {
     let size = graph.size();
-    let canvas = alpha2_geometry::CanvasSize::new(size.width, size.height);
-    let aspect = f64::from(size.width) / f64::from(size.height);
-    let items = plan.evaluate(time, aspect);
-    graph.add_vector(std::sync::Arc::new(alpha2_geometry::build_scene(
-        &items, canvas,
-    )))
+    graph.add_vector(plan.scene(
+        time,
+        alpha2_geometry::CanvasSize::new(size.width, size.height),
+    ))
 }
 
 /// A fill is timeless, so its node has the same cache key in every frame.

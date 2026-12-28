@@ -1,5 +1,5 @@
 use crate::{ShapesPlan, sample_paint, sample_path, sample_point};
-use alpha2_geometry::EvaluatedItem;
+use alpha2_geometry::{CanvasSize, EvaluatedItem, build_scene};
 use alpha2_model::{
     Animated, AnimatedPoint, Interpolation, Keyframe, Paint, Path, PathVertex, PointKeyframe, Rgba,
     ShapeItem, Subpath, Vec2,
@@ -29,6 +29,38 @@ fn a_tree_without_keyframes_is_one_shared_value_at_every_time() {
     let first = plan.evaluate(MediaTime::ZERO, 16.0 / 9.0);
     let later = plan.evaluate(MediaTime(5_000), 1.0);
     assert!(Arc::ptr_eq(&first, &later));
+}
+
+#[test]
+fn a_tree_without_keyframes_keeps_its_scene_for_two_sizes() {
+    let plan = ShapesPlan::new(&items(&format!("[{STATIC_GROUP}]")));
+    let [wide, tall, square] = [(1920, 1080), (1080, 1920), (64, 64)]
+        .map(|(width, height)| CanvasSize::new(width, height));
+    let first = plan.scene(MediaTime::ZERO, wide);
+    let fixed = plan.evaluate(MediaTime::ZERO, 1.0);
+    assert_eq!(*first, build_scene(&fixed, wide));
+    let other = plan.scene(MediaTime::ZERO, tall);
+    assert_ne!(*first, *other);
+    assert!(Arc::ptr_eq(
+        &first,
+        &plan.clone().scene(MediaTime(5_000), wide)
+    ));
+    assert!(Arc::ptr_eq(&other, &plan.scene(MediaTime(5_000), tall)));
+    assert_ne!(*first, *plan.scene(MediaTime::ZERO, square));
+    assert!(!Arc::ptr_eq(&first, &plan.scene(MediaTime::ZERO, wide)));
+    assert_eq!(plan, ShapesPlan::new(&items(&format!("[{STATIC_GROUP}]"))));
+}
+
+#[test]
+fn an_animated_tree_draws_each_time_anew() {
+    const FILL: &str = r#"{"type":"fill","paint":{"mode":"constant","value":{
+        "type":"solid","color":{"red":1,"green":1,"blue":1,"alpha":1}}}}"#;
+    let plan = ShapesPlan::new(&items(&format!("[{MOVING_ELLIPSE},{FILL}]")));
+    let size = CanvasSize::new(640, 360);
+    assert_ne!(
+        *plan.scene(MediaTime::ZERO, size),
+        *plan.scene(MediaTime(500), size)
+    );
 }
 
 #[test]
