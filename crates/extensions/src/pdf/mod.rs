@@ -2,6 +2,7 @@
 
 pub(crate) mod arithmetic;
 mod content;
+mod font_tables;
 mod glyphs;
 mod jbig2;
 mod load;

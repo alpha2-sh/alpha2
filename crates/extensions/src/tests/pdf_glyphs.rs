@@ -4,14 +4,16 @@ use std::sync::Arc;
 use alpha2_model::{ProviderSource, Rgba};
 
 use super::hostile::{
-    glyf_composed_of, glyf_header, pdf_font_descriptor, pdf_one_page, pdf_repeated_charstring,
-    pdf_truetype_font, pdf_type1_font, sfnt_font,
+    glyf_composed_of, glyf_header, pdf_font_descriptor, pdf_font_with_metrics, pdf_one_page,
+    pdf_repeated_charstring, pdf_shared_font_streams, pdf_truetype_font, pdf_type1_font, sfnt_font,
 };
 use crate::{ExtensionError, NoResources, Registry};
 
 const STEPS: &str = "steps to outline";
 const OUTLINES: &str = "the outlines of the page's glyphs take more than";
 const MARKUP: &str = "bytes of paths, stroked glyphs, and dashes";
+
+const DECODED: &str = "streams decode to more than";
 
 const FONT: &str = "<< /Font << /F 5 0 R >> >>";
 
@@ -215,6 +217,27 @@ fn a_type_1_charstring_counts_with_the_subroutines_it_calls() {
 fn every_charstring_of_a_type_1_name_counts() {
     opened(pdf_repeated_charstring(3)).expect("one glyph");
     refused_saying(pdf_repeated_charstring(100_000), STEPS);
+}
+
+#[test]
+fn a_character_map_counts_for_each_font_that_names_it() {
+    const LENGTH: usize = 64 << 10;
+    opened(pdf_shared_font_streams(20, 0, LENGTH)).expect("twenty fonts");
+    refused_saying(pdf_shared_font_streams(1100, 0, LENGTH), DECODED);
+}
+
+#[test]
+fn glyph_metrics_count_for_every_glyph_they_cover() {
+    for metrics in [
+        "/W [0 65535 5]",
+        "/W [0 [5 5 5] 9 20 7]",
+        "/W2 [0 65535 5 5 5]",
+    ] {
+        opened(pdf_font_with_metrics(metrics)).expect("ordinary metrics");
+    }
+    for metrics in ["/W [0 4294967295 5]", "/W2 [0 4294967295 5 5 5]"] {
+        refused_saying(pdf_font_with_metrics(metrics), DECODED);
+    }
 }
 
 #[test]

@@ -214,6 +214,14 @@ fn pdf_seeds() -> Seeds {
             "shared-font-program.pdf",
             pdf_shared_font_streams(400, 20 << 20, 0),
         ),
+        (
+            "shared-character-map.pdf",
+            pdf_shared_font_streams(2000, 0, 2 << 20),
+        ),
+        (
+            "endless-metrics.pdf",
+            pdf_font_with_metrics("/W [0 4294967295 5]"),
+        ),
         ("nested-tiles.pdf", pdf_nested_tiles(250)),
         ("text-in-any-font.pdf", pdf_text_in_any_font(16 << 20, 4000)),
         ("cyclic-glyphs.pdf", pdf_cyclic_glyphs(400, 4)),
@@ -1955,6 +1963,19 @@ pub(crate) fn pdf_shared_font_streams(fonts: usize, program: usize, map: usize) 
         &format!("<< /Font << {named} >> >>"),
         format!("BT {shown} ET").as_bytes(),
         &objects,
+    )
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_font_with_metrics(metrics: &str) -> Vec<u8> {
+    let mut font = pdf_truetype_font(include_bytes!("../../../../tests/fonts/Alpha2Fixture.ttf"));
+    let descendant = font.last_mut().expect("a font");
+    descendant.truncate(descendant.len() - b">>".len());
+    descendant.extend_from_slice(format!("{metrics} >>").as_bytes());
+    pdf_one_page(
+        "<< /Font << /F 5 0 R >> >>",
+        b"BT /F 12 Tf 1 1 Td <0005> Tj ET",
+        &font,
     )
 }
 
