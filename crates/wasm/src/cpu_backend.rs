@@ -16,7 +16,8 @@ use wasm_bindgen::prelude::*;
 
 use crate::error::Code;
 use crate::interop::{
-    export_status, frame_upload_receipt, js_safe_integer, resolved, set, video_color_space,
+    export_status, frame_upload_receipt, image_pixels, js_safe_integer, resolved, set,
+    video_color_space,
 };
 use crate::present::WebPlaybackResult;
 use crate::project_cache::StalePresentations;
@@ -54,18 +55,6 @@ export function alpha2PutRgba(context, pixels, width, height) {
   context.globalCompositeOperation = "copy";
   context.drawImage(scratch.canvas, 0, 0, canvas.width, canvas.height);
 }
-let reader;
-export function alpha2ImagePixels(image, width, height) {
-  if (reader === undefined || reader.canvas.width !== width || reader.canvas.height !== height) {
-    reader = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
-    if (reader === null) throw new Error("the frame import could not create a 2D canvas");
-    reader.globalCompositeOperation = "copy";
-  }
-  // Safari draws a frame with alpha source-over in a "copy" context.
-  reader.clearRect(0, 0, width, height);
-  reader.drawImage(image, 0, 0, width, height);
-  return new Uint8Array(reader.getImageData(0, 0, width, height).data.buffer);
-}
 export function alpha2ResizeCanvas(canvas, width, height) {
   canvas.width = width;
   canvas.height = height;
@@ -77,9 +66,6 @@ extern "C" {
 
     #[wasm_bindgen(js_name = alpha2PutRgba, catch)]
     fn put_rgba(context: &JsValue, pixels: &[u8], width: u32, height: u32) -> Result<(), JsValue>;
-
-    #[wasm_bindgen(js_name = alpha2ImagePixels, catch)]
-    fn image_pixels(image: &JsValue, width: u32, height: u32) -> Result<Vec<u8>, JsValue>;
 
     #[wasm_bindgen(js_name = alpha2ResizeCanvas, catch)]
     fn resize_canvas(canvas: &JsValue, width: u32, height: u32) -> Result<(), JsValue>;
