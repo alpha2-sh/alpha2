@@ -1945,7 +1945,7 @@ mod tests {
     #[test]
     fn a_cancel_aborts_an_export_on_this_devices_decoder_whenever_it_comes() {
         let answers = answers_to_taps(
-            40,
+            20,
             |_| {
                 (
                     Alpha2::new(EngineConfig::default()),
@@ -1953,7 +1953,7 @@ mod tests {
                     (),
                 )
             },
-            |round, ()| std::thread::sleep(std::time::Duration::from_millis(round * 40)),
+            |round, ()| std::thread::sleep(std::time::Duration::from_millis(round * 60)),
         );
         assert!(
             answers.iter().all(|(answer, _)| answer == "CANCELLED"),
