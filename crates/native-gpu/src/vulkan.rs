@@ -919,6 +919,26 @@ fn activated_validation_layer(
         .map(|layer| VulkanLayerVersion::from_packed(layer.spec_version))
 }
 
+fn family_reports_decode_status(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    family: u32,
+) -> bool {
+    // SAFETY: `physical` was enumerated from `instance`, which is alive for both calls.
+    let count = unsafe { instance.get_physical_device_queue_family_properties2_len(physical) };
+    let mut statuses = vec![vk::QueueFamilyQueryResultStatusPropertiesKHR::default(); count];
+    let mut families: Vec<_> = statuses
+        .iter_mut()
+        .map(|status| vk::QueueFamilyProperties2::default().push_next(status))
+        .collect();
+    // SAFETY: as above; `families` has the length the driver gave.
+    unsafe { instance.get_physical_device_queue_family_properties2(physical, &mut families) };
+    drop(families);
+    statuses
+        .get(family as usize)
+        .is_some_and(|status| status.query_result_status_support == vk::TRUE)
+}
+
 /// The Vulkan-only HAL instance the shared device is made on, built through `wgpu-hal`
 /// directly because it shares no DX12 compiler and has its own flags.
 fn hal_instance() -> Result<wgpu_hal::vulkan::Instance, SharedVulkanError> {
@@ -1782,6 +1802,7 @@ pub struct SharedVulkanContext {
     encode_codecs: Vec<&'static str>,
     encode_extents: Vec<(&'static str, VideoEncodeExtent)>,
     validation_layer: Option<VulkanLayerVersion>,
+    reports_decode_status: bool,
 }
 
 impl fmt::Debug for SharedVulkanContext {
@@ -1884,6 +1905,8 @@ impl SharedVulkanContext {
             decode_codecs,
             encode_codecs,
         } = plan;
+        let reports_decode_status =
+            family_reports_decode_status(shared_instance.raw_instance(), physical, decode_family);
         let graphics_family = 0;
         // Queried only once the device is known to expose the video queue and codec encode
         // extensions (otherwise the loader trampoline has no function behind it), and before
@@ -2037,6 +2060,7 @@ impl SharedVulkanContext {
             encode_extents,
             encode_codecs,
             validation_layer,
+            reports_decode_status,
         })
     }
 
@@ -2108,6 +2132,15 @@ impl SharedVulkanContext {
                     VulkanLayerVersion::VIDEO_SESSIONS
                 )
             })
+    }
+
+    /// Whether the driver says of each decoded picture if the decode succeeded
+    /// (`VkQueueFamilyQueryResultStatusPropertiesKHR::queryResultStatusSupport`).
+    ///
+    /// Without it a damaged picture leaves the device unnoticed.
+    #[must_use]
+    pub const fn reports_decode_status(&self) -> bool {
+        self.reports_decode_status
     }
 
     /// Video-encode codecs this device created a queue and extensions for. Empty without an

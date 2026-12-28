@@ -863,3 +863,129 @@ fn a_closed_decoders_surfaces_are_freed_while_its_device_lives() {
         assert_eq!(living_surfaces(&surfaces), 0, "imports {import}");
     }
 }
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn with_a_damaged_slice(name: &str) -> PathBuf {
+    let source = corpus(name);
+    let url = std::ffi::CString::new(source.to_str().expect("utf-8")).expect("no NUL");
+    let mut input = rsmpeg::avformat::AVFormatContextInput::open(&url).expect("opens");
+    let mut packets = Vec::new();
+    while let Some(packet) = input.read_packet().expect("packet") {
+        packets.push((
+            usize::try_from(packet.pos).expect("a position"),
+            usize::try_from(packet.size).expect("a size"),
+        ));
+    }
+    let middle = packets.len() / 2;
+    let &(at, size) = packets[middle..]
+        .iter()
+        .take(4)
+        .max_by_key(|(_, size)| *size)
+        .expect("a picture");
+    let mut bytes = std::fs::read(&source).expect("reads");
+    bytes[at + size / 2..at + size].fill(0x5a);
+    let path = std::env::temp_dir().join(format!("alpha2-slice-{}-{name}", std::process::id()));
+    std::fs::write(&path, bytes).expect("writes");
+    path
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn decoded_until_refused(mut decoder: NativeExportDecoder) -> (usize, Option<DecodeError>) {
+    let cancel = CancelToken::default();
+    let mut pictures = 0;
+    loop {
+        match decoder.decode_video_next(&cancel) {
+            Ok(Some(_)) => pictures += 1,
+            Ok(None) => return (pictures, None),
+            Err(error) => return (pictures, Some(error)),
+        }
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_damaged_slice_is_refused_in_hardware_as_it_is_in_software() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let mut silent = Vec::new();
+    let mut compared = 0;
+    for name in [
+        "h264-1080p.mp4",
+        "h264-bt709-copy.mp4",
+        "h264-two-parts-first.mp4",
+        "hevc-open-gop.mp4",
+        "hevc-two-parts-first.mp4",
+        "vp9-128.webm",
+        "av1-padded.mp4",
+    ] {
+        let hardware = |path| open_hardware_decoder(path, &context).map(decoded_until_refused);
+        let software = |path| {
+            decoded_until_refused(NativeExportDecoder::open_with_threads(path, 1).expect("opens"))
+        };
+        let (whole, failure) = software(corpus(name));
+        assert!(failure.is_none(), "{name}: {failure:?}");
+        let damaged = with_a_damaged_slice(name);
+        let (shown, refused) = software(damaged.clone());
+        let on_device = hardware(damaged.clone());
+        std::fs::remove_file(&damaged).expect("removes");
+        let (given, failure) = match on_device {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("{name}: no hardware session ({error})");
+                continue;
+            }
+        };
+        eprintln!(
+            "{name}: software {shown} of {whole}, {refused:?}; hardware {given}, {failure:?}"
+        );
+        let clean = hardware(corpus(name)).expect("a hardware session");
+        assert!(clean == (whole, None), "{name}, undamaged: {clean:?}");
+        if refused.is_none() {
+            continue;
+        }
+        compared += 1;
+        if failure.is_none() || given > shown {
+            silent.push((name, given, shown));
+        }
+    }
+    assert!(compared > 0, "software refuses at least one of the files");
+    #[cfg(target_os = "linux")]
+    let reports = context.reports_decode_status();
+    #[cfg(not(target_os = "linux"))]
+    let reports = cfg!(target_os = "macos");
+    if !reports {
+        eprintln!("the device does not report the status of a decode: {silent:?} unnoticed");
+        return;
+    }
+    assert!(
+        silent.is_empty(),
+        "damaged pictures handed out, (file, by hardware, by software): {silent:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "hwdecode"))]
+#[test]
+fn a_threaded_hardware_session_decodes_through_a_resolution_change() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let name = "h264-bt709-res-change.ts";
+    let software = decoded_until_refused(
+        NativeExportDecoder::open_with_threads(corpus(name), 1).expect("opens"),
+    );
+    for _ in 0..4 {
+        let decoder =
+            NativeExportDecoder::open_vulkan(corpus(name), 2, &context, 1).expect("opens");
+        assert_eq!(decoded_until_refused(decoder), software);
+    }
+}
