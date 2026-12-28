@@ -146,10 +146,11 @@ void alpha2_native_gpu_metal_texture_destroy(void *texture) {
 
 /*
  * Wraps one plane of an encoder-input pixel buffer as a Metal render target aliasing its
- * IOSurface, so the renderer draws directly into what VideoToolbox encodes. Only 8-bit
- * video-range NV12 is accepted, the only layout the renderer's pack writes. Returns -1 for a bad
- * argument, -2 for another pixel format, -3 for a plane count other than 2, -4 without an
- * IOSurface, -5 when Metal makes no texture, and -6 on a GPU outside the Apple family.
+ * IOSurface, so the renderer draws directly into what VideoToolbox encodes. Only video-range
+ * NV12 and P010 are accepted, the layouts the renderer's pack writes; P010 planes are integer
+ * targets. Returns -1 for a bad argument, -2 for another pixel format, -3 for a plane count other
+ * than 2, -4 without an IOSurface, -5 when Metal makes no texture, and -6 on a GPU outside the
+ * Apple family.
  */
 int32_t alpha2_native_gpu_metal_encoder_plane(void *device, void *pixel_buffer,
                                               uint32_t plane, uint32_t *width,
@@ -158,17 +159,23 @@ int32_t alpha2_native_gpu_metal_encoder_plane(void *device, void *pixel_buffer,
         if (device == NULL || pixel_buffer == NULL || width == NULL || height == NULL ||
             texture == NULL || plane > 1) return -1;
         CVPixelBufferRef buffer = (CVPixelBufferRef)pixel_buffer;
-        if (CVPixelBufferGetPixelFormatType(buffer) !=
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) return -2;
+        OSType layout = CVPixelBufferGetPixelFormatType(buffer);
+        BOOL ten_bit = layout == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+        if (!ten_bit && layout != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) return -2;
         if (CVPixelBufferGetPlaneCount(buffer) != 2) return -3;
         IOSurfaceRef surface = CVPixelBufferGetIOSurface(buffer);
         if (surface == NULL) return -4;
         id<MTLDevice> metal = (__bridge id<MTLDevice>)device;
         size_t plane_width = CVPixelBufferGetWidthOfPlane(buffer, plane);
         size_t plane_height = CVPixelBufferGetHeightOfPlane(buffer, plane);
+        MTLPixelFormat format;
+        if (plane == 0) {
+            format = ten_bit ? MTLPixelFormatR16Uint : MTLPixelFormatR8Unorm;
+        } else {
+            format = ten_bit ? MTLPixelFormatRG16Uint : MTLPixelFormatRG8Unorm;
+        }
         MTLTextureDescriptor *descriptor = [MTLTextureDescriptor
-            texture2DDescriptorWithPixelFormat:(plane == 0 ? MTLPixelFormatR8Unorm
-                                                           : MTLPixelFormatRG8Unorm)
+            texture2DDescriptorWithPixelFormat:format
                                          width:plane_width
                                         height:plane_height
                                      mipmapped:NO];

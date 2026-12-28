@@ -233,12 +233,12 @@ pub trait SourceFrames {
     }
 }
 
-/// The luma and chroma render targets of a lent buffer, as the NV12 pack writes them.
+/// The luma and chroma render targets of a lent buffer, as [`Nv12PlaneTargets`] takes them.
 #[derive(Clone, Debug)]
 pub struct LentPlanes {
-    /// `R8Unorm`, at the output size.
+    /// `R8Unorm`, or `R16Uint` for P010, at the output size.
     pub luma: wgpu::TextureView,
-    /// `Rg8Unorm`, at half the output size each way.
+    /// `Rg8Unorm`, or `Rg16Uint` for P010, at half the output size each way.
     pub chroma: wgpu::TextureView,
 }
 

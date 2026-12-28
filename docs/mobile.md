@@ -51,7 +51,7 @@ Desktop-only export fields omitted on mobile: `alpha`, `videoEncoder`, `inputPol
 | --- | --- | --- |
 | Video rate control | Encoders always apply `bitrate`. | VideoToolbox maps `quantizer` to its quality scale (`videoRateControl.applied`: `bitrate`, `quantizer`, or `quality`). |
 | 10-bit HEVC | Requires Android 13+. | Supported via VideoToolbox HEVC Main 10. |
-| In-place GPU encode | `framesRenderedInPlace` is `0`. | Under `VideoFrameMode.AUTO`, renders directly into H.264/HEVC encoder pixel buffers (`framesRenderedInPlace`). |
+| In-place GPU encode | `framesRenderedInPlace` is `0`. | Under `VideoFrameMode.AUTO`, renders 8-bit and 10-bit frames directly into H.264/HEVC encoder pixel buffers (`framesRenderedInPlace`). |
 | `capabilities().media.platform` | `android` | `ios` |
 | Bundled plugins (`--plugins` build) | Native `.so` (`cdylib`) from `nativeLibraryDir`, or wasmtime-compiled `wasm32` fallback. Copy `content:` documents into app storage before passing paths in `supplied`. | Eight pure-Rust first-party plugins statically linked (`staticlib`, CPU), or wasmtime-interpreted `wasm32` fallback (no JIT). Wrap document-picker URLs in `startAccessingSecurityScopedResource()` / `stopAccessingSecurityScopedResource()`. |
 | Default diagnostic log sink | Android system log (tag `alpha2`). | Standard error. |

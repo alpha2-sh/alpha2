@@ -38,7 +38,7 @@ let engine = Alpha2(config: EngineConfig(renderer: .auto, videoDecode: .auto, vi
 try engine.setFonts(fonts: [FontFile(bytes: fontData, faceIndex: 0)])
 ```
 
-- Under `VideoFrameMode.auto`, Metal samples `VideoToolbox` pixel buffers directly on the GPU and renders H.264/HEVC export frames directly into encoder pixel buffers (`surfaceFrames`, `surfaceFallbacks`, and `framesRenderedInPlace` in the export report). Use `.cpu` to copy frames through system memory instead.
+- Under `VideoFrameMode.auto`, Metal samples `VideoToolbox` pixel buffers directly on the GPU and renders 8-bit and 10-bit H.264/HEVC export frames directly into encoder pixel buffers (`surfaceFrames`, `surfaceFallbacks`, and `framesRenderedInPlace` in the export report). Use `.cpu` to copy frames through system memory instead.
 
 ## Export
 

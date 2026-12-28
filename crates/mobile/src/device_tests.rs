@@ -1058,6 +1058,62 @@ fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
     let _ = std::fs::remove_file(&file);
 }
 
+#[cfg(target_os = "ios")]
+#[test]
+fn measure_ten_bit_export() {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    const FRAMES: i64 = 50;
+
+    let end = FRAMES * alpha2_time::TICKS_PER_SECOND / 30;
+    let range = serde_json::json!({"start": 0, "end": end});
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "ten-bit", "name": "ten bits",
+        "settings": {"width": 3840, "height": 2160, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "v", "locator": "fixture://long-gop", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+            {"id": "clip", "source_id": "v", "timeline_range": range, "source_range": range}
+        ]}]}
+    });
+    let file = std::env::temp_dir().join("ten-bit-project.json");
+    std::fs::write(&file, project.to_string()).expect("project file");
+    for withheld in [true, false, true, false] {
+        crate::export::hooks::WITHHOLD_TARGETS.store(withheld, Ordering::SeqCst);
+        let started = Instant::now();
+        let exported = try_export_request(
+            EngineConfig::default(),
+            &file.to_string_lossy(),
+            (&[("v", "h264-4k-long-gop.mp4")], &[]),
+            &[],
+            "ten-bit.mp4",
+            ExportRequest {
+                video_codec: Some("hevc".into()),
+                bit_depth: Some(10),
+                ..ExportRequest::default()
+            },
+        );
+        let elapsed = started.elapsed();
+        crate::export::hooks::WITHHOLD_TARGETS.store(false, Ordering::SeqCst);
+        let (path, report) = exported;
+        let report = report.expect("exports");
+        measured(&format!(
+            "{FRAMES} ten-bit frames of 3840x2160, {}: {:.2} ms a frame, in place {}",
+            if withheld { "read back" } else { "in place" },
+            elapsed.as_secs_f64() * 1_000.0 / 50.0,
+            report["framesRenderedInPlace"]
+        ));
+        assert_eq!(report["bitDepth"], 10);
+        assert_eq!(
+            report["framesRenderedInPlace"],
+            if withheld { 0 } else { FRAMES }
+        );
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(file);
+}
+
 #[test]
 fn an_export_normalizes_its_mix_to_a_loudness_target() {
     let assets = [
