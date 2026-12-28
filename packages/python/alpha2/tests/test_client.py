@@ -4093,16 +4093,16 @@ def test_malformed_plugin_limits_are_refused(field: str, value: object, tmp_path
     assert caught.value.message.startswith(f"plugins.{field}")
 
 
-def nested_past_the_recursion_limit() -> list[Any]:
+def nested_past_any_stack() -> list[Any]:
     value: list[Any] = []
-    for _ in range(sys.getrecursionlimit() * 2):
+    for _ in range(1_000_000):
         value = [value]
     return value
 
 
 @pytest.mark.parametrize(
     "value",
-    [Decimal(16), Path("clip.mp4"), {16}, nested_past_the_recursion_limit()],
+    [Decimal(16), Path("clip.mp4"), {16}, nested_past_any_stack()],
     ids=["decimal", "path", "set", "too-deep"],
 )
 @pytest.mark.parametrize(
