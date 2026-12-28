@@ -268,6 +268,18 @@ export async function abortStems(opened, reason) {
   }
 }
 
+/**
+ * Ends the export of an engine that may have trapped, whose own failure is the one to report.
+ * @param {{ endExport(): unknown }} engine
+ */
+export function endFailedExport(engine) {
+  try {
+    engine.endExport();
+  } catch {
+    return;
+  }
+}
+
 function abortReason(signal) {
   return signal.reason ?? new DOMException("Export cancelled", "AbortError");
 }
@@ -444,7 +456,7 @@ export async function exportAudioTimeline({
     console.log(JSON.stringify(result));
     return { written, output, stems: stemArtifacts, result };
   } catch (error) {
-    if (exporting) engine.endExport();
+    if (exporting) endFailedExport(engine);
     const failureReason =
       error instanceof Error ? error : new Error(String(error));
     await abortStems(stems, failureReason);

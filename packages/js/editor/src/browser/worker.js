@@ -15,7 +15,10 @@ import { hasContent } from "./runtime/content.js";
 const INSTALLED = Symbol.for("alpha2.editorWorker");
 /** How long `WorkerPreview.dispose()` waits for the worker's reply before terminating it. */
 const DISPOSE_REPLY_MS = 1000;
-/** Active milliseconds a request may wait for its reply, by type; others take the default. */
+/**
+ * Active milliseconds the worker may take for a request once it answered those before it, by type;
+ * others take the default.
+ */
 const REQUEST_TIMEOUT_MS = Object.freeze({
   init: 60_000,
   "replace-project": 60_000,
@@ -400,6 +403,7 @@ export function createWorkerPreview(
       }
     });
   };
+  let answered = Promise.resolve();
   const call = (type, body, transfer, onProvisional) => {
     if (disposed) return Promise.reject(new Error("Worker preview disposed"));
     if (failure) return Promise.reject(failure);
@@ -407,15 +411,18 @@ export function createWorkerPreview(
       requestTimeoutMs ??
       REQUEST_TIMEOUT_MS[type] ??
       DEFAULT_REQUEST_TIMEOUT_MS;
-    return withinActiveTime(
-      send(type, body, transfer, onProvisional),
-      limit,
-      () =>
-        fail(
-          `The preview worker did not answer ${type} within ${limit / 1000} s of active time`,
-          "worker_timeout",
+    const reply = send(type, body, transfer, onProvisional);
+    answered = answered
+      .then(() =>
+        withinActiveTime(reply, limit, () =>
+          fail(
+            `The preview worker did not answer ${type} within ${limit / 1000} s of active time`,
+            "worker_timeout",
+          ),
         ),
-    );
+      )
+      .catch(() => {});
+    return reply;
   };
   const ready = call(
     "init",
