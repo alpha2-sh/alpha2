@@ -1,15 +1,11 @@
-//! Platform-independent, real-time-safe audio DSP primitives and graph.
+//! Platform-independent, real-time-safe audio DSP primitives.
 
-mod automation;
 mod biquad;
 mod compressor;
 mod control;
-mod crossfade;
 mod delay;
 mod ducking;
 mod expander;
-mod fade;
-mod gain;
 mod graph;
 mod limiter;
 mod loudness;
@@ -20,7 +16,6 @@ mod reverb;
 mod stretch;
 mod waveform;
 
-pub use automation::{AutomatedGain, AutomationCurve, AutomationPoint};
 pub use biquad::{
     Biquad, BiquadKind, MAX_FREQUENCY_FRACTION, MAX_PEAKING_GAIN_DB, MIN_FREQUENCY_HZ, Q_RANGE,
 };
@@ -28,16 +23,10 @@ pub use compressor::{
     Compressor, CompressorSettings, Detector, DetectorFilter, MAX_KNEE_DB, MAX_MAKEUP_DB, MAX_RATIO,
 };
 pub use control::{CONTROL_INTERVAL, ControlLane, ControlSpan, Controls};
-pub use crossfade::EqualPowerCrossfade;
 pub use delay::{Delay, MAX_DELAY_FEEDBACK, MAX_DELAY_MS};
 pub use ducking::{Ducker, EnvelopeFollower};
 pub use expander::{Expander, ExpanderSettings, MAX_EXPANDER_RANGE_DB, MAX_HOLD_MS};
-pub use fade::{FadeDirection, LinearFade};
-pub use gain::Gain;
-pub use graph::{
-    AudioGraph, AudioGraphState, ChainError, ChainStateError, DelayLine, GraphStateError,
-    ProcessorChain,
-};
+pub use graph::{ChainError, ChainStateError, DelayLine, ProcessorChain};
 pub use limiter::PeakLimiter;
 pub use loudness::{
     ABSOLUTE_GATE_LUFS, LIMITER_MARGIN_DB, LoudnessError, LoudnessMeter, LoudnessNormalization,

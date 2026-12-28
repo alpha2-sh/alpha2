@@ -1,38 +1,6 @@
 use std::collections::HashMap;
 
-use alpha2_audio::{AudioGraph, ChannelLayout, ProcessCtx, TransportState};
-use alpha2_media::{
-    AudioBlock, AudioBlockProvider, AudioBlockSink, AudioSpan, CancelToken, EncodeError, SourceId,
-};
-use alpha2_time::{MediaTime, TICKS_PER_SECOND};
-
-/// Native offline-render failure.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum OfflineAudioError {
-    /// Input channel count or length is invalid.
-    InvalidInput,
-    /// Sink rejected a block.
-    Sink(EncodeError),
-}
-
-impl std::fmt::Display for OfflineAudioError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidInput => formatter.write_str("offline audio input is invalid"),
-            Self::Sink(error) => write!(formatter, "offline audio sink failed: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for OfflineAudioError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Sink(error) => Some(error),
-            Self::InvalidInput => None,
-        }
-    }
-}
+use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 
 /// Decoded, project-rate planar audio held per source audio stream for offline mixing; one
 /// whole-stream block each, indexed by absolute source position.
@@ -223,105 +191,17 @@ pub fn negotiate_output_config(
         })
 }
 
-/// Runs the same graph used by realtime hosts and writes exact project-rate blocks.
-///
-/// `inputs` are the graph's buses flattened, each bus's planes in the graph's layout; all channels
-/// must have the same length. Irregular `block_sizes` repeat until the source is exhausted.
-///
-/// # Errors
-/// Returns [`OfflineAudioError::InvalidInput`] when `inputs` are not exactly the graph's buses or
-/// the schedule is malformed, and [`OfflineAudioError::Sink`] when the destination rejects output.
-pub fn render_offline(
-    graph: &mut AudioGraph,
-    sample_rate: u32,
-    inputs: &[Vec<f32>],
-    block_sizes: &[usize],
-    sink: &mut dyn AudioBlockSink,
-    cancel: &CancelToken,
-) -> Result<(), OfflineAudioError> {
-    let layout = graph.layout();
-    let frames = inputs.first().map_or(0, Vec::len);
-    if sample_rate == 0
-        || inputs.is_empty()
-        || graph.buses().checked_mul(layout.channels()) != Some(inputs.len())
-        || inputs.iter().any(|channel| channel.len() != frames)
-        || block_sizes.is_empty()
-        || block_sizes.contains(&0)
-    {
-        return Err(OfflineAudioError::InvalidInput);
-    }
-    let max_block = block_sizes.iter().copied().max().unwrap_or(1);
-    graph.prepare(sample_rate, max_block);
-    let mut output: Vec<Vec<f32>> = (0..layout.channels())
-        .map(|_| vec![0.0; max_block])
-        .collect();
-    let mut offset = 0;
-    let mut sequence = 0;
-    while offset < frames {
-        if cancel.is_cancelled() {
-            return Err(OfflineAudioError::Sink(
-                crate::partial::cancelled_after_discard(sink.abort_audio()),
-            ));
-        }
-        let count = block_sizes[sequence % block_sizes.len()].min(frames - offset);
-        let refs: Vec<&[f32]> = inputs
-            .iter()
-            .map(|channel| &channel[offset..offset + count])
-            .collect();
-        let mut outputs: Vec<&mut [f32]> = output
-            .iter_mut()
-            .map(|channel| &mut channel[..count])
-            .collect();
-        let sample_position = i64::try_from(offset).unwrap_or(i64::MAX);
-        graph.process(
-            &ProcessCtx {
-                position: MediaTime::from_ticks(
-                    sample_position
-                        .saturating_mul(TICKS_PER_SECOND)
-                        .div_euclid(i64::from(sample_rate)),
-                ),
-                sample_position,
-                sample_rate,
-                transport: TransportState::Playing,
-            },
-            &refs,
-            &mut outputs,
-        );
-        drop(outputs);
-        sink.write_audio(
-            &AudioBlock {
-                start_sample: sample_position,
-                sample_rate,
-                speakers: match layout {
-                    ChannelLayout::Mono => alpha2_media::SpeakerLayout::MONO,
-                    ChannelLayout::Stereo => alpha2_media::SpeakerLayout::STEREO,
-                },
-                channels: output
-                    .iter()
-                    .map(|channel| channel[..count].to_vec())
-                    .collect(),
-            },
-            cancel,
-        )
-        .map_err(OfflineAudioError::Sink)?;
-        offset += count;
-        sequence += 1;
-    }
-    sink.finish_audio(cancel).map_err(OfflineAudioError::Sink)
-}
-
 #[cfg(feature = "cpal-host")]
 mod realtime {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
+    use alpha2_audio::{ProcessCtx, TransportState};
+    use alpha2_time::{MediaTime, TICKS_PER_SECOND};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{SampleFormat, Stream, StreamConfig};
 
-    use super::{
-        HostAudioConfig, HostSampleFormat, MediaTime, ProcessCtx, TICKS_PER_SECOND, TransportState,
-        negotiate_output_config,
-    };
+    use super::{HostAudioConfig, HostSampleFormat, negotiate_output_config};
 
     /// Pull source invoked exclusively by the audio callback.
     ///

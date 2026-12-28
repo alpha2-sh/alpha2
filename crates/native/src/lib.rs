@@ -68,8 +68,7 @@ pub use alpha2_host_media::encode_watch::{EncodeCallWatch, watch_encode_calls};
 #[cfg(feature = "cpal-host")]
 pub use alpha2_host_media::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 pub use alpha2_host_media::{
-    DecodedAudioSources, HostAudioConfig, HostSampleFormat, OfflineAudioError,
-    negotiate_output_config, render_offline,
+    DecodedAudioSources, HostAudioConfig, HostSampleFormat, negotiate_output_config,
 };
 #[cfg(feature = "timeline")]
 pub use alpha2_host_pipeline::{ProjectAudioRequest, render_project_audio};
