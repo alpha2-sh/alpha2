@@ -1463,6 +1463,37 @@ fn a_stream_neither_kind_reads_names_both_refusals() {
 }
 
 #[test]
+fn a_stream_every_kind_calls_unsupported_is_unsupported_after_the_opening_too() {
+    let unsupported = |reason: &str| Some((0, BackendError::Unsupported(reason.into())));
+    let failed = Some((0, BackendError::Failed("a codec fault".into())));
+    for (sessions, all_unsupported) in [
+        (
+            vec![unsupported("High 4:4:4"), unsupported("10 bits")],
+            true,
+        ),
+        (vec![unsupported("High 4:4:4"), failed.clone()], false),
+        (vec![failed, unsupported("10 bits")], false),
+    ] {
+        let (stream, _) = software_first(
+            &B_FRAMES,
+            Behavior {
+                sessions,
+                ..Behavior::default()
+            },
+        );
+        let error = stream
+            .expect("open")
+            .next(&CancelToken::default())
+            .expect_err("neither decodes");
+        assert_eq!(
+            matches!(error, DecodeError::Unsupported(_)),
+            all_unsupported,
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn damage_a_software_decoder_finds_is_not_given_to_hardware() {
     let (stream, backends) = software_first(
         &B_FRAMES,

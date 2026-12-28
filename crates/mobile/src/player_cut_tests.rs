@@ -121,8 +121,7 @@ fn cut_into(pieces: i64, files: i64) -> Showing {
     let mut project: serde_json::Value =
         serde_json::from_str(&project_json(&[("a", "a.mp4"), ("b", "b.mp4")])).expect("JSON");
     project["timeline"]["tracks"][0]["clips"] = clips.collect::<Vec<_>>().into();
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/corpus/h264-long-gop.mp4");
+    let file = crate::extract_cases::tests_dir().join("corpus/h264-long-gop.mp4");
     let path = file.to_string_lossy();
     let request = PlayerRequest {
         project_json: project.to_string(),

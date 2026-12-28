@@ -697,10 +697,10 @@ fn the_surface_table_source_digests_hash_as_pinned() {
             Ok(_) => {}
             // 10-bit H.264 High 4:4:4 Predictive, which a device without its decoder refuses as
             // unsupported.
-            Err(error @ crate::Alpha2Error::Unsupported { .. })
-                if name == "digest-source-hdr-pq" =>
+            Err(crate::Alpha2Error::Unsupported { reason })
+                if name == "digest-source-hdr-pq" && reason.contains(NO_DECODER) =>
             {
-                eprintln!("{name}: refused: {error:?}");
+                eprintln!("{name}: {reason}");
             }
             Err(error) => failures.push(format!("{name}: {error:?}")),
         }
@@ -3793,9 +3793,12 @@ fn measured_4k_exports(
         }
         let started = std::time::Instant::now();
         engine.resume();
-        let outcome = pollster::block_on(handle.outcome()).expect("export");
+        let report = pollster::block_on(handle.outcome())
+            .map(|outcome| serde_json::from_str(&outcome.report_json).expect("report"));
         let elapsed = started.elapsed();
-        let report: Value = serde_json::from_str(&outcome.report_json).expect("report");
+        let Some(report) = hevc_encoded(name, report) else {
+            return;
+        };
         assert_eq!(report["frames"], FRAMES, "{report}");
         measured(&format!(
             "{name}, {warnings} memory warnings: {:.2} ms a frame, {} overlapped, {} in place, {}",
@@ -5294,7 +5297,12 @@ mod reader_window {
             12,
             0.4,
         );
-        assert_eq!(player.last_error(), None);
+        let told = player.last_error();
+        assert!(
+            told.as_ref()
+                .is_some_and(|told| told.starts_with(crate::player::WITHOUT_SOUND)),
+            "{told:?}"
+        );
         player.end();
     }
 

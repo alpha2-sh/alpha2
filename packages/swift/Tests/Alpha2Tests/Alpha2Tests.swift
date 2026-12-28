@@ -135,7 +135,7 @@ final class Alpha2Tests: XCTestCase {
             frames: [:], resources: [:]
         ))
         player.play()
-        let expected = "alpha2 preview: no audio: audio source audio-source has no asset path"
+        let expected = "alpha2 preview: the preview plays without sound: audio source audio-source has no asset path"
         let deadline = Date().addingTimeInterval(20)
         while !lines.contains(expected), Date() < deadline {
             Thread.sleep(forTimeInterval: 0.05)

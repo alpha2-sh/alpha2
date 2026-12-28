@@ -559,6 +559,39 @@ pub struct DecoderReport {
     pub fallbacks: Vec<DecoderFallback>,
 }
 
+#[derive(Default)]
+struct Refusals {
+    told: Vec<DecoderFallback>,
+    any_failed: bool,
+}
+
+impl Refusals {
+    fn add(&mut self, kind: BackendKind, component: Option<&str>, error: &BackendError) {
+        self.any_failed |= !matches!(error, BackendError::Unsupported(_));
+        self.told
+            .push(DecoderFallback::told(kind, component, error));
+    }
+
+    fn with_last(&self, kind: BackendKind, error: BackendError) -> DecodeError {
+        if self.told.is_empty() {
+            return error.into();
+        }
+        let reasons = self
+            .told
+            .iter()
+            .map(|refusal| format!("{}: {}", refusal.kind.name(), refusal.reason))
+            .chain([format!("{}: {error}", kind.name())])
+            .collect::<Vec<_>>()
+            .join("; ");
+        let reason = format!("no decoder here reads this stream ({reasons})");
+        if self.any_failed || !matches!(error, BackendError::Unsupported(_)) {
+            DecodeError::Adapter(reason)
+        } else {
+            DecodeError::Unsupported(reason)
+        }
+    }
+}
+
 struct NoSession(BackendKind);
 
 impl NoSession {
@@ -599,7 +632,7 @@ pub struct VideoStream {
     backend: Box<dyn VideoDecodeBackend>,
     options: StreamOptions,
     kind_index: usize,
-    refusals: Vec<DecoderFallback>,
+    refusals: Refusals,
     memory_only: bool,
     reopens: u32,
     recovery: Recovery,
@@ -748,7 +781,7 @@ impl VideoStream {
             backends,
             backend,
             options,
-            kind_index: refusals.len(),
+            kind_index: refusals.told.len(),
             refusals,
             memory_only: options.in_memory,
             reopens: 0,
@@ -845,7 +878,7 @@ impl VideoStream {
         DecoderReport {
             kind: self.backend.kind(),
             component: self.backend.name().map(str::to_owned),
-            fallbacks: self.refusals.clone(),
+            fallbacks: self.refusals.told.clone(),
         }
     }
 
@@ -1033,9 +1066,12 @@ impl VideoStream {
     fn stopped(&self, spent: BudgetSpent) -> Interrupt {
         let last = self.kind_index + 1 == self.options.preference.kinds().len();
         match spent {
-            BudgetSpent::Exhausted if !last || !self.refusals.is_empty() => Interrupt::Backend(
-                BackendError::Failed(format!("no picture for {} s", DECODE_WORK_LIMIT.as_secs())),
-            ),
+            BudgetSpent::Exhausted if !last || !self.refusals.told.is_empty() => {
+                Interrupt::Backend(BackendError::Failed(format!(
+                    "no picture for {} s",
+                    DECODE_WORK_LIMIT.as_secs()
+                )))
+            }
             spent => Interrupt::Decode(spent.into()),
         }
     }
@@ -1227,11 +1263,8 @@ impl VideoStream {
             let Some(next) = self.options.preference.kinds().get(self.kind_index + 1) else {
                 return Err(self.last_refused(error));
             };
-            self.refusals.push(DecoderFallback::told(
-                self.backend.kind(),
-                self.backend.name(),
-                &error,
-            ));
+            self.refusals
+                .add(self.backend.kind(), self.backend.name(), &error);
             self.kind_index += 1;
             match self.open_session(*next) {
                 Ok(()) => return Ok(()),
@@ -1241,13 +1274,7 @@ impl VideoStream {
     }
 
     fn last_refused(&self, error: BackendError) -> DecodeError {
-        if self.refusals.is_empty() {
-            return error.into();
-        }
-        DecodeError::Adapter(refused_by_all(
-            &self.refusals,
-            (self.backend.kind(), &error),
-        ))
+        self.refusals.with_last(self.backend.kind(), error)
     }
 
     fn open_session(&mut self, kind: BackendKind) -> Result<(), BackendError> {
@@ -1380,42 +1407,21 @@ fn open_first(
     backends: &dyn VideoBackends,
     track: &TrackInfo,
     options: StreamOptions,
-) -> Result<(Box<dyn VideoDecodeBackend>, Vec<DecoderFallback>), DecodeError> {
-    let mut refusals = Vec::new();
-    let mut only_unsupported = true;
+) -> Result<(Box<dyn VideoDecodeBackend>, Refusals), DecodeError> {
+    let mut refusals = Refusals::default();
     let kinds = options.preference.kinds();
     for (index, kind) in kinds.iter().enumerate() {
-        let opened = open_kind(backends, track, *kind, options.in_memory);
-        only_unsupported &= matches!(opened, Err(BackendError::Unsupported(_)));
-        match opened {
+        match open_kind(backends, track, *kind, options.in_memory) {
             Ok(backend) => return Ok((backend, refusals)),
             Err(error) if index + 1 < kinds.len() => {
-                refusals.push(DecoderFallback::told(*kind, None, &error));
+                refusals.add(*kind, None, &error);
             }
-            Err(error) if refusals.is_empty() => return Err(error.into()),
-            Err(error) => {
-                let reason = refused_by_all(&refusals, (*kind, &error));
-                return Err(if only_unsupported {
-                    DecodeError::Unsupported(reason)
-                } else {
-                    DecodeError::Adapter(reason)
-                });
-            }
+            Err(error) => return Err(refusals.with_last(*kind, error)),
         }
     }
     Err(DecodeError::Unsupported(
         "no kind of decoder was asked for".into(),
     ))
-}
-
-fn refused_by_all(refusals: &[DecoderFallback], last: (BackendKind, &BackendError)) -> String {
-    let reasons = refusals
-        .iter()
-        .map(|refusal| format!("{}: {}", refusal.kind.name(), refusal.reason))
-        .chain([format!("{}: {}", last.0.name(), last.1)])
-        .collect::<Vec<_>>()
-        .join("; ");
-    format!("no decoder here reads this stream ({reasons})")
 }
 
 /// How deep `track`'s pictures arrive out of presentation order from `backend`.

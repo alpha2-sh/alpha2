@@ -358,7 +358,7 @@ class Alpha2Test {
                     var found = false
                     while (!found && System.currentTimeMillis() < deadline) {
                         val line = lines.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                        found = line.contains("alpha2 preview: no audio: audio source audio-source has no asset path")
+                        found = line.contains("alpha2 preview: the preview plays without sound: audio source audio-source has no asset path")
                     }
                     assertTrue("lines: $lines", found)
                 }

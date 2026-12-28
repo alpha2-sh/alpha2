@@ -70,18 +70,18 @@ fn mime(codec: AudioCodec) -> Option<&'static str> {
     })
 }
 
-/// The platform's own software decoder for `codec`, present in every supported release. Sessions
-/// prefer it to a device's own decoders: audio decodes cheaply on the CPU, and these give the same
-/// samples, channel order and accepted layouts on every device, where vendor decoders vary.
-const fn aosp_decoder(codec: AudioCodec) -> Option<&'static str> {
-    Some(match codec {
-        AudioCodec::Aac => "c2.android.aac.decoder",
-        AudioCodec::Mp3 => "c2.android.mp3.decoder",
-        AudioCodec::Opus => "c2.android.opus.decoder",
-        AudioCodec::Vorbis => "c2.android.vorbis.decoder",
-        AudioCodec::Flac => "c2.android.flac.decoder",
-        _ => return None,
-    })
+/// The platform's own software decoders for `codec`; an Android 10 device may have the OMX one only.
+/// Sessions prefer them to a device's own decoders: audio decodes cheaply on the CPU, and these give
+/// the same samples, channel order and accepted layouts on every device, where vendor decoders vary.
+const fn aosp_decoders(codec: AudioCodec) -> &'static [&'static str] {
+    match codec {
+        AudioCodec::Aac => &["c2.android.aac.decoder", "OMX.google.aac.decoder"],
+        AudioCodec::Mp3 => &["c2.android.mp3.decoder", "OMX.google.mp3.decoder"],
+        AudioCodec::Opus => &["c2.android.opus.decoder", "OMX.google.opus.decoder"],
+        AudioCodec::Vorbis => &["c2.android.vorbis.decoder", "OMX.google.vorbis.decoder"],
+        AudioCodec::Flac => &["c2.android.flac.decoder", "OMX.google.flac.decoder"],
+        _ => &[],
+    }
 }
 
 /// The three Vorbis headers from Xiph lacing.
@@ -220,9 +220,10 @@ impl MediaCodecAudio {
             _ if !private.is_empty() => format.set_buffer("csd-0", private),
             _ => {}
         }
-        let platform = aosp_decoder(audio.codec)
-            .and_then(|name| Codec::by_name(name).ok())
-            .and_then(|mut codec| codec.start(&format, false).is_ok().then_some(codec));
+        let platform = aosp_decoders(audio.codec).iter().find_map(|name| {
+            let mut codec = Codec::by_name(name).ok()?;
+            codec.start(&format, false).is_ok().then_some(codec)
+        });
         // The device's preferred decoder takes what the platform's refuses or lacks.
         let codec = if let Some(codec) = platform {
             codec
@@ -231,7 +232,7 @@ impl MediaCodecAudio {
             codec.start(&format, false)?;
             codec
         };
-        let decoder_delay = if codec.name() == "c2.android.mp3.decoder" {
+        let decoder_delay = if aosp_decoders(AudioCodec::Mp3).contains(&codec.name()) {
             DecoderDelay::CutFromNextOutput
         } else {
             DecoderDelay::Given
@@ -290,9 +291,9 @@ impl MediaCodecAudio {
 
     /// The time of the packet an output answers, or `None` when it answers none.
     ///
-    /// The platform's MP3 decoder cuts its delay from its first output, times the others by the
-    /// samples it gave out, and gives as many samples more at the end. They are put back as silence,
-    /// since the container's skip-samples cover them.
+    /// The platform's MP3 decoder cuts its delay from its first output and gives as many samples more
+    /// at the end. The Codec2 one times the others by the samples it gave out, the OMX one by their
+    /// packets. The delay is put back as silence, since the container's skip-samples cover it.
     fn answer(&mut self, planes: &mut [Vec<f32>], pts_us: i64) -> Option<i64> {
         if self.decoder_delay == DecoderDelay::Given {
             // An output answers the queued packet with its time, and every one before.
