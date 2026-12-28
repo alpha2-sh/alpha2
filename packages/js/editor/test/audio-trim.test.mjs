@@ -473,3 +473,50 @@ test("a decoder that is being read is not closed", async (t) => {
   assert.ok(held(engine, "s0") > 0);
   await supplier.close();
 });
+
+test("a stream prepared before it is heard is open and read once it is", async (t) => {
+  const assets = recordedDecoders(t, "s0", "s1", "s2");
+  const engine = oneAfterTheOther(5);
+  const clock = manualClock();
+  const supplier = new AudioWindowSupplier(assets, { clock });
+  const { signal } = new AbortController();
+  supplier.configure(engine, assets.project());
+  await supplier.supply(0, BLOCK);
+  await supplier.prepare(5 * RATE + 9_600, signal);
+  const names = () => assets.opened.map(({ name }) => name);
+  assert.deepEqual(names(), ["s0", "s1"]);
+  await supplier.prepare(5 * RATE + 19_200, signal);
+  const [, next] = assets.opened;
+  assert.equal(next.refills, 1, "a prepared stream is left alone");
+  await supplier.supply(5 * RATE, BLOCK);
+  assert.equal(next.refills, 1, "the first block is at hand");
+  await supplier.prepare(10 * RATE, signal);
+  await clock.pass(10_000);
+  assert.deepEqual(stillOpen(assets), ["s1"], "one never heard closes too");
+  await supplier.close();
+});
+
+test("a stop gives up what is read ahead", async (t) => {
+  const assets = recordedDecoders(t, "s0", "s1");
+  const engine = oneAfterTheOther(5);
+  const supplier = new AudioWindowSupplier(assets, { clock: manualClock() });
+  supplier.configure(engine, assets.project());
+  await supplier.supply(0, BLOCK);
+  const stopped = new AbortController();
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const { open } = MediabunnyAudioDecoder;
+  MediabunnyAudioDecoder.open = async (...values) => {
+    const decoder = await open(...values);
+    decoder.gate = gate;
+    return decoder;
+  };
+  const preparing = supplier.prepare(5 * RATE, stopped.signal);
+  while (assets.opened[1]?.refills !== 1)
+    await new Promise((resolve) => setImmediate(resolve));
+  stopped.abort();
+  release();
+  await assert.rejects(preparing, { name: "AbortError" });
+  assert.equal(engine.windows.has("s1"), false);
+  await supplier.close();
+});

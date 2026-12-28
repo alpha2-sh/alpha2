@@ -44,6 +44,10 @@ const KEEP_BEHIND_TICKS = PREFETCH_TICKS;
 const TRIM_STEP_TICKS = PREFETCH_TICKS;
 const MAX_IDLE_SOURCES = 4;
 const IDLE_CLOSE_MS = 10_000;
+const PREPARED_FRAMES = 128;
+const PREPARE_AHEAD_SECONDS = 3;
+const PREPARE_STEP_SECONDS = 0.25;
+const PREPARE_STEP_TICKS = TICKS_PER_SECOND / 4n;
 
 export interface AudioProjectLike {
   readonly settings: { readonly sample_rate: number };
@@ -390,14 +394,87 @@ export class AudioWindowSupplier {
       this.#nowHeard(new Set(running.keys()));
   }
 
-  #nowHeard(sources: Set<string>): void {
-    for (const sourceId of sources) this.#unheardSince.delete(sourceId);
-    for (const sourceId of this.#heard) {
-      if (sources.has(sourceId)) continue;
+  /**
+   * Opens the streams that the block at `startSample` reads and that no `supply` has opened yet,
+   * and reads their first window. What fails is met again by the `supply` that needs it.
+   */
+  async prepare(startSample: number, signal: AbortSignal): Promise<void> {
+    const engine = this.#engine;
+    if (!engine || signal.aborted) return;
+    const generation = this.#generation;
+    const fresh = this.#needsAt(engine, startSample).filter(
+      ({ sourceId, stream }, index, needs) =>
+        needs.findIndex(
+          (need) => need.sourceId === sourceId && need.stream === stream,
+        ) === index &&
+        !this.#decoders.has(laneKey(sourceId, stream)) &&
+        this.#assetOf(sourceId)?.file !== undefined &&
+        ![...this.#inFlight].some((running) => running.has(sourceId)),
+    );
+    if (fresh.length === 0) return;
+    const running = new Map(
+      fresh.map(({ sourceId, start }) => [sourceId, start]),
+    );
+    const combined = combineSignals(this.#controller.signal, signal);
+    this.#inFlight.add(running);
+    try {
+      await Promise.all(
+        fresh.map(({ sourceId, stream, start, end }) =>
+          this.#supplyRange(
+            engine,
+            sourceId,
+            stream,
+            start,
+            end,
+            {
+              start:
+                start > PREPARE_STEP_TICKS ? start - PREPARE_STEP_TICKS : 0n,
+              end: end + PREFETCH_TICKS,
+            },
+            {
+              forced: false,
+              silent: false,
+              generation,
+              signal: combined.signal,
+            },
+          ),
+        ),
+      );
+    } finally {
+      this.#inFlight.delete(running);
+      combined.dispose();
+      if (generation === this.#generation) this.#leaveIdle(running.keys());
+    }
+  }
+
+  #needsAt(
+    engine: AudioSupplyEngine,
+    startSample: number,
+  ): (TickRange & { sourceId: string; stream: number | undefined })[] {
+    const needs = JSON.parse(
+      engine.audioNeeds(BigInt(startSample), PREPARED_FRAMES),
+    ) as AudioNeedRecord[];
+    return needs.map(({ sourceId, stream, startTicks, endTicks }) => ({
+      sourceId,
+      stream,
+      start: BigInt(startTicks),
+      end: BigInt(endTicks),
+    }));
+  }
+
+  #leaveIdle(sources: Iterable<string>): void {
+    for (const sourceId of sources) {
+      if (this.#heard.has(sourceId)) continue;
       this.#idleWatch ??= this.#watchIdle();
       this.#unheardSince.set(sourceId, this.#idleWatch.elapsed());
     }
+  }
+
+  #nowHeard(sources: Set<string>): void {
+    for (const sourceId of sources) this.#unheardSince.delete(sourceId);
+    const before = this.#heard;
     this.#heard = sources;
+    this.#leaveIdle(before);
     this.#releaseIdle();
   }
 
@@ -1091,6 +1168,15 @@ export class EngineAudioMixer {
     const volume = (): number => this.volume;
     let waitingFor = "",
       waits = 0;
+    let preparedTo: number | null = null;
+    const prepareAhead = (from: number): void => {
+      const step = this.#sampleRate * PREPARE_STEP_SECONDS;
+      const end = from + this.#sampleRate * PREPARE_AHEAD_SECONDS;
+      for (preparedTo ??= from; preparedTo + step <= end;) {
+        preparedTo += step;
+        supplier.prepare(preparedTo, signal).catch(() => {});
+      }
+    };
     const silent = (this.#silentSources = new Set<string>());
     return {
       sampleRate: this.#sampleRate,
@@ -1115,6 +1201,7 @@ export class EngineAudioMixer {
           planes = mixBlock(engine, startSample, frames, true);
           missing = missingAudioSources(engine);
         }
+        prepareAhead(startSample + frames);
         const key = JSON.stringify([...missing].sort());
         waits = missing.length > 0 && key === waitingFor ? waits + 1 : 1;
         waitingFor = missing.length > 0 ? key : "";

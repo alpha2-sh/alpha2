@@ -84,13 +84,14 @@ async function film() {
   return new Uint8Array(output.target.buffer);
 }
 
-const server = { served: null, latency: 0, mbit: 0 };
+const server = { served: null, latency: 0, mbit: 0, onRequest: () => {} };
 const FILM_URL = "https://media.test/film.mov";
 const engineFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   if (String(url) !== FILM_URL) return engineFetch(url, init);
   const { served, latency, mbit } = server;
   const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.range);
+  server.onRequest();
   await settle(latency);
   let at = Number(first);
   const end = Number(last) + 1;
@@ -127,6 +128,7 @@ async function playsInto(latency, mbit) {
     }),
   };
   const { bridge, editor, messages, end } = await preview({
+    waveforms: false,
     mediaAdapter: {
       stage: async ({ id, fingerprint }) => ({
         runtime: {
@@ -182,6 +184,8 @@ async function playsInto(latency, mbit) {
     assert.ok(placed.ok, placed.error?.message);
     await settle(100);
     Object.assign(server, { latency, mbit });
+    const asked = [];
+    server.onRequest = () => asked.push(bridge.tick);
     await bridge.play();
     let last = bridge.tick;
     const back = [];
@@ -193,7 +197,7 @@ async function playsInto(latency, mbit) {
       last = tick;
     }
     assert.deepEqual(messages(), []);
-    return back;
+    return { back, asked };
   } finally {
     await end();
     dropRangeBlocks(files.film);
@@ -204,7 +208,7 @@ test(
   "the picture does not go back at a cut to a film read at once",
   { skip },
   async () => {
-    assert.deepEqual(await playsInto(0, 10_000), []);
+    assert.deepEqual((await playsInto(0, 10_000)).back, []);
   },
 );
 
@@ -215,9 +219,11 @@ for (const [latency, mbit] of [
   [300, 50],
 ])
   test(
-    `the picture does not go back at a cut to a film on a server of ${latency} ms and ${mbit} Mbit/s`,
+    `the picture does not go back at a cut to a film on a server of ${latency} ms and ${mbit} Mbit/s, whose sound is read ahead`,
     { skip },
     async () => {
-      assert.deepEqual(await playsInto(latency, mbit), []);
+      const { back, asked } = await playsInto(latency, mbit);
+      assert.deepEqual(back, []);
+      assert.ok(asked[0] < SECOND / 4, `the film is asked for at ${asked[0]}`);
     },
   );
