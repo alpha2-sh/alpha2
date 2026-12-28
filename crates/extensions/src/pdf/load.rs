@@ -6,12 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use hayro_svg::hayro_syntax::object::{
-    Array, Dict, MaybeRef, Object, ObjectIdentifier, Stream, String as PdfString,
+    Array, Dict, MaybeRef, ObjRef, Object, ObjectIdentifier, Stream, String as PdfString,
 };
 use hayro_svg::hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 use hayro_svg::hayro_syntax::{LoadPdfError, Pdf};
 use memchr::{memchr_iter, memchr2, memmem};
 
+use super::pages::{Definition, Objects, Place, check_pages};
 use super::scan::{Decoded, decode_data};
 use crate::api::ExtensionError;
 
@@ -22,7 +23,7 @@ const MAX_TABLE_ENTRIES: u64 = 1 << 21;
 const MAX_LISTED_OBJECTS: u64 = 1 << 22;
 
 /// hayro-syntax builds about 1 KB for every kid before it tells how many pages there are.
-const MAX_KIDS: u64 = 1 << 18;
+pub(super) const MAX_KIDS: u64 = 1 << 18;
 
 /// Without a readable page tree hayro-syntax takes every dictionary with `/Contents` for a page.
 const MAX_CONTENT_HOLDERS: u64 = 1 << 20;
@@ -65,8 +66,12 @@ pub(super) fn check_tables(file: &[u8]) -> Result<(), ExtensionError> {
         kid_arrays: HashSet::new(),
         listed_arrays: HashMap::new(),
         integers: None,
+        texts: Vec::new(),
+        definitions: Vec::new(),
+        contents: Vec::new(),
+        trees: HashSet::new(),
     };
-    tables.names(file)?;
+    tables.names(file, 0)?;
     tables.objects()?;
     tables.classic_tables()?;
     let streams = tables.streams()?;
@@ -77,7 +82,23 @@ pub(super) fn check_tables(file: &[u8]) -> Result<(), ExtensionError> {
         }
     }
     tables.encrypted_object_streams()?;
-    tables.indirect_kids()
+    tables.indirect_kids()?;
+    let Tables {
+        texts,
+        definitions,
+        mut contents,
+        trees,
+        ..
+    } = tables;
+    contents.sort_unstable();
+    check_pages(Objects {
+        texts: std::iter::once(file)
+            .chain(texts.iter().map(Vec::as_slice))
+            .collect(),
+        definitions,
+        contents,
+        trees: trees.into_iter().collect(),
+    })
 }
 
 struct Tables<'a> {
@@ -95,6 +116,10 @@ struct Tables<'a> {
     kid_arrays: HashSet<u32>,
     listed_arrays: HashMap<u32, u64>,
     integers: Option<HashMap<u32, Vec<u64>>>,
+    texts: Vec<Vec<u8>>,
+    definitions: Vec<Definition>,
+    contents: Vec<Place>,
+    trees: HashSet<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -157,9 +182,7 @@ impl<'a> Tables<'a> {
     fn add_kids(&mut self, kids: u64) -> Result<(), ExtensionError> {
         self.kids += kids;
         if self.kids > MAX_KIDS {
-            return Err(ExtensionError::Budget(format!(
-                "the PDF's page trees list more than {MAX_KIDS} pages"
-            )));
+            return Err(too_many_pages());
         }
         Ok(())
     }
@@ -172,6 +195,7 @@ impl<'a> Tables<'a> {
 
     fn objects(&mut self) -> Result<(), ExtensionError> {
         let file = self.file;
+        let mut plainly_numbered = true;
         for keyword in memmem::find_iter(file, b"obj") {
             let follows_a_number = keyword
                 .checked_sub(1)
@@ -183,8 +207,61 @@ impl<'a> Tables<'a> {
             let content = after_space(file, keyword + 3);
             self.read(content - keyword)?;
             self.objects.push(Found { keyword, content });
+            let generation = before_digits(file, before_space(file, keyword));
+            let number = before_digits(file, before_space(file, generation));
+            match self.identified(number)? {
+                Some((read, object))
+                    if object == content
+                        && !file[..number].ends_with(b".")
+                        && !file[..number].ends_with(b"-") =>
+                {
+                    self.define(read, content);
+                }
+                _ => plainly_numbered = false,
+            }
+        }
+        if plainly_numbered {
+            return Ok(());
+        }
+        let mut before = b' ';
+        for (at, byte) in file.iter().enumerate() {
+            if byte.is_ascii_digit() && !before.is_ascii_digit() {
+                self.numbered_at(None, at)?;
+            }
+            before = *byte;
         }
         Ok(())
+    }
+
+    fn numbered_at(&mut self, number: Option<u32>, at: usize) -> Result<(), ExtensionError> {
+        if let Some((read, content)) = self.identified(at)?
+            && number.is_none_or(|number| number == read)
+        {
+            self.define(read, content);
+        }
+        Ok(())
+    }
+
+    fn identified(&mut self, at: usize) -> Result<Option<(u32, usize)>, ExtensionError> {
+        let file = self.file;
+        let generation = after_space(file, number_end(file, at));
+        let end = number_end(file, generation);
+        self.read(end - at)?;
+        if end == generation {
+            return Ok(None);
+        }
+        let keyword = after_space(file, end);
+        self.read(keyword - end)?;
+        Ok(Reader::new_with(file, at)
+            .read_without_context::<ObjectIdentifier>()
+            .map(|id| (id.obj_number, after_space(file, keyword + 3))))
+    }
+
+    fn define(&mut self, number: u32, at: usize) {
+        self.definitions.push(Definition {
+            number,
+            place: place(0, at),
+        });
     }
 
     /// Streams by the dictionary after an object's number, which is where a table points, and any
@@ -285,15 +362,14 @@ impl<'a> Tables<'a> {
                 continue;
             };
             self.measure(dict, data, false)?;
-            let mut declared = 0_u64;
-            match dict.get::<Array<'_>>(b"Index") {
-                Some(sections) => {
-                    for (_, count) in sections.iter::<(u32, u32)>() {
-                        declared += u64::from(count);
-                    }
-                }
-                None => declared = u64::from(size),
-            }
+            let sections = match dict.get::<Array<'_>>(b"Index") {
+                Some(sections) => sections.iter::<(u32, u32)>().collect(),
+                None => vec![(0, size)],
+            };
+            let declared = sections
+                .iter()
+                .map(|(_, count)| u64::from(*count))
+                .sum::<u64>();
             let Some(rows) = self.as_hayro_decodes(stream) else {
                 continue;
             };
@@ -305,14 +381,23 @@ impl<'a> Tables<'a> {
                 continue;
             }
             self.add_entries(declared.min((rows.len() / width) as u64))?;
-            if kind == 0 {
-                continue;
-            }
-            for row in rows.chunks_exact(width).filter(|row| row[0] == 2) {
-                let number = row[1..=holder]
-                    .iter()
-                    .fold(0_u64, |number, byte| number << 8 | u64::from(*byte));
-                self.stream_holders.extend(u32::try_from(number));
+            let mut rows = rows.chunks_exact(width);
+            for (first, count) in sections {
+                for (number, row) in (first..=u32::MAX).take(count as usize).zip(&mut rows) {
+                    let field = row[kind..kind + holder]
+                        .iter()
+                        .fold(0_u64, |field, byte| field << 8 | u64::from(*byte));
+                    let Ok(field) = u32::try_from(field) else {
+                        continue;
+                    };
+                    match row[..kind] {
+                        [] | [1] => self.numbered_at(Some(number), field as usize)?,
+                        [2] => {
+                            self.stream_holders.insert(field);
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         Ok(())
@@ -322,7 +407,7 @@ impl<'a> Tables<'a> {
         let file = self.file;
         for keyword in memmem::find_iter(file, b"xref") {
             let mut at = keyword + 4;
-            while let Some((_, after)) = integer_at(file, at)
+            while let Some((first, after)) = integer_at(file, at)
                 && let Some((count, after)) = integer_at(file, after)
             {
                 let rows = &file[after_white_space(file, after)..];
@@ -335,6 +420,13 @@ impl<'a> Tables<'a> {
                     .count();
                 self.read(valid * ENTRY_BYTES)?;
                 self.add_entries(valid as u64)?;
+                for (number, row) in
+                    (first..=u32::MAX).zip(rows.as_chunks::<ENTRY_BYTES>().0.iter().take(valid))
+                {
+                    if let Some((offset, _)) = integer_at(row, 0) {
+                        self.numbered_at(Some(number), offset as usize)?;
+                    }
+                }
                 if (valid as u64) < u64::from(count) {
                     break;
                 }
@@ -410,8 +502,15 @@ impl<'a> Tables<'a> {
                 ));
             }
         };
-        self.names(&content)?;
-        self.list(dict, &content)
+        self.decoded_objects(dict, content)
+    }
+
+    fn decoded_objects(&mut self, dict: &Dict<'_>, content: Vec<u8>) -> Result<(), ExtensionError> {
+        let text = u32::try_from(self.texts.len() + 1).unwrap_or(u32::MAX);
+        self.names(&content, text)?;
+        self.list(dict, &content, text)?;
+        self.texts.push(content);
+        Ok(())
     }
 
     fn encrypted_object_streams(&mut self) -> Result<(), ExtensionError> {
@@ -473,8 +572,7 @@ impl<'a> Tables<'a> {
                     Err(_) => continue,
                 },
             };
-            self.names(&content)?;
-            self.list(dict, &content)?;
+            self.decoded_objects(dict, content)?;
         }
         Ok(())
     }
@@ -574,7 +672,7 @@ impl<'a> Tables<'a> {
         Ok(dicts)
     }
 
-    fn list(&mut self, dict: &Dict<'_>, content: &[u8]) -> Result<(), ExtensionError> {
+    fn list(&mut self, dict: &Dict<'_>, content: &[u8], text: u32) -> Result<(), ExtensionError> {
         let count = dict.get::<usize>(b"N").unwrap_or(0);
         let first = dict.get::<usize>(b"First").unwrap_or(0);
         let mut at = 0;
@@ -588,7 +686,13 @@ impl<'a> Tables<'a> {
             self.add_listed(1)?;
             self.add_decoded(LISTED_OBJECT_BYTES)?;
             at = after;
-            let member = after_space(content, first.saturating_add(offset as usize));
+            let start = first.saturating_add(offset as usize);
+            let member = after_space(content, start);
+            self.read(member - start)?;
+            self.definitions.push(Definition {
+                number,
+                place: place(text, member),
+            });
             if content.get(member) == Some(&b'[') {
                 let items = self.compound(content, member)?.own_kids;
                 let listed = self.listed_arrays.entry(number).or_default();
@@ -702,9 +806,9 @@ impl<'a> Tables<'a> {
 
     /// Counts the names that make hayro-syntax build pages, wherever they stand: an offset can
     /// point into a string or a comment.
-    fn names(&mut self, data: &[u8]) -> Result<(), ExtensionError> {
+    fn names(&mut self, data: &[u8], text: u32) -> Result<(), ExtensionError> {
         for at in memchr_iter(b'/', data) {
-            if !matches!(data.get(at + 1), Some(b'K' | b'C' | b'E' | b'#')) {
+            if !matches!(data.get(at + 1), Some(b'K' | b'C' | b'E' | b'P' | b'#')) {
                 continue;
             }
             let (name, after) = name_at(data, at + 1);
@@ -717,6 +821,12 @@ impl<'a> Tables<'a> {
                             "more than {MAX_CONTENT_HOLDERS} dictionaries of the PDF hold contents"
                         )));
                     }
+                    self.contents.push(place(text, at));
+                }
+                b"Pages" => {
+                    let tree = Reader::new_with(data, after_space(data, after))
+                        .read_without_context::<ObjRef>();
+                    self.trees.extend(tree.map(|tree| tree.obj_number));
                 }
                 b"Kids" => {
                     let value = after_space(data, after);
@@ -870,6 +980,12 @@ fn contains_name(data: &[u8], name: &[u8]) -> bool {
     memchr_iter(b'/', data).any(|at| name_at(data, at + 1).0 == name)
 }
 
+pub(super) fn too_many_pages() -> ExtensionError {
+    ExtensionError::Budget(format!(
+        "the PDF's page trees list more than {MAX_KIDS} pages"
+    ))
+}
+
 fn too_large() -> ExtensionError {
     ExtensionError::Budget(format!(
         "the PDF's object tables decode to more than {MAX_TABLE_BYTES} bytes"
@@ -903,16 +1019,18 @@ fn has_predictor(dict: &Dict<'_>) -> bool {
         })
 }
 
-struct Compound {
-    end: Option<usize>,
+pub(super) struct Compound {
+    pub(super) end: Option<usize>,
     own_kids: u64,
-    read: usize,
+    pub(super) names: u64,
+    pub(super) read: usize,
 }
 
 /// Finds the end of the array or dictionary at `at` as hayro-syntax's `skip` does.
-fn compound(data: &[u8], at: usize) -> Compound {
+pub(super) fn compound(data: &[u8], at: usize) -> Compound {
     let mut open: Vec<u8> = Vec::new();
     let mut items = 0;
+    let mut names = 0;
     let mut next = at;
     let end = loop {
         let Some(&byte) = data.get(next) else {
@@ -958,7 +1076,10 @@ fn compound(data: &[u8], at: usize) -> Compound {
             },
             b'%' => next = comment_end(data, next),
             b'>' | b']' | b')' | b'{' | b'}' => break None,
-            b'/' => next += 1,
+            b'/' => {
+                names += 1;
+                next += 1;
+            }
             _ if is_space(byte) => next += 1,
             _ => {
                 let token = regular(&data[next..]);
@@ -979,6 +1100,7 @@ fn compound(data: &[u8], at: usize) -> Compound {
     Compound {
         end,
         own_kids: items,
+        names,
         read: next - at,
     }
 }
@@ -1009,7 +1131,7 @@ const fn is_space(byte: u8) -> bool {
     matches!(byte, 0 | b'\t' | b'\n' | 0x0c | b'\r' | b' ')
 }
 
-fn regular(data: &[u8]) -> &[u8] {
+pub(super) fn regular(data: &[u8]) -> &[u8] {
     let end = data.iter().position(|byte| {
         is_space(*byte)
             || matches!(
@@ -1044,18 +1166,9 @@ fn stream_data_after(data: &[u8], at: usize) -> Option<usize> {
 }
 
 fn integer_at(data: &[u8], at: usize) -> Option<(u32, usize)> {
-    let at = after_space(data, at);
-    let token = regular(data.get(at..)?);
-    let digits = token
-        .strip_prefix(b"+")
-        .unwrap_or(token)
-        .split(|byte| !byte.is_ascii_digit())
-        .next()?;
-    let value = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    Some((
-        value,
-        at + (token.len() - token.strip_prefix(b"+").unwrap_or(token).len()) + digits.len(),
-    ))
+    let mut reader = Reader::new_with(data, after_space(data, at));
+    let value = reader.read_without_context::<u32>()?;
+    Some((value, reader.offset()))
 }
 
 fn name_at(data: &[u8], at: usize) -> (Vec<u8>, usize) {
@@ -1097,6 +1210,23 @@ fn numbers_before(data: &[u8], keyword: usize) -> Option<Vec<u32>> {
             .filter_map(|from| std::str::from_utf8(&data[from..end]).ok()?.parse().ok())
             .collect()
     })
+}
+
+/// The bytes `Number` of hayro-syntax 0.9.0 reads.
+fn number_end(data: &[u8], at: usize) -> usize {
+    let number = data
+        .get(at..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|byte| matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.'));
+    at + number.count()
+}
+
+fn place(text: u32, at: usize) -> Place {
+    Place {
+        text,
+        at: u32::try_from(at).unwrap_or(u32::MAX),
+    }
 }
 
 fn before_space(data: &[u8], end: usize) -> usize {

@@ -2,6 +2,7 @@
 
 mod content;
 mod load;
+mod pages;
 mod scan;
 
 use std::sync::{Arc, Mutex, PoisonError};

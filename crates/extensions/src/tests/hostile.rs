@@ -465,13 +465,19 @@ pub(crate) fn pdf_one_page(resources: &str, content: &[u8], extra: &[Vec<u8>]) -
 /// A one-page document with `entries` in the page dictionary and `extra` objects numbered from 4.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_page(entries: &str, extra: &[Vec<u8>]) -> Vec<u8> {
-    use std::io::Write as _;
     let mut objects = vec![
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] {entries} >>").into_bytes(),
     ];
     objects.extend_from_slice(extra);
+    pdf_document(&objects)
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_document(objects: &[Vec<u8>]) -> Vec<u8> {
+    use std::io::Write as _;
+    let catalog = b"<< /Type /Catalog /Pages 2 0 R >>".to_vec();
+    let objects: Vec<&Vec<u8>> = std::iter::once(&catalog).chain(objects).collect();
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {

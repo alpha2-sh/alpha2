@@ -40,6 +40,8 @@ mod latex_formulas;
 mod lottie_documents;
 #[cfg(feature = "pdf")]
 mod pdf_documents;
+#[cfg(feature = "pdf")]
+mod pdf_pages;
 mod providers;
 #[cfg(feature = "image-sequence")]
 mod sequences;
