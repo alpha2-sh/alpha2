@@ -885,7 +885,8 @@ export interface ExportProjectRequest {
    * At most 32 audio files written beside the output, each the signal of one track or bus over
    * the export's range. A stem is read before the master: it carries no master effects, master
    * gain, loudness normalization or limiter. Needs `includeAudio`. The result's `stems` reports
-   * them; they are moved into place once the output is, and a failed export leaves none.
+   * them. They are moved into place in the order listed once the output is; when a later move
+   * fails, the files already moved stay and the error lists them in `details.outputsInPlace`.
    */
   readonly stems?: readonly ExportStem[];
   /**
@@ -1025,6 +1026,7 @@ export interface AudioExportProjectRequest extends Omit<
   /**
    * As {@link ExportProjectRequest.stems}, written from the blocks the mix is. Every file is
    * completed first; the stems are then moved into place in the order listed and the output last.
+   * When a later move fails, the error lists the files already moved in `details.outputsInPlace`.
    */
   readonly stems?: readonly ExportStem[];
   readonly onResult?: (result: NativeAudioExportResult) => void | Promise<void>;

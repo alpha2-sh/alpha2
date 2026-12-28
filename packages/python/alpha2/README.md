@@ -35,8 +35,9 @@ print(result["output"], result["videoPipeline"], result["frames"])
   the host's export result (`alpha2.results.ExportResult`, with `output`). `on_progress` receives
   `ExportProgress(phase, completed, total, restarted)`: `restarted` is true on the first report
   after the export started over (the host moved a GPU-resident export to the readback path, or the
-  client reran it with software decode after a hardware decoder stalled), the only report in which
-  `completed` goes back to 0.
+  client reran it with software decode after a hardware decoder stalled). `completed` goes back to
+  0 only in such a report and where the phase changes, as from `samples`, while `stems` are mixed,
+  to `frames`.
 - `alpha2.export_audio(project, "mix.wav", assets=...)` writes the mix alone, with no video: PCM in
   a WAVE file (`pcm-f32` by default; `audio_codec="pcm-s24"` or `"pcm-s16"`), or one AAC or Opus
   stream in `.m4a`, `.mp4`, `.mov`, `.mkv` or `.webm`, over the range `export` covers. The host
@@ -44,10 +45,12 @@ print(result["output"], result["videoPipeline"], result["frames"])
   `alpha2.results.AudioExportResult`. `stems=[{"node": {"bus": "music"}, "output": "music.wav"}]`,
   on `export` or `export_audio`, also writes that track's or bus's signal as a file of its own,
   read before the master (`"tap": "pre_fader"` reads it before its fader and pan); at most 32.
+  When moving one file into place fails, those already moved stay and the error lists them in
+  `details["outputsInPlace"]`.
   `python -m alpha2 export --no-video` is the command-line form; `--overwrite` replaces a file
   already at the output.
 - The package installs no command. Its command line is `python -m alpha2` with `install`,
-  `export`, `still`, `mcp` and `capabilities`. The `alpha2` program in a
+  `export`, `still`, `mcp`, `capabilities` and `diagnose`. The `alpha2` program in a
   [native archive](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md) is another
   program, a media tool.
 - A client keeps up to `concurrency` `alpha2-host` processes and sends each one request at a
@@ -473,7 +476,7 @@ if not report["valid"]:
 ```
 
 - `validate_project` returns errors as `path: message` lines; `ProjectBuilder.build()` raises `ValueError` with the text rendering.
-- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, `--json`, `--kind project|spec|template`). Switch on `code`, `severity`, and `path`; messages may change between releases.
+- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, `--json`, `--kind project|spec|template|plugin_manifest`). Switch on `code`, `severity`, and `path`; messages may change between releases.
 
 ## MCP server
 
