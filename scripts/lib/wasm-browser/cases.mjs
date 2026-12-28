@@ -25,16 +25,21 @@ import {
   editorOpenAfterFailedRead,
   editorPausedPreviewFrames,
   editorDragTitleLookups,
+  editorElementSeekFrames,
   editorExportAudioOnly,
+  editorExportCancelWhileServerHangs,
   editorExportLoudnessTarget,
   editorExportPerf,
   editorExportUndecodableAudio,
+  editorFailedReads,
   editorImportJoinedVideo,
   editorHiddenTrackLength,
   editorGeneratorResource,
   editorImportReference,
   editorImportUndecodable,
   editorLiveAudioEdit,
+  editorPauseKeepsEdit,
+  editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
   editorScrubForwardSteps,
   editorScrubNearestFirst,
@@ -149,6 +154,7 @@ import {
   wasmMemoryBound,
 } from "./memory.mjs";
 import {
+  editorPreviewCapturesFinishedWork,
   playerCutToAnotherFile,
   previewEveryAnimationFrame,
   previewFullResolution,
@@ -167,6 +173,7 @@ import {
   presentationCacheResize,
   reverseWindowPixels,
   sdrChromaSiting,
+  transparentFramesKeepNoTrail,
   videoColorContract,
   videoDisplayAspect,
   videoStreamColor,
@@ -220,8 +227,18 @@ export const cases = {
   "editor-open-after-failed-read": editorOpenAfterFailedRead,
   "editor-paused-preview-frames": editorPausedPreviewFrames,
   "editor-drag-title-lookups": editorDragTitleLookups,
+  "editor-export-cancel-while-server-hangs": editorExportCancelWhileServerHangs,
+  "editor-failed-reads": editorFailedReads,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
+  "editor-element-seek-frames": editorElementSeekFrames,
+  "editor-preview-captures-finished-work": () =>
+    editorPreviewCapturesFinishedWork(),
+  "editor-pause-shows-playhead": () => editorPauseShowsPlayhead(true),
+  "editor-pause-shows-playhead-main-thread": () =>
+    editorPauseShowsPlayhead(false),
+  "editor-pause-keeps-edit": () => editorPauseKeepsEdit(true),
+  "editor-pause-keeps-edit-main-thread": () => editorPauseKeepsEdit(false),
   "webgpu-smoke": () => smoke(false),
   "webgl2-smoke": () => smoke(true),
   "webgl-context-loss": webglContextLoss,
@@ -240,6 +257,7 @@ export const cases = {
   "decoded-frame-color": decodedFrameColor,
   "video-stream-color": () => videoStreamColor(),
   "video-display-aspect": () => videoDisplayAspect(),
+  "transparent-frames-keep-no-trail": transparentFramesKeepNoTrail,
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
@@ -398,6 +416,18 @@ export const cases = {
       videoDisplayAspect(["display-aspect-ignored"]),
       `(result) => globalThis.squaredFrames > 0 ? { ...result, squaredFrames: globalThis.squaredFrames } : { ...result, ok: false, simulation: "no frame lost its display size" }`,
     ),
+  "safari-sim-preview-capture": () =>
+    underSimulation(
+      ["capture-before-gpu"],
+      editorPreviewCapturesFinishedWork(["capture-before-gpu"]),
+      `(result) => globalThis.finishedCaptures > 0 ? { ...result, finishedCaptures: globalThis.finishedCaptures } : { ...result, ok: false, simulation: "no capture went through the simulation" }`,
+    ),
+  "safari-sim-transparent-frames": () =>
+    underSimulation(
+      ["alpha-draws-over"],
+      transparentFramesKeepNoTrail(),
+      `(result) => globalThis.framesDrawnOver > 0 ? { ...result, framesDrawnOver: globalThis.framesDrawnOver } : { ...result, ok: false, simulation: "no frame was drawn source-over" }`,
+    ),
 };
 
 export const pageDrivers = {
@@ -436,9 +466,17 @@ export const caseLaunch = {
 };
 
 // Need inputs the default run does not make.
+const LONG_GOP_4K = {
+  url: "/tests/corpus/h264-4k-long-gop.mp4",
+  frames: 300,
+};
+
 export const perfCases = {
   "editor-scrub-forward-steps": editorScrubForwardSteps,
   "editor-export-perf": editorExportPerf,
+  "editor-pause-shows-playhead-4k": () =>
+    editorPauseShowsPlayhead(true, LONG_GOP_4K),
+  "editor-pause-keeps-edit-4k": () => editorPauseKeepsEdit(true, LONG_GOP_4K),
   "export-perf": exportPerf,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
 };
@@ -509,6 +547,8 @@ export const fastTierExcluded = new Set([
   "safari-sim-decode-order",
   "safari-sim-stream-color",
   "safari-sim-display-aspect",
+  "safari-sim-preview-capture",
+  "safari-sim-transparent-frames",
 ]);
 
 export const fastTierShortAudioCases = new Set([

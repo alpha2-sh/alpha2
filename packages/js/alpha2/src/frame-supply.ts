@@ -252,9 +252,10 @@ export interface FrameRenderOptions extends FrameSupplyOptions {
   /**
    * Called at most once, before `render` resolves, after the engine presented the timestamp with
    * the nearest frames its decoders gave first ({@link FrameSupplyDecodeOptions.onNearest}). Not
-   * called when more sources are read than decode at once.
+   * called when more sources are read than decode at once. The exact frame is presented only after
+   * a returned promise settled, so the picture can be captured until then.
    */
-  readonly onProvisional?: (playback: PlaybackResult) => void;
+  readonly onProvisional?: (playback: PlaybackResult) => void | Promise<void>;
   /**
    * Aborted when `isCurrent` turns false, so that a read which already gave its nearest frame stops
    * decoding. Other reads end on their own, and keep their place in the source.
@@ -1819,7 +1820,7 @@ export class FrameSupply {
     timeTicks: bigint,
     entries: readonly DecodedNeed[],
     { width, height }: FrameRenderOptions,
-    onProvisional: (playback: PlaybackResult) => void,
+    onProvisional: (playback: PlaybackResult) => void | Promise<void>,
     wanted: () => boolean,
   ): Promise<void> {
     const engine = this.#engine;
@@ -1838,7 +1839,7 @@ export class FrameSupply {
       }
       const playback = JSON.parse(engine.renderAt(timeTicks)) as PlaybackResult;
       if (playback.missingSources.length === 0 && !playback.unchanged)
-        onProvisional(playback);
+        await onProvisional(playback);
     } catch {
       // The exact frame reports what fails.
     } finally {
@@ -1969,7 +1970,6 @@ export class FrameSupply {
       const playback = JSON.parse(
         this.#engine.renderAt(timeTicks),
       ) as PlaybackResult;
-      // Do not await GPU completion: it adds latency without fixing flicker.
       if (playback.missingSources.length) {
         const missing = needs.filter((need) =>
           playback.missingSources.includes(need.sourceId),

@@ -443,6 +443,46 @@ test("abort during a pending write cancels", { skip }, async () => {
 });
 
 test(
+  "a cancel ends an export at once while the frame supply does not answer",
+  { skip },
+  async () => {
+    const waiting = { kind: "waiting", timeTicks: "0", missingSources: ["s"] };
+    const controller = new AbortController();
+    const reason = new Error("user");
+    let asked = 0;
+    const { log, run } = scripted({ frames: 3, ticket: () => waiting });
+    const done = quiet(() =>
+      run({
+        signal: controller.signal,
+        audio: {
+          supplyFrame: () => {
+            asked += 1;
+            return new Promise(() => {});
+          },
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(asked, 1);
+    controller.abort(reason);
+    const settled = await Promise.race([
+      done.then(
+        () => "resolved",
+        (error) => error,
+      ),
+      new Promise((resolve) => setTimeout(resolve, 2_000, "still pending")),
+    ]);
+    assert.equal(settled, reason);
+    assert.deepEqual(log.order, [
+      "beginExport",
+      "endExport",
+      "output.abort",
+      "sink.abort",
+    ]);
+  },
+);
+
+test(
   "a cancel rejects with its reason and discards the output before the muxer",
   { skip },
   async () => {

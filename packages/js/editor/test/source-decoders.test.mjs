@@ -201,6 +201,53 @@ test("a decoder that cannot open falls back for good at once", async (t) => {
   ]);
 });
 
+for (const [what, failure] of [
+  [
+    "a server that does not answer",
+    () =>
+      Object.assign(new Error("Cannot read s.mp4"), {
+        code: "unreadable_media",
+      }),
+  ],
+  [
+    "a local file that is gone",
+    () => new DOMException("The file could not be read", "NotReadableError"),
+  ],
+  [
+    "a decoder's report of a failed read",
+    () =>
+      Object.assign(
+        new Error("decode failed", {
+          cause: new DOMException("gone", "NotFoundError"),
+        }),
+        { code: "DECODE_FAILED" },
+      ),
+  ],
+])
+  test(`${what} rejects the frame and keeps the decoder path`, async (t) => {
+    const opened = fakeDecoders(t);
+    const open = MediabunnyVideoDecoder.open;
+    let unreadable = true;
+    let opens = 0;
+    MediabunnyVideoDecoder.open = async (...args) => {
+      opens += 1;
+      if (unreadable) throw failure();
+      return open(...args);
+    };
+    const pixels = sourcePixels(null);
+    const asset = { id: "s", kind: "video", file: { name: "s.mp4" } };
+    for (let failed = 0; failed < 5; failed += 1)
+      await assert.rejects(
+        frame(pixels, asset, failed / 30, { sourceId: "s" }),
+        { code: "unreadable_media" },
+      );
+    assert.equal(opens, 5);
+    assert.deepEqual(pixels.decodeFallbacks, []);
+    unreadable = false;
+    await frame(pixels, asset, 1, { sourceId: "s" });
+    assert.equal(opened.length, 1);
+  });
+
 test("a file whose first read failed is opened again by a later frame", async (t) => {
   const opened = fakeDecoders(t);
   const open = MediabunnyVideoDecoder.open;
@@ -503,15 +550,170 @@ test("a fallback element that fails to load is dropped, so the next frame makes 
   };
   const pixels = sourcePixels(null);
   for (const expected of [1, 2]) {
-    await assert.rejects(
-      frame(pixels, asset, 0, { sourceId: "s" }),
-      (error) => error.code === 4,
-    );
+    await assert.rejects(frame(pixels, asset, 0, { sourceId: "s" }), {
+      code: "FRAME_SUPPLY_FAILED",
+      message: /element of s did not load .*refused/,
+    });
     assert.equal(clones.length, expected);
     assert.equal(clones.at(-1).unloaded, true);
     assert.equal(pixels.diagnostics.fallbackVideos, 0);
   }
   await pixels.dispose();
+});
+
+function countedElement(t, { rate = 30, frames = 30, calls = true } = {}) {
+  const open = MediabunnyVideoDecoder.open;
+  const { VideoFrame } = globalThis;
+  MediabunnyVideoDecoder.open = async () => {
+    throw new Error("no decoder");
+  };
+  globalThis.VideoFrame = class {
+    timestamp = 0;
+    constructor(element) {
+      this.shown = element.shown;
+    }
+    close() {}
+  };
+  t.after(() => {
+    MediabunnyVideoDecoder.open = open;
+    globalThis.VideoFrame = VideoFrame;
+  });
+  const element = Object.assign(new EventTarget(), {
+    preload: "auto",
+    readyState: 0,
+    duration: frames / rate,
+    seeking: false,
+    shown: 0,
+    seeks: 0,
+    refuses: false,
+    callbacks: new Map(),
+    cloneNode: () => element,
+    removeAttribute() {},
+    load() {
+      element.readyState = 4;
+      setTimeout(() => element.dispatchEvent(new Event("loadeddata")));
+    },
+    cancelVideoFrameCallback: (handle) => element.callbacks.delete(handle),
+  });
+  if (calls)
+    element.requestVideoFrameCallback = (callback) => {
+      const handle = Symbol("callback");
+      element.callbacks.set(handle, callback);
+      return handle;
+    };
+  let at = 0;
+  Object.defineProperty(element, "currentTime", {
+    get: () => at,
+    set(seconds) {
+      at = seconds;
+      element.seeks += 1;
+      element.seeking = true;
+      setTimeout(() => {
+        element.seeking = false;
+        if (element.refuses) {
+          element.error = { code: 3, message: "damaged" };
+          element.dispatchEvent(new Event("error"));
+          return;
+        }
+        element.dispatchEvent(new Event("seeked"));
+        setTimeout(() => {
+          element.shown = Math.floor(at * rate);
+          const waiting = [...element.callbacks.values()];
+          element.callbacks.clear();
+          for (const callback of waiting)
+            callback(0, { mediaTime: element.shown / rate });
+        });
+      });
+    },
+  });
+  const asset = {
+    id: "s",
+    kind: "video",
+    file: { name: "s.mp4" },
+    duration: frames / rate,
+    video: element,
+  };
+  const pixels = sourcePixels(null);
+  t.after(() => pixels.dispose());
+  const shownAt = async (seconds) => {
+    const { frame: picture, physicalTimeMicroseconds } = await frame(
+      pixels,
+      asset,
+      seconds,
+      { sourceId: "s" },
+    );
+    return { shown: picture.shown, physicalTimeMicroseconds };
+  };
+  return { element, shownAt };
+}
+
+test("an element seek shows the frame that starts at the asked time", async (t) => {
+  for (const [num, den] of [
+    [30, 1],
+    [24_000, 1_001],
+  ]) {
+    const { shownAt } = countedElement(t, { rate: num / den });
+    for (const index of [21, 3, 0, 29, 14]) {
+      const ticks = Math.floor((index * 120_000 * den) / num);
+      const { shown } = await shownAt(ticks / 120_000);
+      assert.equal(shown, index);
+    }
+  }
+});
+
+test("a time late in a frame stays in that frame", async (t) => {
+  const { shownAt } = countedElement(t);
+  for (const index of [4, 20, 28])
+    assert.equal((await shownAt((index + 59 / 60) / 30)).shown, index);
+});
+
+test("an element seek from just before a frame start is not skipped", async (t) => {
+  const { element, shownAt } = countedElement(t);
+  assert.equal((await shownAt(0.2 - 0.0009)).shown, 5);
+  assert.equal((await shownAt(0.2)).shown, 6);
+  const { seeks } = element;
+  assert.equal((await shownAt(0.2)).shown, 6);
+  assert.equal(element.seeks, seeks);
+});
+
+test("an element without a picture fails with the source's name", async (t) => {
+  const { element, shownAt } = countedElement(t);
+  element.refuses = true;
+  await assert.rejects(shownAt(0.5), (error) => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.code, "FRAME_SUPPLY_FAILED");
+    assert.match(error.message, /element of s failed at 0\.500 s: damaged/);
+    return true;
+  });
+});
+
+test("callbacks that never come are waited for twice, and again once one came", async (t) => {
+  const { element, shownAt } = countedElement(t);
+  const { requestVideoFrameCallback } = element;
+  const { setInterval } = globalThis;
+  let clocks = 0;
+  t.mock.method(globalThis, "setInterval", (...timer) => {
+    clocks += 1;
+    return setInterval(...timer);
+  });
+  const clocksFor = async (seconds) => {
+    clocks = 0;
+    await shownAt(seconds);
+    return clocks;
+  };
+  await shownAt(0);
+  const silent = () => 0;
+  element.requestVideoFrameCallback = silent;
+  const waiting = await clocksFor(0.1);
+  assert.equal(await clocksFor(0.2), waiting);
+  assert.equal(await clocksFor(0.3), waiting - 1);
+  element.requestVideoFrameCallback = requestVideoFrameCallback;
+  await shownAt(0.4);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  element.requestVideoFrameCallback = silent;
+  assert.equal(await clocksFor(0.6), waiting);
+  element.requestVideoFrameCallback = requestVideoFrameCallback;
+  await shownAt(0.7);
 });
 
 test("an element seek loads a media element its import never fetched", async (t) => {
@@ -529,11 +731,10 @@ test("an element seek loads a media element its import never fetched", async (t)
     globalThis.VideoFrame = VideoFrame;
   });
   const loaded = [];
-  const element = () =>
-    Object.assign(new EventTarget(), {
+  const element = () => {
+    const made = Object.assign(new EventTarget(), {
       preload: "none",
       readyState: 0,
-      currentTime: 0,
       duration: 1,
       cloneNode: element,
       removeAttribute() {},
@@ -543,6 +744,12 @@ test("an element seek loads a media element its import never fetched", async (t)
         setTimeout(() => this.dispatchEvent(new Event("loadeddata")), 0);
       },
     });
+    return Object.defineProperty(made, "currentTime", {
+      set() {
+        setTimeout(() => made.dispatchEvent(new Event("seeked")));
+      },
+    });
+  };
   const asset = {
     id: "s",
     kind: "video",

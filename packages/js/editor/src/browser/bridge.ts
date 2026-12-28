@@ -321,7 +321,8 @@ interface PreviewEngine {
     options: {
       readonly generation: number;
       readonly context: PreviewRenderContext;
-      readonly onProvisional?: () => void;
+      readonly onProvisional?: () => void | Promise<void>;
+      readonly capture?: boolean;
     },
   ): Promise<{
     readonly rendered: boolean;
@@ -330,7 +331,10 @@ interface PreviewEngine {
   }>;
   supply(
     seconds: number,
-    options: { readonly context: PreviewRenderContext },
+    options: {
+      readonly context: PreviewRenderContext;
+      readonly signal?: AbortSignal;
+    },
   ): Promise<unknown>;
   beginExportFrame(): ExportRenderTicket;
   readRgbaAt(
@@ -1835,6 +1839,7 @@ export function createBrowserBridge(
         );
       stopPreview();
       renderKey = null;
+      shownTick = null;
       workerSent = new Map();
       workerFonts = null;
       loadedAssets = new Map();
@@ -2041,7 +2046,7 @@ export function createBrowserBridge(
     try {
       project = await loaded();
     } catch (error) {
-      if (generation === playGeneration) pause();
+      if (generation === playGeneration) abandonPlayback();
       throw error;
     }
     playbackRequestedTick = null;
@@ -2112,7 +2117,8 @@ export function createBrowserBridge(
     }
   }
   let seekInFlight: SeekInFlight | null = null;
-  let seekUnfinished = false;
+  let unfinished = false;
+  let shownTick: number | null = null;
   function supersedeSeek(): void {
     if (!seekInFlight?.showsNearest || seekInFlight.at === tick) return;
     const { stop } = seekInFlight;
@@ -2123,6 +2129,15 @@ export function createBrowserBridge(
     seekInFlight = null;
     engine?.invalidate();
     if (workerPreview) void workerPreview.cancel().catch(onError);
+  }
+  async function renderAsked<T>(render: () => Promise<T>): Promise<T> {
+    unfinished = true;
+    try {
+      return await render();
+    } catch (error) {
+      unfinished = false;
+      throw error;
+    }
   }
   function showBitmap(bitmap: ImageBitmap | undefined): void {
     if (!bitmap || !boundCanvas) return;
@@ -2136,14 +2151,14 @@ export function createBrowserBridge(
   ): Promise<T> {
     const seeking: SeekInFlight = { at, stop, showsNearest: false };
     seekInFlight = seeking;
-    seekUnfinished = true;
+    unfinished = true;
     try {
       return await render(() => {
         seeking.showsNearest = true;
         if (seekInFlight === seeking) supersedeSeek();
       });
     } catch (error) {
-      if (seekInFlight === seeking) seekUnfinished = false;
+      if (seekInFlight === seeking) unfinished = false;
       throw error;
     } finally {
       if (seekInFlight === seeking) seekInFlight = null;
@@ -2154,7 +2169,7 @@ export function createBrowserBridge(
     at: number,
     sought: boolean,
   ): ReturnType<WorkerPreview["seek"]> {
-    if (!sought) return preview.seek(at);
+    if (!sought) return renderAsked(() => preview.seek(at));
     const stop = (): void => void preview.cancel().catch(onError);
     return renderSought(at, stop, (nearestShown) =>
       preview.seek(at, {
@@ -2180,7 +2195,8 @@ export function createBrowserBridge(
         if (result.engineDiagnostics)
           workerDiagnostics = result.engineDiagnostics;
         if (result.rendered) {
-          seekUnfinished = false;
+          unfinished = false;
+          shownTick = at;
           degradedShown = result.degradedSources ?? [];
         }
         // Unchanged frames come without a bitmap; the canvas still shows them.
@@ -2198,20 +2214,14 @@ export function createBrowserBridge(
     }
     if (!engine) return false;
     const renderer = engine;
-    let exact = false;
-    let nearestCopied: Promise<void> | undefined;
-    const copyNearest = (): void => {
-      if (!copySurface) return;
-      nearestCopied = createImageBitmap(renderer.canvas)
-        .then((bitmap) => (exact ? bitmap.close() : showBitmap(bitmap)))
-        .catch(onError);
-    };
+    const capture = copySurface;
     const draw = (
-      onProvisional?: () => void,
+      onProvisional?: () => Promise<void>,
     ): ReturnType<PreviewEngine["render"]> =>
       renderer.render(at / 120000, {
         generation: renderer.generation,
         context: context(project, library),
+        capture,
         ...(onProvisional ? { onProvisional } : {}),
       });
     const {
@@ -2223,21 +2233,21 @@ export function createBrowserBridge(
           at,
           () => renderer.invalidate(),
           (nearestShown) =>
-            draw(() => {
-              copyNearest();
+            draw(async () => {
+              if (capture) showBitmap(await createImageBitmap(renderer.canvas));
               nearestShown();
             }),
         )
-      : draw());
-    exact = rendered;
+      : renderAsked(draw));
     if (rendered) {
-      seekUnfinished = false;
+      unfinished = false;
+      shownTick = at;
       degradedShown = degradedSources;
-    } else await nearestCopied;
+    }
     // Unchanged frames were not presented. Copy the frame instead of transferring the canvas:
     // Chrome on macOS crashes the page when an engine WebGL2 canvas gives up its buffer with
     // `transferToImageBitmap`.
-    if (rendered && !unchanged && copySurface && boundCanvas)
+    if (rendered && !unchanged && capture && boundCanvas)
       showBitmap(await createImageBitmap(engine.canvas));
     return rendered;
   }
@@ -2346,15 +2356,20 @@ export function createBrowserBridge(
     });
   }
   function pause(): void {
+    const behind = playing && shownTick !== tick;
     haltPlayback();
     if (seekInFlight?.at === tick) return;
     stopRendering();
-    if (seekUnfinished) refreshPreview();
+    if (unfinished || behind) refreshPreview();
+  }
+  function abandonPlayback(): void {
+    haltPlayback();
+    stopRendering();
   }
   function stopPreview(): void {
     haltPlayback();
     stopRendering();
-    seekUnfinished = false;
+    unfinished = false;
   }
   function haltPlayback(): void {
     playing = false;
@@ -2532,7 +2547,7 @@ export function createBrowserBridge(
             if (playbackRequestedTick === at) presented = true;
           })
           .catch((error: unknown) => {
-            pause();
+            abandonPlayback();
             onError(error);
           })
           .finally(() => {
@@ -2662,6 +2677,7 @@ export function createBrowserBridge(
         return false;
       }
       renderKey = null;
+      shownTick = null;
       workerSent = new Map();
       workerFonts = null;
       loadedAssets = new Map();
@@ -2980,6 +2996,7 @@ export function createBrowserBridge(
           recoveryPending = false;
           pendingStep = null;
           renderKey = null;
+          shownTick = null;
           workerSent = new Map();
           workerFonts = null;
           loadedAssets = new Map();
@@ -3953,7 +3970,10 @@ export function createBrowserBridge(
                     ...estimate,
                   }),
                 supplyFrame: (seconds) =>
-                  renderer.supply(seconds, { context: context(project, lib) }),
+                  renderer.supply(seconds, {
+                    context: context(project, lib),
+                    signal,
+                  }),
                 renderFrame: () => renderer.beginExportFrame(),
                 sourceTransfer: () => renderer.sourceTransfer,
                 videoEncoder: attempt.videoEncoder,

@@ -328,7 +328,10 @@ export function mediaAudioSupply(
             need.sourceId,
             file,
             binding,
-            need.stream === undefined ? {} : { stream: need.stream },
+            {
+              ...(need.stream === undefined ? {} : { stream: need.stream }),
+              signal,
+            },
           );
           decoders.set(lane, decoder);
         }

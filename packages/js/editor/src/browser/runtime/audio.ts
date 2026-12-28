@@ -22,6 +22,7 @@ import {
   resetAudioWorklet,
   useAudioRing,
 } from "alpha2/audio-worklet";
+import { raceAbort } from "alpha2/abort";
 import type { AudioStreamFacts } from "alpha2/assets";
 import { MediabunnyAudioDecoder } from "alpha2/mediabunny";
 import type { AudioSpeaker, BrowserAudioBlock } from "alpha2/media";
@@ -202,6 +203,7 @@ export class AudioWindowSupplier {
   #sampleRate = 48_000;
   #generation = 0;
   #controller = new AbortController();
+  readonly #opening = new AbortController();
   /** Open decoders by `laneKey`. */
   #decoders = new Map<string, DecoderEntry>();
   /** Per source stream (`laneKey`), the earliest tick the previous request needed. */
@@ -553,6 +555,7 @@ export class AudioWindowSupplier {
 
   async close(): Promise<void> {
     this.#controller.abort();
+    this.#opening.abort();
     this.#generation += 1;
     const closing = [...this.#decoders.values()].map((entry) =>
       entry.promise.then((decoder) => decoder.close()).catch(() => {}),
@@ -585,7 +588,10 @@ export class AudioWindowSupplier {
           sourceId,
           asset.file,
           engineBinding,
-          stream === undefined ? {} : { stream },
+          {
+            ...(stream === undefined ? {} : { stream }),
+            signal: this.#opening.signal,
+          },
         ),
       };
       // A failed open is not kept, so the next supply opens again (or plays silent).
@@ -595,7 +601,7 @@ export class AudioWindowSupplier {
       });
       this.#decoders.set(lane, entry);
     }
-    const decoder = await entry.promise;
+    const decoder = await raceAbort(entry.promise, signal);
     return decoder.refill(
       {
         sourceId,
