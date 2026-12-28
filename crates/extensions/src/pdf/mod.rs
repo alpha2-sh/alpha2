@@ -1,8 +1,14 @@
 //! PDF pages, checked by [`scan`], converted to SVG by hayro-svg, and drawn by the SVG provider.
 
+pub(crate) mod arithmetic;
 mod content;
+mod glyphs;
+mod jbig2;
 mod load;
+mod pages;
+mod programs;
 mod scan;
+mod type1;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
