@@ -449,7 +449,7 @@ The host sends one `extract.step` at a time and waits for `extract.ack`:
 - Client-side type violations fail inside the step with `EXTRACTOR_FAILED`; host-side rejections fail with `INVALID_EMIT` (`details: { "index", "reason" }`); ack `error` fails with `EXTRACTOR_FAILED`.
 - **Timeouts and bounds**: `pass`/`video`/`audio` acks must arrive within `--extract-step-timeout <ms>` (default `60000`, `0` disables; else `EXTRACTOR_TIMEOUT`). `begin` and `end` have no timeout. Each extraction buffers at most 4 pending `extract.ack` frames, each header <= `MAX_EXTRACT_ACK_BYTES` (64 MiB).
 - **Progress**: emits `"phase": "extract"` with `stage` (`begin`, `pass`, `end`), `pass`, `completed`/`total` (`total: null` for ungridded source video), and `covered`/`span` in ticks (`covered` monotonic, equals `span` at pass end; `span` is `0` for backward pass starting at range start).
-- **Cancel**: `cancel` stops between steps (`CANCELLED`); client exit ends the extraction.
+- **Cancel**: `cancel` stops between steps (`CANCELLED`); client exit ends the extraction. It also ends the load of a plugin, while a file is downloaded or hashed and while a wasm module compiles; the compile goes on and serves the next run.
 
 ### Extract limits and result
 

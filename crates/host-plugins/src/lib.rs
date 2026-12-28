@@ -1078,8 +1078,8 @@ pub struct LoadRequest<'a> {
 /// pinned resource, and every `lazy` pinned resource matching `request.params` through `fetch`.
 /// Slots are resolved before any download; their files are read only when the plugin asks for
 /// them. Once `cancel` is set, the load stops before the next file, and a wasm call of the plugin
-/// it returns or its [`Isolation::Child`] worker stops within about 50 ms; a module compile and a
-/// native call in this process run to their end.
+/// it returns or its [`Isolation::Child`] worker stops within about 50 ms. A module compile goes on
+/// without the load and serves the next one; a native call in this process runs to its end.
 ///
 /// # Errors
 /// A [`PluginError`] for the first check that fails, [`CANCELLED`] once `cancel` is set.

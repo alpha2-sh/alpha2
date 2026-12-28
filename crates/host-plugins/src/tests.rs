@@ -1770,20 +1770,66 @@ fn a_wasm_describe_outside_its_memory_is_still_a_descriptor_mismatch() {
     assert_eq!(empty.describe().expect("an empty descriptor"), "");
 }
 
+fn module_that_pushes(value: i64) -> Vec<u8> {
+    let mut pass = vec![0x41];
+    sleb128(value, &mut pass);
+    pass.extend_from_slice(&[0x1a, 0x41, 0x00]);
+    abi_module(&pass, &[0x41, 0x00])
+}
+
+#[test]
+fn a_cancel_during_a_compile_answers_at_once_and_the_module_is_kept() {
+    let module = module_that_pushes(7_001);
+    let sha256 = sha256_hex(&module);
+    let release = wasm::test_hooks::hold_next_compile_until_dropped(&sha256);
+    let cancel = CancelToken::default();
+    let refused = std::thread::scope(|scope| {
+        let load = scope.spawn(|| {
+            wasm::WasmTransport::new(
+                "test",
+                &module,
+                &sha256,
+                resources::ResourceReader::new(
+                    resources::ResourceSet::default(),
+                    CancelToken::default(),
+                ),
+                Vec::new(),
+                &Policy::default(),
+                cancel.clone(),
+            )
+            .err()
+        });
+        while wasm::test_hooks::compiles(&sha256) == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        cancel.cancel();
+        load.join().expect("join")
+    });
+    assert_eq!(refused.expect("cancelled").code, CANCELLED);
+    drop(release);
+    instantiated(&module, 64 << 20).expect("the compile went on");
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
+}
+
+#[test]
+fn two_runs_of_one_module_compile_it_once() {
+    let module = module_that_pushes(7_002);
+    let sha256 = sha256_hex(&module);
+    let release = wasm::test_hooks::hold_next_compile_until_dropped(&sha256);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| instantiated(&module, 64 << 20).expect("loads"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        drop(release);
+    });
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
+}
+
 #[test]
 fn four_threads_compile_distinct_wasm_modules_concurrently() {
-    let modules: Vec<Vec<u8>> = (0..4_i64)
-        .map(|id| {
-            let mut pass = vec![0x41];
-            sleb128(id, &mut pass);
-            pass.extend_from_slice(&[0x1a, 0x41, 0x00]);
-            abi_module(&pass, &[0x41, 0x00])
-        })
-        .collect();
-    let mut shared_pass = vec![0x41];
-    sleb128(99, &mut shared_pass);
-    shared_pass.extend_from_slice(&[0x1a, 0x41, 0x00]);
-    let shared_module = abi_module(&shared_pass, &[0x41, 0x00]);
+    let modules: Vec<Vec<u8>> = (0..4_i64).map(module_that_pushes).collect();
+    let shared_module = module_that_pushes(99);
     let barrier = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         for bytes in &modules {

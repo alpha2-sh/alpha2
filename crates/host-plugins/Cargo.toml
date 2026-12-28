@@ -36,7 +36,7 @@ libloading = "0.8.9"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
-wasmtime = { version = "50.0.4", default-features = false, features = ["cranelift", "pulley", "reexport-wasmparser", "runtime", "std"] }
+wasmtime = { version = "50.0.4", default-features = false, features = ["cranelift", "parallel-compilation", "pulley", "reexport-wasmparser", "runtime", "std"] }
 
 [dev-dependencies]
 alpha2-engine = { workspace = true, features = ["extract-fixtures", "wasm-check"] }
