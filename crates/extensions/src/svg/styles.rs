@@ -1,8 +1,7 @@
 //! What simplecss 0.2 and usvg spend on the text of style sheets and `style` attributes.
 
 /// Bytes per step of the text before a term simplecss cannot read. It works out the row and the
-/// column of each, about 0.25 ns a byte from the start of the text and 0.8 ns a byte from the start
-/// of the line, and drops them: every declaration ends in such a term.
+/// column of each and drops them: every declaration ends in such a term.
 const ROW_BYTES_PER_STEP: u64 = 16;
 const COLUMN_BYTES_PER_STEP: u64 = 8;
 

@@ -542,7 +542,6 @@ struct Held {
     composition: usize,
 }
 
-/// The animation's report, what it holds, and its normalized JSON.
 fn inspect(json: Value, format: Format) -> Result<(ProbeReport, Held, Value), ExtensionError> {
     let root = json
         .as_object()

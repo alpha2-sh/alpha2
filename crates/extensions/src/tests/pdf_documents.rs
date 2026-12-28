@@ -1104,9 +1104,11 @@ fn a_600_dpi_scan_opens_and_is_drawn() {
     );
 }
 
-/// One page of a black rectangle whose page tree is in object stream 2, with `kids` in it, and
-/// `extra` objects numbered from 3.
-fn page_in_an_object_stream(kids: &str, extra: &[Vec<u8>], held: &[(u32, u32, u16)]) -> Vec<u8> {
+fn page_in_an_object_stream(
+    kids: &str,
+    objects_from_3: &[Vec<u8>],
+    held: &[(u32, u32, u16)],
+) -> Vec<u8> {
     let mut objects = vec![
         stream("", b"0 0 60 30 re f"),
         pdf_object_stream(&[
@@ -1118,7 +1120,7 @@ fn page_in_an_object_stream(kids: &str, extra: &[Vec<u8>], held: &[(u32, u32, u1
             ),
         ]),
     ];
-    objects.extend_from_slice(extra);
+    objects.extend_from_slice(objects_from_3);
     let mut listed = vec![(10, 2, 0), (11, 2, 1), (12, 2, 2)];
     listed.extend_from_slice(held);
     pdf_of_object_streams(&objects, &listed)

@@ -120,7 +120,6 @@ impl FrameShare {
 }
 
 impl Default for FrameShare {
-    /// [`DEFAULT_FRAME_BUDGET`].
     fn default() -> Self {
         Self::new(DEFAULT_FRAME_BUDGET)
     }
