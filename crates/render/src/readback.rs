@@ -691,7 +691,7 @@ impl Renderer {
             buffer_size,
             "alpha2 YUV420P readback",
         );
-        let y_texture = self.textures.acquire(
+        let y_texture = self.textures.acquire_for_readback(
             self.gpu.device(),
             target.size,
             wgpu::TextureFormat::R8Unorm,
@@ -701,13 +701,13 @@ impl Renderer {
             width: chroma_width,
             height: uv_rows,
         };
-        let u_texture = self.textures.acquire(
+        let u_texture = self.textures.acquire_for_readback(
             self.gpu.device(),
             uv_size,
             wgpu::TextureFormat::R8Unorm,
             "alpha2 GPU U readback texture",
         );
-        let v_texture = self.textures.acquire(
+        let v_texture = self.textures.acquire_for_readback(
             self.gpu.device(),
             uv_size,
             wgpu::TextureFormat::R8Unorm,
@@ -1081,7 +1081,7 @@ impl Renderer {
         pass.target_formats()
             .into_iter()
             .map(|format| {
-                self.textures.acquire(
+                self.textures.acquire_for_readback(
                     self.gpu.device(),
                     size,
                     format,
@@ -1109,15 +1109,21 @@ impl Renderer {
         })
     }
 
+    pub(crate) fn packs_rgba8_readback(&self, format: wgpu::TextureFormat) -> bool {
+        // Mesa's llvmpipe copies a texture without waiting for its draws once it was sampled.
+        let copied_before_drawn = self.gpu.capabilities().backend == "Gl";
+        format == wgpu::TextureFormat::Rgba16Float || copied_before_drawn
+    }
+
     fn encode_readback_pack(
         &self,
         target: &RenderedTexture,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Option<TextureLease>, RenderError> {
-        if target.format != wgpu::TextureFormat::Rgba16Float {
+        if !self.packs_rgba8_readback(target.format) {
             return Ok(None);
         }
-        let texture = self.textures.acquire(
+        let texture = self.textures.acquire_for_readback(
             self.gpu.device(),
             target.size,
             wgpu::TextureFormat::Rgba8Unorm,

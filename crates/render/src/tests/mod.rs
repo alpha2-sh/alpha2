@@ -163,7 +163,7 @@ fn graph_counts(renderer: &Renderer) -> (u64, u64, u64) {
 }
 
 fn rgba_readback_pipeline_count(renderer: &Renderer) -> usize {
-    usize::from(renderer.intermediate_format() == wgpu::TextureFormat::Rgba16Float)
+    usize::from(renderer.packs_rgba8_readback(renderer.intermediate_format()))
 }
 
 fn full_range_bt709() -> ColorMetadata {
