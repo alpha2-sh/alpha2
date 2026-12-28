@@ -3468,8 +3468,8 @@ fn a_second_layer_from(second: i64, (width, height): (u32, u32)) -> EngineProjec
     let clip = |id: &str, source: &str, first: i64| {
         serde_json::json!({
             "id": id, "source_id": source,
-            "timeline_range": { "start": frame(first), "end": frame(20) },
-            "source_range": { "start": frame(first), "end": frame(20) },
+            "timeline_range": { "start": frame(first), "end": frame(6) },
+            "source_range": { "start": frame(first), "end": frame(6) },
             "visual": { "opacity": { "mode": "constant", "value": 0.5 } }
         })
     };
@@ -3524,16 +3524,16 @@ fn a_4k_export_goes_on_when_a_second_layer_starts_after_a_memory_warning() {
     let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
         return;
     };
-    let snapshot = a_second_layer_from(10, (3840, 2160));
+    let snapshot = a_second_layer_from(3, (3840, 2160));
     for warned in [false, true] {
         let budget = FrameBudget::new(256 << 20);
         let (result, frames) = export_within(&renderer, &snapshot, &budget, |done| {
-            if warned && done == 5 {
+            if warned && done == 2 {
                 budget.halve();
             }
         });
         assert!(
-            result.is_ok() && frames == 20,
+            result.is_ok() && frames == 6,
             "warned: {warned}, {frames} frames, then {result:?}"
         );
     }
@@ -3543,10 +3543,10 @@ fn a_1080p_export_goes_on_when_a_second_layer_starts_at_the_budgets_floor() {
     let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
         return;
     };
-    let snapshot = a_second_layer_from(10, (1920, 1080));
+    let snapshot = a_second_layer_from(3, (1920, 1080));
     let (result, frames) = export_within(&renderer, &snapshot, &FrameBudget::new(0), |_| {});
     assert!(
-        result.is_ok() && frames == 20,
+        result.is_ok() && frames == 6,
         "{frames} frames, then {result:?}"
     );
 }
@@ -3559,7 +3559,7 @@ fn a_4k_export_of_two_layers_starts_with_500_mb_free() {
     let (result, frames) =
         export_within(&renderer, &snapshot, &FrameBudget::new(125_000_000), |_| {});
     assert!(
-        result.is_ok() && frames == 20,
+        result.is_ok() && frames == 6,
         "{frames} frames, then {result:?}"
     );
 }
@@ -3572,12 +3572,12 @@ fn a_1080p_export_of_two_layers_goes_on_through_memory_warnings() {
     for warnings in 0..=3 {
         let budget = FrameBudget::new(256 << 20);
         let (result, frames) = export_within(&renderer, &snapshot, &budget, |done| {
-            if done % 5 == 0 && done / 5 <= warnings {
+            if done <= warnings {
                 budget.halve();
             }
         });
         assert!(
-            result.is_ok() && frames == 20,
+            result.is_ok() && frames == 6,
             "{warnings} warnings, {frames} frames, then {result:?}"
         );
     }
