@@ -944,7 +944,6 @@ impl Given {
 }
 
 struct Showing {
-    project: Project,
     snapshot: Arc<EngineProject>,
     request: Arc<PlayerRequest>,
     fonts: Arc<[LoadedFont]>,
@@ -958,6 +957,10 @@ struct Showing {
 }
 
 impl Showing {
+    fn project(&self) -> &Project {
+        self.snapshot.project()
+    }
+
     fn given(&self) -> Given {
         Given {
             snapshot: Arc::clone(&self.snapshot),
@@ -988,33 +991,30 @@ impl Showing {
         let effects = EffectSet::parse(request.effects_json.as_deref())?;
         let project = Project::from_json(&request.project_json)
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-        let snapshot = EngineProject::new(project.clone())
-            .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+        let snapshot =
+            EngineProject::new(project).map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         if let Some(scale) = request.preview_scale {
             check_scale(scale)?;
         }
         preview_quality(&request, None)
             .validate()
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-        let rate = project.settings.frame_rate;
+        let rate = snapshot.project().settings.frame_rate;
         let range = snapshot.timeline_range();
         let (decoder_peak, kept_peak, reads) = range.map_or_else(
             || (1, 0, CursorReads::default()),
             |range| {
-                let reads = alpha2_eval::ActiveIndex::build(&project)
-                    .map(|index| index.source_reads(range, |_| true))
-                    .unwrap_or_default();
+                let reads = snapshot.index().source_reads(range, |_| true);
                 let alpha2_host_pipeline::cursor::VisualDecodeReads {
                     decoder_peak,
                     kept_peak,
                     ..
-                } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+                } = alpha2_host_pipeline::cursor::visual_decode_reads(&snapshot, range);
                 (decoder_peak, kept_peak, CursorReads::new(reads))
             },
         );
         Ok(Self {
             end: range.map_or(MediaTime::ZERO, alpha2_time::TimeRange::end),
-            project,
             snapshot: Arc::new(snapshot),
             request: Arc::new(request),
             fonts: fonts.into(),
@@ -1035,9 +1035,12 @@ impl Showing {
             &self.fonts,
         );
         let providers = ProviderMedia::new(
-            &self.project,
+            self.project(),
             files,
-            (self.project.settings.width, self.project.settings.height),
+            (
+                self.project().settings.width,
+                self.project().settings.height,
+            ),
             PREVIEW_PROVIDER_BYTES,
         );
         providers.share_budget(self.kept_peak);
@@ -1636,7 +1639,7 @@ impl State {
             providers,
             texts: text_textures(&showing.fonts, shared),
             position: MediaTime::ZERO,
-            rate: showing.project.settings.sample_rate,
+            rate: showing.project().settings.sample_rate,
             showing,
             run: None,
             played_frame: None,
@@ -2383,7 +2386,7 @@ impl State {
         let snapshot = &showing.snapshot;
         let size = self
             .quality
-            .render_size(&showing.project.settings)
+            .render_size(&showing.project().settings)
             .map_err(|error| error.to_string())?;
         #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
         {
@@ -2392,7 +2395,7 @@ impl State {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some((size.width, size.height));
         }
-        let color = alpha2_engine::color_policy(&showing.project.settings.color);
+        let color = alpha2_engine::color_policy(&showing.project().settings.color);
         let needs = snapshot
             .frame_needs(time)
             .map_err(|error| error.to_string())?;
@@ -2494,7 +2497,7 @@ impl State {
         let (before, after) = (self.showing.given(), next.given());
         let mut stale = stale_sources(&before, &after);
         let all_frames = matches!(
-            alpha2_engine::stale_presentations(&self.showing.project, &next.project),
+            alpha2_engine::stale_presentations(self.showing.project(), next.project()),
             StalePresentations::All
         );
         if providers_changed(&before, &after, &stale) {
@@ -2535,7 +2538,7 @@ impl State {
         } else {
             self.position
         };
-        let rate = next.project.settings.sample_rate;
+        let rate = next.project().settings.sample_rate;
         let previous_rate = self.showing.frame_rate;
         let previous_end = self.showing.end;
         let gains_audio = self.audio.is_none()
@@ -2551,7 +2554,7 @@ impl State {
         }
         if rate == self.rate {
             let had_audio = self.audio.is_some();
-            if !audible(&self.showing.project) {
+            if !audible(self.showing.project()) {
                 self.audio = None;
             } else if let Err(error) = self.replace_audio(session, &stale) {
                 self.goes_silent(error, shared);
@@ -2596,7 +2599,7 @@ impl State {
         let time = now.min(self.showing.end).max(MediaTime::ZERO);
         let in_range = now.clamp(range.0, last_frame(rate, range.1));
         let range_moved = options.looping && options.range(previous_end, previous_rate) != range;
-        let opens_audio = gains_audio && options.audible() && audible(&self.showing.project);
+        let opens_audio = gains_audio && options.audible() && audible(self.showing.project());
         if range_moved || opens_audio {
             let target = if range_moved { in_range } else { time };
             self.start_playing(target, options, session, shared);
@@ -2634,14 +2637,14 @@ impl State {
             return Ok(());
         };
         let open = crate::export::audio_opener(
-            &self.showing.project,
+            self.showing.project(),
             &asset_paths(&self.showing.request),
             Arc::clone(decoders),
             self.rate,
         )
         .map_err(|error| error.to_string())?;
         let stale = stale.clone();
-        audio.replace((*self.showing.snapshot).clone(), move |sources| {
+        audio.replace(Arc::clone(&self.showing.snapshot), move |sources| {
             sources.rebind(Arc::clone(&open), |source| !stale.contains(source));
         });
         Ok(())
@@ -2664,7 +2667,7 @@ fn sound_changed(previous: &Showing, next: &Showing, stale: &HashSet<SourceId>) 
 
 fn sound_inputs(showing: &Showing) -> BTreeSet<(SourceId, Option<&String>)> {
     showing
-        .project
+        .project()
         .used_sources()
         .into_iter()
         .filter(|source| source.is_audible())
@@ -2731,7 +2734,7 @@ fn opener(session: &Session, showing: &Showing, frames: Option<&GpuFrames>) -> S
         .map(|frames| Arc::clone(&frames.decoders))
         .or_else(|| session.video.clone());
     Arc::new(crate::export::source_opener(
-        &showing.project,
+        showing.project(),
         assets,
         video,
         session.preference,
@@ -2754,20 +2757,26 @@ fn open_audio(
     let Some(decoders) = session.audio.as_ref() else {
         return Ok(None);
     };
-    if !audible(&showing.project) {
+    if !audible(showing.project()) {
         return Ok(None);
     }
     let assets = asset_paths(&showing.request);
     let sources = crate::export::audio_windows(
-        &showing.project,
+        showing.project(),
         &assets,
         Arc::clone(decoders),
-        (showing.project.settings.sample_rate, PREVIEW_AUDIO_BYTES),
+        (showing.project().settings.sample_rate, PREVIEW_AUDIO_BYTES),
     )
     .map_err(|error| error.to_string())?;
-    PreviewAudio::start((*showing.snapshot).clone(), sources, sample, looped, levels)
-        .map(Some)
-        .map_err(|error| error.to_string())
+    PreviewAudio::start(
+        Arc::clone(&showing.snapshot),
+        sources,
+        sample,
+        looped,
+        levels,
+    )
+    .map(Some)
+    .map_err(|error| error.to_string())
 }
 
 fn register_resources(
@@ -2778,7 +2787,7 @@ fn register_resources(
 ) {
     let effect_assets = effect_asset_paths(&showing.request);
     let wanted = showing
-        .project
+        .project()
         .effect_resources
         .iter()
         .map(|resource| {
@@ -2794,7 +2803,7 @@ fn register_resources(
         kept
     });
     let unregistered = showing
-        .project
+        .project()
         .effect_resources
         .iter()
         .filter(|resource| !registered.contains_key(resource.id.as_str()))

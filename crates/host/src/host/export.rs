@@ -78,18 +78,22 @@ impl Host {
     /// reopen the files.
     pub(crate) fn admit_render(
         &self,
-        project: &Project,
+        snapshot: &EngineProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         (size, pixels): (RenderSize, alpha2_media::PixelLayout),
         range: TimeRange,
     ) -> Result<(), HostPipelineError> {
-        let largest =
-            max_video_source_frames(project, assets, self.conformed_video_frames.as_ref());
+        let largest = max_video_source_frames(
+            snapshot.project(),
+            assets,
+            self.conformed_video_frames.as_ref(),
+        );
         *self
             .largest_video_frames
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(largest);
-        let videos = alpha2_host_pipeline::cursor::visual_decode_reads(project, range).decoder_peak;
+        let videos =
+            alpha2_host_pipeline::cursor::visual_decode_reads(snapshot, range).decoder_peak;
         // The threads a software session runs once fitted to its budget.
         let mut threads =
             alpha2_native::codec_thread_allocation(alpha2_native::CodecThreadRequest {
@@ -430,7 +434,12 @@ impl Host {
             }
         };
         // Refused before any output opens rather than killed by the kernel part way through.
-        self.admit_render(&project, assets, (size, pixels), exporter.effective_range())?;
+        self.admit_render(
+            &snapshot,
+            assets,
+            (size, pixels),
+            exporter.effective_range(),
+        )?;
         // On Linux the hardware encoder is not in `codec_capabilities` (the software sinks cannot
         // feed it), so the GPU path is decided here.
         let input_policy = self.input_policy;
@@ -770,7 +779,7 @@ impl Host {
         let software_split = std::cell::OnceCell::new();
         let decide_software_split = |fixed: Option<usize>| {
             software_split.get_or_init(|| {
-                self.export_codec_split(&project, assets, range, pipeline_enabled, (true, fixed))
+                self.export_codec_split(&snapshot, assets, range, pipeline_enabled, (true, fixed))
             })
         };
         let software_encoder_threads =
@@ -828,7 +837,7 @@ impl Host {
         let encoder_open = open_started.elapsed();
         let video_encoder_hardware = sink.video_selection().hardware_accelerated;
         let split = if video_encoder_hardware {
-            self.export_codec_split(&project, assets, range, pipeline_enabled, (false, None))
+            self.export_codec_split(&snapshot, assets, range, pipeline_enabled, (false, None))
         } else {
             decide_software_split(None).clone()
         };

@@ -433,7 +433,7 @@ impl Host {
         let _ = self.gpu_renderer().take_gpu_submission_stats();
         let cancel = crate::termination::export_cancel();
         let plan = crate::export_decode::ExportDecodePlan::new(
-            self.export_codec_split(project, assets, range, true, (false, None)),
+            self.export_codec_split(snapshot, assets, range, true, (false, None)),
             self.export_providers(project, size),
         );
         let decode_lookahead = plan.decode_lookahead;

@@ -1092,7 +1092,7 @@ fn export_counted_limited(
             decoder_peak: peak,
             reads,
             ..
-        } = crate::cursor::visual_decode_reads(snapshot.project(), range);
+        } = crate::cursor::visual_decode_reads(snapshot, range);
         sources = sources
             .with_reads(reads)
             .with_session_limit(limit.unwrap_or(peak + 2));
@@ -4036,7 +4036,7 @@ fn played_forward(snapshot: &EngineProject, frames: impl IntoIterator<Item = i64
         .map_err(SourceError::from)
     })
     .with_session_limit(3)
-    .with_reads(crate::cursor::visual_decode_reads(snapshot.project(), whole).reads);
+    .with_reads(crate::cursor::visual_decode_reads(snapshot, whole).reads);
     let packets = frames
         .into_iter()
         .map(|frame| {
@@ -4124,7 +4124,7 @@ impl OpenedOn {
             .map_err(SourceError::from)
         }))
         .with_session_limit(limit)
-        .with_reads(crate::cursor::visual_decode_reads(snapshot.project(), whole).reads)
+        .with_reads(crate::cursor::visual_decode_reads(snapshot, whole).reads)
     }
 
     fn opened_here(&self) -> Vec<String> {

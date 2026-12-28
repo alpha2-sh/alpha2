@@ -163,7 +163,7 @@ impl Host {
     /// it (`OpenH264`).
     pub(crate) fn export_codec_split(
         &self,
-        project: &Project,
+        snapshot: &EngineProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         range: TimeRange,
         pipeline_enabled: bool,
@@ -178,7 +178,7 @@ impl Host {
             provider_peak,
             kept_peak,
             reads,
-        } = alpha2_host_pipeline::cursor::visual_decode_reads(project, range);
+        } = alpha2_host_pipeline::cursor::visual_decode_reads(snapshot, range);
         let probe_started = Instant::now();
         let admitted = *self
             .largest_video_frames
@@ -186,7 +186,7 @@ impl Host {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let largest_video = admitted.unwrap_or_else(|| {
             crate::host::max_video_source_frames(
-                project,
+                snapshot.project(),
                 assets,
                 self.conformed_video_frames.as_ref(),
             )

@@ -137,7 +137,7 @@ pub(crate) fn render_each(
     let assets = paths(&request.assets);
     let effect_assets = paths(&request.effect_assets);
     let kept_peak = snapshot.timeline_range().map_or(0, |range| {
-        alpha2_host_pipeline::cursor::visual_decode_reads(&project, range).kept_peak
+        alpha2_host_pipeline::cursor::visual_decode_reads(&snapshot, range).kept_peak
     });
     let mut pending = times.into_iter();
     let mut retry = None;
