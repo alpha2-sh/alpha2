@@ -109,11 +109,11 @@ fn a_native_gpu_failure_is_classified_by_what_its_status_said() {
 
 #[test]
 fn dropped_gpu_work_is_a_lost_device() {
-    let render = alpha2_render::RenderError::GpuWorkDropped;
+    const DROPPED: alpha2_render::RenderError = alpha2_render::RenderError::GpuWorkDropped;
     for error in [
-        HostPipelineError::from_error(render),
-        HostPipelineError::from_error(alpha2_engine::EngineError::Render(render)),
-        HostPipelineError::from_error(render).prefix("native export failed"),
+        HostPipelineError::from_error(DROPPED),
+        HostPipelineError::from_error(alpha2_engine::EngineError::Render(DROPPED)),
+        HostPipelineError::from_error(DROPPED).prefix("native export failed"),
     ] {
         assert_eq!(HostError::from(error).code, "GPU_DEVICE_LOST");
     }
@@ -151,15 +151,24 @@ fn a_frame_the_gpu_rejected_is_classified_by_what_the_gpu_said_and_not_as_a_lost
             ("ALPHA2_ERROR", "UNKNOWN", "unknown"),
         ),
     ] {
-        let rejected = alpha2_render::RenderError::Gpu { kind };
+        let rejected = || alpha2_render::RenderError::Gpu { kind };
+        let refused = alpha2_render::RenderError::PipelineCreation {
+            pipeline: "effect alpha2.effect.glow version 1".into(),
+            kind,
+            message: "the driver's reason".into(),
+        };
         for (error, phase) in [
-            (HostPipelineError::from_error(rejected), ExportPhase::Render),
+            (HostPipelineError::from_error(refused), ExportPhase::Render),
             (
-                HostPipelineError::from_error(alpha2_engine::EngineError::Render(rejected)),
+                HostPipelineError::from_error(rejected()),
+                ExportPhase::Render,
+            ),
+            (
+                HostPipelineError::from_error(alpha2_engine::EngineError::Render(rejected())),
                 ExportPhase::Readback,
             ),
             (
-                HostPipelineError::from_error(rejected)
+                HostPipelineError::from_error(rejected())
                     .prefix("native export failed")
                     .with_phase(ExportPhase::Encode, Some(7)),
                 ExportPhase::Encode,
@@ -260,11 +269,11 @@ fn an_encode_input_wait_that_timed_out_is_a_gpu_timeout_on_every_backend() {
 
 #[test]
 fn gpu_timeouts_survive_the_production_error_conversion_and_context() {
-    let render = alpha2_render::RenderError::GpuTimeout;
+    const LATE: alpha2_render::RenderError = alpha2_render::RenderError::GpuTimeout;
     for error in [
-        HostPipelineError::from_error(render),
-        HostPipelineError::from_error(alpha2_engine::EngineError::Render(render)),
-        HostPipelineError::from_error(render).prefix("native export failed"),
+        HostPipelineError::from_error(LATE),
+        HostPipelineError::from_error(alpha2_engine::EngineError::Render(LATE)),
+        HostPipelineError::from_error(LATE).prefix("native export failed"),
     ] {
         let error = HostError::from(error);
         assert_eq!(error.code, "GPU_TIMEOUT");

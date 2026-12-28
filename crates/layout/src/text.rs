@@ -1346,8 +1346,8 @@ impl TextDraw {
 }
 
 /// [`text_key`] for `content` in `style` shown `time` after its holder started. Without
-/// animators this is the static key; otherwise the runs and time are mixed in, so each moment
-/// of an animation is a distinct text. Never zero.
+/// animators this is the static key; otherwise the runs and what the animators sample are mixed
+/// in, so two moments share a key when nothing of the text moves between them. Never zero.
 #[must_use]
 pub fn animated_text_key(
     content: &alpha2_model::TextContent,
@@ -1397,7 +1397,10 @@ pub fn animated_text_key(
         }
         feed(&[0xfe]);
     }
-    feed(&time.ticks().to_le_bytes());
+    if let Some(time) = crate::text_animation::timing_moment(content.runs(), &style.animators, time)
+    {
+        feed(&time.ticks().to_le_bytes());
+    }
     hash.max(1)
 }
 

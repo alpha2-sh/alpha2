@@ -2,6 +2,10 @@
 
 /// Author body for one axis pass of the built-in Gaussian blur cascade.
 pub const GAUSSIAN_BLUR: &str = include_str!("../../shaders/runtime/effects/gaussian-blur.wgsl");
+/// A wide blur's first passes: a copy reduced along one axis by a linear spline.
+pub const REDUCE: &str = include_str!("../../shaders/runtime/effects/reduce.wgsl");
+/// A wide blur's last pass: the smaller copy at the output's size, by a quadratic spline.
+pub const ENLARGE: &str = include_str!("../../shaders/runtime/effects/enlarge.wgsl");
 /// Built-in sharpening body.
 pub const SHARPEN: &str = include_str!("../../shaders/runtime/effects/sharpen.wgsl");
 /// Built-in zoom and spin blur body.

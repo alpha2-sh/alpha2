@@ -75,16 +75,17 @@ impl PendingVideoReadback {
     /// Returns the mapping failure, or a dropped-callback failure when the mapping channel
     /// closed without an answer.
     pub fn try_ready(&mut self) -> Result<bool, HostPipelineError> {
-        if let Some((mapped, _)) = self.mapping_ready {
-            return mapping_error(mapped).map(|()| true);
+        if let Some((mapped, _)) = &self.mapping_ready {
+            return mapping_error(mapped.clone()).map(|()| true);
         }
         self.readback
             .poll()
             .map_err(HostPipelineError::from_error)?;
         match self.mapping.try_recv() {
             Ok(mapping) => {
+                let mapped = mapping.0.clone();
                 self.mapping_ready = Some(mapping);
-                mapping_error(mapping.0).map(|()| true)
+                mapping_error(mapped).map(|()| true)
             }
             Err(TryRecvError::Empty) => Ok(false),
             Err(TryRecvError::Disconnected) => mapping_error(Err(DROPPED)).map(|()| false),
@@ -103,8 +104,9 @@ impl PendingVideoReadback {
             Err(DROPPED) => (Err(DROPPED), Duration::ZERO),
             Err(error) => return Err(HostPipelineError::from_error(error)),
         };
+        let mapped = mapping.0.clone();
         self.mapping_ready = Some(mapping);
-        mapping_error(mapping.0)
+        mapping_error(mapped)
     }
 
     /// Packs straight into the encoder frame, so the encode worker makes no per-frame allocation
@@ -158,7 +160,8 @@ impl PendingVideoReadback {
     /// Zero until the mapping is received.
     pub fn mapping_latency(&self) -> Duration {
         self.mapping_ready
-            .map_or(Duration::ZERO, |(_, latency)| latency)
+            .as_ref()
+            .map_or(Duration::ZERO, |(_, latency)| *latency)
     }
 }
 

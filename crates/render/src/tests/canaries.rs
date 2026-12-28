@@ -352,7 +352,7 @@ fn classify_loss_marks_a_loss_after_a_submission_near_the_watchdog_as_hung() {
             submissions,
             measured,
             watchdog_ms,
-        } = renderer.classify_loss(lost)
+        } = renderer.classify_loss(lost.clone())
         else {
             panic!("{lost:?} after a long submission is not hung");
         };
@@ -393,7 +393,7 @@ fn classify_loss_keeps_a_loss_after_short_submissions_as_lost() {
         "{longest:?}"
     );
     for lost in [RenderError::GpuWorkDropped, RenderError::GpuDeviceLost] {
-        assert_eq!(renderer.classify_loss(lost), lost);
+        assert_eq!(renderer.classify_loss(lost.clone()), lost);
     }
     let canary = renderer.canaries.issue();
     assert_eq!(canary.check(&[0; 16]), Err(RenderError::GpuWorkDropped));

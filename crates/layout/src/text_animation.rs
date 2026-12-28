@@ -11,7 +11,8 @@
 
 use alpha2_eval::{SampledAnimator, SampledSelector};
 use alpha2_model::{
-    Easing, RangeOrder, RangeShape, RangeUnits, RunState, RunTime, TextRun, TextUnit,
+    Easing, RangeOrder, RangeShape, RangeUnits, RunState, RunTime, TextAnimator, TextRun,
+    TextSelector, TextUnit,
 };
 use alpha2_text::{
     ClusterState, ColorMix, MAX_CLUSTER_SCALE, RevealEdge, StrokeWidthMix, TextLayout,
@@ -206,6 +207,28 @@ fn run_of_clusters(layout: &TextLayout, runs: &[TextRun]) -> Vec<Option<usize>> 
             (run < runs.len()).then_some(run)
         })
         .collect()
+}
+
+pub(crate) fn timing_moment(
+    runs: &[TextRun],
+    animators: &[TextAnimator],
+    time: MediaTime,
+) -> Option<MediaTime> {
+    let ramp = animators
+        .iter()
+        .filter_map(|animator| match &animator.selector {
+            TextSelector::Timing { ramp, .. } => Some(ramp.ticks().max(0)),
+            _ => None,
+        })
+        .max()?;
+    let spans = || runs.iter().filter_map(|run| run.time);
+    let before = spans().map(|span| span.start.ticks()).min()?;
+    let settled = spans().map(|span| span.end.ticks()).max()?;
+    let moment = time
+        .ticks()
+        .min(settled.saturating_add(ramp))
+        .max(before.saturating_sub(1));
+    Some(MediaTime::from_ticks(moment))
 }
 
 /// A Timing selector's selection of each cluster at `time`.

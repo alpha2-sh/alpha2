@@ -1,5 +1,5 @@
 use crate::{ShapesPlan, sample_paint, sample_path, sample_point};
-use alpha2_geometry::EvaluatedItem;
+use alpha2_geometry::{CanvasSize, EvaluatedItem, Stopped, VectorScene, build_scene};
 use alpha2_model::{
     Animated, AnimatedPoint, Interpolation, Keyframe, Paint, Path, PathVertex, PointKeyframe, Rgba,
     ShapeItem, Subpath, Vec2,
@@ -9,6 +9,10 @@ use std::sync::Arc;
 
 fn items(json: &str) -> Vec<ShapeItem> {
     serde_json::from_str(json).expect("items JSON")
+}
+
+fn scene(plan: &ShapesPlan, time: MediaTime, size: CanvasSize) -> Arc<VectorScene> {
+    plan.scene(time, size, &|| false).expect("not stopped")
 }
 
 const STATIC_GROUP: &str = r#"{"type":"group","items":[
@@ -29,6 +33,47 @@ fn a_tree_without_keyframes_is_one_shared_value_at_every_time() {
     let first = plan.evaluate(MediaTime::ZERO, 16.0 / 9.0);
     let later = plan.evaluate(MediaTime(5_000), 1.0);
     assert!(Arc::ptr_eq(&first, &later));
+}
+
+#[test]
+fn a_tree_without_keyframes_keeps_its_scene_for_two_sizes() {
+    let plan = ShapesPlan::new(&items(&format!("[{STATIC_GROUP}]")));
+    let [wide, tall, square] = [(1920, 1080), (1080, 1920), (64, 64)]
+        .map(|(width, height)| CanvasSize::new(width, height));
+    let first = scene(&plan, MediaTime::ZERO, wide);
+    let fixed = plan.evaluate(MediaTime::ZERO, 1.0);
+    assert_eq!(*first, build_scene(&fixed, wide));
+    let other = scene(&plan, MediaTime::ZERO, tall);
+    assert_ne!(*first, *other);
+    assert!(Arc::ptr_eq(
+        &first,
+        &scene(&plan.clone(), MediaTime(5_000), wide)
+    ));
+    assert!(Arc::ptr_eq(&other, &scene(&plan, MediaTime(5_000), tall)));
+    assert_ne!(*first, *scene(&plan, MediaTime::ZERO, square));
+    assert!(!Arc::ptr_eq(&first, &scene(&plan, MediaTime::ZERO, wide)));
+    assert_eq!(plan, ShapesPlan::new(&items(&format!("[{STATIC_GROUP}]"))));
+}
+
+#[test]
+fn a_stopped_build_keeps_no_scene() {
+    let plan = ShapesPlan::new(&items(&format!("[{STATIC_GROUP}]")));
+    let size = CanvasSize::new(640, 360);
+    assert_eq!(plan.scene(MediaTime::ZERO, size, &|| true), Err(Stopped));
+    let whole = build_scene(&plan.evaluate(MediaTime::ZERO, 1.0), size);
+    assert_eq!(*scene(&plan, MediaTime::ZERO, size), whole);
+}
+
+#[test]
+fn an_animated_tree_draws_each_time_anew() {
+    const FILL: &str = r#"{"type":"fill","paint":{"mode":"constant","value":{
+        "type":"solid","color":{"red":1,"green":1,"blue":1,"alpha":1}}}}"#;
+    let plan = ShapesPlan::new(&items(&format!("[{MOVING_ELLIPSE},{FILL}]")));
+    let size = CanvasSize::new(640, 360);
+    assert_ne!(
+        *scene(&plan, MediaTime::ZERO, size),
+        *scene(&plan, MediaTime(500), size)
+    );
 }
 
 #[test]
