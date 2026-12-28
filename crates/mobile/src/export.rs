@@ -12,7 +12,7 @@ use alpha2_engine::{
 use alpha2_host_media::DecodePolicy;
 use alpha2_host_media::audio_stream::{AudioBackends, AudioStream};
 use alpha2_host_media::encode::{
-    AudioEncodeConfig, AudioEncoders, EncodeSink, VideoEncodeConfig, VideoEncoders,
+    AudioEncodeConfig, AudioEncoders, EncodeSink, SoundLane, VideoEncodeConfig, VideoEncoders,
 };
 use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
 use alpha2_host_media::stills::{decode_still, read_still};
@@ -393,7 +393,6 @@ fn attempt(
     runtime.check(&snapshot)?;
     let mut texts = text_textures(&job.fonts)?;
 
-    // The mix is encoded first; the sink holds its packets and writes them in step with the video.
     let has_audio = request.include_audio && project.sources.iter().any(MediaSource::is_audible);
     let mut audio_sources = if has_audio || !stems.is_empty() {
         Some(audio_windows(
@@ -458,7 +457,7 @@ fn attempt(
     };
     let audio_encoder_name = audio.as_ref().map(|(encoder, _)| encoder.name().to_owned());
     let audio_bitrate = audio.as_ref().map(|(encoder, _)| encoder.bitrate());
-    let mut sink = EncodeSink::new(
+    let (mut sink, mut sound) = EncodeSink::new(
         writer(container, file)?,
         video_encoder,
         video_config,
@@ -494,7 +493,7 @@ fn attempt(
             sources,
             (
                 &mut Held {
-                    sink: &mut sink,
+                    sound: sound.as_mut(),
                     job,
                 },
                 &mut tap_sinks,
@@ -694,7 +693,7 @@ impl ExportHost for Pictures<'_> {
 
 /// The sink of the audio phase, which waits while the session is paused before each block.
 struct Held<'a> {
-    sink: &'a mut EncodeSink,
+    sound: Option<&'a mut SoundLane>,
     job: &'a ExportJob,
 }
 
@@ -703,15 +702,24 @@ impl AudioBlockSink for Held<'_> {
         self.job
             .paused
             .wait_while_paused(&self.job.cancel, &self.job.held);
-        self.sink.write_audio(block, cancel)
+        match self.sound.as_deref_mut() {
+            Some(sound) => sound.write_audio(block, cancel),
+            None => Ok(()),
+        }
     }
 
     fn finish_audio(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
-        self.sink.finish_audio(cancel)
+        match self.sound.as_deref_mut() {
+            Some(sound) => sound.finish_audio(cancel),
+            None => Ok(()),
+        }
     }
 
     fn abort_audio(&mut self) -> Result<(), EncodeError> {
-        self.sink.abort_audio()
+        match self.sound.as_deref_mut() {
+            Some(sound) => sound.abort_audio(),
+            None => Ok(()),
+        }
     }
 }
 

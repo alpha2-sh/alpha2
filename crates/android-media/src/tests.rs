@@ -144,7 +144,8 @@ mod encode {
     use alpha2_container::{Mp4Flavor, Mp4Writer, TrackKind};
     use alpha2_host_media::audio_stream::{AudioStream, WithPcm};
     use alpha2_host_media::encode::{
-        AudioEncodeConfig, AudioEncoders, EncodeSink, PlaneBuffer, VideoEncodeConfig, VideoEncoders,
+        AudioEncodeConfig, AudioEncoders, EncodeSink, PlaneBuffer, SoundLane, VideoEncodeConfig,
+        VideoEncoders,
     };
     use alpha2_host_media::video_stream::{StreamOptions, VideoStream};
     use alpha2_media::{
@@ -180,7 +181,7 @@ mod encode {
     }
 
     /// One second of a 440 Hz tone at 0.25 in both channels, in blocks of 1000.
-    fn tone(sink: &mut EncodeSink) {
+    fn tone(sound: &mut SoundLane) {
         let cancel = CancelToken::default();
         for block in 0..48 {
             let start = block * 1000;
@@ -191,17 +192,19 @@ mod encode {
                     0.25 * value
                 })
                 .collect::<Vec<_>>();
-            sink.write_audio(
-                &AudioBlock {
-                    start_sample: start,
-                    sample_rate: 48_000,
-                    speakers: SpeakerLayout::STEREO,
-                    channels: vec![samples.clone(), samples],
-                },
-                &cancel,
-            )
-            .expect("audio");
+            sound
+                .write_audio(
+                    &AudioBlock {
+                        start_sample: start,
+                        sample_rate: 48_000,
+                        speakers: SpeakerLayout::STEREO,
+                        channels: vec![samples.clone(), samples],
+                    },
+                    &cancel,
+                )
+                .expect("audio");
         }
+        sound.finish_audio(&cancel).expect("the end of the sound");
     }
 
     /// Whether this device encodes `video`, recording the skip of `capability` where it does not.
@@ -275,7 +278,7 @@ mod encode {
         } else {
             Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4))
         };
-        let mut sink = EncodeSink::new(
+        let (mut sink, sound) = EncodeSink::new(
             writer,
             encoder,
             config,
@@ -285,7 +288,7 @@ mod encode {
         for index in 0..FRAMES {
             sink.write_frame(index, &planes(index)).expect("frame");
         }
-        tone(&mut sink);
+        tone(&mut sound.expect("a sound lane"));
         sink.finish().expect("finish");
         (path, encoders)
     }

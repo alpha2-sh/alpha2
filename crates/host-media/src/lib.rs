@@ -25,6 +25,7 @@ pub mod recovery;
 pub mod remote;
 pub mod request_watch;
 pub mod reverse_window;
+mod sound_lane;
 pub mod stills;
 mod threads;
 pub mod tools;

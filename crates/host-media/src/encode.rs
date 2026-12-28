@@ -2,21 +2,22 @@
 //! into a container's tracks.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alpha2_container::{
-    AudioCodec, AudioTrack, ContainerWriter, Packet, TrackId, TrackInfo, TrackKind, VideoCodec,
-    VideoTrack,
+    AudioCodec, ContainerWriter, Packet, TrackId, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, ColorMetadata, EncodeError, Orientation, PixelLayout,
-    SpeakerLayout, VideoRateControl,
+    CancelToken, ColorMetadata, EncodeError, Orientation, PixelLayout, SpeakerLayout,
+    VideoRateControl,
 };
 use alpha2_time::FrameRate;
 use bytes::Bytes;
 
-use crate::audio_frames::EncoderAudioInput;
 use crate::rate_control::AppliedRateControl;
+pub use crate::sound_lane::SoundLane;
+use crate::sound_lane::{NextSound, SoundEnd, SoundQueue};
 use crate::video_stream::Submit;
 
 /// One plane of a rendered picture.
@@ -367,20 +368,9 @@ pub(crate) fn container_audio_codec(codec: alpha2_media::AudioCodec) -> AudioCod
     }
 }
 
-/// A track waiting for its encoder's configuration record before it is added.
-struct PendingTrack {
-    id: Option<TrackId>,
-    queued: VecDeque<EncodedPacket>,
-}
+const HELD_PICTURES: usize = 64 << 20;
 
-impl PendingTrack {
-    const fn new() -> Self {
-        Self {
-            id: None,
-            queued: VecDeque::new(),
-        }
-    }
-}
+const SOUND_LOOK: Duration = Duration::from_millis(100);
 
 /// How far audio written to the container may run ahead of the video written, in seconds.
 const AUDIO_LEAD: i64 = 1;
@@ -398,33 +388,36 @@ fn within_lead(start: i64, rate: u32, video: Option<i64>, video_rate: u32) -> bo
 /// Turns an export's pictures and mixed audio into a container's tracks.
 ///
 /// Tracks are added once every encoder has published its configuration record; packets before
-/// that wait. Audio goes to the writer at most one second ahead of the video written, so a mix
-/// encoded before the pictures still reaches the writer interleaved with them.
+/// that wait. The order of the packets in the file follows from their times alone, not from which
+/// encoder was faster: before each picture comes the sound up to one second past the picture
+/// before it.
 pub struct EncodeSink {
     writer: Option<Box<dyn ContainerWriter>>,
     video: Box<dyn VideoEncodeBackend>,
     video_config: VideoEncodeConfig,
-    video_track: PendingTrack,
-    audio: Option<(
-        Box<dyn AudioEncodeBackend>,
-        EncoderAudioInput,
-        AudioEncodeConfig,
-    )>,
-    audio_track: PendingTrack,
-    /// Samples handed to the audio encoder, at its rate.
-    audio_pts: i64,
+    video_track: Option<TrackId>,
+    pictures: VecDeque<EncodedPacket>,
+    picture_bytes: usize,
+    most_picture_bytes: usize,
+    pictures_ended: bool,
     /// The decode time of the last video packet written, in the video encoder's units.
     video_written: Option<i64>,
-    /// Packets taken from both encoders.
+    sound: Option<Arc<SoundQueue>>,
+    sound_track: Option<(TrackId, u32)>,
     received: u64,
-    /// Every input is in: held audio packets go out.
-    finishing: bool,
     /// Stops the waits on a busy encoder.
     cancel: CancelToken,
-    /// How long the encoders may make no progress before a wait on them fails.
     stall_limit: Duration,
     /// Frames the video encoder accepted.
     video_frames: u64,
+}
+
+impl Drop for EncodeSink {
+    fn drop(&mut self) {
+        if let Some(sound) = &self.sound {
+            sound.close();
+        }
+    }
 }
 
 impl std::fmt::Debug for EncodeSink {
@@ -437,8 +430,8 @@ impl std::fmt::Debug for EncodeSink {
 }
 
 impl EncodeSink {
-    /// A sink writing `video` (and `audio`, when the export has sound) into `writer`; `cancel`
-    /// stops its waits on a busy encoder.
+    /// A sink writing `video` into `writer`, and the lane that encodes its sound when the export
+    /// has `audio`; `cancel` stops the sink's waits on a busy encoder and on the sound.
     #[must_use]
     pub fn new(
         writer: Box<dyn ContainerWriter>,
@@ -446,31 +439,35 @@ impl EncodeSink {
         video_config: VideoEncodeConfig,
         audio: Option<(Box<dyn AudioEncodeBackend>, AudioEncodeConfig)>,
         cancel: CancelToken,
-    ) -> Self {
-        let audio = audio.map(|(encoder, config)| {
-            let input = EncoderAudioInput::new(
-                config.project_rate,
-                encoder.sample_rate(),
-                config.speakers.speakers().len(),
-                encoder.frame_size(),
-            );
-            (encoder, input, config)
-        });
-        Self {
+    ) -> (Self, Option<SoundLane>) {
+        let sound = audio.is_some().then(Arc::<SoundQueue>::default);
+        let lane = audio
+            .zip(sound.clone())
+            .map(|((encoder, config), queue)| SoundLane::new(encoder, config, queue));
+        let sink = Self {
             writer: Some(writer),
             video,
             video_config,
-            video_track: PendingTrack::new(),
-            audio,
-            audio_track: PendingTrack::new(),
-            audio_pts: 0,
+            video_track: None,
+            pictures: VecDeque::new(),
+            picture_bytes: 0,
+            most_picture_bytes: HELD_PICTURES,
+            pictures_ended: false,
             video_written: None,
+            sound,
+            sound_track: None,
             received: 0,
-            finishing: false,
             cancel,
             stall_limit: DRAIN_STALL,
             video_frames: 0,
-        }
+        };
+        (sink, lane)
+    }
+
+    #[cfg(test)]
+    const fn with_most_picture_bytes(mut self, bytes: usize) -> Self {
+        self.most_picture_bytes = bytes;
+        self
     }
 
     #[cfg(test)]
@@ -526,220 +523,168 @@ impl EncodeSink {
         })
     }
 
-    fn audio_info(&self) -> Option<TrackInfo> {
-        let (encoder, _, config) = self.audio.as_ref()?;
-        let private = encoder.codec_private()?;
-        Some(TrackInfo {
-            id: TrackId(0),
-            kind: TrackKind::Audio,
-            timescale: encoder.sample_rate(),
-            duration: None,
-            language: None,
-            title: None,
-            default: true,
-            enabled: true,
-            video: None,
-            audio: Some(AudioTrack {
-                codec: container_audio_codec(config.codec),
-                codec_private: private,
-                sample_rate: encoder.sample_rate(),
-                channels: u32::try_from(config.speakers.channels()).unwrap_or(u32::MAX),
-                speakers: Some(config.speakers),
-                bits_per_sample: None,
-                priming: encoder.priming(),
-                seek_preroll: None,
-            }),
-        })
-    }
-
-    /// Moves packets the encoders have into their tracks.
-    fn drain(&mut self, wait_video: bool, wait_audio: bool) -> Result<(bool, bool), EncodeError> {
-        let mut video_done = false;
-        loop {
-            let received = self.video.receive(wait_video);
+    fn drain(&mut self, wait: bool) -> Result<bool, EncodeError> {
+        let drained = loop {
+            let received = self.video.receive(wait);
             match received.map_err(|error| self.rejected(error))? {
                 EncodePoll::Packet(packet) => {
                     self.received += 1;
-                    self.video_track.queued.push_back(packet);
+                    self.picture_bytes += packet.data.len();
+                    self.pictures.push_back(packet);
                 }
-                EncodePoll::Pending => break,
-                EncodePoll::Drained => {
-                    video_done = true;
-                    break;
-                }
+                EncodePoll::Pending => break false,
+                EncodePoll::Drained => break true,
             }
-        }
-        let mut audio_done = self.audio.is_none();
-        if let Some((encoder, _, _)) = self.audio.as_mut() {
-            loop {
-                match encoder.receive(wait_audio)? {
-                    EncodePoll::Packet(packet) => {
-                        self.received += 1;
-                        self.audio_track.queued.push_back(packet);
-                    }
-                    EncodePoll::Pending => break,
-                    EncodePoll::Drained => {
-                        audio_done = true;
-                        break;
-                    }
-                }
-            }
-        }
-        self.flush_tracks()?;
-        Ok((video_done, audio_done))
+        };
+        self.write_packets()?;
+        Ok(drained)
     }
 
-    /// Adds tracks whose configuration is known and writes their queued packets.
-    fn flush_tracks(&mut self) -> Result<(), EncodeError> {
-        // Containers add every track before the first packet; video is always the first track.
-        if self.video_track.id.is_none() {
-            let Some(video) = self.video_info() else {
-                return Ok(());
-            };
-            let audio = match self.audio {
-                Some(_) => match self.audio_info() {
-                    Some(info) => Some(info),
-                    None => return Ok(()),
-                },
-                None => None,
-            };
-            self.video_track.id = Some(self.writer()?.add_track(&video)?);
-            if let Some(info) = audio {
-                self.audio_track.id = Some(self.writer()?.add_track(&info)?);
-            }
+    fn add_tracks(&mut self) -> Result<Option<TrackId>, EncodeError> {
+        if self.video_track.is_some() {
+            return Ok(self.video_track);
         }
-        let Some(video) = self.video_track.id else {
+        let Some(video) = self.video_info() else {
+            return Ok(None);
+        };
+        let sound = match self.sound.as_ref().map(|sound| sound.track()) {
+            Some(None) => return Ok(None),
+            Some(track) => track,
+            None => None,
+        };
+        // Containers add every track before the first packet; video is always the first track.
+        let track = self.writer()?.add_track(&video)?;
+        if let Some(sound) = sound {
+            self.sound_track = Some((self.writer()?.add_track(&sound)?, sound.timescale));
+        }
+        self.video_track = Some(track);
+        Ok(self.video_track)
+    }
+
+    fn write_packets(&mut self) -> Result<(), EncodeError> {
+        if self.sound.as_ref().and_then(|sound| sound.end()) == Some(SoundEnd::Failed) {
+            return Err(EncodeError::Adapter(
+                "the sound of the export did not finish".into(),
+            ));
+        }
+        let Some(track) = self.add_tracks()? else {
             return Ok(());
         };
-        let priming = self
-            .audio
-            .as_ref()
-            .map_or(0, |(encoder, _, _)| encoder.priming());
-        let frame_duration = i64::from(self.video_config.frame_rate.denominator())
+        let duration = i64::from(self.video_config.frame_rate.denominator())
             * i64::from(self.video.timescale())
             / i64::from(self.video_config.frame_rate.numerator().max(1));
-        while let Some(packet) = self.video_track.queued.pop_front() {
-            let packet = Packet {
-                track: video,
+        while self.write_due_sound()? {
+            let Some(packet) = self.pictures.pop_front() else {
+                break;
+            };
+            self.picture_bytes = self.picture_bytes.saturating_sub(packet.data.len());
+            self.video_written = Some(packet.dts);
+            self.writer()?.write(Packet {
+                track,
                 pts: packet.pts,
                 dts: packet.dts,
-                duration: frame_duration,
+                duration,
                 keyframe: packet.keyframe,
                 data: packet.data,
                 discard: (0, 0),
                 hidden: false,
                 description: 0,
-            };
-            self.video_written = Some(packet.dts);
-            self.writer()?.write(packet)?;
-        }
-        if let (Some(audio), Some((encoder, _, _))) = (self.audio_track.id, self.audio.as_ref()) {
-            let frame = i64::try_from(encoder.frame_size()).unwrap_or(i64::MAX);
-            // Audio ends where the input does: a packet reaching past the samples written so far
-            // waits, and at the end its duration stops at the last input sample. Encoders pad
-            // their last frames; with the priming taken off, a packet starting at or after the
-            // end decodes to padding alone.
-            let end = self.audio_pts;
-            let rate = encoder.sample_rate();
-            let video_rate = self.video.timescale();
-            while let Some(packet) = self.audio_track.queued.front() {
-                let start = packet.pts - i64::from(priming);
-                if !self.finishing
-                    && (start + frame > end
-                        || !within_lead(start, rate, self.video_written, video_rate))
-                {
-                    break;
-                }
-                let Some(packet) = self.audio_track.queued.pop_front() else {
-                    break;
-                };
-                if start >= end {
-                    continue;
-                }
-                let packet = Packet {
-                    track: audio,
-                    pts: start,
-                    dts: packet.dts - i64::from(priming),
-                    duration: (end - start).clamp(1, frame),
-                    keyframe: true,
-                    data: packet.data,
-                    discard: (0, 0),
-                    hidden: false,
-                    description: 0,
-                };
-                self.writer()?.write(packet)?;
-            }
+            })?;
         }
         Ok(())
     }
 
-    fn submit_audio(&mut self, frames: Vec<Vec<Vec<f32>>>) -> Result<(), EncodeError> {
-        for frame in frames {
-            let length = i64::try_from(frame.first().map_or(0, Vec::len)).unwrap_or(0);
-            let mut stall = Stall::new(self.stall_limit);
-            loop {
-                let pts = self.audio_pts;
-                let Some((encoder, _, _)) = self.audio.as_mut() else {
-                    return Ok(());
-                };
-                match encoder.submit(pts, &frame)? {
-                    Submit::Accepted => break,
-                    Submit::Busy => self.wait_busy(&mut stall, false, "audio")?,
-                }
+    fn write_due_sound(&mut self) -> Result<bool, EncodeError> {
+        let (Some(sound), Some((track, rate))) = (self.sound.clone(), self.sound_track) else {
+            return Ok(true);
+        };
+        let last = self.pictures_ended && self.pictures.is_empty();
+        let video_rate = self.video.timescale();
+        loop {
+            let written = self.video_written;
+            let due = |packet: &Packet| last || within_lead(packet.pts, rate, written, video_rate);
+            match sound.next_if(due) {
+                NextSound::Packet(packet) => self.writer()?.write(Packet { track, ..packet })?,
+                NextSound::Later | NextSound::Ended => return Ok(true),
+                NextSound::NotYet => return Ok(written.is_none()),
             }
-            self.audio_pts += length;
-            self.drain(false, false)?;
         }
-        Ok(())
     }
 
-    /// Ends both inputs, drains the encoders and closes the output.
+    /// Whether the next picture may be encoded: false while 64 MiB of encoded pictures wait for
+    /// the sound beside them.
+    #[must_use]
+    pub const fn takes_picture(&self) -> bool {
+        self.picture_bytes < self.most_picture_bytes
+    }
+
+    /// Waits up to `limit` for more of the sound and writes what it lets through.
     ///
     /// # Errors
-    /// As [`Self::write_frame`]; encoders that give no packet for 10 s while draining, or an
-    /// encoder that never published its configuration.
-    pub fn finish(mut self) -> Result<(), EncodeError> {
-        let tail = self
-            .audio
-            .as_mut()
-            .map(|(_, input, _)| input.finish())
-            .unwrap_or_default();
-        self.submit_audio(tail)?;
+    /// A sound that failed, or a writer failure.
+    pub fn wait_for_sound(&mut self, limit: Duration) -> Result<(), EncodeError> {
+        self.write_packets()?;
+        if let Some(sound) = &self.sound {
+            sound.wait_for_more(limit);
+        }
+        self.write_packets()
+    }
+
+    /// Ends the pictures and drains the video encoder. Frames are refused from here on.
+    ///
+    /// # Errors
+    /// As [`Self::write_frame`]; an encoder that gives no packet for 10 s while draining, or that
+    /// never published its configuration.
+    pub fn end_pictures(&mut self) -> Result<(), EncodeError> {
+        if self.pictures_ended {
+            return Ok(());
+        }
         let finished = self.video.finish_input();
         finished.map_err(|error| self.rejected(error))?;
-        if let Some((encoder, _, _)) = self.audio.as_mut() {
-            encoder.finish_input()?;
-        }
-        let mut done = (false, self.audio.is_none());
         let mut stall = Stall::new(self.stall_limit);
-        while !(done.0 && done.1) {
+        loop {
             let received = self.received;
-            let (video, audio) = self.drain(!done.0, !done.1)?;
-            done = (done.0 || video, done.1 || audio);
+            if self.drain(true)? {
+                break;
+            }
             if stall.turn(self.received != received) {
-                let which = match done {
-                    (false, false) => "video and audio encoders",
-                    (false, true) => "video encoder",
-                    _ => "audio encoder",
-                };
                 return Err(EncodeError::Adapter(format!(
-                    "the {which} gave no packet for {} s while draining",
+                    "the video encoder gave no packet for {} s while draining",
                     self.stall_limit.as_secs_f64()
                 )));
             }
         }
-        self.finishing = true;
-        self.flush_tracks()?;
-        if self.video_track.id.is_none() {
-            let which = if self.video_info().is_none() {
-                "video"
-            } else {
-                "audio"
-            };
-            return Err(EncodeError::Adapter(format!(
-                "the {which} encoder published no configuration"
-            )));
+        if self.video_info().is_none() {
+            return Err(EncodeError::Adapter(
+                "the video encoder published no configuration".into(),
+            ));
         }
+        self.pictures_ended = true;
+        self.write_packets()
+    }
+
+    /// Whether the sound is whole, or the export has none.
+    #[must_use]
+    pub fn has_all_sound(&self) -> bool {
+        self.sound
+            .as_ref()
+            .is_none_or(|sound| sound.end() == Some(SoundEnd::Finished))
+    }
+
+    /// Ends the pictures, waits for the end of the sound and closes the output.
+    ///
+    /// # Errors
+    /// As [`Self::end_pictures`] and [`Self::wait_for_sound`]; [`EncodeError::Cancelled`] when the
+    /// token is set before the sound ends.
+    pub fn finish(mut self) -> Result<(), EncodeError> {
+        self.end_pictures()?;
+        while !self.has_all_sound() {
+            if self.cancel.is_cancelled() {
+                return Err(EncodeError::Cancelled);
+            }
+            self.wait_for_sound(SOUND_LOOK)?;
+        }
+        self.write_packets()?;
         let writer = self
             .writer
             .take()
@@ -752,9 +697,9 @@ impl EncodeSink {
     /// Encodes frame `index` of the export, its planes in the configured layout.
     ///
     /// # Errors
-    /// [`EncodeError::EncoderRejected`] for any failure of the video encoder; a writer or audio
-    /// encoder failure as it is; [`EncodeError::Cancelled`] when the token is set while an encoder
-    /// is busy; an encoder that takes no frame and gives no packet for 10 s.
+    /// [`EncodeError::EncoderRejected`] for any failure of the video encoder; a writer failure as
+    /// it is; a sound that failed; [`EncodeError::Cancelled`] when the token is set while the
+    /// encoder is busy; an encoder that takes no frame and gives no packet for 10 s.
     pub fn write_frame(&mut self, index: u64, planes: &[PlaneBuffer]) -> Result<(), EncodeError> {
         let (pts, keyframe) = self.frame_timing(index);
         let mut stall = Stall::new(self.stall_limit);
@@ -762,11 +707,11 @@ impl EncodeSink {
             let submitted = self.video.submit(pts, planes, keyframe);
             match submitted.map_err(|error| self.rejected(error))? {
                 Submit::Accepted => break,
-                Submit::Busy => self.wait_busy(&mut stall, true, "video")?,
+                Submit::Busy => self.wait_busy(&mut stall)?,
             }
         }
         self.video_frames += 1;
-        self.drain(false, false).map(|_| ())
+        self.drain(false).map(|_| ())
     }
 
     fn frame_timing(&self, index: u64) -> (i64, bool) {
@@ -794,7 +739,7 @@ impl EncodeSink {
                 .lend();
             match lent.map_err(|error| self.rejected(error))? {
                 Lend::Buffer(buffer) => return Ok(buffer),
-                Lend::Busy => self.wait_busy(&mut stall, true, "video")?,
+                Lend::Busy => self.wait_busy(&mut stall)?,
             }
         }
     }
@@ -812,7 +757,7 @@ impl EncodeSink {
             .encode_lent(pts, buffer, keyframe);
         encoded.map_err(|error| self.rejected(error))?;
         self.video_frames += 1;
-        self.drain(false, false).map(|_| ())
+        self.drain(false).map(|_| ())
     }
 
     /// Lets the video encoder finish the frames it holds and takes their packets.
@@ -822,25 +767,18 @@ impl EncodeSink {
     pub fn settle(&mut self) -> Result<(), EncodeError> {
         let settled = self.video.settle();
         settled.map_err(|error| self.rejected(error))?;
-        self.drain(false, false).map(|_| ())
+        self.drain(false).map(|_| ())
     }
 
-    /// One turn of a wait for the `which` encoder to take a frame: drains the encoders, waiting on
-    /// the video one when `video`.
-    fn wait_busy(
-        &mut self,
-        stall: &mut Stall,
-        video: bool,
-        which: &str,
-    ) -> Result<(), EncodeError> {
+    fn wait_busy(&mut self, stall: &mut Stall) -> Result<(), EncodeError> {
         if self.cancel.is_cancelled() {
             return Err(EncodeError::Cancelled);
         }
         let received = self.received;
-        self.drain(video, !video)?;
+        self.drain(true)?;
         if stall.turn(self.received != received) {
             return Err(EncodeError::Adapter(format!(
-                "the {which} encoder accepted no frame for {} s",
+                "the video encoder accepted no frame for {} s",
                 self.stall_limit.as_secs_f64()
             )));
         }
@@ -945,27 +883,6 @@ impl SinkLender for EncodeSink {
         buffer: LentBuffer,
     ) -> Result<(), EncodeError> {
         Self::write_lent(self, index, buffer)
-    }
-}
-
-impl AudioBlockSink for EncodeSink {
-    fn write_audio(&mut self, block: &AudioBlock, cancel: &CancelToken) -> Result<(), EncodeError> {
-        if cancel.is_cancelled() {
-            return Err(EncodeError::Cancelled);
-        }
-        let Some((_, input, _)) = self.audio.as_mut() else {
-            return Ok(());
-        };
-        let frames = input.push(block)?;
-        self.submit_audio(frames)
-    }
-
-    fn finish_audio(&mut self, _cancel: &CancelToken) -> Result<(), EncodeError> {
-        Ok(())
-    }
-
-    fn abort_audio(&mut self) -> Result<(), EncodeError> {
-        Ok(())
     }
 }
 
