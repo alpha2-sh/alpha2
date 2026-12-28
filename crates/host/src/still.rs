@@ -71,7 +71,7 @@ impl Host {
             self.renderer.intermediate_format(),
         ));
         let cancel = crate::termination::export_cancel();
-        let providers = self.export_providers(&project, size);
+        let providers = self.export_providers(&snapshot, size);
         let first = exporters[order[0]].effective_range().start();
         let last = exporters[order[order.len() - 1]].effective_range().end();
         let range = TimeRange::new(first, last).map_err(HostPipelineError::from_error)?;

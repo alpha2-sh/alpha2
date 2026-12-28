@@ -434,7 +434,7 @@ impl Host {
         let cancel = crate::termination::export_cancel();
         let plan = crate::export_decode::ExportDecodePlan::new(
             self.export_codec_split(project, assets, range, true, (false, None)),
-            self.export_providers(project, size),
+            self.export_providers(snapshot, size),
         );
         let decode_lookahead = plan.decode_lookahead;
         let codec_threads = plan.codec_threads;

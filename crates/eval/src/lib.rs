@@ -19,7 +19,6 @@ mod keyed;
 mod knots;
 mod layout;
 mod path_measures;
-mod raster;
 mod reduction;
 #[cfg(test)]
 mod reduction_tests;
@@ -68,7 +67,6 @@ pub use layout::{
     EvaluatedImage, EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, ImagePicture,
     LayoutPlan, NodeContent, NodeLayout, NodePaint, NodeVisual, Sides,
 };
-pub use raster::raster_scales;
 pub use reduction::SourceReductions;
 pub use retime::{
     ClipTimes, Direction, Stretch, picture_source_time, source_instant_to_timeline,
