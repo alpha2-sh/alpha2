@@ -207,7 +207,16 @@ fn an_export_does_not_read_what_a_cover_hides() {
 #[ignore = "run by an_export_does_not_read_what_a_cover_hides: `mpeg4` writes a slice per thread"]
 fn covered_exports_with_one_encoder_thread() {
     let _gpu = gpu_test_lock();
-    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    for renderer in [
+        crate::config::RendererPolicy::Gpu,
+        crate::config::RendererPolicy::Cpu,
+    ] {
+        covered_exports(renderer);
+    }
+}
+
+fn covered_exports(renderer: crate::config::RendererPolicy) {
+    let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
     let directory = scratch_directory("covered-tracks");
     let mut export = |name: &str, clips: &[&str], (width, height): (u32, u32)| {
         let end = alpha2_time::TICKS_PER_SECOND;
@@ -241,20 +250,23 @@ fn covered_exports_with_one_encoder_thread() {
         let result = host.handle(request, &mut |_| Ok(())).expect("export");
         (
             std::fs::read(&output).expect("the file"),
-            result["performance"]["sourceConversions"]
+            result["performance"]["softwareDecodedFrames"]
                 .as_u64()
                 .expect("a count"),
         )
     };
     let (alone, once) = export("alone.mp4", &["cover"], (128, 96));
-    let (stacked, conversions) = export("stacked.mp4", &["low", "middle", "cover"], (128, 96));
-    assert_eq!(conversions, once);
-    assert!(alone == stacked, "the covered tracks changed the file");
+    let (stacked, decoded) = export("stacked.mp4", &["low", "middle", "cover"], (128, 96));
+    assert_eq!(decoded, once, "{renderer:?}");
+    assert!(
+        alone == stacked,
+        "{renderer:?}: the covered tracks changed the file"
+    );
     let (_, bordered) = export("bordered.mp4", &["low", "middle", "cover"], (128, 80));
     assert_eq!(
         bordered,
         3 * once,
-        "control: the top picture leaves borders"
+        "{renderer:?}: control: the top picture leaves borders"
     );
 }
 

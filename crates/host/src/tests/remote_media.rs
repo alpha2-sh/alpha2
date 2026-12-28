@@ -737,20 +737,23 @@ fn a_copy_of_a_url_answers_with_the_servers_refusal_as_a_render_does() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let _gpu = gpu_test_lock();
     let directory = scratch_directory("remote-copy");
-    let end = 3 * alpha2_time::TICKS_PER_SECOND;
-    let project = |source: Value| {
-        json!({
-            "schema_version": 1, "id": "copy", "name": "Copy",
-            "settings": {"width": 1280, "height": 720, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
-            "sources": [source],
-            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
-                "id": "clip", "source_id": "source",
-                "timeline_range": {"start": 0, "end": end},
-                "source_range": {"start": 0, "end": end}
-            }]}]}
-        })
-    };
-    let export = |project: &Value, asset: &str, strategy: &str, output: &str| {
+    let end = 2 * alpha2_time::TICKS_PER_SECOND;
+    let project = json!({
+        "schema_version": 1, "id": "copy", "name": "Copy",
+        "settings": {"width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+        "sources": [{"id": "source", "locator": "fixture://video", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+            "id": "clip", "source_id": "source",
+            "timeline_range": {"start": 0, "end": end},
+            "source_range": {"start": 0, "end": end}
+        }]}]}
+    });
+    let export = |asset: &str, strategy: &str, output: &str| {
+        let codec = if strategy == "render" {
+            "mpeg4-part2"
+        } else {
+            "h264"
+        };
         let request = json!({
             "protocolVersion": 2, "operation": "export", "requestId": "remote-copy",
             "project": project,
@@ -758,7 +761,7 @@ fn a_copy_of_a_url_answers_with_the_servers_refusal_as_a_render_does() {
             "startTicks": 0, "endTicks": end,
             "frameRate": {"num": 30, "den": 1},
             "includeAudio": false,
-            "videoCodec": "h264", "videoQuality": "very-high",
+            "videoCodec": codec,
             "strategy": strategy,
             "memory": {"remoteCacheBytes": 4 << 20},
             "output": directory.join(output)
@@ -767,23 +770,8 @@ fn a_copy_of_a_url_answers_with_the_servers_refusal_as_a_render_does() {
             .expect("host")
             .handle(parse_request(&request.to_string())?, &mut |_| Ok(()))
     };
-
-    let mut grain =
-        project(json!({"id": "source", "locator": "fixture://picture", "kind": "image"}));
-    grain["compositions"] = json!([{"id": "grain", "output": "grain", "nodes": [
-        {"id": "clip", "op": {"type": "clip"}},
-        {"id": "grain", "op": {"type": "effect", "input": "clip", "effect": {
-            "id": "alpha2.effect.film-grain", "version": 1,
-            "params": {"amount": {"mode": "constant", "value": {"type": "float", "value": 1.0}}}}}}]}]);
-    grain["timeline"]["tracks"][0]["clips"][0]["composition"] = json!({"id": "grain"});
-    let picture = corpus("cross_topology_parity.png");
-    export(&grain, &picture.to_string_lossy(), "render", "source.mp4").expect("the source");
-    let bytes = std::fs::read(directory.join("source.mp4")).expect("the source");
-    assert!(
-        bytes.len() > 10 << 20,
-        "{} bytes fit in the read cache",
-        bytes.len()
-    );
+    let file = std::fs::read(corpus("h264-bt709-copy.mp4")).expect("the file");
+    let bytes = with_a_gap_before_every_picture(file, 1 << 20);
 
     let asked = Arc::new(AtomicUsize::new(0));
     let refused_from = Arc::new(AtomicUsize::new(usize::MAX));
@@ -801,9 +789,8 @@ fn a_copy_of_a_url_answers_with_the_servers_refusal_as_a_render_does() {
     crate::media_fetch::trust_test_root(server.root());
     let _policy = listing(&[&server], PrivateAddresses::Allow);
     let url = server.url("/source.mp4");
-    let video = project(json!({"id": "source", "locator": "fixture://video", "kind": "video"}));
 
-    let copied = export(&video, &url, "require-copy", "copied.mp4").expect("the URL is copied");
+    let copied = export(&url, "require-copy", "copied.mp4").expect("the URL is copied");
     assert_eq!(copied["strategy"], "copy", "{copied}");
     let copy_starts = server
         .requests()
@@ -823,7 +810,7 @@ fn a_copy_of_a_url_answers_with_the_servers_refusal_as_a_render_does() {
     .map(|(strategy, from)| {
         asked.store(0, Ordering::Release);
         refused_from.store(from, Ordering::Release);
-        let error = export(&video, &url, strategy, "refused.mp4").expect_err("a refused read");
+        let error = export(&url, strategy, "refused.mp4").expect_err("a refused read");
         (strategy, from, error)
     });
     std::fs::remove_dir_all(&directory).ok();
@@ -907,38 +894,64 @@ fn a_mixed_copy_whose_sound_cannot_be_read_fails_in_the_decode_phase() {
 
 const GAP: usize = 32 << 20;
 
-fn with_gaps_before_and_after_the_last_pictures(mut bytes: Vec<u8>) -> (Vec<u8>, usize) {
-    let number = |bytes: &[u8], at: usize| {
-        u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes")) as usize
+fn with_gaps_before_and_after_the_last_pictures(bytes: Vec<u8>) -> (Vec<u8>, usize) {
+    let (chunks, end) = picture_chunks(&bytes);
+    let split = chunks[chunks.len() * 17 / 20];
+    (with_gaps(bytes, &[split, end], GAP), split + GAP)
+}
+
+fn with_a_gap_before_every_picture(bytes: Vec<u8>, gap: usize) -> Vec<u8> {
+    let (chunks, _) = picture_chunks(&bytes);
+    with_gaps(bytes, &chunks, gap)
+}
+
+fn number_at(bytes: &[u8], at: usize) -> usize {
+    u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes")) as usize
+}
+
+fn boxes_named(bytes: &[u8], name: &[u8]) -> Vec<usize> {
+    bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, window)| *window == name)
+        .map(|(at, _)| at)
+        .collect()
+}
+
+fn picture_chunks(bytes: &[u8]) -> (Vec<usize>, usize) {
+    let media = boxes_named(bytes, b"mdat")[0] - 4;
+    let table = boxes_named(bytes, b"stco")[0];
+    let chunks = (0..number_at(bytes, table + 8))
+        .map(|entry| number_at(bytes, table + 12 + 4 * entry))
+        .collect();
+    (chunks, media + number_at(bytes, media))
+}
+
+fn with_gaps(mut bytes: Vec<u8>, places: &[usize], gap: usize) -> Vec<u8> {
+    let write = |bytes: &mut Vec<u8>, at: usize, number: usize| {
+        let number = u32::try_from(number).expect("fits");
+        bytes[at..at + 4].copy_from_slice(&number.to_be_bytes());
     };
-    let named = |name: &[u8]| {
-        bytes
-            .windows(4)
-            .enumerate()
-            .filter(|(_, window)| *window == name)
-            .map(|(at, _)| at)
-            .collect::<Vec<_>>()
-    };
-    let media = named(b"mdat")[0] - 4;
-    let end = media + number(&bytes, media);
-    let tables = named(b"stco");
-    let chunk = number(&bytes, tables[0] + 8) * 17 / 20;
-    let split = number(&bytes, tables[0] + 12 + 4 * chunk);
-    for table in tables {
-        for entry in 0..number(&bytes, table + 8) {
+    let media = boxes_named(&bytes, b"mdat")[0] - 4;
+    let size = number_at(&bytes, media) + places.len() * gap;
+    for table in boxes_named(&bytes, b"stco") {
+        for entry in 0..number_at(&bytes, table + 8) {
             let at = table + 12 + 4 * entry;
-            let offset = number(&bytes, at);
-            if offset >= split {
-                let moved = u32::try_from(offset + GAP).expect("fits");
-                bytes[at..at + 4].copy_from_slice(&moved.to_be_bytes());
-            }
+            let offset = number_at(&bytes, at);
+            let before = places.partition_point(|place| *place <= offset);
+            write(&mut bytes, at, offset + before * gap);
         }
     }
-    let size = u32::try_from(end - media + 2 * GAP).expect("fits");
-    bytes[media..media + 4].copy_from_slice(&size.to_be_bytes());
-    bytes.splice(end..end, vec![0; GAP]);
-    bytes.splice(split..split, vec![0; GAP]);
-    (bytes, split + GAP)
+    write(&mut bytes, media, size);
+    let mut spread = Vec::with_capacity(bytes.len() + places.len() * gap);
+    let mut from = 0;
+    for place in places {
+        spread.extend_from_slice(&bytes[from..*place]);
+        spread.resize(spread.len() + gap, 0);
+        from = *place;
+    }
+    spread.extend_from_slice(&bytes[from..]);
+    spread
 }
 
 fn ten_second_video(host: &mut Host, directory: &Path) -> Vec<u8> {
@@ -1003,31 +1016,8 @@ fn failed_extraction(
             "outputs": {"digest": "frames"}
         }
     });
-    let Ok(crate::protocol::Request::Extract(request)) = parse_request(&request.to_string()) else {
-        panic!("not an extract request");
-    };
-    let out = crate::serve_io::Responder::new(Box::new(std::io::sink()));
-    let answered = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            for seq in (1..=8).cycle() {
-                if answered.load(std::sync::atomic::Ordering::Acquire) {
-                    return;
-                }
-                let ack = json!({"seq": seq, "emits": []}).to_string();
-                out.acks().route("gone-extract", ack);
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        });
-        let answer = crate::extract_request::handle(
-            host,
-            *request,
-            &out,
-            crate::extract_request::ExtractOptions::DEFAULT,
-        );
-        answered.store(true, std::sync::atomic::Ordering::Release);
-        answer.expect_err("a source that goes away")
-    })
+    super::extract::extract_through_ack_routes(host, &request, |_, _| ())
+        .expect_err("a source that goes away")
 }
 
 #[test]
@@ -1159,15 +1149,31 @@ fn every_export_path_reports_its_remote_reads() {
     let remote = json!({"video": video.url("/video.mp4"), "tone": tone.url("/tone.wav")});
     let local = json!({"video": file, "tone": directory.join("tone.wav")});
     let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let h264 = host.capability_report().encode["h264"]["status"].clone();
+    let rendered = if h264 == "unavailable" {
+        "mpeg4-part2"
+    } else {
+        "h264"
+    };
     for (path, fields, width, output) in [
-        ("default", json!({}), 320, "default.mp4"),
+        (
+            "default",
+            json!({"videoCodec": rendered}),
+            320,
+            "default.mp4",
+        ),
         (
             "readback",
-            json!({"inputPolicy": "cpu-readback"}),
+            json!({"inputPolicy": "cpu-readback", "videoCodec": "mpeg4-part2"}),
             320,
             "readback.mp4",
         ),
-        ("copy", json!({"strategy": "require-copy"}), 128, "copy.mp4"),
+        (
+            "copy",
+            json!({"strategy": "require-copy", "videoCodec": "h264"}),
+            128,
+            "copy.mp4",
+        ),
         ("audio", json!({"includeVideo": false}), 320, "audio.wav"),
     ] {
         for (assets, is_remote) in [(&remote, true), (&local, false)] {
@@ -1179,17 +1185,11 @@ fn every_export_path_reports_its_remote_reads() {
                 "project": project, "assets": assets,
                 "startTicks": 0, "endTicks": 2 * alpha2_time::TICKS_PER_SECOND,
                 "frameRate": {"num": 30, "den": 1},
-                "videoCodec": "h264", "overwrite": true,
+                "overwrite": true,
                 "output": directory.join(output),
             });
             for (name, value) in fields.as_object().expect("fields") {
                 request[name] = value.clone();
-            }
-            if path == "audio" {
-                request
-                    .as_object_mut()
-                    .expect("request")
-                    .remove("videoCodec");
             }
             let exported = match parse_request(&request.to_string()).expect("a request") {
                 crate::protocol::Request::Export(request) if path == "audio" => {
