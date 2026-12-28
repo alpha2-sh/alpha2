@@ -283,7 +283,7 @@ const webgpuAdapter = (engine) => {
 };
 ${TRIAL_DECODES}
 ${DECODE_REFUSAL_SKIP}
-// Safari's H.264 decoder converts every stream to 8-bit full range.
+// Safari's H.264 decoder converts every stream to 8-bit full range, Firefox's hands out BGRX.
 const skipConvertedPlanes = async () => {
   const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } = await import("mediabunny");
   const source = new BlobSource(await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
@@ -293,10 +293,10 @@ const skipConvertedPlanes = async () => {
     const frame = sample.toVideoFrame();
     sample.close();
     const { format } = frame;
-    const converted = /^(I4|NV12)/.test(format ?? "") && frame.colorSpace.fullRange === true;
+    const planes = /^(I4|NV12)/.test(format ?? "") && frame.colorSpace.fullRange !== true;
     frame.close();
-    if (converted)
-      skip("stream-planes", "the decoder converts a limited-range H.264 stream to full range", { format });
+    if (!planes)
+      skip("stream-planes", "the decoder converts a limited-range H.264 stream to full range or to RGB", { format });
   } finally {
     input.dispose();
   }

@@ -142,3 +142,45 @@ fn warmup_reports_a_pipeline_that_fails_to_create() {
         .warmup(std::slice::from_ref(&tint))
         .expect("the next warmup creates it");
 }
+
+#[test]
+fn a_prepared_effect_draws_without_creating_a_pipeline() {
+    let _lock = gpu_test_lock();
+    let tinted = Tinted::new();
+    let before = tinted.tries();
+    let pending = tinted.renderer.prepare_effect(&tinted.tint).expect("new");
+    pollster::block_on(pending.settled());
+    assert_eq!(tinted.tries() - before, 1);
+    let drawn = tinted.draw(false).expect("draws");
+    assert_eq!(drawn[..4], [200, 50, 50, 255]);
+    assert_eq!(tinted.tries() - before, 1);
+    assert!(tinted.renderer.prepare_effect(&tinted.tint).is_none());
+}
+
+#[test]
+fn an_effect_that_fails_to_prepare_is_created_at_its_first_draw() {
+    let _lock = gpu_test_lock();
+    let tinted = Tinted::new();
+    tinted
+        .renderer
+        .fail_next_pipeline
+        .store(true, Ordering::Relaxed);
+    let pending = tinted.renderer.prepare_effect(&tinted.tint).expect("new");
+    pollster::block_on(pending.settled());
+    let drawn = tinted.draw(false).expect("the draw creates it");
+    assert_eq!(drawn[..4], [200, 50, 50, 255]);
+}
+
+#[test]
+fn a_blur_is_prepared_with_its_passes() {
+    let _lock = gpu_test_lock();
+    let mut renderer = Renderer::new(gpu());
+    renderer.register_builtins().expect("built-ins");
+    let blur = EffectId::from_static(crate::GAUSSIAN_BLUR_ID, 1);
+    let pending = renderer.prepare_effect(&blur).expect("new");
+    pollster::block_on(pending.settled());
+    let prepared = renderer.diagnostics().pipeline_creation.created;
+    assert!(prepared > 1);
+    renderer.warmup(&[blur]).expect("nothing is left");
+    assert_eq!(renderer.diagnostics().pipeline_creation.created, prepared);
+}

@@ -53,6 +53,7 @@ import { recordRepackedBytes } from "./repacked-bytes.js";
 import {
   type ChromaSiting,
   decodeRefusalMessage,
+  needsPlanes,
   NonPlanarVideoFrameError,
   PlanarCopyPool,
   PlanarDecodeUnavailableError,
@@ -224,7 +225,7 @@ export interface WasmRenderWorkerHostOptions {
    * Handling of a frame whose planes the browser cannot read back. `"redecode"` (default) rejects
    * the upload with `SOFTWARE_DECODE_REQUIRED` so `Alpha2Player` and `exportToSink` refill it in
    * software. `"present"` hands it to the browser's conversion instead, unless the engine must
-   * convert it (HDR or project-declared color). A software-decoded frame still without planes
+   * convert it (`needsPlanes`). A software-decoded frame still without planes
    * rejects with `PlanarDecodeUnavailableError`.
    */
   readonly unreadableFrames?: "redecode" | "present";
@@ -634,7 +635,6 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         frame.frame.close();
         return;
       }
-      // Project-declared color and HDR frames always need the engine's conversion.
       const declaration = this.#wasm.sourceColorMetadata(frame.sourceId);
       declared =
         declaration === undefined
@@ -642,9 +642,8 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
           : (JSON.parse(declaration) as ColorMetadata);
       color = resolveFrameColor(frame.frame, frame.streamColor, declared);
       required =
-        declared !== null ||
         this.#wasm.hdrSource(frame.sourceId) ||
-        color.dynamic_range === "hdr";
+        needsPlanes(color, frame.streamColor, declared);
       convert =
         required ||
         (this.#videoConversion === "engine" && isPlanarVideoFrame(frame.frame));

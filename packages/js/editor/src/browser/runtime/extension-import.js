@@ -214,6 +214,22 @@ export function keepProviderChoices(recorded, staged, report) {
   return staged;
 }
 
+export const MAX_RESOURCE_BYTES = 256 * 1024 * 1024;
+
+export function readsResources(provider) {
+  return provider?.format === "svg" || provider?.format === "lottie";
+}
+
+function openWith(extensions, resources, open) {
+  if (!resources?.size) return open();
+  return extensions.withResources(
+    async (locator) =>
+      new Uint8Array(await resources.get(locator).arrayBuffer()),
+    () => [...resources.keys()],
+    open,
+  );
+}
+
 /** The provider source import records for a probed file. */
 function providerOf(report) {
   if (report.format === "svg" || report.format === "exr")
@@ -238,19 +254,33 @@ function providerOf(report) {
  *
  * @param {any} extensions
  * @param {Uint8Array} bytes
- * @param {{ thumbnail?: import("../types.js").ThumbnailOption }} [options]
+ * @param {{ thumbnail?: import("../types.js").ThumbnailOption, resources?: ReadonlyMap<string, any> }} [options]
  * @throws When a provider claims the bytes and cannot read them.
  */
-export async function readProviderFile(extensions, bytes, { thumbnail } = {}) {
+export async function readProviderFile(
+  extensions,
+  bytes,
+  { thumbnail, resources } = {},
+) {
   const found = await extensions.probe(bytes);
   if (!found) return null;
-  const read = await readProviderSource(
-    extensions,
-    providerOf(found.report),
-    bytes,
-    { thumbnail },
+  const provider = providerOf(found.report);
+  const given = readsResources(provider) ? resources : undefined;
+  const read = await readProviderSource(extensions, provider, bytes, {
+    thumbnail,
+    resources: given,
+  });
+  if (!given?.size) return { ...read, report: found.report };
+  const unreadable = found.report.diagnostics.filter(
+    ({ kind }) => kind === "unreadable_item",
   );
-  return { ...read, report: found.report };
+  return {
+    ...read,
+    report: {
+      ...found.report,
+      diagnostics: [...unreadable, ...read.report.diagnostics],
+    },
+  };
 }
 
 /**
@@ -260,18 +290,20 @@ export async function readProviderFile(extensions, bytes, { thumbnail } = {}) {
  * @param {any} extensions
  * @param {any} provider
  * @param {Uint8Array | undefined} bytes
- * @param {{ thumbnail?: import("../types.js").ThumbnailOption }} [options]
+ * @param {{ thumbnail?: import("../types.js").ThumbnailOption, resources?: ReadonlyMap<string, any> }} [options]
  * @throws When the source does not open.
  */
 export async function readProviderSource(
   extensions,
   provider,
   bytes,
-  { thumbnail } = {},
+  { thumbnail, resources } = {},
 ) {
   const maxWidth = resolveThumbnailWidth(thumbnail);
   await extensions.prepare(provider);
-  const source = extensions.open(provider, bytes);
+  const source = await openWith(extensions, resources, () =>
+    extensions.open(provider, bytes),
+  );
   try {
     return {
       report: source.report,
@@ -294,9 +326,17 @@ async function sourceThumbnail(source, maxWidth) {
  * An SVG's diagnostics when opened with font stack `fonts`, listing text no font draws
  * (`missing_font`).
  */
-export function svgDiagnostics(extensions, provider, bytes, fonts) {
-  extensions.setFonts(fonts);
-  const source = extensions.open(provider, bytes);
+export async function svgDiagnostics(
+  extensions,
+  provider,
+  bytes,
+  fonts,
+  resources,
+) {
+  const source = await openWith(extensions, resources, () => {
+    extensions.setFonts(fonts);
+    return extensions.open(provider, bytes);
+  });
   try {
     return source.report.diagnostics;
   } finally {
@@ -312,6 +352,7 @@ export function stageProviderFile(
   file,
   { report, provider, thumbnail },
   fingerprint,
+  resources,
 ) {
   const kind = report.timing.kind === "static" ? "image" : "video";
   const duration = timingSeconds(report.timing);
@@ -330,6 +371,9 @@ export function stageProviderFile(
     fit: "contain",
     thumbnail,
     ...(report ? { report } : {}),
+    ...(resources?.size && readsResources(provider)
+      ? { resourceFiles: resources }
+      : {}),
   };
   return {
     runtime,

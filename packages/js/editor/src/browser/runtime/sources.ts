@@ -87,6 +87,7 @@ export interface SourceAssetLike {
   readonly raster?: BrowserTextTexture | null;
   readonly provider?: ProviderSource;
   readonly frameFiles?: ReadonlyMap<string, MediaFile>;
+  readonly resourceFiles?: ReadonlyMap<string, MediaFile>;
 }
 
 export type SourceLayerInput =
@@ -155,8 +156,17 @@ export interface StillRasterFrame {
   readonly physicalTimeMicroseconds: number;
 }
 
+export interface PlacedRasterFrame {
+  readonly kind: "raster-frame";
+  readonly width: number;
+  readonly height: number;
+  readonly pixels: Uint8Array;
+  readonly placement: "native";
+  readonly physicalTimeMicroseconds: number;
+}
+
 export type SourcePixelsResult =
-  | Uint8ClampedArray
+  | PlacedRasterFrame
   | StillRasterFrame
   | FrameSupplyRasterFrame
   | SourceVideoFrameResult
@@ -258,11 +268,11 @@ interface SeekFallbackEntry {
   readonly video: HTMLVideoElement;
 }
 
-type RasterValue = Uint8ClampedArray | StillRasterFrame;
+type RasterValue = PlacedRasterFrame | StillRasterFrame;
 
 interface RasterCacheEntry {
   readonly key: Record<string, unknown>;
-  raster: Promise<RasterValue>;
+  readonly raster: Promise<RasterValue>;
   bytes: number;
   frame: number;
 }
@@ -455,8 +465,6 @@ export class SourcePixels {
     this.#width = width;
     this.#height = height;
     this.#staging = null;
-    for (const [id, entry] of this.#rasters)
-      if (entry.key.width !== undefined) this.#dropRaster(id, entry);
   }
 
   /**
@@ -535,10 +543,8 @@ export class SourcePixels {
         : pixels;
     }
     if (asset.kind === "text")
-      return this.#cachedRaster(
-        asset.id,
-        { raster: asset.raster, width: this.#width, height: this.#height },
-        () => this.#textPixels(asset),
+      return this.#cachedRaster(asset.id, { raster: asset.raster }, () =>
+        this.#textPixels(asset),
       );
     if (asset.kind === "image")
       return this.#cachedRaster(asset.id, { file: asset.file }, () =>
@@ -843,15 +849,7 @@ export class SourcePixels {
       entry.frame = this.#frame;
       return entry.raster;
     }
-    const created: RasterCacheEntry = {
-      key,
-      raster: Promise.resolve(new Uint8ClampedArray(0)),
-      bytes: 0,
-      frame: this.#frame,
-    };
-    created.raster = new Promise<RasterValue>((resolve) =>
-      resolve(make()),
-    ).then(
+    const raster = new Promise<RasterValue>((resolve) => resolve(make())).then(
       (raster) => {
         if (this.#rasters.get(id) === created) {
           created.bytes = rasterBytes(raster);
@@ -865,8 +863,14 @@ export class SourcePixels {
         throw error;
       },
     );
+    const created: RasterCacheEntry = {
+      key,
+      raster,
+      bytes: 0,
+      frame: this.#frame,
+    };
     this.#rasters.set(id, created);
-    return created.raster;
+    return raster;
   }
 
   #dropRaster(id: string, entry: RasterCacheEntry): void {
@@ -897,31 +901,21 @@ export class SourcePixels {
     }
   }
 
-  /** Text rasters arrive premultiplied, so they are blitted at native size, not resampled. */
-  #textPixels(asset: SourceAssetLike): Uint8ClampedArray {
-    const pixels = new Uint8ClampedArray(this.#width * this.#height * 4);
-    const raster = asset.raster;
-    if (raster) {
-      const sourceWidth = raster.texture.width;
-      const sourceHeight = raster.texture.height;
-      const offsetX = Math.round((this.#width - sourceWidth) / 2);
-      const offsetY = Math.round((this.#height - sourceHeight) / 2);
-      for (let row = 0; row < sourceHeight; row += 1) {
-        const y = offsetY + row;
-        if (y < 0 || y >= this.#height) continue;
-        for (let column = 0; column < sourceWidth; column += 1) {
-          const x = offsetX + column;
-          if (x < 0 || x >= this.#width) continue;
-          const from = (row * sourceWidth + column) * 4;
-          const to = (y * this.#width + x) * 4;
-          pixels[to] = raster.rgba8[from];
-          pixels[to + 1] = raster.rgba8[from + 1];
-          pixels[to + 2] = raster.rgba8[from + 2];
-          pixels[to + 3] = raster.rgba8[from + 3];
-        }
-      }
-    }
-    return pixels;
+  #textPixels({ raster }: SourceAssetLike): PlacedRasterFrame {
+    return {
+      kind: "raster-frame",
+      width: raster?.texture.width ?? 1,
+      height: raster?.texture.height ?? 1,
+      pixels: raster
+        ? new Uint8Array(
+            raster.rgba8.buffer,
+            raster.rgba8.byteOffset,
+            raster.rgba8.byteLength,
+          )
+        : new Uint8Array(4),
+      placement: "native",
+      physicalTimeMicroseconds: 0,
+    };
   }
 
   async #videoPixels(
@@ -1900,8 +1894,7 @@ function sameKey(
 
 /** Bytes a raster holds: a text raster's pixels, or a still's raster frame. */
 function rasterBytes(raster: RasterValue): number {
-  return (raster instanceof Uint8ClampedArray ? raster : raster.pixels)
-    .byteLength;
+  return raster.pixels.byteLength;
 }
 
 function ticksOf(seconds: number): bigint {
@@ -2019,8 +2012,9 @@ async function openProvider(
     return failure;
   };
   const read: ResourceReader = async (locator) => {
-    const file = asset.frameFiles?.get(locator);
-    if (!file) throw new Error(`${asset.id} has no file for frame ${locator}`);
+    const file =
+      asset.frameFiles?.get(locator) ?? asset.resourceFiles?.get(locator);
+    if (!file) throw new Error(`${asset.id} has no file for ${locator}`);
     try {
       return new Uint8Array(
         await readingFile(file, (own) => own.arrayBuffer()),
@@ -2046,7 +2040,10 @@ async function openProvider(
   }
   const source = await extensions.withResources(
     read,
-    () => extensions.openNeeds(provider),
+    () => [
+      ...extensions.openNeeds(provider),
+      ...(asset.resourceFiles?.keys() ?? []),
+    ],
     () => {
       // One module serves preview and export sources whose fonts may differ, so set them in the
       // same task as the open.

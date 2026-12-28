@@ -10,6 +10,7 @@ import { drawnEffectResources } from "../../core/compositions.js";
 import { EditorError } from "../../core/document.js";
 
 /** Frames' worth of rendered results the preview keeps; see `setResultCacheBudget`. */
+const QUIET_BEFORE_PREPARING_MS = 100;
 const RESULT_CACHE_FRAMES = 6;
 
 /** The diagnostics panel refreshes at this rate, not at the render rate. */
@@ -48,6 +49,11 @@ export class Engine {
   #lastRendered = Infinity;
   #prepareCheckedAt = -Infinity;
   #prepareAsked = new Set();
+  #idle = false;
+  #loads = 0;
+  #effectsLeft = false;
+  #preparing = false;
+  #prepareTimer = 0;
 
   /**
    * @param {HTMLCanvasElement | OffscreenCanvas} canvas
@@ -339,6 +345,35 @@ export class Engine {
     this.#revision += 1;
     this.#registry.resetPlayer();
     this.#forgetPrepared();
+    this.#loads += 1;
+    this.#effectsLeft = true;
+    this.#prepareEffects();
+  }
+
+  setIdle(idle) {
+    this.#idle = idle;
+    this.#prepareEffects();
+  }
+
+  #prepareEffects(wait = QUIET_BEFORE_PREPARING_MS) {
+    clearTimeout(this.#prepareTimer);
+    if (!this.#idle || !this.#effectsLeft || this.#preparing) return;
+    this.#prepareTimer = setTimeout(() => void this.#prepareEffect(), wait);
+  }
+
+  async #prepareEffect() {
+    if (!this.#registry || this.#crashed || this.#loop) return;
+    const loads = this.#loads;
+    this.#preparing = true;
+    let found = false;
+    try {
+      found = await this.#registry.prepareNextEffect();
+    } catch (error) {
+      this.#noteCrash(error);
+    }
+    this.#preparing = false;
+    if (!found && loads === this.#loads) this.#effectsLeft = false;
+    this.#prepareEffects(0);
   }
 
   /**
@@ -560,6 +595,7 @@ export class Engine {
     } finally {
       this.#loop = null;
       if (this.#pending) this.#loop = this.#drain();
+      else this.#prepareEffects();
     }
   }
 
@@ -704,6 +740,7 @@ export class Engine {
   free() {
     const registry = this.#registry;
     this.#registry = null;
+    clearTimeout(this.#prepareTimer);
     try {
       registry?.free();
     } catch (error) {

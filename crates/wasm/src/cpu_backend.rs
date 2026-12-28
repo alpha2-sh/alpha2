@@ -444,6 +444,39 @@ impl CpuState {
         self.keep(source_id, time, frame, source_uploads)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Internal upload helper.")]
+    pub(crate) fn upload_placed_rgba(
+        &mut self,
+        source_id: &str,
+        time: Option<i64>,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        canvas: RenderSize,
+        source_uploads: &mut u64,
+    ) -> Result<JsValue, JsValue> {
+        if pixels.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+            return Err(invalid_input(
+                "RGBA frame byte length does not match its dimensions",
+            ));
+        }
+        let mut placed = vec![0; canvas.width as usize * canvas.height as usize * 4];
+        if let Some(part) =
+            crate::placement::centered((width, height), (canvas.width, canvas.height))
+        {
+            let length = part.size.0 as usize * 4;
+            for row in 0..part.size.1 as usize {
+                let from =
+                    ((part.from.1 as usize + row) * width as usize + part.from.0 as usize) * 4;
+                let to =
+                    ((part.to.1 as usize + row) * canvas.width as usize + part.to.0 as usize) * 4;
+                placed[to..to + length].copy_from_slice(&pixels[from..from + length]);
+            }
+        }
+        let frame = raw_frame(canvas.width, canvas.height, &placed)?;
+        self.keep(source_id, time, frame, source_uploads)
+    }
+
     pub(crate) fn alias_video_frame(
         &mut self,
         source_id: &str,

@@ -47,7 +47,7 @@ export type VideoFrameIntake =
   | { readonly kind: "redecode"; readonly cause: unknown };
 
 export interface VideoFrameIntakeOptions {
-  /** Whether the engine must convert the frame (HDR, or project-declared color). */
+  /** Whether the engine must convert the frame (`needsPlanes`). */
   readonly required: boolean;
   /** Project-declared color, which overrides the frame's own. */
   readonly declared: ColorMetadata | null;

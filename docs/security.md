@@ -190,7 +190,7 @@ Error messages, `failure.diagnostics`, response `details`, `capabilities` (GPU a
 ## Browsers
 
 - The browser package fetches nothing on its own. It instantiates wasm from page-supplied URLs; only plugin files are checked against pinned hashes (`loadPlugin`), with `loadPlugin`'s `fetch` option controlling retrieval.
-- SVG, Lottie, and image sequence sources reference external files by locator, resolved by the page's `ResourceReader`. A reader that fetches arbitrary URLs exposes any URL the page can reach.
+- SVG, Lottie, and image sequence sources reference external files by locator. The editor resolves a locator only from the files the page gave with the import (`resources`, `importSequence`) and fetches nothing a document names. A page that uses `alpha2/extensions` itself resolves them with its own `ResourceReader`: one that fetches arbitrary URLs exposes any URL the page can reach.
 - A trap or stack overflow in an extension provider restarts its wasm module and invalidates previously opened sources from it. Run provider calls in a worker with a deadline (as the editor's import does).
 - wasm plugin memory is capped (`memoryBytes`, 1 GiB default; a trap after a refused growth is `PLUGIN_LIMIT`), but the loader sets no call deadline; run extractions in a terminable worker.
 - Runtime effects compile and run on the user's GPU through browser and engine checks.

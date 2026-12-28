@@ -12,8 +12,8 @@ use alpha2_engine::extract::{
     TimelineAudioRead, client_context_json, emit_from_json, mono_downmix, present_for_extraction,
 };
 use alpha2_media::{
-    ColorMetadata, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
-    Speaker, SpeakerLayout,
+    ChromaLocation, ColorMetadata, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect,
+    SampleAspectRatio, Speaker, SpeakerLayout,
 };
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -273,10 +273,7 @@ impl<S: StepSession> WebSessionDriver<S> {
         rotation_degrees: u32,
         mirror: bool,
     ) -> Result<(), JsValue> {
-        let Some(Need::SourceFrame { size, .. }) = &self.need else {
-            return Err(invalid_input("the session does not want a source frame"));
-        };
-        let size = *size;
+        let size = self.wanted_size()?;
         let yuv = webcodecs_yuv_format(format)?;
         let color: ColorMetadata = serde_json::from_str(color)
             .map_err(|error| invalid_input(format!("invalid frame color metadata: {error}")))?;
@@ -333,6 +330,74 @@ impl<S: StepSession> WebSessionDriver<S> {
             color: Some(color),
             planes,
         };
+        self.supply_decoded(frame, slack_ticks, size)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the drawn frame's metadata from wasm boundary"
+    )]
+    pub(crate) fn supply_source_rgba_frame(
+        &mut self,
+        pts_ticks: i64,
+        slack_ticks: i64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        display_width: u32,
+        display_height: u32,
+        rotation_degrees: u32,
+        mirror: bool,
+    ) -> Result<(), JsValue> {
+        let size = self.wanted_size()?;
+        if u64::try_from(rgba.len()).ok() != Some(u64::from(width) * u64::from(height) * 4) {
+            return Err(invalid_input("RGBA pixels do not match their size"));
+        }
+        let frame = DecodedVideoFrame {
+            pts: MediaTime(pts_ticks),
+            dts: None,
+            duration: None,
+            visible_rect: Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            sample_aspect_ratio: SampleAspectRatio::of_display(
+                (width, height),
+                (display_width, display_height),
+            )
+            .ok_or_else(|| invalid_input("the frame's display size does not fit its picture"))?,
+            orientation: Orientation {
+                rotation: rotation_from_degrees(rotation_degrees)?,
+                mirror,
+            },
+            pixel_format: PixelFormat::Rgba8,
+            chroma_location: ChromaLocation::Unspecified,
+            color: None,
+            planes: vec![Plane {
+                bytes: rgba.into(),
+                stride: width * 4,
+                width,
+                height,
+            }],
+        };
+        self.supply_decoded(frame, slack_ticks, size)
+    }
+
+    fn wanted_size(&self) -> Result<u32, JsValue> {
+        match &self.need {
+            Some(Need::SourceFrame { size, .. }) => Ok(*size),
+            _ => Err(invalid_input("the session does not want a source frame")),
+        }
+    }
+
+    fn supply_decoded(
+        &mut self,
+        frame: DecodedVideoFrame,
+        slack_ticks: i64,
+        size: u32,
+    ) -> Result<(), JsValue> {
         let supplied = present_for_extraction(
             &self.renderer,
             Arc::new(frame),
@@ -550,6 +615,42 @@ impl WebExtractSession {
             display_height,
             color,
             chroma_siting,
+            rotation_degrees,
+            mirror,
+        )
+    }
+
+    /// Answers a source-frame need with straight-alpha sRGB RGBA8 pixels the browser converted, for
+    /// an SDR frame that has no planes to copy. The arguments mean what they do in
+    /// [`Self::supply_yuv_frame`], and the engine presents the frame the same way.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for pixels that do not match their size, or an unasked supply.
+    #[wasm_bindgen(js_name = supplySourceRgbaFrame)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the drawn frame's metadata from wasm boundary"
+    )]
+    pub fn supply_source_rgba_frame(
+        &mut self,
+        pts_ticks: i64,
+        slack_ticks: i64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        display_width: u32,
+        display_height: u32,
+        rotation_degrees: u32,
+        mirror: bool,
+    ) -> Result<(), JsValue> {
+        self.driver.supply_source_rgba_frame(
+            pts_ticks,
+            slack_ticks,
+            width,
+            height,
+            rgba,
+            display_width,
+            display_height,
             rotation_degrees,
             mirror,
         )

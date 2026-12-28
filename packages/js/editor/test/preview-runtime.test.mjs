@@ -482,6 +482,25 @@ function frameClock(policy, frameRate, rate, tick) {
 }
 
 test(
+  "the preview's renderer is idle only while nothing plays",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    await bridge.seek(0);
+    const engine = latestEngine();
+    assert.equal(engine.idle, true);
+    await bridge.play();
+    assert.equal(engine.idle, false);
+    bridge.pause();
+    assert.equal(engine.idle, true);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "a waiting policy asks for each frame once and moves on only after it is shown",
   { skip },
   async () => {

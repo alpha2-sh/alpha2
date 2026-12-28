@@ -60,6 +60,17 @@ export interface WasmStepSession {
     rotationDegrees: number,
     mirror: boolean,
   ): void;
+  supplySourceRgbaFrame(
+    ptsTicks: bigint,
+    slackTicks: bigint,
+    width: number,
+    height: number,
+    rgba: Uint8Array,
+    displayWidth: number,
+    displayHeight: number,
+    rotationDegrees: number,
+    mirror: boolean,
+  ): void;
   supplyRgbaFrame(
     ptsTicks: bigint,
     width: number,

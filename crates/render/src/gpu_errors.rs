@@ -252,6 +252,10 @@ impl<T> PipelineSlot<T> {
         self.ready.get()
     }
 
+    pub(crate) fn keep(&self, value: T) {
+        let _ = self.ready.set(value);
+    }
+
     pub(crate) fn get_or_create(
         &self,
         pipeline: &str,
