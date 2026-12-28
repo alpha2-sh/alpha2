@@ -535,6 +535,30 @@ fn resources_reach_the_plugin() {
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
+#[test]
+fn a_resource_changed_after_its_check_is_refused_at_use() {
+    let dir = scratch("resource-changed");
+    let file = dir.join("greeting.txt");
+    std::fs::write(&file, "hello").expect("resource");
+    let mut with = manifest(1, true, true);
+    let mut resource = entry(&file);
+    resource["name"] = json!("greeting");
+    with["resources"] = json!([resource]);
+    let params = json!({ "resource": "greeting" });
+    for policy in [Policy::default(), native_allowed()] {
+        std::fs::write(&file, "hello").expect("resource");
+        let mut before = loaded(&with, &params, &policy).expect("plugin");
+        run(&mut before, &params).expect("run");
+        let mut plugin = loaded(&with, &params, &policy).expect("plugin");
+        std::fs::write(&file, "jello").expect("change");
+        run(&mut plugin, &params).expect_err("the changed bytes reached the plugin");
+        std::fs::write(&file, "changed").expect("change");
+        let refused = loaded(&with, &params, &policy).expect_err("the change is seen");
+        assert_eq!(refused.code, codes::HASH_MISMATCH, "{refused}");
+    }
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
 fn failure_code(params: &Value, policy: &Policy) -> (Option<&'static str>, String) {
     let mut plugin = loaded(&manifest(1, true, true), params, policy).expect("plugin");
     match run(&mut plugin, params) {

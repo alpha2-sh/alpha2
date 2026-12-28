@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use alpha2_engine::extract::{MAX_MANIFEST_BYTES, Reference, reference};
-use alpha2_host_plugins::{Fetch, Fetched, PartialFile, PluginError, codes, sha256_hex};
+use alpha2_host_plugins::{
+    Fetch, Fetched, HashStamp, PartialFile, PluginError, VerifiedFiles, codes, sha256_hex,
+};
 use alpha2_media::{CancelToken, shown_url};
 use sha2::{Digest, Sha256};
 use ureq::unversioned::transport::DefaultConnector;
@@ -117,6 +119,11 @@ fn redacted(url: &str, message: &str) -> String {
     message.replace(url, &shown_url(url))
 }
 
+#[cfg(test)]
+thread_local! {
+    static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Transfer<'a> {
     cancel: &'a CancelToken,
 }
@@ -165,6 +172,8 @@ impl Transfer<'_> {
     }
 
     fn sha256(&self, mut reader: impl Read) -> Result<std::io::Result<String>, PluginError> {
+        #[cfg(test)]
+        HASHES.set(HASHES.get() + 1);
         let mut hasher = Sha256::new();
         let mut buffer = vec![0; CHUNK_BYTES];
         loop {
@@ -404,12 +413,17 @@ fn cache_quota() -> u64 {
 
 /// Whether `file` holds the `size` bytes with the pinned `sha256`.
 fn holds(
-    file: &Path,
+    path: &Path,
     sha256: &str,
     size: u64,
     transfer: &Transfer<'_>,
 ) -> Result<bool, PluginError> {
-    let Ok(file) = File::open(file) else {
+    let known = VerifiedFiles::global();
+    if known.length(path, sha256) == Some(size) {
+        return Ok(true);
+    }
+    let stamp = HashStamp::of(path);
+    let Ok(file) = File::open(path) else {
         return Ok(false);
     };
     if file
@@ -419,7 +433,11 @@ fn holds(
         return Ok(false);
     }
     let found = transfer.sha256(file.take(size.saturating_add(1)))?;
-    Ok(found.is_ok_and(|found| found == sha256))
+    let holds = found.is_ok_and(|found| found == sha256);
+    if holds {
+        known.record(path, sha256, stamp);
+    }
+    Ok(holds)
 }
 
 fn hex(digest: &[u8]) -> String {
@@ -430,10 +448,20 @@ fn hex(digest: &[u8]) -> String {
     })
 }
 
-/// Marks `file` as used now, which eviction reads; a failure only makes it older.
+const LAST_USE_STEP: Duration = Duration::from_mins(30);
+
+/// Marks `file` as used now, which eviction reads, unless it was so lately: a changed time makes
+/// the file count as not hashed. A failure only makes it older.
 fn touch(file: &Path) {
-    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(file) {
-        let _ = file.set_modified(SystemTime::now());
+    let now = SystemTime::now();
+    let lately = std::fs::metadata(file)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|used| {
+            now.duration_since(used)
+                .is_ok_and(|age| age < LAST_USE_STEP)
+        });
+    if !lately && let Ok(file) = std::fs::OpenOptions::new().write(true).open(file) {
+        let _ = file.set_modified(now);
     }
 }
 
@@ -560,17 +588,12 @@ impl Fetcher {
     fn cached(&self, url: &str, sha256: &str, size: u64) -> Result<PathBuf, PluginError> {
         let cache = self.private_cache()?;
         // The extension stays: Windows appends `.dll` to a library name without one.
-        let name = url.rsplit('/').next().unwrap_or_default();
-        let extension = Path::new(name.split(['?', '#']).next().unwrap_or_default())
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .filter(|extension| extension.bytes().all(|byte| byte.is_ascii_alphanumeric()));
-        let file = cache.join(extension.map_or_else(
+        let file = cache.join(url_extension(url).map_or_else(
             || sha256.to_owned(),
             |extension| format!("{sha256}.{extension}"),
         ));
+        touch(&file);
         if holds(&file, sha256, size, &self.transfer())? {
-            touch(&file);
             return Ok(file);
         }
         let mut partial = PartialFile::create(cache, sha256)
@@ -636,10 +659,8 @@ impl Fetcher {
         }
         Ok(())
     }
-}
 
-impl Fetch for Fetcher {
-    fn fetch(&mut self, url: &str, sha256: &str, bytes: u64) -> Result<Fetched, PluginError> {
+    fn permitted(&self, url: &str) -> Result<Location, PluginError> {
         Ok(match self.base.resolve(url)? {
             Location::Path(path) => {
                 let canonical = std::fs::canonicalize(&path)
@@ -668,7 +689,7 @@ impl Fetch for Fetcher {
                         ),
                     ));
                 }
-                Fetched { path: canonical }
+                Location::Path(canonical)
             }
             Location::Url(url) => {
                 let origin = Origin::of_url(&url);
@@ -680,11 +701,43 @@ impl Fetch for Fetcher {
                         .policy
                         .origin_refusal(&shown_url(&url), origin.as_ref()));
                 }
-                Fetched {
-                    path: self.cached(&url, sha256, bytes)?,
-                }
+                Location::Url(url)
             }
         })
+    }
+
+    fn native_directory(&self) -> Result<PathBuf, PluginError> {
+        let failed = |why: String| PluginError::new(codes::LOAD_FAILED, why);
+        let directory = self
+            .private_cache()
+            .map_err(|error| failed(error.message))?
+            .join("native");
+        alpha2_os::create_private_directory(&directory)
+            .map_err(|error| failed(format!("{}: {error}", directory.display())))?;
+        Ok(directory)
+    }
+}
+
+impl Fetch for Fetcher {
+    fn fetch(&mut self, url: &str, sha256: &str, bytes: u64) -> Result<Fetched, PluginError> {
+        let path = match self.permitted(url)? {
+            Location::Path(path) => path,
+            Location::Url(url) => self.cached(&url, sha256, bytes)?,
+        };
+        Ok(Fetched { path })
+    }
+
+    fn native_copy(&mut self, url: &str, sha256: &str) -> Option<PathBuf> {
+        let extension = match self.permitted(url).ok()? {
+            Location::Path(path) => extension(&path),
+            Location::Url(url) => url_extension(&url),
+        };
+        let directory = self.native_directory().ok()?;
+        let file = native_file(&directory, sha256, extension.as_deref());
+        VerifiedFiles::global()
+            .length(&file, sha256)
+            .is_some()
+            .then_some(file)
     }
 
     fn step(&mut self) -> Result<(), PluginError> {
@@ -700,19 +753,8 @@ impl Fetch for Fetcher {
         bytes: &[u8],
         sha256: &str,
     ) -> Result<PathBuf, PluginError> {
-        let failed = |why: String| PluginError::new(codes::LOAD_FAILED, why);
-        let directory = self
-            .private_cache()
-            .map_err(|error| failed(error.message))?
-            .join("native");
-        alpha2_os::create_private_directory(&directory)
-            .map_err(|error| failed(format!("{}: {error}", directory.display())))?;
-        let extension = verified
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .filter(|extension| extension.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-            .unwrap_or(std::env::consts::DLL_EXTENSION);
-        let file = directory.join(format!("{sha256}.{extension}"));
+        let directory = self.native_directory()?;
+        let file = native_file(&directory, sha256, extension(verified).as_deref());
         let size = bytes.len() as u64;
         if usable_native_copy(&file, sha256, size, &self.transfer())? {
             return Ok(file);
@@ -726,6 +768,23 @@ impl Fetch for Fetcher {
         PartialFile::sweep(&directory, EVICTION_GRACE, SystemTime::now());
         Ok(file)
     }
+}
+
+fn extension(file: &Path) -> Option<String> {
+    file.extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| extension.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .map(str::to_owned)
+}
+
+fn url_extension(url: &str) -> Option<String> {
+    let name = url.rsplit('/').next().unwrap_or_default();
+    extension(Path::new(name.split(['?', '#']).next().unwrap_or_default()))
+}
+
+fn native_file(directory: &Path, sha256: &str, extension: Option<&str>) -> PathBuf {
+    let extension = extension.unwrap_or(std::env::consts::DLL_EXTENSION);
+    directory.join(format!("{sha256}.{extension}"))
 }
 
 fn signed_digest_path(file: &Path) -> PathBuf {
@@ -784,12 +843,21 @@ fn usable_native_copy(
         return Ok(false);
     }
     if cfg!(target_os = "macos") {
-        Ok(verify_signed_digest(file, transfer)?
+        let known = VerifiedFiles::global();
+        if known.length(file, sha256).is_some() {
+            return Ok(true);
+        }
+        let stamp = HashStamp::of(file);
+        let usable = verify_signed_digest(file, transfer)?
             && std::process::Command::new("/usr/bin/codesign")
                 .arg("--verify")
                 .arg(file)
                 .status()
-                .is_ok_and(|status| status.success()))
+                .is_ok_and(|status| status.success());
+        if usable {
+            known.record(file, sha256, stamp);
+        }
+        Ok(usable)
     } else {
         holds(file, sha256, size, transfer)
     }
@@ -1279,6 +1347,54 @@ mod tests {
         // Only recent files are left over the quota: they stay.
         evict(&cache.0, 50, now);
         assert_eq!(names(&cache.0), ["recent"]);
+    }
+
+    #[test]
+    fn a_cached_file_is_hashed_once_while_it_does_not_change() {
+        let cache = Scratch::new("hashed-once");
+        let body = b"one".to_vec();
+        let pinned = sha256_hex(&body);
+        let fetched = || {
+            fetcher(&cache.0, &body)
+                .fetch("a.wasm", &pinned, body.len() as u64)
+                .expect("fetched")
+                .path
+        };
+        let file = fetched();
+        let before = HASHES.get();
+        for _ in 0..8 {
+            assert_eq!(fetched(), file);
+        }
+        let hashes = HASHES.get() - before;
+        assert!(
+            (1..=2).contains(&hashes),
+            "{hashes} hashes: one, and one more once the file is old enough to trust its times"
+        );
+        std::fs::write(&file, b"two").expect("write");
+        assert_eq!(std::fs::read(fetched()).expect("read"), body);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_prepared_library_is_known_until_it_changes() {
+        let cache = Scratch::new("native-known");
+        let bytes = b"library";
+        let pinned = sha256_hex(bytes);
+        let mut fetcher = fetcher(&cache.0, bytes);
+        assert_eq!(fetcher.native_copy("a.so", &pinned), None);
+        for _ in 0..2 {
+            fetcher
+                .prepare_native(Path::new("a.so"), bytes, &pinned)
+                .expect("prepared");
+        }
+        let copy = fetcher.native_copy("a.so", &pinned).expect("known");
+        assert_eq!(std::fs::read(&copy).expect("read"), bytes);
+        assert_eq!(
+            fetcher.native_copy("https://elsewhere.example/a.so", &pinned),
+            None
+        );
+        std::fs::write(&copy, b"changed").expect("write");
+        assert_eq!(fetcher.native_copy("a.so", &pinned), None);
     }
 
     #[test]
