@@ -25,6 +25,7 @@ mod facts;
 pub use facts::{FileFacts, file_facts};
 mod matte_encode;
 mod mux;
+mod open_recipe;
 mod partial;
 pub use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PartialOutput, PublishReport, SeekNeed,

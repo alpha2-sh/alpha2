@@ -180,6 +180,9 @@ pub enum DecodeFailure {
     /// A hardware session could not decode a picture. Hardware decoders report damage this way,
     /// never as corrupt input.
     HardwarePicture,
+    /// A software decoder failed with an error that some decoders answer both to a damaged picture
+    /// and to another failure.
+    MaybeDamaged,
     /// Anything else: resource, configuration or internal errors.
     Other,
 }
@@ -256,7 +259,8 @@ impl Recovery {
 
     /// Whether a failed decode call counts as damaged input, which [`Self::corrupt`] then records,
     /// rather than a fatal error. Hardware sessions' picture failures count only under
-    /// [`DecodePolicy::Tolerant`]; Strict fails them so a host can retry in software.
+    /// [`DecodePolicy::Tolerant`]; Strict fails them so a host can retry in software. An error that
+    /// may not mean damage counts only under Tolerant too, so Strict keeps the decoder's message.
     #[must_use]
     pub fn counts_as_damage(&self, failure: DecodeFailure) -> bool {
         match failure {
@@ -264,6 +268,7 @@ impl Recovery {
             DecodeFailure::HardwarePicture => {
                 self.hardware && self.policy == DecodePolicy::Tolerant
             }
+            DecodeFailure::MaybeDamaged => !self.hardware && self.policy == DecodePolicy::Tolerant,
             DecodeFailure::Other => false,
         }
     }

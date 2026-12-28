@@ -695,6 +695,7 @@ fn decode_worker_config(
         hardware_decoder_threads: 1,
         max_sessions: concurrency,
         reads: Arc::default(),
+        software_only: Arc::default(),
         reverse_cache_bytes: 0,
         reverse_hardware_surfaces: 0,
         stall_timeout: Duration::from_secs(20),

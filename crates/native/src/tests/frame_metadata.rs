@@ -496,12 +496,18 @@ fn only_an_h264_location_ffmpeg_leaves_unspecified_is_inferred_left() {
 
 #[test]
 fn a_stream_converts_every_frame_with_the_scaler_its_first_made() {
-    for name in ["parity-rgb.mov", "prores-pq-alpha.mov"] {
+    let name = "parity-rgb.mov";
+    let wide = ColorMetadata {
+        primaries: alpha2_media::ColorPrimaries::Bt2020,
+        ..ColorMetadata::EXPORT
+    };
+    for declared in [None, Some(wide)] {
         let mut decoder = NativeDecoder::open(corpus(name)).expect(name);
+        decoder.declare_color(declared);
         for _ in 0..3 {
             first_frame(&mut decoder, name);
         }
-        assert_eq!(decoder.video_scaler.made(), 1, "{name}");
+        assert_eq!(decoder.video_scaler.made(), 1, "{declared:?}");
     }
 }
 

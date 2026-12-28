@@ -574,6 +574,13 @@ fn yuv_layouts_come_from_the_pixel_format_descriptor() {
             bit_depth,
             interleaved_chroma,
             msb_aligned,
+            alpha: false,
+        })
+    };
+    let with_alpha = |layout: Option<YuvPlaneLayout>| {
+        layout.map(|layout| YuvPlaneLayout {
+            alpha: true,
+            ..layout
         })
     };
     for (format, expected) in [
@@ -583,12 +590,26 @@ fn yuv_layouts_come_from_the_pixel_format_descriptor() {
         (ffi::AV_PIX_FMT_YUV410P, layout(2, 2, 8, false, false)),
         (ffi::AV_PIX_FMT_YUV420P10LE, layout(1, 1, 10, false, false)),
         (ffi::AV_PIX_FMT_YUV444P12LE, layout(0, 0, 12, false, false)),
+        (
+            ffi::AV_PIX_FMT_YUVA420P,
+            with_alpha(layout(1, 1, 8, false, false)),
+        ),
+        (
+            ffi::AV_PIX_FMT_YUVA422P10LE,
+            with_alpha(layout(1, 0, 10, false, false)),
+        ),
+        (
+            ffi::AV_PIX_FMT_YUVA444P12LE,
+            with_alpha(layout(0, 0, 12, false, false)),
+        ),
         (ffi::AV_PIX_FMT_YUV422P16LE, layout(1, 0, 16, false, false)),
         (ffi::AV_PIX_FMT_NV12, layout(1, 1, 8, true, false)),
         (ffi::AV_PIX_FMT_P010LE, layout(1, 1, 10, true, true)),
         (ffi::AV_PIX_FMT_YUV420P10BE, None),
         (ffi::AV_PIX_FMT_NV21, None),
-        (ffi::AV_PIX_FMT_YUVA420P, None),
+        (ffi::AV_PIX_FMT_YA8, None),
+        (ffi::AV_PIX_FMT_AYUV64LE, None),
+        (ffi::AV_PIX_FMT_YUVA422P10BE, None),
         (ffi::AV_PIX_FMT_GRAY8, None),
         (ffi::AV_PIX_FMT_RGB24, None),
         (ffi::AV_PIX_FMT_GBRP, None),

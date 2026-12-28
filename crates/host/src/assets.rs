@@ -56,6 +56,27 @@ impl HardwareVideoDecode {
             Self::PerStream => true,
         }
     }
+
+    pub fn may_give_surfaces(&self, video: &alpha2_media::StreamInfo) -> bool {
+        use alpha2_media::{BitDepth, PixelLayout, SourceAlpha};
+        let subsampled = |(width, height): (u32, u32)| {
+            video.frame_bytes.is_none_or(|bytes| {
+                [BitDepth::Eight, BitDepth::Ten].iter().any(|&bit_depth| {
+                    let layout = PixelLayout {
+                        bit_depth,
+                        ..PixelLayout::YUV420P
+                    };
+                    layout.frame_bytes(width, height) == bytes
+                })
+            })
+        };
+        self.may_decode(&video.codec)
+            && video.dimensions.is_some_and(subsampled)
+            && !matches!(
+                video.alpha,
+                Some(SourceAlpha::HevcAuxiliaryLayer | SourceAlpha::Planar)
+            )
+    }
 }
 
 pub trait AssetResolver {
@@ -132,6 +153,7 @@ pub struct VideoFrameSize {
     pub pixels: u64,
     /// `StreamInfo::frame_bytes`, or the 8-bit 4:2:0 size when the format is not known.
     pub bytes: u64,
+    pub surfaces: bool,
 }
 
 impl VideoFrameSize {
@@ -143,6 +165,17 @@ impl VideoFrameSize {
             bytes: video
                 .frame_bytes
                 .unwrap_or_else(|| pixels.saturating_mul(3).div_ceil(2)),
+            surfaces: false,
+        })
+    }
+
+    pub fn decoded_by(
+        video: &alpha2_media::StreamInfo,
+        hardware: &HardwareVideoDecode,
+    ) -> Option<Self> {
+        Some(Self {
+            surfaces: hardware.may_give_surfaces(video),
+            ..Self::of(video)?
         })
     }
 }
@@ -154,9 +187,9 @@ struct StoredVideo {
 }
 
 impl StoredVideo {
-    fn of(video: &alpha2_media::StreamInfo) -> Option<Self> {
+    fn of(video: &alpha2_media::StreamInfo, hardware: &HardwareVideoDecode) -> Option<Self> {
         Some(Self {
-            frame: VideoFrameSize::of(video)?,
+            frame: VideoFrameSize::decoded_by(video, hardware)?,
             opaque: opaque_source(video),
         })
     }
@@ -755,7 +788,9 @@ fn probe_media(
         (facts, hashed)
     };
     let probe = &facts.probe;
-    let stored_frames = probe.selected_video_stream().and_then(StoredVideo::of);
+    let stored_frames = probe
+        .selected_video_stream()
+        .and_then(|video| StoredVideo::of(video, hardware));
     let video = probe
         .selected_video_stream()
         .filter(|video| video.kind == StreamKind::Video);

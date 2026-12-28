@@ -1015,6 +1015,7 @@ fn png_pixels(frame: &DecodedVideoFrame) -> Result<(u32, u32, Vec<u8>), String> 
     let rotated = frame.orientation.rotation.swaps_axes();
     let output_width = if rotated { crop.height } else { crop.width };
     let output_height = if rotated { crop.width } else { crop.height };
+    let (shown_width, shown_height) = shown_size(frame)?;
     let len = usize::try_from(output_width)
         .ok()
         .and_then(|width| {
@@ -1056,20 +1057,6 @@ fn png_pixels(frame: &DecodedVideoFrame) -> Result<(u32, u32, Vec<u8>), String> 
             output[offset..offset + 4].copy_from_slice(&rgba);
         }
     }
-    // Shown with square pixels: stored rows stretch by the pixel aspect ratio, which a quarter turn
-    // applies to the shown columns.
-    let sar = frame.sample_aspect_ratio;
-    let shown_row = u32::try_from(
-        (u64::from(crop.width) * u64::from(sar.num) * 2 + u64::from(sar.den))
-            / (u64::from(sar.den) * 2),
-    )
-    .map_err(|_| "PNG dimensions overflow".to_owned())?
-    .max(1);
-    let (shown_width, shown_height) = if rotated {
-        (output_width, shown_row)
-    } else {
-        (shown_row, output_height)
-    };
     if (shown_width, shown_height) == (output_width, output_height) {
         return Ok((output_width, output_height, output));
     }
@@ -1079,6 +1066,33 @@ fn png_pixels(frame: &DecodedVideoFrame) -> Result<(u32, u32, Vec<u8>), String> 
         (shown_width, shown_height),
     )?;
     Ok((shown_width, shown_height, shown))
+}
+
+fn shown_size(frame: &DecodedVideoFrame) -> Result<(u32, u32), String> {
+    let (crop, sar) = (frame.visible_rect, frame.sample_aspect_ratio);
+    let row = ((u64::from(crop.width) * u64::from(sar.num) * 2 + u64::from(sar.den))
+        / (u64::from(sar.den) * 2))
+        .max(1);
+    let rotated = frame.orientation.rotation.swaps_axes();
+    match u32::try_from(row) {
+        Ok(row) if alpha2_media::frame_size_supported(row, crop.height) => Ok(if rotated {
+            (crop.height, row)
+        } else {
+            (row, crop.height)
+        }),
+        _ => {
+            let (width, height) = if rotated {
+                (u64::from(crop.height), row)
+            } else {
+                (row, u64::from(crop.height))
+            };
+            Err(format!(
+                "the shown size {width}x{height} (pixel aspect ratio {}:{}) is larger than \
+                 alpha2 draws",
+                sar.num, sar.den
+            ))
+        }
+    }
 }
 
 fn decoded_pixel(frame: &DecodedVideoFrame, x: u32, y: u32) -> Result<[u8; 4], String> {
