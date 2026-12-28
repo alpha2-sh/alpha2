@@ -539,6 +539,7 @@ if (skipped !== undefined) {
     if (track === null) throw new Error("matte MP4 has no video track");
     for await (const packet of new EncodedPacketSink(track).packets())
       matteTicks.push(Math.round(packet.timestamp * 120_000));
+    matteTicks.sort((a, b) => a - b);
   } finally {
     input.dispose();
   }
