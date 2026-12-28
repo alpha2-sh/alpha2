@@ -4,8 +4,11 @@
 //! quadrants and four text-sized labels); `all` runs every case. Prints one `cpu_frame` line per
 //! case and thread count with wall and process CPU time per frame (`cpu_ms=n/a` where
 //! unsupported) and the renderer's time per stage; not gated. Thread counts default to 1, 4,
-//! half and all cores unless `CPU_FRAME_THREADS` lists others.
+//! half and all cores unless `CPU_FRAME_THREADS` lists others. `CPU_FRAME_ISOLATED=1` presents the
+//! sources once and does not pack, so a frame is the case's graph alone; at one thread its CPU time
+//! excludes other processes.
 
+use std::hash::{Hash as _, Hasher as _};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -22,36 +25,13 @@ use alpha2_media::{
 use alpha2_model::{FillRule, LineCap, LineJoin, Paint, Rgba};
 use alpha2_render::{
     BlendMode, ColorPolicy, CpuImage, CpuRenderStats, CpuRenderer, CpuSource, EffectId,
-    EffectParams, EffectRuntime, GAUSSIAN_BLUR_ID, GraphLayer, LayerTransform, ParamValue,
-    PlaneTarget, RenderGraph, RenderNodeId, RenderSize, SourceAlpha, SourcePlane,
-    SourcePresentation, SourceView, Yuv420pTargets, YuvFrame, YuvPlanes, hdr::HdrToneMap,
+    EffectInputs, EffectParams, EffectResources, EffectRuntime, GAUSSIAN_BLUR_ID, GraphLayer,
+    LayerTransform, ParamValue, PlaneTarget, RenderGraph, RenderNodeId, RenderSize, SourceAlpha,
+    SourcePlane, SourcePresentation, SourceView, Yuv420pTargets, YuvFrame, YuvPlanes,
+    hdr::HdrToneMap,
 };
 
 const FRAMES: u32 = 20;
-
-const CASES: [&str; 21] = [
-    "grid",
-    "clip",
-    "portrait",
-    "minify",
-    "rgba-still",
-    "hlg",
-    "pq",
-    "bt2020-sdr",
-    "yuva",
-    "blur",
-    "blur-wide",
-    "fade",
-    "opacity",
-    "rotated",
-    "swirl",
-    "lens-blur",
-    "grade",
-    "vector",
-    "vector-moving",
-    "vector-scroll",
-    "pack422p10",
-];
 
 fn frames() -> u32 {
     std::env::var("CPU_FRAME_COUNT")
@@ -389,165 +369,446 @@ fn grid(graph: &mut RenderGraph<'_>, sources: &[RenderNodeId], _: u32) -> Render
     over_black(graph, layers)
 }
 
-#[allow(clippy::too_many_lines)]
-fn case(name: &str) -> Case {
-    let hd = size(1_920, 1_080);
-    let i420 = |seed| planes(YuvFormat::I420, hd, ColorMetadata::EXPORT, seed);
-    match name {
-        "grid" => {
-            let mut case = Case::yuv(hd, (1..=4).map(i420).collect()).with_graph(grid);
-            case.label = Some(Arc::new(
-                CpuImage::from_premultiplied_rgba8(
-                    size(260, 64),
-                    &[150_u8, 150, 150, 153].repeat(260 * 64),
-                )
-                .expect("label"),
-            ));
-            case
-        }
-        "clip" => Case::yuv(hd, vec![i420(1)]),
-        "portrait" => {
-            let mut case = Case::yuv(size(1_080, 1_920), vec![i420(1)]);
-            case.presentations[0].orientation = Orientation::rotated(Rotation::Deg90);
-            case
-        }
-        "minify" => Case::yuv(
-            size(1_280, 720),
-            vec![planes(
-                YuvFormat::I420,
-                size(3_840, 2_160),
-                ColorMetadata::EXPORT,
-                1,
-            )],
-        ),
-        "rgba-still" => {
-            let still = size(4_000, 3_000);
-            let mut state = 7;
-            let pixels = noise(4_000 * 3_000 * 4, YuvFormat::I420, &mut state);
-            let mut case = Case::yuv(hd, Vec::new());
-            case.rgba = Some((Arc::new(pixels), still));
-            case.presentations = vec![SourcePresentation {
-                output_size: hd,
-                canvas: hd,
-                ..SourcePresentation::identity(still)
-            }];
-            case
-        }
-        "hlg" | "pq" => {
-            let transfer = if name == "hlg" {
-                TransferFunction::Hlg
-            } else {
-                TransferFunction::Pq
-            };
-            let mut case = Case::yuv(hd, vec![planes(YuvFormat::P010, hd, bt2020(transfer), 1)]);
-            case.policy = ColorPolicy::ToneMapHdr(HdrToneMap::default());
-            case
-        }
-        "bt2020-sdr" => Case::yuv(
-            hd,
-            vec![planes(
-                YuvFormat::I420,
-                hd,
-                bt2020(TransferFunction::Bt709),
-                1,
-            )],
-        ),
-        "yuva" => Case::yuv(
-            hd,
-            vec![
-                i420(1),
-                planes(YuvFormat::I420.with_alpha(), hd, ColorMetadata::EXPORT, 2),
-            ],
+fn timed(
+    graph: &mut RenderGraph<'_>,
+    source: RenderNodeId,
+    id: &'static str,
+    params: EffectParams<'static>,
+) -> RenderNodeId {
+    graph
+        .add_effect(
+            EffectId::from_static(id, 1),
+            source,
+            params,
+            EffectRuntime {
+                time: alpha2_time::MediaTime::from_ticks(150_000),
+                ratio: 16.0 / 9.0,
+                ..EffectRuntime::default()
+            },
         )
-        .with_graph(|graph, sources, _| {
-            over_black(
+        .expect("effect")
+}
+
+fn crossing(
+    graph: &mut RenderGraph<'_>,
+    sources: &[RenderNodeId],
+    id: &'static str,
+    progress: f32,
+) -> RenderNodeId {
+    graph
+        .add_transition(
+            EffectId::from_static(id, 1),
+            sources[0],
+            sources[1],
+            EffectParams::new(),
+            EffectRuntime {
+                progress,
+                ratio: 16.0 / 9.0,
+                ..EffectRuntime::default()
+            },
+        )
+        .expect("transition")
+}
+
+fn placed(
+    graph: &mut RenderGraph<'_>,
+    source: RenderNodeId,
+    pixels: [f32; 2],
+    position: [f32; 2],
+) -> RenderNodeId {
+    graph
+        .add_composite(vec![GraphLayer {
+            source,
+            visual: LayerTransform {
+                position,
+                anchor: [0.5, 0.5],
+                scale: [pixels[0] / 1_920.0, pixels[1] / 1_080.0],
+                rotation_degrees: 0.0,
+                opacity: 1.0,
+            },
+            blend_mode: BlendMode::Normal,
+        }])
+        .expect("placed")
+}
+
+fn shadows(
+    graph: &mut RenderGraph<'_>,
+    source: RenderNodeId,
+    index: u32,
+    growth: f32,
+) -> RenderNodeId {
+    let layers = (0..5_u32)
+        .map(|shape| {
+            #[allow(clippy::cast_precision_loss)]
+            let (side, x) = (
+                700.0 + (index * 5 + shape) as f32 * growth,
+                0.3 + 0.1 * shape as f32,
+            );
+            let content = placed(graph, source, [side, side], [x, 0.5]);
+            let shadow = timed(
                 graph,
-                vec![whole(sources[0], 1.0, 0.0), whole(sources[1], 1.0, 0.0)],
-            )
-        }),
-        "blur" => Case::yuv(hd, vec![i420(1)]).with_graph(|graph, sources, _| {
-            effect(
-                graph,
-                sources[0],
-                GAUSSIAN_BLUR_ID,
-                EffectParams::new().with("radius", ParamValue::Float(0.04)),
-            )
-        }),
-        "blur-wide" => Case::yuv(hd, vec![i420(1)]).with_graph(|graph, sources, _| {
-            graph
-                .add_gaussian_pixels(sources[0], 40.0, EffectRuntime::default())
-                .expect("blur")
-        }),
-        "fade" => Case::yuv(hd, vec![i420(1), i420(2)]).with_graph(|graph, sources, _| {
-            graph
-                .add_transition(
-                    EffectId::from_static("alpha2.transition.fade", 1),
-                    sources[0],
-                    sources[1],
-                    EffectParams::new(),
-                    EffectRuntime {
-                        progress: 0.5,
-                        ratio: 16.0 / 9.0,
-                        ..EffectRuntime::default()
-                    },
-                )
-                .expect("transition")
-        }),
-        "opacity" => Case::yuv(hd, vec![i420(1), i420(2)]).with_graph(|graph, sources, _| {
-            over_black(
-                graph,
-                vec![whole(sources[0], 1.0, 0.0), whole(sources[1], 0.5, 0.0)],
-            )
-        }),
-        "rotated" => Case::yuv(hd, vec![i420(1)])
-            .with_graph(|graph, sources, _| over_black(graph, vec![whole(sources[0], 1.0, 7.0)])),
-        "swirl" => Case::yuv(hd, vec![i420(1)]).with_graph(|graph, sources, _| {
-            effect(
-                graph,
-                sources[0],
-                "alpha2.effect.swirl",
+                content,
+                "alpha2.effect.drop-shadow",
                 EffectParams::new(),
-            )
-        }),
-        "lens-blur" => Case::yuv(hd, vec![i420(1)]).with_graph(|graph, sources, _| {
-            effect(
-                graph,
+            );
+            whole(shadow, 1.0, 0.0)
+        })
+        .collect();
+    over_black(graph, layers)
+}
+
+fn hd() -> RenderSize {
+    size(1_920, 1_080)
+}
+
+fn i420(seed: u32) -> Arc<Planes> {
+    planes(YuvFormat::I420, hd(), ColorMetadata::EXPORT, seed)
+}
+
+fn one_clip() -> Case {
+    Case::yuv(hd(), vec![i420(1)])
+}
+
+fn two_clips() -> Case {
+    Case::yuv(hd(), vec![i420(1), i420(2)])
+}
+
+fn clip_over_clip() -> Case {
+    two_clips().with_graph(|graph, sources, _| {
+        over_black(
+            graph,
+            vec![whole(sources[0], 1.0, 0.0), whole(sources[1], 1.0, 0.0)],
+        )
+    })
+}
+
+fn label_case(width: u32, height: u32) -> Case {
+    let mut case = Case::yuv(hd(), Vec::new());
+    case.label = Some(Arc::new(
+        CpuImage::from_premultiplied_rgba8(
+            size(width, height),
+            &[230_u8, 200, 60, 255].repeat((width * height) as usize),
+        )
+        .expect("label"),
+    ));
+    case
+}
+
+fn grid_case() -> Case {
+    let mut case = Case::yuv(hd(), (1..=4).map(i420).collect()).with_graph(grid);
+    case.label = Some(Arc::new(
+        CpuImage::from_premultiplied_rgba8(
+            size(260, 64),
+            &[150_u8, 150, 150, 153].repeat(260 * 64),
+        )
+        .expect("label"),
+    ));
+    case
+}
+
+fn portrait() -> Case {
+    let mut case = Case::yuv(size(1_080, 1_920), vec![i420(1)]);
+    case.presentations[0].orientation = Orientation::rotated(Rotation::Deg90);
+    case
+}
+
+fn minify() -> Case {
+    let source = planes(
+        YuvFormat::I420,
+        size(3_840, 2_160),
+        ColorMetadata::EXPORT,
+        1,
+    );
+    Case::yuv(size(1_280, 720), vec![source])
+}
+
+fn rgba_still() -> Case {
+    let still = size(4_000, 3_000);
+    let mut state = 7;
+    let pixels = noise(4_000 * 3_000 * 4, YuvFormat::I420, &mut state);
+    let mut case = Case::yuv(hd(), Vec::new());
+    case.rgba = Some((Arc::new(pixels), still));
+    case.presentations = vec![SourcePresentation {
+        output_size: hd(),
+        canvas: hd(),
+        ..SourcePresentation::identity(still)
+    }];
+    case
+}
+
+fn hdr(transfer: TransferFunction) -> Case {
+    let source = planes(YuvFormat::P010, hd(), bt2020(transfer), 1);
+    let mut case = Case::yuv(hd(), vec![source]);
+    case.policy = ColorPolicy::ToneMapHdr(HdrToneMap::default());
+    case
+}
+
+fn bt2020_sdr() -> Case {
+    let color = bt2020(TransferFunction::Bt709);
+    Case::yuv(hd(), vec![planes(YuvFormat::I420, hd(), color, 1)])
+}
+
+fn alpha_video() -> Arc<Planes> {
+    planes(YuvFormat::I420.with_alpha(), hd(), ColorMetadata::EXPORT, 2)
+}
+
+fn yuva() -> Case {
+    let mut case = clip_over_clip();
+    case.yuv[1] = alpha_video();
+    case
+}
+
+fn yuva_opaque() -> Case {
+    let mut frame = Arc::into_inner(alpha_video()).expect("one owner");
+    frame.alpha.as_mut().expect("alpha").0.fill(255);
+    Case::yuv(hd(), vec![Arc::new(frame)])
+}
+
+fn blur_radius(graph: &mut RenderGraph<'_>, source: RenderNodeId, radius: f32) -> RenderNodeId {
+    let radius = ParamValue::Float(radius);
+    let params = EffectParams::new().with("radius", radius);
+    effect(graph, source, GAUSSIAN_BLUR_ID, params)
+}
+
+fn blur_wide() -> Case {
+    one_clip().with_graph(|graph, sources, _| {
+        graph
+            .add_gaussian_pixels(sources[0], 40.0, EffectRuntime::default())
+            .expect("blur")
+    })
+}
+
+fn blur_label() -> Case {
+    label_case(300, 300).with_graph(|graph, sources, _| {
+        let sticker = placed(graph, sources[0], [300.0, 300.0], [0.5, 0.5]);
+        blur_radius(graph, sticker, 0.04)
+    })
+}
+
+fn directional(graph: &mut RenderGraph<'_>, source: RenderNodeId, angle: f32) -> RenderNodeId {
+    let params = EffectParams::new()
+        .with("length", ParamValue::Float(0.05))
+        .with("angle", ParamValue::Float(angle));
+    timed(graph, source, "alpha2.effect.directional-blur", params)
+}
+
+fn opacity() -> Case {
+    two_clips().with_graph(|graph, sources, _| {
+        over_black(
+            graph,
+            vec![whole(sources[0], 1.0, 0.0), whole(sources[1], 0.5, 0.0)],
+        )
+    })
+}
+
+fn grade() -> Case {
+    one_clip().with_graph(|graph, sources, _| {
+        let params = EffectParams::new()
+            .with("exposure", ParamValue::Float(0.3))
+            .with("contrast", ParamValue::Float(1.2))
+            .with("saturation", ParamValue::Float(1.1));
+        effect(graph, sources[0], "alpha2.effect.color-controls", params)
+    })
+}
+
+fn displacement_map() -> Case {
+    two_clips().with_graph(|graph, sources, _| {
+        graph
+            .add_effect_with_inputs(
+                EffectId::from_static("alpha2.effect.displacement-map", 1),
                 sources[0],
-                "alpha2.effect.lens-blur",
+                EffectInputs::new().with("map", sources[1]),
                 EffectParams::new(),
+                EffectResources::new(),
+                EffectRuntime {
+                    ratio: 16.0 / 9.0,
+                    ..EffectRuntime::default()
+                },
             )
-        }),
-        "grade" => Case::yuv(hd, vec![i420(1)]).with_graph(|graph, sources, _| {
-            effect(
-                graph,
-                sources[0],
-                "alpha2.effect.color-controls",
-                EffectParams::new()
-                    .with("exposure", ParamValue::Float(0.3))
-                    .with("contrast", ParamValue::Float(1.2))
-                    .with("saturation", ParamValue::Float(1.1)),
-            )
-        }),
-        "vector" => Case::yuv(hd, Vec::new()).with_graph(|graph, _, _| {
-            static SCENE: std::sync::OnceLock<Arc<VectorScene>> = std::sync::OnceLock::new();
-            let shapes = graph.add_vector(Arc::clone(SCENE.get_or_init(|| shapes(0.0))));
-            over_black(graph, vec![whole(shapes, 1.0, 0.0)])
-        }),
-        "vector-moving" => Case::yuv(hd, Vec::new()).with_graph(|graph, _, frame| {
-            let shapes = graph.add_vector(shapes(f64::from(frame % 50) * 0.001));
-            over_black(graph, vec![whole(shapes, 1.0, 0.0)])
-        }),
-        "vector-scroll" => Case::yuv(hd, Vec::new()).with_graph(|graph, _, frame| {
-            let column = graph.add_vector(scrolled_credits(frame));
-            over_black(graph, vec![whole(column, 1.0, 0.0)])
-        }),
-        "pack422p10" => {
-            let mut case = Case::yuv(hd, vec![i420(1)]);
-            case.pack422 = true;
-            case
+            .expect("effect")
+    })
+}
+
+fn hue() -> Case {
+    one_clip().with_graph(|graph, sources, _| {
+        let params = EffectParams::new()
+            .with("hue", ParamValue::Float(40.0))
+            .with("saturation", ParamValue::Float(0.3));
+        effect(graph, sources[0], "alpha2.effect.hue-saturation", params)
+    })
+}
+
+fn vector() -> Case {
+    Case::yuv(hd(), Vec::new()).with_graph(|graph, _, _| {
+        static SCENE: std::sync::OnceLock<Arc<VectorScene>> = std::sync::OnceLock::new();
+        let shapes = graph.add_vector(Arc::clone(SCENE.get_or_init(|| shapes(0.0))));
+        over_black(graph, vec![whole(shapes, 1.0, 0.0)])
+    })
+}
+
+fn vector_moving() -> Case {
+    Case::yuv(hd(), Vec::new()).with_graph(|graph, _, frame| {
+        let shapes = graph.add_vector(shapes(f64::from(frame % 50) * 0.001));
+        over_black(graph, vec![whole(shapes, 1.0, 0.0)])
+    })
+}
+
+fn vector_scroll() -> Case {
+    Case::yuv(hd(), Vec::new()).with_graph(|graph, _, frame| {
+        let column = graph.add_vector(scrolled_credits(frame));
+        over_black(graph, vec![whole(column, 1.0, 0.0)])
+    })
+}
+
+fn pack422p10() -> Case {
+    let mut case = one_clip();
+    case.pack422 = true;
+    case
+}
+
+macro_rules! full {
+    ($id:literal) => {
+        || {
+            one_clip().with_graph(|graph, sources, _| {
+                let id = concat!("alpha2.effect.", $id);
+                timed(graph, sources[0], id, EffectParams::new())
+            })
         }
-        _ => panic!("unknown case {name}; cases: {}", CASES.join(",")),
-    }
+    };
+}
+
+macro_rules! label {
+    ($id:literal) => {
+        || {
+            label_case(400, 120).with_graph(|graph, sources, _| {
+                let title = placed(graph, sources[0], [400.0, 120.0], [0.5, 0.5]);
+                let id = concat!("alpha2.effect.", $id);
+                timed(graph, title, id, EffectParams::new())
+            })
+        }
+    };
+}
+
+macro_rules! cross {
+    ($id:literal) => {
+        cross!($id, 0.4)
+    };
+    ($id:literal, $progress:literal) => {
+        || {
+            two_clips().with_graph(|graph, sources, _| {
+                let id = concat!("alpha2.transition.", $id);
+                crossing(graph, sources, id, $progress)
+            })
+        }
+    };
+}
+
+macro_rules! direction {
+    ($angle:literal) => {
+        || one_clip().with_graph(|graph, sources, _| directional(graph, sources[0], $angle))
+    };
+}
+
+macro_rules! turned {
+    ($angle:literal) => {
+        || {
+            one_clip().with_graph(|graph, sources, _| {
+                over_black(graph, vec![whole(sources[0], 1.0, $angle)])
+            })
+        }
+    };
+}
+
+type NamedCase = (&'static str, fn() -> Case);
+
+const CASES: &[NamedCase] = &[
+    ("grid", grid_case),
+    ("clip", one_clip),
+    ("stacked", clip_over_clip),
+    ("portrait", portrait),
+    ("minify", minify),
+    ("rgba-still", rgba_still),
+    ("hlg", || hdr(TransferFunction::Hlg)),
+    ("pq", || hdr(TransferFunction::Pq)),
+    ("bt2020-sdr", bt2020_sdr),
+    ("yuva", yuva),
+    ("yuva-opaque", yuva_opaque),
+    ("blur", || {
+        one_clip().with_graph(|graph, sources, _| blur_radius(graph, sources[0], 0.04))
+    }),
+    ("blur-wide", blur_wide),
+    ("blur-label", blur_label),
+    ("directional-0", direction!(0.0)),
+    ("directional-30", direction!(30.0)),
+    ("directional-90", direction!(90.0)),
+    ("directional-180", direction!(180.0)),
+    ("directional-270", direction!(270.0)),
+    ("fade", cross!("fade", 0.5)),
+    ("opacity", opacity),
+    ("rotated", turned!(7.0)),
+    ("rotated-180", turned!(180.0)),
+    ("rotated-360", turned!(360.0)),
+    ("glow", full!("glow")),
+    ("glow-label", label!("glow")),
+    ("glint", full!("glint")),
+    ("glint-label", label!("glint")),
+    ("shadow-label", label!("drop-shadow")),
+    ("shadow-moving", || {
+        label_case(800, 800)
+            .with_graph(|graph, sources, index| shadows(graph, sources[0], index, 2.0))
+    }),
+    ("shadow-still", || {
+        label_case(800, 800)
+            .with_graph(|graph, sources, index| shadows(graph, sources[0], index, 0.0))
+    }),
+    ("lens-blur", full!("lens-blur")),
+    ("surface-blur", full!("surface-blur")),
+    ("outline", full!("outline")),
+    ("oil-paint", full!("oil-paint")),
+    ("matte-choker", full!("matte-choker")),
+    ("swirl", full!("swirl")),
+    ("bulge", full!("bulge")),
+    ("shake", full!("shake")),
+    ("shake-label", label!("shake")),
+    ("wave-warp", full!("wave-warp")),
+    ("wave-warp-label", label!("wave-warp")),
+    ("ripple", full!("ripple")),
+    ("offset", full!("offset")),
+    ("offset-label", label!("offset")),
+    ("kaleidoscope", full!("kaleidoscope")),
+    ("turbulent-displace", full!("turbulent-displace")),
+    ("polar-coordinates", full!("polar-coordinates")),
+    ("lens-distortion", full!("lens-distortion")),
+    ("displacement-map", displacement_map),
+    ("grade", grade),
+    ("hue", hue),
+    ("t-star-wipe", cross!("star-wipe")),
+    ("t-undulating-burn-out", cross!("undulating-burn-out")),
+    ("t-page-peel", cross!("page-peel")),
+    ("t-polar-function", cross!("polar-function")),
+    ("t-swap", cross!("swap")),
+    ("t-cube", cross!("cube")),
+    ("t-film-burn", cross!("film-burn")),
+    ("t-hsv-fade", cross!("hsv-fade")),
+    ("t-kaleidoscope", cross!("kaleidoscope")),
+    ("t-power-kaleido", cross!("power-kaleido")),
+    ("t-gradient-wipe", cross!("gradient-wipe")),
+    ("t-shape-wipe", cross!("shape-wipe")),
+    ("t-circle", cross!("circle")),
+    ("t-multiply-blend", cross!("multiply-blend")),
+    ("vector", vector),
+    ("vector-moving", vector_moving),
+    ("vector-scroll", vector_scroll),
+    ("pack422p10", pack422p10),
+];
+
+fn case(name: &str) -> Case {
+    let names = || CASES.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+    let (_, build) = CASES
+        .iter()
+        .find(|(case, _)| *case == name)
+        .unwrap_or_else(|| panic!("unknown case {name}; cases: {}", names().join(",")));
+    build()
 }
 
 /// Milliseconds per frame of each stage between two stats.
@@ -565,6 +826,52 @@ fn stages(before: CpuRenderStats, after: CpuRenderStats, frames: u32) -> String 
         per(before.vector_micros, after.vector_micros),
         per(before.pack_micros, after.pack_micros),
     )
+}
+
+fn present(renderer: &CpuRenderer, case: &Case) -> Vec<CpuSource> {
+    let mut presented = case
+        .yuv
+        .iter()
+        .zip(&case.presentations)
+        .map(|(planes, presentation)| {
+            renderer
+                .present_yuv(
+                    Arc::clone(planes) as Arc<dyn YuvPlanes>,
+                    *presentation,
+                    case.policy,
+                )
+                .expect("present")
+                .0
+        })
+        .collect::<Vec<_>>();
+    if let Some((pixels, size)) = &case.rgba {
+        presented.push(
+            renderer
+                .present_rgba8(
+                    Arc::clone(pixels) as Arc<dyn alpha2_render::RgbaPixels>,
+                    *size,
+                    0,
+                    case.presentations[0],
+                    SourceAlpha::Premultiplied,
+                )
+                .expect("present"),
+        );
+    }
+    if let Some(label) = &case.label {
+        presented.extend((0..4).map(|_| CpuSource::image(Arc::clone(label))));
+    }
+    presented
+}
+
+fn drawn<'a>(case: &Case, presented: &'a [CpuSource], index: u32) -> RenderGraph<'a> {
+    let mut graph = RenderGraph::new(case.output);
+    let sources = presented
+        .iter()
+        .map(|source| graph.add_source(SourceView::cpu(source)))
+        .collect::<Vec<_>>();
+    let node = (case.graph)(&mut graph, &sources, index);
+    graph.set_output(node).expect("output");
+    graph
 }
 
 #[allow(clippy::too_many_lines)]
@@ -589,44 +896,8 @@ fn run(name: &str, threads: usize) {
     };
     let renderer = CpuRenderer::new(threads);
     let mut frame = |index: u32| {
-        let mut presented = case
-            .yuv
-            .iter()
-            .zip(&case.presentations)
-            .map(|(planes, presentation)| {
-                renderer
-                    .present_yuv(
-                        Arc::clone(planes) as Arc<dyn YuvPlanes>,
-                        *presentation,
-                        case.policy,
-                    )
-                    .expect("present")
-                    .0
-            })
-            .collect::<Vec<_>>();
-        if let Some((pixels, size)) = &case.rgba {
-            presented.push(
-                renderer
-                    .present_rgba8(
-                        Arc::clone(pixels) as Arc<dyn alpha2_render::RgbaPixels>,
-                        *size,
-                        0,
-                        case.presentations[0],
-                        SourceAlpha::Premultiplied,
-                    )
-                    .expect("present"),
-            );
-        }
-        if let Some(label) = &case.label {
-            presented.extend((0..4).map(|_| CpuSource::image(Arc::clone(label))));
-        }
-        let mut graph = RenderGraph::new(output);
-        let sources = presented
-            .iter()
-            .map(|source| graph.add_source(SourceView::cpu(source)))
-            .collect::<Vec<_>>();
-        let node = (case.graph)(&mut graph, &sources, index);
-        graph.set_output(node).expect("output");
+        let presented = present(&renderer, &case);
+        let graph = drawn(&case, &presented, index);
         if case.pack422 {
             let picture = renderer.execute_graph(&graph).expect("render");
             let [y, u, v] = &mut wide;
@@ -681,6 +952,40 @@ fn run(name: &str, threads: usize) {
     );
 }
 
+fn isolated(name: &str, threads: usize) {
+    let case = case(name);
+    let renderer = CpuRenderer::new(threads);
+    let presented = present(&renderer, &case);
+    let frames = frames();
+    let mut spent = Vec::new();
+    let mut hash = std::hash::DefaultHasher::new();
+    let mut reused = 0;
+    for index in 0..=frames {
+        let graph = drawn(&case, &presented, index);
+        let started = alpha2_os::thread_cpu_work();
+        let picture = renderer.execute_graph(&graph).expect("render");
+        let ended = alpha2_os::thread_cpu_work();
+        if index == 0 {
+            reused = renderer.stats().reused_frame_buffers;
+            continue;
+        }
+        let work = started.zip(ended).map_or(0, |(from, to)| to - from);
+        #[allow(clippy::cast_precision_loss)]
+        spent.push(work as f64 / 1.0e6);
+        picture.read_rgba8().hash(&mut hash);
+    }
+    spent.sort_by(f64::total_cmp);
+    println!(
+        "isolated case={name} threads={threads} caller_cpu_ms_min={:.2} caller_cpu_ms_median={:.2} \
+         rgba8_hash={:016x} reused={} idle_mib={}",
+        spent.first().copied().unwrap_or_default(),
+        spent.get(spent.len() / 2).copied().unwrap_or_default(),
+        hash.finish(),
+        renderer.stats().reused_frame_buffers - reused,
+        renderer.release_frame_buffers() >> 20,
+    );
+}
+
 fn main() {
     let threads = std::env::var("CPU_FRAME_THREADS")
         .ok()
@@ -690,14 +995,18 @@ fn main() {
                 .collect::<Vec<usize>>()
         });
     let names = std::env::var("CPU_FRAME_CASE").unwrap_or_else(|_| "grid".to_owned());
-    let names = if names == "all" {
-        CASES.to_vec()
+    let names: Vec<&str> = if names == "all" {
+        CASES.iter().map(|(name, _)| *name).collect()
     } else {
         names.split(',').collect()
     };
     for name in names {
         for &count in &threads {
-            run(name, count);
+            if std::env::var_os("CPU_FRAME_ISOLATED").is_some() {
+                isolated(name, count);
+            } else {
+                run(name, count);
+            }
         }
     }
 }
