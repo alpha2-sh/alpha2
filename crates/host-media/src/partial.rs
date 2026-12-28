@@ -402,7 +402,7 @@ impl PartialOutput {
     pub fn claim(target: &OutputTarget, seek: SeekNeed) -> Result<Self, EncodeError> {
         match target.existing {
             ExistingOutput::Refuse => {
-                if target.path.exists() {
+                if fs::symlink_metadata(&target.path).is_ok() {
                     return Err(EncodeError::Output(
                         "refusing to overwrite an existing output file".into(),
                     ));
@@ -1271,6 +1271,24 @@ mod tests {
             assert!(!partial.path.exists(), "{cancelled_at}");
             fs::remove_file(&path).ok();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_path_that_is_a_broken_link_is_refused_before_the_render() {
+        let path = final_path("broken-link");
+        let target = final_path("broken-link-target");
+        std::os::unix::fs::symlink(&target, &path).expect("link");
+        for existing in [ExistingOutput::Replace, ExistingOutput::Refuse] {
+            let output = OutputTarget {
+                path: path.clone(),
+                existing,
+            };
+            let claimed = PartialOutput::claim(&output, SeekNeed::NotNeeded);
+            assert!(claimed.is_err(), "{existing:?}");
+        }
+        fs::remove_file(&path).expect("the link is left as it was");
+        assert!(!target.exists());
     }
 
     #[test]
