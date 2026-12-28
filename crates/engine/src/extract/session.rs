@@ -328,6 +328,15 @@ pub enum SessionError {
     InvalidResult(String),
     /// A requested media output received no frames or audio samples.
     EmptyOutput(String),
+    /// A requested audio output whose range is more sound than a WAV file holds.
+    OutputTooLarge {
+        /// The output's name.
+        output: String,
+        /// The size of the file.
+        bytes: u64,
+        /// The longest range that fits, in ticks.
+        longest_ticks: i64,
+    },
 }
 
 impl fmt::Display for SessionError {
@@ -340,6 +349,19 @@ impl fmt::Display for SessionError {
             Self::InvalidResult(why) => write!(formatter, "invalid result: {why}"),
             Self::EmptyOutput(output) => {
                 write!(formatter, "processor emitted no output for {output}")
+            }
+            Self::OutputTooLarge {
+                output,
+                bytes,
+                longest_ticks,
+            } => {
+                let minutes = longest_ticks / TICKS_PER_SECOND / 60;
+                write!(
+                    formatter,
+                    "output {output} would be a WAV file of {bytes} bytes, more than the 4 GiB one \
+                     holds; at its rate and channels the longest range is {minutes} minutes \
+                     ({longest_ticks} ticks)"
+                )
             }
         }
     }
@@ -1042,6 +1064,16 @@ impl InputStepper {
 
     pub(crate) fn mark_finished(&mut self) {
         self.phase = Phase::Finished;
+    }
+
+    pub(crate) const fn wanted_audio_rate(&self) -> Option<u32> {
+        match &self.phase {
+            Phase::Waiting(
+                _,
+                Need::SourceAudio { rate, .. } | Need::TimelineAudio { rate, .. },
+            ) => Some(*rate),
+            _ => None,
+        }
     }
 
     pub(crate) fn sample_span(&self, rate: u32) -> (i64, i64) {

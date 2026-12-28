@@ -43,6 +43,9 @@ impl StepSession for ProcessSession {
 fn session_error(error: SessionError) -> JsValue {
     match error {
         SessionError::InvalidEmit { index, reason } => invalid_emit(index, &reason),
+        SessionError::OutputTooLarge { .. } => {
+            BindingError::new(Code::ResourceLimit, error.to_string()).into()
+        }
         SessionError::EmptyOutput(_) => {
             BindingError::new(Code::ExtractorFailed, error.to_string()).into()
         }

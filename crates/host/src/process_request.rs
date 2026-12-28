@@ -766,12 +766,17 @@ fn process(
     }))
 }
 
+fn too_large(error: &SessionError) -> HostError {
+    HostError::new("RESOURCE_LIMIT", error.to_string())
+}
+
 fn emit_into(
     session: &mut ProcessSession,
     emits: &[alpha2_engine::process::ProcessEmit],
     sinks: &mut HostMediaSinks<'_>,
 ) -> Result<(), HostError> {
     session.emit(emits, sinks).map_err(|error| match error {
+        ProcessEmitError::Session(error @ SessionError::OutputTooLarge { .. }) => too_large(&error),
         ProcessEmitError::Session(SessionError::InvalidEmit { index, reason }) => {
             invalid_emit(index, &reason)
         }
@@ -838,7 +843,10 @@ fn run_processor(
                     let block = supplier
                         .audio(&need)
                         .map_err(|message| supplier.take_host_error(message))?;
-                    session.supply_audio(block).map_err(internal)?;
+                    session.supply_audio(block).map_err(|error| match error {
+                        SessionError::OutputTooLarge { .. } => too_large(&error),
+                        other => internal(other),
+                    })?;
                 }
             },
             Step::PassBoundary { pass, direction } => {

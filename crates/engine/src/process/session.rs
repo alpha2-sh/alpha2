@@ -426,8 +426,32 @@ impl ProcessSession {
     /// Answers an outstanding audio need with exactly the asked frames.
     ///
     /// # Errors
-    /// [`SessionError::UnexpectedSupply`] when no audio is asked for, or the block breaks the need.
+    /// [`SessionError::UnexpectedSupply`] when no audio is asked for, or the block breaks the need;
+    /// [`SessionError::OutputTooLarge`] for the first block when a requested audio output of the
+    /// whole range would not fit in a WAV file.
     pub fn supply_audio(&mut self, block: SuppliedAudio) -> Result<(), SessionError> {
+        if self.stepper.delivered_speakers().is_none()
+            && let Some(delivered_rate) = self.stepper.wanted_audio_rate()
+        {
+            for spec in &self.descriptor.outputs {
+                if let OutputSpec::Audio {
+                    name,
+                    sample_rate,
+                    channels,
+                    ..
+                } = spec
+                    && self.request.outputs.contains(name)
+                {
+                    let rate = sample_rate.unwrap_or(delivered_rate);
+                    let channels = match channels {
+                        AudioChannels::Mono => 1,
+                        AudioChannels::Source => block.channels(),
+                    };
+                    let (start, end) = self.stepper.sample_span(rate);
+                    wav_holds(name, end - start, rate, channels)?;
+                }
+            }
+        }
         self.stepper.supply_audio(block)
     }
 
@@ -467,11 +491,15 @@ impl ProcessSession {
     /// `false` when it is a declared output that should be discarded after validation.
     ///
     /// # Errors
-    /// [`SessionError::InvalidEmit`] when the chunk breaks a validation rule; session state is
+    /// [`SessionError::InvalidEmit`] when the chunk breaks a validation rule, and
+    /// [`SessionError::OutputTooLarge`] when it ends past what a WAV file holds; session state is
     /// unchanged on error.
     pub fn check_emit(&mut self, meta: ProcessEmitMeta<'_>) -> Result<bool, SessionError> {
-        validate_emit(&self.descriptor, &self.stepper, meta, &mut self.states)
+        let mut next_states = self.states.clone();
+        validate_emit(&self.descriptor, &self.stepper, meta, &mut next_states)
             .map_err(|reason| SessionError::InvalidEmit { index: 0, reason })?;
+        block_fits_a_wav(&self.stepper, meta)?;
+        self.states = next_states;
         Ok(self.request.outputs.contains(meta.output()))
     }
 
@@ -501,6 +529,7 @@ impl ProcessSession {
             .map_err(|reason| {
                 ProcessEmitError::Session(SessionError::InvalidEmit { index, reason })
             })?;
+            block_fits_a_wav(&self.stepper, emit.meta())?;
         }
         self.states = next_states;
         for emit in emits {
@@ -775,22 +804,48 @@ fn validate_audio_emit(
             "output {name}: audio block {start_sample}..{end_sample} is beyond what this pass has delivered"
         ));
     }
-    let span_frames = u64::try_from(end_sample - range_start_sample)
-        .map_err(|_| format!("output {name}: invalid sample span"))?;
-    let data_bytes = span_frames
-        .checked_mul(u64::from(channels))
-        .and_then(|total| total.checked_mul(4))
-        .and_then(|bytes| bytes.checked_add(WAV_EXTENSIBLE_HEADER_OVERHEAD));
-    if data_bytes.is_none_or(|total| total > MAX_WAV_RIFF_BYTES) {
-        return Err(format!(
-            "output {name}: audio exceeds the 4 GiB RIFF WAV limit"
-        ));
-    }
     state.rate = Some(rate);
     state.channels = Some(channels);
     state.next_sample = Some(end_sample);
     state.frames = state.frames.saturating_add(u64::from(frames));
     Ok(())
+}
+
+fn wav_holds(output: &str, frames: i64, rate: u32, channels: u32) -> Result<(), SessionError> {
+    let frame_bytes = u64::from(channels.max(1)) * 4;
+    let bytes = u64::try_from(frames)
+        .unwrap_or(0)
+        .saturating_mul(frame_bytes)
+        .saturating_add(WAV_EXTENSIBLE_HEADER_OVERHEAD);
+    if bytes <= MAX_WAV_RIFF_BYTES {
+        return Ok(());
+    }
+    let most = (MAX_WAV_RIFF_BYTES - WAV_EXTENSIBLE_HEADER_OVERHEAD) / frame_bytes;
+    Err(SessionError::OutputTooLarge {
+        output: output.to_owned(),
+        bytes,
+        longest_ticks: alpha2_media::sample_ticks_floor(
+            i64::try_from(most).unwrap_or(i64::MAX),
+            rate,
+        ),
+    })
+}
+
+fn block_fits_a_wav(stepper: &InputStepper, meta: ProcessEmitMeta<'_>) -> Result<(), SessionError> {
+    let ProcessEmitMeta::AudioBlock {
+        output,
+        start_sample,
+        frames,
+        rate,
+        channels,
+        ..
+    } = meta
+    else {
+        return Ok(());
+    };
+    let (range_start, _) = stepper.sample_span(rate);
+    let end = start_sample.saturating_add(i64::from(frames));
+    wav_holds(output, end.saturating_sub(range_start), rate, channels)
 }
 
 fn audio_block_reached(

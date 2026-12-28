@@ -1343,12 +1343,21 @@ fn validate_outputs(
     Ok(resolved)
 }
 
+fn too_large(error: &SessionError) -> Alpha2Error {
+    Alpha2Error::Failed {
+        details: None,
+        code: "RESOURCE_LIMIT".into(),
+        reason: error.to_string(),
+    }
+}
+
 fn emit_into(
     session: &mut ProcessSession,
     emits: &[ProcessEmit],
     sinks: &mut MobileMediaSinks<'_>,
 ) -> Result<(), Alpha2Error> {
     session.emit(emits, sinks).map_err(|error| match error {
+        ProcessEmitError::Session(error @ SessionError::OutputTooLarge { .. }) => too_large(&error),
         ProcessEmitError::Session(SessionError::InvalidEmit { index, reason }) => {
             Alpha2Error::Failed {
                 details: None,
@@ -1433,7 +1442,10 @@ fn run_processor(
                             supplier.take_error(message)
                         }
                     })?;
-                    session.supply_audio(block).map_err(internal)?;
+                    session.supply_audio(block).map_err(|error| match error {
+                        SessionError::OutputTooLarge { .. } => too_large(&error),
+                        other => internal(other),
+                    })?;
                 }
             },
             Step::PassBoundary { pass, direction } => {

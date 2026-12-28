@@ -21,10 +21,20 @@ use alpha2_time::MediaTime;
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
+use crate::error::{BindingError, Code};
 use crate::web::{chroma_siting_named, invalid_input, rotation_from_degrees, webcodecs_yuv_format};
 
 pub(crate) fn refused(error: impl std::fmt::Display) -> JsValue {
     invalid_input(error.to_string())
+}
+
+fn refused_audio(error: SessionError) -> JsValue {
+    match error {
+        SessionError::OutputTooLarge { .. } => {
+            BindingError::new(Code::ResourceLimit, error.to_string()).into()
+        }
+        other => refused(other),
+    }
 }
 
 pub(crate) trait StepSession {
@@ -397,7 +407,9 @@ impl<S: StepSession> WebSessionDriver<S> {
                 samples,
             }
         };
-        self.session()?.supply_audio(supplied).map_err(refused)
+        self.session()?
+            .supply_audio(supplied)
+            .map_err(refused_audio)
     }
 
     pub(crate) fn timeline_mix_wanted(&self) -> String {
@@ -433,7 +445,9 @@ impl<S: StepSession> WebSessionDriver<S> {
             }
             _ => return Err(invalid_input("the session does not want timeline audio")),
         };
-        self.session()?.supply_audio(supplied).map_err(refused)
+        self.session()?
+            .supply_audio(supplied)
+            .map_err(refused_audio)
     }
 
     pub(crate) fn progress(&mut self) -> Result<String, JsValue> {
@@ -695,8 +709,8 @@ impl WebExtractSession {
 }
 
 pub(crate) fn invalid_emit(index: usize, reason: &str) -> JsValue {
-    let error: JsValue = crate::error::BindingError::new(
-        crate::error::Code::InvalidEmit,
+    let error: JsValue = BindingError::new(
+        Code::InvalidEmit,
         format!("emit {index} is invalid: {reason}"),
     )
     .into();
