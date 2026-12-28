@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 
 use super::{
     CpuKernel, KernelContext, aspect, effect_row, gray, grow, luminance, margin, output,
-    premultiplied, sample_edge, saturate, seed, straight, uv_width,
+    premultiplied, sample_edge, saturate, scaled_about, seed, straight, uv_width,
 };
 use crate::cpu::image::PixelBox;
 use crate::cpu::kernels::{
@@ -261,7 +261,11 @@ fn crt_bend(uv: [f32; 2], curvature: f32) -> [f32; 2] {
 }
 
 impl CpuKernel for Crt {
-    // The curve pulls the picture inward beyond the source's pixels, so it covers everything.
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let flattest = 1.0 / (1.0 + context.float("curvature") * 0.5);
+        let source = context.source_a.bounds();
+        scaled_about(source, [0.5; 2], [flattest, 1.0], context.size)
+    }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {

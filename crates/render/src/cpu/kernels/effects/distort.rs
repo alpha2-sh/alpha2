@@ -4,13 +4,14 @@ use super::{
     CpuKernel, KernelContext, aspect, centre, effect_row, grow, luminance, margin, rotate,
     sample_edge, saturate, seed, straight, uv_width, wrap,
 };
-use crate::cpu::image::PixelBox;
+use crate::RenderSize;
+use crate::cpu::image::{CpuImage, PixelBox};
 use crate::cpu::kernels::{
     builtin_cell, builtin_hash, builtin_hash3, builtin_premultiply, builtin_unit,
     builtin_value_noise, fract, mix, shade_row, smoothstep,
 };
 use libm::{atan2f, cosf, expf, sinf};
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 /// The kernel for the built-in `id` (version 1), if this module has it.
 pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
@@ -253,10 +254,56 @@ fn length(v: [f32; 2]) -> f32 {
     (v[0] * v[0] + v[1] * v[1]).sqrt()
 }
 
+const REPEAT: u32 = 2;
+
+// Clamping and mirroring are non-expansive maps, so they bring no sample farther from its pixel.
+#[allow(clippy::cast_precision_loss)]
+fn moved_bounds(context: &KernelContext<'_>, reach: [f32; 2]) -> PixelBox {
+    if context.choice("edge") == REPEAT {
+        return PixelBox::whole(context.size);
+    }
+    let height = context.size.height as f32;
+    grow(
+        context.source_a.bounds(),
+        margin(reach[0] * height),
+        margin(reach[1] * height),
+        context.size,
+    )
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn disc_bounds(context: &KernelContext<'_>, center: [f32; 2], radius: f32) -> PixelBox {
+    let source = context.source_a.bounds();
+    if source.is_empty() {
+        return source;
+    }
+    let size = context.size;
+    let extent = [size.width as f32, size.height as f32];
+    let radius = radius * extent[1];
+    let low = [0, 1].map(|axis| (center[axis] * extent[axis] - radius).clamp(0.0, extent[axis]));
+    let high = [0, 1].map(|axis| (center[axis] * extent[axis] + radius).clamp(0.0, extent[axis]));
+    let [left, top] = low.map(|value| value as u32);
+    let disc = PixelBox {
+        x: left,
+        y: top,
+        width: high[0].ceil() as u32 - left,
+        height: high[1].ceil() as u32 - top,
+    };
+    source.union(disc).expand(2, size)
+}
+
 /// swirl.wgsl: a turn about the centre that fades to none at the radius.
 struct Swirl;
 
 impl CpuKernel for Swirl {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        disc_bounds(context, context.vec2("center"), context.float("radius"))
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let aspect = aspect(context);
         let center = context.vec2("center");
@@ -278,6 +325,10 @@ impl CpuKernel for Swirl {
 struct Bulge;
 
 impl CpuKernel for Bulge {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        disc_bounds(context, context.vec2("center"), context.float("radius"))
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let aspect = aspect(context);
         let center = context.vec2("center");
@@ -303,6 +354,12 @@ impl CpuKernel for Bulge {
 struct WaveWarp;
 
 impl CpuKernel for WaveWarp {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let turn = context.float("angle").to_radians();
+        let amplitude = context.float("amplitude");
+        moved_bounds(context, [sinf(turn) * amplitude, cosf(turn) * amplitude])
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let aspect = aspect(context);
         let turn = context.float("angle").to_radians();
@@ -400,6 +457,10 @@ fn saw_integral(x: f32) -> f32 {
 struct Ripple;
 
 impl CpuKernel for Ripple {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        moved_bounds(context, [context.float("amplitude"); 2])
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let aspect = aspect(context);
         let center = context.vec2("center");
@@ -428,6 +489,16 @@ impl CpuKernel for Ripple {
 struct LensDistortion;
 
 impl CpuKernel for LensDistortion {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let corner = 0.5 * length(aspect(context));
+        let zoom = context.float("zoom");
+        let bend = context.float("k1").abs() + context.float("k2").abs();
+        moved_bounds(
+            context,
+            [corner * ((1.0 / zoom - 1.0).abs() + bend / zoom); 2],
+        )
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let aspect = aspect(context);
         let corner = 0.5 * length(aspect);
@@ -494,6 +565,11 @@ impl CpuKernel for PolarCoordinates {
 struct Offset;
 
 impl CpuKernel for Offset {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let (shift, aspect) = (context.vec2("shift"), aspect(context));
+        moved_bounds(context, [shift[0] * aspect[0], shift[1] * aspect[1]])
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let shift = context.vec2("shift");
         warp_row(context, y, x0, out, context.choice("edge"), |uv| {
@@ -508,18 +584,21 @@ struct CornerPin;
 
 /// Square-to-quad adjugate rows, determinant, and whether no quad sides are parallel.
 struct Projection {
+    quad: [[f32; 3]; 3],
     rows: [[f32; 3]; 3],
     weight: f32,
     degenerate: bool,
 }
 
 impl Projection {
-    #[allow(clippy::many_single_char_names, clippy::similar_names)]
     fn new(context: &KernelContext<'_>) -> Self {
-        let p0 = context.vec2("top_left");
-        let p1 = context.vec2("top_right");
-        let p2 = context.vec2("bottom_right");
-        let p3 = context.vec2("bottom_left");
+        Self::onto(
+            ["top_left", "top_right", "bottom_right", "bottom_left"].map(|c| context.vec2(c)),
+        )
+    }
+
+    #[allow(clippy::many_single_char_names, clippy::similar_names)]
+    fn onto([p0, p1, p2, p3]: [[f32; 2]; 4]) -> Self {
         let d1 = [p1[0] - p2[0], p1[1] - p2[1]];
         let d2 = [p3[0] - p2[0], p3[1] - p2[1]];
         let d3 = [p0[0] - p1[0] + p2[0] - p3[0], p0[1] - p1[1] + p2[1] - p3[1]];
@@ -544,10 +623,71 @@ impl Projection {
         let ih = b * g - a * h;
         let ii = a * e - b * d;
         Self {
+            quad: [[a, b, c], [d, e, f], [g, h, 1.0]],
             rows: [[ia, ib, ic], [id, ie, if_], [ig, ih, ii]],
             weight: a * ia + b * id + c * ig,
             degenerate,
         }
+    }
+
+    // A projective map's derivatives grow without bound near its horizon.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    fn drawn(&self, content: PixelBox, size: RenderSize) -> Option<PixelBox> {
+        const MAX_MARGIN: f32 = 64.0;
+        if self.degenerate {
+            return None;
+        }
+        let extent = [size.width as f32, size.height as f32];
+        let depth = self.rows[2].map(|value| value * self.weight.signum());
+        let nearest = depth[0].min(0.0) + depth[1].min(0.0) + depth[2];
+        let per_pixel = depth[0].abs() / extent[0] + depth[1].abs() / extent[1];
+        if nearest.is_nan() || nearest <= 4.0 * per_pixel {
+            return None;
+        }
+        let (left, right) = (content.x as f32 - 1.0, content.right() as f32 + 1.0);
+        let (top, bottom) = (content.y as f32 - 1.0, content.bottom() as f32 + 1.0);
+        let mut corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        for corner in &mut corners {
+            let [u, v] = [corner[0] / extent[0], corner[1] / extent[1]];
+            let mapped = self.quad.map(|row| row[0] * u + row[1] * v + row[2]);
+            if mapped[2].is_nan() || mapped[2] <= 0.0 {
+                return None;
+            }
+            *corner = [0, 1].map(|axis| mapped[axis] / mapped[2] * extent[axis]);
+        }
+        let mut spread = 1.0_f32;
+        for index in 0..4 {
+            let [before, at, after] = [index + 3, index, index + 1].map(|index| corners[index % 4]);
+            let [p, q] = [before, after].map(|end| [end[0] - at[0], end[1] - at[1]]);
+            let turn = (p[0] * q[1] - p[1] * q[0]).abs() / (length(p) * length(q));
+            if turn.is_nan() || turn < 2.0 / MAX_MARGIN {
+                return None;
+            }
+            spread = spread.max(2.0 / turn);
+        }
+        let edge = |axis: usize, value: f32| value.clamp(0.0, extent[axis]);
+        let low = [0, 1].map(|axis| {
+            let least = corners
+                .iter()
+                .fold(f32::MAX, |low, corner| low.min(corner[axis]));
+            edge(axis, least - spread - 2.0) as u32
+        });
+        let high = [0, 1].map(|axis| {
+            let most = corners
+                .iter()
+                .fold(f32::MIN, |high, corner| high.max(corner[axis]));
+            edge(axis, (most + spread + 2.0).ceil()) as u32
+        });
+        Some(PixelBox {
+            x: low[0],
+            y: low[1],
+            width: high[0] - low[0],
+            height: high[1] - low[1],
+        })
     }
 
     /// The source position of `uv`, and whether the map reaches it.
@@ -567,6 +707,16 @@ impl Projection {
 }
 
 impl CpuKernel for CornerPin {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let source = context.source_a.bounds();
+        if source.is_empty() {
+            return source;
+        }
+        Projection::new(context)
+            .drawn(source, context.size)
+            .unwrap_or(PixelBox::whole(context.size))
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let projection = Projection::new(context);
         shade_row(context, y, x0, out, |x, uv| {
@@ -585,6 +735,15 @@ impl CpuKernel for CornerPin {
 struct Shake;
 
 impl CpuKernel for Shake {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let corner = 0.5 * length(aspect(context));
+        let zoom = context.float("zoom");
+        let turn = context.float("rotation").to_radians().abs();
+        let turned = corner * 2.0 * sinf(turn.min(PI) * 0.5) / zoom;
+        let zoomed = corner * (1.0 - 1.0 / zoom).abs();
+        moved_bounds(context, [turned + zoomed + context.float("amplitude"); 2])
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let seed = seed(context.float("seed"));
         let t = context.time() * context.float("frequency");
@@ -630,6 +789,10 @@ fn turbulent_fbm(p: [f32; 2], seed: u32, weights: [f32; 3]) -> f32 {
 }
 
 impl CpuKernel for TurbulentDisplace {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        moved_bounds(context, [context.float("amount"); 2])
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let seed = seed(context.float("seed"));
         let aspect = aspect(context);
@@ -678,13 +841,29 @@ fn displacement_channel(c: [f32; 4], channel: u32) -> f32 {
     }
 }
 
+fn displacement_map<'a>(context: &KernelContext<'a>) -> Option<&'a CpuImage> {
+    context
+        .inputs
+        .iter()
+        .find(|(name, _)| *name == "map")
+        .map(|(_, image)| *image)
+}
+
 impl CpuKernel for DisplacementMap {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let source = context.source_a.bounds();
+        if source == PixelBox::whole(context.size) {
+            return source;
+        }
+        // `|channel - 0.5|` is at most 0.5 or `|color - 0.5 * alpha|`, premultiplied.
+        let peak = displacement_map(context).map_or(0.0, CpuImage::largest_magnitude);
+        let displaced = 2.0 * (1.5 * peak).max(0.5);
+        let amount = [context.float("amount_x"), context.float("amount_y")];
+        moved_bounds(context, amount.map(|amount| amount * displaced))
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
-        let map = context
-            .inputs
-            .iter()
-            .find(|(name, _)| *name == "map")
-            .map(|(_, image)| *image);
+        let map = displacement_map(context);
         let channels = [context.choice("channel_x"), context.choice("channel_y")];
         let amount = [context.float("amount_x"), context.float("amount_y")];
         let aspect = aspect(context);
@@ -826,6 +1005,14 @@ impl Fracture {
 }
 
 impl CpuKernel for Fracture {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let inked = context.float("edge_width") > 0.0 && context.vec4("edge_color")[3] > 0.0;
+        if inked {
+            return PixelBox::whole(context.size);
+        }
+        moved_bounds(context, [context.float("displacement"); 2])
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let aspect = aspect(context);
         let resolution = context.resolution();
@@ -878,5 +1065,62 @@ impl CpuKernel for Fracture {
             let rest = 1.0 - ink[3] * line;
             [0, 1, 2, 3].map(|c| ink[c] * line + picture[c] * rest)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpu::kernels::effects::edge_coverage;
+    use crate::cpu::kernels::pixel_uv;
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn no_pixel_outside_the_box_of_a_projection_reads_the_content() {
+        let mut state = 5_u32;
+        let mut unit = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as f32 / 16_777_216.0
+        };
+        let size = RenderSize::new(96, 54).expect("size");
+        let whole = PixelBox::whole(size);
+        let card = PixelBox {
+            x: 30,
+            y: 20,
+            width: 40,
+            height: 9,
+        };
+        let mut smaller = 0;
+        for index in 0..3_000 {
+            let spread = 0.4 + 1.2 * unit();
+            let quad = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
+                .map(|corner| corner.map(|value: f32| value + spread * (unit() - 0.5)));
+            let projection = Projection::onto(quad);
+            let content = if index % 2 == 0 { whole } else { card };
+            let Some(drawn) = projection.drawn(content, size) else {
+                continue;
+            };
+            smaller += u32::from(drawn != whole);
+            for (x, y) in (0..size.height).flat_map(|y| (0..size.width).map(move |x| (x, y))) {
+                let (source, front) = projection.source(pixel_uv(size, x, y));
+                let width = uv_width(size, x, y, |uv| projection.source(uv).0);
+                if drawn.contains(x, y) || !front || edge_coverage(source, width, 0) == 0.0 {
+                    continue;
+                }
+                let texel = [source[0] * 96.0 - 0.5, source[1] * 54.0 - 0.5];
+                let reads = |axis: usize, first: u32, end: u32| {
+                    texel[axis] > first as f32 - 1.0 && texel[axis] < end as f32
+                };
+                assert!(
+                    !(reads(0, content.x, content.right())
+                        && reads(1, content.y, content.bottom())),
+                    "({x}, {y}) reads {source:?} of {content:?} outside {drawn:?} for {quad:?}"
+                );
+            }
+        }
+        assert!(
+            smaller > 1_000,
+            "{smaller} boxes are smaller than the canvas"
+        );
     }
 }

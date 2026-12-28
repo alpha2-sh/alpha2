@@ -77,6 +77,39 @@ pub(super) fn grow(region: PixelBox, x: u32, y: u32, size: RenderSize) -> PixelB
     }
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+pub(super) fn scaled_about(
+    region: PixelBox,
+    center: [f32; 2],
+    [least, most]: [f32; 2],
+    size: RenderSize,
+) -> PixelBox {
+    if region.is_empty() {
+        return region;
+    }
+    let along = |start: u32, end: u32, center: f32, extent: u32| {
+        let extent = extent as f32;
+        let center = center * extent;
+        let (start, end) = (start as f32 - 1.0 - center, end as f32 + 1.0 - center);
+        let low = center + (start * least).min(start * most);
+        let high = center + (end * least).max(end * most);
+        let low = (low - 1.0).clamp(0.0, extent) as u32;
+        (low, (high + 1.0).ceil().clamp(0.0, extent) as u32 - low)
+    };
+    let (x, width) = along(region.x, region.right(), center[0], size.width);
+    let (y, height) = along(region.y, region.bottom(), center[1], size.height);
+    PixelBox {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
 /// Margin of `pixels` rounded up, plus one for the bilinear neighbour and one for rounding.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(super) fn margin(pixels: f32) -> u32 {

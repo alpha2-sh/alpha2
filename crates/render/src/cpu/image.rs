@@ -208,6 +208,16 @@ impl CpuImage {
         }
     }
 
+    pub(crate) fn largest_magnitude(&self) -> f32 {
+        match &self.pixels {
+            Pixels::Half(pixels) => {
+                let bits = pixels.as_flattened().iter().map(|bits| bits & 0x7fff);
+                half::load(bits.max().unwrap_or(0))
+            }
+            Pixels::Unorm8(_) => 1.0,
+        }
+    }
+
     pub(crate) fn kept_within(
         self: &Arc<Self>,
         keep: PixelBox,

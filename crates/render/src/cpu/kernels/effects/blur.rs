@@ -1,7 +1,10 @@
 //! The "Blur & Sharpen" group's kernels.
 
 use super::keying::tap_count;
-use super::{CpuKernel, KernelContext, aspect, effect_row, grow, margin, premultiplied, saturate};
+use super::{
+    CpuKernel, KernelContext, aspect, effect_row, grow, margin, premultiplied, saturate,
+    scaled_about,
+};
 use crate::cpu::image::PixelBox;
 use crate::cpu::kernels::{fract, shade_row};
 
@@ -82,11 +85,35 @@ fn grown_by_radius(context: &KernelContext<'_>) -> PixelBox {
     grow(context.source_a.bounds(), reach, reach, context.size)
 }
 
-/// radial-blur.wgsl: per-tap zoom or spin is the same for every pixel; zoom pulls in pixels
-/// from outside the source.
+/// radial-blur.wgsl: per-tap zoom or spin is the same for every pixel.
 struct RadialBlur;
 
 impl CpuKernel for RadialBlur {
+    #[allow(clippy::cast_precision_loss)]
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let source = context.source_a.bounds();
+        let center = context.vec2("center");
+        if context.choice("mode") != 1 {
+            let half = context.float("amount") * 0.5;
+            let scales = [1.0 / (1.0 + half), 1.0 / (1.0 - half)];
+            return scaled_about(source, center, scales, context.size);
+        }
+        let from_center = |start: u32, end: u32, center: f32, extent: u32| {
+            let center = center * extent as f32;
+            (start as f32 - center)
+                .abs()
+                .max((end as f32 - center).abs())
+        };
+        let size = context.size;
+        let farthest = [
+            from_center(source.x, source.right(), center[0], size.width),
+            from_center(source.y, source.bottom(), center[1], size.height),
+        ];
+        let radius = (farthest[0] * farthest[0] + farthest[1] * farthest[1]).sqrt() + 1.0;
+        let chord = 2.0 * radius * libm::sinf(context.float("angle").to_radians().abs() * 0.25);
+        grow(source, margin(chord), margin(chord), size)
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let taps = tap_count(context.max_filter_samples(), 1.0);
