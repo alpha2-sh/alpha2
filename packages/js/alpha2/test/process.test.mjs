@@ -1107,6 +1107,9 @@ test("MatteVideoWriter rebases timestamps from rangeStart, reports codec, enforc
     assert.equal(result.sha256, sha256(mp4));
     assert.equal(new TextDecoder().decode(mp4.subarray(4, 8)), "ftyp");
     assert.equal(await readMp4FirstPacketTimestamp(result.blob), 0);
+    const file = Buffer.from(await result.blob.arrayBuffer());
+    assert.notEqual(file.indexOf("moov"), -1);
+    assert.ok(file.indexOf("moov") < file.indexOf("mdat"));
 
     await assert.rejects(() => new MatteVideoWriter().finish(), {
       code: "EXTRACTOR_FAILED",

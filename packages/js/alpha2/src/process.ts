@@ -487,7 +487,7 @@ export class MatteVideoWriter {
       );
     const target = new BufferTarget();
     const output = new Output({
-      format: new Mp4OutputFormat({ fastStart: false }),
+      format: new Mp4OutputFormat({ fastStart: "in-memory" }),
       target,
     });
     const packetSource = new EncodedVideoPacketSource(
