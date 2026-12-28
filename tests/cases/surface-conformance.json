@@ -1541,6 +1541,182 @@
     },
     {
       "expected": {
+        "project_sha256": "a2d53ba19251da352e8cf1b54cabde393ab1cc2a97a17a31feed0f32cb3bf5ec",
+        "report": {
+          "created": [],
+          "moved": [],
+          "removed": []
+        }
+      },
+      "name": "bake-clip-sound-effects",
+      "project": "driven",
+      "request": {
+        "op": "bake",
+        "targets": [
+          {
+            "clip": "s",
+            "property": "audio.effects[0].bands[0].gain_db"
+          },
+          {
+            "clip": "s",
+            "property": "audio.effects[1].left[0]"
+          }
+        ]
+      }
+    },
+    {
+      "expected": {
+        "project_sha256": "aa9161a50b29691354f594561466e40070e29809df30223135e7c22001fd455a",
+        "report": {
+          "created": [],
+          "moved": [],
+          "removed": []
+        }
+      },
+      "name": "bake-distance-on-a-path",
+      "project": "driven",
+      "request": {
+        "op": "bake",
+        "targets": [
+          {
+            "clip": "a",
+            "property": "visual.position.distance"
+          }
+        ]
+      }
+    },
+    {
+      "expected": {
+        "project_sha256": "72b4cfe62d71ad58dfb0d8c0972633599053dbaaa2454072ab2d03218abe0f9d",
+        "report": {
+          "created": [],
+          "moved": [],
+          "removed": []
+        }
+      },
+      "name": "bake-track-send-and-effect",
+      "project": "driven",
+      "request": {
+        "op": "bake",
+        "targets": [
+          {
+            "property": "audio.sends[0].gain",
+            "track": "sounds"
+          },
+          {
+            "property": "audio.effects[0].mix",
+            "track": "sounds"
+          }
+        ]
+      }
+    },
+    {
+      "expected": {
+        "project_sha256": "02b5cc8de5fcd0015d1b847c16552d649cdd426d0e221e47cd54105da444762d",
+        "report": {
+          "created": [],
+          "moved": [],
+          "removed": []
+        }
+      },
+      "name": "bake-transition",
+      "project": "driven",
+      "request": {
+        "op": "bake",
+        "targets": [
+          {
+            "property": "effect.params.direction",
+            "transition": {
+              "from": "a",
+              "to": "b",
+              "track": "pictures"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "expected": {
+        "project_sha256": "4b674d18a460bbefba57f09efd52812bc8decb1865abd4deaace6b93174a57f7",
+        "report": {
+          "created": [],
+          "moved": [],
+          "removed": []
+        }
+      },
+      "name": "bake-master",
+      "project": "driven",
+      "request": {
+        "op": "bake",
+        "targets": [
+          {
+            "master": true,
+            "property": "audio.gain"
+          },
+          {
+            "master": true,
+            "property": "audio.effects[0].depth_db"
+          }
+        ]
+      }
+    },
+    {
+      "expected": {
+        "project_sha256": "319b910ddd28af611c02661121e9e3f4e23dee1c5090186653348b986f42c04d",
+        "report": {
+          "created": [],
+          "moved": [],
+          "removed": []
+        }
+      },
+      "name": "bake-bus",
+      "project": "driven",
+      "request": {
+        "op": "bake",
+        "targets": [
+          {
+            "bus": "room",
+            "property": "gain"
+          },
+          {
+            "bus": "room",
+            "property": "pan"
+          },
+          {
+            "bus": "room",
+            "property": "sends[0].gain"
+          },
+          {
+            "bus": "room",
+            "property": "effects[0].mix"
+          }
+        ]
+      }
+    },
+    {
+      "expected": {
+        "project_sha256": "bfaa3e61e425d9ab96829a6bd2725139c5c03d9e7d57b4bc31903c0a6d5f3c21",
+        "report": {
+          "created": [],
+          "moved": [],
+          "removed": []
+        }
+      },
+      "name": "bake-group-control",
+      "project": "driven",
+      "request": {
+        "op": "bake",
+        "targets": [
+          {
+            "composition": "look",
+            "node": "group",
+            "property": "controls.radius"
+          }
+        ]
+      }
+    },
+    {
+      "expected": {
         "code": "INVALID_INPUT",
         "refusal": "unknown_data"
       },
@@ -1602,6 +1778,23 @@
             "ghost"
           ]
         }
+      }
+    },
+    {
+      "expected": {
+        "code": "INVALID_INPUT",
+        "refusal": "unknown_target"
+      },
+      "name": "refuse-unknown-bus",
+      "project": "driven",
+      "request": {
+        "op": "bake",
+        "targets": [
+          {
+            "bus": "nope",
+            "property": "gain"
+          }
+        ]
       }
     },
     {
@@ -2759,6 +2952,468 @@
             "id": "t-label",
             "kind": "video",
             "name": "B"
+          }
+        ]
+      }
+    },
+    "driven": {
+      "audio": {
+        "buses": [
+          {
+            "effects": [
+              {
+                "damping": 0.5,
+                "mix": {
+                  "channel": "x",
+                  "data": "time",
+                  "mode": "data"
+                },
+                "room_size": 0.5,
+                "type": "reverb"
+              }
+            ],
+            "gain": {
+              "channel": "x",
+              "data": "time",
+              "mode": "data"
+            },
+            "id": "room",
+            "pan": {
+              "channel": "x",
+              "data": "time",
+              "mode": "data"
+            },
+            "sends": [
+              {
+                "gain": {
+                  "channel": "x",
+                  "data": "time",
+                  "mode": "data"
+                },
+                "to": "hall"
+              }
+            ]
+          },
+          {
+            "id": "hall"
+          }
+        ],
+        "effects": [
+          {
+            "attack_ms": 5.0,
+            "depth_db": {
+              "channel": "x",
+              "data": "time",
+              "mode": "data"
+            },
+            "release_ms": 120.0,
+            "sidechain": {
+              "bus": "room"
+            },
+            "threshold": {
+              "mode": "constant",
+              "value": 0.1
+            },
+            "type": "ducker"
+          }
+        ],
+        "gain": {
+          "channel": "x",
+          "data": "time",
+          "mode": "data"
+        }
+      },
+      "compositions": [
+        {
+          "controls": [
+            {
+              "name": "radius",
+              "node": "blur",
+              "param": "radius"
+            }
+          ],
+          "id": "soft",
+          "nodes": [
+            {
+              "id": "pic",
+              "op": {
+                "source_id": "v",
+                "type": "media"
+              }
+            },
+            {
+              "id": "blur",
+              "op": {
+                "effect": {
+                  "id": "alpha2.effect.gaussian-blur",
+                  "params": {},
+                  "version": 1
+                },
+                "input": "pic",
+                "type": "effect"
+              }
+            },
+            {
+              "id": "later",
+              "op": {
+                "input": "blur",
+                "offset": 100000,
+                "type": "time_offset"
+              }
+            }
+          ],
+          "output": "later"
+        },
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "src",
+              "op": {
+                "source_id": "v",
+                "time_map": {
+                  "after": "ping_pong",
+                  "keyframes": [
+                    {
+                      "interpolation": {
+                        "type": "linear"
+                      },
+                      "source_time": 0,
+                      "time": 0
+                    },
+                    {
+                      "interpolation": {
+                        "type": "linear"
+                      },
+                      "source_time": 200000,
+                      "time": 200000
+                    }
+                  ]
+                },
+                "type": "media"
+              }
+            },
+            {
+              "id": "group",
+              "op": {
+                "composition": "soft",
+                "controls": {
+                  "radius": {
+                    "channel": "x",
+                    "data": "picture",
+                    "mode": "data",
+                    "via": {
+                      "node": "src"
+                    }
+                  }
+                },
+                "type": "group"
+              }
+            }
+          ],
+          "output": "group"
+        }
+      ],
+      "data": [
+        {
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "x"
+          ],
+          "id": "time",
+          "interpolation": "linear",
+          "kind": "scalars",
+          "times": [
+            0,
+            28000,
+            64000,
+            96000,
+            121000,
+            240000,
+            352000
+          ],
+          "values": [
+            0.5,
+            2.0,
+            -1.5,
+            30.0,
+            0.25,
+            -80.0,
+            0.75
+          ]
+        },
+        {
+          "anchor": {
+            "source_id": "v",
+            "type": "source"
+          },
+          "channels": [
+            "x"
+          ],
+          "id": "picture",
+          "interpolation": "linear",
+          "kind": "scalars",
+          "times": [
+            0,
+            28000,
+            64000,
+            96000,
+            121000,
+            240000,
+            352000
+          ],
+          "values": [
+            0.5,
+            2.0,
+            -1.5,
+            30.0,
+            0.25,
+            -80.0,
+            0.75
+          ]
+        }
+      ],
+      "id": "p",
+      "name": "Driven",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "shutter": {
+          "angle_degrees": 720.0,
+          "phase_degrees": 0.0
+        },
+        "width": 640
+      },
+      "sources": [
+        {
+          "id": "v",
+          "kind": "video",
+          "locator": "v.mp4"
+        },
+        {
+          "id": "s",
+          "kind": "audio",
+          "locator": "s.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "clips": [
+              {
+                "id": "a",
+                "motion_blur": true,
+                "source_id": "v",
+                "source_range": {
+                  "end": 120000,
+                  "start": 0
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "timeline_range": {
+                  "end": 120000,
+                  "start": 0
+                },
+                "visual": {
+                  "position": {
+                    "distance": {
+                      "channel": "x",
+                      "data": "time",
+                      "mode": "data"
+                    },
+                    "mode": "path",
+                    "path": {
+                      "subpaths": [
+                        {
+                          "closed": false,
+                          "vertices": [
+                            {
+                              "point": {
+                                "x": 0.1,
+                                "y": 0.2
+                              }
+                            },
+                            {
+                              "point": {
+                                "x": 0.9,
+                                "y": 0.4
+                              }
+                            },
+                            {
+                              "point": {
+                                "x": 0.5,
+                                "y": 0.8
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "composition": {
+                  "id": "look"
+                },
+                "id": "b",
+                "source_id": "v",
+                "source_range": {
+                  "end": 280000,
+                  "start": 0
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "timeline_range": {
+                  "end": 360000,
+                  "start": 80000
+                }
+              }
+            ],
+            "id": "pictures",
+            "kind": "video",
+            "name": "P",
+            "transitions": [
+              {
+                "easing": {
+                  "type": "linear"
+                },
+                "effect": {
+                  "id": "alpha2.transition.directional",
+                  "params": {
+                    "direction": {
+                      "channels": [
+                        {
+                          "channel": "x",
+                          "data": "time",
+                          "mode": "data"
+                        },
+                        {
+                          "mode": "constant",
+                          "value": 1.0
+                        }
+                      ],
+                      "mode": "split"
+                    }
+                  },
+                  "version": 1
+                },
+                "from_clip": "a",
+                "timeline_range": {
+                  "end": 120000,
+                  "start": 80000
+                },
+                "to_clip": "b"
+              }
+            ]
+          },
+          {
+            "audio": {
+              "effects": [
+                {
+                  "feedback": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "mix": {
+                    "channel": "x",
+                    "data": "time",
+                    "mode": "data"
+                  },
+                  "time_ms": 200.0,
+                  "type": "delay"
+                }
+              ],
+              "sends": [
+                {
+                  "gain": {
+                    "channel": "x",
+                    "data": "time",
+                    "mode": "data"
+                  },
+                  "to": "room"
+                }
+              ]
+            },
+            "clips": [
+              {
+                "audio": {
+                  "effects": [
+                    {
+                      "bands": [
+                        {
+                          "frequency_hz": {
+                            "mode": "constant",
+                            "value": 100.0
+                          },
+                          "gain_db": {
+                            "channel": "x",
+                            "data": "time",
+                            "mode": "data"
+                          },
+                          "kind": "peaking",
+                          "q": {
+                            "mode": "constant",
+                            "value": 1.0
+                          }
+                        }
+                      ],
+                      "type": "eq"
+                    },
+                    {
+                      "left": [
+                        {
+                          "channel": "x",
+                          "data": "time",
+                          "mode": "data"
+                        },
+                        {
+                          "mode": "constant",
+                          "value": 0.0
+                        }
+                      ],
+                      "right": [
+                        {
+                          "mode": "constant",
+                          "value": 0.0
+                        },
+                        {
+                          "channel": "x",
+                          "data": "time",
+                          "mode": "data"
+                        }
+                      ],
+                      "type": "matrix"
+                    }
+                  ]
+                },
+                "id": "s",
+                "source_id": "s",
+                "source_range": {
+                  "end": 360000,
+                  "start": 0
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "timeline_range": {
+                  "end": 360000,
+                  "start": 0
+                }
+              }
+            ],
+            "id": "sounds",
+            "kind": "audio",
+            "name": "S"
           }
         ]
       }

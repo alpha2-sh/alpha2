@@ -13,6 +13,10 @@ moment renders as before, and the result is the same canonical document on every
         "padding": 12_000,
     })
     alpha2.export(edited.project, "tight.mp4")
+
+A ``bake`` target is an owner and a ``property`` path: ``{"clip": id}``, ``{"track": id}``,
+``{"bus": id}``, ``{"master": True}``, ``{"composition": id, "node": id}`` or
+``{"transition": {"track": id, "from": id, "to": id}}``.
 """
 
 from __future__ import annotations

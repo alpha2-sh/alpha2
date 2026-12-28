@@ -1,7 +1,7 @@
 //! What an edit operation asks for, what it reports, and why it refuses.
 
 use alpha2_model::{
-    ClipId, CompositionId, DataAnchor, DataKind, DataSetId, ModelError, NodeId, TrackId,
+    BusId, ClipId, CompositionId, DataAnchor, DataKind, DataSetId, ModelError, NodeId, TrackId,
 };
 use alpha2_time::{MediaTime, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -129,18 +129,51 @@ pub enum Ripple {
     Timeline,
 }
 
-/// One value or caption track to bake.
+/// A transition, by its track and clips.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
+#[serde(deny_unknown_fields)]
+pub struct TransitionRef {
+    /// Its track.
+    pub track: TrackId,
+    /// The clip it leads from.
+    pub from: ClipId,
+    /// The clip it leads to.
+    pub to: ClipId,
+}
+
+/// The literal `true`.
+#[derive(Copy, Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(try_from = "bool", into = "bool")]
+pub struct True;
+
+impl TryFrom<bool> for True {
+    type Error = &'static str;
+
+    fn try_from(value: bool) -> Result<Self, Self::Error> {
+        value.then_some(Self).ok_or("expected true")
+    }
+}
+
+impl From<True> for bool {
+    fn from(True: True) -> Self {
+        true
+    }
+}
+
+/// One value or caption track to bake: any place that takes a data binding.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum BakeTarget {
-    /// A clip's property, such as `visual.position`, `masks[0].feather` or `audio.gain`.
+    /// A clip's property, such as `visual.position`, `masks[0].feather` or
+    /// `audio.effects[0].mix`.
     Clip {
         /// The clip.
         clip: ClipId,
         /// The property path.
         property: String,
     },
-    /// A composition node's property, such as `effect.params.radius`.
+    /// A composition node's property, such as `effect.params.radius` or a group's
+    /// `controls.radius`.
     Node {
         /// The composition.
         composition: CompositionId,
@@ -149,10 +182,34 @@ pub enum BakeTarget {
         /// The property path.
         property: String,
     },
-    /// A track's property: `captions`, `audio.gain` or `audio.pan`.
+    /// A track's property: `captions`, `audio.gain`, `audio.pan`, `audio.sends[0].gain` or a
+    /// parameter of an effect, such as `audio.effects[0].ratio`.
     Track {
         /// The track.
         track: TrackId,
+        /// The property path.
+        property: String,
+    },
+    /// A parameter of a transition's effect, such as `effect.params.softness`.
+    Transition {
+        /// The transition.
+        transition: TransitionRef,
+        /// The property path.
+        property: String,
+    },
+    /// The master's property: `audio.gain` or a parameter of an effect, such as
+    /// `audio.effects[0].threshold`.
+    Master {
+        /// Always `true`.
+        master: True,
+        /// The property path.
+        property: String,
+    },
+    /// A bus's property: `gain`, `pan`, `sends[0].gain` or a parameter of an effect, such as
+    /// `effects[0].mix`.
+    Bus {
+        /// The bus.
+        bus: BusId,
         /// The property path.
         property: String,
     },
@@ -183,17 +240,6 @@ pub struct CuesRemoved {
     pub track: TrackId,
     /// The removed cues, as ascending indexes into the track's old cue list.
     pub removed: Vec<usize>,
-}
-
-/// A transition an operation dropped because a removed range crosses it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TransitionRemoved {
-    /// Its track.
-    pub track: TrackId,
-    /// The clip it led from, by its old id.
-    pub from: ClipId,
-    /// The clip it led to, by its old id.
-    pub to: ClipId,
 }
 
 /// Why `split_at` left a cut out.
@@ -236,9 +282,10 @@ pub struct EditReport {
     /// Caption cues the operation removed, per track; omitted when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<CuesRemoved>,
-    /// Transitions the operation dropped, in document order; omitted when there are none.
+    /// Transitions the operation dropped because a removed range crosses them, by their clips' old
+    /// ids, in document order; omitted when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub transitions: Vec<TransitionRemoved>,
+    pub transitions: Vec<TransitionRef>,
 }
 
 /// Why an operation refused.

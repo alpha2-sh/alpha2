@@ -1,11 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 
+import { applyEdit } from "../dist/apply-edit.js";
 import {
   bindableProperties,
   dataReferences,
   validateProject,
 } from "../dist/project.js";
+import {
+  missingCapability,
+  suiteOf,
+} from "../../../../scripts/lib/capabilities.mjs";
 
 const range = (start, end) => ({ start, end });
 const constant = (value) => ({ mode: "constant", value });
@@ -471,3 +477,181 @@ test("a group control held as split lists its channels, as the parameter it sets
   );
   assert.deepEqual(under("grouped", "controls.at"), channels);
 });
+
+function composed() {
+  const doc = project();
+  const blur = () => ({
+    id: "alpha2.effect.gaussian-blur",
+    version: 1,
+    params: {},
+  });
+  const [first] = doc.timeline.tracks[0].clips;
+  first.visual = {
+    position: {
+      mode: "path",
+      path: {
+        subpaths: [
+          {
+            vertices: [
+              { point: { x: 0.2, y: 0.5 } },
+              { point: { x: 0.8, y: 0.5 } },
+            ],
+          },
+        ],
+      },
+      distance: constant(0.5),
+    },
+    scale: { mode: "split", channels: [constant(1), constant(1)] },
+  };
+  doc.compositions = [
+    {
+      id: "soft",
+      inputs: ["source"],
+      nodes: [
+        { id: "in", op: { type: "group_input", index: 0 } },
+        { id: "blur", op: { type: "effect", input: "in", effect: blur() } },
+      ],
+      output: "blur",
+      controls: [{ name: "radius", node: "blur", param: "radius" }],
+    },
+    {
+      id: "look",
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        { id: "fx", op: { type: "effect", input: "clip", effect: blur() } },
+        {
+          id: "move",
+          op: {
+            type: "transform",
+            input: "fx",
+            transform: structuredClone(first.visual),
+          },
+        },
+        {
+          id: "cut",
+          op: {
+            type: "shape_mask",
+            input: "move",
+            masks: structuredClone(first.masks),
+          },
+        },
+        {
+          id: "group",
+          op: { type: "group", composition: "soft", inputs: ["cut"] },
+        },
+        {
+          id: "both",
+          op: {
+            type: "merge",
+            layers: [{ input: "group" }, { input: "clip" }],
+          },
+        },
+        {
+          id: "mixed",
+          op: { type: "key_mix", backdrop: "both", input: "clip", mask: "cut" },
+        },
+        {
+          id: "wipe",
+          op: {
+            type: "transition",
+            from: "mixed",
+            to: "clip",
+            progress: constant(0.5),
+            effect: {
+              id: "alpha2.transition.directional",
+              version: 1,
+              params: {},
+            },
+          },
+        },
+      ],
+      output: "wipe",
+    },
+  ];
+  first.composition = { id: "look" };
+  return doc;
+}
+
+const NODES = ["fx", "move", "cut", "group", "both", "mixed", "wipe"].map(
+  (node) => ({ kind: "node", composition: "look", node }),
+);
+
+function bakeTarget({ kind, ...ids }, property) {
+  if (kind === "master") return { master: true, property };
+  return kind === "transition"
+    ? { transition: ids, property }
+    : { ...ids, property };
+}
+
+function composedAndBound(owner, property, kind) {
+  const doc = composed();
+  const node = owner.kind === "node";
+  const steps = property.replaceAll(/\[(\d+)\]/g, ".$1").split(".");
+  let at = node
+    ? doc.compositions[1].nodes.find((entry) => entry.id === owner.node).op
+    : ownerObject(doc, owner);
+  for (const step of steps.slice(0, -1)) at = at[step] ??= {};
+  const last = steps.at(-1);
+  if (kind === "words")
+    (at[last] ??= {}).from_words = { data: "words", max_chars: 32 };
+  else at[last] = { mode: "data", data: kind, channel: "a" };
+  if (node) {
+    at[last].via = { node: "clip" };
+    if (kind === "points") at[last].space = "picture";
+    for (const set of doc.data)
+      set.anchor = { type: "source", source_id: "v1" };
+  }
+  return doc;
+}
+
+const wasmBytes = new URL("../wasm/alpha2_wasm_bg.wasm", import.meta.url);
+
+test(
+  "every property that takes a binding can be baked",
+  {
+    skip:
+      !existsSync(wasmBytes) &&
+      missingCapability(
+        "wasm",
+        suiteOf(import.meta.url),
+        "the wasm package is not built",
+      ),
+  },
+  async () => {
+    const wasm = await import("../wasm/alpha2_wasm.js");
+    wasm.initSync({ module: readFileSync(wasmBytes) });
+    assert.deepEqual(validateProject(composed()), []);
+    const refused = [];
+    const corrections = [];
+    let baked = 0;
+    for (const owner of [...OWNERS, ...NODES]) {
+      const properties = bindableProperties(composed(), owner);
+      assert.ok(properties.length > 0, JSON.stringify(owner));
+      for (const { property, accepts } of properties) {
+        const kind = ["points", "scalars", "words"].find((kind) =>
+          accepts.includes(kind),
+        );
+        const name = `${JSON.stringify(owner)} ${property}`;
+        if (kind === undefined) {
+          corrections.push(property);
+          continue;
+        }
+        const doc = composedAndBound(owner, property, kind);
+        assert.deepEqual(validateProject(doc), [], name);
+        try {
+          const { projectJson } = applyEdit(wasm, doc, {
+            op: "bake",
+            targets: [bakeTarget(owner, property)],
+          });
+          assert.ok(!/"mode":"data"|"from_words"/.test(projectJson), name);
+          baked++;
+        } catch (error) {
+          refused.push(`${name}: ${error.message}`);
+        }
+      }
+    }
+    assert.deepEqual(refused, [], `${baked} were baked`);
+    assert.deepEqual([...new Set(corrections)], ["visual.correction"]);
+    assert.ok(baked > 50, `${baked}`);
+  },
+);

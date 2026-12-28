@@ -359,7 +359,22 @@ Applies one structural edit to a project without a GPU or media reads (same as `
 | --- | --- |
 | `remove_ranges` | `ranges` (`{"data": id}` of an `intervals` data set, or `{"list": [{start, end}], "anchor": {...}}`), `target` (`{"track": id}` or `{"clips": [id]}`), `ripple` (`none`, `track`, `timeline`; default `timeline`), `invert` (`false`), `padding` (ticks, `0`), `min_duration` (ticks, `0`) |
 | `split_at` | `times` (`{"data": id}` using interval starts, or `{"list": [ticks], "anchor": {...}}`), `target` |
-| `bake` | `targets`: `{clip, property}`, `{composition, node, property}`, or `{track, property}` (`captions`, `audio.gain`, `audio.pan`) using lint property paths |
+| `bake` | `targets`, each an owner and a `property` in lint path syntax (see [Bake targets](#bake-targets)) |
+
+### Bake targets
+
+Every place that takes a data binding can be baked, except a picture `correction`, which has no keyframes.
+
+| Target | Properties |
+| --- | --- |
+| `{clip, property}` | `visual.position` (`visual.position.distance` on a path), `visual.scale`, `visual.rotation_degrees`, `visual.opacity`, `masks[i].feather`, `masks[i].shape.<field>`, `audio.gain`, `audio.pan`, `audio.effects[i].<param>` |
+| `{composition, node, property}` | `effect.params.<name>`, `progress`, `transform.<field>`, `layers[i].opacity`, `opacity`, `masks[i].<field>`, a group's `controls.<name>` |
+| `{track, property}` | `captions`, `audio.gain`, `audio.pan`, `audio.sends[i].gain`, `audio.effects[i].<param>` |
+| `{transition: {track, from, to}, property}` | `effect.params.<name>` |
+| `{master: true, property}` | `audio.gain`, `audio.effects[i].<param>` |
+| `{bus, property}` | `gain`, `pan`, `sends[i].gain`, `effects[i].<param>` |
+
+A property whose value is `split` also takes `<property>.channels[i]`; without it, every bound channel is baked.
 
 ### Edit semantics
 

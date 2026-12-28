@@ -32,6 +32,7 @@ pub(super) fn read_window(
     project: &Project,
     composition: &Composition,
     node: &CompositionNode,
+    control: Option<&str>,
 ) -> Result<Option<Ticks>, TooManyPieces> {
     let mut uses = Uses::new(project);
     let Some(shown) = uses.shown(&composition.id)? else {
@@ -41,13 +42,30 @@ pub(super) fn read_window(
         .get(&node.id)
         .copied()
         .unwrap_or((0, 0));
-    let shutter = match &node.op {
+    let read_from = match &node.op {
         NodeOp::Transform {
             motion_blur: true, ..
         } => project.settings.shutter.reach(project.settings.frame_rate),
+        NodeOp::Group {
+            composition: group, ..
+        } => control
+            .and_then(|control| control_offsets(project, group, control))
+            .unwrap_or((0, 0)),
         _ => (0, 0),
     };
-    Ok(Some(moved(moved(shown, offsets), shutter)))
+    Ok(Some(moved(moved(shown, offsets), read_from)))
+}
+
+fn control_offsets(project: &Project, group: &CompositionId, control: &str) -> Option<Ticks> {
+    let group = project
+        .compositions
+        .iter()
+        .find(|candidate| &candidate.id == group)?;
+    let control = group
+        .controls
+        .iter()
+        .find(|candidate| candidate.name == control)?;
+    read_offsets(group).get(&control.node).copied()
 }
 
 impl<'a> Uses<'a> {

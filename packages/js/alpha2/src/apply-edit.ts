@@ -61,17 +61,32 @@ export type EditRequest =
     }
   | {
       readonly op: "bake";
-      /** Property paths use the lint path syntax (`visual.position`, `effect.params.radius`). */
-      readonly targets: readonly (
-        | { readonly clip: string; readonly property: string }
-        | {
-            readonly composition: string;
-            readonly node: string;
-            readonly property: string;
-          }
-        | { readonly track: string; readonly property: string }
-      )[];
+      readonly targets: readonly BakeTarget[];
     };
+
+/**
+ * A value or caption track to bake: any property `bindableProperties` of `alpha2/project` lists
+ * except `visual.correction`, on its owner. Property paths use the lint path syntax
+ * (`visual.position`, `effect.params.radius`, `audio.effects[0].mix`).
+ */
+export type BakeTarget =
+  | { readonly clip: string; readonly property: string }
+  | {
+      readonly composition: string;
+      readonly node: string;
+      readonly property: string;
+    }
+  | { readonly track: string; readonly property: string }
+  | {
+      readonly transition: {
+        readonly track: string;
+        readonly from: string;
+        readonly to: string;
+      };
+      readonly property: string;
+    }
+  | { readonly master: true; readonly property: string }
+  | { readonly bus: string; readonly property: string };
 
 /** What an operation changed, so a caller can show and select it. */
 export interface EditReport {

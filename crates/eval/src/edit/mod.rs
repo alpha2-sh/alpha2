@@ -1,6 +1,9 @@
 //! Pure project edit operations: `remove_ranges`, `split_at`, and `bake`.
 
 mod bake;
+mod bake_slot;
+#[cfg(test)]
+mod bake_target_tests;
 #[cfg(test)]
 mod bake_tests;
 #[cfg(test)]
@@ -25,7 +28,7 @@ pub use json::{EditFailure, EditedJson, apply_json};
 pub use request::{
     BakeTarget, Created, CuesRemoved, DataRef, EditError, EditReport, EditRequest, Moved,
     RangeList, Ranges, RawRange, Ripple, SkipReason, Skipped, Target, TimeList, Times,
-    TransitionRemoved,
+    TransitionRef, True,
 };
 
 use crate::curves;
@@ -742,7 +745,7 @@ fn retarget_transitions(
     shifted: &HashSet<usize>,
     cut: &HashSet<&ClipId>,
     renamed: &Parts,
-    dropped: &mut Vec<TransitionRemoved>,
+    dropped: &mut Vec<TransitionRef>,
 ) -> Vec<Vec<TimeRange>> {
     let mut spans = Vec::with_capacity(edited.timeline.tracks.len());
     for (position, track) in edited.timeline.tracks.iter_mut().enumerate() {
@@ -751,7 +754,7 @@ fn retarget_transitions(
         let mut old = Vec::with_capacity(before.len());
         for transition in before {
             let range = transition.timeline_range;
-            let removed = || TransitionRemoved {
+            let removed = || TransitionRef {
                 track: original.timeline.tracks[position].id.clone(),
                 from: transition.from_clip.clone(),
                 to: transition.to_clip.clone(),
