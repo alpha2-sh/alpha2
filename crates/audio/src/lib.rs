@@ -55,6 +55,21 @@ pub use waveform::{
     MAX_WAVEFORM_LEVELS, Waveform, WaveformBucket, WaveformError, WaveformLevel, WaveformSummary,
 };
 
+/// The largest magnitude of a source sample that counts as sound, 60 dB over full scale. Float
+/// recordings keep some 10 to 20 dB over it.
+pub const MAX_SOURCE_SAMPLE: f32 = 1_000.0;
+
+/// `sample`, or silence when it is not finite or its magnitude is over [`MAX_SOURCE_SAMPLE`]: a
+/// damaged sample, which would otherwise duck the mix and set its loudness.
+#[must_use]
+pub fn sound_sample(sample: f32) -> f32 {
+    if sample.abs() <= MAX_SOURCE_SAMPLE {
+        sample
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod control_tests;
 #[cfg(test)]
