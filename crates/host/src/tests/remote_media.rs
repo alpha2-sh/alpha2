@@ -4,6 +4,14 @@ use crate::media_policy::{MediaOrigins, MediaPolicy, PrivateAddresses};
 
 const SECRET: &str = "signature=secret";
 
+fn asked_bytes(request: &TestRequest) -> Option<std::ops::RangeInclusive<usize>> {
+    let (first, last) = request
+        .header("range")?
+        .strip_prefix("bytes=")?
+        .split_once('-')?;
+    Some(first.parse().ok()?..=last.parse().ok()?)
+}
+
 /// Serves `bytes` by range under its tag, trusted by the media transports made after it.
 fn serving(bytes: Vec<u8>) -> (HttpsServer, Arc<Mutex<String>>) {
     let etag = Arc::new(Mutex::new("\"v1\"".to_owned()));
@@ -551,4 +559,239 @@ fn shared_transport_refuses_301_to_disallowed_origin_on_repeated_reads() {
         );
         assert_eq!(elsewhere.connections(), 0);
     }
+}
+
+fn read_whole(server: &HttpsServer, path: &str) -> (u64, usize, usize) {
+    let policy = MediaPolicy {
+        origins: MediaOrigins::List(vec![
+            crate::origin::Origin::of_url(&server.origin()).expect("origin"),
+        ]),
+        private_addresses: PrivateAddresses::Allow,
+    };
+    let cancel = crate::termination::export_cancel();
+    let session = alpha2_host_media::remote::RemoteSession::new(
+        Arc::new(crate::media_fetch::MediaTransport::new(policy)),
+        (*cancel).clone(),
+        alpha2_host_media::remote::DEFAULT_CACHE_BYTES,
+    );
+    let object = session.open(&server.url(path)).expect("the object opens");
+    let mut reader = object.reader();
+    let (mut total, mut chunk) = (0, vec![0; 64 * 1024]);
+    loop {
+        match std::io::Read::read(&mut reader, &mut chunk).expect("a read") {
+            0 => break,
+            read => total += read as u64,
+        }
+    }
+    (total, server.requests().len(), server.connections())
+}
+
+fn assert_connections_are_shared((total, requests, connections): (u64, usize, usize)) {
+    assert_eq!(total, 64 << 20);
+    assert!(requests > 8, "{requests} requests");
+    assert!(
+        connections <= 4,
+        "{requests} requests opened {connections} connections"
+    );
+}
+
+#[test]
+fn the_ranges_of_one_source_share_connections() {
+    let (server, _) = serving(vec![7; 64 << 20]);
+    assert_connections_are_shared(read_whole(&server, "/take.mp4"));
+}
+
+fn read_whole_redirected(body: &'static [u8]) -> (u64, usize, usize) {
+    let etag = Arc::new(Mutex::new("\"v1\"".to_owned()));
+    let answer = ranges(Arc::new(vec![7; 64 << 20]), etag);
+    let server = HttpsServer::start(move |request: &TestRequest| {
+        if request.path == "/take.mp4" {
+            TestResponse {
+                body: body.to_vec(),
+                ..TestResponse::status(302).header("Location", "/stored.mp4")
+            }
+        } else {
+            answer(request)
+        }
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    read_whole(&server, "/take.mp4")
+}
+
+#[test]
+fn ranges_behind_an_empty_redirect_share_connections() {
+    assert_connections_are_shared(read_whole_redirected(b""));
+}
+
+#[test]
+fn ranges_behind_a_redirect_with_a_page_share_connections() {
+    assert_connections_are_shared(read_whole_redirected(b"<html><body>Moved</body></html>"));
+}
+
+#[test]
+fn a_copy_of_a_url_answers_with_the_servers_refusal_as_a_render_does() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("remote-copy");
+    let end = 3 * alpha2_time::TICKS_PER_SECOND;
+    let project = |source: Value| {
+        json!({
+            "schema_version": 1, "id": "copy", "name": "Copy",
+            "settings": {"width": 1280, "height": 720, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [source],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                "id": "clip", "source_id": "source",
+                "timeline_range": {"start": 0, "end": end},
+                "source_range": {"start": 0, "end": end}
+            }]}]}
+        })
+    };
+    let export = |project: &Value, asset: &str, strategy: &str, output: &str| {
+        let request = json!({
+            "protocolVersion": 2, "operation": "export", "requestId": "remote-copy",
+            "project": project,
+            "assets": {"source": asset},
+            "startTicks": 0, "endTicks": end,
+            "frameRate": {"num": 30, "den": 1},
+            "includeAudio": false,
+            "videoCodec": "h264", "videoQuality": "very-high",
+            "strategy": strategy,
+            "memory": {"remoteCacheBytes": 4 << 20},
+            "output": directory.join(output)
+        });
+        create_gpu_test_host(VideoDecodePolicy::Software)
+            .expect("host")
+            .handle(parse_request(&request.to_string())?, &mut |_| Ok(()))
+    };
+
+    let mut grain =
+        project(json!({"id": "source", "locator": "fixture://picture", "kind": "image"}));
+    grain["compositions"] = json!([{"id": "grain", "output": "grain", "nodes": [
+        {"id": "clip", "op": {"type": "clip"}},
+        {"id": "grain", "op": {"type": "effect", "input": "clip", "effect": {
+            "id": "alpha2.effect.film-grain", "version": 1,
+            "params": {"amount": {"mode": "constant", "value": {"type": "float", "value": 1.0}}}}}}]}]);
+    grain["timeline"]["tracks"][0]["clips"][0]["composition"] = json!({"id": "grain"});
+    let picture = corpus("cross_topology_parity.png");
+    export(&grain, &picture.to_string_lossy(), "render", "source.mp4").expect("the source");
+    let bytes = std::fs::read(directory.join("source.mp4")).expect("the source");
+    assert!(
+        bytes.len() > 10 << 20,
+        "{} bytes fit in the read cache",
+        bytes.len()
+    );
+
+    let asked = Arc::new(AtomicUsize::new(0));
+    let refused_from = Arc::new(AtomicUsize::new(usize::MAX));
+    let serve = ranges(Arc::new(bytes), Arc::new(Mutex::new("\"v1\"".to_owned())));
+    let server = HttpsServer::start({
+        let (asked, refused_from) = (Arc::clone(&asked), Arc::clone(&refused_from));
+        move |request: &TestRequest| {
+            if asked.fetch_add(1, Ordering::AcqRel) >= refused_from.load(Ordering::Acquire) {
+                TestResponse::status(403)
+            } else {
+                serve(request)
+            }
+        }
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let url = server.url("/source.mp4");
+    let video = project(json!({"id": "source", "locator": "fixture://video", "kind": "video"}));
+
+    let copied = export(&video, &url, "require-copy", "copied.mp4").expect("the URL is copied");
+    assert_eq!(copied["strategy"], "copy", "{copied}");
+    let copy_starts = server
+        .requests()
+        .iter()
+        .rposition(|request| {
+            request
+                .header("range")
+                .is_some_and(|range| range.starts_with("bytes=0-"))
+        })
+        .expect("the copy opens the file again");
+    let answers = [
+        ("render", copy_starts - 2),
+        ("require-copy", copy_starts - 2),
+        ("prefer-copy", copy_starts - 2),
+        ("require-copy", copy_starts + 2),
+    ]
+    .map(|(strategy, from)| {
+        asked.store(0, Ordering::Release);
+        refused_from.store(from, Ordering::Release);
+        let error = export(&video, &url, strategy, "refused.mp4").expect_err("a refused read");
+        (strategy, from, error)
+    });
+    std::fs::remove_dir_all(&directory).ok();
+    for (strategy, from, error) in answers {
+        let answer = format!("{strategy}, 403 from request {from}: {error:?}");
+        assert_eq!(error.code, "MEDIA_REJECTED", "{answer}");
+        let failure = error.failure.as_ref().expect("a failure report");
+        assert_eq!(failure["phase"], "decode", "{answer}");
+    }
+}
+
+#[test]
+fn a_mixed_copy_whose_sound_cannot_be_read_fails_in_the_decode_phase() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("remote-mixed-copy");
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let sounding = 100 * 48_000 * 4;
+    let serve = ranges(
+        Arc::new(wav(200)),
+        Arc::new(Mutex::new("\"v1\"".to_owned())),
+    );
+    let server = HttpsServer::start(move |request: &TestRequest| {
+        if asked_bytes(request).is_some_and(|asked| asked.contains(&(sounding + 1_000))) {
+            TestResponse::status(403)
+        } else {
+            serve(request)
+        }
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let request = json!({
+        "protocolVersion": 2, "operation": "export", "requestId": "mixed-copy",
+        "project": {
+            "schema_version": 1, "id": "copy", "name": "Copy",
+            "settings": {"width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [
+                {"id": "video", "locator": "fixture://video", "kind": "video"},
+                {"id": "tone", "locator": "fixture://tone", "kind": "audio"}
+            ],
+            "timeline": {"tracks": [
+                {"id": "v", "name": "V", "kind": "video", "clips": [{
+                    "id": "clip", "source_id": "video",
+                    "timeline_range": {"start": 0, "end": 2 * second},
+                    "source_range": {"start": 0, "end": 2 * second}
+                }]},
+                {"id": "a", "name": "A", "kind": "audio", "clips": [{
+                    "id": "sound", "source_id": "tone",
+                    "timeline_range": {"start": 0, "end": 2 * second},
+                    "source_range": {"start": 100 * second, "end": 102 * second}
+                }]}
+            ]}
+        },
+        "assets": {"video": corpus("h264-bt709-copy.mp4"), "tone": server.url("/tone.wav")},
+        "startTicks": 0, "endTicks": 2 * second,
+        "frameRate": {"num": 30, "den": 1},
+        "videoCodec": "h264",
+        "strategy": "require-copy",
+        "output": directory.join("mixed.mp4")
+    });
+    let error = create_gpu_test_host(VideoDecodePolicy::Software)
+        .expect("host")
+        .handle(
+            parse_request(&request.to_string()).expect("a request"),
+            &mut |_| Ok(()),
+        )
+        .expect_err("the sound is refused");
+    std::fs::remove_dir_all(&directory).ok();
+    assert_eq!(error.code, "MEDIA_REJECTED", "{error:?}");
+    let failure = error.failure.as_ref().expect("a failure report");
+    assert_eq!(failure["phase"], "decode", "{failure}");
+    assert_eq!(
+        failure["diagnostics"]["videoPipeline"], "packet-copy",
+        "{failure}"
+    );
 }

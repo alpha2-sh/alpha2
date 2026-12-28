@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::error::HostPipelineError;
+use crate::failure::ExportPhase;
 use crate::heartbeat::{RequestSide, request_step};
 
 use alpha2_engine::{AudioRenderer, EngineProject};
@@ -85,7 +86,9 @@ pub fn window_error(error: AudioWindowError) -> HostPipelineError {
     match error {
         AudioWindowError::MissingInput(message) => HostPipelineError::missing_input(message),
         AudioWindowError::ResourceLimit(message) => crate::memory::resource_limit(message),
-        AudioWindowError::Decode(error) => HostPipelineError::from_error(error),
+        AudioWindowError::Decode(error) => {
+            HostPipelineError::from_error(error).with_phase(ExportPhase::Decode, None)
+        }
         AudioWindowError::Broken(message) => HostPipelineError::new(message),
     }
 }

@@ -13,6 +13,8 @@ use alpha2_media::{
 };
 use alpha2_time::MediaTime;
 
+use crate::remote::RemoteError;
+
 /// A still picture container, told apart by its signature.
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum StillFormat {
@@ -193,8 +195,9 @@ fn too_large(length: u64, max_bytes: u64) -> DecodeError {
 /// and at most 64 KiB of Exif metadata, without reading its samples.
 ///
 /// # Errors
-/// As [`probe_still`], and [`DecodeError::Unsupported`] for a file larger than
-/// [`MAX_STILL_FILE_BYTES`].
+/// As [`probe_still`], [`DecodeError::Unsupported`] for a file larger than
+/// [`MAX_STILL_FILE_BYTES`], and a remote reader's own failure as
+/// [`decode_error`](crate::remote::decode_error) reads it.
 pub fn probe_still_file<R: Read + Seek>(file: &mut R) -> Result<StillInfo, DecodeError> {
     let length = file
         .seek(SeekFrom::End(0))
@@ -231,7 +234,8 @@ pub fn probe_still_file<R: Read + Seek>(file: &mut R) -> Result<StillInfo, Decod
 }
 
 fn read_failed(error: &std::io::Error) -> DecodeError {
-    DecodeError::Adapter(format!("cannot read the file: {error}"))
+    crate::remote::decode_error(error)
+        .unwrap_or_else(|| DecodeError::Adapter(format!("cannot read the file: {error}")))
 }
 
 struct Walk<R> {
@@ -517,7 +521,12 @@ fn png_header<R: BufRead + Seek>(reader: R) -> Result<(u32, u32, u8), DecodeErro
 }
 
 fn png_error(error: &png::DecodingError) -> DecodeError {
-    DecodeError::Adapter(format!("PNG: {error}"))
+    match error {
+        png::DecodingError::IoError(error) if RemoteError::of(error).is_some() => {
+            read_failed(error)
+        }
+        error => DecodeError::Adapter(format!("PNG: {error}")),
+    }
 }
 
 fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), DecodeError> {
@@ -638,6 +647,9 @@ fn webp_error(error: image_webp::DecodingError) -> DecodeError {
     match error {
         image_webp::DecodingError::UnsupportedFeature(feature) => {
             DecodeError::Unsupported(format!("WebP: {feature}"))
+        }
+        image_webp::DecodingError::IoError(error) if RemoteError::of(&error).is_some() => {
+            read_failed(&error)
         }
         error => DecodeError::Adapter(format!("WebP: {error}")),
     }
