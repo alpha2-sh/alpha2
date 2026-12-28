@@ -17,6 +17,7 @@ use crate::metrics::{VideoPipeline, frames_per_second};
 use crate::protocol::{HostError, LoudnessRequest};
 use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, EngineProject, PassthroughAudio};
+use alpha2_host_media::LoudnessOutcome;
 use alpha2_media::{AudioBlock, CancelToken, SpeakerLayout, YuvEncoding};
 use alpha2_model::Project;
 use alpha2_native::{
@@ -236,7 +237,8 @@ impl ExportAudioFeed {
         cancel: CancelToken,
         audio_window_bytes: crate::memory::ByteBudget,
         decoding: Arc<crate::recovery::ExportDecoding>,
-    ) -> Result<(Self, Option<Value>, Duration), HostPipelineError> {
+        progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
+    ) -> Result<(Self, Option<LoudnessOutcome>, Duration), HostPipelineError> {
         let sample_rate = project.settings.sample_rate;
         let window = alpha2_engine::export_audio_window(range, sample_rate)
             .map_err(HostPipelineError::from_error)?;
@@ -251,12 +253,12 @@ impl ExportAudioFeed {
                     &snapshot,
                     project,
                     assets,
-                    start_sample,
-                    frames,
+                    window,
                     request,
                     &cancel,
                     audio_window_bytes,
                     &decoding,
+                    progress,
                 )
             })
             .transpose()?;
@@ -291,6 +293,15 @@ impl ExportAudioFeed {
         let absolute = self
             .start_sample
             .saturating_add(i64::try_from(self.produced).unwrap_or(i64::MAX));
+        if self.produced == 0 {
+            crate::audio::settle_mix(
+                &mut self.renderer,
+                &self.snapshot,
+                &mut self.sources,
+                absolute,
+                &self.cancel,
+            )?;
+        }
         let needs = self
             .renderer
             .audio_needs(&self.snapshot, absolute, count)
@@ -415,6 +426,7 @@ impl Host {
                     cancel.clone(),
                     self.memory.audio_window.byte_budget(),
                     self.failure.decoding(),
+                    progress,
                 )?;
                 loudness_report = report;
                 phases.loudness = loudness_time;
@@ -498,7 +510,7 @@ impl Host {
             &|stalled_for| copy_stall(phase.get(), stalled_for, limit),
         )?;
         let (report, renderer) = copied;
-        let loudness = crate::host::finish_loudness(loudness_report, renderer.as_ref());
+        let loudness = crate::host::finish_loudness(loudness_report.as_ref(), renderer.as_ref());
         Ok(self.copy_result(export, &report?, audio_strategy, loudness, &phases))
     }
 

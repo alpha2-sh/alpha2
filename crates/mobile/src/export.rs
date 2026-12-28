@@ -505,6 +505,10 @@ fn attempt(
                 &mut tap_sinks,
             ),
             &job.cancel,
+            |_| {
+                job.paused.wait_while_paused(&job.cancel, &job.held);
+                Ok(())
+            },
         )
         .map_err(|error| match error {
             alpha2_host_pipeline::ProjectAudioError::Sink(error) => encode(error),

@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use alpha2_audio::{ProcessCtx, TransportState};
 use alpha2_engine::{AudioRenderer, EngineProject, NodeLevels};
-use alpha2_media::{AudioBlock, CancelToken, DecodeError};
+use alpha2_media::{AudioBlock, CancelToken};
 
-use crate::project_audio::ProjectAudioSources;
+use crate::project_audio::{ProjectAudioError, ProjectAudioSources, settle_project_audio};
 use alpha2_host_media::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 
 mod run;
@@ -211,31 +211,20 @@ impl<S: ProjectAudioSources> Mixer<S> {
     }
 
     fn settle(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
-        let mut settling = self
-            .renderer
-            .begin_settling(at)
-            .map_err(|error| error.to_string())?;
-        while !settling.is_done() {
-            if cancel.is_cancelled() {
-                return Err(DecodeError::Cancelled.to_string());
-            }
-            let needs = self
-                .renderer
-                .settling_needs(&self.snapshot, &settling)
-                .map_err(|error| error.to_string())?;
-            self.sources
-                .prepare(&needs, cancel)
-                .map_err(|error| error.to_string())?;
-            self.renderer
-                .step_settling(
-                    &self.snapshot,
-                    &mut settling,
-                    &self.sources,
-                    TransportState::Playing,
-                )
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        settle_project_audio(
+            &mut self.renderer,
+            &self.snapshot,
+            &mut self.sources,
+            at,
+            cancel,
+            || Ok::<_, ProjectAudioError>(()),
+        )
+        .map(drop)
+        .map_err(|error| match error {
+            ProjectAudioError::Engine(error) => error.to_string(),
+            ProjectAudioError::Sources(error) => error.to_string(),
+            error => error.to_string(),
+        })
     }
 
     /// The mix of `frames` frames, at most 1,024, from project sample `at`.

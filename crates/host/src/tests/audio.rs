@@ -138,10 +138,7 @@ fn an_audio_window_is_refused_before_it_decodes_past_its_budget() {
     let error = crate::audio::window_error(error);
     assert_eq!(HostError::from(error.clone()).code, "RESOURCE_LIMIT");
     let held = sources
-        .sources
-        .values()
-        .flatten()
-        .filter_map(|state| state.window.as_ref())
+        .windows(&(source.clone(), None))
         .map(crate::audio::audio_block_bytes)
         .sum::<u64>();
     assert!(held <= budget, "{held} bytes held after: {error}");
@@ -272,9 +269,9 @@ fn windowed_audio_reading_backward_keeps_what_the_next_reads_want() {
     };
     let cancel = CancelToken::default();
     let window_start = |sources: &WindowedAudioSources| {
-        sources.sources[&(source.clone(), None)][0]
-            .window
-            .as_ref()
+        sources
+            .windows(&(source.clone(), None))
+            .next()
             .expect("a window")
             .start_sample
     };
@@ -326,7 +323,7 @@ fn windowed_audio_keeps_two_clips_of_one_source_apart() {
     sources
         .prepare(&[need(44_400, 45_600), need(0, 1_200)], &cancel)
         .expect("the join decodes two windows, not the range between them");
-    assert_eq!(sources.sources[&(source.clone(), None)].len(), 2);
+    assert_eq!(sources.windows(&(source.clone(), None)).count(), 2);
     assert!(sources.block(&source, None, 17760, 256).is_some());
     assert!(sources.block(&source, None, 0, 256).is_some());
     assert!(sources.retained_bytes <= sources.byte_budget.bytes);
@@ -334,7 +331,7 @@ fn windowed_audio_keeps_two_clips_of_one_source_apart() {
     sources
         .prepare(&[need(1_200, 2_400)], &cancel)
         .expect("second clip plays on");
-    assert_eq!(sources.sources[&(source.clone(), None)].len(), 1);
+    assert_eq!(sources.windows(&(source.clone(), None)).count(), 1);
     assert!(sources.block(&source, None, 480, 256).is_some());
 }
 
@@ -371,7 +368,7 @@ fn windowed_audio_answers_a_read_from_the_window_that_covers_it() {
     ] {
         sources.prepare(&needs, &cancel).expect("windows");
     }
-    assert_eq!(sources.sources[&(source.clone(), None)].len(), 2);
+    assert_eq!(sources.windows(&(source.clone(), None)).count(), 2);
     let span = sources
         .block(&source, None, 16_384, 8_194)
         .expect("a window holds the read's start");

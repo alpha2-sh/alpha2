@@ -209,16 +209,18 @@ export interface ExportProgress {
   /**
    * `frames` while encoding, `finalizing` while the output is flushed and closed. An export
    * without video reports `samples` instead of `frames`; an export with video and `stems` reports
-   * `samples` while the stems are mixed, then `frames` from 0. The export is complete only when
-   * `exportProject` resolves.
+   * `samples` while the stems are mixed, then `frames` from 0. An export with a `loudness` target
+   * reports `loudness` while it measures the mix, before the phases that write. The export is
+   * complete only when `exportProject` resolves.
    */
   readonly phase: ProgressPhase;
   /**
-   * Frames encoded so far (samples per channel written in a `samples` report), at most `total`;
-   * back to 0 only in a report with `restarted` or at the first `frames` report after `samples`.
+   * Frames encoded so far (samples per channel written in a `samples` report, or measured in a
+   * `loudness` report), at most `total`; back to 0 only in a report with `restarted` or where the
+   * phase changes.
    */
   readonly completed: number;
-  /** Frames in the export, or samples per channel in a `samples` report. */
+  /** Frames in the export, or samples per channel in a `samples` or `loudness` report. */
   readonly total: number;
   /**
    * The export started over: the host moved it to the readback path after the GPU-resident

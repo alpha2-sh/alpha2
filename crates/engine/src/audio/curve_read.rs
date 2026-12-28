@@ -3,7 +3,7 @@ use alpha2_eval::{ActiveAudioClip, Direction, PieceMotion, Stretch as Run, TimeC
 use alpha2_media::AudioBlockProvider;
 use alpha2_time::TICKS_PER_SECOND;
 
-use super::stretch_read::{CurveRun, stretched_request, stretches};
+use super::stretch_read::{CurveRun, stretched_requests, stretches};
 use super::{
     AudioRenderer, Fill, SourceMap, filtered_sample, sample_at_or_after, ticks_at, wrap_fade,
 };
@@ -179,11 +179,7 @@ pub(super) fn curve_requests(
             count,
             rate,
             |run, from, _, length| {
-                if let Some((from, to)) =
-                    stretched_request(stretch, clip, Some(&run), from, length, rate)
-                {
-                    request(from, to);
-                }
+                stretched_requests(stretch, clip, Some(&run), from, length, rate, &mut request);
             },
         );
         return;

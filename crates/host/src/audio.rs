@@ -4,11 +4,15 @@
 use std::collections::HashMap;
 
 use crate::error::HostPipelineError;
+use crate::heartbeat::{RequestSide, request_step};
 
+use alpha2_engine::{AudioRenderer, EngineProject};
 use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio};
 pub use alpha2_host_pipeline::audio_windows::{ByteBudget, audio_block_bytes};
 #[cfg(test)]
 pub use alpha2_host_pipeline::audio_windows::{append_audio_block, merge_sample_ranges};
+use alpha2_host_pipeline::{ProjectAudioError, SettledAudio};
+use alpha2_media::{CancelToken, EncodeError};
 use alpha2_model::Project;
 use alpha2_native::NativeAudioDecoder;
 
@@ -83,5 +87,54 @@ pub fn window_error(error: AudioWindowError) -> HostPipelineError {
         AudioWindowError::ResourceLimit(message) => crate::memory::resource_limit(message),
         AudioWindowError::Decode(error) => HostPipelineError::from_error(error),
         AudioWindowError::Broken(message) => HostPipelineError::new(message),
+    }
+}
+
+impl From<ProjectAudioError> for HostPipelineError {
+    fn from(error: ProjectAudioError) -> Self {
+        match error {
+            ProjectAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
+                Ok(error) => window_error(*error),
+                Err(error) => Self::new(error.to_string()),
+            },
+            ProjectAudioError::MissingSources(sources) => {
+                Self::missing_input(format!("the audio mix is missing sources: {sources:?}"))
+            }
+            ProjectAudioError::Engine(error) => Self::from_error(error),
+            ProjectAudioError::Sink(EncodeError::Cancelled) => {
+                Self::cancelled("the audio mix was cancelled")
+            }
+            ProjectAudioError::Sink(error) => Self::from_error(error),
+            other => Self::new(other.to_string()),
+        }
+    }
+}
+
+/// Replays the settling history before project sample `at`, as steps of this thread's request.
+///
+/// # Errors
+/// What decoding or mixing it met, a cancel, or a source without media.
+pub fn settle_mix(
+    renderer: &mut AudioRenderer,
+    snapshot: &EngineProject,
+    sources: &mut WindowedAudioSources,
+    at: i64,
+    cancel: &CancelToken,
+) -> Result<SettledAudio, HostPipelineError> {
+    let settled = alpha2_host_pipeline::settle_project_audio(
+        renderer,
+        snapshot,
+        sources,
+        at,
+        cancel,
+        || {
+            request_step(RequestSide::Input, "audio windows");
+            Ok::<_, HostPipelineError>(())
+        },
+    )?;
+    if settled.missing_sources.is_empty() {
+        Ok(settled)
+    } else {
+        Err(ProjectAudioError::MissingSources(settled.missing_sources).into())
     }
 }

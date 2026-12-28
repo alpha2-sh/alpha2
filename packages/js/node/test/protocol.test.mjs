@@ -824,6 +824,7 @@ test("an export without video sends includeVideo, its PCM codec and its stems wi
 import { respond, send, serve } from ${IO};
 serve((request) => {
   writeFileSync(${JSON.stringify(recorded)}, JSON.stringify(request));
+  send({ type: "progress", requestId: request.requestId, phase: "loudness", completed: 24000, total: 48000 });
   send({ type: "progress", requestId: request.requestId, phase: "samples", completed: 24000, total: 48000 });
   respond(request, { ok: true, result: { output: request.output, frames: 0, videoPipeline: null, audioFrames: 48000, stems: [] }, hostState: "draining" });
 });
@@ -866,6 +867,7 @@ serve((request) => {
     },
   ]);
   assert.deepEqual(progress, [
+    { phase: "loudness", completed: 24_000, total: 48_000 },
     { phase: "samples", completed: 24_000, total: 48_000 },
   ]);
   assert.equal(result.videoPipeline, null);
@@ -2297,7 +2299,7 @@ test("a memory budget is checked before a host starts, and sent as given", async
   );
 });
 
-test("progress phases other than frames, samples and finalizing are refused", () => {
+test("progress phases outside the protocol are refused", () => {
   assert.throws(() =>
     parseHostMessage(
       JSON.stringify({

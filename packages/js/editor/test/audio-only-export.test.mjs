@@ -420,8 +420,16 @@ test(
       "setOutputLoudnessMetering true",
       ...metered,
       "setOutputLoudnessMetering false",
+      "setNormalizationGainDb 0",
       "endExport",
     ]);
+    const measuring = log.progress.filter(({ phase }) => phase === "measuring");
+    assert.deepEqual(log.progress.slice(0, measuring.length), measuring);
+    assert.deepEqual(
+      measuring.map(({ samples }) => samples),
+      [4_096, 8_192, FRAMES],
+    );
+    assert.ok(measuring.every(({ sampleCount }) => sampleCount === FRAMES));
     const summary = (integratedLufs) => ({
       integratedLufs,
       loudnessRangeLu: 1,

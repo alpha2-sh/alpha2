@@ -400,6 +400,7 @@ impl Host {
         #[cfg(target_os = "windows")]
         let progress = &mut |reported: crate::protocol::Progress| {
             if let Some(shared) = &self.shared_d3d12
+                && reported.phase != crate::protocol::ProgressPhase::Loudness
                 && reported.completed > 0
             {
                 crate::d3d12va_probe::session_encoded(shared, capability.codec);
@@ -529,12 +530,15 @@ impl Host {
                     snapshot,
                     project,
                     assets,
-                    audio_start_sample,
-                    audio_frames,
+                    alpha2_engine::ExportAudioWindow {
+                        start_sample: audio_start_sample,
+                        frames: audio_frames,
+                    },
                     request,
                     &cancel,
                     self.memory.audio_window.byte_budget(),
                     &self.failure.decoding(),
+                    progress,
                 )
                 .map_err(GpuEncodeOutcome::failed)?,
             ),
@@ -581,6 +585,13 @@ impl Host {
                     })?;
                     let absolute = audio_start_sample
                         .saturating_add(i64::try_from(audio_produced).unwrap_or(i64::MAX));
+                    if audio_produced == 0 {
+                        let settled = crate::audio::settle_mix(
+                            renderer, snapshot, sources, absolute, &cancel,
+                        )?;
+                        metrics.audio_decode += settled.decode;
+                        metrics.audio_mix += settled.mix;
+                    }
                     let needs = renderer
                         .audio_needs(snapshot, absolute, count)
                         .map_err(HostPipelineError::from_error)?;
@@ -1001,7 +1012,8 @@ impl Host {
         result["yuvTranscodeIneligible"] = json!(transcode.as_ref().err());
         result["effectiveRange"] = effective_range_json(effective_range);
         result["color"] = self.color_pipeline_json(project.settings.color);
-        result["loudness"] = crate::host::finish_loudness(loudness_report, audio_renderer.as_ref());
+        result["loudness"] =
+            crate::host::finish_loudness(loudness_report.as_ref(), audio_renderer.as_ref());
         result["videoRateControl"] = video_rate.to_json(&gpu_selection);
         result["videoDecodeMode"] = json!(self.decode_policy.as_str());
         result["videoDecodeBackend"] = json!(alpha2_native::hardware_decode_backend());

@@ -5684,3 +5684,85 @@ fn the_phone_footage_is_online_with_a_size_a_rate_and_a_duration() {
         "{result}"
     );
 }
+
+fn sound_project(seconds: i64, clips: i64) -> String {
+    use serde_json::json;
+
+    const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
+    let range = |start: i64, end: i64| json!({"start": start, "end": end});
+    let sounding = (0..clips)
+        .map(|clip| {
+            let start = seconds * SECOND * clip / clips;
+            let end = seconds * SECOND * (clip + 1) / clips;
+            let skipped = clip * SECOND / 4;
+            json!({"id": format!("clip-{clip}"), "source_id": "sound",
+                "timeline_range": range(start, end),
+                "source_range": range(start + skipped, end + skipped)})
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "schema_version": 1, "id": "cuts", "name": "Cuts",
+        "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48_000},
+        "sources": [{"id": "sound", "locator": "fixture://sound", "kind": "audio"}],
+        "timeline": {"tracks": [
+            {"id": "track", "name": "Sound", "kind": "audio", "clips": sounding}]}
+    })
+    .to_string()
+}
+
+fn sound_export_time(
+    project: String,
+    sound: &std::path::Path,
+    output: &std::path::Path,
+) -> std::time::Duration {
+    let started = std::time::Instant::now();
+    let handle = Alpha2::new(EngineConfig::default())
+        .export(
+            ExportRequest {
+                project_json: project,
+                assets: HashMap::from([("sound".to_owned(), sound.to_string_lossy().into_owned())]),
+                output_path: output.to_string_lossy().into_owned(),
+                overwrite: true,
+                include_audio: true,
+                include_video: Some(false),
+                ..ExportRequest::default()
+            },
+            Arc::new(Quiet),
+        )
+        .expect("export starts");
+    pollster::block_on(handle.outcome()).expect("export");
+    started.elapsed()
+}
+
+#[test]
+fn a_cut_mixes_within_the_ring() {
+    const CUTS: i64 = 19;
+    let ring = std::time::Duration::from_millis(171);
+    let temp = |name: &str| std::env::temp_dir().join(name);
+    let (wav, sound, output) = (
+        temp("alpha2-cuts.wav"),
+        temp("alpha2-cuts.m4a"),
+        temp("alpha2-cuts-mix.m4a"),
+    );
+    write_pcm(&wav, 48_000, 24 * 48_000, |index| {
+        let mixed = index.wrapping_mul(0x9e37_79b9) ^ (index >> 7).wrapping_mul(0x85eb_ca6b);
+        i16::try_from((mixed >> 13) % 401).expect("small") - 200
+    });
+    sound_export_time(sound_project(24, 1), &wav, &sound);
+    let fastest = |clips: i64| {
+        (0..4)
+            .map(|_| sound_export_time(sound_project(10, clips), &sound, &output))
+            .min()
+            .expect("a run")
+    };
+    let (whole, cut) = (fastest(1), fastest(CUTS + 1));
+    let each = cut.saturating_sub(whole) / u32::try_from(CUTS).expect("small");
+    measured(&format!(
+        "10 s of sound take {whole:.1?} in one clip and {cut:.1?} with {CUTS} cuts: {each:.1?} a cut"
+    ));
+    for path in [wav, sound, output] {
+        let _ = std::fs::remove_file(path);
+    }
+    assert!(each < ring, "{each:?} a cut");
+}

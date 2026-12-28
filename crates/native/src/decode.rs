@@ -1155,15 +1155,19 @@ pub(crate) fn normalize_audio_frame_layout(
         return Ok(());
     }
     if channels == stream.nb_channels {
-        let mut owned = AVChannelLayout::from_nb_channels(1);
-        owned.copy(stream);
-        frame.set_ch_layout(owned.into_inner());
-        return Ok(());
+        return replace_layout(frame, stream);
     }
     let count = usize::try_from(channels).map_err(|_| DecodeError::OutOfRange)?;
     let speakers = SpeakerLayout::default_for(count).ok_or_else(|| unsupported_channels(count))?;
-    frame.set_ch_layout(ffmpeg_layout(&speakers)?.into_inner());
-    Ok(())
+    replace_layout(frame, &ffmpeg_layout(&speakers)?)
+}
+
+fn replace_layout(frame: &mut AVFrame, layout: &AVChannelLayout) -> Result<(), DecodeError> {
+    alpha2_ffmpeg_bridge::set_frame_layout(frame, layout).map_err(|error| {
+        DecodeError::Adapter(format!(
+            "could not lay out a decoded audio frame: {error:?}"
+        ))
+    })
 }
 
 pub(crate) fn audio_output_frame(sample_rate: i32, layout: &AVChannelLayout) -> AVFrame {

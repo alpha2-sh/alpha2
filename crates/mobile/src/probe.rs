@@ -1,9 +1,10 @@
 //! Media facts of files, read from their containers and parameter sets on a library thread.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
-use alpha2_host_media::probe::{ProbeError, probe_file};
+use alpha2_host_media::probe::{MediaProbe, ProbeError, probe_file};
 use alpha2_media::CancelToken;
 use serde_json::{Value, json};
 
@@ -55,7 +56,7 @@ impl Alpha2 {
     /// decoder. The outcome is `{"files": [...]}` in the request's order: per file `path`,
     /// `fingerprint` (the evidence a project records), `kind` (`video`, `audio` or `image`),
     /// `hasAudio`, `tracks` and `audioStreams`, or `path` and `error` (`kind`: `missing`,
-    /// `unreadable` or `unsupported`, and `reason`).
+    /// `unreadable`, `unsupported`, or `internal` when reading the file panicked, and `reason`).
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for a request without paths. Later failures are
@@ -79,21 +80,39 @@ pub(crate) fn probe_files(
     request: &ProbeRequest,
     cancel: &CancelToken,
 ) -> Result<String, Alpha2Error> {
-    let mut files = Vec::with_capacity(request.paths.len());
-    for path in &request.paths {
+    probe_each(&request.paths, cancel, |path| {
+        probe_file(path, request.hash, cancel)
+    })
+}
+
+fn probe_each(
+    paths: &[String],
+    cancel: &CancelToken,
+    probe: impl Fn(&Path) -> Result<MediaProbe, ProbeError>,
+) -> Result<String, Alpha2Error> {
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
         if cancel.is_cancelled() {
             return Err(Alpha2Error::Aborted);
         }
-        let file = match probe_file(Path::new(path), request.hash, cancel) {
-            Ok(probe) => {
+        let probed = catch_unwind(AssertUnwindSafe(|| probe(Path::new(path))));
+        let file = match probed {
+            Ok(Ok(probe)) => {
                 let mut file = serde_json::to_value(&probe).map_err(internal)?;
                 if let Value::Object(fields) = &mut file {
                     fields.insert("path".into(), json!(path));
                 }
                 file
             }
-            Err(ProbeError::Cancelled) => return Err(Alpha2Error::Aborted),
-            Err(error) => json!({"path": path, "error": error_json(&error)}),
+            Ok(Err(ProbeError::Cancelled)) => return Err(Alpha2Error::Aborted),
+            Ok(Err(error)) => json!({"path": path, "error": error_json(&error)}),
+            Err(payload) => json!({"path": path, "error": {
+                "kind": "internal",
+                "reason": format!(
+                    "reading the file panicked: {}",
+                    alpha2_host_media::panic_text(&*payload)
+                ),
+            }}),
         };
         files.push(file);
     }

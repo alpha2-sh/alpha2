@@ -14,6 +14,7 @@ mod threads;
 pub mod timeline_audio;
 
 pub use project_audio::{
-    ProjectAudioError, ProjectAudioRequest, ProjectAudioSources, render_project_audio,
-    render_project_audio_normalized, render_project_audio_with_taps,
+    ProjectAudioError, ProjectAudioRequest, ProjectAudioSources, SettledAudio, measure_loudness,
+    render_project_audio, render_project_audio_normalized, render_project_audio_with_taps,
+    settle_project_audio,
 };

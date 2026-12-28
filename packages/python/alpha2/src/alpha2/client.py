@@ -257,12 +257,13 @@ _MEMORY_FIELDS = {
 class ExportProgress:
     """One progress report of an export."""
 
-    phase: Literal["frames", "samples", "finalizing"]
-    """``frames`` while encoding (``samples`` for an export without video), ``finalizing`` while
-    the output is flushed. The export is complete only when the call returns."""
+    phase: Literal["frames", "samples", "loudness", "finalizing"]
+    """``frames`` while encoding (``samples`` for an export without video), ``loudness`` while an
+    export with a loudness target measures its mix, ``finalizing`` while the output is flushed.
+    The export is complete only when the call returns."""
     completed: int
-    """Frames encoded so far (samples per channel written, without video), at most ``total``;
-    back to 0 only in a report marked ``restarted``."""
+    """Frames encoded so far (samples per channel written, without video, or measured), at most
+    ``total``; back to 0 only in a report marked ``restarted`` or where the phase changes."""
     total: int
     """Frames in the export, or samples per channel without video."""
     restarted: bool = False
