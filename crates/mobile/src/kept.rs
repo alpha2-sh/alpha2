@@ -86,10 +86,11 @@ impl KeptRenderer {
         self.log.device_lost() || self.drawing.gpu_lost()
     }
 
-    #[cfg(target_vendor = "apple")]
-    fn end_job(&mut self) {
-        if let Drawing::Gpu(_, Some(frames)) = &mut self.drawing {
-            frames.release_imports();
+    fn end_job(&self) {
+        if let Drawing::Gpu(renderer, Some(frames)) = &self.drawing
+            && renderer.reclaim_external_leases().is_ok()
+        {
+            frames.import.collect();
         }
     }
 }
@@ -246,11 +247,9 @@ impl Drop for Lease<'_> {
     fn drop(&mut self) {
         self.drop_lost();
         let renderer = self.renderer.take();
-        #[cfg(target_vendor = "apple")]
-        let renderer = renderer.map(|mut renderer| {
+        if let Some(renderer) = &renderer {
             renderer.end_job();
-            renderer
-        });
+        }
         let dropped = {
             let mut slot = self.kept.lock();
             let discard = std::mem::take(&mut slot.discard);

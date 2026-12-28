@@ -45,6 +45,7 @@ pub(crate) const PRESENT_REFUSED: &str = "the GPU cannot present to this window"
 
 /// How often a preview held in the background with a frame to draw checks for the app's return.
 const PAUSED_POLL: Duration = Duration::from_millis(50);
+const IDLE_SETTLE: Duration = Duration::from_millis(200);
 
 // Below Android's 5 s main-thread ANR limit during SurfaceHolder.surfaceDestroyed.
 const DETACH_WAIT: Duration = Duration::from_secs(4);
@@ -1146,18 +1147,20 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         } else {
-            // Idle until a command: decoder surfaces whose frames are done go back now.
-            if let Some(frames) = state
-                .output
-                .as_ref()
-                .and_then(|output| output.frames.as_ref())
-            {
-                frames.import.collect();
+            // Idle until a command: decoder surfaces whose frames are done go back now, and those
+            // of the last frames once no command follows.
+            state.collect_surfaces();
+            match commands.recv_timeout(IDLE_SETTLE) {
+                Ok(command) => Some(command),
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {
+                    state.release_finished_surfaces();
+                    let Ok(command) = commands.recv() else {
+                        return;
+                    };
+                    Some(command)
+                }
             }
-            let Ok(command) = commands.recv() else {
-                return;
-            };
-            Some(command)
         };
         if let Some(command) = command {
             if !apply_queued(command, commands, &mut state, session, shared) {
@@ -1738,6 +1741,25 @@ impl State {
                 .fetch_add(frame.abs_diff(last) - 1, Ordering::AcqRel);
         }
         self.played_frame = Some(frame);
+    }
+
+    fn collect_surfaces(&self) {
+        if let Some(frames) = self
+            .output
+            .as_ref()
+            .and_then(|output| output.frames.as_ref())
+        {
+            frames.import.collect();
+        }
+    }
+
+    fn release_finished_surfaces(&self) {
+        if let Some(output) = &self.output
+            && output.frames.is_some()
+            && output.renderer.reclaim_external_leases().is_ok()
+        {
+            self.collect_surfaces();
+        }
     }
 
     fn pause_at(&mut self, time: MediaTime, shared: &Shared) {

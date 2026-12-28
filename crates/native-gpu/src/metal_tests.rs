@@ -66,6 +66,11 @@ unsafe extern "C" {
     fn CVBufferSetAttachment(buffer: CVPixelBufferRef, key: CFTypeRef, value: CFTypeRef, mode: u32);
 }
 
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceLookup(id: u32) -> CFTypeRef;
+}
+
 /// The renderer's `Metal` device as the host shares it, or `None` (a recorded skip).
 fn shared_context() -> Option<SharedMetalContext> {
     shared_context_without(wgpu::Features::empty())
@@ -899,4 +904,56 @@ impl crate::conformance::Backend for Conformance {
 #[test]
 fn the_metal_import_keeps_the_interop_contract() {
     crate::conformance::check::<Conformance>();
+}
+
+fn surface_id(buffer: &PixelBuffer) -> u32 {
+    // SAFETY: a live buffer.
+    unsafe { pixel_buffer_surface_id(buffer.0) }.expect("an IOSurface")
+}
+
+fn living(ids: &[u32]) -> usize {
+    ids.iter()
+        .filter(|id| {
+            // SAFETY: a lookup by number, whose +1 result is released before returning.
+            unsafe {
+                let surface = IOSurfaceLookup(**id);
+                if surface.is_null() {
+                    return false;
+                }
+                CFRelease(surface);
+            }
+            true
+        })
+        .count()
+}
+
+#[test]
+fn imported_surfaces_go_with_their_frames() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let buffer = || pixel_buffer(3_840, 2_160, NV12_VIDEO, true);
+    let held = buffer();
+    let held_id = surface_id(&held);
+    let held = import(&context, held).expect("imports");
+    let never_imported = (0..8).map(|_| surface_id(&buffer())).collect::<Vec<_>>();
+    assert_eq!(living(&never_imported), 0);
+    let imported = (0..8)
+        .map(|_| {
+            let buffer = buffer();
+            let id = surface_id(&buffer);
+            drop(import(&context, buffer).expect("imports"));
+            id
+        })
+        .collect::<Vec<_>>();
+    context
+        .gpu
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    context.flush_imports();
+    assert_eq!(living(&imported), 0);
+    assert_eq!(living(&[held_id]), 1, "a held import keeps its surface");
+    drop(held);
+    context.flush_imports();
+    assert_eq!(living(&[held_id]), 0);
 }

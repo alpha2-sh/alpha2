@@ -206,6 +206,7 @@ impl Drop for Host {
         if before == 1 {
             self.device.renderer.clear_result_cache();
             self.device.renderer.release_idle_memory();
+            self.release_idle_decode_copies();
         }
     }
 }
@@ -445,16 +446,24 @@ impl Host {
             .expect("a GPU-only path runs only on a host that draws with a GPU")
     }
 
-    /// Also frees D3D12VA's idle copy targets, which a resident host would otherwise keep at the
-    /// last export's frame sizes, and returns their bytes.
+    /// Frees what decoding on the GPU leaves behind: D3D12VA's idle copy targets, which a resident
+    /// host would otherwise keep at the last export's frame sizes, and the surfaces in the Metal
+    /// texture cache. Returns the bytes of the copy targets; the cache does not say its own.
     #[cfg_attr(
-        not(all(target_os = "windows", feature = "hwdecode")),
+        not(any(
+            all(target_os = "windows", feature = "hwdecode"),
+            all(target_os = "macos", feature = "hwdevice")
+        )),
         allow(clippy::unused_self)
     )]
     pub(super) fn release_idle_decode_copies(&self) -> u64 {
         #[cfg(all(target_os = "windows", feature = "hwdecode"))]
         if let Some(d3d12) = &self.shared_d3d12 {
             return d3d12.release_idle_copies();
+        }
+        #[cfg(all(target_os = "macos", feature = "hwdevice"))]
+        if let Some(metal) = &self.shared_metal {
+            metal.flush_imports();
         }
         0
     }

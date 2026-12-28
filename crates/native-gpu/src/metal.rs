@@ -73,6 +73,7 @@ fn four_cc_text(format: u32) -> String {
 unsafe extern "C" {
     fn alpha2_native_gpu_iosurface_id(pixel_buffer: *mut c_void) -> u32;
     fn alpha2_native_gpu_metal_cache_create(device: *mut c_void, output: *mut *mut c_void) -> i32;
+    fn alpha2_native_gpu_metal_cache_flush(cache: *mut c_void);
     fn alpha2_native_gpu_metal_cache_destroy(cache: *mut c_void);
     fn alpha2_native_gpu_metal_frame_info(
         pixel_buffer: *mut c_void,
@@ -457,6 +458,13 @@ impl SharedMetalContext {
             .device()
             .features()
             .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+    }
+
+    /// Frees the decoder surfaces of dropped imports. The texture cache keeps them until its next
+    /// import otherwise, so work that stops importing calls this; an import still held is kept.
+    pub fn flush_imports(&self) {
+        // SAFETY: `raw` is the live cache.
+        unsafe { alpha2_native_gpu_metal_cache_flush(self.cache.raw.as_ptr()) };
     }
 
     /// Raw-device cache identity.

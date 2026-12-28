@@ -10,18 +10,29 @@
 #include "alpha2_native_gpu_status.h"
 
 /*
- * Creates a CoreVideo Metal texture cache on `device`. Returns 0, -1 for a null argument or a
- * failure without a status, or the failing CVReturn.
+ * Creates a CoreVideo Metal texture cache on `device` whose entries age at once, so a flush drops
+ * every texture no import holds; the default age keeps those of the last second. Returns 0, -1 for
+ * a null argument or a failure without a status, or the failing CVReturn.
  */
 int32_t alpha2_native_gpu_metal_cache_create(void *device, void **output) {
     @autoreleasepool {
         if (device == NULL || output == NULL) return -1;
         CVMetalTextureCacheRef cache = NULL;
-        CVReturn result = CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL,
-            (__bridge id<MTLDevice>)device, NULL, &cache);
+        NSDictionary *attributes =
+            @{(__bridge NSString *)kCVMetalTextureCacheMaximumTextureAgeKey : @0.0};
+        CVReturn result = CVMetalTextureCacheCreate(kCFAllocatorDefault,
+            (__bridge CFDictionaryRef)attributes, (__bridge id<MTLDevice>)device, NULL, &cache);
         if (result != kCVReturnSuccess || cache == NULL) return result == 0 ? -1 : result;
         *output = cache;
         return 0;
+    }
+}
+
+/* Drops the cache's textures, and with them the surfaces, that no import holds. */
+void alpha2_native_gpu_metal_cache_flush(void *cache) {
+    @autoreleasepool {
+        if (cache == NULL) return;
+        CVMetalTextureCacheFlush((CVMetalTextureCacheRef)cache, 0);
     }
 }
 
