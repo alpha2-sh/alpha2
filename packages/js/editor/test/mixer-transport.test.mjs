@@ -94,6 +94,47 @@ test("an output suspended under playback stops the mixer and is reported once", 
   await mixer.close();
 });
 
+for (const state of ["suspended", "interrupted"])
+  test(`a start over an output that is ${state} asks it to run and waits for it`, async () => {
+    const mixer = new EngineAudioMixer({}, { enabled: true });
+    const engine = {
+      resetAudio() {},
+      setAudioContinuity() {},
+      renderAudio: (start, frames) => new Float32Array(2 * frames),
+      audioChannels: () => 2,
+      audioMissingSources: () => "[]",
+    };
+    await mixer.attach(
+      engine,
+      { settings: { sample_rate: 48_000 } },
+      { supply: async () => {} },
+    );
+    await mixer.start(0);
+    assert.notEqual(mixer.tick, null, "playing");
+    mixer.stop();
+    const context = mixer.context;
+    let resumes = 0;
+    context.resume = () => {
+      resumes += 1;
+      return new Promise(() => {});
+    };
+    context.state = state;
+    const started = await Promise.race([
+      mixer.start(0).then(() => "started"),
+      new Promise((resolve) => setTimeout(() => resolve("waits"), 100)),
+    ]);
+    const { tick } = mixer;
+    mixer.stop();
+    assert.deepEqual(
+      { resumes, started, tick },
+      {
+        resumes: 1,
+        started: "waits",
+        tick: null,
+      },
+    );
+  });
+
 test("a source that never arrives plays silent after a few mixes, reported once, and the rest plays", async () => {
   const mixer = new EngineAudioMixer({}, { enabled: true });
   const supplied = [];

@@ -911,7 +911,9 @@ export class EngineAudioMixer {
     }
     this.#context = context;
     const resumed =
-      context.state === "suspended" ? context.resume() : Promise.resolve();
+      context.state === "running" || context.state === "closed"
+        ? Promise.resolve()
+        : context.resume();
     const setup = this.#node ? Promise.resolve() : this.#beginSetup(context);
     await Promise.all([resumed, setup]);
   }
