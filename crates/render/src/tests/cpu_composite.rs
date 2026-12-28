@@ -325,3 +325,34 @@ fn the_cpu_picture_does_not_depend_on_its_thread_count() {
     assert_eq!(one, draw(3));
     assert_eq!(one, draw(8));
 }
+
+#[test]
+fn whole_and_half_turns_draw_as_no_turn_and_two_flips() {
+    let card = test_card(size(), false);
+    let renderer = crate::CpuRenderer::new(1);
+    let picture = crate::CpuSource::image(std::sync::Arc::new(
+        crate::CpuImage::from_premultiplied_rgba8(size(), &card).expect("picture"),
+    ));
+    let draw = |scale: [f32; 2], rotation: f32| {
+        let mut graph = crate::RenderGraph::new(size());
+        let source = graph.add_source(crate::SourceView::cpu(&picture));
+        let layer = GraphLayer {
+            source,
+            visual: visual([0.47, 0.52], scale, rotation, 0.9),
+            blend_mode: BlendMode::Normal,
+        };
+        let output = graph.add_composite(vec![layer]).expect("composite");
+        graph.set_output(output).expect("output");
+        let drawn = renderer.execute_graph(&graph).expect("draws");
+        drawn.stored_bits()
+    };
+    let upright = draw([0.7, 0.8], 0.0);
+    for turn in [360.0, -360.0, 720.0] {
+        assert!(draw([0.7, 0.8], turn) == upright, "{turn}");
+    }
+    let flipped = draw([-0.7, -0.8], 0.0);
+    for turn in [180.0, -180.0, 540.0] {
+        assert!(draw([0.7, 0.8], turn) == flipped, "{turn}");
+    }
+    assert_ne!(draw([0.7, 0.8], 179.9), flipped);
+}

@@ -433,7 +433,7 @@ fn filter_grid(dx: [f32; 2], dy: [f32; 2], dimensions: [f32; 2], budget: u32) ->
 impl<'a> PreparedLayer<'a> {
     #[allow(clippy::cast_precision_loss)]
     fn new(layer: &LayerInput<'a>, bounds: PixelBox, settings: CompositeSettings) -> Self {
-        let visual = layer.visual;
+        let visual = axis_aligned(layer.visual);
         let output = [settings.size.width as f32, settings.size.height as f32];
         let dimensions = [
             layer.image.size().width as f32,
@@ -633,6 +633,16 @@ impl<'a> PreparedLayer<'a> {
             linear_light,
         ))
     }
+}
+
+#[expect(clippy::float_cmp, reason = "only an exact half turn is two flips")]
+fn axis_aligned(mut visual: LayerTransform) -> LayerTransform {
+    visual.rotation_degrees %= 360.0;
+    if visual.rotation_degrees.abs() == 180.0 {
+        visual.rotation_degrees = 0.0;
+        visual.scale = visual.scale.map(|scale| -scale);
+    }
+    visual
 }
 
 /// Taps of every output position in `range` along one axis of an unrotated layer.
