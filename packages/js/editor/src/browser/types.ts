@@ -284,7 +284,9 @@ export interface BrowserBridgeOptions {
   readonly workerRequestTimeoutMs?: number;
   /**
    * Receives errors no caller awaits, such as a failed preview render or audio that did not start.
-   * The bridge keeps running after each.
+   * The bridge keeps running after each. An engine that crashes while it draws is replaced; one
+   * that crashes again on the same project is reported once as `preview_crashed`, and the preview
+   * draws again once the project changes or it is bound again.
    */
   readonly onError?: (error: unknown) => void;
   /**

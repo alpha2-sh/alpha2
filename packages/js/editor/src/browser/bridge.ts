@@ -285,6 +285,7 @@ interface PreviewEngine {
   readonly canvas: HTMLCanvasElement | OffscreenCanvas;
   readonly generation: number;
   readonly deviceLost: boolean;
+  readonly crashed: boolean;
   readonly rendererChoice: RendererChoice | null;
   readonly previewSize: readonly [number, number] | null;
   readonly wasm: WasmCanvasRenderer;
@@ -1610,11 +1611,14 @@ export function createBrowserBridge(
       Object.values(document.assets).map((a) => ownerKey(document, a)),
     );
   async function loaded(): Promise<Project> {
-    try {
-      return await loadDraft();
-    } finally {
-      loadingDocument = null;
-    }
+    for (;;)
+      try {
+        return await loadDraft();
+      } catch (error) {
+        if (!crashedOn(error) || !(await rebuildAfterCrash(error))) throw error;
+      } finally {
+        loadingDocument = null;
+      }
   }
   async function loadDraft(): Promise<Project> {
     let document = (loadingDocument = editor.draft);
@@ -2001,7 +2005,8 @@ export function createBrowserBridge(
       : setTimeout(fn, 16);
   function refresh(): void {
     refreshFrame = 0;
-    if ((!engine && !recoveryPending) || disposed) return;
+    if ((!engine && !recoveryPending && crashedKey === null) || disposed)
+      return;
     const current = loadingDocument
       ? loadingDocument === editor.draft
       : engine && renderKeyOf(editor.draft) === renderKey;
@@ -2074,6 +2079,7 @@ export function createBrowserBridge(
   /** All recovery rungs failed; nothing draws until the preview is bound again. */
   let previewUnavailable = false;
   let previewRecoveries = 0;
+  let crashedKey: string | null = null;
   const previewListeners = new Set<() => void>();
   const setPreviewIssue = (issue: string | null): void => {
     if (issue === previewIssue) return;
@@ -2095,6 +2101,10 @@ export function createBrowserBridge(
       setPreviewIssue(degradedShown.length > 0 ? DEGRADED_PREVIEW_ISSUE : null);
       return rendered;
     } catch (error) {
+      if (crashedOn(error)) {
+        if (!(await rebuildAfterCrash(error))) return false;
+        return renderAt(at, await loaded());
+      }
       const deviceLost = engine?.deviceLost === true;
       const failed = classifyDrawError(error, { worker: false, deviceLost });
       if (failed === "composition") {
@@ -2720,7 +2730,7 @@ export function createBrowserBridge(
     let attempt = step;
     recoveryPending = true;
     pendingStep = step;
-    const resume = playing ? playRequest : null;
+    const resume = playing;
     const stalled = stalledAudio;
     for (;;) {
       try {
@@ -2761,18 +2771,42 @@ export function createBrowserBridge(
     recoveryPending = false;
     pendingStep = null;
     previewRecoveries += 1;
-    if (resume) {
-      // Queued behind the recovering render, which draws the frame first.
-      const stopped = playGeneration;
-      void Promise.resolve()
-        .then(() =>
-          disposed || playing || playGeneration !== stopped
-            ? undefined
-            : play(resume.rate, { loop: resume.loop, policy: resume.policy }),
-        )
-        .catch(onError);
-    }
+    if (resume) resumePlayback(playGeneration);
     return true;
+  }
+  function crashedOn(error: unknown): boolean {
+    return (
+      engine !== null &&
+      boundCanvas !== null &&
+      !disposed &&
+      (engine.crashed ||
+        classifyDrawError(error, { worker: false }) === "engine")
+    );
+  }
+  async function rebuildAfterCrash(error: unknown): Promise<boolean> {
+    if (!boundCanvas) return false;
+    const key = renderKey ?? renderKeyOf(editor.draft);
+    const again = crashedKey === key;
+    crashedKey = key;
+    const resumes = playing;
+    if (!again) {
+      if (!(await buildPreview(boundCanvas, binding))) return false;
+      if (resumes) resumePlayback(playGeneration);
+      return true;
+    }
+    stopPreview();
+    await workerPreview?.dispose();
+    leaveWorker();
+    await engine?.dispose();
+    engine = null;
+    throw new EditorError(
+      "preview_crashed",
+      `The preview's engine crashed twice on this project (${errorMessageOf(error)}); it draws again once the project changes or the preview is bound again`,
+      "preview",
+      undefined,
+      true,
+      { cause: error },
+    );
   }
   /** Whether the main renderer draws on the CPU, where projects drawing runtime effects fail. */
   function onCpu(): boolean {
@@ -2872,6 +2906,11 @@ export function createBrowserBridge(
   /** Whether a renderer is ready, rebuilding it first if GPU loss left none. */
   async function previewReady(): Promise<boolean> {
     if (engine) return true;
+    if (crashedKey !== null && boundCanvas && !disposed) {
+      if (crashedKey === renderKeyOf(editor.draft)) return false;
+      crashedKey = null;
+      return buildPreview(boundCanvas, binding);
+    }
     if (
       previewUnavailable ||
       !recoveryPending ||
@@ -2934,6 +2973,7 @@ export function createBrowserBridge(
       pendingStep = null;
       previewLadder = new GpuRecoveryLadder();
       previewUnavailable = false;
+      crashedKey = null;
       workerGivenUp = false;
       skippedRequests = 0;
       bitmapTransfers = 0;
@@ -2973,6 +3013,7 @@ export function createBrowserBridge(
           boundCanvas = null;
           recoveryPending = false;
           pendingStep = null;
+          crashedKey = null;
           renderKey = null;
           shownTick = null;
           workerSent = new Map();
@@ -3999,8 +4040,8 @@ export function createBrowserBridge(
           if (renderer.deviceLost) pageGpuLosses.add();
           throw error;
         } finally {
-          await audio.close();
-          await renderer.dispose();
+          await Promise.allSettled([audio.close()]);
+          await Promise.allSettled([renderer.dispose()]);
           await pixels.dispose();
         }
       },
