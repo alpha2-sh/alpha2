@@ -73,6 +73,8 @@ fn random_box(size: RenderSize, random: &mut Random) -> PixelBox {
     }
 }
 
+const PROGRESSES: [f32; 6] = [0.0, 0.01, 0.4, 0.5, 0.99, 1.0];
+
 fn random_value(spec: &ParamSpec, random: &mut Random) -> ParamValue {
     let (min, max) = (spec.min.unwrap_or(0.0), spec.max.unwrap_or(1.0));
     let mut within = || min + (max - min) * random.unit();
@@ -209,46 +211,97 @@ fn bounds_of_moving_effects_hold_every_pixel() {
     }
 }
 
-const REPEATING_OR_UNROLLING_THE_PICTURE: [&str; 3] = [
+#[test]
+fn transition_bounds_hold_every_pixel() {
+    for definition in crate::builtin_transition_definitions() {
+        check_every_pixel_is_held(&definition, &PROGRESSES);
+    }
+}
+
+fn stored_and_shown(definition: &EffectDef, size: RenderSize) -> [PixelBox; 2] {
+    let mut random = Random(3);
+    let [from, to] = SMALL_LAYERS.map(|bounds| layer(size, bounds, &mut random));
+    let sources = [&from.boxed, &to.boxed];
+    let image = drawn(&renderer(), size, definition, sources, &Vec::new(), 0.4);
+    let shown = (0..size.height)
+        .flat_map(|y| (0..size.width).map(move |x| (x, y)))
+        .filter(|(x, y)| image.texel(*x, *y)[3] != 0.0)
+        .fold(PixelBox::EMPTY, |all, (x, y)| {
+            all.union(PixelBox {
+                x,
+                y,
+                width: 1,
+                height: 1,
+            })
+        });
+    [image.bounds(), shown]
+}
+
+const SMALL_LAYERS: [PixelBox; 2] = [
+    PixelBox {
+        x: 136,
+        y: 84,
+        width: 40,
+        height: 12,
+    },
+    PixelBox {
+        x: 150,
+        y: 84,
+        width: 40,
+        height: 12,
+    },
+];
+
+const REPEATING_OR_UNROLLING_EFFECTS: [&str; 3] = [
     "alpha2.effect.kaleidoscope",
     "alpha2.effect.offset",
     "alpha2.effect.polar-coordinates",
 ];
 
 #[test]
-fn builtins_on_a_small_layer_store_little_more_than_they_draw() {
-    let renderer = renderer();
+fn effects_on_a_small_layer_store_little_more_than_they_draw() {
     let size = RenderSize::new(320, 180).expect("size");
-    let mut random = Random(3);
-    let [from, to] = [136, 150].map(|x| {
-        let bounds = PixelBox {
-            x,
-            y: 84,
-            width: 40,
-            height: 12,
-        };
-        layer(size, bounds, &mut random)
-    });
     let canvas = PixelBox::whole(size).pixels();
-    let mut storing_the_canvas = Vec::new();
-    for definition in crate::builtin_effect_definitions() {
-        let sources = [&from.boxed, &to.boxed];
-        let image = drawn(&renderer, size, &definition, sources, &Vec::new(), 0.4);
-        let shown = (0..size.height)
-            .flat_map(|y| (0..size.width).map(move |x| (x, y)))
-            .filter(|(x, y)| image.texel(*x, *y)[3] != 0.0)
-            .fold(PixelBox::EMPTY, |all, (x, y)| {
-                all.union(PixelBox {
-                    x,
-                    y,
-                    width: 1,
-                    height: 1,
-                })
-            });
-        if image.bounds().pixels() * 10 > canvas * 9 && shown.pixels() * 4 < canvas {
-            storing_the_canvas.push(definition.id.clone());
-        }
-    }
+    let mut storing_the_canvas = crate::builtin_effect_definitions()
+        .into_iter()
+        .filter(|definition| {
+            let [stored, shown] = stored_and_shown(definition, size);
+            stored.pixels() * 10 > canvas * 9 && shown.pixels() * 4 < canvas
+        })
+        .map(|definition| definition.id)
+        .collect::<Vec<_>>();
     storing_the_canvas.sort();
-    assert_eq!(storing_the_canvas, REPEATING_OR_UNROLLING_THE_PICTURE);
+    assert_eq!(storing_the_canvas, REPEATING_OR_UNROLLING_EFFECTS);
+}
+
+const TRANSITIONS_THAT_MOVE_WITHIN_THE_LAYERS: [&str; 13] = [
+    "cover",
+    "edge",
+    "fragment",
+    "kaleidoscope",
+    "morph",
+    "page-peel",
+    "ripple",
+    "screen-melt",
+    "split-slide-in-horizontal",
+    "split-slide-in-vertical",
+    "squeeze",
+    "tiles-wave",
+    "zoom-in-circles",
+];
+
+#[test]
+fn a_transition_that_moves_nothing_stores_only_its_layers() {
+    let size = RenderSize::new(320, 180).expect("size");
+    let layers = SMALL_LAYERS[0].union(SMALL_LAYERS[1]);
+    let mut storing_more = crate::builtin_transition_definitions()
+        .into_iter()
+        .filter(|definition| {
+            let [stored, shown] = stored_and_shown(definition, size);
+            stored != layers && layers.union(shown) == layers
+        })
+        .map(|definition| definition.id.replace("alpha2.transition.", ""))
+        .collect::<Vec<_>>();
+    storing_more.sort();
+    assert_eq!(storing_more, TRANSITIONS_THAT_MOVE_WITHIN_THE_LAYERS);
 }

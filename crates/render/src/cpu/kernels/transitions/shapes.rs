@@ -9,17 +9,23 @@ use crate::RenderSize;
 use crate::cpu::kernels::{builtin_floor_mod, pixel_uv};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
-    ("box", Transition(box_transition)),
-    ("chessboard", Transition(chessboard)),
-    ("bow-tie", Transition(bow_tie)),
-    ("bow-tie-horizontal", Transition(bow_tie_horizontal)),
-    ("bow-tie-vertical", Transition(bow_tie_vertical)),
-    ("fragment", Transition(fragment)),
-    ("polar-function", Transition(polar_function)),
-    ("rectangle", Transition(rectangle)),
-    ("rectangle-crop", Transition(rectangle_crop)),
-    ("star-wipe", Transition(star_wipe)),
-    ("shape-wipe", Transition(shape_wipe)),
+    ("box", Transition::within_inputs(box_transition)),
+    ("chessboard", Transition::within_inputs(chessboard)),
+    ("bow-tie", Transition::within_inputs(bow_tie)),
+    (
+        "bow-tie-horizontal",
+        Transition::within_inputs(bow_tie_horizontal),
+    ),
+    (
+        "bow-tie-vertical",
+        Transition::within_inputs(bow_tie_vertical),
+    ),
+    ("fragment", Transition::anywhere(fragment)),
+    ("polar-function", Transition::within_inputs(polar_function)),
+    ("rectangle", Transition::anywhere(rectangle)),
+    ("rectangle-crop", Transition::anywhere(rectangle_crop)),
+    ("star-wipe", Transition::anywhere(star_wipe)),
+    ("shape-wipe", Transition::within_inputs(shape_wipe)),
 ];
 
 /// `builtin_aa_step(edge, value)` at `(x, y)`, with `field` giving both from gl-transitions uv.

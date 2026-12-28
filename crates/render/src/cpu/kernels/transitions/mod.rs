@@ -15,6 +15,8 @@ use core::f32::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use libm::{atan2f, cosf, powf, sinf};
 
+use crate::cpu::image::{CpuImage, PixelBox};
+
 use super::{
     CpuKernel, KernelContext, builtin_aa_pulse, builtin_aa_ramp, builtin_aa_smoothstep,
     builtin_aa_step, builtin_angle_width, builtin_interval_coverage, builtin_premultiply,
@@ -34,12 +36,42 @@ type Vec2 = [f32; 2];
 type Rgba = [f32; 4];
 type Row = fn(&KernelContext<'_>, u32, u32, &mut [Rgba]);
 
-/// A transition kernel: its row function.
-struct Transition(Row);
+#[derive(Copy, Clone)]
+enum Extent {
+    Canvas,
+    Inputs,
+}
+
+struct Transition {
+    row: Row,
+    extent: Extent,
+}
+
+impl Transition {
+    const fn anywhere(row: Row) -> Self {
+        let extent = Extent::Canvas;
+        Self { row, extent }
+    }
+
+    const fn within_inputs(row: Row) -> Self {
+        let extent = Extent::Inputs;
+        Self { row, extent }
+    }
+}
 
 impl CpuKernel for Transition {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let [from, to] = [context.source_a, context.source_b].map(CpuImage::bounds);
+        match self.extent {
+            _ if context.progress() <= 0.0 => from,
+            _ if context.progress() >= 1.0 => to,
+            Extent::Canvas => PixelBox::whole(context.size),
+            Extent::Inputs => from.union(to),
+        }
+    }
+
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
-        (self.0)(context, y, x0, out);
+        (self.row)(context, y, x0, out);
     }
 }
 

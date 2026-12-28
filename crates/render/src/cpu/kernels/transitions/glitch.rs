@@ -9,14 +9,20 @@ use super::{
 use crate::cpu::kernels::{builtin_cell, builtin_hash, builtin_hash3, builtin_unit, builtin_valid};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
-    ("strip-datamosh-glitch", Transition(strip_datamosh_glitch)),
-    ("drop-zone-flicker", Transition(drop_zone_flicker)),
-    ("glitch-displace", Transition(glitch_displace)),
-    ("old-tv-lost-signal", Transition(old_tv_lost_signal)),
-    ("static-fade", Transition(static_fade)),
-    ("tv-static", Transition(tv_static)),
-    ("parametric-glitch", Transition(parametric_glitch)),
-    ("glitch", Transition(glitch)),
+    (
+        "strip-datamosh-glitch",
+        Transition::anywhere(strip_datamosh_glitch),
+    ),
+    ("drop-zone-flicker", Transition::anywhere(drop_zone_flicker)),
+    ("glitch-displace", Transition::anywhere(glitch_displace)),
+    (
+        "old-tv-lost-signal",
+        Transition::anywhere(old_tv_lost_signal),
+    ),
+    ("static-fade", Transition::anywhere(static_fade)),
+    ("tv-static", Transition::anywhere(tv_static)),
+    ("parametric-glitch", Transition::anywhere(parametric_glitch)),
+    ("glitch", Transition::anywhere(glitch)),
 ];
 
 /// A value in `[0, 1)` for two integer-valued seeds (`strip_hash`,

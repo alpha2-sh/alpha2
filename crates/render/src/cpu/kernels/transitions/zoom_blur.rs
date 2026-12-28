@@ -15,19 +15,22 @@ use crate::cpu::kernels::{
 };
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
-    ("defocus-blur", Transition(defocus_blur)),
-    ("dreamy-zoom", Transition(dreamy_zoom)),
-    ("revolve", Transition(revolve)),
-    ("linear-blur", Transition(linear_blur)),
-    ("mosaic-tiles", Transition(mosaic_tiles)),
-    ("rotate-scale-fade", Transition(rotate_scale_fade)),
-    ("rotate-scale-vanish", Transition(rotate_scale_vanish)),
-    ("scale-in", Transition(scale_in)),
-    ("simple-zoom-out", Transition(simple_zoom_out)),
-    ("zoom-in-circles", Transition(zoom_in_circles)),
-    ("zoom-in-out", Transition(zoom_in_out)),
-    ("zoom-blur", Transition(zoom_blur)),
-    ("whip-pan", Transition(whip_pan)),
+    ("defocus-blur", Transition::anywhere(defocus_blur)),
+    ("dreamy-zoom", Transition::anywhere(dreamy_zoom)),
+    ("revolve", Transition::anywhere(revolve)),
+    ("linear-blur", Transition::anywhere(linear_blur)),
+    ("mosaic-tiles", Transition::anywhere(mosaic_tiles)),
+    ("rotate-scale-fade", Transition::anywhere(rotate_scale_fade)),
+    (
+        "rotate-scale-vanish",
+        Transition::anywhere(rotate_scale_vanish),
+    ),
+    ("scale-in", Transition::anywhere(scale_in)),
+    ("simple-zoom-out", Transition::anywhere(simple_zoom_out)),
+    ("zoom-in-circles", Transition::anywhere(zoom_in_circles)),
+    ("zoom-in-out", Transition::anywhere(zoom_in_out)),
+    ("zoom-blur", Transition::anywhere(zoom_blur)),
+    ("whip-pan", Transition::anywhere(whip_pan)),
 ];
 
 /// A tap loop's count: `u32(clamp(max_filter_samples(), 1.0, 64.0))`.

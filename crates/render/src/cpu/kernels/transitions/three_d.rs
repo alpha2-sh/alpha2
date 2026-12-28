@@ -10,14 +10,14 @@ use super::{
 use crate::cpu::kernels::{builtin_cell, builtin_hash3, builtin_over, builtin_unit, builtin_valid};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
-    ("cube", Transition(cube)),
-    ("doorway", Transition(doorway)),
-    ("swap", Transition(swap)),
-    ("grid-flip", Transition(grid_flip)),
-    ("tiles-wave", Transition(tiles_wave)),
-    ("book-flip", Transition(book_flip)),
-    ("simple-flip", Transition(simple_flip)),
-    ("page-peel", Transition(page_peel)),
+    ("cube", Transition::anywhere(cube)),
+    ("doorway", Transition::anywhere(doorway)),
+    ("swap", Transition::anywhere(swap)),
+    ("grid-flip", Transition::anywhere(grid_flip)),
+    ("tiles-wave", Transition::anywhere(tiles_wave)),
+    ("book-flip", Transition::anywhere(book_flip)),
+    ("simple-flip", Transition::anywhere(simple_flip)),
+    ("page-peel", Transition::anywhere(page_peel)),
 ];
 
 #[inline]
