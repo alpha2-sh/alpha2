@@ -637,7 +637,7 @@ fn process(
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
             Some(crate::extract_request::source_video_reader(
-                &parsed, id, &path, &cancel,
+                &parsed, id, &path, &input, &cancel,
             )?)
         }
         _ => None,

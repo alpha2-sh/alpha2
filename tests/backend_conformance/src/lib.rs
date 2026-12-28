@@ -245,7 +245,11 @@ macro_rules! conformance_tests {
     };
 }
 
-fn first_frame(decoder: &mut dyn VideoDecoder) -> Result<DecodedVideoFrame, String> {
+/// The first picture `decoder` gives.
+///
+/// # Errors
+/// Its failure, or an end without a picture.
+pub fn first_frame(decoder: &mut dyn VideoDecoder) -> Result<DecodedVideoFrame, String> {
     let cancel = CancelToken::default();
     loop {
         match decoder
