@@ -267,6 +267,19 @@ impl WebProcessSession {
         self.driver.progress()
     }
 
+    /// How a WAV file of `channels` channels of the audio output `output` names its speakers, as
+    /// JSON: `{ channelMask, planeOrder }`. `channelMask` is `null` for a plain header, and
+    /// `planeOrder` lists the planes in the order a frame holds them.
+    ///
+    /// # Errors
+    /// After `finish`.
+    #[wasm_bindgen(js_name = outputWave)]
+    pub fn output_wave(&mut self, output: &str, channels: u32) -> Result<String, JsValue> {
+        let speakers = self.driver.session()?.output_speakers(output, channels);
+        let (mask, order) = alpha2_container::derived_wave_layout(&speakers);
+        Ok(json!({ "channelMask": mask, "planeOrder": order }).to_string())
+    }
+
     /// The request range start in samples at `rate` (the WAV origin for an audio output at `rate`).
     ///
     /// # Errors

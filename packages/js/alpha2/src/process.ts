@@ -79,6 +79,7 @@ const FULL_RANGE_COLOR_SPACE: VideoColorSpaceInit = {
 
 /** The wasm `ProcessSession`, driven push style. */
 export interface WasmProcessSession extends WasmStepSession {
+  outputWave(output: string, channels: number): string;
   rangeStartSample(rate: number): bigint;
   rangeEndSample(rate: number): bigint;
   checkAudioBlock(
@@ -674,9 +675,14 @@ async function processing(
         if (writer === undefined) {
           const originSample = Number(session.rangeStartSample(rateU32));
           const endSample = Number(session.rangeEndSample(rateU32));
+          const { channelMask, planeOrder } = JSON.parse(
+            session.outputWave(output, channelsU32),
+          ) as { channelMask: number | null; planeOrder: number[] };
           writer = new AudioWavWriter({
             originSample,
             maxFrames: Math.max(0, endSample - originSample),
+            planeOrder,
+            ...(channelMask === null ? {} : { channelMask }),
           });
           audioWriters.set(output, writer);
         }

@@ -127,7 +127,7 @@ impl MediaSink for CollectMatteSink {
         _start_sample: i64,
         _frames: u32,
         _rate: u32,
-        _channels: u32,
+        _speakers: &alpha2_media::SpeakerLayout,
         _samples: &[f32],
     ) -> Result<(), String> {
         Err("unexpected audio block".to_owned())

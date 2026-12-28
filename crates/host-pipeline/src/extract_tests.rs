@@ -304,7 +304,7 @@ fn seeks_of_checked_reads(sound: Range<i64>, blocks: Range<i64>) -> u32 {
     for block in blocks {
         let start = block * 480;
         let given = reader.block(start, 480, AudioChannels::Source).unwrap();
-        assert_eq!(given.channels, 2, "block {block}");
+        assert_eq!(given.channels(), 2, "block {block}");
         let expected = (start..start + 480)
             .map(|sample| if sound.contains(&sample) { 0.5 } else { 0.0 })
             .collect::<Vec<f32>>();

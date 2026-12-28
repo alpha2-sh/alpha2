@@ -74,10 +74,10 @@ pub(crate) struct WebSessionDriver<S> {
     finished_message: &'static str,
 }
 
-fn mono_speakers(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayout, JsValue> {
+fn speaker_layout(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayout, JsValue> {
     let Some(json) = speakers else {
         return SpeakerLayout::default_for(channels)
-            .ok_or_else(|| invalid_input("these channels have no mono mix"));
+            .ok_or_else(|| invalid_input("this channel count has no speakers"));
     };
     let names: Vec<String> = serde_json::from_str(json).map_err(refused)?;
     let parsed = names
@@ -90,7 +90,7 @@ fn mono_speakers(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayou
     }
     SpeakerLayout::declared_or_default(&parsed)
         .map(|(layout, _)| layout)
-        .ok_or_else(|| invalid_input("these channels have no mono mix"))
+        .ok_or_else(|| invalid_input("this channel count has no speakers"))
 }
 
 fn direction_name(direction: Direction) -> &'static str {
@@ -378,8 +378,8 @@ impl<S: StepSession> WebSessionDriver<S> {
                 ..
             })
         );
+        let layout = speaker_layout(channels as usize, speakers)?;
         let supplied = if mono && channels > 1 {
-            let layout = mono_speakers(channels as usize, speakers)?;
             let frames = samples.len() / channels as usize;
             let planes = samples
                 .chunks(frames.max(1))
@@ -388,11 +388,14 @@ impl<S: StepSession> WebSessionDriver<S> {
             let mixed = mono_downmix(layout.speakers(), &planes)
                 .ok_or_else(|| invalid_input("these channels have no mono mix"))?;
             SuppliedAudio {
-                channels: 1,
+                speakers: SpeakerLayout::MONO,
                 samples: mixed,
             }
         } else {
-            SuppliedAudio { channels, samples }
+            SuppliedAudio {
+                speakers: layout,
+                samples,
+            }
         };
         self.session()?.supply_audio(supplied).map_err(refused)
     }

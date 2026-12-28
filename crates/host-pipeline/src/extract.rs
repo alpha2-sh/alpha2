@@ -433,15 +433,16 @@ impl<D: Decoder> AudioReader<D> {
         }
         let length = usize::try_from(frames).unwrap_or(0);
         let Some(buffer) = &self.buffer else {
-            let count = match channels {
-                AudioChannels::Mono => 1,
-                AudioChannels::Source => self.source_speakers()?.channels(),
+            let speakers = match channels {
+                AudioChannels::Mono => SpeakerLayout::MONO,
+                AudioChannels::Source => self.source_speakers()?,
             };
             return Ok(SuppliedAudio {
-                channels: u32::try_from(count).unwrap_or(1),
-                samples: vec![0.0; length * count],
+                speakers,
+                samples: vec![0.0; length * speakers.channels()],
             });
         };
+        let speakers = buffer.speakers;
         let planes = buffer
             .channels
             .iter()
@@ -473,24 +474,16 @@ impl<D: Decoder> AudioReader<D> {
         }
         Ok(match channels {
             AudioChannels::Mono => {
-                let speakers = self
-                    .buffer
-                    .as_ref()
-                    .map(|buffer| buffer.speakers.speakers().to_vec())
-                    .unwrap_or_default();
-                let mono = mono_downmix(&speakers, &planes).unwrap_or_else(|| vec![0.0; length]);
+                let mono =
+                    mono_downmix(speakers.speakers(), &planes).unwrap_or_else(|| vec![0.0; length]);
                 SuppliedAudio {
-                    channels: 1,
+                    speakers: SpeakerLayout::MONO,
                     samples: mono,
                 }
             }
             AudioChannels::Source => SuppliedAudio {
-                channels: u32::try_from(planes.len().max(1)).unwrap_or(1),
-                samples: if planes.is_empty() {
-                    vec![0.0; length]
-                } else {
-                    planes.concat()
-                },
+                speakers,
+                samples: planes.concat(),
             },
         })
     }

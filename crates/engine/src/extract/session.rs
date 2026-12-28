@@ -9,7 +9,7 @@ use super::descriptor::{
 use super::manifest::{PlaceStep, PluginKind, Refusal};
 use super::pixels::{luma8_from_rgba8, luma8_into};
 use crate::AudioTap;
-use alpha2_media::SourceId;
+use alpha2_media::{SourceId, SpeakerLayout};
 use alpha2_model::{
     AudioNodeRef, DataAnchor, DataInterpolation, DataInterval, DataKind, DataSamples, DataSet,
     DataSetId, DataValues, DataWord, MadeBy, MediaKind, Project,
@@ -106,10 +106,18 @@ pub struct SuppliedFrame {
 /// A supplied audio block: planar f32, channel after channel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SuppliedAudio {
-    /// The channel count.
-    pub channels: u32,
+    /// The speaker of each channel, in channel order.
+    pub speakers: SpeakerLayout,
     /// `channels * frames` samples.
     pub samples: Vec<f32>,
+}
+
+impl SuppliedAudio {
+    /// The channel count.
+    #[must_use]
+    pub fn channels(&self) -> u32 {
+        u32::try_from(self.speakers.channels()).unwrap_or(u32::MAX)
+    }
 }
 
 enum Placement<'a> {
@@ -595,7 +603,7 @@ pub(crate) struct InputStepper {
     delivered: Option<MediaTime>,
     delivered_audio: Option<(i64, i64, u32)>,
     shown_from: HashMap<MediaTime, MediaTime>,
-    delivered_audio_channels: Option<u32>,
+    delivered_speakers: Option<SpeakerLayout>,
 }
 
 /// One run of an extractor over a range, driven by the host.
@@ -928,7 +936,7 @@ impl InputStepper {
             delivered: None,
             delivered_audio: None,
             shown_from: HashMap::new(),
-            delivered_audio_channels: None,
+            delivered_speakers: None,
         };
         stepper.progress = (0..stepper.passes.len())
             .map(|pass| PassProgress {
@@ -1024,8 +1032,8 @@ impl InputStepper {
         self.shown_from.contains_key(&pts)
     }
 
-    pub(crate) const fn delivered_audio_channels(&self) -> Option<u32> {
-        self.delivered_audio_channels
+    pub(crate) const fn delivered_speakers(&self) -> Option<&SpeakerLayout> {
+        self.delivered_speakers.as_ref()
     }
 
     pub(crate) const fn is_done(&self) -> bool {
@@ -1449,17 +1457,12 @@ impl InputStepper {
                 "a frame is asked for".to_owned(),
             ));
         };
-        if block.channels == 0
-            || (channels == AudioChannels::Mono && block.channels != 1)
-            || block.channels > u32::try_from(alpha2_media::MAX_AUDIO_CHANNELS).unwrap_or(u32::MAX)
-        {
+        if channels == AudioChannels::Mono && block.channels() != 1 {
             return Err(SessionError::UnexpectedSupply(
                 "the block's channel count does not answer the need".to_owned(),
             ));
         }
-        if block.samples.len()
-            != usize::try_from(block.channels).unwrap_or(0) * usize::try_from(frames).unwrap_or(0)
-        {
+        if block.samples.len() != block.speakers.channels() * usize::try_from(frames).unwrap_or(0) {
             return Err(SessionError::UnexpectedSupply(
                 "the block is not channels * frames samples".to_owned(),
             ));
@@ -1476,7 +1479,7 @@ impl InputStepper {
             Direction::Backward => alpha2_media::sample_ticks_floor(start_sample, rate),
         }));
         self.delivered_audio = Some((start_sample, end_sample, rate));
-        self.delivered_audio_channels = Some(block.channels);
+        self.delivered_speakers.get_or_insert(block.speakers);
         let next = match direction {
             Direction::Forward => end_sample,
             Direction::Backward => start_sample,
@@ -1486,7 +1489,7 @@ impl InputStepper {
             start: MediaTime(alpha2_media::sample_ticks_floor(start_sample, rate)),
             frames,
             rate,
-            channels: block.channels,
+            channels: block.channels(),
             samples: block.samples,
         });
         self.phase = Phase::Delivering(

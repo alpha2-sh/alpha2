@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use alpha2_media::SpeakerLayout;
 use alpha2_model::Project;
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use serde::{Deserialize, Serialize};
@@ -179,7 +180,8 @@ impl<'a> ProcessEmitMeta<'a> {
 
 /// Receives validated media chunks as a processor emits them.
 pub trait MediaSink {
-    /// Writes one validated planar `f32` audio block for `output`.
+    /// Writes one validated planar `f32` audio block for `output`, whose channels feed `speakers`:
+    /// the input's for an output with the source's channels.
     ///
     /// # Errors
     /// A sink or I/O failure, which ends the run.
@@ -189,7 +191,7 @@ pub trait MediaSink {
         start_sample: i64,
         frames: u32,
         rate: u32,
-        channels: u32,
+        speakers: &SpeakerLayout,
         samples: &[f32],
     ) -> Result<(), String>;
 
@@ -429,6 +431,29 @@ impl ProcessSession {
         self.stepper.supply_audio(block)
     }
 
+    /// The speakers a block of `channels` channels of `output` feeds: those of the first audio
+    /// delivered for an output with the source's channels, else the default for the count.
+    #[must_use]
+    pub fn output_speakers(&self, output: &str, channels: u32) -> SpeakerLayout {
+        let count = usize::try_from(channels).unwrap_or(0);
+        let takes_source = matches!(
+            self.descriptor
+                .outputs
+                .iter()
+                .find(|spec| spec.name() == output),
+            Some(OutputSpec::Audio {
+                channels: AudioChannels::Source,
+                ..
+            })
+        );
+        self.stepper
+            .delivered_speakers()
+            .filter(|speakers| takes_source && speakers.channels() == count)
+            .copied()
+            .or_else(|| SpeakerLayout::default_for(count))
+            .unwrap_or(SpeakerLayout::MONO)
+    }
+
     /// The request range start in samples at `rate` (the WAV origin for an audio output at `rate`).
     #[must_use]
     pub fn range_start_sample(&self, rate: u32) -> i64 {
@@ -494,7 +519,8 @@ impl ProcessSession {
                     if *frames == 0 {
                         continue;
                     }
-                    sink.audio_block(output, *start_sample, *frames, *rate, *channels, samples)
+                    let speakers = self.output_speakers(output, *channels);
+                    sink.audio_block(output, *start_sample, *frames, *rate, &speakers, samples)
                         .map_err(ProcessEmitError::Sink)?;
                 }
                 ProcessEmit::MaskFrame {
@@ -697,8 +723,8 @@ fn validate_audio_emit(
     }
     if spec_channels == AudioChannels::Source
         && stepper
-            .delivered_audio_channels()
-            .is_some_and(|input_channels| input_channels != channels)
+            .delivered_speakers()
+            .is_some_and(|speakers| u32::try_from(speakers.channels()) != Ok(channels))
     {
         return Err(format!(
             "output {name}: channel count {channels} does not match source audio"
