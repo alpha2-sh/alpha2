@@ -541,6 +541,11 @@ All notable changes to this project are documented in this file.
   alpha keep their color tags and pixel shape in every browser.
 - Browsers: scrubbing no longer decodes every picture it passes, a split clip keeps its decoder, a
   clip opens again after a failed read, and element seeks show the frame at the asked time.
+- Firefox: seeks, exports from the middle of a source, thumbnails and extraction show the right
+  pictures of an H.264 file with open GOPs. They came a few pictures late, and the last ones of the
+  file were missing.
+- `@alpha2-sh/editor`: a video the browser says it decodes but cannot is refused at import as
+  `unsupported_media`, not `unreadable_media`.
 - Browser exports: one whose wasm module trapped fails as `DEFECT` with its frame, not as `UNKNOWN`,
   one without video then discards its files too, and one whose sink refuses its options releases the
   output stream. A preview worker busy with a long project load is no longer given up because
