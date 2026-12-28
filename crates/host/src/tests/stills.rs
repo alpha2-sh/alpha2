@@ -313,8 +313,11 @@ fn a_still_renders_at_the_size_it_asks_for() {
 #[test]
 fn a_still_and_an_export_read_the_project_once() {
     use crate::request_project::{INDEXED, READS};
-    let _gpu = gpu_test_lock();
-    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let mut host = create_host_with(
+        VideoDecodePolicy::Software,
+        crate::config::RendererPolicy::Cpu,
+    )
+    .expect("host");
     let directory = scratch_directory("request-project");
     let mut asked = titled_project();
     let still = |host: &mut Host, project: &Value, name: &str, fields: &Value| {
