@@ -551,6 +551,24 @@ impl Drop for DecodeProgressWatch {
     }
 }
 
+/// Why a [`WorkBudget`] stops an operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BudgetSpent {
+    /// The operation was cancelled.
+    Cancelled,
+    /// The time or step limit passed without a frame.
+    Exhausted,
+}
+
+impl From<BudgetSpent> for DecodeError {
+    fn from(spent: BudgetSpent) -> Self {
+        match spent {
+            BudgetSpent::Cancelled => Self::Cancelled,
+            BudgetSpent::Exhausted => Self::Adapter("decode progress budget exceeded".into()),
+        }
+    }
+}
+
 /// Time since a decoder operation started or last stepped forward, and loop steps since it started
 /// or last produced a frame, checked against [`DECODE_WORK_LIMIT`] and a bound of 65,536 steps.
 pub struct WorkBudget {
@@ -597,9 +615,9 @@ impl WorkBudget {
     ///
     /// # Errors
     /// Cancellation, or the operation's time or step limit is spent.
-    pub fn step(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
+    pub fn step(&mut self, cancel: &CancelToken) -> Result<(), BudgetSpent> {
         if cancel.is_cancelled() {
-            return Err(DecodeError::Cancelled);
+            return Err(BudgetSpent::Cancelled);
         }
         self.steps += 1;
         #[cfg(any(test, feature = "test-hooks"))]
@@ -610,9 +628,7 @@ impl WorkBudget {
         #[cfg(not(any(test, feature = "test-hooks")))]
         let (limit, steps) = (DECODE_WORK_LIMIT, DECODE_WORK_STEPS);
         if self.steps > steps || self.elapsed() > limit {
-            return Err(DecodeError::Adapter(
-                "decode progress budget exceeded".into(),
-            ));
+            return Err(BudgetSpent::Exhausted);
         }
         Ok(())
     }
@@ -811,7 +827,7 @@ mod tests {
             .expect("the clock reaches back 11 s");
         assert!(budget.step(&cancel).is_err());
         cancel.cancel();
-        assert_eq!(WorkBudget::new().step(&cancel), Err(DecodeError::Cancelled));
+        assert_eq!(WorkBudget::new().step(&cancel), Err(BudgetSpent::Cancelled));
     }
     #[test]
     fn eagain_drains_and_retries_the_same_packet_until_accepted() {

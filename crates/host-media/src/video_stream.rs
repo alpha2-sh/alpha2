@@ -26,7 +26,9 @@ use crate::parameter_sets::{
     CropWindow, HevcPictureClass, ParameterSetCodec, Vui, hevc_nal_length_size, hevc_picture_class,
     sequence_facts,
 };
-use crate::recovery::{DecodeFailure, DecodePolicy, Recovery, WorkBudget};
+use crate::recovery::{
+    BudgetSpent, DECODE_WORK_LIMIT, DecodeFailure, DecodePolicy, Recovery, WorkBudget,
+};
 
 /// Whether a decoder session runs on dedicated hardware.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -950,10 +952,20 @@ impl VideoStream {
                 self.recovery.video_eof()?;
                 return Ok(None);
             }
-            budget.step(cancel)?;
+            budget.step(cancel).map_err(|spent| self.stopped(spent))?;
             if self.step()? {
                 budget.advanced();
             }
+        }
+    }
+
+    fn stopped(&self, spent: BudgetSpent) -> Interrupt {
+        let last = self.kind_index + 1 == self.options.preference.kinds().len();
+        match spent {
+            BudgetSpent::Exhausted if !last || !self.refusals.is_empty() => Interrupt::Backend(
+                BackendError::Failed(format!("no picture for {} s", DECODE_WORK_LIMIT.as_secs())),
+            ),
+            spent => Interrupt::Decode(spent.into()),
         }
     }
 

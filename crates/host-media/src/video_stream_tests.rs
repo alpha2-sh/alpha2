@@ -1540,3 +1540,127 @@ fn a_cut_off_file_fails_a_strict_decode_and_ends_a_tolerant_one() {
     assert_eq!(recorded.corrupt_packets[0].pts, Some(20));
     assert_eq!(recorded.video_gaps, []);
 }
+
+struct FallsSilent {
+    inner: FakeBackends,
+    after: usize,
+    error: Option<BackendError>,
+}
+
+struct Silent {
+    inner: Box<dyn VideoDecodeBackend>,
+    left: usize,
+    error: Option<BackendError>,
+}
+
+impl VideoBackends for FallsSilent {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        let inner = self.inner.open(track, kind)?;
+        if kind == BackendKind::Software {
+            return Ok(inner);
+        }
+        Ok(Box::new(Silent {
+            inner,
+            left: self.after,
+            error: self.error.clone(),
+        }))
+    }
+}
+
+impl VideoDecodeBackend for Silent {
+    fn kind(&self) -> BackendKind {
+        self.inner.kind()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        if self.left == 0 {
+            return self.error.take().map_or(Ok(Submit::Busy), Err);
+        }
+        self.left -= 1;
+        self.inner.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        if self.left == 0 {
+            crate::recovery::VIRTUAL_CLOCK.with(|clock| {
+                clock.set(clock.get().map(|now| now + Duration::from_millis(10)));
+            });
+            return Ok(Poll::Pending);
+        }
+        self.inner.receive(wait)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.inner.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.inner.flush()
+    }
+}
+
+fn falling_silent<T>(
+    preference: DecodePreference,
+    error: Option<BackendError>,
+    read: impl FnOnce(&mut VideoStream) -> T,
+) -> (T, Vec<BackendKind>) {
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(Some(Duration::ZERO)));
+    let backends = Arc::new(FallsSilent {
+        inner: FakeBackends::default(),
+        after: 4,
+        error,
+    });
+    let packets = (0..9)
+        .map(|index| packet(index, index, index == 0))
+        .collect::<Vec<_>>();
+    let mut stream = VideoStream::open(
+        FakeReader::boxed(&packets, false),
+        0,
+        Arc::clone(&backends) as Arc<dyn VideoBackends>,
+        StreamOptions {
+            preference,
+            ..StreamOptions::default()
+        },
+    )
+    .expect("opens");
+    let answer = read(&mut stream);
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(None));
+    let opened = backends.inner.opened.lock().expect("lock").clone();
+    (answer, opened)
+}
+
+#[test]
+fn a_silent_hardware_decoder_is_replaced_like_one_that_fails() {
+    let both = vec![BackendKind::Hardware, BackendKind::Software];
+    for error in [Some(BackendError::Failed("decoder fault".into())), None] {
+        let (shown, opened) = falling_silent(DecodePreference::Auto, error.clone(), frames);
+        assert_eq!(shown, (0..9).collect::<Vec<_>>(), "{error:?}");
+        assert_eq!(opened, both, "{error:?}");
+        let (found, opened) = falling_silent(DecodePreference::Auto, error.clone(), |stream| {
+            let frame = stream
+                .seek(ticks(6), &CancelToken::default())
+                .expect("seek");
+            stream.track_units(frame.facts.pts)
+        });
+        assert_eq!((found, opened), (6, both.clone()), "{error:?}");
+    }
+}
+
+#[test]
+fn a_silent_decoder_without_a_replacement_ends_the_decode() {
+    let (error, opened) = falling_silent(DecodePreference::Hardware, None, |stream| {
+        let cancel = CancelToken::default();
+        loop {
+            match stream.next(&cancel) {
+                Ok(frame) => assert!(frame.is_some(), "ended as if it were whole"),
+                Err(error) => break error.to_string(),
+            }
+        }
+    });
+    assert!(error.contains("decode progress budget exceeded"), "{error}");
+    assert_eq!(opened, [BackendKind::Hardware]);
+}
