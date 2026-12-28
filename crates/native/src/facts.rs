@@ -68,7 +68,7 @@ pub fn file_facts(
     }
     let mut input = open_input(&source)?;
     interrupt_on_cancel(&input, cancel);
-    let probe = probe_context(&input, &source);
+    let probe = probe_context(&input, &source)?;
     let mut facts = FileFacts {
         probe,
         frame_rate: None,

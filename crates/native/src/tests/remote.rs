@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use alpha2_host_media::remote::{
-    MIN_CACHE_BYTES, RangeRequest, RangeResponse, RangeTransport, RemoteSession, ResponseHeaders,
-    SourceLocation, TransportFailure,
+    BLOCK_BYTES, MIN_CACHE_BYTES, RangeRequest, RangeResponse, RangeTransport, RemoteSession,
+    ResponseHeaders, SourceLocation, TransportFailure,
 };
 
 use super::*;
@@ -11,12 +11,20 @@ use super::*;
 struct Ranges {
     bytes: Vec<u8>,
     answered: AtomicUsize,
+    refused_from: AtomicUsize,
     changed: AtomicBool,
 }
 
 impl RangeTransport for Ranges {
     fn get(&self, request: &RangeRequest) -> Result<RangeResponse, TransportFailure> {
-        self.answered.fetch_add(1, Ordering::AcqRel);
+        let index = self.answered.fetch_add(1, Ordering::AcqRel);
+        if index >= self.refused_from.load(Ordering::Acquire) {
+            return Ok(RangeResponse {
+                status: 403,
+                headers: ResponseHeaders::default(),
+                body: Box::new(std::io::empty()),
+            });
+        }
         let total = self.bytes.len() as u64;
         let last = request.last.min(total - 1);
         let tag = if self.changed.load(Ordering::Acquire) {
@@ -39,15 +47,20 @@ impl RangeTransport for Ranges {
 }
 
 fn remote(path: &Path) -> (Arc<Ranges>, RemoteSession, SourceLocation) {
+    remote_cached_in(path, MIN_CACHE_BYTES)
+}
+
+fn remote_cached_in(path: &Path, cache_bytes: u64) -> (Arc<Ranges>, RemoteSession, SourceLocation) {
     let transport = Arc::new(Ranges {
         bytes: fs::read(path).expect("the file"),
         answered: AtomicUsize::new(0),
+        refused_from: AtomicUsize::new(usize::MAX),
         changed: AtomicBool::new(false),
     });
     let session = RemoteSession::new(
         Arc::clone(&transport) as Arc<dyn RangeTransport>,
         CancelToken::default(),
-        MIN_CACHE_BYTES,
+        cache_bytes,
     );
     let name = path
         .file_name()
@@ -228,5 +241,84 @@ fn a_copy_plan_reads_no_further_than_its_range() {
         read < length / 2,
         "{read} of {length} bytes read for the first second of {} s",
         2 * RUNS
+    );
+}
+
+fn assert_no_refusal_is_taken_for_a_fact<T: PartialEq + std::fmt::Debug>(
+    path: &Path,
+    read: impl Fn(&SourceLocation) -> Result<T, DecodeError>,
+) {
+    let one_block = BLOCK_BYTES;
+    let whole = read(&SourceLocation::from(path)).expect("the file is read");
+    let (transport, _session, location) = remote_cached_in(path, one_block);
+    assert_eq!(read(&location).as_ref(), Ok(&whole));
+    let answers = transport.answered.load(Ordering::Acquire);
+    assert!(answers > 1, "{answers} answers");
+    let mut refused = 0;
+    for from in 1..answers {
+        let (transport, _session, location) = remote_cached_in(path, one_block);
+        transport.refused_from.store(from, Ordering::Release);
+        match read(&location) {
+            Err(DecodeError::Source(failure)) => {
+                assert_eq!(failure.code, "MEDIA_REJECTED");
+                refused += 1;
+            }
+            other => assert_eq!(other.as_ref(), Ok(&whole), "refused from answer {from}"),
+        }
+    }
+    assert!(refused > 0, "no read was refused in {answers} answers");
+}
+
+#[test]
+fn a_photo_whose_orientation_cannot_be_read_fails_the_probe() {
+    crate::require_pinned_ffmpeg_for_tests();
+    let directory = alpha2_test_support::scratch_dir("remote-photo");
+    let photo = directory.join("photo.jpg");
+    let turned = fs::read(corpus("exif-orientation-6.jpg")).expect("the photo");
+    let comment = [&[0xff, 0xfe, 0xff, 0xff][..], &vec![0; 0xffff - 2]].concat();
+    let bytes = [&turned[..2], &comment.repeat(6), &turned[2..]].concat();
+    fs::write(&photo, bytes).expect("write");
+    let orientation = |source: &SourceLocation| {
+        let probed = probe(source)?;
+        Ok(probed
+            .selected_video_stream()
+            .expect("a picture")
+            .orientation)
+    };
+    assert_eq!(
+        orientation(&SourceLocation::from(&photo)),
+        orientation(&SourceLocation::from(corpus("exif-orientation-6.jpg")))
+    );
+    assert_ne!(
+        orientation(&SourceLocation::from(&photo)),
+        Ok(alpha2_media::Orientation::default())
+    );
+    assert_no_refusal_is_taken_for_a_fact(&photo, orientation);
+    assert_no_refusal_is_taken_for_a_fact(&photo, |source| {
+        crate::file_facts(source, true, &CancelToken::default())
+    });
+}
+
+#[test]
+fn a_transport_stream_whose_end_cannot_be_read_fails_the_probe() {
+    crate::require_pinned_ffmpeg_for_tests();
+    let directory = alpha2_test_support::scratch_dir("remote-transport-stream");
+    let path = directory.join("long.ts");
+    let bytes = fs::read(corpus("ts-offset-100.ts")).expect("the stream");
+    fs::write(&path, bytes.repeat(24)).expect("write");
+    assert_no_refusal_is_taken_for_a_fact(&path, |source| {
+        crate::file_facts(source, false, &CancelToken::default())
+    });
+}
+
+#[test]
+fn a_photo_whose_header_is_cut_has_no_orientation() {
+    let directory = alpha2_test_support::scratch_dir("cut-photo");
+    let photo = directory.join("photo.jpg");
+    let bytes = fs::read(corpus("exif-orientation-6.jpg")).expect("the photo");
+    fs::write(&photo, &bytes[..60]).expect("write");
+    assert_eq!(
+        crate::decode::still_info(&SourceLocation::from(&photo)),
+        Ok(None)
     );
 }
