@@ -1,9 +1,10 @@
-use crate::{ActiveIndex, frame_needs};
+use crate::{ActiveIndex, SampleContext, frame_needs, sample_vec2};
 use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, Clip, ClipComposition, ClipId, Composition, CompositionId, CompositionNode,
-    CubicBezier, FrameInterpolation, Interpolation, Keyframe, MediaKind, MediaSource, NodeId,
-    NodeOp, Project, ProjectId, ProjectSettings, Timeline, Track, TrackId, TrackKind, Vec2,
+    CubicBezier, EasingPoint, Extrapolation, FrameInterpolation, Interpolation, Keyframe,
+    MediaKind, MediaSource, NodeId, NodeOp, Project, ProjectId, ProjectSettings, StepPosition,
+    Steps, Timeline, Track, TrackId, TrackKind, ValueBezier, Vec2,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
@@ -132,6 +133,215 @@ fn the_largest_scale_of_an_animated_clip_decides() {
     assert_eq!(reduction(&project([one_frame_wide])), 1);
     let after_the_clip = keyed(&[(0, 0.05, hold.clone()), (11 * SECOND, 1.0, hold)]);
     assert_eq!(reduction(&project([after_the_clip])), 8);
+}
+
+fn repeating(
+    points: &[(i64, f32, Interpolation)],
+    before: Extrapolation,
+    after: Extrapolation,
+) -> Animated<Vec2> {
+    let Animated::Keyframes { keyframes, .. } = keyed(points) else {
+        unreachable!("a keyed value");
+    };
+    Animated::Keyframes {
+        keyframes,
+        before,
+        after,
+    }
+}
+
+#[test]
+fn a_peak_between_whole_steps_of_a_repeated_scale_decides() {
+    let pulse = |largest: f32, start: i64| {
+        [
+            (start, 0.05, Interpolation::Linear),
+            (start + SECOND / 10, largest, Interpolation::Linear),
+            (start + SECOND / 5, 0.05, Interpolation::Linear),
+            (start + SECOND, 0.05, Interpolation::Linear),
+        ]
+    };
+    for around in [Extrapolation::Repeat, Extrapolation::PingPong] {
+        for start in [-3 * SECOND, 40 * SECOND] {
+            let of = |largest| {
+                let scale = repeating(&pulse(largest, start), around, around);
+                let mut project = project([scale]);
+                first_clip(&mut project).timeline_range = range(0, 32 * SECOND);
+                first_clip(&mut project).source_range = range(0, 32 * SECOND);
+                reduction(&project)
+            };
+            assert_eq!(of(1.0), 1, "{around:?} from {start}");
+            assert_eq!(of(0.12), 4, "{around:?} from {start}");
+        }
+    }
+    let grows = [
+        (0, 0.01, Interpolation::Linear),
+        (SECOND, 0.02, Interpolation::Linear),
+    ];
+    for (after, expected) in [
+        (Extrapolation::Hold, 16),
+        (Extrapolation::Linear, 4),
+        (Extrapolation::RepeatOffset, 4),
+    ] {
+        let scale = repeating(&grows, Extrapolation::Hold, after);
+        assert_eq!(reduction(&project([scale])), expected, "{after:?}");
+    }
+}
+
+#[test]
+fn a_scale_that_follows_data_keeps_the_full_canvas() {
+    let bound: Animated<Vec2> = serde_json::from_value(
+        serde_json::json!({ "mode": "data", "data": "level", "channel": "all" }),
+    )
+    .expect("a bound scale");
+    let one_axis = Animated::Split {
+        channels: vec![
+            Animated::Constant { value: 0.05 },
+            serde_json::from_value(
+                serde_json::json!({ "mode": "data", "data": "level", "channel": "all" }),
+            )
+            .expect("a bound number"),
+        ],
+    };
+    for scale in [bound, one_axis] {
+        let mut project = project([scale]);
+        project.data = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "level", "anchor": { "type": "timeline" }, "kind": "scalars",
+                "channels": ["all"], "interpolation": "hold",
+                "times": [0, 1_000, 1_001], "values": [0.05, 1.0, 0.05]
+            }))
+            .expect("numbers"),
+        ];
+        assert_eq!(reduction(&project), 1);
+    }
+}
+
+#[test]
+fn a_blurred_clip_counts_the_scales_its_shutter_reaches() {
+    let hold = Interpolation::Hold;
+    let jumps = |time: i64, before: f32, after: f32| {
+        project([keyed(&[
+            (-SECOND, before, hold.clone()),
+            (time, after, hold.clone()),
+        ])])
+    };
+    for mut project in [jumps(0, 1.0, 0.05), jumps(10 * SECOND, 0.05, 1.0)] {
+        assert_eq!(reduction(&project), 8);
+        first_clip(&mut project).motion_blur = true;
+        assert_eq!(reduction(&project), 1);
+    }
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, bound: u16) -> u16 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        u16::try_from((self.0 >> 33) % u64::from(bound)).expect("below a u16")
+    }
+
+    fn between(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * f32::from(self.below(1_000)) / 999.0
+    }
+
+    fn interpolation(&mut self) -> Interpolation {
+        match self.below(6) {
+            0 => Interpolation::Hold,
+            1 => Interpolation::Linear,
+            2 => Interpolation::CubicBezier(CubicBezier::new(
+                self.between(0.0, 1.0),
+                self.between(-3.0, 4.0),
+                self.between(0.0, 1.0),
+                self.between(-3.0, 4.0),
+            )),
+            3 => Interpolation::ValueBezier(ValueBezier::unweighted(
+                self.between(-0.5, 0.5),
+                self.between(-0.5, 0.5),
+            )),
+            4 => Interpolation::Steps(Steps {
+                count: 3,
+                position: StepPosition::Both,
+            }),
+            _ => Interpolation::Points {
+                points: [0.2, 0.5, 0.7]
+                    .map(|x| EasingPoint {
+                        x,
+                        y: self.between(-2.0, 3.0),
+                    })
+                    .into(),
+            },
+        }
+    }
+
+    fn extrapolation(&mut self) -> Extrapolation {
+        [
+            Extrapolation::Hold,
+            Extrapolation::Linear,
+            Extrapolation::Repeat,
+            Extrapolation::RepeatOffset,
+            Extrapolation::PingPong,
+        ][usize::from(self.below(5))]
+    }
+
+    fn number(&mut self) -> Animated<f32> {
+        let mut time = i64::from(self.below(300)) - 150;
+        let largest = [0.03, 0.1, 0.25][usize::from(self.below(3))];
+        let keyframes = (0..2 + self.below(3))
+            .map(|_| {
+                time += 1 + i64::from(self.below(60));
+                Keyframe {
+                    time: MediaTime(time),
+                    value: self.between(-largest, largest),
+                    interpolation: self.interpolation(),
+                }
+            })
+            .collect();
+        Animated::Keyframes {
+            keyframes,
+            before: self.extrapolation(),
+            after: self.extrapolation(),
+        }
+    }
+}
+
+#[test]
+fn no_drawn_scale_is_larger_than_the_one_a_source_is_stored_for() {
+    let mut random = Lcg(3);
+    let mut reduced = 0;
+    for case in 0..3_000 {
+        let channels = vec![random.number(), random.number()];
+        let scale = Animated::Split { channels };
+        let largest = (0..150)
+            .map(|tick| sample_vec2(&scale, MediaTime(tick), &SampleContext::NONE))
+            .map(|scale| scale.x.abs().max(scale.y.abs()))
+            .fold(0.0, f32::max);
+        let mut small = project([scale.clone()]);
+        let clip = first_clip(&mut small);
+        clip.timeline_range = range(0, 150);
+        clip.source_range = range(0, 150);
+        let (stored, wanted) = (reduction(&small), reduction(&project([uniform(largest)])));
+        assert!(
+            stored <= wanted,
+            "{case}: 1/{stored}, not 1/{wanted}: {scale:?}"
+        );
+        let Animated::Split { channels } = &scale else {
+            continue;
+        };
+        let once = channels.iter().all(|channel| {
+            let ends = |extrapolation: &Extrapolation| {
+                matches!(extrapolation, Extrapolation::Hold | Extrapolation::Linear)
+            };
+            matches!(channel, Animated::Keyframes { before, after, .. } if ends(before) && ends(after))
+        });
+        if once {
+            assert_eq!(stored, wanted, "{case}: {scale:?}");
+        }
+        reduced += u32::from(stored > 1);
+    }
+    assert!(reduced > 200, "{reduced}");
 }
 
 #[test]
