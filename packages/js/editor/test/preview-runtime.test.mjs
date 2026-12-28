@@ -391,17 +391,19 @@ test(
     const { editor, bridge, reported } = await session();
     addColor(editor);
     await bridge.bindPreview(new FakeCanvas(64, 36));
+    let failure = "injected render failure";
     latestEngine().render = async () => {
-      throw new Error("injected render failure");
+      throw new Error(failure);
     };
     await assert.rejects(bridge.seek(0), /injected render failure/);
     await settle();
     assert.deepEqual(reported, []);
+    failure = "another render failure";
     ok(editor.dispatch({ type: "project.update", patch: { name: "edited" } }));
     await settle(40);
     assert.deepEqual(
       reported.map((e) => e.message),
-      ["injected render failure"],
+      ["another render failure"],
     );
     await bridge.dispose();
     editor.dispose();
@@ -2257,5 +2259,48 @@ for (const threaded of [false, true])
       );
       await bridge.dispose();
       await editor.dispose();
+    },
+  );
+
+for (const [what, code] of [
+  ["a source this browser cannot hand over", "PLANAR_DECODE_UNAVAILABLE"],
+  ["a video its media element refused", "unsupported_codec"],
+  ["a source whose bytes cannot be read", undefined],
+])
+  test(
+    `${what} is reported once by the main renderer, which holds the last frame and says why`,
+    { skip },
+    async (t) => {
+      const { editor, bridge, reported } = await session();
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.equal(await bridge.seek(0), true);
+      globalThis.stubEngine.clock = frameClock;
+      globalThis.stubEngine.render = async () => {
+        throw Object.assign(new Error("clip cannot be shown"), { code });
+      };
+      t.after(() => {
+        globalThis.stubEngine.clock = null;
+        globalThis.stubEngine.render = null;
+      });
+      const answers = [];
+      for (const tick of [4000, 8000, 12000])
+        answers.push(
+          await bridge.seek(tick).then(
+            (shown) => shown,
+            () => "rejected",
+          ),
+        );
+      const issue = bridge.previewIssue;
+      await bridge.play();
+      await settle(40);
+      const plays = bridge.playing;
+      bridge.pause();
+      assert.deepEqual(answers, ["rejected", false, false]);
+      assert.equal(issue, "clip cannot be shown");
+      assert.equal(plays, true);
+      assert.equal(reported.length, 0);
+      await bridge.dispose();
+      editor.dispose();
     },
   );

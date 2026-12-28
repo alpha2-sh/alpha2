@@ -1343,6 +1343,41 @@ report({ ok: wrong.length === 0, wrong, ...rows });
 `;
 }
 
+export function editorExpiredUrlMainRenderer() {
+  return `${prelude}${heldClip}
+const url = await heldClip();
+const editor = createEditor();
+/** @type {string[]} */
+const reported = [];
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false,
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message) });
+await bridge.bindPreview(document.createElement("canvas"));
+const { assetIds: [id] } = await bridge.importFiles([{ url, name: "clip.mp4" }], { thumbnail: false });
+place(editor, id);
+await fetch(url + "?fail=1000000&status=403", { method: "POST" });
+const seeks = [];
+const issues = [];
+for (const tick of [0, 40000, 80000]) {
+  seeks.push(await bridge.seek(tick).then(String, (/** @type {any} */ error) => String(error?.code)));
+  issues.push(bridge.previewIssue);
+}
+await bridge.seek(0);
+await bridge.play();
+await new Promise((resolve) => setTimeout(resolve, 500));
+const playing = bridge.playing;
+bridge.pause();
+await fetch(url + "?fail=0", { method: "POST" });
+const after = await bridge.seek(40000);
+const { previewBackend, previewIssue } = bridge;
+await bridge.dispose();
+report({
+  ok: seeks.filter((seek) => seek !== "false").concat(reported).length === 1 && issues.every((issue) => issue !== null)
+    && playing && after && previewIssue === null,
+  seeks, issues, playing, after, previewBackend, previewIssue, reported,
+});
+`;
+}
+
 const countedChunks = `
 let chunks = 0;
 let decoders = 0;
