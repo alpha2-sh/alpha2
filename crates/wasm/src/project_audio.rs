@@ -234,19 +234,23 @@ impl ProjectAudio {
         }
     }
 
-    /// `audioNeeds`.
+    /// `audioNeeds`, or `audioNeedsAhead`.
     pub(crate) fn needs(
         &self,
         project: Option<&EngineProject>,
         start_sample: i64,
         frames: u32,
+        ahead: bool,
     ) -> Result<String, JsValue> {
         let project = project.ok_or_else(|| invalid_state("no project is loaded"))?;
         let audio = self.renderer()?;
         audio_span(audio.sample_rate(), start_sample, frames)?;
-        let needs = audio
-            .audio_needs(project, start_sample, frames as usize)
-            .map_err(|error| typed_error(&error))?;
+        let needs = if ahead {
+            audio.audio_needs_ahead(project, start_sample, frames as usize)
+        } else {
+            audio.audio_needs(project, start_sample, frames as usize)
+        }
+        .map_err(|error| typed_error(&error))?;
         let needs: Vec<_> = needs
             .iter()
             .map(|need| {

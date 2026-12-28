@@ -206,6 +206,12 @@ function session() {
 }
 const codes = (reported) => reported.map((error) => error?.code);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+const until = async (reached) => {
+  for (let waits = 0; !reached(); waits += 1) {
+    assert.ok(waits < 1_000, `not reached: ${reached}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
 
 async function preview() {
   crashing(0);
@@ -245,9 +251,7 @@ test(
     const { bridge, reported, close } = await preview();
     await bridge.play(1, { loop: true });
     crashing(1);
-    await settle();
-    assert.equal(crash.times, 0);
-    assert.equal(bridge.playing, true);
+    await until(() => crash.times === 0 && bridge.playing);
     assert.deepEqual(codes(reported), []);
     await close();
   },
@@ -264,7 +268,7 @@ for (const [where, frame] of [
       const { editor, bridge, reported, close } = await preview();
       crashing(Infinity, frame);
       put(editor, 0.2);
-      await settle();
+      await until(() => reported.length > 0);
       assert.deepEqual(codes(reported), ["preview_crashed"]);
       assert.equal(await bridge.seek(4000), false);
       await bridge.play();

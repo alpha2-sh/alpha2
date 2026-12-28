@@ -166,9 +166,12 @@ if (wantsExport) {
     }, (error) => ({ error: say(error) }));
 }
 const diagnostics = bridge.diagnostics;
-const drawn = rows.every((row) => row.rendered && (row.drawnBy !== "cpu" || row.shown === row.pictures)) && (steps.length > 1 || rows.every((row) => row.uploads === n)) && !rebound?.error && !extracted?.error
+const recovered = rows.some((row) => row.recoveries > 0);
+const presents = !recovered || (await presentsWebgpu());
+const drawn = rows.every((row) => row.rendered && (row.shown === null || row.shown === row.pictures)) && (!recovered || !presents)
+  && (steps.length > 1 || rows.every((row) => row.uploads === n * (1 + row.recoveries))) && !rebound?.error && !extracted?.error
   && (!wantsExport || exported?.shown === ids.length);
-report({ ok: drawn, extracted, pixels, canvas: [canvas.width, canvas.height], project: [w, h], picture: [pw, ph], bind, rows, rebound, automatic, exported, exportUploads: uploads.exportCount,
+report({ ok: drawn, presents, extracted, pixels, canvas: [canvas.width, canvas.height], project: [w, h], picture: [pw, ph], bind, rows, rebound, automatic, exported, exportUploads: uploads.exportCount,
   attempts: job?.attempts.map((one) => ({ renderer: one.renderer, profile: one.profile.name, outcome: one.outcome, code: one.failure?.code, message: one.failure?.message?.slice(0, 200), decision: one.decision })),
   renderer: bridge.capabilities.renderer, sourceFrames: diagnostics?.sourceFrames ?? null, adapter: diagnostics?.adapter ?? null });
 await bridge.dispose();

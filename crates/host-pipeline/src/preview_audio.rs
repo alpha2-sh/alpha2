@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use alpha2_audio::{ProcessCtx, TransportState};
-use alpha2_engine::{AudioRenderer, EngineProject, NodeLevels};
+use alpha2_engine::{AudioCheckpoint, AudioRenderer, EngineProject, NodeLevels};
 use alpha2_media::{AudioBlock, CancelToken};
 
 use crate::project_audio::{ProjectAudioError, ProjectAudioSources, settle_project_audio};
@@ -23,7 +23,7 @@ mod run;
 mod warmup;
 
 use run::MixRun;
-use warmup::{Place, SecondMix};
+use warmup::{LoopStart, Place, SecondMix};
 
 /// Stereo frames the ring holds: a fifth of a second at 48 kHz, enough to ride out a busy mix
 /// thread without delaying a seek much.
@@ -137,6 +137,9 @@ pub struct Mixer<S> {
     sources: S,
     levels: bool,
     mixed_to: Option<i64>,
+    loops_from: Option<i64>,
+    loop_start: Option<AudioCheckpoint>,
+    loop_start_is_of_an_older_project: bool,
 }
 
 impl<S: ProjectAudioSources> Mixer<S> {
@@ -157,6 +160,9 @@ impl<S: ProjectAudioSources> Mixer<S> {
             sources,
             levels: false,
             mixed_to: None,
+            loops_from: None,
+            loop_start: None,
+            loop_start_is_of_an_older_project: false,
         })
     }
 
@@ -188,6 +194,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
     fn follow(&mut self, replacement: &Replacement<S>) -> bool {
         let follows = self.renderer.follow(&replacement.snapshot);
         if follows {
+            self.loop_start_is_of_an_older_project = true;
             self.snapshot = Arc::clone(&replacement.snapshot);
             replacement.rebind(&mut self.sources);
         }
@@ -199,12 +206,15 @@ impl<S: ProjectAudioSources> Mixer<S> {
         snapshot: Arc<EngineProject>,
         rebind: impl FnOnce(&mut S),
     ) -> Result<(), String> {
-        if !self.renderer.follow(&snapshot) {
+        if self.renderer.follow(&snapshot) {
+            self.loop_start_is_of_an_older_project = true;
+        } else {
             let mut renderer =
                 AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
             renderer.set_levels(self.levels);
             self.renderer = renderer;
             self.mixed_to = None;
+            self.loop_start = None;
         }
         self.snapshot = snapshot;
         rebind(&mut self.sources);
@@ -229,12 +239,42 @@ impl<S: ProjectAudioSources> Mixer<S> {
     }
 
     fn settle_unless_mixed_to(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
-        if self.mixed_to != Some(at) {
-            self.mixed_to = None;
-            self.settle(at, cancel)?;
-            self.mixed_to = Some(at);
+        if self.mixed_to == Some(at) {
+            return Ok(());
         }
+        self.mixed_to = None;
+        let kept = self.loop_start.as_ref().filter(|kept| kept.sample() == at);
+        if !kept.is_some_and(|kept| self.renderer.restore(kept)) {
+            self.settle(at, cancel)?;
+            if self.loops_from == Some(at) {
+                let settled = self.renderer.checkpoint();
+                self.keep_loop_start(settled);
+            }
+        }
+        self.mixed_to = Some(at);
         Ok(())
+    }
+
+    /// Mixes a range that starts at project sample `start` over and over, or straight on: the
+    /// effects settled at the start of a loop are kept for each return to it.
+    pub fn set_loop_start(&mut self, start: Option<i64>) {
+        if self.loops_from != start {
+            self.loops_from = start;
+            self.loop_start = None;
+        }
+    }
+
+    fn keep_loop_start(&mut self, settled: Option<AudioCheckpoint>) {
+        self.loop_start = settled;
+        self.loop_start_is_of_an_older_project = false;
+    }
+
+    fn loop_start_to_settle(&self) -> Option<i64> {
+        let start = self.loops_from?;
+        let kept = self.loop_start.is_some() && !self.loop_start_is_of_an_older_project;
+        let reaches_back = self.renderer.required_lookahead_samples() > 0
+            || (start > 0 && self.renderer.required_history_samples() > 0);
+        (!kept && reaches_back).then_some(start)
     }
 
     /// The mix of `frames` frames, at most 1,024, from project sample `at`. A block that does not
@@ -324,6 +364,7 @@ struct Control<S> {
     ended: bool,
     replacement: Option<Replacement<S>>,
     second: SecondMix<S>,
+    loop_start: Option<LoopStart>,
     replacement_error: Option<ReplacementError>,
     looped: Option<(i64, i64)>,
     levels: Option<bool>,
@@ -394,6 +435,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
                 ended: false,
                 replacement: None,
                 second: SecondMix::Absent,
+                loop_start: None,
                 replacement_error: None,
                 looped,
                 levels: None,

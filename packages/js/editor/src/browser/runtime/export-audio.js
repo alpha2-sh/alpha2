@@ -15,6 +15,12 @@ import { missingAudioSources, mixBlock } from "./audio.js";
  */
 const AUDIO_BLOCK_FRAMES = 4_096;
 
+const MOST_FRAMES_ADDED_BY_THE_GRID = 2;
+
+export function longestExportSeconds(start, end, fps) {
+  return end - start + MOST_FRAMES_ADDED_BY_THE_GRID / fps;
+}
+
 /**
  * The project-rate samples the running export's audio covers (`exportProgress().audioWindow`):
  * `startSample` is the mix position at the output's zero, `frames` the count. Read after

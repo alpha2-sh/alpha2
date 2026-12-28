@@ -2185,7 +2185,15 @@ impl WebEffectRegistry {
     #[wasm_bindgen(js_name = audioNeeds)]
     pub fn audio_needs(&self, start_sample: i64, frames: u32) -> Result<String, JsValue> {
         self.audio
-            .needs(self.project.as_ref(), start_sample, frames)
+            .needs(self.project.as_ref(), start_sample, frames, false)
+    }
+
+    /// `audioNeeds` for a block that playback has yet to reach: without the settling history a
+    /// seek there would replay.
+    #[wasm_bindgen(js_name = audioNeedsAhead)]
+    pub fn audio_needs_ahead(&self, start_sample: i64, frames: u32) -> Result<String, JsValue> {
+        self.audio
+            .needs(self.project.as_ref(), start_sample, frames, true)
     }
 
     /// The most samples per channel one `renderAudio` call mixes.

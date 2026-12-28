@@ -14,7 +14,7 @@ use alpha2_engine::extract::{
 use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
 use alpha2_model::{MediaFingerprint, Project};
-use alpha2_time::MediaTime;
+use alpha2_time::{MediaTime, TimeRange};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,6 +23,7 @@ use crate::PROTOCOL_VERSION;
 use crate::error::HostPipelineError;
 use crate::host::Host;
 use crate::serve_io::Responder;
+use crate::still_session::{StillInputs, StillSession, StillTimes};
 pub use alpha2_host_protocol::requests::{ExtractHostRequest, PluginRequest};
 
 /// How long a client may take to acknowledge a `pass`, `video` or `audio` step by default.
@@ -443,86 +444,72 @@ impl HostSupplier<'_> {
             })
             .map_or_else(|| HostError::new("ALPHA2_ERROR", fallback), HostError::from)
     }
+
+    pub(crate) fn finish(&mut self) -> Result<(), HostError> {
+        self.timeline
+            .as_mut()
+            .and_then(|timeline| timeline.session.take())
+            .map_or(Ok(()), StillSession::finish)
+            .map_err(HostError::from)
+    }
 }
 
 pub(crate) type TimelineAudio =
     alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier<crate::audio::WindowedAudioSources>;
 
-/// Timeline frames drawn through the host's still path.
 pub(crate) struct TimelineFrames<'a> {
     pub(crate) host: &'a mut Host,
-    pub(crate) project: String,
-    pub(crate) assets: HashMap<String, alpha2_host_media::remote::SourceLocation>,
-    pub(crate) effect_assets: HashMap<String, PathBuf>,
+    pub(crate) project: Project,
+    pub(crate) assets: &'a HashMap<String, alpha2_host_media::remote::SourceLocation>,
+    pub(crate) effect_assets: &'a HashMap<String, PathBuf>,
     pub(crate) effects: Vec<crate::protocol::EffectRequest>,
-    pub(crate) canvas: (u32, u32),
+    pub(crate) range: TimeRange,
+    pub(crate) session: Option<StillSession>,
 }
 
 impl TimelineFrames<'_> {
-    fn frame(
+    fn open(&mut self, size: u32) -> Result<StillSession, HostPipelineError> {
+        let mut project = self.project.clone();
+        let settings = &mut project.settings;
+        (settings.width, settings.height) =
+            alpha2_engine::extract::delivered_size((settings.width, settings.height), size);
+        StillSession::open(
+            self.host,
+            StillInputs {
+                project,
+                assets: self.assets,
+                effect_assets: self.effect_assets,
+                effects: self.effects.clone(),
+                alpha: false,
+            },
+            &StillTimes::Within(self.range),
+        )
+    }
+
+    pub(crate) fn frame(
         &mut self,
         time: MediaTime,
         size: u32,
         place: Option<&mut FramePlace<'_>>,
     ) -> Result<SuppliedFrame, HostPipelineError> {
-        let (width, height) = alpha2_engine::extract::delivered_size(self.canvas, size);
-        let project = crate::host::still_project(
-            &self.project,
-            Some(crate::protocol::StillSize { width, height }),
-        )
-        .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
-        let entry = crate::protocol::StillEntry {
-            time: time.ticks(),
-            output: None,
+        let mut session = match self.session.take() {
+            Some(session) => session,
+            None => self.open(size)?,
         };
-        self.host.render_stills(
-            &project,
-            &self.assets,
-            &self.effect_assets,
-            self.effects.clone(),
-            &[entry],
-            false,
-            alpha2_native::ExistingOutput::Refuse,
-            &mut Vec::new(),
-        )?;
-        let png = std::mem::take(&mut self.host.reply_attachments)
-            .pop()
-            .ok_or_else(|| HostPipelineError::new("a still drew nothing"))?;
-        let decoder = png::Decoder::new(std::io::Cursor::new(png.bytes));
-        let mut reader = decoder
-            .read_info()
-            .map_err(|error| HostPipelineError::new(error.to_string()))?;
-        let len = reader
-            .output_buffer_size()
-            .ok_or_else(|| HostPipelineError::new("an oversized still"))?;
-        let packed = u64::from(width) * u64::from(height) * 4;
-        let fits = reader.output_color_type() == (png::ColorType::Rgba, png::BitDepth::Eight)
-            && (reader.info().width, reader.info().height) == (width, height)
-            && u64::try_from(len).ok() == Some(packed);
-        if let Some(buffer) = place.filter(|_| fits).and_then(|place| place.buffer(len)) {
-            reader
-                .next_frame(buffer)
-                .map_err(|error| HostPipelineError::new(error.to_string()))?;
-            return Ok(SuppliedFrame {
-                pts: time,
-                shown_from: time,
-                width,
-                height,
-                rgba: Vec::new(),
-            });
-        }
-        let mut rgba = vec![0; len];
-        let info = reader
-            .next_frame(&mut rgba)
-            .map_err(|error| HostPipelineError::new(error.to_string()))?;
-        rgba.truncate(info.buffer_size());
-        Ok(SuppliedFrame {
+        let still = session.frame(self.host, time)?;
+        self.session = Some(session);
+        let mut frame = SuppliedFrame {
             pts: time,
             shown_from: time,
-            width,
-            height,
-            rgba,
-        })
+            width: still.width,
+            height: still.height,
+            rgba: still.rgba,
+        };
+        if let Some(buffer) = place.and_then(|place| place.buffer(frame.rgba.len())) {
+            buffer.copy_from_slice(&frame.rgba);
+            frame.rgba = Vec::new();
+        }
+        Ok(frame)
     }
 }
 
@@ -721,14 +708,14 @@ fn extract(
         }
         _ => None,
     };
-    let canvas = (parsed.settings.width, parsed.settings.height);
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
-        project: project.text().to_owned(),
-        assets: paths.clone(),
-        effect_assets: effect_assets.clone(),
+        project: parsed,
+        assets: &paths,
+        effect_assets: &effect_assets,
         effects,
-        canvas,
+        range: request.input.range,
+        session: None,
     });
     let mut supplier = HostSupplier {
         reader: alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio),
@@ -757,6 +744,7 @@ fn extract(
             &cancel,
         )?,
     };
+    supplier.finish()?;
     for set in &mut sets {
         if set.anchor.source().is_some() {
             set.made_from.clone_from(&original);

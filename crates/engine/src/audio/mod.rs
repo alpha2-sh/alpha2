@@ -25,6 +25,7 @@ use alpha2_time::{MediaTime, TimeRange};
 use crate::{AudioMisfit, EngineError, EngineProject};
 
 mod chain;
+mod checkpoint;
 mod control;
 mod curve_read;
 mod edge;
@@ -40,6 +41,7 @@ pub(in crate::audio) use chain::{
     ChainLayout, Settling, Stages, assign_leads, buffers, clip_slots, master_chain_of,
     push_effects, slots_by_clip, stage_leads,
 };
+pub use checkpoint::AudioCheckpoint;
 pub(in crate::audio) use control::ChainControl;
 use edge::{AfterFader, DelayedTap, ENVELOPE_PLANES, Edge, Input, KeyInput};
 #[cfg(test)]
@@ -651,6 +653,33 @@ impl AudioRenderer {
         Ok(needs)
     }
 
+    /// The source intervals the block at `start_sample` reads once playback has reached it, for a
+    /// host that opens or decodes sources early.
+    ///
+    /// Unlike [`Self::audio_needs`] this never adds the settling replay of a seek, wherever the
+    /// renderer stands now.
+    ///
+    /// # Errors
+    /// As [`Self::audio_needs`].
+    pub fn audio_needs_ahead(
+        &self,
+        snapshot: &EngineProject,
+        start_sample: i64,
+        frames: usize,
+    ) -> Result<Vec<AudioNeed>, EngineError> {
+        self.check_block(start_sample, frames)?;
+        let mut needs = Vec::new();
+        self.block_needs(
+            snapshot,
+            start_sample,
+            frames,
+            None,
+            &mut AudioSpanScratch::default(),
+            &mut needs,
+        )?;
+        Ok(needs)
+    }
+
     /// Adds what one block of [`Self::mix_block`] reads to `needs`.
     fn block_needs(
         &self,
@@ -804,17 +833,8 @@ impl AudioRenderer {
                 clip.next_input = None;
             }
         }
-        for bus in &mut self.nodes {
-            bus.chain.reset();
-        }
-        for &node in &self.nodes_with_delayed_taps {
-            for tap in &mut self.nodes[node].delayed_taps {
-                tap.reset();
-            }
-        }
-        self.master_chain.reset();
-        if let Some(limiter) = self.limiter.as_mut() {
-            limiter.reset();
+        for stage in self.stages() {
+            stage.clear();
         }
     }
 

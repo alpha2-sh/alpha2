@@ -66,6 +66,39 @@ pub fn decodes_on(previous: MediaTime, requested: MediaTime) -> bool {
         && requested.ticks().saturating_sub(previous.ticks()) <= MAX_SEQUENTIAL_DECODE_GAP.ticks()
 }
 
+/// How a cursor reaches a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Route {
+    /// Decoding every frame up to it.
+    DecodeOn,
+    /// Seeking to the keyframe before it.
+    Seek,
+}
+
+/// The route from `position`, the time a decoder shows, to `target`. `refill` is the span of the
+/// frames a seek costs until the decoder gives its first one again. `keyframe` answers the last
+/// keyframe at or before `target` the container names, and is asked only where it can matter.
+/// Without one after `position` it is [`decodes_on`]'s answer.
+#[must_use]
+pub fn route(
+    position: MediaTime,
+    target: MediaTime,
+    refill: MediaTime,
+    keyframe: impl FnOnce() -> Option<MediaTime>,
+) -> Route {
+    let gap = target.ticks().saturating_sub(position.ticks());
+    let ahead = if gap > refill.ticks() {
+        keyframe().map(|keyframe| keyframe.ticks().saturating_sub(position.ticks()))
+    } else {
+        None
+    };
+    let on = match ahead {
+        Some(ahead) if (1..=gap).contains(&ahead) => ahead <= refill.ticks(),
+        _ => decodes_on(position, target),
+    };
+    if on { Route::DecodeOn } else { Route::Seek }
+}
+
 /// The source, the clip, and the composition step reading it (none for the clip's own source).
 pub type DecodeCursorKey = (SourceId, ClipId, Option<NodeId>);
 
@@ -166,6 +199,18 @@ pub struct CursorReads {
     /// By start.
     spans: HashMap<DecodeCursorKey, Vec<TimeRange>>,
     sources: HashMap<SourceId, Vec<TimeRange>>,
+    starts: Vec<(MediaTime, DecodeCursorKey)>,
+}
+
+/// A cursor that starts to read ([`CursorReads::starting_within`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorStart {
+    /// The cursor.
+    pub cursor: DecodeCursorKey,
+    /// The time it reads from.
+    pub at: MediaTime,
+    /// Whether this is the start of a loop, reached from its end.
+    pub wrapped: bool,
 }
 
 impl CursorReads {
@@ -187,7 +232,54 @@ impl CursorReads {
         for cursor_spans in spans.values_mut().chain(sources.values_mut()) {
             cursor_spans.sort_unstable_by_key(|span| span.start());
         }
-        Self { spans, sources }
+        let mut starts = spans
+            .iter()
+            .flat_map(|(cursor, spans)| spans.iter().map(|span| (span.start(), cursor.clone())))
+            .collect::<Vec<_>>();
+        starts.sort_unstable();
+        Self {
+            spans,
+            sources,
+            starts,
+        }
+    }
+
+    /// The cursors that start to read after `now` and until `until`, the nearest first. With
+    /// `looped`, the cursors that read at its start follow once `until` is at its end or past it.
+    #[must_use]
+    pub fn starting_within(
+        &self,
+        (now, until): (MediaTime, MediaTime),
+        looped: Option<TimeRange>,
+    ) -> Vec<CursorStart> {
+        let from = self.starts.partition_point(|(start, _)| *start <= now);
+        let mut starting = self.starts[from..]
+            .iter()
+            .take_while(|(start, _)| *start <= until)
+            .take_while(|(start, _)| looped.is_none_or(|looped| *start < looped.end()))
+            .map(|(at, cursor)| CursorStart {
+                cursor: cursor.clone(),
+                at: *at,
+                wrapped: false,
+            })
+            .collect::<Vec<_>>();
+        let Some(looped) = looped.filter(|looped| looped.end() <= until) else {
+            return starting;
+        };
+        let at = looped.start();
+        let mut wrapped = self
+            .spans
+            .keys()
+            .filter(|cursor| self.next_read(cursor, at) == Some(at))
+            .map(|cursor| CursorStart {
+                cursor: cursor.clone(),
+                at,
+                wrapped: true,
+            })
+            .collect::<Vec<_>>();
+        wrapped.sort_unstable_by(|a, b| a.cursor.cmp(&b.cursor));
+        starting.append(&mut wrapped);
+        starting
     }
 
     /// Whether `cursor` has spans.
@@ -229,6 +321,29 @@ mod tests {
 
     fn range(start: i64, end: i64) -> TimeRange {
         TimeRange::new(MediaTime::from_ticks(start), MediaTime::from_ticks(end)).expect("range")
+    }
+
+    #[test]
+    fn a_keyframe_past_the_refill_is_worth_a_seek() {
+        let gap = MAX_SEQUENTIAL_DECODE_GAP.ticks();
+        for (target, keyframe, expected) in [
+            (gap, None, Route::DecodeOn),
+            (gap + 1, None, Route::Seek),
+            (-1, None, Route::Seek),
+            (-1, Some(-1), Route::Seek),
+            (gap, Some(0), Route::DecodeOn),
+            (gap, Some(-90), Route::DecodeOn),
+            (gap, Some(100), Route::DecodeOn),
+            (gap, Some(101), Route::Seek),
+            (101, Some(101), Route::Seek),
+            (gap + 101, Some(100), Route::DecodeOn),
+        ] {
+            let ticks = MediaTime::from_ticks;
+            let route = route(MediaTime::ZERO, ticks(target), ticks(100), || {
+                keyframe.map(ticks)
+            });
+            assert_eq!(route, expected, "{target} over {keyframe:?}");
+        }
     }
 
     #[test]

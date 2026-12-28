@@ -740,6 +740,11 @@ pub fn request_step(side: RequestSide, step: &'static str) {
         }
     });
     #[cfg(test)]
+    stall_when_injected(step);
+}
+
+#[cfg(test)]
+pub fn stall_when_injected(step: &'static str) {
     if *INJECT_REQUEST_STALL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -17,21 +17,6 @@ pub(crate) enum Key {
     Resource(String),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Kind {
-    Effect,
-    Resource,
-}
-
-impl Key {
-    pub(crate) const fn kind(&self) -> Kind {
-        match self {
-            Self::Effect(..) => Kind::Effect,
-            Self::Resource(_) => Kind::Resource,
-        }
-    }
-}
-
 struct Live {
     identity: String,
     users: usize,
@@ -52,26 +37,24 @@ impl Registrations {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Holds every `wanted` key of `kind` under its identity, and returns, per key, why its
-    /// registration was refused, if it was.
+    /// Holds every `wanted` key under its identity, and returns, per key, why its registration
+    /// was refused, if it was.
     ///
     /// Waits while another request holds a wanted key under another identity, and ends the wait
     /// with a cancelled error once the calling request is cancelled or the host terminates or
-    /// retires. `register` runs for a key not registered under its identity, or registered by
-    /// nobody's hold with a refusal; `unregister` for each registration of `kind` nobody holds
-    /// that `wanted` does not name as it is. Each key goes into `held` as soon as its count is
-    /// taken, so a caller that releases `held` on unwind releases every count a panicking
-    /// `register` left.
+    /// retires. No key is taken before the wait ends. `register` runs for a key not registered
+    /// under its identity, or registered by nobody's hold with a refusal; `unregister` for each
+    /// registration nobody holds that `wanted` does not name as it is. Each key goes into `held`
+    /// as soon as its count is taken, so a caller that releases `held` on unwind releases every
+    /// count a panicking `register` left.
     pub(crate) fn hold(
         &self,
-        kind: Kind,
         wanted: &[(Key, String)],
         held: &mut Vec<Key>,
         register: &mut dyn FnMut(&Key) -> Option<HostPipelineError>,
         unregister: &mut dyn FnMut(&Key),
     ) -> Result<Vec<Option<HostPipelineError>>, HostPipelineError> {
         self.hold_until(
-            kind,
             wanted,
             held,
             register,
@@ -83,14 +66,16 @@ impl Registrations {
 
     fn hold_until(
         &self,
-        kind: Kind,
         wanted: &[(Key, String)],
         held: &mut Vec<Key>,
         register: &mut dyn FnMut(&Key) -> Option<HostPipelineError>,
         unregister: &mut dyn FnMut(&Key),
         stopped: &dyn Fn() -> bool,
     ) -> Result<Vec<Option<HostPipelineError>>, HostPipelineError> {
-        debug_assert!(wanted.iter().all(|(key, _)| key.kind() == kind));
+        assert!(
+            held.is_empty(),
+            "a request waits only while it holds nothing"
+        );
         let mut live = self.lock();
         while wanted.iter().any(|(key, identity)| {
             live.get(key)
@@ -112,7 +97,6 @@ impl Registrations {
             .iter()
             .filter(|(key, live)| {
                 live.users == 0
-                    && key.kind() == kind
                     && (live.refused.is_some()
                         || wanted
                             .iter()
@@ -181,7 +165,6 @@ mod tests {
         let mut registered = Vec::new();
         let first = registrations
             .hold(
-                Kind::Effect,
                 &[(effect("tint"), "red".to_owned())],
                 &mut Vec::new(),
                 &mut |key| {
@@ -194,7 +177,6 @@ mod tests {
         assert_eq!(first, [None]);
         let shared = registrations
             .hold(
-                Kind::Effect,
                 &[(effect("tint"), "red".to_owned())],
                 &mut Vec::new(),
                 &mut |_| panic!("registered once"),
@@ -209,7 +191,6 @@ mod tests {
             std::thread::spawn(move || {
                 registrations
                     .hold(
-                        Kind::Effect,
                         &[(effect("tint"), "blue".to_owned())],
                         &mut Vec::new(),
                         &mut |_| {
@@ -236,11 +217,10 @@ mod tests {
     }
 
     #[test]
-    fn idle_registrations_of_the_same_kind_go_when_a_request_wants_others() {
+    fn idle_registrations_go_when_a_request_wants_others() {
         let registrations = Registrations::default();
         registrations
             .hold(
-                Kind::Effect,
                 &[(effect("old"), "a".to_owned())],
                 &mut Vec::new(),
                 &mut |_| None,
@@ -249,7 +229,6 @@ mod tests {
             .expect("not stopped");
         registrations
             .hold(
-                Kind::Resource,
                 &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
                 &mut Vec::new(),
                 &mut |_| None,
@@ -259,17 +238,15 @@ mod tests {
         registrations.release(&[effect("old"), Key::Resource("lut".to_owned())]);
         let mut unregistered = Vec::new();
         registrations
-            .hold(
-                Kind::Effect,
-                &[],
-                &mut Vec::new(),
-                &mut |_| None,
-                &mut |key| {
-                    unregistered.push(key.clone());
-                },
-            )
+            .hold(&[], &mut Vec::new(), &mut |_| None, &mut |key| {
+                unregistered.push(key.clone());
+            })
             .expect("not stopped");
-        assert_eq!(unregistered, [effect("old")]);
+        unregistered.sort_by_key(|key| format!("{key:?}"));
+        assert_eq!(
+            unregistered,
+            [effect("old"), Key::Resource("lut".to_owned())]
+        );
     }
 
     #[test]
@@ -279,7 +256,6 @@ mod tests {
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             registrations
                 .hold(
-                    Kind::Effect,
                     &[
                         (effect("first"), "a".to_owned()),
                         (effect("second"), "a".to_owned()),
@@ -300,7 +276,6 @@ mod tests {
         std::thread::spawn(move || {
             let held = other
                 .hold(
-                    Kind::Effect,
                     &[(effect("first"), "b".to_owned())],
                     &mut Vec::new(),
                     &mut |_| None,
@@ -323,7 +298,6 @@ mod tests {
         let mut held = Vec::new();
         let refused = registrations
             .hold(
-                Kind::Resource,
                 &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
                 &mut held,
                 &mut |_| Some(HostPipelineError::new("device busy")),
@@ -335,7 +309,6 @@ mod tests {
         let mut registered = 0;
         let again = registrations
             .hold(
-                Kind::Resource,
                 &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
                 &mut Vec::new(),
                 &mut |_| {
@@ -353,7 +326,6 @@ mod tests {
         let registrations = Arc::new(Registrations::default());
         registrations
             .hold(
-                Kind::Effect,
                 &[(effect("fade"), "first".to_owned())],
                 &mut Vec::new(),
                 &mut |_| None,
@@ -368,7 +340,6 @@ mod tests {
                 let _request = crate::termination::terminations().begin_request(id);
                 sender.send("waiting").expect("send");
                 let held = registrations.hold(
-                    Kind::Effect,
                     &[(effect("fade"), "second".to_owned())],
                     &mut Vec::new(),
                     &mut |_| None,
@@ -405,7 +376,6 @@ mod tests {
         let registrations = Arc::new(Registrations::default());
         registrations
             .hold(
-                Kind::Effect,
                 &[(effect("fade"), "first".to_owned())],
                 &mut Vec::new(),
                 &mut |_| None,
@@ -417,7 +387,6 @@ mod tests {
                 let _request = terminations.begin_request("waits");
                 let started = std::time::Instant::now();
                 let held = registrations.hold_until(
-                    Kind::Effect,
                     &[(effect("fade"), "second".to_owned())],
                     &mut Vec::new(),
                     &mut |_| None,
@@ -439,5 +408,59 @@ mod tests {
         let (cancelled, waited) = wait(Arc::clone(&registrations)).join().expect("join");
         assert!(cancelled);
         assert!(waited < STOP_POLL, "waited {waited:?}");
+    }
+
+    fn hold_effect_and_lut(registrations: &Registrations, identity: &str, held: &mut Vec<Key>) {
+        registrations
+            .hold(
+                &[
+                    (effect("grade"), identity.to_owned()),
+                    (Key::Resource("lut".to_owned()), identity.to_owned()),
+                ],
+                held,
+                &mut |_| None,
+                &mut |_| {},
+            )
+            .expect("not stopped");
+    }
+
+    #[test]
+    fn two_requests_that_define_an_effect_and_a_lut_differently_take_turns() {
+        let registrations = Arc::new(Registrations::default());
+        let mut first = Vec::new();
+        hold_effect_and_lut(&registrations, "a", &mut first);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let other = {
+            let registrations = Arc::clone(&registrations);
+            std::thread::spawn(move || {
+                sender.send("waits").expect("send");
+                let mut held = Vec::new();
+                hold_effect_and_lut(&registrations, "b", &mut held);
+                registrations.release(&held);
+                sender.send("held").expect("send");
+            })
+        };
+        assert_eq!(receiver.recv(), Ok("waits"));
+        assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
+        for key in [effect("grade"), Key::Resource("lut".to_owned())] {
+            let live = registrations.lock();
+            assert_eq!((live[&key].users, live[&key].identity.as_str()), (1, "a"));
+        }
+        registrations.release(&std::mem::take(&mut first));
+        let (again, taken) = std::sync::mpsc::channel();
+        let first = {
+            let registrations = Arc::clone(&registrations);
+            std::thread::spawn(move || {
+                let mut held = Vec::new();
+                hold_effect_and_lut(&registrations, "a", &mut held);
+                registrations.release(&held);
+                again.send("held").expect("send");
+            })
+        };
+        let patience = Duration::from_secs(30);
+        assert_eq!(taken.recv_timeout(patience), Ok("held"));
+        assert_eq!(receiver.recv_timeout(patience), Ok("held"));
+        first.join().expect("join");
+        other.join().expect("join");
     }
 }

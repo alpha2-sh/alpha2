@@ -79,6 +79,9 @@ mod paths;
 mod plugins;
 mod providers;
 mod readback_failure;
+mod reader_child;
+#[cfg(feature = "extensions")]
+mod readers;
 mod remote_media;
 mod render_cache;
 mod rendering;
@@ -332,7 +335,12 @@ fn child_messages(stdout: &[u8]) -> Vec<Value> {
 /// `serve`'s flags from `ALPHA2_TEST_SERVE_ARGS`, for a child that runs `serve`.
 fn test_serve_limits() -> crate::lifecycle::ServeOptions {
     let args = std::env::var("ALPHA2_TEST_SERVE_ARGS").unwrap_or_default();
-    crate::lifecycle::ServeOptions::from_args(args.split_whitespace().map(str::to_owned))
+    let mut args = std::iter::once("serve")
+        .chain(args.split_whitespace())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    crate::reader_policy::take_flags(&mut args).expect("ALPHA2_TEST_SERVE_ARGS");
+    crate::lifecycle::ServeOptions::from_args(args.into_iter().skip(1))
         .expect("ALPHA2_TEST_SERVE_ARGS")
 }
 
@@ -639,6 +647,11 @@ fn names_written_file(named: &Path, written: &Path) -> bool {
         && !named.to_string_lossy().starts_with(r"\\?\")
         && std::fs::canonicalize(named).ok() == std::fs::canonicalize(written).ok()
         && named.is_file()
+}
+
+#[cfg(feature = "extensions")]
+fn source_opener() -> Arc<dyn alpha2_extensions::SourceOpener> {
+    Arc::new(alpha2_extensions::Registry::with_defaults())
 }
 
 fn scratch_directory(name: &str) -> alpha2_test_support::ScratchDir {

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::fonts::FontError;
 use crate::protocol::{ComposeRequest, EditRequest, HostError};
 
 /// A compose error as `INVALID_INPUT`, with `path` and `problem` in its details.
@@ -13,9 +14,12 @@ pub(crate) fn refused(error: &alpha2_compose::ComposeError) -> HostError {
 }
 
 pub(crate) fn read_fonts(paths: &[PathBuf]) -> Result<Vec<alpha2_compose::TextFont>, HostError> {
-    alpha2_layout::fonts_from_files(paths)
+    crate::fonts::admitted_fonts(paths)
         .map(|fonts| fonts.faces.iter().map(|face| face.font().clone()).collect())
-        .map_err(|error| HostError::new("INVALID_INPUT", error.to_string()))
+        .map_err(|error| match error {
+            FontError::File(error) => HostError::new("INVALID_INPUT", error.to_string()),
+            FontError::Reader(error) => error.into(),
+        })
 }
 
 fn required<'a>(value: Option<&'a Value>, field: &str) -> Result<&'a Value, HostError> {

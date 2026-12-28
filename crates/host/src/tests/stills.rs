@@ -1,7 +1,7 @@
 use super::*;
 use alpha2_engine::{EngineProject, FramesWithText, Player, QualityProfile};
 
-fn titled_project() -> Value {
+pub(super) fn titled_project() -> Value {
     let mut project: Value = serde_json::from_str(include_str!(
         "../../../../tests/cases/host-parity-complex-project.json"
     ))
@@ -22,14 +22,14 @@ fn titled_project() -> Value {
     project
 }
 
-fn assets() -> HashMap<String, PathBuf> {
+pub(super) fn assets() -> HashMap<String, PathBuf> {
     HashMap::from([
         ("video".to_owned(), corpus("h264-bt709-copy.mp4")),
         ("still".to_owned(), corpus("cross_topology_parity.png")),
     ])
 }
 
-fn font() -> PathBuf {
+pub(super) fn font() -> PathBuf {
     corpus("../fonts/Alpha2Fixture.ttf")
 }
 
@@ -50,7 +50,7 @@ fn still_request(project: &Value, stills: &[(i64, &Path)], fields: &Value) -> Re
     parse_request(&request.to_string()).expect("a still request")
 }
 
-fn read_png(path: &Path) -> ((u32, u32), Vec<u8>) {
+pub(super) fn read_png(path: &Path) -> ((u32, u32), Vec<u8>) {
     let decoder = png::Decoder::new(std::io::BufReader::new(
         std::fs::File::open(path).expect("PNG"),
     ));
@@ -216,6 +216,76 @@ fn a_still_is_the_engines_frame_at_the_grid_time_that_holds_it() {
                 "{renderer:?}: still {index}"
             );
         }
+    }
+}
+
+#[test]
+fn a_still_session_gives_the_same_pixels_in_any_order() {
+    let _gpu = gpu_test_lock();
+    let project = titled_project();
+    let text = project.to_string();
+    let frames = [0_i64, 5, 2, 9, 2].map(|frame| MediaTime::from_ticks(frame * 5_000));
+    for renderer in [
+        crate::config::RendererPolicy::Gpu,
+        crate::config::RendererPolicy::Cpu,
+    ] {
+        let directory = scratch_directory(&format!("still-session-{renderer:?}"));
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        let mut alone = |time: MediaTime| {
+            let path = directory.join(format!("{}.png", time.ticks()));
+            host.handle(
+                still_request(
+                    &project,
+                    &[(time.ticks(), &path)],
+                    &json!({"overwrite": true}),
+                ),
+                &mut |_| Ok(()),
+            )
+            .expect("a still");
+            read_png(&path).1
+        };
+        let expected = frames.map(&mut alone);
+
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        let (paths, _) = host
+            .extract_media(
+                &text,
+                &assets()
+                    .into_iter()
+                    .map(|(id, path)| (id, path.into()))
+                    .collect(),
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+                &[font()],
+                crate::protocol::ExportMedia::default(),
+                None,
+                alpha2_host_protocol::requests::RemoteContentHash::default(),
+            )
+            .expect("media");
+        let mut session = crate::still_session::StillSession::open(
+            &mut host,
+            crate::still_session::StillInputs {
+                project: Project::from_json(&text).expect("project"),
+                assets: &paths,
+                effect_assets: &HashMap::new(),
+                effects: Vec::new(),
+                alpha: false,
+            },
+            &crate::still_session::StillTimes::Listed(&frames),
+        )
+        .expect("a session");
+        for (index, (time, expected)) in frames.iter().zip(&expected).enumerate() {
+            let still = session.frame(&host, *time).expect("a frame");
+            assert_eq!((still.time, still.width, still.height), (*time, 96, 64));
+            assert!(
+                still.rgba == *expected,
+                "{renderer:?}: picture {index} of the session differs from a still of its own"
+            );
+        }
+        session.finish().expect("closes");
+        host.end_extract();
     }
 }
 

@@ -1,4 +1,6 @@
 use super::*;
+use crate::config::DecoderSessionLimit;
+use crate::error::HostPipelineError;
 
 fn grid_export(output: &Path, budget: Option<u64>) -> Request {
     let project: Value = serde_json::from_str(include_str!(
@@ -87,7 +89,7 @@ fn a_session_too_large_for_the_budget_runs_with_fewer_threads() {
         allocated_threads: 22,
     };
     let budget = crate::memory::ByteBudget::exact(decoder_session_bytes(frame, 3));
-    crate::export_decode::fit_session_threads(&mut threads, false, frame, budget);
+    crate::export_decode::fit_session_threads(&mut threads, false, frame, budget, 1);
     assert_eq!(threads.decoder_threads, 3);
     assert_eq!(threads.encoder_threads, 6);
     assert_eq!(threads.allocated_threads, 22 - 2 * 5);
@@ -97,10 +99,19 @@ fn a_session_too_large_for_the_budget_runs_with_fewer_threads() {
         true,
         frame,
         crate::memory::ByteBudget::exact(1),
+        1,
     );
     assert_eq!(
         (threads.decoder_threads, threads.hardware_decoder_threads),
         (1, 1)
+    );
+
+    threads.decoder_threads = 8;
+    let budget = crate::memory::ByteBudget::exact(7 * decoder_session_bytes(frame, 5));
+    crate::export_decode::fit_session_threads(&mut threads, false, frame, budget, 7);
+    assert_eq!(
+        threads.decoder_threads, 5,
+        "a session for each of seven videos"
     );
 
     let _gpu = gpu_test_lock();
@@ -223,4 +234,76 @@ fn an_export_does_not_read_what_a_cover_hides() {
         3 * once,
         "control: the top picture leaves borders"
     );
+}
+
+fn wall_plan(
+    host: &mut Host,
+    available: u64,
+) -> Result<crate::export_decode::ExportCodecSplit, HostPipelineError> {
+    let mut project: Value = serde_json::from_str(include_str!(
+        "../../../../tests/cases/host-decoder-session-grid.json"
+    ))
+    .expect("grid project");
+    for list in ["/sources", "/timeline/tracks"] {
+        project
+            .pointer_mut(list)
+            .and_then(Value::as_array_mut)
+            .expect("a list")
+            .truncate(7);
+    }
+    let picture = crate::assets::VideoFrameSize {
+        pixels: 3840 * 2160,
+        bytes: 3840 * 2160 * 3,
+        surfaces: true,
+    };
+    host.conformed_video_frames =
+        Some((0..7).map(|index| (format!("v{index}"), picture)).collect());
+    let project = Project::from_json(&project.to_string()).expect("a project");
+    let snapshot = alpha2_engine::EngineProject::new(project).expect("a snapshot");
+    let range = TimeRange::new(
+        MediaTime::ZERO,
+        MediaTime::from_ticks(alpha2_time::TICKS_PER_SECOND),
+    )
+    .expect("a range");
+    let mut sources =
+        host.decode_sources(&snapshot, &HashMap::new(), range, true, std::iter::empty())?;
+    crate::memory::injected::CAPACITY.with(|capacity| {
+        capacity.set(Some(alpha2_os::MemoryCapacity {
+            physical_bytes: Some(64 << 30),
+            available_bytes: Some(available),
+            limit_bytes: Some(64 << 30),
+            limit_source: "physical",
+            used_in_limit_bytes: None,
+            charged_in_limit_bytes: None,
+        }));
+    });
+    let size = alpha2_render::RenderSize::new(1920, 1080).expect("a size");
+    let admitted = host.admit_render(&mut sources, (size, alpha2_media::PixelLayout::YUV420P));
+    crate::memory::injected::CAPACITY.with(|capacity| capacity.set(None));
+    admitted?;
+    Ok(host.export_codec_split(&sources, (true, None)))
+}
+
+#[test]
+fn an_export_that_fits_with_smaller_decoders_is_admitted() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let roomy = wall_plan(&mut host, 60 << 30).expect("admitted");
+    assert_eq!(roomy.decoder_sessions.limit, DecoderSessionLimit::Workload);
+    let bytes = |split: &crate::export_decode::ExportCodecSplit, sessions: u64| {
+        crate::config::decoder_session_bytes(3840 * 2160 * 3, split.codec_threads.decoder_threads)
+            * sessions
+    };
+    let machine = 3 << 30;
+    let fitted = wall_plan(&mut host, machine).expect("admitted at 3 GiB");
+    assert!(fitted.decoder_sessions.sessions >= 7, "one for each video");
+    assert!(fitted.codec_threads.decoder_threads <= roomy.codec_threads.decoder_threads);
+    assert!(bytes(&fitted, 7) < machine);
+    let small = 1 << 30;
+    let rotating = wall_plan(&mut host, small).expect("admitted at 1 GiB");
+    assert_eq!(rotating.codec_threads.decoder_threads, 1);
+    assert_eq!(rotating.decoder_sessions.limit, DecoderSessionLimit::Memory);
+    assert!((1..7).contains(&rotating.decoder_sessions.sessions));
+    let refusal = wall_plan(&mut host, 300 << 20).expect_err("no room for one session");
+    assert_eq!(refusal.code, Some("RESOURCE_LIMIT"));
 }

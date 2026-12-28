@@ -906,6 +906,18 @@ impl NativeExportDecoder {
         self.decoder().presentation_deadline(time)
     }
 
+    /// [`NativeDecoder::keyframe_before`].
+    #[must_use]
+    pub fn keyframe_before(&self, time: MediaTime) -> Option<MediaTime> {
+        self.decoder().keyframe_before(time)
+    }
+
+    /// [`NativeDecoder::refill`].
+    #[must_use]
+    pub fn refill(&self) -> MediaTime {
+        self.decoder().refill()
+    }
+
     const fn decoder(&self) -> &NativeDecoder {
         match &self.backend {
             ExportDecoderBackend::Software(decoder) => decoder,

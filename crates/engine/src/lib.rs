@@ -40,8 +40,8 @@ pub use alpha2_layout::{
     PictureSizeError, TextBounds, measure_layout, measure_text, text_key,
 };
 pub use audio::{
-    AudioContinuity, AudioNeed, AudioRenderStatus, AudioRenderer, AudioSettling, AudioTap,
-    MAX_AUDIO_BLOCK, MAX_AUDIO_TAPS, MAX_SETTLING_SECONDS, NodeLevels, TapPoint,
+    AudioCheckpoint, AudioContinuity, AudioNeed, AudioRenderStatus, AudioRenderer, AudioSettling,
+    AudioTap, MAX_AUDIO_BLOCK, MAX_AUDIO_TAPS, MAX_SETTLING_SECONDS, NodeLevels, TapPoint,
 };
 pub use bleed::TextBleed;
 pub use capabilities::{
@@ -62,7 +62,7 @@ pub use frame::{
 pub use layers::{Corners, EvaluatedLayer};
 pub use layout::PreparedLayout;
 pub use passthrough::{PassthroughAudio, PassthroughPlan, PassthroughSegment, passthrough_plan};
-pub use playback::{ClockStep, PlaybackClock, PlaybackPolicy};
+pub use playback::{ClockStep, Heard, PlaybackClock, PlaybackPolicy};
 pub use player::{PlaybackFrame, Player};
 pub use policy::{MissingFramePolicy, color_policy};
 pub use project_cache::{StalePresentations, stale_presentations, stale_sources};

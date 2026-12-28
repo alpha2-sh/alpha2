@@ -227,3 +227,83 @@ fn stretched_clips_count_against_the_effect_budget() {
     assert_eq!(load(clip(true, TICKS_PER_SECOND)).effects, 0);
     assert_eq!(load(clip(false, TICKS_PER_SECOND * 2)).effects, 0);
 }
+
+#[test]
+fn a_clip_with_one_channel_inverted_is_stretched_like_one_in_phase() {
+    let stereo = |sign: f32| {
+        let left: Vec<f32> = (0..RATE as usize * 3)
+            .map(|index| {
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+                let value = (0.5
+                    * libm::sin(std::f64::consts::TAU * 500.0 * index as f64 / f64::from(RATE)))
+                    as f32;
+                value
+            })
+            .collect();
+        Plane(AudioBlock {
+            start_sample: 0,
+            sample_rate: RATE,
+            speakers: SpeakerLayout::STEREO,
+            channels: vec![left.iter().map(|value| sign * value).collect(), left],
+        })
+    };
+    let lowest = |plane: &Plane, speed: (i64, i64), keep: bool| {
+        let project = kept(
+            &TimeMap::Forward,
+            TICKS_PER_SECOND * speed.0 / speed.1,
+            keep,
+        );
+        let output = render_all(&project, plane, RATE as usize, 512);
+        output[4_800..28_800]
+            .windows(RATE as usize / 250)
+            .step_by(16)
+            .map(|part| {
+                let energy: f64 = part.iter().map(|value| f64::from(value * value)).sum();
+                #[allow(clippy::cast_precision_loss)]
+                let mean = energy / part.len() as f64;
+                10.0 * libm::log10(mean / 0.125 + 1e-12)
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    for speed in [(5, 4), (11, 10), (4, 3), (3, 2), (9, 5)] {
+        let [same, inverted] = [1.0, -1.0].map(|sign| lowest(&stereo(sign), speed, true));
+        assert!(same > -0.5, "{speed:?}: in phase {same} dB");
+        assert!(
+            inverted > same - 0.5,
+            "{speed:?}: in phase {same} dB, inverted {inverted} dB"
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_stereo_clip_keeps_its_search_signal() {
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    let sine = |hz: f64, index: usize| {
+        libm::sin(std::f64::consts::TAU * hz * index as f64 / f64::from(RATE)) as f32
+    };
+    let count = RATE as usize * 3;
+    let project = kept(&TimeMap::Forward, TICKS_PER_SECOND * 5 / 4, true);
+    let render = |side: f32| {
+        let channels = [1.0_f32, -1.0]
+            .map(|sign| {
+                (0..count)
+                    .map(|at| 0.4 * sine(330.0, at) + sign * side * sine(1_234.0, at))
+                    .collect::<Vec<f32>>()
+            })
+            .to_vec();
+        let block = AudioBlock {
+            start_sample: 0,
+            sample_rate: RATE,
+            speakers: SpeakerLayout::STEREO,
+            channels,
+        };
+        render_all(&project, &Plane(block), RATE as usize, 512)
+    };
+    let (centred, wide) = (render(0.0), render(0.02));
+    let largest = centred
+        .iter()
+        .zip(&wide)
+        .map(|(centred, wide)| (centred - wide).abs())
+        .fold(0.0, f32::max);
+    assert!(largest < 0.03, "the grains moved: {largest}");
+}

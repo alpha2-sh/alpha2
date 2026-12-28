@@ -218,6 +218,59 @@ impl DemuxInput {
     }
 }
 
+/// One sample of a stream as the demuxer indexed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexEntry {
+    /// Byte position in the file.
+    pub position: i64,
+    /// In the stream's time base: a decode or a presentation time, as the demuxer chose.
+    pub timestamp: i64,
+    /// Decoding can start here.
+    pub keyframe: bool,
+}
+
+impl DemuxInput {
+    /// How many entries the demuxer holds for the stream at `stream`: every sample for MP4 and MOV,
+    /// what it has met or read from the Cues for Matroska; 0 for an unknown stream.
+    #[must_use]
+    pub fn index_len(&self, stream: usize) -> usize {
+        self.streams().get(stream).map_or(0, |stream| {
+            // SAFETY: the stream belongs to the borrowed input.
+            let count = unsafe { ffi::avformat_index_get_entries_count(stream.as_ptr()) };
+            usize::try_from(count).unwrap_or(0)
+        })
+    }
+
+    /// The timestamp of the last keyframe the demuxer holds for the stream at `stream` that is not
+    /// after `timestamp`, both as in [`IndexEntry::timestamp`].
+    #[must_use]
+    pub fn keyframe_before(&self, stream: usize, timestamp: i64) -> Option<i64> {
+        let stream = self.streams().get(stream)?.as_ptr().cast_mut();
+        let flags = ffi::AVSEEK_FLAG_BACKWARD.cast_signed();
+        // SAFETY: as in `index_entry`.
+        let entry = unsafe {
+            ffi::avformat_index_get_entry_from_timestamp(stream, timestamp, flags).as_ref()
+        }?;
+        Some(entry.timestamp)
+    }
+
+    /// The entry at `at` of the stream at `stream`.
+    #[must_use]
+    pub fn index_entry(&self, stream: usize, at: usize) -> Option<IndexEntry> {
+        let at = c_int::try_from(at).ok()?;
+        let streams = self.streams();
+        let stream = streams.get(stream)?.as_ptr().cast_mut();
+        // SAFETY: the stream belongs to the borrowed input, which the call only reads. It answers
+        // null past the last entry, and an entry lives until the input is next used mutably.
+        let entry = unsafe { ffi::avformat_index_get_entry(stream, at).as_ref() }?;
+        Some(IndexEntry {
+            position: entry.pos,
+            timestamp: entry.timestamp,
+            keyframe: entry.flags() & ffi::AVINDEX_KEYFRAME.cast_signed() != 0,
+        })
+    }
+}
+
 impl Deref for DemuxInput {
     type Target = AVFormatContextInput;
 

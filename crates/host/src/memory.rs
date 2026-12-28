@@ -482,21 +482,19 @@ pub mod injected {
 pub struct LeastWorkingSet {
     /// One rendered frame read back and two packed for the encoder.
     pub in_flight: u64,
-    /// One session per video read at once, at its fitted thread count
-    /// ([`crate::config::decoder_session_bytes`]).
+    /// The sessions of the decode plan ([`crate::decode_memory::DecoderDemand::session_bytes`]).
     pub decoder_sessions: u64,
     /// What the renderer keeps in system memory (the CPU renderer, or a GPU with shared memory).
     pub renderer: u64,
-    /// One decoded frame set: each video read at once, at the largest source frame. The decode
-    /// queue holds a set larger than its budget alone, so this is the least it holds.
+    /// One decoded frame set. The decode queue holds a set larger than its budget alone, so this
+    /// is the least it holds.
     pub decode_queue: u64,
 }
 
 impl LeastWorkingSet {
     pub fn estimate(
         (size, layout): (alpha2_render::RenderSize, alpha2_media::PixelLayout),
-        (videos, decoder_threads): (usize, i64),
-        frame_bytes: u64,
+        decode_queue: u64,
         renderer: u64,
     ) -> Self {
         // One readback and two packed frames, in the output's layout.
@@ -505,14 +503,23 @@ impl LeastWorkingSet {
                 .frame_bytes(size.width, size.height)
                 .saturating_mul(2),
         );
-        let sessions = u64::try_from(videos.min(crate::MAX_DECODER_SESSIONS)).unwrap_or(1);
         Self {
             in_flight,
-            decoder_sessions: crate::config::decoder_session_bytes(frame_bytes, decoder_threads)
-                .saturating_mul(sessions),
+            decoder_sessions: 0,
             renderer,
-            decode_queue: frame_bytes.saturating_mul(u64::try_from(videos).unwrap_or(u64::MAX)),
+            decode_queue,
         }
+    }
+
+    pub const fn with_decoder_sessions(self, decoder_sessions: u64) -> Self {
+        Self {
+            decoder_sessions,
+            ..self
+        }
+    }
+
+    pub const fn decoder_room(self, headroom: u64) -> u64 {
+        (headroom / 5 * 4).saturating_sub(self.total().saturating_sub(self.decoder_sessions))
     }
 
     pub const fn total(self) -> u64 {

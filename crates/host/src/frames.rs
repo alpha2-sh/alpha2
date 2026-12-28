@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::decode::{
-    DecodeCursorKey, DecodedFollowing, DecodedFrameSet, DecodedSourceFrame, decode_cursor_key,
+    DecodeCursorKey, DecodedFollowing, DecodedFrameSet, DecodedSourceFrame, Route,
+    decode_cursor_key, route,
 };
 use crate::error::HostPipelineError;
 use alpha2_engine::{Following, FollowingFrame, FrameProvider};
@@ -1152,9 +1153,12 @@ impl NativeFrames {
             .get_mut(&cursor)
             .ok_or_else(|| HostPipelineError::new("decoder disappeared"))?;
         let previous = self.decoded.remove(&cursor);
-        let mut position = if let Some(position) =
-            previous.filter(|item| crate::decode::decodes_on(item.requested, requested))
-        {
+        let goes_on = |position: MediaTime| {
+            route(position, requested, decoder.refill(), || {
+                decoder.keyframe_before(requested)
+            }) == Route::DecodeOn
+        };
+        let mut position = if let Some(position) = previous.filter(|item| goes_on(item.requested)) {
             position
         } else {
             let result = decoder

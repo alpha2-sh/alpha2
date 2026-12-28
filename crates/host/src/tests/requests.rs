@@ -1964,6 +1964,17 @@ impl ServeChild {
         }
     }
 
+    #[cfg(all(feature = "extensions", target_os = "linux"))]
+    pub(super) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    #[cfg(all(feature = "extensions", target_os = "linux"))]
+    pub(super) fn kill(&mut self) {
+        self.child.kill().expect("kill");
+        self.child.wait().expect("wait");
+    }
+
     #[cfg(unix)]
     pub(super) fn terminate(&self) {
         let killed = std::process::Command::new("kill")

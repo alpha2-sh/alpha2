@@ -37,6 +37,7 @@ import {
   type MediabunnyInput,
 } from "./shared.js";
 
+const SOURCE_CACHE_BYTES = 1024 * 1024;
 const SOURCE_SAMPLE_RATES = { min: 1_000, max: 768_000 } as const;
 
 function opusPreSkip(description: Uint8Array | null): number {
@@ -132,7 +133,9 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
   ): Promise<MediabunnyAudioDecoder> {
     const stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
     validateStallTimeout(stallTimeoutMs);
-    const source: Source = mediaSource(resource);
+    const source: Source = mediaSource(resource, {
+      cacheBytes: SOURCE_CACHE_BYTES,
+    });
     const input = new Input({ source, formats: ALL_FORMATS });
     try {
       return await raceAbort(

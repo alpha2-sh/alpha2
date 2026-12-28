@@ -1,10 +1,12 @@
 //! Exports driven on the host's own threads: frame needs, decoded sources, the store the
 //! renderer reads, and the encoder sink.
 
+mod ahead;
 mod budget;
 mod prepare;
 mod run;
 
+pub use ahead::{BoxedOpener, SharedOpener};
 pub use alpha2_host_media::encode::{PlaneBuffer, SinkLender, VideoSink};
 pub use budget::{FrameBudget, MIN_FRAME_BYTES, result_cache_bytes};
 pub use prepare::{

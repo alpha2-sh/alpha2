@@ -7,6 +7,7 @@ use std::io::{Read, Seek};
 use std::time::{Duration, Instant};
 
 use crate::alpha::{AlphaCompanion, RawFrame};
+use crate::file_end::FileEnd;
 use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
     audio_timestamp_in_range, submit_packet,
@@ -131,6 +132,7 @@ pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeErr
 
 /// Software video decoder with exact timestamp conversion and drain semantics.
 pub struct NativeDecoder {
+    file_end: FileEnd,
     pub(crate) input: DemuxInput,
     pub(crate) streams: Vec<StreamInfo>,
     pub(crate) video_index: usize,
@@ -310,6 +312,7 @@ enum AudioContinuity {
 /// the browser host) brings it to the project rate.
 pub struct NativeAudioDecoder {
     pub(crate) source: SourceLocation,
+    file_end: FileEnd,
     pub(crate) input: DemuxInput,
     input_position: InputPosition,
     pub(crate) streams: Vec<StreamInfo>,
@@ -526,6 +529,7 @@ impl NativeAudioDecoder {
         let channel_count = speakers.channels();
         let output_layout = ffmpeg_layout(&speakers)?;
         Ok(Self {
+            file_end: FileEnd::new(source.clone()),
             source,
             input,
             input_position: InputPosition::Opened,
@@ -887,6 +891,17 @@ impl NativeAudioDecoder {
         self.timeline.place(rate, expected, planes)
     }
 
+    fn end_input(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
+        self.demux_eof = true;
+        if self
+            .file_end
+            .is_cut_off(&self.input, self.audio_index, cancel)?
+        {
+            self.recovery.cut_off(None)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn fill_pending(
         &mut self,
         frames: usize,
@@ -958,7 +973,7 @@ impl NativeAudioDecoder {
             {
                 Ok(Some(packet)) => packet,
                 Ok(None) => {
-                    self.demux_eof = true;
+                    self.end_input(cancel)?;
                     continue;
                 }
                 Err(error) => {
@@ -1377,6 +1392,7 @@ impl NativeDecoder {
             alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
         Ok(Self {
             time_base,
+            file_end: FileEnd::new(source),
             input,
             streams: probed.streams,
             video_index,
@@ -1555,6 +1571,7 @@ impl NativeDecoder {
                 .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         Ok(Self {
             time_base,
+            file_end: FileEnd::new(source),
             input,
             streams: probed.streams,
             video_index,
@@ -1885,6 +1902,44 @@ impl NativeDecoder {
         time.presentation_deadline(self.slack)
     }
 
+    /// The last keyframe shown at or before `time` that the container's index names, `None` when it
+    /// names none. An index filled while reading (Matroska without Cues, a transport stream) can
+    /// miss a later one.
+    #[must_use]
+    pub fn keyframe_before(&self, time: MediaTime) -> Option<MediaTime> {
+        let reorder = av_rescale_q(1, self.frame_duration()?, self.time_base)
+            .checked_mul(i64::from(self.decoder.has_b_frames.max(0)))?;
+        let timestamp = av_rescale_q_rnd(
+            time.ticks(),
+            tick_base(),
+            self.time_base,
+            ffi::AV_ROUND_DOWN,
+        );
+        let keyframe = self
+            .input
+            .keyframe_before(self.video_index, timestamp.checked_sub(reorder)?)?;
+        crate::convert::timestamp(keyframe.checked_add(reorder)?, self.time_base)
+    }
+
+    /// The span of the frames a seek costs until the decoder gives its first one: those its frame
+    /// threads hold and drop, as many again to fill them, and the reordered ones.
+    #[must_use]
+    pub fn refill(&self) -> MediaTime {
+        let frames = self
+            .recipe
+            .threads
+            .saturating_mul(2)
+            .saturating_add(i64::from(self.decoder.has_b_frames.max(0)));
+        self.frame_duration().map_or(MediaTime::ZERO, |duration| {
+            MediaTime::from_ticks(av_rescale_q(frames, duration, tick_base()))
+        })
+    }
+
+    fn frame_duration(&self) -> Option<AVRational> {
+        let rate = self.input.streams()[self.video_index].avg_frame_rate;
+        (rate.num > 0 && rate.den > 0).then(|| ra(rate.den, rate.num))
+    }
+
     /// When the frame the next [`Decoder::decode_next`] returns is presented, or `None` at the end.
     ///
     /// The frame is decoded now and kept for that call, so a caller can find the frame shown at a
@@ -2011,6 +2066,17 @@ impl NativeDecoder {
         Ok(())
     }
 
+    fn end_input(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
+        self.demux_eof = true;
+        if self
+            .file_end
+            .is_cut_off(&self.input, self.video_index, cancel)?
+        {
+            self.recovery.cut_off(None)?;
+        }
+        Ok(())
+    }
+
     fn decode_raw_step(&mut self, cancel: &CancelToken) -> Result<Option<RawFrame>, DecodeError> {
         if cancel.is_cancelled() {
             return Err(DecodeError::Cancelled);
@@ -2059,7 +2125,7 @@ impl NativeDecoder {
             let packet = match packet {
                 Ok(Some(packet)) => packet,
                 Ok(None) => {
-                    self.demux_eof = true;
+                    self.end_input(cancel)?;
                     continue;
                 }
                 Err(error) => {
@@ -2649,7 +2715,6 @@ pub(crate) fn demux_failure(
     }
 }
 
-/// A failure on `input` nothing may skip, as [`demux_failure`] reads it.
 pub(crate) fn fatal_demux_failure(
     input: &DemuxInput,
     error: RsmpegError,

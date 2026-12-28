@@ -6,9 +6,9 @@ use super::*;
 use crate::audio_windows::{WindowedAudioDecoder, WindowedAudioSources};
 
 #[derive(Default)]
-struct CollectSink {
-    samples: Vec<f32>,
-    starts: Vec<i64>,
+pub(crate) struct CollectSink {
+    pub(crate) samples: Vec<f32>,
+    pub(crate) starts: Vec<i64>,
     finished: bool,
 }
 
@@ -31,7 +31,7 @@ impl AudioBlockSink for CollectSink {
     }
 }
 
-fn audio_project(gain: f32) -> EngineProject {
+pub(crate) fn audio_project(gain: f32) -> EngineProject {
     audio_project_with(gain, |_| {})
 }
 
@@ -87,7 +87,7 @@ fn audio_project_with(gain: f32, edit: impl FnOnce(&mut alpha2_model::Project)) 
     EngineProject::new(project).expect("valid project")
 }
 
-fn decoded(value: f32, frames: usize) -> DecodedAudioSources {
+pub(crate) fn decoded(value: f32, frames: usize) -> DecodedAudioSources {
     let mut sources = DecodedAudioSources::new();
     sources.insert(
         SourceId::new(String::from("tone")).expect("id"),
