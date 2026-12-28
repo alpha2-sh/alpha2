@@ -55,7 +55,7 @@ struct Survey {
     types: u32,
     functions: u32,
     tables: u32,
-    globals: u32,
+    globals: Option<u32>,
     bodies: Vec<(Range<usize>, Vec<Site>)>,
 }
 
@@ -93,7 +93,7 @@ fn survey(module: &[u8]) -> Result<Survey, ModuleError> {
             }
             Payload::FunctionSection(section) => found.functions += section.count(),
             Payload::TableSection(section) => found.tables = section.count(),
-            Payload::GlobalSection(section) => found.globals = section.count(),
+            Payload::GlobalSection(section) => found.globals = Some(section.count()),
             Payload::CodeSectionEntry(body) => {
                 let range = body.range();
                 found
@@ -123,7 +123,7 @@ pub(super) fn with_growth_flag(module: Vec<u8>, memory_pages: u64) -> Result<Vec
         return Ok(module);
     }
     let added = u32::try_from(grown.len()).unwrap_or(u32::MAX);
-    let flag = survey.globals;
+    let flag = survey.globals.unwrap_or(0);
     let helper = |of: Grown| {
         let at = grown.iter().position(|kind| *kind == of).unwrap_or(0);
         survey.functions + u32::try_from(at).unwrap_or(u32::MAX)
@@ -162,14 +162,14 @@ pub(super) fn with_growth_flag(module: Vec<u8>, memory_pages: u64) -> Result<Vec
         let content = reader
             .read_bytes(usize::try_from(size).unwrap_or(usize::MAX))
             .map_err(|error| invalid(&error))?;
-        if id == EXPORT_SECTION && survey.globals == 0 {
+        if id == EXPORT_SECTION && survey.globals.is_none() {
             out.push(GLOBAL_SECTION);
             write_sized(&mut out, &[&[0x01][..], &flag_global].concat());
         }
         let replaced = match id {
             TYPE_SECTION => appended(content, added, &types)?,
             FUNCTION_SECTION => appended(content, added, &declared)?,
-            GLOBAL_SECTION if survey.globals > 0 => appended(content, 1, &flag_global)?,
+            GLOBAL_SECTION => appended(content, 1, &flag_global)?,
             EXPORT_SECTION => appended(content, 1, &flag_export)?,
             CODE_SECTION => {
                 let mut code = Vec::with_capacity(content.len() + 256);
