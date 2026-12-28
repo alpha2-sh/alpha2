@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavWriter};
+use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavShape, WavWriter};
 use alpha2_engine::{AudioTap, EngineProject, MAX_AUDIO_TAPS, TapPoint};
 use alpha2_host_media::audio_file::{AudioFileEncoding, AudioFileSink};
 use alpha2_host_media::encode::AudioEncodeConfig;
@@ -135,6 +135,26 @@ impl AudioOutput {
                 .map(|codec| export_options::audio_rate(quality, codec))
                 .transpose()?,
         })
+    }
+
+    fn check_length(
+        &self,
+        field: &str,
+        sample_rate: u32,
+        frames: usize,
+    ) -> Result<(), Alpha2Error> {
+        let (Container::Wav, Some(samples)) = (self.container, self.codec.pcm()) else {
+            return Ok(());
+        };
+        WavShape {
+            sample_rate,
+            channels: 2,
+            bytes_per_sample: samples.bits() / 8,
+            extensible: false,
+        }
+        .data_bytes(u64::try_from(frames).unwrap_or(u64::MAX))
+        .map(drop)
+        .map_err(|error| Alpha2Error::invalid(format!("{field}: {error}")))
     }
 
     fn open(
@@ -286,6 +306,17 @@ pub(crate) fn stems(request: &ExportRequest, project: &Project) -> Result<Vec<St
         });
     }
     Ok(stems)
+}
+
+pub(crate) fn check_stem_lengths(
+    stems: &[Stem],
+    sample_rate: u32,
+    frames: usize,
+) -> Result<(), Alpha2Error> {
+    stems.iter().enumerate().try_for_each(|(index, stem)| {
+        let field = format!("stems[{index}].output");
+        stem.output.check_length(&field, sample_rate, frames)
+    })
 }
 
 pub(crate) struct OpenStems {
@@ -489,6 +520,8 @@ pub(crate) fn export_without_video(
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let window = alpha2_engine::export_audio_window(effective, settings.sample_rate)
         .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
+    output.check_length("outputPath", settings.sample_rate, window.frames)?;
+    check_stem_lengths(&stems, settings.sample_rate, window.frames)?;
     let assets = request
         .assets
         .iter()

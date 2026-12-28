@@ -30,7 +30,7 @@ pub use audio::layout::{
     speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
 };
 pub use audio::preroll::{SeekPreroll, audio_seek_preroll};
-pub use audio::{WavWriter, vorbis_order, wave_channel_layout};
+pub use audio::{WavShape, WavTooLong, WavWriter, vorbis_order, wave_channel_layout};
 pub use error::{DemuxError, MuxError};
 pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter};
 pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};

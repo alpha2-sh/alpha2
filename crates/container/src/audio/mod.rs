@@ -24,7 +24,7 @@ pub(crate) mod preroll;
 mod wav;
 mod wav_write;
 
-pub use wav_write::{WavWriter, wave_channel_layout};
+pub use wav_write::{WavShape, WavTooLong, WavWriter, wave_channel_layout};
 
 #[cfg(test)]
 mod layout_tests;

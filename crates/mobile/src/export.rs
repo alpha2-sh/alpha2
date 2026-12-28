@@ -384,6 +384,11 @@ fn attempt(
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
 
+    let window = exporter
+        .audio_window(settings.sample_rate)
+        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
+    export_audio::check_stem_lengths(&stems, settings.sample_rate, window.frames)?;
+
     hold(job)?;
     let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames, None)?;
     export_options::check_intermediate(pixels, drawing.intermediate_format())?;
@@ -475,9 +480,6 @@ fn attempt(
 
     let mut loudness_outcome = None;
     if let Some(sources) = audio_sources.as_mut() {
-        let window = exporter
-            .audio_window(settings.sample_rate)
-            .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
         let taps = stems.taps();
         let mut tap_sinks = stems.sinks();
         loudness_outcome = export_audio::mix(

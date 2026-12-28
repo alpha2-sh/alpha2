@@ -571,6 +571,23 @@ impl NativeAudioDecoder {
         self.speakers_assumed
     }
 
+    /// Where the container says the selected stream ends on the source's timeline, if it says so. A
+    /// length guessed from the bit rate does not count.
+    #[must_use]
+    pub fn stated_end(&self) -> Option<MediaTime> {
+        let stream = self
+            .streams
+            .iter()
+            .find(|stream| stream.index == self.audio_index)?;
+        if self.input.duration_estimation_method == ffi::AVFMT_DURATION_FROM_BITRATE {
+            return None;
+        }
+        let start = av_rescale_q(self.stream_start(), self.time_base, tick_base());
+        Some(MediaTime::from_ticks(
+            start.saturating_add(stream.duration?.ticks()),
+        ))
+    }
+
     /// The selected stream's first timestamp in its time base, or zero when unknown.
     fn stream_start(&self) -> i64 {
         self.input

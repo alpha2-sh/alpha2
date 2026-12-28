@@ -1021,3 +1021,37 @@ fn a_wave_with_fewer_valid_bits_than_its_container_declares_the_samples_it_holds
         );
     }
 }
+
+#[test]
+fn a_wav_holds_every_frame_its_riff_size_can_count() {
+    let shape = |channels, bytes_per_sample, extensible| crate::WavShape {
+        sample_rate: 48_000,
+        channels,
+        bytes_per_sample,
+        extensible,
+    };
+    for (shape, overhead) in [
+        (shape(2, 4, false), 36),
+        (shape(2, 2, false), 36),
+        (shape(1, 3, false), 36),
+        (shape(6, 4, true), 60),
+    ] {
+        let frame = u64::from(shape.channels) * u64::from(shape.bytes_per_sample);
+        let most = (u64::from(u32::MAX) - overhead) / frame;
+        assert_eq!(
+            shape.data_bytes(most).map(u64::from),
+            Ok(most * frame),
+            "{shape:?}"
+        );
+        assert!(shape.data_bytes(most + 1).is_err(), "{shape:?}");
+        assert!(shape.data_bytes(u64::MAX).is_err(), "{shape:?}");
+    }
+    let refused = shape(2, 4, false)
+        .data_bytes(4 * 3_600 * 48_000)
+        .expect_err("four hours");
+    assert_eq!(
+        refused.to_string(),
+        "4.00 hours of sound in 2 channels are more than the 4 GiB a WAV file holds, which are \
+         3.11 hours at 48000 Hz and 32 bits"
+    );
+}

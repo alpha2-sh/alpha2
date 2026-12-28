@@ -8,11 +8,13 @@ use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, AudioTap, EngineProject};
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_protocol::requests::{AudioFileFormat, StemRequest};
-use alpha2_media::{AudioBlockSink as _, CancelToken, Container, ExportAudioCodec, SpeakerLayout};
+use alpha2_media::{
+    AudioBlockSink as _, CancelToken, Container, EncodeError, ExportAudioCodec, SpeakerLayout,
+};
 use alpha2_model::Project;
 use alpha2_native::{
     AudioFileCodec, AudioFileConfig, ExistingOutput, NativeAudioCodec, NativeAudioFileSink,
-    OutputTarget,
+    NativeWavEncodeSink, OutputTarget,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde_json::{Value, json};
@@ -77,6 +79,27 @@ impl AudioFileEncoding {
             "INVALID_INPUT",
             format!("this FFmpeg runtime has no {} encoder", codec.as_str()),
         ))
+    }
+
+    fn require_room(
+        &self,
+        field: &str,
+        sample_rate: u32,
+        frames: usize,
+    ) -> Result<(), HostPipelineError> {
+        let (Container::Wav, Some(samples)) = (self.format.container, self.format.codec.pcm())
+        else {
+            return Ok(());
+        };
+        let frames = u64::try_from(frames).unwrap_or(u64::MAX);
+        NativeWavEncodeSink::check_length(sample_rate, &SpeakerLayout::STEREO, samples, frames)
+            .map_err(|error| {
+                let reason = match error {
+                    EncodeError::Adapter(reason) => reason,
+                    other => other.to_string(),
+                };
+                HostPipelineError::coded("INVALID_INPUT", format!("{field}: {reason}"))
+            })
     }
 
     fn open(
@@ -153,6 +176,7 @@ impl Stems {
         requests: Vec<StemRequest>,
         quality: AudioQualityRequest,
         existing: ExistingOutput,
+        frames: usize,
     ) -> Result<Self, HostPipelineError> {
         let sample_rate = project.settings.sample_rate;
         let mut encodings = Vec::with_capacity(requests.len());
@@ -177,6 +201,7 @@ impl Stems {
             let encoding =
                 AudioFileEncoding::resolve(format, stem.audio_quality.unwrap_or(quality));
             encoding.require_encoder()?;
+            encoding.require_room(&format!("stems[{index}].output"), sample_rate, frames)?;
             encodings.push(encoding);
         }
         let mut files = Vec::with_capacity(requests.len());
@@ -382,7 +407,7 @@ pub(crate) fn render_stems(
     failure: &FailureContext,
     progress: &mut dyn FnMut(Progress) -> Result<(), HostError>,
 ) -> Result<Stems, HostPipelineError> {
-    let mut stems = Stems::open(pass.project, requests, quality, existing)?;
+    let mut stems = Stems::open(pass.project, requests, quality, existing, pass.frames)?;
     let written = (|| {
         let mut renderer =
             AudioRenderer::with_taps(pass.snapshot, 2, AUDIO_BLOCK_FRAMES, &stems.taps())
@@ -601,6 +626,7 @@ impl AudioExport {
         }
         let encoding = AudioFileEncoding::resolve(prepared.format, request.audio_quality);
         encoding.require_encoder()?;
+        encoding.require_room("output", sample_rate, window.frames)?;
         let cancel = crate::termination::export_cancel();
         let existing = if request.overwrite {
             ExistingOutput::Replace
@@ -612,6 +638,7 @@ impl AudioExport {
             request.stems.clone(),
             request.audio_quality,
             existing,
+            window.frames,
         )?;
         let output = OutputTarget {
             path: request.output.clone(),
