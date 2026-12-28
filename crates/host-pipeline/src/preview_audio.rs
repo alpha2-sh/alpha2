@@ -138,6 +138,7 @@ pub struct Mixer<S> {
     renderer: AudioRenderer,
     sources: S,
     levels: bool,
+    mixed_to: Option<i64>,
 }
 
 impl<S: ProjectAudioSources> Mixer<S> {
@@ -157,6 +158,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
             renderer,
             sources,
             levels: false,
+            mixed_to: None,
         })
     }
 
@@ -204,6 +206,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
                 AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
             renderer.set_levels(self.levels);
             self.renderer = renderer;
+            self.mixed_to = None;
         }
         self.snapshot = snapshot;
         rebind(&mut self.sources);
@@ -227,7 +230,17 @@ impl<S: ProjectAudioSources> Mixer<S> {
         })
     }
 
-    /// The mix of `frames` frames, at most 1,024, from project sample `at`.
+    fn settle_unless_mixed_to(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
+        if self.mixed_to != Some(at) {
+            self.mixed_to = None;
+            self.settle(at, cancel)?;
+            self.mixed_to = Some(at);
+        }
+        Ok(())
+    }
+
+    /// The mix of `frames` frames, at most 1,024, from project sample `at`. A block that does not
+    /// start where the last one ended settles the effects first, one block of history at a time.
     ///
     /// # Errors
     /// What making the sources ready or rendering met, or a cancel by `cancel`.
@@ -238,6 +251,8 @@ impl<S: ProjectAudioSources> Mixer<S> {
         cancel: &CancelToken,
     ) -> Result<AudioBlock, String> {
         let frames = frames.min(MIX_BLOCK);
+        self.settle_unless_mixed_to(at, cancel)?;
+        self.mixed_to = None;
         let needs = self
             .renderer
             .audio_needs(&self.snapshot, at, frames)
@@ -255,6 +270,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
                 TransportState::Playing,
             )
             .map_err(|error| error.to_string())?;
+        self.mixed_to = i64::try_from(frames).ok().map(|frames| at + frames);
         Ok(self.renderer.block(&status))
     }
 }
