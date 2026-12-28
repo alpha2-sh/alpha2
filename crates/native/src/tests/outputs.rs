@@ -1020,7 +1020,13 @@ fn muxer_holding(path: &Path, packets: i64, packet_bytes: usize) -> crate::mux::
         packet.set_pts(index);
         packet.set_dts(index);
         packet.set_flags(ffi::AV_PKT_FLAG_KEY.cast_signed());
-        muxer.write_video(&mut packet, ra(1, 30)).expect("write");
+        muxer
+            .write_video(
+                &mut packet,
+                ra(1, 30),
+                &mut crate::EncodeStageTimings::default(),
+            )
+            .expect("write");
     }
     muxer
 }
