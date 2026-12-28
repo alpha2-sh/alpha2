@@ -121,16 +121,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_scratch_directory_starts_empty_and_goes_on_drop() {
+    fn a_scratch_directory_is_new_for_each_call_and_goes_on_drop() {
         let first = scratch_dir("test-support-scratch");
         std::fs::write(first.join("left"), "").expect("file");
-        let path = first.to_path_buf();
-        std::mem::forget(first);
         let second = scratch_dir("test-support-scratch");
-        assert_eq!(*second, *path);
+        assert_ne!(*first, *second);
         assert_eq!(std::fs::read_dir(&*second).expect("listing").count(), 0);
-        drop(second);
+        let path = first.to_path_buf();
+        drop(first);
         assert!(!path.exists());
+        assert!(second.exists());
     }
 
     #[test]
