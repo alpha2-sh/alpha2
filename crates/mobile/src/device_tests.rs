@@ -3016,7 +3016,7 @@ fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>
     assert_eq!(player.frames_presented(), shown);
 }
 
-fn measured(line: &str) {
+pub(crate) fn measured(line: &str) {
     use std::io::Write;
 
     // Rust's test harness captures the print macros only, not writes to the stderr handle.
@@ -3586,7 +3586,12 @@ fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn write_pcm(path: &std::path::Path, rate: u32, frames: u32, sample: impl Fn(u32) -> i16) {
+pub(crate) fn write_pcm(
+    path: &std::path::Path,
+    rate: u32,
+    frames: u32,
+    sample: impl Fn(u32) -> i16,
+) {
     use std::io::Write;
 
     let bytes = frames * 2;
@@ -5795,7 +5800,7 @@ fn the_phone_footage_is_online_with_a_size_a_rate_and_a_duration() {
     );
 }
 
-fn sound_project(seconds: i64, clips: i64) -> String {
+pub(crate) fn sound_project(seconds: i64, clips: i64) -> String {
     use serde_json::json;
 
     const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
@@ -5821,7 +5826,7 @@ fn sound_project(seconds: i64, clips: i64) -> String {
     .to_string()
 }
 
-fn sound_export_time(
+pub(crate) fn sound_export_time(
     project: String,
     sound: &std::path::Path,
     output: &std::path::Path,
