@@ -2659,7 +2659,6 @@ sys.exit(3)
 
 
 def open_descriptors() -> int:
-    """0 where the system does not list them."""
     try:
         return len(os.listdir("/proc/self/fd"))
     except OSError:

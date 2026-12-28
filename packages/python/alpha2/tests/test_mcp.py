@@ -577,8 +577,6 @@ def test_a_file_argument_larger_than_a_project_may_be_is_refused(tmp_path: Path)
 def cancellable_host(
     directory: Path, fake_host: FakeHost, log: Path, *, seconds: float = 3, progress: str = "()"
 ) -> str:
-    """Answers an export after ``seconds``, or at once when it is cancelled. Before that it sends
-    ``progress``, whose entries are ``(completed, restarted)``, 150 ms apart."""
     return fake_host(
         directory,
         f"""
@@ -620,8 +618,6 @@ def render(output: Path, request_id: int, token: object = None) -> dict[str, Any
 
 
 class Session:
-    """A server on pipes, as a client on another process sees it."""
-
     def __init__(self, server: Server) -> None:
         self._read, server_writes = os.pipe()
         server_reads, self._write = os.pipe()

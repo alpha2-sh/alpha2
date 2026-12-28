@@ -301,7 +301,7 @@ class ProjectBuilder:
 
     ``frame_rate`` is frames per second or an exact rational ``(num, den)``, such as
     ``(30000, 1001)``. ``shutter`` is the part of each frame over which clips and transform nodes
-    marked ``motion_blur`` are averaged (default: 180 degrees centred on the frame time, 16
+    marked ``motion_blur`` are averaged (default: 180 degrees centered on the frame time, 16
     samples). ``ids`` makes generated ids (default :func:`sequential_ids`); explicit and
     generated ids mix freely.
     """

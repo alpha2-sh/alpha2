@@ -1917,7 +1917,6 @@ class _Host:
 
     @property
     def leaving(self) -> bool:
-        """Will exit without running another request."""
         return self.alive and (self.input_closed or (not self.available and self.owner is None))
 
     def cancel_start_timer(self) -> None:

@@ -728,7 +728,6 @@ def test_macos_and_windows_use_the_os_verifier(no_proxy_environment: None) -> No
 
 
 def _raw_server(answers: list[bytes], received: list[bytes]) -> str:
-    """Sends each answer to one connection; returns the server's address."""
     server = socket.create_server(("127.0.0.1", 0))
 
     def run() -> None:
