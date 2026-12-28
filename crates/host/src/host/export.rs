@@ -77,25 +77,10 @@ impl Host {
     /// ([`crate::memory::admit`]).
     pub(crate) fn admit_render(
         &self,
-        sources: &DecodeSourcePlan,
+        sources: &mut DecodeSourcePlan,
         (size, pixels): (RenderSize, alpha2_media::PixelLayout),
     ) -> Result<(), HostPipelineError> {
-        let (largest, videos) = (sources.largest, sources.decoder_peak);
-        // The threads a software session runs once fitted to its budget.
-        let mut threads =
-            alpha2_native::codec_thread_allocation(alpha2_native::CodecThreadRequest {
-                decode_concurrency: crate::config::configured_decode_concurrency(true, videos),
-                hardware_decode: false,
-                source_frame_pixels: largest.pixels,
-                software_video_encoder: true,
-                encoder_fixed_threads: None,
-            });
-        crate::export_decode::fit_session_threads(
-            &mut threads,
-            false,
-            largest.bytes,
-            self.memory.decoder_sessions.byte_budget(),
-        );
+        let demand = self.decoder_demand(sources);
         // The renderer's result cache and two pictures in system memory: f32 RGBA on the CPU
         // renderer, rgba16float on a GPU that shares memory with the CPU. A discrete GPU's are in
         // its own memory.
@@ -115,14 +100,19 @@ impl Host {
                     self.renderer.intermediate_format(),
                 ))
         };
+        let capacity = crate::memory::machine_capacity();
+        let least = crate::memory::LeastWorkingSet::estimate(
+            (size, pixels),
+            demand.queue_bytes(),
+            renderer,
+        );
+        let room = capacity
+            .headroom()
+            .map_or(u64::MAX, |headroom| least.decoder_room(headroom));
+        let shape = self.fit_decoders(sources, &demand, room);
         crate::memory::admit(
-            crate::memory::LeastWorkingSet::estimate(
-                (size, pixels),
-                (videos, threads.decoder_threads),
-                largest.bytes,
-                renderer,
-            ),
-            &crate::memory::machine_capacity(),
+            least.with_decoder_sessions(demand.session_bytes(shape)),
+            &capacity,
         )
     }
 
@@ -422,14 +412,14 @@ impl Host {
         };
         // Refused before any output opens rather than killed by the kernel part way through.
         let mut upcoming = exporter.clone();
-        let decode_sources = self.decode_sources(
+        let mut decode_sources = self.decode_sources(
             &snapshot,
             assets,
             exporter.effective_range(),
             pipeline_enabled,
             std::iter::from_fn(|| upcoming.take_next().ok().flatten().map(|(_, time)| time)),
         )?;
-        self.admit_render(&decode_sources, (size, pixels))?;
+        self.admit_render(&mut decode_sources, (size, pixels))?;
         // On Linux the hardware encoder is not in `codec_capabilities` (the software sinks cannot
         // feed it), so the GPU path is decided here.
         let input_policy = self.input_policy;

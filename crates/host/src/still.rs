@@ -75,7 +75,7 @@ impl Host {
         let first = exporters[order[0]].effective_range().start();
         let last = exporters[order[order.len() - 1]].effective_range().end();
         let range = TimeRange::new(first, last).map_err(HostPipelineError::from_error)?;
-        let decode_sources = self.decode_sources(
+        let mut decode_sources = self.decode_sources(
             &snapshot,
             assets,
             range,
@@ -84,6 +84,7 @@ impl Host {
                 .iter()
                 .filter_map(|&index| exporters[index].pending_time()),
         )?;
+        self.admit_render(&mut decode_sources, (size, exporters[order[0]].pixels()))?;
         let plan = ExportDecodePlan::new(
             self.export_codec_split(&decode_sources, (false, None)),
             providers,
