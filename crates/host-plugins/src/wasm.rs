@@ -3,6 +3,7 @@
 //! deadline or a cancel, checked at every epoch deadline, and NaNs are canonicalized so results do
 //! not depend on the CPU.
 
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ use wasmtime::{
     TypedFunc, UpdateDeadline,
 };
 
+use super::module_cache::ModuleFile;
 use super::resources::ResourceReader;
 use super::{
     Call, Collected, LogBudget, MAX_FAIL_BYTES, MAX_LOG_BYTES, MAX_MEMORY_BYTES, OutputCap,
@@ -68,7 +70,7 @@ impl Drop for EpochTicks {
     }
 }
 
-fn engine() -> Result<&'static Engine, PluginError> {
+pub(super) fn engine() -> Result<&'static Engine, PluginError> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
     ENGINE
         .get_or_init(|| {
@@ -188,21 +190,42 @@ fn keep(sha256: &str, outcome: &Compiled) {
     }
 }
 
-fn start_compile(sha256: &str, bytes: &[u8]) -> Result<Arc<CompileSlot>, PluginError> {
+fn start_compile(
+    sha256: &str,
+    bytes: &[u8],
+    cache: Option<&Path>,
+) -> Result<Arc<CompileSlot>, PluginError> {
+    let file = match cache {
+        Some(directory) => Some(ModuleFile::new(directory, engine()?, sha256)),
+        None => None,
+    };
     let slot = Arc::new(CompileSlot::default());
     let (told, sha256, bytes) = (Arc::clone(&slot), sha256.to_owned(), bytes.to_vec());
     std::thread::Builder::new()
         .name("alpha2-plugin-compile".to_owned())
         .spawn(move || {
-            let outcome =
-                std::panic::catch_unwind(|| compile(&sha256, &bytes)).unwrap_or_else(|_| {
-                    Err(PluginError::new(
-                        codes::LOAD_FAILED,
-                        "wasmtime panicked while it compiled the module",
-                    ))
-                });
+            let stored = file
+                .as_ref()
+                .zip(engine().ok())
+                .and_then(|(file, engine)| file.load(engine));
+            let to_store = file.filter(|_| stored.is_none());
+            let outcome = stored.map_or_else(
+                || {
+                    std::panic::catch_unwind(|| compile(&sha256, &bytes)).unwrap_or_else(|_| {
+                        Err(PluginError::new(
+                            codes::LOAD_FAILED,
+                            "wasmtime panicked while it compiled the module",
+                        ))
+                    })
+                },
+                Ok,
+            );
             keep(&sha256, &outcome);
+            let compiled = outcome.as_ref().ok().cloned();
             told.tell(outcome);
+            if let Some((file, module)) = to_store.zip(compiled) {
+                file.store(&module);
+            }
         })
         .map_err(|error| {
             PluginError::new(codes::LOAD_FAILED, format!("the compile thread: {error}"))
@@ -210,7 +233,7 @@ fn start_compile(sha256: &str, bytes: &[u8]) -> Result<Arc<CompileSlot>, PluginE
     Ok(slot)
 }
 
-fn compiled(sha256: &str, bytes: &[u8], cancel: &CancelToken) -> Compiled {
+fn compiled(sha256: &str, bytes: &[u8], cache: Option<&Path>, cancel: &CancelToken) -> Compiled {
     let slot = {
         let mut modules = locked(&MODULES);
         if let Some(at) = modules.iter().position(|(hash, _)| hash == sha256) {
@@ -225,7 +248,7 @@ fn compiled(sha256: &str, bytes: &[u8], cancel: &CancelToken) -> Compiled {
                 Err(module) => return Ok(module),
             }
         } else {
-            let slot = start_compile(sha256, bytes)?;
+            let slot = start_compile(sha256, bytes, cache)?;
             modules.push((sha256.to_owned(), Kept::Running(Arc::clone(&slot))));
             slot
         }
@@ -265,6 +288,10 @@ pub(super) mod test_hooks {
             .iter()
             .filter(|hash| *hash == sha256)
             .count()
+    }
+
+    pub(in super::super) fn forget(sha256: &str) {
+        super::locked(&super::MODULES).retain(|(hash, _)| hash != sha256);
     }
 
     pub(super) fn compiling(sha256: &str) {
@@ -522,7 +549,7 @@ impl WasmTransport {
         cancel: CancelToken,
     ) -> Result<Self, PluginError> {
         check_module(bytes)?;
-        let module = compiled(sha256, bytes, &cancel)?;
+        let module = compiled(sha256, bytes, policy.module_cache.as_deref(), &cancel)?;
         let failed = |error: wasmtime::Error| {
             PluginError::new(
                 codes::LOAD_FAILED,

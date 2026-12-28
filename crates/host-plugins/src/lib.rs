@@ -6,6 +6,7 @@
 //!
 //! The caller fetches: [`load`] asks a [`Fetch`] for each file by URL and hash.
 
+mod module_cache;
 mod native;
 mod partial_file;
 mod process;
@@ -428,6 +429,9 @@ pub struct Policy {
     pub warm_workers: bool,
     /// Shared pool of idle native plugin workers when [`Self::warm_workers`] is enabled.
     pub worker_pool: Option<WorkerPool>,
+    /// Where compiled wasm modules are kept between processes, in a directory made private. They
+    /// are machine code this process runs, so nobody the caller does not trust may write there.
+    pub module_cache: Option<PathBuf>,
 }
 
 /// Where a native artifact runs; wasm modules always run in this process.
@@ -499,6 +503,7 @@ impl Default for Policy {
             gpu: GpuProbe::unavailable(),
             warm_workers: false,
             worker_pool: None,
+            module_cache: None,
         }
     }
 }

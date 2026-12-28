@@ -1854,6 +1854,94 @@ fn a_cancel_during_a_compile_answers_at_once_and_the_module_is_kept() {
     assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
 }
 
+fn load_as_a_new_process(module: &[u8], cache: &Path) {
+    let sha256 = sha256_hex(module);
+    wasm::test_hooks::forget(&sha256);
+    wasm::WasmTransport::new(
+        "test",
+        module,
+        &sha256,
+        resources::ResourceReader::new(resources::ResourceSet::default(), CancelToken::default()),
+        Vec::new(),
+        &Policy {
+            module_cache: Some(cache.to_owned()),
+            ..Policy::default()
+        },
+        CancelToken::default(),
+    )
+    .expect("loads");
+}
+
+fn wait_for_the_stored_module(file: &module_cache::ModuleFile) {
+    let engine = wasm::engine().expect("engine");
+    while file.load(engine).is_none() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_module_compiled_by_another_process_is_loaded_from_disk() {
+    let module = module_that_pushes(7_003);
+    let sha256 = sha256_hex(&module);
+    let cache = scratch("module-cache").join("compiled");
+    let file = module_cache::ModuleFile::new(&cache, wasm::engine().expect("engine"), &sha256);
+    load_as_a_new_process(&module, &cache);
+    wait_for_the_stored_module(&file);
+    load_as_a_new_process(&module, &cache);
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
+}
+
+#[test]
+fn a_damaged_or_foreign_cache_file_is_compiled_over() {
+    let module = module_that_pushes(7_004);
+    let sha256 = sha256_hex(&module);
+    let cache = scratch("module-cache-damaged").join("compiled");
+    let engine = wasm::engine().expect("engine");
+    let file = module_cache::ModuleFile::new(&cache, engine, &sha256);
+    load_as_a_new_process(&module, &cache);
+    wait_for_the_stored_module(&file);
+    let good = std::fs::read(file.path()).expect("stored");
+
+    let truncated = good[..good.len() - 1].to_vec();
+    let mut changed = good.clone();
+    *changed.last_mut().expect("bytes") ^= 1;
+    let mut other_tag = good.clone();
+    other_tag[0] ^= 1;
+    let foreign = {
+        let other = wasmtime::Engine::default();
+        let payload = wasmtime::Module::new(&other, &module)
+            .and_then(|module| module.serialize())
+            .expect("serialized");
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(&payload);
+        [&good[..16], digest.as_slice(), &payload].concat()
+    };
+    for (compiles, unusable) in [Vec::new(), truncated, changed, other_tag, foreign]
+        .into_iter()
+        .enumerate()
+    {
+        std::fs::write(file.path(), unusable).expect("write");
+        assert!(file.load(engine).is_none());
+        load_as_a_new_process(&module, &cache);
+        wait_for_the_stored_module(&file);
+        assert_eq!(wasm::test_hooks::compiles(&sha256), compiles + 2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_directory_others_can_write_is_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let module = module_that_pushes(7_005);
+    let sha256 = sha256_hex(&module);
+    let cache = scratch("module-cache-shared").join("compiled");
+    let file = module_cache::ModuleFile::new(&cache, wasm::engine().expect("engine"), &sha256);
+    load_as_a_new_process(&module, &cache);
+    wait_for_the_stored_module(&file);
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+    load_as_a_new_process(&module, &cache);
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 2);
+}
+
 #[test]
 fn two_runs_of_one_module_compile_it_once() {
     let module = module_that_pushes(7_002);

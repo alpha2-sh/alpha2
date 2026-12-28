@@ -846,6 +846,7 @@ pub(crate) fn load_plugin_with<T>(
     )
     .map_err(plugin_error)?;
     let manifest = plugins::parse_manifest(&text).map_err(plugin_error)?;
+    let cache = crate::plugin_fetch::cache_directory();
     let policy = plugins::Policy {
         allow_native: plugin.allow_native && operator.allows_native(),
         force_wasm: plugin.force_wasm,
@@ -857,18 +858,14 @@ pub(crate) fn load_plugin_with<T>(
         gpu: host.plugin_gpu_probe(),
         warm_workers: operator.warm_workers,
         worker_pool: operator.warm_workers.then(|| host.plugin_worker_pool()),
+        module_cache: cache.as_deref().map(crate::plugin_fetch::compiled_modules),
     };
-    let mut fetcher = crate::plugin_fetch::Fetcher::new(
-        base,
-        crate::plugin_fetch::cache_directory(),
-        download,
-        operator,
-    )
-    .with_cancel(cancel.clone());
+    let mut fetcher = crate::plugin_fetch::Fetcher::new(base, cache, download, operator)
+        .with_cancel(cancel.clone());
     let _loading = matches!(policy.isolation, plugins::Isolation::Child(_))
         .then(crate::heartbeat::request_idle)
         .flatten();
-    loader(
+    let outcome = loader(
         plugins::LoadRequest {
             manifest: &manifest,
             manifest_sha256: &plugin.sha256,
@@ -878,34 +875,36 @@ pub(crate) fn load_plugin_with<T>(
         &policy,
         &mut fetcher,
         cancel,
-    )
-    .map_err(|error| {
-        if resource_root_refusal(&error) {
-            let message = match &operator.resource_root {
-                plugins::ResourceRoot::Dir(root) => format!(
-                    "{}; this host was started with --plugin-resource-root {}",
-                    error.message,
-                    root.display()
-                ),
-                _ => "this host was started without --plugin-resource-root, so a request may \
+    );
+    fetcher.evict();
+    outcome
+        .map_err(|error| {
+            if resource_root_refusal(&error) {
+                let message = match &operator.resource_root {
+                    plugins::ResourceRoot::Dir(root) => format!(
+                        "{}; this host was started with --plugin-resource-root {}",
+                        error.message,
+                        root.display()
+                    ),
+                    _ => "this host was started without --plugin-resource-root, so a request may \
                       not fill a resource slot"
-                    .to_owned(),
-            };
-            plugins::PluginError { message, ..error }
-        } else if error.code == plugins::codes::NATIVE_REFUSED && plugin.allow_native {
-            plugins::PluginError::new(
-                error.code,
-                format!(
-                    "{} runs here only as native code, and this host was not started with \
+                        .to_owned(),
+                };
+                plugins::PluginError { message, ..error }
+            } else if error.code == plugins::codes::NATIVE_REFUSED && plugin.allow_native {
+                plugins::PluginError::new(
+                    error.code,
+                    format!(
+                        "{} runs here only as native code, and this host was not started with \
                          --plugins native",
-                    manifest.id
-                ),
-            )
-        } else {
-            error
-        }
-    })
-    .map_err(plugin_error)
+                        manifest.id
+                    ),
+                )
+            } else {
+                error
+            }
+        })
+        .map_err(plugin_error)
 }
 
 pub(crate) fn extract_media_step() {

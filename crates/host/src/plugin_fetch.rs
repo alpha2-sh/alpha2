@@ -437,15 +437,22 @@ fn touch(file: &Path) {
     }
 }
 
+/// Where the plugin cache `directory` keeps compiled wasm modules.
+pub fn compiled_modules(directory: &Path) -> PathBuf {
+    directory.join("compiled")
+}
+
 /// Removes the partial files nobody writes any more, then the least recently used files of
-/// `directory` until it holds at most `quota` bytes, keeping files used within
-/// [`EVICTION_GRACE`] of `now`.
+/// `directory` and its compiled modules until they hold at most `quota` bytes, keeping files used
+/// within [`EVICTION_GRACE`] of `now`.
 fn evict(directory: &Path, quota: u64, now: SystemTime) {
+    let compiled = compiled_modules(directory);
     PartialFile::sweep(directory, EVICTION_GRACE, now);
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
+    PartialFile::sweep(&compiled, EVICTION_GRACE, now);
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = [directory, &compiled]
+        .into_iter()
+        .filter_map(|directory| std::fs::read_dir(directory).ok())
+        .flatten()
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let metadata = entry.metadata().ok()?;
@@ -543,6 +550,13 @@ impl Fetcher {
         Ok(cache)
     }
 
+    /// Keeps the cache under its quota.
+    pub fn evict(&self) {
+        if let Some(cache) = &self.cache {
+            evict(cache, self.quota, SystemTime::now());
+        }
+    }
+
     fn cached(&self, url: &str, sha256: &str, size: u64) -> Result<PathBuf, PluginError> {
         let cache = self.private_cache()?;
         // The extension stays: Windows appends `.dll` to a library name without one.
@@ -567,11 +581,12 @@ impl Fetcher {
         {
             return Err(fetch_failed(format!("{}: {error}", file.display())));
         }
-        evict(cache, self.quota, SystemTime::now());
+        self.evict();
         Ok(file)
     }
 
-    /// Streams `url` into `partial`, which holds the pinned bytes when this returns `Ok`. Stops once more than `size` bytes arrive, or at the cancel.
+    /// Streams `url` into `partial`, which holds the pinned bytes when this returns `Ok`. Stops
+    /// once more than `size` bytes arrive, or at the cancel.
     fn download_into(
         &self,
         url: &str,
@@ -1264,6 +1279,32 @@ mod tests {
         // Only recent files are left over the quota: they stay.
         evict(&cache.0, 50, now);
         assert_eq!(names(&cache.0), ["recent"]);
+    }
+
+    #[test]
+    fn eviction_counts_compiled_modules() {
+        let cache = Scratch::new("evict-compiled");
+        let compiled = compiled_modules(&cache.0);
+        std::fs::create_dir_all(&compiled).expect("dir");
+        let now = SystemTime::now();
+        for (path, hours) in [
+            (cache.0.join("downloaded"), 3),
+            (compiled.join("older"), 4),
+            (compiled.join("newer"), 2),
+        ] {
+            std::fs::write(&path, [0_u8; 100]).expect("file");
+            File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(now - Duration::from_secs(hours * 3600)))
+                .expect("mtime");
+        }
+        evict(&cache.0, 250, now);
+        assert_eq!(names(&cache.0), ["compiled", "downloaded"]);
+        assert_eq!(names(&compiled), ["newer"]);
+        evict(&cache.0, 150, now);
+        assert_eq!(names(&cache.0), ["compiled"]);
+        assert_eq!(names(&compiled), ["newer"]);
     }
 
     fn fetch_with(
