@@ -90,7 +90,7 @@ impl Backend for ContainerBackend {
     ) -> Result<Box<dyn Decoder>, DecodeError> {
         Ok(Box::new(AudioStream::open_file(
             path,
-            self.audio.as_ref(),
+            Arc::clone(&self.audio),
             sample_rate,
             stream,
             DecodePolicy::default(),

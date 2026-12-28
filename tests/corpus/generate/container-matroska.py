@@ -269,7 +269,7 @@ def main():
     cases = os.path.dirname(os.path.abspath(expected))
     ffmpeg = os.path.join(os.path.dirname(ffprobe), "ffmpeg")
     layouts = standard_layouts(ffprobe)
-    names = sorted(name for name in os.listdir(corpus) if name.endswith((".mkv", ".webm")))
+    names = sorted(name for name in os.listdir(corpus) if name.endswith((".mkv", ".webm")) and "-cut-" not in name)
     version = subprocess.run([ffprobe, "-version"], capture_output=True, text=True, check=True).stdout.split()[2]
     files = {}
     with tempfile.TemporaryDirectory() as scratch:

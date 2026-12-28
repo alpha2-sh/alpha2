@@ -509,7 +509,7 @@ pub(crate) fn open_supplier<'a>(
                 .unwrap_or(inputs.project.settings.sample_rate);
             let stream = AudioStream::open_file(
                 &path(id)?,
-                backends.as_ref(),
+                backends,
                 rate,
                 inputs.input.stream,
                 alpha2_host_media::recovery::DecodePolicy::default(),

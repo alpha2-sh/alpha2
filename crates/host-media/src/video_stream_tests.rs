@@ -1486,3 +1486,57 @@ fn damage_a_software_decoder_finds_is_not_given_to_hardware() {
         [BackendKind::Software]
     );
 }
+
+struct CutOff(Box<dyn ContainerReader>);
+
+impl ContainerReader for CutOff {
+    fn tracks(&self) -> &[TrackInfo] {
+        self.0.tracks()
+    }
+
+    fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
+        self.0.seek(track, pts)
+    }
+
+    fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
+        self.0
+            .next_packet(track)?
+            .map(Some)
+            .ok_or(DemuxError::Truncated {
+                track: track.0,
+                at: Some(20),
+            })
+    }
+}
+
+#[test]
+fn a_cut_off_file_fails_a_strict_decode_and_ends_a_tolerant_one() {
+    let open = |policy| {
+        let (mut stream, _) = open_reader(
+            Box::new(CutOff(FakeReader::boxed(&intra(20), false))),
+            Behavior::default(),
+        );
+        stream.recovery.policy = policy;
+        stream
+    };
+    let cancel = CancelToken::default();
+    let mut strict = open(DecodePolicy::Strict);
+    let error = loop {
+        match strict.next(&cancel) {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("ended as if it were whole"),
+            Err(error) => break error.to_string(),
+        }
+    };
+    assert!(error.contains("end of file"), "{error}");
+
+    let mut tolerant = open(DecodePolicy::Tolerant);
+    assert_eq!(frames(&mut tolerant), (0..20).collect::<Vec<_>>());
+    tolerant.seek(ticks(15), &cancel).expect("seek");
+    assert_eq!(frames(&mut tolerant).last(), Some(&19));
+    let recorded = &tolerant.recovery.diagnostics;
+    assert_eq!(recorded.corrupt_packets.len(), 1);
+    assert_eq!(recorded.corrupt_packets[0].stage, "end of file");
+    assert_eq!(recorded.corrupt_packets[0].pts, Some(20));
+    assert_eq!(recorded.video_gaps, []);
+}

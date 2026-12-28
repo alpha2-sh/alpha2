@@ -299,7 +299,8 @@ pub trait ContainerReader: Send {
     /// The next packet of `track` in decode order; `None` at its end.
     ///
     /// # Errors
-    /// An unknown track, damaged data, or a read failure.
+    /// An unknown track, damaged data, or a read failure. [`DemuxError::Truncated`] where the file
+    /// ends before the track's samples do; every further call answers the same until a seek.
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError>;
 
     /// Where the last shown packet of `track` ends, in its timescale: the latest presentation time
@@ -334,12 +335,14 @@ fn walked_end<R: ContainerReader + ?Sized>(
         .cloned()
         .ok_or(DemuxError::NoSuchTrack(track.0))?;
     let mut latest = None;
-    while let Some(packet) = reader.next_packet(track)? {
-        if !packet.hidden {
-            latest = latest.max(Some(packet_end(&info, &packet)));
+    loop {
+        match reader.next_packet(track) {
+            Ok(Some(packet)) if packet.hidden => {}
+            Ok(Some(packet)) => latest = latest.max(Some(packet_end(&info, &packet))),
+            Ok(None) | Err(DemuxError::Truncated { .. }) => return Ok(latest),
+            Err(error) => return Err(error),
         }
     }
-    Ok(latest)
 }
 
 fn packet_end(track: &TrackInfo, packet: &Packet) -> i64 {

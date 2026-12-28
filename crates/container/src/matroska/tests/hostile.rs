@@ -4,19 +4,26 @@ use std::sync::atomic::Ordering;
 
 use crate::mp4::tests::{corpus_dir, packets};
 use crate::tests::CountedReads;
-use crate::{ContainerReader, DemuxError, MatroskaReader, Packet, TrackInfo};
+use crate::{ContainerReader, DemuxError, MatroskaReader, Packet, TrackId, TrackInfo};
+
+fn next(reader: &mut MatroskaReader, track: TrackId) -> Result<Option<Packet>, DemuxError> {
+    match reader.next_packet(track) {
+        Err(DemuxError::Truncated { .. }) => Ok(None),
+        other => other,
+    }
+}
 
 /// Opens `data` and reads and seeks every track; damaged data may fail but must not panic.
 fn exercise(data: Vec<u8>) -> Result<usize, DemuxError> {
     let mut reader = MatroskaReader::new(Cursor::new(data))?;
     let mut count = 0;
     for track in reader.tracks().to_vec() {
-        while reader.next_packet(track.id)?.is_some() {
+        while next(&mut reader, track.id)?.is_some() {
             count += 1;
         }
         for target in [i64::MIN, 0, 500, i64::MAX] {
             reader.seek(track.id, target)?;
-            reader.next_packet(track.id)?;
+            next(&mut reader, track.id)?;
         }
     }
     Ok(count)

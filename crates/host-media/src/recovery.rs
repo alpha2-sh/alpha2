@@ -209,6 +209,7 @@ pub struct Recovery {
     last_pts: Option<i64>,
     stalled: usize,
     video_damage: bool,
+    cut_off: bool,
     time_base: (i32, i32),
     healthy_frames: usize,
     concealed_audio_gaps: usize,
@@ -315,6 +316,19 @@ impl Recovery {
                 "consecutive corruption budget exceeded".into(),
             ));
         }
+        Ok(())
+    }
+    /// The file ends before the samples it declares, whose first lies at `at`. The stream ends
+    /// there; what is missing is recorded once, however often the end is reached.
+    ///
+    /// # Errors
+    /// As [`Self::corrupt`].
+    pub fn cut_off(&mut self, at: Option<i64>) -> Result<(), DecodeError> {
+        if self.cut_off {
+            return Ok(());
+        }
+        self.corrupt("end of file", at.or(self.last_pts))?;
+        self.cut_off = true;
         Ok(())
     }
     /// The video stream ended.
