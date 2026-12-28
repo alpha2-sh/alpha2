@@ -5494,7 +5494,7 @@ mod gpu_frames {
                 .import
                 .prepare(
                     &renderer,
-                    size,
+                    size.into(),
                     alpha2_render::ColorPolicy::RejectHdr,
                     &frame.facts,
                     lease,

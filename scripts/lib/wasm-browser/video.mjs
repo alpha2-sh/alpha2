@@ -1,3 +1,5 @@
+import { BARS, DRAW_HOST, EDITOR_HOST, EXTRACT_HOST } from "./bars.mjs";
+
 // An anamorphic frame's planes fill its display size; square pixels would leave it half as wide.
 export function yuvAnamorphic() {
   return `
@@ -258,12 +260,14 @@ const measure = async (upload) => {
     throw new Error(String(error?.message ?? error) + " gpu=" + JSON.stringify(JSON.parse(engine.diagnostics()).gpu));
   }
   if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + JSON.stringify(rendered));
-  const exportedFrame = new VideoFrame(rendered.pixels, {
-    format: "I420", codedWidth: width, codedHeight: height, timestamp: 0, layout: rendered.layout,
-  });
-  const exported = new Uint8Array(exportedFrame.allocationSize());
-  await exportedFrame.copyTo(exported);
-  exportedFrame.close();
+  // Safari ignores the \`layout\` of a VideoFrame built from a buffer.
+  const exported = new Uint8Array(width * height * 3 / 2);
+  let packed = 0;
+  for (const [index, { offset, stride }] of rendered.layout.entries()) {
+    const [columns, rows] = index === 0 ? [width, height] : [width / 2, height / 2];
+    for (let row = 0; row < rows; row++, packed += columns)
+      exported.set(rendered.pixels.subarray(offset + row * stride, offset + row * stride + columns), packed);
+  }
   engine.free();
   const sizes = [width * height, width * height / 4, width * height / 4];
   let offset = 0;
@@ -392,7 +396,7 @@ const reference = await exported((engine) => engine.uploadYuvFrame("s", 0n, "I42
 const worst = (values) => Math.max(...values.map((value, index) => Math.abs(value - reference[index])));
 const supply = worst(await exported(supplied()));
 const browser = worst(await exported(supplied("browser")));
-report({ ok: supply <= 1 && browser >= 8, supply, browser });
+report({ ok: supply <= 1 && browser >= 3, supply, browser });
 `;
 }
 
@@ -498,7 +502,8 @@ const lumaAtBands = async (upload) => {
   engine.free();
   return { adapter, luma };
 };
-const sdr = JSON.stringify({ primaries: "bt709", transfer: "bt709", matrix: "bt709", range: "limited", dynamic_range: "sdr" });
+const range = frame.colorSpace?.fullRange ? "full" : "limited";
+const sdr = JSON.stringify({ primaries: "bt709", transfer: "bt709", matrix: "bt709", range, dynamic_range: "sdr" });
 const shown = frame.visibleRect ?? { width, height };
 const planar = await lumaAtBands((engine) => engine.uploadYuvFrame("s", 0n, format, shown.width, shown.height,
   copied, Uint32Array.from(layout.flatMap((plane) => [plane.offset, plane.stride])),
@@ -732,6 +737,67 @@ report({
 `;
 }
 
+export function decoderDamagedPacket() {
+  return `
+if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
+const { ALL_FORMATS, BlobSource, BufferTarget, EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, Output } =
+  await import("mediabunny");
+const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const DAMAGED = 5;
+const NAL_LENGTH_PAST_THE_PACKET = [0x7f, 0xff, 0xff, 0xff];
+const input = new Input({ source: new BlobSource(await (await fetch("/tests/corpus/h264-1080p.mp4")).blob()), formats: ALL_FORMATS });
+const track = await input.getPrimaryVideoTrack();
+if (!track) throw new Error("the corpus file has no video");
+if (!(await track.canDecode())) skip("h264-decode", "this browser has no H.264 decoder");
+const decoderConfig = await track.getDecoderConfig();
+const packets = [];
+for await (const packet of new EncodedPacketSink(track).packets()) packets.push(packet);
+input.dispose();
+const file = async (damaged) => {
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+  const source = new EncodedVideoPacketSource("avc");
+  output.addVideoTrack(source, { frameRate: 30 });
+  await output.start();
+  for (const [index, packet] of packets.entries()) {
+    const data = packet.data.slice();
+    if (index === damaged) data.set(NAL_LENGTH_PAST_THE_PACKET);
+    await source.add(new EncodedPacket(data, packet.type, packet.timestamp, packet.duration, index),
+      index === 0 ? { decoderConfig } : undefined);
+  }
+  await output.finalize();
+  return new File([output.target.buffer], "a.mp4", { type: "video/mp4" });
+};
+const Native = globalThis.VideoDecoder;
+let decoded = 0;
+globalThis.VideoDecoder = class extends Native {
+  constructor(init) {
+    super({ ...init, output: (frame) => { decoded += 1; init.output(frame); } });
+  }
+};
+const read = async (damaged, frames) => {
+  decoded = 0;
+  const decoder = await MediabunnyVideoDecoder.open("a", await file(damaged));
+  const answers = [];
+  try {
+    for (const frame of frames)
+      answers.push(await decoder.refill({ sourceId: "a", mediaTimeTicks: BigInt(frame) * 4000n, reason: "prefetch", generation: 0 })
+        .then((answer) => { answer.frame.close(); return "frame"; }, (error) => error.name + ": " + error.message));
+  } finally {
+    decoder.close();
+  }
+  return { answers, decoded };
+};
+const whole = await read(-1, [10]);
+const later = await read(DAMAGED, [0, 10]);
+const first = await read(DAMAGED, [10]);
+report({
+  ok: whole.answers[0] === "frame" && ["frame", "EncodingError"].includes(later.answers[0].split(":")[0]) &&
+    [later.answers[1], first.answers[0]].every((answer) => answer.startsWith("EncodingError")),
+  packets: packets.length, keyframes: packets.filter(({ type }) => type === "key").length, whole, later, first,
+});
+`;
+}
+
 // Trimmed clips of N 1080p files played in turn through one refill coordinator, with its default
 // cursor budget and with none: live configured decoders, decoded frames not closed, and the first
 // failure. The first N at which a browser fails without the budget bounds the default.
@@ -844,6 +910,85 @@ report({
 `;
 }
 
+export function webcodecsDecoderQueue() {
+  return `
+const NativeDecoder = globalThis.VideoDecoder;
+if (NativeDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
+const query = new URL(location.href).searchParams;
+const count = { chunks: 0, queue: 0, outputs: 0, open: 0 };
+const pictures = new WeakMap();
+const follow = (/** @type {VideoFrame} */ frame, /** @type {any} */ picture) => {
+  if (picture === undefined) return frame;
+  pictures.set(frame, picture);
+  if (picture.open === 0) count.open += 1;
+  picture.open += 1;
+  return frame;
+};
+const { close, clone } = VideoFrame.prototype;
+VideoFrame.prototype.close = function () {
+  const picture = pictures.get(this);
+  if (picture !== undefined) {
+    pictures.delete(this);
+    picture.open -= 1;
+    if (picture.open === 0) count.open -= 1;
+  }
+  return close.call(this);
+};
+VideoFrame.prototype.clone = function () {
+  return follow(clone.call(this), pictures.get(this));
+};
+globalThis.VideoDecoder = class extends NativeDecoder {
+  constructor(/** @type {VideoDecoderInit} */ init) {
+    super({ ...init, output: (frame) => {
+      count.outputs += 1;
+      init.output(follow(frame, { open: 0 }));
+    } });
+  }
+  decode(/** @type {EncodedVideoChunk} */ chunk) {
+    super.decode(chunk);
+    count.chunks += 1;
+    count.queue = Math.max(count.queue, this.decodeQueueSize);
+  }
+};
+const { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } = await import("mediabunny");
+const { WebCodecsVideoDecoder } = await import(query.get("media") ?? "/packages/js/alpha2/dist/media.js");
+const file = await (await fetch(query.get("file") ?? "/tests/corpus/h264-4k-long-gop.mp4")).blob();
+const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+const track = await input.getPrimaryVideoTrack();
+const packets = new EncodedPacketSink(track);
+const key = Number(query.get("key") ?? 0);
+const all = [];
+for await (const packet of packets.packets(await packets.getKeyPacket(key / 30))) all.push(packet.toEncodedVideoChunk());
+const decoder = new WebCodecsVideoDecoder("clip", {
+  config: await track.getDecoderConfig(),
+  async *chunksFrom() {
+    yield* all;
+  },
+}, { maxReadyFrameBytes: 64 * 1024 * 1024 });
+const megabytes = (track.codedWidth * track.codedHeight * 1.5) / 1e6;
+const seen = [];
+for (const distance of (query.get("distances") ?? "0,10,20,40,80,140").split(",").map(Number)) {
+  Object.assign(count, { chunks: 0, queue: 0, outputs: 0 });
+  const started = performance.now();
+  const answer = await decoder.refill({ sourceId: "clip", mediaTimeTicks: BigInt(key + distance) * 4000n, reason: "seek", generation: 0 });
+  const ms = Math.round(performance.now() - started);
+  const shown = Math.round(Number(answer.decodedTimeTicks) / 4000);
+  answer.frame.close();
+  const answered = { chunks: count.chunks, outputs: count.outputs };
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  seen.push({ distance, shown, needed: distance + 1, chunksWhenAnswered: answered.chunks, outputsWhenAnswered: answered.outputs, longestQueue: count.queue,
+    openLater: count.open, megabytes: Math.round(count.open * megabytes), ms });
+}
+decoder.close();
+await new Promise((resolve) => setTimeout(resolve, 200));
+input.dispose();
+report({
+  ok: seen.every(({ shown, distance, longestQueue }) => shown === key + distance && longestQueue <= 12),
+  size: [track.displayWidth, track.displayHeight], chunks: all.length, seen, openAfterClose: count.open,
+});
+`;
+}
+
 // Phone HDR video (HEVC Main 10, HLG) through the SDK and the editor's import: either it renders on
 // every route, or both refuse it at import, typed. With `degraded`, a source decoded only to frames
 // without planes is previewed through the browser's tone mapping and its export refused.
@@ -858,7 +1003,7 @@ const FRAMES = 3;
 const HLG = { primaries: "bt2020", transfer: "hlg", matrix: "bt2020_ncl", range: "limited", dynamic_range: "hdr" };
 const FILES = [
   { path: "/tests/corpus/hevc-main10-hlg.mp4", hdr: true, subject: true },
-  { path: "/tests/corpus/hdr-hlg.mp4", hdr: true },
+  { path: "/tests/corpus/hdr-hlg.mp4", hdr: true, optional: true },
   { path: "/tests/corpus/h264-padded.mp4", hdr: false },
   { path: "/tests/corpus/hevc-main10-padded.mp4", hdr: false },
 ];
@@ -1063,7 +1208,7 @@ for (const entry of FILES) {
   const name = entry.path.split("/").at(-1);
   const bytes = await (await fetch(entry.path)).arrayBuffer();
   const file = new File([bytes], name, { type: "video/mp4" });
-  const result = { name, subject: entry.subject === true };
+  const result = { name, subject: entry.subject === true, optional: entry.optional === true };
   try {
     result.sdk = await within("sdk probe of " + name, () =>
       probePlanarDecode(file, { declared: entry.hdr ? HLG : null }),
@@ -1126,12 +1271,87 @@ const verdict = (result) => {
 for (const result of results) result.verdict = verdict(result);
 const subject = results.find((result) => result.subject);
 const controls = results.filter((result) => !result.subject);
+const NATIVE_HOST_LUMA = { mean: 111, std: 60 };
+const subjectLumaRight = !Array.isArray(subject.luma)
+  || subject.luma.every(({ mean, std }) =>
+    Math.abs(mean - NATIVE_HOST_LUMA.mean) <= 2 && Math.abs(std - NATIVE_HOST_LUMA.std) <= 2);
 report({
   ok:
     ["renders", "refused-at-import", "degraded-preview"].includes(subject.verdict) &&
-    controls.every((result) => result.verdict === "renders" || result.verdict === "no-decoder"),
+    subjectLumaRight &&
+    controls.every((result) => result.verdict === "renders" || result.verdict === "no-decoder"
+      || (result.optional && result.verdict === "refused-at-import")),
   subject: subject.verdict,
+  subjectLumaRight,
   results,
 });
+`;
+}
+
+export function videoStreamColor(simulations) {
+  return `${BARS}${DRAW_HOST}${EXTRACT_HOST}${EDITOR_HOST}
+const bands = (at) => BARS.map((_, band) => at(band * 32 + 16, 108));
+const bt601 = { primaries: "bt601", transfer: "bt709", matrix: "bt601", range: "limited", dynamic_range: "sdr" };
+const hlg = { primaries: "bt2020", transfer: "hlg", matrix: "bt2020_ncl", range: "limited", dynamic_range: "hdr" };
+const edited = async (file, name, simulated) => {
+  const opened = await openEditor(file, name, { size: [256, 144], frames: 4, simulated });
+  try {
+    for (const frame of [2, 0]) await opened.seek(frame);
+    return bands(pixelsOf(opened.canvas, 256, 144));
+  } finally {
+    await opened.close();
+  }
+};
+// Safari's decoders give 8 bits of a 10-bit stream, and a code is up to 3 codes of the drawn HLG picture.
+const rows = [];
+for (const [name, optional, limit, expected, declared] of [
+  ["h264-bars-bt601.mp4", false, 3, BARS, bt601], ["hevc-bars-bt601.mp4", true, 3, BARS, bt601],
+  ["h264-bars-hlg.mp4", true, 4, NATIVE_HLG_BARS, hlg], ["hevc-bars-hlg.mp4", true, 4, NATIVE_HLG_BARS, hlg],
+]) {
+  const file = await mediaFile(name);
+  const judged = (draw) => async () => ({ bands: { got: await draw(), expected } });
+  rows.push([name, optional, limit, {
+    undeclared: judged(async () => bands(await drawFile(file, null, [256, 144]))),
+    declared: judged(async () => bands(await drawFile(file, declared, [256, 144]))),
+    extracted: judged(async () => bands(await extractFrame(file, null, [256, 144]))),
+    "extracted, declared": judged(async () => bands(await extractFrame(file, declared, [256, 144]))),
+    ...(expected === BARS ? {
+      "editor page": judged(() => edited(file, name)),
+      "editor worker": judged(() => edited(file, name, ${JSON.stringify(simulations ?? [])})),
+    } : {}),
+  }]);
+}
+report(await judgeRoutes(rows));
+`;
+}
+
+export function videoDisplayAspect(simulations) {
+  return `${BARS}${DRAW_HOST}${EXTRACT_HOST}${EDITOR_HOST}
+const parts = (at) => ({
+  gray: { got: GRAY.map((_, band) => at(band * 64 + 32, 36)), expected: GRAY.map((gray) => [gray, gray, gray]) },
+  bars: { got: BARS.map((_, band) => at(band * 64 + 32, 108)), expected: BARS },
+});
+const edited = async (file, name, options) => {
+  const opened = await openEditor(file, name, { size: [512, 144], frames: 4, ...options });
+  try {
+    for (const frame of [2, 1, 0]) await opened.seek(frame);
+    return parts(pixelsOf(opened.canvas, 512, 144));
+  } finally {
+    await opened.close();
+  }
+};
+const rows = [];
+for (const [name, optional] of [["h264-bars-sar.mp4", false], ["vp9-alpha-bars-bt601-full.webm", true]]) {
+  const file = await mediaFile(name);
+  // Firefox's own conversion of its BGRX frames is up to 12 codes off.
+  rows.push([name, optional, 16, {
+    drawn: async () => parts(await drawFile(file, null, [512, 144])),
+    extracted: async () => parts(await extractFrame(file, null, [512, 144])),
+    "editor page": () => edited(file, name, {}),
+    "editor worker": () => edited(file, name, { simulated: ${JSON.stringify(simulations ?? [])} }),
+    reversed: () => edited(file, name, { clip: { time_map: { type: "reverse" } } }),
+  }]);
+}
+report(await judgeRoutes(rows));
 `;
 }

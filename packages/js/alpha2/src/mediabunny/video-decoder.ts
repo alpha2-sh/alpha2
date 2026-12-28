@@ -8,12 +8,22 @@ import {
   VideoSampleSink,
 } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
-import type { ChromaSiting } from "../chroma-siting.js";
-import { decodeFailureOf, withDecoderFallback } from "../decoder-fallback.js";
+import type { ChromaSiting, SampleAspect } from "../chroma-siting.js";
+import {
+  decodeFailureOf,
+  decodesKeyChunkAlone,
+  isDataFailure,
+  withDecoderFallback,
+} from "../decoder-fallback.js";
 import { nextSampleOrStall } from "../decoder-stall.js";
 import type { OpaquePicture } from "../frame-supply.js";
 import { isUnreadableFrame, withReadbackRetries } from "../frame-intake.js";
-import { DecodeUnavailableError, decodeRefusalMessage } from "../hdr-frames.js";
+import {
+  DecodeUnavailableError,
+  decodeRefusalMessage,
+  shownAs,
+  type TrackDecodeFacts,
+} from "../hdr-frames.js";
 import {
   type BrowserDecodedFrame,
   type BrowserVideoDecoder,
@@ -25,7 +35,12 @@ import {
   type VideoOrientation,
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
-import { streamChromaSiting, videoTrackFacts } from "./probe.js";
+import {
+  streamChromaSiting,
+  streamSampleAspect,
+  videoDecodeRefusal,
+  videoTrackFacts,
+} from "./probe.js";
 import {
   DEFAULT_STALL_TIMEOUT_MS,
   defaultVideoTrack,
@@ -34,8 +49,8 @@ import {
   trackPresentationSlack,
 } from "./shared.js";
 
-// Up to 2 s ahead decodes forward instead of seeking; also the longest step of a backward run.
-const MAX_SEQUENTIAL_DECODE_GAP_TICKS = 240_000n;
+const MAX_BACKWARD_STEP_TICKS = 240_000n;
+const MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS = 60_000n;
 const NEAREST_FRAME_DISTANCE = 4;
 const UNKNOWN_FRAME_MICROSECONDS = 33_333;
 const DEFAULT_MAX_DECODED_FRAME_BYTES = 64 * 1024 * 1024;
@@ -44,7 +59,10 @@ const DEFAULT_MAX_CACHED_FRAMES = 2;
 const MIN_CACHED_FRAMES = 2;
 const DEFAULT_MAX_REVERSE_FRAME_BYTES = 128 * 1024 * 1024;
 
-/** Limits for {@link MediabunnyVideoDecoder.open}, on top of the shared decoder options. */
+/**
+ * Limits for {@link MediabunnyVideoDecoder.open}, on top of the shared decoder options. None bounds
+ * what mediabunny decodes ahead: about 40 frames after a seek.
+ */
 export interface MediabunnyVideoDecoderOptions extends BrowserVideoDecoderOptions {
   /**
    * Bytes of copied frames for backward playback (default 128 MiB); copies hold no decoder
@@ -59,11 +77,14 @@ interface OpenedVideoTrack {
   readonly input: Input;
   readonly track: InputVideoTrack;
   readonly decoding?: VideoTrackDecoding;
+  readonly refusal?: TrackDecodeFacts;
 }
 
 interface VideoTrackDecoding {
   readonly packets: EncodedPacketSink;
   readonly chromaSiting: ChromaSiting;
+  readonly streamColor: VideoColorSpaceInit;
+  readonly sampleAspect: SampleAspect | undefined;
   readonly orientation: VideoOrientation;
   readonly slack: bigint;
   readonly opaquePicture: OpaquePicture | null;
@@ -158,7 +179,8 @@ async function openVideoTrack(
   try {
     const track = await defaultVideoTrack(input);
     if (track === null) throw new Error("mediabunny input has no video track");
-    if (!(await track.canDecode())) return { input, track };
+    const refusal = await videoDecodeRefusal(resource, track);
+    if (refusal !== undefined) return { input, track, refusal };
     // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.
     const orientation = (await readVideoOrientation(resource, track.id)) ?? {
       rotationDegrees: track.rotation,
@@ -168,6 +190,8 @@ async function openVideoTrack(
     const decoding = {
       packets,
       chromaSiting: await streamChromaSiting(track, packets),
+      streamColor: await track.getColorSpace(),
+      sampleAspect: await streamSampleAspect(track, packets),
       orientation,
       slack: await trackPresentationSlack(track, packets),
       opaquePicture: await opaquePictureOf(track, orientation),
@@ -197,6 +221,8 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   #decodedAny = false;
   readonly #packets: EncodedPacketSink;
   readonly #chromaSiting: ChromaSiting;
+  readonly #streamColor: VideoColorSpaceInit;
+  readonly #sampleAspect: SampleAspect | undefined;
   readonly #stallTimeoutMs: number;
   #iterator?: AsyncIterator<VideoSample>;
   #generation?: number;
@@ -221,6 +247,8 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     {
       packets,
       chromaSiting,
+      streamColor,
+      sampleAspect,
       orientation,
       slack,
       opaquePicture,
@@ -246,6 +274,8 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#sink = new VideoSampleSink(track, { hardwareAcceleration });
     this.#packets = packets;
     this.#chromaSiting = chromaSiting;
+    this.#streamColor = streamColor;
+    this.#sampleAspect = sampleAspect;
     this.#orientation = orientation;
     this.#stallTimeoutMs = limits.stallTimeoutMs;
     this.#slack = slack;
@@ -259,15 +289,22 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
 
   /**
    * Opens `resource`'s primary video track; of a {@link MediabunnyVideoInput}, the container it
-   * shares, which stays the caller's to dispose. Rejects when there is no video track or this
-   * browser cannot decode it; with `"prefer-software"` and no software decoder, with `code:
-   * "software_decode_unavailable"`.
+   * shares, which stays the caller's to dispose. Rejects with a `RangeError` for invalid options,
+   * and when there is no video track or this browser cannot decode it; with `"prefer-software"` and
+   * no software decoder, with `code: "software_decode_unavailable"`.
    */
   static async open(
     sourceId: string,
     resource: MediabunnyInput | MediabunnyVideoInput,
     options: MediabunnyVideoDecoderOptions = {},
   ): Promise<MediabunnyVideoDecoder> {
+    if (
+      "maxReadyFrameBytes" in options &&
+      options.maxReadyFrameBytes !== undefined
+    )
+      throw new RangeError(
+        "maxReadyFrameBytes is not an option of the mediabunny decoder: mediabunny decides how many frames it decodes ahead",
+      );
     const limits = {
       maxCachedFrameBytes:
         options.maxCachedFrameBytes ?? DEFAULT_MAX_DECODED_FRAME_BYTES,
@@ -290,9 +327,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     const lease = await leaseVideoInput(input);
     if (!shared) input.dispose();
     try {
-      const { track, decoding } = lease.opened;
+      const { track, decoding, refusal } = lease.opened;
       if (decoding === undefined) {
-        const facts = await videoTrackFacts(track);
+        const facts = refusal ?? (await videoTrackFacts(track));
         throw new DecodeUnavailableError(
           decodeRefusalMessage(sourceId, facts),
           facts,
@@ -375,7 +412,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     )
       await this.#useAcceleration(this.#openedAcceleration);
     try {
-      const frame = await withDecoderFallback(
+      return await withDecoderFallback(
         () => this.#refill(request, signal, onNearest),
         this.#closed ||
           this.#hardwareAcceleration === "prefer-software" ||
@@ -387,10 +424,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
             },
         () => this.#useAcceleration(this.#openedAcceleration),
       );
-      this.#decodedAny = true;
-      return frame;
     } catch (error) {
-      if (this.#decodedAny || this.#closed || signal?.aborted === true)
+      if (
+        this.#decodedAny ||
+        this.#closed ||
+        signal?.aborted === true ||
+        (isDataFailure(error) && (await this.#decodesFirstPacket()))
+      )
         throw error;
       throw decodeFailureOf(
         error,
@@ -399,6 +439,20 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         false,
       );
     }
+  }
+
+  async #decodesFirstPacket(): Promise<boolean> {
+    const config = await this.#track.getDecoderConfig();
+    const first = await this.#packets.getFirstKeyPacket();
+    return (
+      config !== null &&
+      first !== null &&
+      (await decodesKeyChunkAlone(
+        config,
+        () => first.toEncodedVideoChunk(),
+        this.#stallTimeoutMs,
+      ))
+    );
   }
 
   async #useAcceleration(acceleration: HardwareAcceleration): Promise<void> {
@@ -485,8 +539,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const sample = next.value;
       try {
         this.#requireOpen();
-        const frame = sample.toVideoFrame();
+        const frame = this.#frameOf(sample);
         this.#cache.add(frame);
+        this.#decodedAny = true;
         frame.close();
         this.#headSinceSeek = false;
         throwIfAborted(signal);
@@ -524,7 +579,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     // A longer jump back (scrubbing) lands beyond any window the last one left.
     if (last !== undefined && target !== last)
       this.#backwardSteps =
-        backward && last - target <= MAX_SEQUENTIAL_DECODE_GAP_TICKS
+        backward && last - target <= MAX_BACKWARD_STEP_TICKS
           ? this.#backwardSteps + 1
           : 0;
     const answer = (presented: PresentedFrame): BrowserDecodedFrame => {
@@ -539,6 +594,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         rotationDegrees: this.#orientation.rotationDegrees,
         mirror: this.#orientation.mirror,
         chromaSiting: this.#chromaSiting,
+        streamColor: this.#streamColor,
       };
     };
     const windowed =
@@ -558,19 +614,30 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const reversed = this.#reverse.presentedAt(target);
       if (reversed !== undefined) return answer(reversed);
     }
-    const mustSeek =
+    let start: KeyframeStart | undefined;
+    let mustSeek =
       seek ||
       this.#iterator === undefined ||
       this.#generation !== request.generation ||
       this.#cursorTicks === undefined ||
       target <= this.#cursorTicks ||
-      this.#cache.startsAfter(target) ||
-      target - this.#cursorTicks > MAX_SEQUENTIAL_DECODE_GAP_TICKS;
+      this.#cache.startsAfter(target);
+    if (
+      !mustSeek &&
+      this.#cursorTicks !== undefined &&
+      target - this.#cursorTicks > MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS
+    ) {
+      start = await this.#keyframeStart(target + this.#slack);
+      this.#requireOpen();
+      mustSeek =
+        BigInt(Math.round(start.seconds * TICKS_PER_SECOND)) >
+        this.#cursorTicks + this.#slack;
+    }
     if (mustSeek) {
       await this.#resetIterator();
       this.#cache.clear();
       // Starting at the keyframe makes the stall timeout measure the decoder, not the GOP length.
-      const start = await this.#keyframeStart(target + this.#slack);
+      start ??= await this.#keyframeStart(target + this.#slack);
       this.#requireOpen();
       this.#iterator = this.#sink
         .samples(start.seconds)
@@ -611,9 +678,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const sample = next.value;
       try {
         this.#requireOpen();
-        const frame = sample.toVideoFrame();
+        const frame = this.#frameOf(sample);
         const ticks = ticksFromVideoFrame(frame);
         this.#cache.add(frame);
+        this.#decodedAny = true;
         frame.close();
         const head = this.#headSinceSeek;
         this.#headSinceSeek = false;
@@ -628,7 +696,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
             this.#nearerThanGiven(ticks, target)
           ) {
             this.#nearestTicks = ticks;
-            onNearest(answer({ frame: sample.toVideoFrame() }));
+            onNearest(answer({ frame: this.#frameOf(sample) }));
           }
         }
         atKeyframe = false;
@@ -657,6 +725,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#cache.clear();
     this.#reverse.clear();
     this.#backwardSteps = 0;
+  }
+
+  #frameOf(sample: VideoSample): VideoFrame {
+    return shownAs(sample.toVideoFrame(), this.#sampleAspect);
   }
 
   #requireOpen(): void {
@@ -697,15 +769,18 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
           break;
         }
         const sample = next.value;
+        this.#decodedAny = true;
         try {
           const ticks = microsecondsToTicks(sample.microsecondTimestamp);
           if (ticks > target + this.#slack) {
             this.#reverse.end(ticks);
-            if (following) await this.#reverse.add(sample, ticks);
+            if (following)
+              await this.#reverse.add(this.#frameOf(sample), ticks);
             break;
           }
           floor ??= target - this.#reverse.span(sample);
-          if (ticks >= floor) await this.#reverse.add(sample, ticks);
+          if (ticks >= floor)
+            await this.#reverse.add(this.#frameOf(sample), ticks);
         } finally {
           sample.close();
         }
@@ -739,9 +814,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     return (await this.#keyframeStart(target)).seconds;
   }
 
-  async #keyframeStart(
-    target: bigint,
-  ): Promise<{ readonly seconds: number; readonly head: boolean }> {
+  async #keyframeStart(target: bigint): Promise<KeyframeStart> {
     const seconds = Number(target) / TICKS_PER_SECOND;
     const key = await this.#packets.getKeyPacket(seconds, {
       verifyKeyPackets: true,
@@ -773,6 +846,11 @@ function farFrom(sample: VideoSample): bigint {
       ? sample.microsecondDuration
       : UNKNOWN_FRAME_MICROSECONDS;
   return microsecondsToTicks(NEAREST_FRAME_DISTANCE * duration);
+}
+
+interface KeyframeStart {
+  readonly seconds: number;
+  readonly head: boolean;
 }
 
 interface PresentedFrame {
@@ -908,8 +986,7 @@ class ReverseFrameWindow {
     return microsecondsToTicks(frames * duration);
   }
 
-  async add(sample: VideoSample, ticks: bigint): Promise<void> {
-    const decoded = sample.toVideoFrame();
+  async add(decoded: VideoFrame, ticks: bigint): Promise<void> {
     let frame: VideoFrame;
     try {
       frame = await detachVideoFrame(decoded);
@@ -1015,6 +1092,8 @@ async function detachVideoFrame(frame: VideoFrame): Promise<VideoFrame> {
     return new VideoFrame(bitmap, {
       timestamp: frame.timestamp,
       duration: frame.duration ?? undefined,
+      displayWidth: frame.displayWidth,
+      displayHeight: frame.displayHeight,
     });
   } finally {
     bitmap.close();

@@ -358,7 +358,11 @@ pub fn frame_needs(
     time: MediaTime,
 ) -> Result<Vec<FrameNeed>, EvalError> {
     let frame = evaluate(project, index, time)?;
-    let mut needs = Needs::default();
+    let mut needs = Needs {
+        reductions: index.source_reductions(project),
+        list: Vec::new(),
+        hashed: std::collections::HashMap::new(),
+    };
     for item in frame.visual.iter().filter(|item| item.drawn) {
         let mixes = !item.frame_interpolation.is_hold();
         if item.needs_source() {
@@ -422,8 +426,8 @@ thread_local! {
     pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[derive(Default)]
 struct Needs<'a> {
+    reductions: &'a crate::SourceReductions,
     list: Vec<FrameNeed>,
     /// Positions in `list` of the needs past the first [`SCANNED_NEEDS`], borrowing IDs so
     /// lookups clone nothing.
@@ -456,6 +460,7 @@ impl<'a> Needs<'a> {
             source_id: source_id.clone(),
             media_time,
             following,
+            reduction: self.reductions.of(source_id),
         });
     }
 

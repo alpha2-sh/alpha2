@@ -146,6 +146,7 @@ fn pictures(renderer: &CpuRenderer) -> Vec<(&'static str, Vec<u8>)> {
     );
     let placed = |source: RenderSize| SourcePresentation {
         output_size: size,
+        canvas: size,
         ..SourcePresentation::identity(source)
     };
     let turned = SourcePresentation {

@@ -16,6 +16,7 @@ use crate::config::{
 use crate::decode::{CursorReads, DecodeWorkerConfig};
 use crate::frames::NativeGpuFrames;
 use crate::host::Host;
+use alpha2_engine::EngineProject;
 use alpha2_model::Project;
 use alpha2_native::{CodecThreadAllocation, CodecThreadRequest, codec_thread_allocation};
 use alpha2_render::RenderSize;
@@ -264,7 +265,11 @@ impl Host {
         }
     }
 
-    pub(crate) fn export_gpu_frames(&self, size: RenderSize, project: &Project) -> NativeGpuFrames {
+    pub(crate) fn export_gpu_frames(
+        &self,
+        size: RenderSize,
+        snapshot: &EngineProject,
+    ) -> NativeGpuFrames {
         #[cfg(all(target_os = "linux", feature = "hwdecode"))]
         let mut gpu_frames =
             NativeGpuFrames::with_vulkan(size, self.cache_scope, self.decode_vulkan());
@@ -280,7 +285,8 @@ impl Host {
         )))]
         let mut gpu_frames = NativeGpuFrames::new(size, self.cache_scope);
         gpu_frames.import_fallback = !self.decode_policy.requires_hardware();
-        gpu_frames.color = alpha2_engine::color_policy(&project.settings.color);
+        gpu_frames.color = alpha2_engine::color_policy(&snapshot.project().settings.color);
+        gpu_frames.reductions = snapshot.source_reductions().clone();
         #[cfg(test)]
         if let Some(fault) = crate::frames::INJECT_SURFACE_FAULT.with(std::cell::Cell::take) {
             gpu_frames.inject(fault);

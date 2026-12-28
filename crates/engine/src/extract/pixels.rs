@@ -129,7 +129,7 @@ fn present(
     let shown_from = MediaTime(pts.ticks().saturating_sub(slack.ticks()));
     let source = alpha2_render::decoded::present_decoded(
         renderer,
-        target,
+        target.into(),
         ColorPolicy::ToneMapHdr(alpha2_render::hdr::HdrToneMap::default()),
         frame,
     )?;

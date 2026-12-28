@@ -1056,7 +1056,12 @@ fn the_index_finds_each_clips_source_in_time_linear_in_the_clips() {
         "the active index",
         10_000 / alpha2_scaling_support::GROWTH,
         with_clips,
-        |project| ActiveIndex::build(project).expect("a large valid project"),
+        |project| {
+            let index = ActiveIndex::build(project).expect("a large valid project");
+            let reductions = std::ptr::from_ref(index.source_reductions(project));
+            assert!(std::ptr::eq(reductions, index.source_reductions(project)));
+            index
+        },
     );
 }
 
@@ -1615,8 +1620,8 @@ const CORPUS_PROJECTS: [(&str, u64, u64); 17] = [
     ("host-parity-layout-project.json", 0, 0xcbf2_9ce4_8422_2325),
     (
         "host-parity-orientation-project.json",
-        16,
-        0x9466_6050_6ac5_b103,
+        18,
+        0x549f_cde5_22f8_11b7,
     ),
     ("host-parity-project.json", 1, 0xfe44_b05c_d48e_cc70),
     ("host-parity-shapes-project.json", 36, 0xe42e_cb4f_dabc_21dd),

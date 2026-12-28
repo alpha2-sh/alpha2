@@ -232,6 +232,9 @@ pub struct FrameNeed {
     /// The host also supplies the frame after the one presented at `media_time`, and both frames'
     /// presentation times.
     pub following: bool,
+    /// How many times smaller than the canvas, per axis, the picture may be stored
+    /// ([`crate::SourceReductions`]).
+    pub reduction: u32,
 }
 
 /// A transition evaluated at one timeline timestamp.

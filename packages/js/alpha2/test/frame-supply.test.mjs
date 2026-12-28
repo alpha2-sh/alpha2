@@ -37,6 +37,9 @@ test("independent decoder cursors run concurrently and upload in need order", as
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () => JSON.stringify(needs),
     uploadRgbaFrame(_sourceId, sourceTicks) {
       uploads.push(sourceTicks);
@@ -88,6 +91,9 @@ test("overlapping clips sharing a source keep independent decoder consumers, eac
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () => JSON.stringify(needs),
     uploadRgbaFrame(sourceId, sourceTicks) {
       uploads.push([sourceId, sourceTicks]);
@@ -159,6 +165,9 @@ test("composition steps reading one source keep their own decoder consumers", as
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () => JSON.stringify(needs),
     uploadRgbaFrame() {
       generation += 1n;
@@ -207,6 +216,9 @@ test("distinct exact requests alias one physical decoded frame", async () => {
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([
         { clipId: "clip", sourceId: "video", mediaTimeTicks: requestedTicks },
@@ -277,6 +289,9 @@ test("replacing an exact key invalidates its previous physical identity", async 
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([
         { clipId: "clip", sourceId: "video", mediaTimeTicks: requestedTicks },
@@ -339,6 +354,9 @@ test("upcoming needs give each read that starts ahead at its first tick, except 
   ];
   let calls = 0;
   const supply = new FrameSupply({
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds(ticks) {
       calls += 1;
       return JSON.stringify(
@@ -373,6 +391,59 @@ test("upcoming needs give each read that starts ahead at its first tick, except 
   );
   assert.equal(calls, 2);
   assert.deepEqual(supply.upcomingNeeds(30_000n, 30_000n), []);
+});
+
+test("an upcoming need names the read it goes on from, only where nothing is cut out and that one ends", () => {
+  const TICKS = 120_000n;
+  const clip = (clipId, start, end, from, sourceId = "video") => ({
+    clipId,
+    sourceId,
+    start,
+    end,
+    from,
+  });
+  const first = clip("first", 0n, TICKS, 0n);
+  const next = (from, sourceId) =>
+    clip("next", TICKS, 2n * TICKS, from, sourceId);
+  const continued = (...clips) =>
+    new FrameSupply({
+      frameNeeds: (ticks) =>
+        JSON.stringify(
+          clips
+            .filter(({ start, end }) => start <= ticks && ticks < end)
+            .map(({ clipId, sourceId, start, from }) => ({
+              clipId,
+              sourceId,
+              mediaTimeTicks: String(ticks - start + from),
+            })),
+        ),
+    })
+      .upcomingNeeds(60_000n, 150_000n)
+      .map(({ consumerId, continues }) => [consumerId, continues]);
+  const goesOn = decoderCursorKey("video", "first");
+  assert.deepEqual(continued(first, next(TICKS)), [["next", goesOn]]);
+  assert.deepEqual(continued(first, next(TICKS + 2_000n)), [["next", goesOn]]);
+  assert.deepEqual(continued(first, next(TICKS + 8_000n)), [
+    ["next", undefined],
+  ]);
+  assert.deepEqual(continued(first, next(TICKS - 8_000n)), [
+    ["next", undefined],
+  ]);
+  assert.deepEqual(continued(first, next(TICKS, "other")), [
+    ["next", undefined],
+  ]);
+  assert.deepEqual(
+    continued(clip("first", 0n, 2n * TICKS, 0n), next(TICKS)),
+    [["next", undefined]],
+    "a clip that is still read keeps its decoder",
+  );
+  assert.deepEqual(
+    continued(first, next(TICKS), clip("copy", TICKS, 2n * TICKS, TICKS)),
+    [
+      ["next", goesOn],
+      ["copy", undefined],
+    ],
+  );
 });
 
 test("retired upload generations are bounded by physical texture bytes", () => {
@@ -414,6 +485,9 @@ test("cached images evict least-recently-used inactive textures by bytes", async
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: sourceId, sourceId, mediaTimeTicks: "0" }]),
     uploadRgbaImage(id) {
@@ -456,8 +530,8 @@ test("cached images evict least-recently-used inactive textures by bytes", async
 });
 
 /**
- * Models `crates/wasm/src/frame_store.rs`: each upload is a new generation and the oldest
- * goes first, even if shown.
+ * Models the engine's frame store: each upload is a new generation and the oldest goes first,
+ * except the sources of the frame `holdFrame` named, until that frame is drawn.
  */
 function frameStoreEngine({ needsAt, maxImages = 128, budget = Infinity }) {
   let next = 0n;
@@ -469,6 +543,9 @@ function frameStoreEngine({ needsAt, maxImages = 128, budget = Infinity }) {
       for (const [key, entry] of map)
         if (entry.generation === generation) map.delete(key);
   };
+  let pinned = new Set();
+  const unpinned = (map) =>
+    [...map].filter(([key]) => !pinned.has(key.split("@")[0]));
   const insert = (map, key, bytes) => {
     next += 1n;
     const generation = next;
@@ -478,7 +555,9 @@ function frameStoreEngine({ needsAt, maxImages = 128, budget = Infinity }) {
         live().map((entry) => [entry.generation, entry.bytes]),
       );
       const total = [...sizes.values()].reduce((sum, value) => sum + value, 0);
-      const older = [...sizes.keys()].filter((value) => value !== generation);
+      const older = [...unpinned(frames), ...unpinned(images)]
+        .map(([, entry]) => entry.generation)
+        .filter((value) => value !== generation);
       if (total <= budget || older.length === 0) break;
       release(older.reduce((a, b) => (a < b ? a : b)));
     }
@@ -489,14 +568,19 @@ function frameStoreEngine({ needsAt, maxImages = 128, budget = Infinity }) {
     releasedSources: [],
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      pinned = new Set(needsAt(ticks).map(({ sourceId }) => sourceId));
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: (ticks) => JSON.stringify(needsAt(ticks)),
     uploadRgbaImage(id, width, height) {
       engine.uploads.push(id);
       if (!images.has(id) && images.size >= maxImages) {
-        const [oldest] = [...images].reduce((a, b) =>
-          a[1].generation < b[1].generation ? a : b,
+        const oldest = unpinned(images).reduce(
+          (a, b) => (a && a[1].generation < b[1].generation ? a : b),
+          undefined,
         );
-        images.delete(oldest);
+        if (oldest) images.delete(oldest[0]);
       }
       return insert(images, id, width * height * 4);
     },
@@ -526,6 +610,7 @@ function frameStoreEngine({ needsAt, maxImages = 128, budget = Infinity }) {
             !frames.has(`${sourceId}@${mediaTimeTicks}`),
         )
         .map(({ sourceId }) => sourceId);
+      if (missingSources.length === 0) pinned = new Set();
       return JSON.stringify({
         requestedTimeTicks: Number(ticks),
         presentedTimeTicks: missingSources.length ? null : Number(ticks),
@@ -543,9 +628,88 @@ const need = (sourceId, mediaTimeTicks = "0") => ({
   mediaTimeTicks,
 });
 
+test("a frame that the engine still holds is shown again without a decode", async () => {
+  const engine = frameStoreEngine({
+    needsAt: (ticks) => [need("video", String(ticks))],
+  });
+  const decoded = [];
+  const supply = new FrameSupply(engine);
+  const options = {
+    width: 4,
+    height: 4,
+    contentOf: () => "file",
+    liveSourceIds: new Set(["video"]),
+    getLayer: (id) => ({ id, kind: "video" }),
+    pixelsFor: async (_layer, seconds) => {
+      const frame = Math.round(seconds * 30);
+      decoded.push(frame);
+      return {
+        kind: "rgba-frame",
+        pixels: new Uint8Array(4 * 4 * 4),
+        physicalTimeMicroseconds: Math.round((frame * 1e6) / 30),
+        sourceWidth: 4,
+        sourceHeight: 4,
+      };
+    },
+    isCurrent: () => true,
+  };
+  const played = Array.from({ length: 10 }, (_, frame) => frame);
+  for (const frame of [...played, 8, 7, 6]) {
+    const shown = await supply.render(BigInt(frame * 4_000), options);
+    assert.deepEqual(shown.missingSources, []);
+  }
+  assert.equal(engine.uploads.length, 10, "each frame is uploaded once");
+  assert.deepEqual(decoded, played);
+});
+
+test("a held frame moves behind the others kept, and one replaced or resized is decoded again", async () => {
+  const FRAME_BYTES = 4 * 4 * 4;
+  let content = "file";
+  let width = 4;
+  const engine = frameStoreEngine({
+    needsAt: (ticks) => [need("video", String(ticks))],
+  });
+  const decoded = [];
+  const supply = new FrameSupply(engine, { maxRetiredBytes: 3 * FRAME_BYTES });
+  const show = async (frame) => {
+    await supply.render(BigInt(frame * 4_000), {
+      width,
+      height: 4,
+      contentOf: () => content,
+      liveSourceIds: new Set(["video"]),
+      getLayer: (id) => ({ id, kind: "video" }),
+      pixelsFor: async (_layer, seconds) => {
+        decoded.push(Math.round(seconds * 30));
+        return {
+          kind: "rgba-frame",
+          pixels: new Uint8Array(width * 4 * 4),
+          physicalTimeMicroseconds: Math.round(seconds * 1e6),
+          sourceWidth: 4,
+          sourceHeight: 4,
+        };
+      },
+      isCurrent: () => true,
+    });
+    return decoded.splice(0);
+  };
+  for (const frame of [0, 1, 2]) assert.deepEqual(await show(frame), [frame]);
+  assert.deepEqual(await show(0), []);
+  assert.deepEqual(await show(3), [3], "releases 1, the one shown longest ago");
+  assert.deepEqual(await show(0), []);
+  assert.deepEqual(await show(1), [1]);
+  width = 2;
+  assert.deepEqual(await show(0), [0]);
+  width = 4;
+  content = "another file";
+  assert.deepEqual(await show(3), [3]);
+});
+
 test("a still the engine dropped by its image limit is uploaded again", async () => {
   const engine = frameStoreEngine({
-    needsAt: (ticks) => [need("logo"), need(`photo-${ticks}`)],
+    needsAt: (ticks) =>
+      ticks % 150n === 0n
+        ? [need("logo"), need(`photo-${ticks}`)]
+        : [need(`photo-${ticks}`)],
   });
   const ids = ["logo", ...Array.from({ length: 200 }, (_, i) => `photo-${i}`)];
   const pixels = new Map(ids.map((id) => [id, new Uint8Array(4 * 4 * 4)]));
@@ -596,6 +760,63 @@ test("a still the engine dropped by its byte budget is uploaded again", async ()
     const shown = await supply.render(ticks, options);
     assert.deepEqual(shown.missingSources, [], `timestamp ${ticks}`);
   }
+});
+
+test("stills of one frame are uploaded once each", async () => {
+  const ids = Array.from({ length: 20 }, (_, index) => `photo-${index}`);
+  const engine = frameStoreEngine({
+    budget: 4 * (4 * 4 * 4),
+    maxImages: 8,
+    needsAt: () => ids.map((id) => need(id)),
+  });
+  const pixels = new Map(ids.map((id) => [id, new Uint8Array(4 * 4 * 4)]));
+  const supply = new FrameSupply(engine);
+  const options = {
+    width: 4,
+    height: 4,
+    liveSourceIds: new Set(ids),
+    getLayer: (id) => ({ id, kind: "image" }),
+    pixelsFor: async ({ id }) => pixels.get(id),
+    isCurrent: () => true,
+  };
+  for (let frame = 0; frame < 2; frame += 1)
+    assert.deepEqual((await supply.render(0n, options)).missingSources, []);
+  assert.deepEqual(engine.uploads, ids);
+});
+
+test("a picture is uploaded again when its source is drawn larger", async () => {
+  let reduction = 4;
+  const uploads = [];
+  const engine = frameStoreEngine({
+    needsAt: () => [
+      reduction === 1 ? need("photo") : { ...need("photo"), reduction },
+    ],
+  });
+  engine.uploadPresentedRgbaImage = function (id, ...rest) {
+    uploads.push(rest.at(-1));
+    return this.uploadRgbaImage(id, 4, 4);
+  };
+  const photo = {
+    kind: "raster-frame",
+    width: 4,
+    height: 4,
+    pixels: new Uint8Array(4 * 4 * 4),
+    physicalTimeMicroseconds: 0,
+  };
+  const supply = new FrameSupply(engine);
+  const options = {
+    width: 16,
+    height: 16,
+    liveSourceIds: new Set(["photo"]),
+    getLayer: (id) => ({ id, kind: "image" }),
+    pixelsFor: async () => photo,
+    isCurrent: () => true,
+  };
+  await supply.render(0n, options);
+  await supply.render(0n, options);
+  reduction = 1;
+  await supply.render(0n, options);
+  assert.deepEqual(uploads, [4, 1]);
 });
 
 test("a still decoded into another realm's typed array is uploaded as RGBA", async () => {
@@ -706,6 +927,9 @@ test("HDR frames reach the engine as planar YUV with their color, never through 
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () => JSON.stringify(needs),
     uploadPresentedVideoFrame() {
       throw new Error("an HDR frame must not take the browser's conversion");
@@ -805,6 +1029,9 @@ test("SDR frames are converted by the engine from their planes, at their stream'
     const engine = {
       deviceLost: false,
       supportsExternalVideoFrame: true,
+      holdFrame(ticks) {
+        return this.frameNeeds(ticks);
+      },
       frameNeeds: () =>
         JSON.stringify([{ clipId: "a", sourceId: "sdr", mediaTimeTicks: "0" }]),
       uploadPresentedVideoFrame(...args) {
@@ -877,6 +1104,9 @@ test("a planar frame tells the engine the size it is shown at, which says its pi
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: "a", sourceId: "hdr", mediaTimeTicks: "0" }]),
     uploadPresentedVideoFrame() {
@@ -923,6 +1153,9 @@ test("a source the project declares HDR asks for VideoFrames and keeps its decla
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: "a", sourceId: "hdr", mediaTimeTicks: "0" }]),
     uploadYuvFrame(...args) {
@@ -971,6 +1204,9 @@ test("a source whose color the project declares reaches the engine planar with t
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([
         { clipId: "a", sourceId: "declared", mediaTimeTicks: "0" },
@@ -1019,6 +1255,9 @@ test("a declared HDR source that decodes to RGBA is refused", async () => {
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: "a", sourceId: "hdr", mediaTimeTicks: "0" }]),
     uploadYuvFrame() {
@@ -1068,6 +1307,9 @@ test("provider frames are presented by the engine at their own size", async () =
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([
         { clipId: "a", sourceId: "gif", mediaTimeTicks: "0" },
@@ -1114,12 +1356,12 @@ test("provider frames are presented by the engine at their own size", async () =
   assert.equal(frames.length, 1, "the physical frame is presented once");
   assert.deepEqual(
     frames[0].filter((arg) => !(arg instanceof Uint8Array)),
-    ["gif", 0n, 48, 32, true, 96, 64],
+    ["gif", 0n, 48, 32, true, 96, 64, 1],
   );
   assert.deepEqual(aliases, [["gif", 0n, 1200n]]);
   assert.deepEqual(
     images[0].filter((arg) => !(arg instanceof Uint8Array)),
-    ["logo", 96, 48, true, 96, 64],
+    ["logo", 96, 48, true, 96, 64, 1],
   );
 });
 
@@ -1128,6 +1370,9 @@ test("a decoded still is presented at its own size in the straight alpha it deco
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: "a", sourceId: "photo", mediaTimeTicks: "0" }]),
     uploadPresentedRgbaImage(...args) {
@@ -1154,7 +1399,7 @@ test("a decoded still is presented at its own size in the straight alpha it deco
   });
   assert.deepEqual(
     images[0].filter((arg) => !(arg instanceof Uint8Array)),
-    ["photo", 48, 64, false, 96, 64],
+    ["photo", 48, 64, false, 96, 64, 1],
   );
 });
 
@@ -1163,6 +1408,9 @@ test("a frame its stream mirrors reaches the engine with its mirror and turn", a
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: "a", sourceId: "clip", mediaTimeTicks: "0" }]),
     uploadPresentedVideoFrame(...args) {
@@ -1194,7 +1442,7 @@ test("a frame its stream mirrors reaches the engine with its mirror and turn", a
     isCurrent: () => true,
   });
   assert.equal(uploads.length, 1);
-  assert.deepEqual(uploads[0].slice(3), [4, 2, 90, true]);
+  assert.deepEqual(uploads[0].slice(3), [4, 2, 90, true, 1]);
 });
 
 function countedVideoFrame(timestamp, frames) {
@@ -1223,6 +1471,9 @@ function videoFrameEngine(needs, { failUploadAt = Infinity } = {}) {
     uploads: 0,
     deviceLost: false,
     supportsExternalVideoFrame: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () => JSON.stringify(needs),
     uploadPresentedVideoFrame(sourceId, ticks, frame) {
       if (engine.uploads === failUploadAt)
@@ -1369,8 +1620,8 @@ test("a request invalidated while it decodes starts no further decodes", async (
     videoOptions(
       async (_layer, seconds) => {
         decodes += 1;
-        current = false;
         await new Promise(setImmediate);
+        current = false;
         return {
           kind: "video-frame",
           frame: countedVideoFrame(Math.round(seconds * 1e6), frames),
@@ -1382,6 +1633,55 @@ test("a request invalidated while it decodes starts no further decodes", async (
   assert.equal(result, null);
   assert.equal(decodes, 2);
   assert.ok(frames.every(({ closes }) => closes === 1));
+});
+
+test("a request that went stale while it waited for its clip's decode does not decode", async () => {
+  /** @type {number[]} */
+  const decoded = [];
+  const frames = [];
+  const engine = videoFrameEngine([]);
+  engine.frameNeeds = (ticks) =>
+    videoFrameEngine([
+      { clipId: "clip", sourceId: "video", mediaTimeTicks: String(ticks) },
+    ]).frameNeeds(ticks);
+  const supply = new FrameSupply(engine);
+  let latest = -1;
+  let first;
+  const started = new Promise((resolve) => (first = resolve));
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const request = (id) => {
+    latest = id;
+    return supply.supply(
+      BigInt(id) * 4_000n,
+      videoOptions(
+        async (_layer, seconds) => {
+          decoded.push(Math.round(seconds * 30));
+          first();
+          if (decoded.length === 1) await held;
+          return {
+            kind: "video-frame",
+            frame: countedVideoFrame(Math.round(seconds * 1e6), frames),
+          };
+        },
+        () => id === latest,
+      ),
+    );
+  };
+  const requests = [request(0)];
+  await started;
+  for (let id = 1; id < 10; id += 1) {
+    requests.push(request(id));
+    await new Promise(setImmediate);
+  }
+  release();
+  const answers = await Promise.all(requests);
+  assert.deepEqual(
+    answers.map((answer) => answer !== null),
+    [false, false, false, false, false, false, false, false, false, true],
+  );
+  assert.ok(frames.every(({ closes }) => closes === 1));
+  assert.deepEqual(decoded, [0, 9], "the running decode, then the latest");
 });
 
 test("a still evicted in a frame does not release the upload an alias in that frame relies on", async () => {
@@ -1430,6 +1730,9 @@ function loggingEngine(needs) {
     renderError: null,
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () => JSON.stringify(needs),
     uploadRgbaFrame(sourceId, ticks) {
       generation += 1n;
@@ -1526,10 +1829,10 @@ test("render names each source the engine still misses, with the time it was ask
     return { generation: BigInt(ticks) + 1n, retainedBytes: 16 };
   };
   const supply = new FrameSupply(engine);
-  await assert.rejects(
-    supply.render(7n, rgbaOptions()),
-    /^Error: missing frames at timeline 7: a@0, b@4000$/,
-  );
+  await assert.rejects(supply.render(7n, rgbaOptions()), {
+    code: "MISSING_INPUT",
+    message: "missing frames at timeline 7: a@0, b@4000",
+  });
   assert.equal(supply.retiredBytes, 32);
 });
 
@@ -1541,6 +1844,9 @@ test("a held HDR picture is copied out planar once, not on every frame that show
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([
         { clipId: "freeze", sourceId: "hdr", mediaTimeTicks: requested },
@@ -1590,6 +1896,9 @@ test("a provider still answered as a new array each time is uploaded once", asyn
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: "c", sourceId: "logo", mediaTimeTicks: "0" }]),
     uploadPresentedRgbaImage(...args) {
@@ -1645,6 +1954,9 @@ test("HDR frames are copied out planar into one buffer reused from frame to fram
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: "a", sourceId: "hdr", mediaTimeTicks: "0" }]),
     uploadYuvFrame(_sourceId, _ticks, _format, _width, _height, data) {
@@ -1721,6 +2033,9 @@ function recoveryEngine() {
     direct,
     deviceLost: false,
     supportsExternalVideoFrame: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: "a", sourceId: "v", mediaTimeTicks: "0" }]),
     uploadPresentedVideoFrame(...args) {
@@ -2174,6 +2489,9 @@ function mixingEngine(log) {
     supportsExternalVideoFrame: false,
     time: "1000",
     following: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds() {
       return JSON.stringify([
         {
@@ -2348,6 +2666,9 @@ test("a released decode slot goes to a waiting supply, so a supply arriving then
     const engine = {
       deviceLost: false,
       supportsExternalVideoFrame: false,
+      holdFrame(ticks) {
+        return this.frameNeeds(ticks);
+      },
       frameNeeds: (ticks) =>
         JSON.stringify([
           { clipId: `c${ticks}`, sourceId: `s${ticks}`, mediaTimeTicks: "0" },
@@ -2406,6 +2727,9 @@ function soughtScene(needs, { image = false } = {}) {
   const engine = {
     deviceLost: false,
     supportsExternalVideoFrame: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () => JSON.stringify(needs),
     uploadPresentedVideoFrame(_sourceId, ticks, frame) {
       generation += 1n;

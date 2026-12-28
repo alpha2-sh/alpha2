@@ -5,7 +5,11 @@ import { join } from "node:path";
 
 import { ALL_FORMATS, BufferSource, Input } from "mediabunny";
 
-import { readVideoOrientation, UPRIGHT } from "../dist/media.js";
+import {
+  readVideoOrientation,
+  UPRIGHT,
+  videoSettingsChange,
+} from "../dist/media.js";
 
 const corpus = join(import.meta.dirname, "../../../../tests/corpus");
 
@@ -240,4 +244,112 @@ test("nested Matroska elements share one bound across the levels of a walk", asy
   assert.equal(await readVideoOrientation(reader, 1), undefined);
   assert.ok(reads < 4096 + 16, `${reads} reads`);
   assert.ok(entries * (fields + 1) > 4096 + 16);
+});
+
+const u32 = (value) => [24, 16, 8, 0].map((shift) => (value >>> shift) & 255);
+const box = (type, ...payload) => {
+  const bytes = payload.flat();
+  return [...u32(bytes.length + 8), ...Buffer.from(type), ...bytes];
+};
+const visualEntry = (type, ...boxes) => box(type, Array(78).fill(0), ...boxes);
+const avcC = (profile, level, tail = 0) =>
+  box(
+    "avcC",
+    [1, profile, 0, level, 255, 225],
+    [0, 5, 103, profile, 0, level, tail],
+    [1, 0, 2, 104, 1],
+  );
+const track = (id, entries) =>
+  box(
+    "trak",
+    box("tkhd", Array(12).fill(0), u32(id), Array(68).fill(0)),
+    box(
+      "mdia",
+      box(
+        "minf",
+        box("stbl", box("stsd", u32(0), u32(entries.length), ...entries)),
+      ),
+    ),
+  );
+const movie = (...tracks) =>
+  Uint8Array.from([
+    ...box("ftyp", Array(8).fill(0)),
+    ...box("moov", ...tracks),
+  ]);
+
+for (const [name, entries, changes] of [
+  ["one entry", [visualEntry("avc1", avcC(100, 40))], false],
+  [
+    "two equal entries",
+    [visualEntry("avc1", avcC(100, 40)), visualEntry("avc1", avcC(100, 40))],
+    false,
+  ],
+  [
+    "entries that differ in level",
+    [visualEntry("avc1", avcC(100, 40)), visualEntry("avc1", avcC(100, 41))],
+    false,
+  ],
+  [
+    "entries that differ in bit rate",
+    [
+      visualEntry("avc1", avcC(100, 40), box("btrt", u32(1))),
+      visualEntry("avc1", avcC(100, 40), box("btrt", u32(2))),
+    ],
+    false,
+  ],
+  [
+    "entries that differ in profile",
+    [visualEntry("avc1", avcC(100, 40)), visualEntry("avc1", avcC(66, 40))],
+    true,
+  ],
+  [
+    "entries that differ in a parameter set",
+    [visualEntry("avc1", avcC(100, 40)), visualEntry("avc1", avcC(100, 40, 1))],
+    true,
+  ],
+  [
+    "HEVC entries that differ",
+    [
+      visualEntry("hvc1", box("hvcC", [1])),
+      visualEntry("hvc1", box("hvcC", [2])),
+    ],
+    true,
+  ],
+  [
+    "AV1 entries that differ",
+    [
+      visualEntry("av01", box("av1C", [1])),
+      visualEntry("av01", box("av1C", [2])),
+    ],
+    false,
+  ],
+  [
+    "entries of two codecs",
+    [visualEntry("avc1", avcC(100, 40)), visualEntry("av01")],
+    true,
+  ],
+])
+  test(`${name} ${changes ? "change" : "do not change"} the decoder's settings`, async () => {
+    const other = track(1, [
+      visualEntry("avc1", avcC(100, 40)),
+      visualEntry("avc1", avcC(66, 40)),
+    ]);
+    const file = movie(other, track(2, entries));
+    assert.equal(await videoSettingsChange(file, 2), changes);
+    assert.equal(await videoSettingsChange(file, 1), true);
+    assert.equal(await videoSettingsChange(file, 3), false);
+  });
+
+test("a video joined from two profiles changes its settings, one joined from two levels does not", async () => {
+  for (const [name, changes] of [
+    ["h264-joined-profiles.mp4", true],
+    ["h264-bt709-two-stsd.mp4", false],
+    ["h264-bt709-copy.mp4", false],
+    ["h264-bt709-copy.mkv", false],
+  ])
+    assert.equal(
+      await videoSettingsChange(readFileSync(join(corpus, name)), 1),
+      changes,
+      name,
+    );
 });

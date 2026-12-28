@@ -19,17 +19,24 @@ import {
   editorCutPrepareAhead,
   editorDefaultAudioTrack,
   editorImportFacts,
+  editorSplitDecodesOn,
+  editorStepBack,
+  editorIdleDecoderFrames,
+  editorOpenAfterFailedRead,
+  editorPausedPreviewFrames,
   editorDragTitleLookups,
   editorExportAudioOnly,
   editorExportLoudnessTarget,
   editorExportPerf,
   editorExportUndecodableAudio,
+  editorImportJoinedVideo,
   editorHiddenTrackLength,
   editorGeneratorResource,
   editorImportReference,
   editorImportUndecodable,
   editorLiveAudioEdit,
   editorRangeCacheAndCancel,
+  editorScrubForwardSteps,
   editorScrubNearestFirst,
   pluginEditorExtract,
   pluginEditorSupplied,
@@ -96,7 +103,11 @@ import {
   textRasterParity,
   wasmFeatureProbe,
 } from "./binding.mjs";
-import { crashGpuOnSignal, gpuResetLadder } from "./recovery.mjs";
+import {
+  crashGpuOnSignal,
+  gpuResetLadder,
+  transparentFramesAfterGpuLoss,
+} from "./recovery.mjs";
 import {
   cpuGrid,
   cpuHdrFrameRefused,
@@ -116,6 +127,8 @@ import {
   exportTenBitLevels,
   exportWaitingFrames,
   exportWorkingSet,
+  holdFrameRefusal,
+  previewWorkingSet,
   freezeMidExport,
 } from "./export.mjs";
 import { exportPerf } from "./export-perf.mjs";
@@ -134,6 +147,7 @@ import {
   wasmMemoryBound,
 } from "./memory.mjs";
 import {
+  playerCutToAnotherFile,
   previewEveryAnimationFrame,
   previewFullResolution,
   previewUnchangedFrame,
@@ -142,7 +156,9 @@ import {
   browserVideoConversion,
   decodedFrameColor,
   decoderCursorBudget,
+  decoderDamagedPacket,
   webcodecsDecodeOrder,
+  webcodecsDecoderQueue,
   decoderSoftwareFallback,
   hdrHevcSource,
   presentationCacheColor,
@@ -150,8 +166,12 @@ import {
   reverseWindowPixels,
   sdrChromaSiting,
   videoColorContract,
+  videoDisplayAspect,
+  videoStreamColor,
   yuvAnamorphic,
 } from "./video.mjs";
+import { cpuWorkingSet, cpuWorkingSetEditor } from "./cpu-working-set.mjs";
+import { manyPictures } from "./many-pictures.mjs";
 import { shiftedClipRead } from "./time-offset.mjs";
 import { slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
@@ -159,7 +179,8 @@ import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 
 // \`check\` (function source) can require that the result shows the simulated branch ran.
 const underSimulation = (names, body, check) =>
-  `await simulate(${JSON.stringify(names)}${check ? `, ${check}` : ""});\n${body}`;
+  `const inSafari = /Version\\/[\\d.]+ .*Safari/.test(navigator.userAgent);
+if (!inSafari) await simulate(${JSON.stringify(names)}${check ? `, ${check}` : ""});\n${body}`;
 
 export const cases = {
   "extract-digest": extractDigest,
@@ -188,8 +209,14 @@ export const cases = {
   "editor-export-audio-only": editorExportAudioOnly,
   "editor-export-loudness-target": editorExportLoudnessTarget,
   "editor-import-undecodable": editorImportUndecodable,
+  "editor-import-joined-video": editorImportJoinedVideo,
   "editor-import-reference": editorImportReference,
   "editor-cut-prepare-ahead": editorCutPrepareAhead,
+  "editor-split-decodes-on": editorSplitDecodesOn,
+  "editor-step-back": editorStepBack,
+  "editor-idle-decoder-frames": editorIdleDecoderFrames,
+  "editor-open-after-failed-read": editorOpenAfterFailedRead,
+  "editor-paused-preview-frames": editorPausedPreviewFrames,
   "editor-drag-title-lookups": editorDragTitleLookups,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
@@ -206,9 +233,13 @@ export const cases = {
   "video-color-contract": videoColorContract,
   "browser-video-conversion": browserVideoConversion,
   "decoded-frame-color": decodedFrameColor,
+  "video-stream-color": () => videoStreamColor(),
+  "video-display-aspect": () => videoDisplayAspect(),
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
+  "decoder-damaged-packet": decoderDamagedPacket,
+  "webcodecs-decoder-queue": webcodecsDecoderQueue,
   "hdr-hevc-source": hdrHevcSource,
   "hdr-hevc-source-degraded": () => hdrHevcSource({ degraded: true }),
   "export-survives-frozen-page": exportSurvivesFrozenPage,
@@ -232,6 +263,15 @@ export const cases = {
   "presentation-cache-color": presentationCacheColor,
   "export-waiting-frames": exportWaitingFrames,
   "export-working-set": exportWorkingSet,
+  "preview-working-set": previewWorkingSet,
+  "hold-frame-refusal": holdFrameRefusal,
+  "many-pictures": () => manyPictures(),
+  "many-pictures-cpu": () =>
+    manyPictures({ renderer: "cpu", w: "1920", h: "1080" }),
+  "many-pictures-extract": () =>
+    manyPictures({ n: "6", extract: "1", export: "0" }),
+  "cpu-working-set": cpuWorkingSet,
+  "cpu-working-set-editor": () => cpuWorkingSetEditor(),
   "audio-seek-state": audioSeekState,
   "audio-continuity": audioContinuity,
   "audio-load-project-follow": audioLoadProjectFollow,
@@ -302,12 +342,14 @@ export const cases = {
   "preview-unchanged-frame": previewUnchangedFrame,
   "preview-full-resolution": previewFullResolution,
   "preview-every-animation-frame": previewEveryAnimationFrame,
+  "player-cut-to-another-file": playerCutToAnotherFile,
   "cpu-worker-host": () => cpuWorkerHost("cpu", 640, 360),
   "cpu-worker-host-1080p": () => cpuWorkerHost("cpu", 1920, 1080),
   "renderer-auto": () => cpuWorkerHost("auto", 640, 360),
   "renderer-auto-worker": () => rendererWorker("auto"),
   "renderer-auto-fallback-adapter": rendererFallbackAdapter,
   "gpu-reset-ladder": gpuResetLadder,
+  "transparent-frames-after-gpu-loss": transparentFramesAfterGpuLoss,
   "cpu-worker": () => rendererWorker("cpu"),
   "cpu-grid-1080p": cpuGrid,
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
@@ -338,11 +380,24 @@ export const cases = {
       webcodecsDecodeOrder(),
       `(result) => globalThis.decodeOrderOutputs > 0 ? { ...result, decodeOrderOutputs: globalThis.decodeOrderOutputs } : { ...result, ok: false, simulation: "no frame came out in decode order" }`,
     ),
+  "safari-sim-stream-color": () =>
+    underSimulation(
+      ["full-range-decoder"],
+      videoStreamColor(["full-range-decoder"]),
+      `(result) => globalThis.fullRangeFrames > 0 ? { ...result, fullRangeFrames: globalThis.fullRangeFrames } : { ...result, ok: false, simulation: "no frame was converted to full range" }`,
+    ),
+  "safari-sim-display-aspect": () =>
+    underSimulation(
+      ["display-aspect-ignored"],
+      videoDisplayAspect(["display-aspect-ignored"]),
+      `(result) => globalThis.squaredFrames > 0 ? { ...result, squaredFrames: globalThis.squaredFrames } : { ...result, ok: false, simulation: "no frame lost its display size" }`,
+    ),
 };
 
 export const pageDrivers = {
   "export-survives-frozen-page": freezeMidExport,
   "gpu-reset-ladder": crashGpuOnSignal,
+  "transparent-frames-after-gpu-loss": crashGpuOnSignal,
 };
 
 // `domainBlocking3d` keeps Chrome's GPU-reset policy; `gpuProcessExits` is how many GPU process
@@ -353,14 +408,23 @@ export const caseLaunch = {
     gpuProcessExits: 2,
     timeoutMs: 120_000,
   },
+  "transparent-frames-after-gpu-loss": {
+    timeoutMs: 90_000,
+    gpuProcessExits: 1,
+  },
   // A 1080p export on the CPU renderer takes about a minute on a two-core machine.
   "cpu-worker-host-1080p": { timeoutMs: 180_000 },
   "cpu-grid-1080p": { timeoutMs: 180_000 },
+  "many-pictures": { timeoutMs: 180_000 },
+  "cpu-working-set": { timeoutMs: 180_000 },
+  "cpu-working-set-editor": { timeoutMs: 180_000 },
   "editor-export-perf": { timeoutMs: 600_000 },
+  "editor-scrub-forward-steps": { timeoutMs: 300_000 },
 };
 
 // Need inputs the default run does not make.
 export const perfCases = {
+  "editor-scrub-forward-steps": editorScrubForwardSteps,
   "editor-export-perf": editorExportPerf,
   "export-perf": exportPerf,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
@@ -383,6 +447,7 @@ export const videoImportCases = new Set([
 
 export const isolatedCases = new Set([
   "gpu-reset-ladder",
+  "transparent-frames-after-gpu-loss",
   "export-survives-frozen-page",
   "webgl-context-loss",
   "webgl-worker-recovery",
@@ -399,6 +464,8 @@ export const serialCases = new Set([
   "editor-audio-lane-failure",
   "editor-live-audio-edit",
   "decoder-cursor-budget",
+  "editor-idle-decoder-frames",
+  "editor-paused-preview-frames",
   "plan-budget",
   "wasm-memory-bound",
   "wasm-rolling-audio-memory",
@@ -408,9 +475,15 @@ export const serialCases = new Set([
   "audio-worklet-high-rate",
   "audio-store-capacity",
   "export-cancel-during-finish",
+  "many-pictures",
+  "cpu-working-set",
+  "cpu-working-set-editor",
 ]);
 
 export const fastTierExcluded = new Set([
+  "many-pictures",
+  "cpu-working-set",
+  "cpu-working-set-editor",
   "cpu-worker-host-1080p",
   "cpu-grid-1080p",
   "safari-sim-quality-silent",
@@ -418,6 +491,8 @@ export const fastTierExcluded = new Set([
   "safari-sim-aac-rate",
   "safari-sim-frame-layout",
   "safari-sim-decode-order",
+  "safari-sim-stream-color",
+  "safari-sim-display-aspect",
 ]);
 
 export const fastTierShortAudioCases = new Set([

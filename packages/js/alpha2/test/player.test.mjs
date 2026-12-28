@@ -829,3 +829,118 @@ test("a presentation the renderer refuses because the device was just lost recov
     ["initialize", "recover", "present"],
   );
 });
+
+class UpcomingBackend extends ExactFrameBackend {
+  constructor(starts) {
+    super(["cam"]);
+    this.starts = starts;
+    this.ahead = [];
+  }
+  async present(timeTicks, { aheadTicks = 0n } = {}) {
+    this.ahead.push(aheadTicks);
+    const upcomingFrames = this.starts
+      .filter((at) => at > timeTicks && at <= timeTicks + aheadTicks)
+      .map((at) => ({
+        clipId: `next-${at}`,
+        sourceId: "next",
+        mediaTimeTicks: at,
+        atTicks: at,
+      }));
+    return { ...(await super.present(timeTicks)), upcomingFrames };
+  }
+}
+
+test("upcoming frames are asked for once, before their time", async () => {
+  const backend = new UpcomingBackend([100_000n, 130_000n]);
+  let arrive;
+  const arrived = new Promise((resolve) => (arrive = resolve));
+  const asked = [];
+  const player = new Alpha2Player(backend, {
+    onRefill: async (requests) => {
+      asked.push(...requests.filter(({ sourceId }) => sourceId === "next"));
+      for (const request of requests) {
+        if (request.sourceId === "next") await arrived;
+        await player.uploadVideoFrame({
+          ...frame(request.sourceId, request.generation),
+          requestedTimeTicks: request.mediaTimeTicks,
+          decodedTimeTicks: request.mediaTimeTicks,
+        });
+      }
+    },
+  });
+  await player.initialize({});
+  for (let ticks = 0n; ticks < 40_000n; ticks += 4_000n) {
+    const presented = await player.present(ticks);
+    assert.equal(presented?.presentedTimeTicks, ticks, "no wait for the cut");
+  }
+  assert.deepEqual(asked, [
+    {
+      sourceId: "next",
+      mediaTimeTicks: 100_000n,
+      reason: "prefetch",
+      generation: 0,
+      consumerId: "next-100000",
+    },
+    {
+      sourceId: "next",
+      mediaTimeTicks: 130_000n,
+      reason: "prefetch",
+      generation: 0,
+      consumerId: "next-130000",
+    },
+  ]);
+  arrive();
+  await new Promise(setImmediate);
+  assert.ok(backend.uploaded.has("next@100000"));
+  assert.equal(backend.ahead[0], 120_000n);
+});
+
+test("a player asks as far ahead as told, and refuses a distance that is none", async () => {
+  const backend = new UpcomingBackend([20_000n]);
+  const player = new Alpha2Player(backend, { lookAheadTicks: 0 });
+  await player.initialize({});
+  await player.present(0n);
+  assert.deepEqual(backend.ahead, [0n]);
+  for (const lookAheadTicks of [-1, 0.5, Number.NaN])
+    assert.throws(() => new Alpha2Player(backend, { lookAheadTicks }), {
+      name: "RangeError",
+    });
+});
+
+test("a failed prefetch does not fail the presentation", async () => {
+  const backend = new UpcomingBackend([20_000n]);
+  const failing = new Alpha2Player(backend, {
+    onRefill: async (requests) => {
+      if (requests.some(({ sourceId }) => sourceId === "next"))
+        throw new Error("no decoder for the next file");
+      for (const request of requests)
+        await failing.uploadVideoFrame({
+          ...frame(request.sourceId, request.generation),
+          requestedTimeTicks: request.mediaTimeTicks,
+          decodedTimeTicks: request.mediaTimeTicks,
+        });
+    },
+  });
+  await failing.initialize({});
+  assert.equal((await failing.present(0n))?.presentedTimeTicks, 0n);
+  await new Promise(setImmediate);
+  assert.equal((await failing.present(4_000n))?.presentedTimeTicks, 4_000n);
+});
+
+test("a seek forgets what was asked ahead, and so does a jump", async () => {
+  const backend = new UpcomingBackend([100_000n]);
+  const { player, asked } = refillingPlayer(backend);
+  const ahead = () => asked.flat().filter((id) => id === "next").length;
+  await player.initialize({});
+  await player.present(0n);
+  await player.present(4_000n);
+  assert.equal(ahead(), 1);
+  await player.seek(0n);
+  assert.equal(ahead(), 2);
+  await player.present(4_000n);
+  assert.equal(ahead(), 2);
+  await player.present(60_000n);
+  assert.equal(ahead(), 3);
+  await player.present(0n);
+  assert.equal(ahead(), 4);
+});

@@ -140,6 +140,8 @@ pub enum Capability {
     AudioAutostart,
     /// Decoded `VideoFrame`s in 8-bit 4:2:0.
     YuvVideoFrames,
+    /// A `WebCodecs` decoder that hands out the stream's own planes.
+    StreamPlanes,
     /// Android hardware decoder buffers imported into the renderer's Vulkan device.
     AhbImport,
     /// A `MediaCodec` HEVC encoder that takes 8-bit 3840x2160 and 10-bit input.
@@ -216,6 +218,7 @@ impl Capability {
         Self::AudioOutputTimestamp,
         Self::AudioAutostart,
         Self::YuvVideoFrames,
+        Self::StreamPlanes,
         Self::AhbImport,
         Self::MediacodecEncodeHevc,
         Self::MediacodecEncodeVp9,
@@ -287,6 +290,7 @@ impl Capability {
             Self::AudioOutputTimestamp => "audio-output-timestamp",
             Self::AudioAutostart => "audio-autostart",
             Self::YuvVideoFrames => "yuv-video-frames",
+            Self::StreamPlanes => "stream-planes",
             Self::AhbImport => "ahb-import",
             Self::MediacodecEncodeHevc => "mediacodec-encode-hevc",
             Self::MediacodecEncodeVp9 => "mediacodec-encode-vp9",

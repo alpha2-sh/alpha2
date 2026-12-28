@@ -13,7 +13,7 @@ use alpha2_engine::extract::{
 };
 use alpha2_media::{
     ColorMetadata, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
-    SourceId, Speaker, SpeakerLayout,
+    Speaker, SpeakerLayout,
 };
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -69,7 +69,7 @@ pub(crate) struct WebSessionDriver<S> {
     need: Option<Need>,
     canvas: (u32, u32),
     project_rate: u32,
-    declared: HashMap<SourceId, ColorMetadata>,
+    declared: HashMap<String, ColorMetadata>,
     timeline_audio: Option<TimelineAudioRead>,
     finished_message: &'static str,
 }
@@ -160,7 +160,12 @@ impl<S: StepSession> WebSessionDriver<S> {
             declared: project
                 .sources
                 .iter()
-                .filter_map(|source| Some((source.id.clone(), source.declared_video_color()?)))
+                .filter_map(|source| {
+                    Some((
+                        source.id.as_str().to_owned(),
+                        source.declared_video_color()?,
+                    ))
+                })
                 .collect(),
             timeline_audio: None,
             finished_message,
@@ -241,6 +246,12 @@ impl<S: StepSession> WebSessionDriver<S> {
         }
     }
 
+    pub(crate) fn source_color_metadata(&self, source_id: &str) -> Option<String> {
+        self.declared
+            .get(source_id)
+            .and_then(|color| serde_json::to_string(color).ok())
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors VideoFrame.copyTo plane metadata from wasm boundary"
@@ -262,14 +273,13 @@ impl<S: StepSession> WebSessionDriver<S> {
         rotation_degrees: u32,
         mirror: bool,
     ) -> Result<(), JsValue> {
-        let Some(Need::SourceFrame { source, size, .. }) = &self.need else {
+        let Some(Need::SourceFrame { size, .. }) = &self.need else {
             return Err(invalid_input("the session does not want a source frame"));
         };
         let size = *size;
         let yuv = webcodecs_yuv_format(format)?;
-        let tagged: ColorMetadata = serde_json::from_str(color)
+        let color: ColorMetadata = serde_json::from_str(color)
             .map_err(|error| invalid_input(format!("invalid frame color metadata: {error}")))?;
-        let color = self.declared.get(source).copied().unwrap_or(tagged);
         if layout.len() != yuv.plane_count() * 2 || visible.len() != 4 {
             return Err(invalid_input("YUV frame layout does not match its format"));
         }
@@ -490,10 +500,18 @@ impl WebExtractSession {
         self.driver.audio_samples()
     }
 
+    /// The color metadata the project declares for `source_id`, as JSON, or `undefined`.
+    #[wasm_bindgen(js_name = sourceColorMetadata)]
+    #[must_use]
+    pub fn source_color_metadata(&self, source_id: &str) -> Option<String> {
+        self.driver.source_color_metadata(source_id)
+    }
+
     /// Answers a source-frame need with a decoded frame's planes, as `VideoFrame.copyTo` writes
-    /// them (the arguments of `uploadYuvFrame`), presented at the delivered size. A video
-    /// source's declared `color_metadata` overrides `color`. `slack_ticks` is the stream's
-    /// `presentationSlackTicks`: the frame is shown from that long before `pts_ticks`.
+    /// them (the arguments of `uploadYuvFrame`), presented at the delivered size. `color` is the
+    /// color the samples are in, with the declaration of [`Self::source_color_metadata`] applied.
+    /// `slack_ticks` is the stream's `presentationSlackTicks`: the frame is shown from that long
+    /// before `pts_ticks`.
     ///
     /// # Errors
     /// `INVALID_INPUT` for planes that do not fit their format, or an unasked supply.

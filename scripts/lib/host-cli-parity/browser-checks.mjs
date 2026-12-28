@@ -337,7 +337,7 @@ export async function browserChecks(
         console.log(
           `orientation parity metrics: ${JSON.stringify(orientation)}`,
         );
-        assert.equal(orientation.frames, 16, "every frame of the project");
+        assert.equal(orientation.frames, 18, "every frame of the project");
         assert.deepEqual(
           orientation.displaySizes,
           {
@@ -349,6 +349,7 @@ export async function browserChecks(
             "vui-sar-ts": [171, 96],
             // mediabunny declares no ratio for this MP4; the browser's decoder reads the VUI.
             "vui-sar-mp4": [171, 96],
+            "small-video": [171, 96],
           },
           "the browser shows 4:3 pixels 16:9",
         );
@@ -362,9 +363,14 @@ export async function browserChecks(
             pasp: { rotationDegrees: 0, mirror: false },
             "vui-sar-ts": { rotationDegrees: 0, mirror: false },
             "vui-sar-mp4": { rotationDegrees: 0, mirror: false },
+            "small-video": { rotationDegrees: 0, mirror: false },
           },
           "the containers' orientations, mirrors included",
         );
+        assert.deepEqual(orientation.reductions, {
+          "small-still": 4,
+          "small-video": 4,
+        });
         // A wrong orientation moves tens of codes; the browser's JPEG decoder differs by at most 2.
         for (const plane of ["y", "u", "v"]) {
           assert.ok(
@@ -377,7 +383,7 @@ export async function browserChecks(
           );
         }
         console.log(
-          `verified wasm/native parity on stills' Exif orientation and colour, mirroring display matrices, and pixel aspect ratios${on(orientation)}`,
+          `verified wasm/native parity on stills' Exif orientation and colour, mirroring display matrices, pixel aspect ratios, and layers drawn small${on(orientation)}`,
         );
       },
       ["native-frames-orientation"],

@@ -103,7 +103,7 @@ fn reference(host: &Host, project: &Value, time: MediaTime) -> Vec<u8> {
         .expect("texts");
     match &host.renderer {
         crate::renderer_backend::RendererBackend::Gpu(renderer) => {
-            let mut frames = host.export_gpu_frames(size, &project);
+            let mut frames = host.export_gpu_frames(size, &snapshot);
             frames.install(renderer, decoded).expect("installs");
             let frames = FramesWithText::new(&frames, &texts);
             let mut player = Player::new(QualityProfile::export()).expect("player");
@@ -117,6 +117,7 @@ fn reference(host: &Host, project: &Value, time: MediaTime) -> Vec<u8> {
         crate::renderer_backend::RendererBackend::Cpu(renderer) => {
             let mut frames =
                 crate::cpu_frames::NativeCpuFrames::new(size, crate::frames::next_cache_scope());
+            frames.reductions = snapshot.source_reductions().clone();
             frames.install(renderer, decoded).expect("installs");
             let frames = FramesWithText::new(&frames, &texts);
             let mut player =

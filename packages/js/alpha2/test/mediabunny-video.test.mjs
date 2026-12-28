@@ -110,7 +110,12 @@ class TestVideoFrame {
 const pool = { size: undefined };
 
 /** Chromium's VA-API decoders can fail their first packet on Linux. */
-const hardware = { fails: false, software: false, configs: [] };
+const hardware = {
+  fails: false,
+  software: false,
+  configs: [],
+  damaged: undefined,
+};
 
 class CountingDecoder extends CustomVideoDecoder {
   static supports(codec) {
@@ -127,6 +132,10 @@ class CountingDecoder extends CustomVideoDecoder {
       (hardware.software ||
         this.config.hardwareAcceleration !== "prefer-software")
     ) {
+      this.onError(new DOMException("Decoding error.", "EncodingError"));
+      return;
+    }
+    if ((packet.data[1] | (packet.data[2] << 8)) === hardware.damaged) {
       this.onError(new DOMException("Decoding error.", "EncodingError"));
       return;
     }
@@ -616,6 +625,28 @@ test("a decoder that fails in software too rejects the request", async () => {
   }
 });
 
+for (const [name, first] of [
+  ["the first frame asked for", undefined],
+  ["a later one", 0],
+])
+  test(`a damaged packet that ${name} needs is the file's failure, not the browser's`, async () => {
+    hardware.damaged = 10;
+    decoder.decoded = 0;
+    const video = await open();
+    try {
+      if (first !== undefined)
+        assert.equal(await presented(video, first), first);
+      await assert.rejects(presented(video, 20), (error) => {
+        assert.ok(decoder.decoded > 0, "frames before the damage decoded");
+        assert.equal(`${error.name} ${error.code}`, "EncodingError 0");
+        return true;
+      });
+    } finally {
+      video.close();
+      hardware.damaged = undefined;
+    }
+  });
+
 test("a decoder that failed in software too starts from the browser's choice again", async () => {
   hardware.fails = true;
   hardware.software = true;
@@ -1010,4 +1041,18 @@ test("a seek given up at its keyframe decodes no further, and the next one answe
     pool.size = undefined;
     video.close();
   }
+});
+
+test("the mediabunny decoder refuses a limit on queued frames", async () => {
+  for (const [name, value] of [
+    ["maxReadyFrameBytes", -1],
+    ["maxReadyFrameBytes", 0.5],
+    ["maxReadyFrameBytes", 16 * 1024 * 1024],
+    ["maxCachedFrameBytes", -1],
+  ])
+    await assert.rejects(
+      open({ [name]: value }),
+      (error) => error instanceof RangeError && error.message.includes(name),
+      `${name} ${value}`,
+    );
 });
