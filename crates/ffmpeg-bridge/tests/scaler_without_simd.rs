@@ -2,6 +2,7 @@
 //! uses for widths off the 16-pixel grid.
 
 use alpha2_ffmpeg_bridge::PackedScaler;
+use alpha2_media::ChromaLocation;
 use rsmpeg::{avutil::AVFrame, ffi};
 
 fn opaque_gray_frame(width: i32, height: i32) -> AVFrame {
@@ -34,8 +35,8 @@ fn every_column_is_written_by_the_c_converters() {
             let mut scaler = PackedScaler::new(
                 width,
                 height,
-                ffi::AV_PIX_FMT_YUVA420P,
-                ffi::AV_PIX_FMT_RGBA,
+                (ffi::AV_PIX_FMT_YUVA420P, ChromaLocation::Unspecified),
+                (ffi::AV_PIX_FMT_RGBA, ChromaLocation::Unspecified),
             )
             .expect("scaler");
             scaler

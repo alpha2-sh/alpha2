@@ -34,8 +34,8 @@ pub use codec::{
     vp9_frame_is_keyframe,
 };
 pub use container::{
-    CreateOutputError, CustomInput, DemuxInput, InputLocation, InputReader, OpenInputError,
-    OutputFile, PathError, file_url, open_input,
+    CreateOutputError, CustomInput, DemuxInput, IndexEntry, InputLocation, InputReader,
+    OpenInputError, OutputFile, PathError, file_url, open_input,
 };
 pub use error::{BridgeError, NativeGpuBackend, NativeGpuFailure};
 pub use frame::{

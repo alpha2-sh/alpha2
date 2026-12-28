@@ -1539,3 +1539,38 @@ fn a_tref_is_charged_for_the_characters_it_copies() {
     );
     assert_eq!(copy, drawn(&copied(0, &text)));
 }
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_without_text_asks_for_no_fonts() {
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    impl ResourceResolver for Counting {
+        fn bytes(&self, locator: &str) -> Result<Arc<[u8]>, ExtensionError> {
+            Err(ExtensionError::MissingResource(locator.to_owned()))
+        }
+
+        fn fonts(&self) -> Vec<Arc<[u8]>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Vec::new()
+        }
+    }
+
+    let asked = |body: &str| {
+        let resolver = Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
+        let document = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">{body}</svg>"#
+        );
+        Registry::with_defaults()
+            .open(
+                &ProviderSource::Svg,
+                Some(document.into_bytes().into()),
+                Arc::clone(&resolver) as crate::SharedResolver,
+            )
+            .expect("open");
+        resolver.0.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(asked(r#"<rect width="9" height="9"/>"#), 0);
+    let text = r#"<text y="9" font-family="Nope">A</text>"#;
+    assert_eq!(asked(&format!("{text}{text}")), 1);
+}

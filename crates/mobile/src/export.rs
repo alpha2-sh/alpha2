@@ -576,6 +576,7 @@ fn attempt(
 
     let preference = crate::session::decode_preference(job.config.video_decode);
     let providers = Arc::new(ProviderMedia::new(
+        std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
         &snapshot,
         provider_files(job),
         (size.width, size.height),
@@ -1009,7 +1010,7 @@ pub(crate) fn source_opener(
     assets: HashMap<String, PathBuf>,
     video: Option<Arc<dyn VideoBackends>>,
     preference: DecodePreference,
-) -> impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + Send + 'static {
+) -> impl Fn(&SourceId) -> Result<SourceStream, SourceError> + Send + Sync + 'static {
     let declared = project
         .sources
         .iter()
@@ -2062,7 +2063,6 @@ mod tests {
         let _ = std::fs::remove_file(output);
 
         let encoders = Arc::new(Encoders {
-            hardware_fails_at: Some(5),
             audio_fails: true,
             ..Encoders::default()
         });

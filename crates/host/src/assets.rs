@@ -14,7 +14,10 @@ use alpha2_assets::{
     AssetCatalog, AssetEntry, AudioStreamFacts, ConformIssue, ConformReport, MediaPurpose,
     OriginalState, ProxyState, ProxyVariant, Selection, conform_sources,
 };
-use alpha2_extensions::Registry;
+use alpha2_extensions::{
+    ExtensionError, FrameShare, NoResources, OpenSource, ProbeReport, ReaderEnd, Registry,
+    SourceOpener,
+};
 use alpha2_media::{SourceId, StreamKind};
 use alpha2_model::{
     AudioStreamShape, MediaFingerprint, MediaKind, Project, ProviderSource, StreamTopology,
@@ -469,7 +472,19 @@ fn provider_original(
         ));
     }
     if !provider.reads_file() {
-        return Ok(Some(fileless_original(&registry, provider)));
+        let opened = opened_report(&*crate::reader_policy::opener(), provider, None);
+        return described(source, opened, |report| MediaFingerprint {
+            content_sha256: None,
+            byte_length: None,
+            modified_ms: None,
+            streams: Some(StreamTopology {
+                video: Some(VideoStreamShape::new(report.width, report.height, None)),
+                audio: None,
+            }),
+            duration_ticks: None,
+            color: None,
+        })
+        .map(Some);
     }
     let location = match original {
         None => return Ok(None),
@@ -504,43 +519,75 @@ fn provider_original(
             }));
         }
     };
+    let opener = crate::reader_policy::opener();
     // A Lottie source shows the animation it names, or its package's first, and a PDF source the
     // page it names, so describe that one.
     let found = match provider {
-        ProviderSource::Lottie { .. } | ProviderSource::Pdf { .. } => Some(
-            registry
-                .open(
-                    provider,
-                    Some(bytes.clone()),
-                    std::sync::Arc::new(alpha2_extensions::NoResources),
-                )
-                .map(|source| source.report().clone()),
-        ),
-        _ => registry
-            .probe(&bytes)
-            .map(|found| found.map(|(_, report)| report)),
+        ProviderSource::Lottie { .. } | ProviderSource::Pdf { .. } => {
+            opened_report(&*opener, provider, Some(bytes.clone()))
+        }
+        _ => match opener.probe(&bytes) {
+            Some(found) => found,
+            None => {
+                return Ok(Some(OriginalState::Unsupported {
+                    reason: "no provider reads the file".into(),
+                }));
+            }
+        },
     };
-    Ok(Some(match found {
-        Some(Ok(report)) => OriginalState::Online {
-            fingerprint: MediaFingerprint {
-                content_sha256: hash.then(|| hex(&Sha256::digest(&bytes))),
-                byte_length: Some(bytes.len() as u64),
-                modified_ms: modified_ms(&location),
-                streams: Some(StreamTopology {
-                    video: Some(VideoStreamShape::new(report.width, report.height, None)),
-                    audio: None,
-                }),
-                duration_ticks: report.timing.duration(),
-                color: None,
-            },
-        },
-        Some(Err(error)) => OriginalState::Unsupported {
+    described(source, found, |report| MediaFingerprint {
+        content_sha256: hash.then(|| hex(&Sha256::digest(&bytes))),
+        byte_length: Some(bytes.len() as u64),
+        modified_ms: modified_ms(&location),
+        streams: Some(StreamTopology {
+            video: Some(VideoStreamShape::new(report.width, report.height, None)),
+            audio: None,
+        }),
+        duration_ticks: report.timing.duration(),
+        color: None,
+    })
+    .map(Some)
+}
+
+fn opened_report(
+    opener: &dyn SourceOpener,
+    provider: &ProviderSource,
+    bytes: Option<std::sync::Arc<[u8]>>,
+) -> Result<ProbeReport, ExtensionError> {
+    opener
+        .open(OpenSource {
+            source: provider,
+            bytes,
+            resolver: std::sync::Arc::new(NoResources),
+            share: &FrameShare::default(),
+            fit: None,
+        })
+        .map(|source| source.report().clone())
+}
+
+fn described(
+    source: &SourceId,
+    found: Result<ProbeReport, ExtensionError>,
+    fingerprint: impl FnOnce(&ProbeReport) -> MediaFingerprint,
+) -> Result<OriginalState, HostError> {
+    match found {
+        Ok(report) => Ok(OriginalState::Online {
+            fingerprint: fingerprint(&report),
+        }),
+        Err(ExtensionError::Reader {
+            end: end @ ReaderEnd::NotStarted,
+            message,
+        }) => Err(HostError::new(
+            "INTERNAL",
+            format!("extension source {}: {message}", source.as_str()),
+        )
+        .with_details(serde_json::Value::Object(
+            alpha2_host_pipeline::providers::reader_details(end),
+        ))),
+        Err(error) => Ok(OriginalState::Unsupported {
             reason: error.to_string(),
-        },
-        None => OriginalState::Unsupported {
-            reason: "no provider reads the file".into(),
-        },
-    }))
+        }),
+    }
 }
 
 /// A file's modification time, or a remote object's `Last-Modified`, in Unix milliseconds.
@@ -554,36 +601,6 @@ fn modified_ms(location: &SourceLocation) -> Option<i64> {
             .ok()
             .and_then(|since| i64::try_from(since.as_millis()).ok()),
         SourceLocation::Remote(object) => object.last_modified_ms(),
-    }
-}
-
-/// A source whose provider reads no file is online when its provider opens it.
-fn fileless_original(registry: &Registry, provider: &ProviderSource) -> OriginalState {
-    match registry.open(
-        provider,
-        None,
-        std::sync::Arc::new(alpha2_extensions::NoResources),
-    ) {
-        Ok(source) => OriginalState::Online {
-            fingerprint: MediaFingerprint {
-                content_sha256: None,
-                byte_length: None,
-                modified_ms: None,
-                streams: Some(StreamTopology {
-                    video: Some(VideoStreamShape::new(
-                        source.report().width,
-                        source.report().height,
-                        None,
-                    )),
-                    audio: None,
-                }),
-                duration_ticks: None,
-                color: None,
-            },
-        },
-        Err(error) => OriginalState::Unsupported {
-            reason: error.to_string(),
-        },
     }
 }
 

@@ -311,7 +311,7 @@ impl Mp4Reader {
         self.states[position].index.edit_end
     }
 
-    fn state(&mut self, track: TrackId) -> Result<usize, DemuxError> {
+    fn state(&self, track: TrackId) -> Result<usize, DemuxError> {
         self.tracks
             .iter()
             .position(|info| info.id == track)
@@ -401,6 +401,18 @@ impl TrackState {
             || self.kind == TrackKind::Other
     }
 
+    fn keyframe_before(&self, pts: i64) -> Option<usize> {
+        let entries = &self.index.entries;
+        let starts_by = |at: usize| self.times(at, &[], 0).0 <= pts;
+        let shown = (0..entries.len())
+            .rev()
+            .find(|at| entries[*at].flags & index::DISCARD == 0 && starts_by(*at))
+            .unwrap_or(0);
+        (0..=shown)
+            .rev()
+            .find(|at| self.keyframe(*at) && starts_by(*at))
+    }
+
     /// The entries [`Mp4Reader::next_packet`] hands out: those before the first the file does not
     /// hold whole.
     fn stored(&self, file_len: u64) -> &[index::Entry] {
@@ -470,20 +482,19 @@ impl ContainerReader for Mp4Reader {
             state.next = 0;
             return Ok(None);
         }
-        let shown = (0..state.index.entries.len())
-            .rev()
-            .find(|at| {
-                state.index.entries[*at].flags & index::DISCARD == 0
-                    && state.times(*at, &[], 0).0 <= pts
-            })
-            .unwrap_or(0);
-        let chosen = (0..=shown)
-            .rev()
-            .find(|at| state.keyframe(*at) && state.times(*at, &[], 0).0 <= pts)
-            .unwrap_or(0);
+        let chosen = state.keyframe_before(pts).unwrap_or(0);
         state.next = chosen;
         state.pending_skip = state.skip_after_seek(chosen);
         Ok(Some(state.times(chosen, &[], 0).0))
+    }
+
+    fn keyframe_before(&self, track: TrackId, pts: i64) -> Option<i64> {
+        let state = &self.states[self.state(track).ok()?];
+        if state.kind != TrackKind::Video || state.index.entries.is_empty() {
+            return None;
+        }
+        let at = state.keyframe_before(pts)?;
+        Some(state.times(at, &[], 0).0)
     }
 
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {

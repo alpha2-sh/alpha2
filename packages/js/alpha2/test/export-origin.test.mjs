@@ -117,6 +117,7 @@ test("exported frames count from the output's zero; the backend renders timeline
 test("a range from the middle of the timeline is a file that starts at 0", async () => {
   const sink = new MediabunnySink({
     container: "mp4",
+    durationSeconds: 10,
     videoCodec: "vp9",
     videoRateControl: { bitrate: 1_000_000, bitrateMode: "variable" },
     frameRate: { num: 30, den: 1 },

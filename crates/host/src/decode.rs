@@ -16,9 +16,9 @@ use crate::metrics::ExportMetrics;
 use alpha2_engine::{EngineProject, ExportFrameNeeds, Exporter};
 use alpha2_eval::FrameNeed;
 #[cfg(test)]
-pub use alpha2_host_pipeline::cursor::{BackwardRun, MAX_SEQUENTIAL_DECODE_GAP};
+pub use alpha2_host_pipeline::cursor::BackwardRun;
 pub use alpha2_host_pipeline::cursor::{
-    CursorReads, DecodeCursorKey, backward_run, cursor_time, decode_cursor_key, decodes_on,
+    CursorReads, DecodeCursorKey, Route, backward_run, cursor_time, decode_cursor_key, route,
 };
 use alpha2_media::{CancelToken, DecodeError, DecodeRequest, DecodeRequestKind, SourceId};
 use alpha2_model::{ClipId, MediaKind, Project};
@@ -1063,6 +1063,12 @@ pub struct ExportDecodedPosition {
     pub following: Option<Arc<NativeVideoFrame>>,
 }
 
+fn goes_on(decoder: &NativeExportDecoder, position: MediaTime, requested: MediaTime) -> bool {
+    route(position, requested, decoder.refill(), || {
+        decoder.keyframe_before(requested)
+    }) == Route::DecodeOn
+}
+
 impl ExportDecodeState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
@@ -1445,10 +1451,10 @@ impl ExportDecodeState {
                     && self.reads.finished(cursor, self.job_time)
                     && decoder.is_hardware() == (place == DecodePlace::Hardware)
             })
-            .map(|(cursor, _)| {
+            .map(|(cursor, decoder)| {
                 let stopped = self.decoded.get(cursor).map(|position| position.requested);
                 let route = match stopped {
-                    Some(stopped) if decodes_on(stopped, requested) => 2,
+                    Some(stopped) if goes_on(decoder, stopped, requested) => 2,
                     Some(stopped) if stopped <= requested => 1,
                     _ => 0,
                 };
@@ -1808,29 +1814,30 @@ impl ExportDecodeState {
         })?;
         let mut tally = DecodeTally::default();
         let previous = self.decoded.remove(cursor);
-        let mut position =
-            if let Some(position) = previous.filter(|item| decodes_on(item.requested, requested)) {
-                position
-            } else {
-                self.heartbeat.beat();
-                let frame = decoder
-                    .seek_video(
-                        DecodeRequest {
-                            source: source.clone(),
-                            time: requested,
-                            kind: DecodeRequestKind::Seek,
-                            generation: 0,
-                        },
-                        cancel,
-                    )
-                    .map_err(|error| DecodeVideoFailure::classify(&error, decoder))?;
-                tally.count(&frame);
-                ExportDecodedPosition {
-                    requested,
-                    frame: Arc::new(frame),
-                    following: None,
-                }
-            };
+        let mut position = if let Some(position) =
+            previous.filter(|item| goes_on(decoder, item.requested, requested))
+        {
+            position
+        } else {
+            self.heartbeat.beat();
+            let frame = decoder
+                .seek_video(
+                    DecodeRequest {
+                        source: source.clone(),
+                        time: requested,
+                        kind: DecodeRequestKind::Seek,
+                        generation: 0,
+                    },
+                    cancel,
+                )
+                .map_err(|error| DecodeVideoFailure::classify(&error, decoder))?;
+            tally.count(&frame);
+            ExportDecodedPosition {
+                requested,
+                frame: Arc::new(frame),
+                following: None,
+            }
+        };
         // The frame presented at `requested` is the last one at or before its deadline; the next
         // stays in the decoder.
         let deadline = decoder.presentation_deadline(requested);

@@ -537,7 +537,7 @@ if (typeof AudioEncoder === "undefined") {
     }
     const engine = fixtureEngine();
     const sink = new MediabunnyAudioSink({
-      container, codec, bitrate: 128000, sampleRate,
+      container, codec, bitrate: 128000, sampleRate, durationSeconds: RANGE.frames / fixture.sampleRate,
       audioResampler: await import("/packages/js/alpha2/wasm/alpha2_wasm.js"),
       destination: { kind: "memory", maxBytes: 1 << 24 },
     });

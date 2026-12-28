@@ -999,7 +999,7 @@ const makeFile = async (seconds) => {
   const rate = { bitrate: 4_000_000, bitrateMode: "variable" };
   const encoding = await canEncodeVideoTrack("avc", { width: 1920, height: 1080, frameRate, rate });
   if (encoding === null) skip("webcodecs-video", "this browser has no H.264 encoder");
-  const sink = new MediabunnySink({ container: "mp4", videoCodec: "avc", videoRateControl: rate, frameRate,
+  const sink = new MediabunnySink({ container: "mp4", durationSeconds: seconds, videoCodec: "avc", videoRateControl: rate, frameRate,
     ...(encoding.codecString === undefined ? {} : { videoCodecString: encoding.codecString }),
     destination: { kind: "memory", maxBytes: 1 << 26 } });
   const pixels = new Uint8Array(1920 * 1080 * 3 / 2);

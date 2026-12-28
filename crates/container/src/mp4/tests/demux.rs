@@ -27,6 +27,14 @@ fn seeking_lands_on_the_latest_keyframe_at_or_before_the_time() {
     let mut reader = open("h264-bt709-copy.mp4");
     let video = TrackId(1);
     // IDR frames at 0 and frame 30, 512 ticks a frame.
+    for (pts, named) in [
+        (-1, None),
+        (15_359, Some(0)),
+        (15_360, Some(15_360)),
+        (i64::MAX, Some(15_360)),
+    ] {
+        assert_eq!(reader.keyframe_before(video, pts), named, "{pts}");
+    }
     assert_eq!(reader.seek(video, 23_040).expect("seek"), Some(15_360));
     let packet = reader.next_packet(video).expect("packet").expect("some");
     assert_eq!((packet.pts, packet.keyframe), (15_360, true));

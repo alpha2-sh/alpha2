@@ -112,7 +112,10 @@ impl<'a> FileCheck<'a> {
 
 /// `ttf_parser::Face::parse` walks the directory and keeps the last table of a tag, sorted or not,
 /// while `ttf_parser::RawFace::table` finds one by binary search.
-fn table_the_parser_reads<'a>(raw: &ttf_parser::RawFace<'a>, tag: Tag) -> Option<&'a [u8]> {
+pub(crate) fn table_the_parser_reads<'a>(
+    raw: &ttf_parser::RawFace<'a>,
+    tag: Tag,
+) -> Option<&'a [u8]> {
     raw.table_records
         .into_iter()
         .filter(|record| record.tag == tag)

@@ -20,13 +20,14 @@ use alpha2_render::{
 };
 use alpha2_time::MediaTime;
 
+use super::ahead::{Opening, SharedOpener, Spare};
 use super::budget::FrameBudget;
 use super::prepare::{GpuSource, SurfaceImport, SurfaceImportError, prepare_cpu, prepare_gpu};
-use crate::cursor::{CursorReads, DecodeCursorKey, decode_cursor_key};
+use crate::cursor::{CursorReads, DecodeCursorKey, Route, decode_cursor_key, route};
 use alpha2_engine::frame_store::{FramePair, FrameStore, StoredFrame, WorkingSetOverBudget};
 use alpha2_host_media::encode::{LentBuffer, PlaneBuffer, VideoSink};
 use alpha2_host_media::video_stream::{
-    BackendImage, DecoderReport, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease,
+    BackendImage, DecoderReport, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease, VideoStream,
 };
 
 /// Steps an export may wait on the same frame, refilling between them, before it fails: a frame
@@ -1417,8 +1418,7 @@ fn fill(
     Ok(())
 }
 
-/// Opens one [`alpha2_host_media::video_stream::VideoStream`] per cursor and keeps decoding forward while
-/// requests stay within the sequential gap, seeking otherwise.
+/// Opens one [`VideoStream`] per cursor and decodes forward or seeks as [`route`] answers.
 ///
 /// A cursor its reads say is finished is closed, at most a set number of video streams stay open,
 /// and one decoded still serves every cursor of its source. A closed cursor reopens with a seek.
@@ -1426,14 +1426,14 @@ fn fill(
 /// that source to open takes it over from where it stopped.
 pub struct StreamSources<F> {
     open: F,
-    streams: HashMap<DecodeCursorKey, Cursor>,
+    pub(super) streams: HashMap<DecodeCursorKey, Cursor>,
     handovers: u64,
     /// When each cursor reads, which closes a finished one.
-    reads: Option<CursorReads>,
+    pub(super) reads: Option<Arc<CursorReads>>,
     /// Video streams open at most, beyond the ones the current output frame reads.
-    session_limit: Option<usize>,
+    pub(super) session_limit: Option<usize>,
     /// Each still source's decoded picture while a cursor holds it.
-    stills: HashMap<SourceId, Weak<DecodedVideoFrame>>,
+    pub(super) stills: HashMap<SourceId, Weak<DecodedVideoFrame>>,
     /// Sources that opened as something other than a video stream.
     not_video: HashSet<SourceId>,
     /// What each source's pictures go without, noted when it first opens.
@@ -1443,7 +1443,11 @@ pub struct StreamSources<F> {
     surfaces: Option<Arc<dyn SurfaceImport>>,
     /// Supplies the extension sources.
     #[cfg(feature = "providers")]
-    providers: Option<Arc<crate::providers::ProviderMedia>>,
+    pub(super) providers: Option<Arc<crate::providers::ProviderMedia>>,
+    pub(super) spares: Vec<Spare>,
+    pub(super) opening: Option<Opening>,
+    pub(super) shared: Option<SharedOpener>,
+    pub(super) refused: HashSet<(DecodeCursorKey, MediaTime)>,
 }
 
 fn note_decoder(
@@ -1477,7 +1481,7 @@ fn note_decoder(
 /// What a source decodes from: a video stream, or a still shown at every time.
 pub enum SourceStream {
     /// A video track's frames.
-    Video(Box<alpha2_host_media::video_stream::VideoStream>),
+    Video(Box<VideoStream>),
     /// One picture.
     Still(Arc<DecodedVideoFrame>),
     /// Audio alone: audio clips name the source, but it has no pictures.
@@ -1486,15 +1490,15 @@ pub enum SourceStream {
 
 /// One cursor's source, the time it was last asked for and the frame it answered, and the output
 /// frame that last read it.
-struct Cursor {
-    stream: SourceStream,
+pub(super) struct Cursor {
+    pub(super) stream: SourceStream,
     last: Option<(MediaTime, StreamFrame)>,
     reached: bool,
     same_keyframe_until: Option<MediaTime>,
     following: Option<StreamFrame>,
-    used: u64,
+    pub(super) used: u64,
     memory_fallback: bool,
-    parked: bool,
+    pub(super) parked: bool,
 }
 
 impl<F> StreamSources<F>
@@ -1516,15 +1520,37 @@ where
             surfaces: None,
             #[cfg(feature = "providers")]
             providers: None,
+            spares: Vec::new(),
+            opening: None,
+            shared: None,
+            refused: HashSet::new(),
         }
     }
 
     /// Closes a cursor once `reads` say it reads nothing more ([`SourceFrames::release_finished`]).
     /// A cursor `reads` does not know is never closed this way.
     #[must_use]
-    pub fn with_reads(mut self, reads: CursorReads) -> Self {
-        self.reads = Some(reads);
+    pub fn with_reads(mut self, reads: impl Into<Arc<CursorReads>>) -> Self {
+        self.set_reads(reads);
         self
+    }
+
+    /// From now on, `reads` say when each cursor reads ([`Self::with_reads`]).
+    pub fn set_reads(&mut self, reads: impl Into<Arc<CursorReads>>) {
+        self.reads = Some(reads.into());
+    }
+
+    /// Offers the video stream of a cursor that reads nothing from `time` on to the next cursor of
+    /// its source, for as long as the cursor is not asked for a frame again. Closes nothing.
+    pub fn park_finished(&mut self, time: MediaTime) {
+        let Some(reads) = &self.reads else {
+            return;
+        };
+        for (cursor, entry) in &mut self.streams {
+            entry.parked |= matches!(entry.stream, SourceStream::Video(_))
+                && reads.finished(cursor, time)
+                && reads.source_next_read(&cursor.0, time).is_some();
+        }
     }
 
     /// Before opening a video stream while `limit` are open, closes the one read longest ago that
@@ -1548,78 +1574,46 @@ where
 
     /// Closes every cursor of the sources in `stale` and forgets what their opening noted.
     pub fn forget(&mut self, stale: &HashSet<SourceId>) {
-        let open = self.streams.len();
+        let open = self.streams.len() + self.spares.len();
         self.streams
             .retain(|(source, ..), _| !stale.contains(source));
+        self.spares.retain(|spare| !stale.contains(&spare.cursor.0));
+        self.give_up_opening(|cursor| stale.contains(&cursor.0));
+        self.refused
+            .retain(|((source, ..), _)| !stale.contains(source));
         self.stills.retain(|source, _| !stale.contains(source));
         self.not_video.retain(|source| !stale.contains(source));
         self.dropped.retain(|source, _| !stale.contains(source));
         self.decoders.retain(|source, _| !stale.contains(source));
-        if self.streams.len() < open {
+        if self.streams.len() + self.spares.len() < open {
             self.collect_surfaces();
         }
     }
 
     /// Closes every cursor `keep` refuses.
     pub fn retain_cursors(&mut self, keep: impl Fn(&DecodeCursorKey) -> bool) {
-        let open = self.streams.len();
+        let open = self.streams.len() + self.spares.len();
         let decoders = &mut self.decoders;
-        self.streams.retain(|cursor, entry| {
+        let mut kept = |cursor: &DecodeCursorKey, entry: &Cursor| {
             let kept = keep(cursor);
             if !kept {
                 note_decoder(decoders, &cursor.0, &entry.stream);
             }
             kept
-        });
-        if self.streams.len() < open {
+        };
+        self.streams.retain(|cursor, entry| kept(cursor, entry));
+        self.spares
+            .retain(|spare| kept(&spare.cursor, &spare.entry));
+        self.give_up_opening(|cursor| !keep(cursor));
+        if self.streams.len() + self.spares.len() < open {
             self.collect_surfaces();
         }
-    }
-
-    /// Video streams open now.
-    #[must_use]
-    pub fn open_streams(&self) -> usize {
-        self.streams
-            .values()
-            .filter(|cursor| matches!(cursor.stream, SourceStream::Video(_)))
-            .count()
     }
 
     /// Parked streams taken over by another cursor so far.
     #[must_use]
     pub const fn handovers(&self) -> u64 {
         self.handovers
-    }
-
-    /// Closes a parked video stream, else the least recently read one other than those output
-    /// frame `index` read, while `limit` or more are open.
-    fn make_room(&mut self, limit: usize, index: u64) {
-        while self.open_streams() >= limit {
-            let Some(oldest) = self
-                .streams
-                .iter()
-                .filter(|(_, cursor)| {
-                    cursor.used != index && matches!(cursor.stream, SourceStream::Video(_))
-                })
-                .min_by(|(a_key, a), (b_key, b)| {
-                    (!a.parked, a.used, *a_key).cmp(&(!b.parked, b.used, *b_key))
-                })
-                .map(|(key, _)| key.clone())
-            else {
-                return;
-            };
-            if let Some(closed) = self.streams.remove(&oldest) {
-                note_decoder(&mut self.decoders, &oldest.0, &closed.stream);
-            }
-            self.collect_surfaces();
-        }
-    }
-
-    /// Lets the surface import free what the closed streams' frames held.
-    fn collect_surfaces(&self) {
-        if let Some(import) = &self.surfaces {
-            import.collect();
-        }
     }
 
     /// Opens `source`'s stream, reusing a still another cursor holds.
@@ -1633,22 +1627,7 @@ where
             self.make_room(limit, index);
         }
         let stream = (self.open)(source)?;
-        match &stream {
-            SourceStream::Still(still) => {
-                self.stills.insert(source.clone(), Arc::downgrade(still));
-                self.not_video.insert(source.clone());
-            }
-            SourceStream::AudioOnly => {
-                self.not_video.insert(source.clone());
-            }
-            SourceStream::Video(video) => {
-                if let Some(dropped) = video.dropped_layer() {
-                    self.dropped
-                        .entry(source.clone())
-                        .or_insert_with(|| dropped.clone());
-                }
-            }
-        }
+        self.note_opened(source, &stream);
         Ok(stream)
     }
 
@@ -1665,6 +1644,9 @@ where
         let mut decoders = self.decoders.clone();
         for (cursor, entry) in &self.streams {
             note_decoder(&mut decoders, &cursor.0, &entry.stream);
+        }
+        for spare in &self.spares {
+            note_decoder(&mut decoders, &spare.cursor.0, &spare.entry.stream);
         }
         decoders
     }
@@ -1694,6 +1676,56 @@ where
 }
 
 impl Cursor {
+    pub(super) const fn opened(stream: SourceStream, used: u64) -> Self {
+        Self {
+            stream,
+            last: None,
+            reached: false,
+            same_keyframe_until: None,
+            following: None,
+            used,
+            memory_fallback: false,
+            parked: false,
+        }
+    }
+
+    pub(super) const fn is_video(&self) -> bool {
+        matches!(self.stream, SourceStream::Video(_))
+    }
+
+    pub(super) fn position(&self) -> Option<MediaTime> {
+        self.last.as_ref().map(|(time, _)| *time)
+    }
+
+    fn reaches(&self, time: MediaTime) -> bool {
+        let SourceStream::Video(stream) = &self.stream else {
+            return true;
+        };
+        let same_keyframe = self.same_keyframe_until.is_some_and(|until| time <= until);
+        let deadline = time.presentation_deadline(stream.presentation_slack());
+        match &self.last {
+            Some((last, frame)) if time < *last => frame.facts.pts <= deadline,
+            Some((last, _)) => same_keyframe || crate::cursor::decodes_on(*last, time),
+            None => same_keyframe,
+        }
+    }
+
+    pub(super) fn stand_at(
+        &mut self,
+        time: MediaTime,
+        cancel: &CancelToken,
+    ) -> Result<(), SourceError> {
+        self.last = None;
+        self.following = None;
+        self.same_keyframe_until = None;
+        self.parked = false;
+        if let SourceStream::Video(stream) = &mut self.stream {
+            self.last = Some((time, stream.seek_passing(time, cancel, None)?));
+            self.reached = true;
+        }
+        Ok(())
+    }
+
     fn stop(&mut self, time: MediaTime, stopped: Stopped) -> SourceError {
         self.following = None;
         if *stopped.error == DecodeError::Cancelled {
@@ -1720,31 +1752,31 @@ where
         cursor: &DecodeCursorKey,
         time: MediaTime,
         index: u64,
+        cancel: &CancelToken,
     ) -> Result<(), SourceError> {
-        if self.streams.contains_key(cursor) {
+        if !self.streams.contains_key(cursor) {
+            self.await_opening(cursor, time, cancel)?;
+        }
+        let own = self.streams.get(cursor);
+        if own.is_some_and(|entry| entry.reaches(time)) {
             return Ok(());
         }
-        let entry = if let Some(parked) = self.cheapest_parked(&cursor.0, time) {
-            self.handovers += 1;
-            let mut entry = self
-                .streams
-                .remove(&parked)
-                .ok_or_else(|| SourceError::Unusable("the parked stream is gone".into()))?;
-            entry.parked = false;
-            entry
-        } else {
-            Cursor {
-                stream: self.open_stream(&cursor.0, index)?,
-                last: None,
-                reached: false,
-                same_keyframe_until: None,
-                following: None,
-                used: index,
-                memory_fallback: false,
-                parked: false,
-            }
+        let (open, left) = own.map_or((false, true), |entry| (true, entry.used + 1 < index));
+        let found = self
+            .take_ready(cursor, time)
+            .or_else(|| left.then(|| self.take_parked(cursor, time, open)).flatten());
+        let entry = match found {
+            Some(entry) => entry,
+            None if open => return Ok(()),
+            None => Cursor::opened(self.open_stream(&cursor.0, index)?, index),
         };
-        self.streams.insert(cursor.clone(), entry);
+        if let Some(entry) = self.streams.insert(cursor.clone(), entry) {
+            self.spares.push(Spare {
+                cursor: cursor.clone(),
+                ready_at: None,
+                entry,
+            });
+        }
         Ok(())
     }
 
@@ -1770,12 +1802,13 @@ where
                 .map(|frame| Some(SourceFrame::Cpu(Arc::new(frame))))
                 .map_err(SourceError::from);
         }
-        self.connect(&cursor, need.media_time, index)?;
+        self.connect(&cursor, need.media_time, index, cancel)?;
         let entry = self
             .streams
             .get_mut(&cursor)
             .ok_or_else(|| SourceError::Unusable("the stream was not opened".into()))?;
         entry.used = index;
+        entry.parked = false;
         let stream = match &mut entry.stream {
             SourceStream::Still(frame) => return Ok(Some(SourceFrame::Still(Arc::clone(frame)))),
             SourceStream::AudioOnly => return Ok(None),
@@ -1803,8 +1836,7 @@ where
         let decoded = match entry.last.take() {
             Some((previous, frame)) if time < previous && frame.facts.pts <= deadline => Ok(frame),
             Some((previous, frame))
-                if crate::cursor::decodes_on(previous, time)
-                    || (same_keyframe && previous <= time) =>
+                if (same_keyframe && previous <= time) || goes_on(stream, previous, time) =>
             {
                 decode_forward(
                     stream,
@@ -1838,17 +1870,127 @@ where
     }
 }
 
+fn goes_on(stream: &VideoStream, position: MediaTime, time: MediaTime) -> bool {
+    route(position, time, stream.refill(), || {
+        stream.keyframe_before(time)
+    }) == Route::DecodeOn
+}
+
 impl<F> StreamSources<F> {
+    /// Video streams open now, one being opened ahead included.
+    #[must_use]
+    pub fn open_streams(&self) -> usize {
+        let read = self.streams.values().filter(|cursor| cursor.is_video());
+        read.count() + self.spares.len() + usize::from(self.opening.is_some())
+    }
+
+    /// Closes a spare video stream, else a parked one, else the least recently read one other than
+    /// those output frame `index` read, while `limit` or more are open.
+    fn make_room(&mut self, limit: usize, index: u64) {
+        while self.open_streams() >= limit {
+            if self.close_idle_spare() {
+                continue;
+            }
+            let oldest = self
+                .streams
+                .iter()
+                .filter(|(_, cursor)| cursor.used != index && cursor.is_video())
+                .min_by_key(|(key, cursor)| (!cursor.parked, cursor.used, *key))
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.close_stream(&oldest);
+            } else if let Some(ready) = self.spares.pop() {
+                self.close(&ready.cursor.0, ready.entry);
+            } else {
+                return;
+            }
+        }
+    }
+
+    pub(super) fn close_idle_spare(&mut self) -> bool {
+        let idle = self
+            .spares
+            .iter()
+            .position(|spare| spare.ready_at.is_none());
+        let Some(spare) = idle.map(|idle| self.spares.swap_remove(idle)) else {
+            return false;
+        };
+        self.close(&spare.cursor.0, spare.entry);
+        true
+    }
+
+    pub(super) fn close_stream(&mut self, cursor: &DecodeCursorKey) {
+        if let Some(entry) = self.streams.remove(cursor) {
+            self.close(&cursor.0, entry);
+        }
+    }
+
+    fn close(&mut self, source: &SourceId, entry: Cursor) {
+        note_decoder(&mut self.decoders, source, &entry.stream);
+        drop(entry);
+        self.collect_surfaces();
+    }
+
+    /// Lets the surface import free what the closed streams' frames held.
+    fn collect_surfaces(&self) {
+        if let Some(import) = &self.surfaces {
+            import.collect();
+        }
+    }
+
+    pub(super) fn note_opened(&mut self, source: &SourceId, stream: &SourceStream) {
+        match stream {
+            SourceStream::Still(still) => {
+                self.stills.insert(source.clone(), Arc::downgrade(still));
+                self.not_video.insert(source.clone());
+            }
+            SourceStream::AudioOnly => {
+                self.not_video.insert(source.clone());
+            }
+            SourceStream::Video(video) => {
+                if let Some(dropped) = video.dropped_layer() {
+                    self.dropped
+                        .entry(source.clone())
+                        .or_insert_with(|| dropped.clone());
+                }
+            }
+        }
+    }
+
+    fn take_parked(
+        &mut self,
+        cursor: &DecodeCursorKey,
+        time: MediaTime,
+        other_open: bool,
+    ) -> Option<Cursor> {
+        let parked = self.cheapest_parked(&cursor.0, time).filter(|parked| {
+            !other_open
+                || self
+                    .streams
+                    .get(parked)
+                    .is_some_and(|entry| entry.reaches(time))
+        });
+        let taken = match parked {
+            Some(parked) => self.streams.remove(&parked),
+            None if other_open => None,
+            None => self.take_idle_spare(&cursor.0),
+        }?;
+        self.handovers += 1;
+        Some(taken)
+    }
+
     fn cheapest_parked(&self, source: &SourceId, time: MediaTime) -> Option<DecodeCursorKey> {
         self.streams
             .iter()
-            .filter(|((parked, ..), entry)| {
-                parked == source && entry.parked && matches!(entry.stream, SourceStream::Video(_))
+            .filter(|((parked, ..), entry)| parked == source && entry.parked)
+            .filter_map(|(key, entry)| match &entry.stream {
+                SourceStream::Video(stream) => Some((key, entry, stream)),
+                _ => None,
             })
-            .map(|(key, entry)| {
+            .map(|(key, entry, stream)| {
                 let stopped = entry.last.as_ref().map(|(stopped, _)| *stopped);
                 let route = match stopped {
-                    Some(stopped) if crate::cursor::decodes_on(stopped, time) => 2,
+                    Some(stopped) if goes_on(stream, stopped, time) => 2,
                     Some(stopped) if stopped <= time => 1,
                     _ => 0,
                 };
@@ -1977,7 +2119,15 @@ where
                 }
                 entry.parked
             });
-            if self.streams.len() < open {
+            let spares = self.spares.len();
+            self.spares.retain(|spare| {
+                let read = reads.source_next_read(&spare.cursor.0, time).is_some();
+                if !read {
+                    note_decoder(decoders, &spare.cursor.0, &spare.entry.stream);
+                }
+                read
+            });
+            if self.streams.len() < open || self.spares.len() < spares {
                 self.collect_surfaces();
             }
         }
@@ -1987,6 +2137,7 @@ where
         let mut stills = HashSet::new();
         self.streams
             .values()
+            .chain(self.spares.iter().map(|spare| &spare.entry))
             .map(|cursor| match &cursor.stream {
                 SourceStream::Video(stream) => {
                     stream.lookahead_bytes()
@@ -2041,10 +2192,7 @@ struct Stopped {
 }
 
 impl Stopped {
-    fn seeking(
-        stream: &mut alpha2_host_media::video_stream::VideoStream,
-        error: DecodeError,
-    ) -> Self {
+    fn seeking(stream: &mut VideoStream, error: DecodeError) -> Self {
         Self {
             error: Box::new(error),
             reached: stream.take_passed(),
@@ -2057,7 +2205,7 @@ impl Stopped {
 /// last answered, still shown when no later frame is due. That holds for a `previous` later than
 /// `time` too: a seek before the stream's first frame answers that frame, shown until it is due.
 fn decode_forward(
-    stream: &mut alpha2_host_media::video_stream::VideoStream,
+    stream: &mut VideoStream,
     time: MediaTime,
     (previous, unanswered, following): (Option<StreamFrame>, bool, &mut Option<StreamFrame>),
     cancel: &CancelToken,

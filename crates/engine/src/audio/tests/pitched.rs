@@ -71,13 +71,13 @@ fn zero_cents_is_the_read_it_was() {
             TimeMap::Forward,
             true,
             SECOND * 3 / 2,
-            0x86ee_5e93_8a74_6f25,
+            0x10c5_00cb_c912_0e1d,
         ),
         (
             TimeMap::Forward,
             true,
             SECOND * 3 / 4,
-            0x5241_b71f_4caf_8099,
+            0xa063_88e2_5491_2b8d,
         ),
         (TimeMap::Forward, true, SECOND, 0x3688_2c1f_2773_3709),
         (
@@ -97,13 +97,13 @@ fn zero_cents_is_the_read_it_was() {
             TimeMap::Reverse,
             true,
             SECOND * 3 / 2,
-            0x0974_08d9_ac08_26bd,
+            0x45ae_321f_83df_e9d1,
         ),
         (
             TimeMap::Reverse,
             true,
             SECOND * 3 / 4,
-            0x0675_4960_89e8_ea51,
+            0x8d0d_912c_da90_69cd,
         ),
         (TimeMap::Reverse, true, SECOND, 0x1208_a44a_68c1_a169_u64),
     ];

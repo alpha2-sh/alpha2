@@ -15,6 +15,7 @@ use crate::config::{
     configured_reverse_hardware_surfaces, decoder_session_bytes, decoder_session_count,
 };
 use crate::decode::{CursorReads, DecodeWorkerConfig, HardwareFallbackCounts};
+use crate::decode_memory::{DecoderDemand, DecoderShape};
 use crate::error::HostPipelineError;
 use crate::frames::NativeGpuFrames;
 use crate::host::Host;
@@ -46,6 +47,8 @@ pub struct DecodeSourcePlan {
     pub largest: VideoFrameSize,
     software_only: Arc<HashSet<SourceId>>,
     hardware_fallbacks: HardwareFallbackCounts,
+    software_reads: usize,
+    fitted: Option<DecoderShape>,
     source_probe: Duration,
 }
 
@@ -183,6 +186,7 @@ impl Host {
         size: RenderSize,
     ) -> Arc<alpha2_host_pipeline::providers::ProviderMedia> {
         let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
+            crate::reader_policy::opener(),
             snapshot,
             self.provider_files.clone(),
             (size.width, size.height),
@@ -235,6 +239,15 @@ impl Host {
         for past in &past_budget {
             hardware_fallbacks.record(HardwareDecodeFallback::SurfaceBudget, &past.to_string());
         }
+        let software_only = past_budget
+            .into_iter()
+            .map(|past| past.source)
+            .collect::<HashSet<_>>();
+        let software_reads = crate::decode_memory::peak_reads(&source_reads, |source| {
+            !hardware_decode
+                || software_only.contains(source)
+                || frames.get(source).is_some_and(|frame| !frame.surfaces)
+        });
         Ok(DecodeSourcePlan {
             pipeline_enabled,
             hardware_decode,
@@ -244,10 +257,56 @@ impl Host {
             kept_peak,
             reads: Arc::new(reads),
             largest,
-            software_only: Arc::new(past_budget.into_iter().map(|past| past.source).collect()),
+            software_only: Arc::new(software_only),
             hardware_fallbacks,
+            software_reads,
+            fitted: None,
             source_probe,
         })
+    }
+
+    pub(crate) fn decoder_demand(&self, sources: &DecodeSourcePlan) -> DecoderDemand {
+        let software_reads = if sources.hardware_decode {
+            sources.software_reads.min(sources.decoder_peak)
+        } else {
+            sources.decoder_peak
+        };
+        DecoderDemand {
+            frame_bytes: sources.largest.bytes,
+            software_reads,
+            hardware_reads: sources.decoder_peak - software_reads,
+            hardware_threads: i64::try_from(alpha2_native::HARDWARE_DECODER_THREADS).unwrap_or(1),
+            falls_back: sources.hardware_decode && !self.decode_policy.requires_hardware(),
+            shares_memory: self.shares_system_memory(),
+        }
+    }
+
+    fn shares_system_memory(&self) -> bool {
+        self.renderer
+            .gpu()
+            .is_none_or(|renderer| renderer.gpu_capabilities().shares_system_memory)
+    }
+
+    pub(crate) fn fit_decoders(
+        &self,
+        sources: &mut DecodeSourcePlan,
+        demand: &DecoderDemand,
+        room: u64,
+    ) -> DecoderShape {
+        let splits =
+            [true, false].map(|software| self.export_codec_split(sources, (software, None)));
+        let most = DecoderShape {
+            sessions: splits[0].decoder_sessions.sessions,
+            threads: splits
+                .iter()
+                .map(|split| split.codec_threads.decoder_threads)
+                .max()
+                .unwrap_or(1),
+        };
+        let given = configured_decoder_session_override().is_some();
+        let shape = demand.fitted(most, given, room);
+        sources.fitted = (shape != most).then_some(shape);
+        shape
     }
 
     #[cfg(all(
@@ -324,6 +383,7 @@ impl Host {
             kept_peak,
             largest: largest_video,
             source_probe,
+            fitted,
             ..
         } = sources;
         let decode_lookahead = configured_decode_lookahead(pipeline_enabled);
@@ -346,14 +406,27 @@ impl Host {
                 encoder_fixed_threads,
             })
         };
+        let fit = |threads: &mut CodecThreadAllocation| {
+            fit_session_threads(
+                threads,
+                hardware_decode,
+                largest_video.bytes,
+                self.memory.decoder_sessions.byte_budget(),
+                requested_sessions
+                    .unwrap_or(workload_parallelism)
+                    .min(crate::MAX_DECODER_SESSIONS),
+            );
+            if let Some(shape) = fitted {
+                limit_threads(threads, |count| count.min(shape.threads));
+                if self.shares_system_memory() {
+                    threads.hardware_decoder_threads =
+                        threads.hardware_decoder_threads.min(shape.threads);
+                }
+            }
+        };
         let mut codec_threads =
             threads_for(requested_sessions.unwrap_or(crate::MAX_DECODER_SESSIONS));
-        fit_session_threads(
-            &mut codec_threads,
-            hardware_decode,
-            largest_video.bytes,
-            self.memory.decoder_sessions.byte_budget(),
-        );
+        fit(&mut codec_threads);
         let decoder_sessions = decoder_session_count(
             workload_parallelism,
             decoder_session_bytes(
@@ -366,7 +439,8 @@ impl Host {
             ),
             self.memory.decoder_sessions.bytes,
             requested_sessions,
-        );
+        )
+        .within(fitted.map(|shape| shape.sessions));
         // A shard with no session could decode nothing. The encoder keeps its workers: a software
         // encoder's thread count shapes its bitstream, which must not depend on decoder memory.
         if decoder_sessions.sessions < codec_threads.decode_concurrency {
@@ -378,6 +452,7 @@ impl Host {
             codec_threads.encoder_threads = encoder_threads;
             codec_threads.allocated_threads =
                 decode_assigned.saturating_add(usize::try_from(encoder_threads).unwrap_or(0));
+            fit(&mut codec_threads);
         }
         let decode_shards = configured_decode_shards(
             pipeline_enabled,
@@ -493,17 +568,20 @@ fn video_source_frames(
         .collect()
 }
 
-/// Lowers decoder threads until one session fits the decoder session `budget`
-/// ([`decoder_session_bytes`]), down to one. One session at one thread is held whatever
+/// Lowers decoder threads until a software session for each of `reads`, or one hardware session,
+/// fits the decoder session `budget` ([`decoder_session_bytes`]), down to one. A read without a
+/// session opens its file for every frame. One session at one thread is held whatever
 /// `memory.scale` asked for, up to the unscaled budget.
 pub(crate) fn fit_session_threads(
     threads: &mut alpha2_native::CodecThreadAllocation,
     hardware_decode: bool,
     frame_bytes: u64,
     budget: crate::memory::ByteBudget,
+    reads: usize,
 ) {
     let allowed = budget.holding(decoder_session_bytes(frame_bytes, 1));
-    let fitted = |threads: i64| {
+    let fitted = |threads: i64, sessions: usize| {
+        let allowed = allowed / u64::try_from(sessions.max(1)).unwrap_or(1);
         let mut threads = threads.max(1);
         while threads > 1 && decoder_session_bytes(frame_bytes, threads) > allowed {
             threads -= 1;
@@ -511,9 +589,13 @@ pub(crate) fn fit_session_threads(
         threads
     };
     if hardware_decode {
-        threads.hardware_decoder_threads = fitted(threads.hardware_decoder_threads);
+        threads.hardware_decoder_threads = fitted(threads.hardware_decoder_threads, 1);
     }
-    let decoder_threads = fitted(threads.decoder_threads);
+    limit_threads(threads, |count| fitted(count, reads));
+}
+
+fn limit_threads(threads: &mut CodecThreadAllocation, limited: impl Fn(i64) -> i64) {
+    let decoder_threads = limited(threads.decoder_threads);
     let freed = usize::try_from(threads.decoder_threads.saturating_sub(decoder_threads))
         .unwrap_or(0)
         .saturating_mul(threads.decode_concurrency);

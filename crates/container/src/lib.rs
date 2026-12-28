@@ -315,6 +315,12 @@ pub trait ContainerReader: Send {
     /// An unknown track, or a file that cannot be read there.
     fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError>;
 
+    /// The presentation time of the latest keyframe of `track` at or before `pts` that the file's
+    /// index names, without moving the reader. `None` where the reader has no index for it.
+    fn keyframe_before(&self, _track: TrackId, _pts: i64) -> Option<i64> {
+        None
+    }
+
     /// The next packet of `track` in decode order; `None` at its end.
     ///
     /// # Errors

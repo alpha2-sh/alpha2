@@ -190,21 +190,43 @@ pub struct FontFiles {
 /// Returns [`FontFileError`] naming the first file that cannot be read or holds no face the
 /// text host draws.
 pub fn fonts_from_files(paths: &[impl AsRef<Path>]) -> Result<FontFiles, FontFileError> {
+    fonts_from_bytes(paths, font_file_bytes(paths)?)
+}
+
+/// The bytes of the font files at `paths`, in order.
+///
+/// # Errors
+/// [`FontFileError::Read`] for the first file that cannot be read.
+pub fn font_file_bytes(paths: &[impl AsRef<Path>]) -> Result<Vec<Arc<[u8]>>, FontFileError> {
+    paths
+        .iter()
+        .map(|path| {
+            std::fs::read(path)
+                .map(Into::into)
+                .map_err(|error| FontFileError::Read {
+                    path: path.as_ref().to_owned(),
+                    error,
+                })
+        })
+        .collect()
+}
+
+/// As [`fonts_from_files`], with the bytes [`font_file_bytes`] read from `paths`.
+///
+/// # Errors
+/// [`FontFileError::Invalid`] for the first file that holds no face the text host draws.
+pub fn fonts_from_bytes(
+    paths: &[impl AsRef<Path>],
+    files: Vec<Arc<[u8]>>,
+) -> Result<FontFiles, FontFileError> {
     let mut fonts = Vec::with_capacity(paths.len());
-    let mut files = Vec::with_capacity(paths.len());
-    for path in paths {
+    for (path, bytes) in paths.iter().zip(&files) {
         let path = path.as_ref();
-        let bytes: Arc<[u8]> = std::fs::read(path)
-            .map_err(|error| FontFileError::Read {
-                path: path.to_owned(),
-                error,
-            })?
-            .into();
         let family = path
             .file_stem()
             .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
         let faces =
-            alpha2_text::check_font_file(&family, &bytes).map_err(|(face_index, error)| {
+            alpha2_text::check_font_file(&family, bytes).map_err(|(face_index, error)| {
                 FontFileError::Invalid {
                     path: path.to_owned(),
                     face_index,
@@ -212,7 +234,6 @@ pub fn fonts_from_files(paths: &[impl AsRef<Path>]) -> Result<FontFiles, FontFil
                 }
             })?;
         fonts.extend(faces);
-        files.push(bytes);
     }
     Ok(FontFiles {
         faces: fonts,

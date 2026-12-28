@@ -36,8 +36,9 @@ mod tests;
 pub use animated::AnimatedImageProvider;
 pub use api::{
     ColorOrigin, Diagnostic, ExtensionError, Format, FramePixels, LinearColor,
-    MAX_NORMALIZED_DELAY_MS, NORMALIZED_DELAY_MS, NoResources, ProbeReport, ResourceResolver,
-    SharedResolver, Timing, VisualFrame, VisualProvider, VisualSource, premultiply,
+    MAX_NORMALIZED_DELAY_MS, NORMALIZED_DELAY_MS, NoResources, ProbeReport, ReaderEnd,
+    ResourceResolver, SharedResolver, Timing, VisualFrame, VisualProvider, VisualSource,
+    premultiply,
 };
 pub use budget::{
     DEFAULT_FRAME_BUDGET, FrameShare, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS,
@@ -55,7 +56,7 @@ pub use pdf::PdfProvider;
 pub use progress::{
     CancelCheck, CancelWatch, ProgressWatch, cancel_watch, progressed, watch_cancel, watch_progress,
 };
-pub use registry::Registry;
+pub use registry::{OpenSource, Registry, SourceOpener};
 #[cfg(feature = "image-sequence")]
 pub use sequence::open_sequence;
 #[cfg(feature = "svg")]
