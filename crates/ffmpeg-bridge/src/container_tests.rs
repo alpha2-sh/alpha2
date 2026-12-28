@@ -42,6 +42,37 @@ fn an_interrupt_stops_the_call_that_waits_on_input() {
     assert!(input.read_packet().expect("a packet").is_some());
 }
 
+#[test]
+fn a_seek_after_an_interrupted_read_reads_to_the_end_of_the_file() {
+    let backward = i32::try_from(ffi::AVSEEK_FLAG_BACKWARD).expect("flag fits");
+    let packets = |input: &mut DemuxInput| {
+        std::iter::from_fn(|| input.read_packet().transpose())
+            .map(|packet| packet.map(|packet| packet.pts))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    for (name, format) in [
+        ("audio-gap.mkv", c"matroska"),
+        ("audio-flac-4.0.flac", c"flac"),
+        ("h264-bt709-res-change.ts", c"mpegts"),
+    ] {
+        let mut input = open_input(InputLocation::File(&corpus(name)), format, None)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        input.seek(-1, 0, backward).expect("seek");
+        let whole = packets(&mut input).expect("the file reads to its end");
+        input.interrupt_when(|| true);
+        input.seek(-1, 0, backward).ok();
+        let interrupted = packets(&mut input);
+        assert_eq!(
+            interrupted,
+            Err(RsmpegError::AVError(ffi::AVERROR_EXIT)),
+            "{name}"
+        );
+        input.interrupt_when(|| false);
+        input.seek(-1, 0, backward).expect("seek");
+        assert_eq!(packets(&mut input), Ok(whole), "{name}");
+    }
+}
+
 /// A JPEG with an Exif segment opens with the JPEG demuxer, not `image2`.
 #[test]
 fn a_still_opens_with_the_demuxer_its_bytes_name() {

@@ -184,7 +184,8 @@ impl DemuxInput {
         result
     }
 
-    /// Seeks to the key frame at `timestamp` (`stream_index` -1 for `AV_TIME_BASE` units).
+    /// Seeks to the key frame at `timestamp` (`stream_index` -1 for `AV_TIME_BASE` units). The
+    /// reads after it start afresh when an earlier one was interrupted.
     ///
     /// # Errors
     /// The `FFmpeg` seek failure, or `AVERROR_EXIT` when interrupted.
@@ -194,8 +195,20 @@ impl DemuxInput {
         timestamp: i64,
         flags: i32,
     ) -> Result<(), RsmpegError> {
+        self.forget_interrupted_read();
         let sought = self.input.seek(stream_index, timestamp, flags);
         self.unless_read_failed(sought)
+    }
+
+    /// `FFmpeg` keeps the error of a read across seeks and returns it at the end of the file.
+    fn forget_interrupted_read(&mut self) {
+        // SAFETY: `pb` is null or the context's open I/O context, the input is exclusively
+        // borrowed, and `error` is a plain field.
+        if let Some(io) = unsafe { self.input.pb.as_mut() }
+            && io.error == ffi::AVERROR_EXIT
+        {
+            io.error = 0;
+        }
     }
 
     /// Has the demuxer discard every stream but `index` (`mov` then skips their bytes entirely).
