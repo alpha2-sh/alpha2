@@ -2174,7 +2174,7 @@ fn sized_strokes(strokes: &[TextStroke], mix: StrokeWidthMix) -> Vec<TextStroke>
     let Some(base) = stroke_radius(strokes) else {
         return Vec::new();
     };
-    let reach = (base * mix.keep + mix.add).min(super::MAX_STROKE_EXTENT);
+    let reach = base * mix.keep + mix.add;
     if reach <= 0.0 {
         return Vec::new();
     }

@@ -884,6 +884,37 @@ fn columns(pixels: &[u8], width: usize, keep: impl Fn(&[u8]) -> bool) -> Option<
 }
 
 #[test]
+fn outlines_end_at_the_same_place_at_every_render_size() {
+    let style = r##"{ "font_size": 0.25, "position": { "x": 0.5, "y": 0.5 }, "anchor": { "x": 0.5, "y": 0.5 },
+        "fill": "#ffffff",
+        "strokes": [ { "color": "#ff0000", "width": 0.25 }, { "color": "#00ff00", "width": 0.25 } ] }"##;
+    let project = text_project("", "", &caption_track(style, "Hi"));
+    let renderer = alpha2_render::CpuRenderer::new(4);
+    let ends = [540_usize, 1080, 2160].map(|height| {
+        let width = height * 16 / 9;
+        let side = |value: usize| u32::try_from(value).expect("small");
+        let size = RenderSize::new(side(width), side(height)).expect("size");
+        let pixels = cpu_pixels(&renderer, &project, size);
+        [0, 1].map(|channel| {
+            let other = 1 - channel;
+            let (low, high) = columns(&pixels, width, |pixel| {
+                pixel[channel] > 200 && pixel[other] < 60 && pixel[2] < 60
+            })
+            .expect("an outline");
+            [low, high + 1].map(|column| f64::from(side(column)) * 540.0 / f64::from(side(height)))
+        })
+    });
+    let [smallest, larger @ ..] = ends.map(|channels| channels.concat());
+    for places in &larger {
+        let apart = smallest.iter().zip(places).map(|(a, b)| (a - b).abs());
+        assert!(
+            apart.fold(0.0, f64::max) <= 1.0,
+            "{places:?} for {smallest:?}"
+        );
+    }
+}
+
+#[test]
 fn a_speaker_label_takes_its_own_box_and_shadows() {
     let _lock = gpu_test_lock();
     let style = r##"{ "background": { "color": "#0000ff", "padding": 0.05 },

@@ -713,7 +713,7 @@ fn a_run_background_covers_its_em_box_per_line() {
 }
 
 #[test]
-fn eight_strokes_stack_within_the_extent() {
+fn eight_strokes_stack_and_a_ninth_is_refused() {
     let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf"]);
     let band = |width: f32, shade: u8| TextStroke {
         color: [shade, shade, shade, 255],
@@ -745,20 +745,15 @@ fn eight_strokes_stack_within_the_extent() {
         "the outermost band reaches 64 pixels and a rim"
     );
     assert!(drawn.descriptor.layout_x >= 64.0);
-    for strokes in [
-        (0..9).map(|_| band(1.0, 0)).collect::<Vec<_>>(),
-        (0..8).map(|_| band(8.125, 0)).collect(),
-    ] {
-        let refused = TextRasterRequest {
-            strokes,
-            content_version: 2,
-            ..eight.clone()
-        };
-        assert_eq!(
-            rasterizer.rasterize(&refused),
-            Err(TextRasterError::InvalidRequest)
-        );
-    }
+    let nine = TextRasterRequest {
+        strokes: vec![band(1.0, 0); 9],
+        content_version: 2,
+        ..eight.clone()
+    };
+    assert_eq!(
+        rasterizer.rasterize(&nine),
+        Err(TextRasterError::InvalidRequest)
+    );
     let span = TextRasterRequest {
         spans: vec![TextSpan {
             strokes: eight.strokes.clone(),

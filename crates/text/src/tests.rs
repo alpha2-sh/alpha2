@@ -1649,18 +1649,21 @@ fn replace_follows_the_shared_emoji_corpus() {
     }
 }
 
+type Change = fn(&mut TextRasterRequest);
+
+fn outline(width: f32) -> TextStroke {
+    TextStroke {
+        color: [0; 4],
+        width,
+    }
+}
+
+fn background(padding: f32) -> TextBackground {
+    TextBackground::padded([0; 4], padding)
+}
+
 #[test]
 fn requests_outside_the_limits_are_refused() {
-    type Change = fn(&mut TextRasterRequest);
-    fn outline(width: f32) -> TextStroke {
-        TextStroke {
-            color: [0; 4],
-            width,
-        }
-    }
-    fn background(padding: f32) -> TextBackground {
-        TextBackground::padded([0; 4], padding)
-    }
     let mut rasterizer = fixture();
     let mut outcome = |change: Change| {
         let mut request = request("a", 40.0);
@@ -1668,10 +1671,9 @@ fn requests_outside_the_limits_are_refused() {
         rasterizer.clear();
         rasterizer.rasterize(&request).map(|_| ())
     };
-    let refused: [(&str, Change); 24] = [
+    let refused: [(&str, Change); 20] = [
         ("font size NaN", |r| r.font_size = f32::NAN),
         ("font size 0", |r| r.font_size = 0.0),
-        ("font size 2049", |r| r.font_size = 2_049.0),
         ("64 KiB + 1 of text", |r| r.text = "a".repeat(64 * 1024 + 1)),
         ("line height 0", |r| r.line_height = 0.0),
         ("line height 10.1", |r| r.line_height = 10.1),
@@ -1680,10 +1682,6 @@ fn requests_outside_the_limits_are_refused() {
         ("max width 16385", |r| r.max_width = 16_385.0),
         ("stroke 0", |r| r.strokes = vec![outline(0.0)]),
         ("stroke NaN", |r| r.strokes = vec![outline(f32::NAN)]),
-        ("stroke 65", |r| r.strokes = vec![outline(65.0)]),
-        ("strokes 40 + 25", |r| {
-            r.strokes = vec![outline(40.0), outline(25.0)];
-        }),
         ("nine strokes", |r| r.strokes = vec![outline(1.0); 9]),
         ("a gradient with one stop", |r| {
             r.fill = TextFill::Gradient(linear_gradient(vec![stop(0.0, [1.0; 4])]));
@@ -1705,7 +1703,6 @@ fn requests_outside_the_limits_are_refused() {
         }),
         ("padding -1", |r| r.background = Some(background(-1.0))),
         ("padding NaN", |r| r.background = Some(background(f32::NAN))),
-        ("padding 257", |r| r.background = Some(background(257.0))),
         ("headroom 0.5", |r| r.advance_headroom = 0.5),
         ("headroom 10.5", |r| r.advance_headroom = 10.5),
         ("headroom NaN", |r| r.advance_headroom = f32::NAN),
@@ -1719,35 +1716,65 @@ fn requests_outside_the_limits_are_refused() {
         );
     }
     let accepted: [(&str, Change); 8] = [
-        ("font size 2048", |r| r.font_size = 2_048.0),
+        ("font size 5000", |r| r.font_size = 5_000.0),
         ("64 KiB of text", |r| {
             (r.text, r.font_size, r.max_width) = ("a".repeat(64 * 1024), 1.0, 16_000.0);
         }),
         ("line height 10", |r| r.line_height = 10.0),
-        ("stroke 64", |r| r.strokes = vec![outline(64.0)]),
-        ("four strokes of 16", |r| r.strokes = vec![outline(16.0); 4]),
+        ("stroke 1000", |r| r.strokes = vec![outline(1_000.0)]),
+        ("four strokes of 100", |r| {
+            r.strokes = vec![outline(100.0); 4];
+        }),
         ("a two-stop gradient", |r| {
             r.fill = TextFill::Gradient(linear_gradient(vec![
                 stop(0.0, [1.0; 4]),
                 stop(1.0, [0.0; 4]),
             ]));
         }),
-        ("padding 256", |r| r.background = Some(background(256.0))),
+        ("padding 1000", |r| r.background = Some(background(1_000.0))),
         ("headroom 10", |r| r.advance_headroom = 10.0),
     ];
     for (what, change) in accepted {
         assert_eq!(outcome(change), Ok(()), "{what}");
     }
-    let oversized: [(&str, Change); 2] = [
+}
+
+#[test]
+fn a_text_past_the_widest_raster_is_too_large() {
+    let mut rasterizer = fixture();
+    let oversized: [(&str, Change); 9] = [
         ("ten lines at 2048 px", |r| {
             (r.text, r.font_size) = ("a\n".repeat(10), 2_048.0);
         }),
         ("a line 20,000 px wide", |r| {
             (r.text, r.font_size) = ("W".repeat(200), 100.0);
         }),
+        ("font size 17,000", |r| r.font_size = 17_000.0),
+        ("the largest font size", |r| r.font_size = f32::MAX),
+        ("stroke 9000", |r| r.strokes = vec![outline(9_000.0)]),
+        ("the widest strokes", |r| {
+            r.strokes = vec![outline(f32::MAX); 2];
+        }),
+        ("padding 9000", |r| r.background = Some(background(9_000.0))),
+        ("the largest padding", |r| {
+            r.background = Some(background(f32::MAX));
+        }),
+        ("a box moved 9000 px", |r| {
+            r.background = Some(TextBackground {
+                offset: [0.0, -9_000.0],
+                ..background(4.0)
+            });
+        }),
     ];
     for (what, change) in oversized {
-        assert_eq!(outcome(change), Err(TextRasterError::TooLarge), "{what}");
+        let mut request = request("a", 40.0);
+        change(&mut request);
+        assert_eq!(
+            rasterizer.rasterize(&request).err(),
+            Some(TextRasterError::TooLarge),
+            "{what}"
+        );
+        assert!(rasterizer.shape(&request).is_ok(), "{what}");
     }
 }
 

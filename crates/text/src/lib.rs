@@ -83,9 +83,8 @@ pub(crate) use shaping::{normalize, normalize_mapped};
 #[cfg(test)]
 pub(crate) use types::box_height;
 pub(crate) use types::{
-    LETTER_SPACING_RANGE, MAX_FONT_SIZE, MAX_RASTER_BYTES, MAX_STROKE_EXTENT, MAX_TEXT_BYTES,
-    banding_bytes_per_pixel, checked_dimension, raster_bytes_per_pixel, raster_pixels,
-    valid_strokes, validate_request,
+    LETTER_SPACING_RANGE, MAX_RASTER_BYTES, MAX_TEXT_BYTES, banding_bytes_per_pixel,
+    checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes, validate_request,
 };
 
 use coverage::Window;

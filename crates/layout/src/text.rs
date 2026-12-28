@@ -14,16 +14,6 @@ use alpha2_time::MediaTime;
 
 use crate::{Baselines, CanvasRect, PictureSize};
 
-/// The largest font, stroke extent, and padding the text host draws, in pixels.
-pub const MAX_FONT_PIXELS: f32 = 2_048.0;
-/// The most a text's strokes reach together, in pixels. See [`MAX_FONT_PIXELS`].
-pub const MAX_STROKE_PIXELS: f32 = 64.0;
-/// See [`MAX_FONT_PIXELS`].
-pub const MAX_PADDING_PIXELS: f32 = 256.0;
-
-#[expect(clippy::cast_precision_loss, reason = "16384 is exact in f32")]
-const MAX_BOX_PIXELS: f32 = alpha2_text::MAX_TEXT_BOX as f32;
-
 /// Where a text lies, as fractions of the canvas from `(0, 0)` top-left to `(1, 1)`
 /// bottom-right. For a text generator this is on its picture, before the clip's transform
 /// and effects; for a caption it is on the canvas.
@@ -136,7 +126,7 @@ pub fn text_spans(
                 )
             },
         );
-        let size = (font_size * scale).clamp(f32::MIN_POSITIVE, MAX_FONT_PIXELS);
+        let size = (font_size * scale).max(f32::MIN_POSITIVE);
         alpha2_text::TextSpan {
             bytes,
             font_family: merged.font_family.clone(),
@@ -198,7 +188,7 @@ fn run_casters(
             let Some(shadows) = run.style.as_ref().and_then(|style| style.shadows.as_ref()) else {
                 return 0;
             };
-            let size = (font_size * scale).clamp(f32::MIN_POSITIVE, MAX_FONT_PIXELS);
+            let size = (font_size * scale).max(f32::MIN_POSITIVE);
             let list = shadow_pixels(&alpha2_eval::sample_shadows(shadows, text.time), size);
             if list == own {
                 return 0;
@@ -999,7 +989,7 @@ pub fn rgba8(color: Rgba) -> [u8; 4] {
 }
 
 /// The text host request for `text` in `style` on a picture of `size`, with content version
-/// `key`. Sizes are scaled from canvas fractions to pixels and clamped to what the host draws.
+/// `key`. Sizes are scaled from canvas fractions to pixels.
 #[must_use]
 pub fn text_request(
     text: &TextAt<'_>,
@@ -1154,7 +1144,7 @@ pub fn advance_headroom(text: &TextAt<'_>, style: &TextStyle) -> f32 {
     }
 }
 
-/// `background` in pixels of a `font_size`-pixel font, padding clamped to what the host draws.
+/// `background` in pixels of a `font_size`-pixel font.
 #[must_use]
 pub fn text_background(
     background: &alpha2_model::TextBackground,
@@ -1168,15 +1158,14 @@ pub fn text_background(
     alpha2_text::TextBackground {
         color,
         gradient,
-        offset: [offset.x, offset.y]
-            .map(|axis| (axis * font_size).clamp(-MAX_PADDING_PIXELS, MAX_PADDING_PIXELS)),
+        offset: [offset.x, offset.y].map(|axis| axis * font_size),
         min_size: [background.min_size.x, background.min_size.y]
-            .map(|side| (side * font_size).clamp(0.0, MAX_BOX_PIXELS)),
+            .map(|side| (side * font_size).max(0.0)),
         padding: background
             .padding
             .get()
             .sides()
-            .map(|side| (side * font_size).clamp(0.0, MAX_PADDING_PIXELS)),
+            .map(|side| (side * font_size).max(0.0)),
         radius: background.radius.get() * font_size,
         border: background
             .border
@@ -1297,25 +1286,16 @@ fn text_gradient(paint: &Paint) -> TextGradient {
 }
 
 /// `strokes` in pixels of a `font_size`-pixel font (widths are fractions of the font size).
-/// Each is at least the smallest positive width, and the last is shortened so together they
-/// reach at most [`MAX_STROKE_PIXELS`].
+/// Each is at least the smallest positive width.
 #[must_use]
 pub fn stroke_pixels(strokes: &[TextStroke], font_size: f32) -> Vec<alpha2_text::TextStroke> {
-    let mut reach = 0.0_f32;
-    let mut pixels = Vec::with_capacity(strokes.len());
-    for stroke in strokes {
-        let room = MAX_STROKE_PIXELS - reach;
-        if room <= 0.0 {
-            break;
-        }
-        let width = (stroke.width.get() * font_size).clamp(f32::MIN_POSITIVE, room);
-        reach += width;
-        pixels.push(alpha2_text::TextStroke {
+    strokes
+        .iter()
+        .map(|stroke| alpha2_text::TextStroke {
             color: rgba8(*stroke.color.get()),
-            width,
-        });
-    }
-    pixels
+            width: (stroke.width.get() * font_size).max(f32::MIN_POSITIVE),
+        })
+        .collect()
 }
 
 /// What the engine draws for one text: the raster, and the shadows composited under its
