@@ -423,12 +423,10 @@ impl crate::Renderer {
         ) -> Result<(), crate::RenderError>,
     ) -> Result<(), crate::RenderError> {
         #[cfg(not(target_arch = "wasm32"))]
-        self.gpu
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(self.gpu_wait_timeout),
-            })
-            .map_err(crate::error::poll_error)?;
+        self.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(self.gpu_wait_timeout),
+        })?;
         #[cfg(not(target_arch = "wasm32"))]
         let mut fastest: Option<f64> = None;
         #[cfg(target_arch = "wasm32")]

@@ -1039,6 +1039,7 @@ impl Host {
                             if let Some(decoded) = worker.result_timeout(WORKER_RETRY_INTERVAL)? {
                                 break decoded;
                             }
+                            self.watch_submissions();
                         };
                         metrics.decode_wait = metrics
                             .decode_wait
@@ -1404,6 +1405,7 @@ impl Host {
                         crate::heartbeat::RequestSide::Input,
                         "audio windows",
                     );
+                    self.watch_submissions();
                     sources
                         .prepare(&needs, &cancel)
                         .map_err(crate::audio::window_error)?;

@@ -260,3 +260,93 @@ report({ ok: lost && opaque[0].luma === 235 && [later, newCanvas].every((lumas) 
   adapter, lost, before, opaque, later, newCanvas });
 `;
 }
+
+export function gpuResetTwoHosts() {
+  return `
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
+const { pageGpuLosses } = await import("/packages/js/alpha2/dist/gpu-recovery.js");
+const { detectBrowserCapabilities } = await import("/packages/js/alpha2/dist/robustness.js");
+const capabilities = await detectBrowserCapabilities();
+if (!capabilities.webgpu && !capabilities.webgl2) skip("webgpu", "the browser offers no GPU to lose", { capabilities });
+const mode = capabilities.renderer === "gpu" ? "auto" : "gpu";
+const origin = location.origin;
+const source = \`
+import init, { WebEffectRegistry } from "\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/js/alpha2/dist/worker.js";
+await init();
+installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, \${JSON.stringify(JSON.stringify({
+  schema_version: 1, id: "two", name: "Two",
+  settings: { width: 64, height: 48, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "video", locator: "fixture://video", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{ id: "c", source_id: "video",
+    timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 } }] }] },
+}))}, { renderer: \${JSON.stringify(mode)} }));
+self.postMessage({ type: "test-ready" });
+\`;
+const canvas = () => {
+  const element = document.createElement("canvas");
+  element.width = 64;
+  element.height = 48;
+  document.body.append(element);
+  return element.transferControlToOffscreen();
+};
+const frame = () => {
+  const data = new Uint8Array(64 * 48 * 3 / 2).fill(128);
+  data.fill(200, 0, 64 * 48);
+  return new VideoFrame(data, { format: "I420", codedWidth: 64, codedHeight: 48, timestamp: 0,
+    colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false } });
+};
+const host = async (name) => {
+  const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })), { type: "module" });
+  await new Promise((resolve, reject) => {
+    worker.addEventListener("message", function ready(event) {
+      if (event.data?.type === "test-ready") { worker.removeEventListener("message", ready); resolve(); }
+    });
+    worker.addEventListener("error", (event) => reject(new Error(event.message)), { once: true });
+  });
+  const backend = new WorkerRenderBackend(worker);
+  const changes = [];
+  const player = new Alpha2Player(backend, {
+    onRefill: async (requests) => {
+      for (const request of requests)
+        await player.uploadVideoFrame({ sourceId: request.sourceId, requestedTimeTicks: request.mediaTimeTicks,
+          decodedTimeTicks: request.mediaTimeTicks, generation: request.generation, frame: frame() });
+    },
+    replaceSurface: async () => canvas(),
+    onRendererChange: (choice) => changes.push(choice.renderer + "/" + choice.backend),
+  });
+  await player.initialize(canvas());
+  return { name, player, backend, changes, initial: backend.rendererChoice };
+};
+const presentOnce = async ({ player }) => {
+  try {
+    const result = await player.present(0n);
+    return { presented: result?.presentedTimeTicks === 0n };
+  } catch (error) {
+    return { error: String(error?.message ?? error), code: error?.code ?? null };
+  }
+};
+const hosts = [await host("first"), await host("second")];
+for (const each of hosts) {
+  if (each.initial?.renderer !== "gpu") skip("webgpu", "the host draws on the CPU from the start", { initial: each.initial, capabilities });
+  each.before = await presentOnce(each);
+  if (each.backend.isDeviceLost()) skip("webgpu-present", "the device was lost presenting to the canvas before any crash", { before: each.before });
+}
+document.title = "crash-1";
+for (const each of hosts) {
+  const deadline = performance.now() + ${RECOVERY_WAIT_MS};
+  while (performance.now() < deadline) {
+    each.after = await presentOnce(each);
+    if (each.after.code === "GPU_DEVICE_LOST" || (each.changes.length > 0 && each.after.presented)) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+const seen = hosts.map((each) => ({ name: each.name, initial: each.initial, changes: each.changes, before: each.before, after: each.after }));
+for (const { player } of hosts) player.dispose();
+report({
+  ok: hosts.every(({ changes }) => changes.length === 1 && changes[0].startsWith("gpu/")) && pageGpuLosses.count() === 1,
+  mode, losses: pageGpuLosses.count(), hosts: seen,
+});
+`;
+}

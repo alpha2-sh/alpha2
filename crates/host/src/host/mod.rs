@@ -448,6 +448,12 @@ impl Host {
             .expect("a GPU-only path runs only on a host that draws with a GPU")
     }
 
+    pub(crate) fn watch_submissions(&self) {
+        if let Some(renderer) = self.renderer.gpu() {
+            let _ = renderer.poll(wgpu::PollType::Poll);
+        }
+    }
+
     /// Frees what decoding on the GPU leaves behind: D3D12VA's idle copy targets, which a resident
     /// host would otherwise keep at the last export's frame sizes, and the surfaces in the Metal
     /// texture cache. Returns the bytes of the copy targets; the cache does not say its own.

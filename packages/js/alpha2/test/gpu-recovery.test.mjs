@@ -20,6 +20,7 @@ const external = (timeTicks = null) => ({
   gpuMs: 12,
   measured: true,
   submissions: 1,
+  lostAt: null,
   message: "the GPU device was lost",
 });
 const webgpu = { kind: "webgpu", webgpuAdapter: true };
@@ -80,12 +81,54 @@ test("a second page loss goes to the cpu even from another host", () => {
   assert.equal(page.count(), 2);
 });
 
-test("the realm's loss count is shared by every ladder that does not bring its own", () => {
-  const before = pageGpuLosses.count();
-  new GpuRecoveryLadder().onLoss(external(), webgpu);
-  assert.equal(pageGpuLosses.count(), before + 1);
+function freshPage() {
+  delete globalThis[Symbol.for("alpha2.pageGpuLossTimes")];
+}
+
+test("one reset that two hosts report costs neither of them the gpu", () => {
+  freshPage();
+  const preview = new GpuRecoveryLadder();
+  const thumbnail = new GpuRecoveryLadder();
+  const steps = [
+    [preview, 5_000],
+    [thumbnail, 5_040],
+  ].map(([host, lostAt]) => host.onLoss({ ...external(), lostAt }, webgpu));
+  assert.deepEqual(
+    [
+      ...steps.map((step) => `${rung(step)}: ${step.reason}`),
+      pageGpuLosses.count(),
+    ],
+    [
+      "gpu/same: a first GPU loss: the WebGPU canvas takes a new device",
+      "gpu/same: a first GPU loss: the WebGPU canvas takes a new device",
+      1,
+    ],
+  );
+});
+
+test("two losses 1500 ms apart are two resets", () => {
+  freshPage();
+  for (const lostAt of [5_000, 6_500]) pageGpuLosses.add(lostAt);
+  assert.equal(pageGpuLosses.count(), 2);
+});
+
+test("a loss noticed late counts at the time it happened", () => {
+  freshPage();
+  const now = Date.now();
+  pageGpuLosses.add(now - 30_000);
+  pageGpuLosses.add(now - 29_900);
+  assert.equal(pageGpuLosses.count(), 1);
+  pageGpuLosses.add(null);
   pageGpuLosses.add();
-  assert.equal(pageGpuLosses.count(), before + 2);
+  assert.equal(pageGpuLosses.count(), 2);
+});
+
+test("the realm's loss count is shared by every ladder that does not bring its own", () => {
+  freshPage();
+  new GpuRecoveryLadder().onLoss({ ...external(), lostAt: 5_000 }, webgpu);
+  assert.equal(pageGpuLosses.count(), 1);
+  pageGpuLosses.add(9_000);
+  assert.equal(pageGpuLosses.count(), 2);
 });
 
 test("a failed gpu recovery moves down, never repeats", () => {
@@ -126,6 +169,7 @@ test("a wasm loss report becomes a typed report", () => {
       hung: true,
       gpuMs: 1450.5,
       measured: true,
+      lostAt: 1_700_000_000_000,
       watchdogMs: 2000,
       timeTicks: "36000",
       frameIndex: 9,
@@ -139,6 +183,7 @@ test("a wasm loss report becomes a typed report", () => {
     gpuMs: 1450.5,
     measured: true,
     submissions: null,
+    lostAt: 1_700_000_000_000,
     message:
       "the GPU device hung: one submission ran 1450.5 ms against a 2000 ms watchdog",
   });
@@ -164,6 +209,7 @@ test("a wasm loss report becomes a typed report", () => {
     gpuMs: null,
     measured: false,
     submissions: null,
+    lostAt: null,
     message: "lost",
   });
 });
