@@ -7,6 +7,7 @@
 //! The caller fetches: [`load`] asks a [`Fetch`] for each file by URL and hash.
 
 mod native;
+mod partial_file;
 mod process;
 #[cfg(test)]
 mod process_tests;
@@ -49,6 +50,7 @@ use sha2::{Digest, Sha256};
 pub use alpha2_engine::extract::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 pub use alpha2_plugin_abi::{HostV1, PluginV1};
 pub use native::StaticPluginRegistry;
+pub use partial_file::PartialFile;
 pub use process::{DEFAULT_IDLE_TTL, DEFAULT_MAX_IDLE_WORKERS, WorkerPool};
 
 /// Registers a statically linked native plugin table for [`TARGET`] in the global registry.

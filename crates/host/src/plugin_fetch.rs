@@ -4,14 +4,13 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use alpha2_engine::extract::{MAX_MANIFEST_BYTES, Reference, reference};
-use alpha2_host_plugins::{Fetch, Fetched, PluginError, codes, sha256_hex};
+use alpha2_host_plugins::{Fetch, Fetched, PartialFile, PluginError, codes, sha256_hex};
 use alpha2_media::{CancelToken, shown_url};
 use sha2::{Digest, Sha256};
 use ureq::unversioned::transport::DefaultConnector;
@@ -30,8 +29,6 @@ const DEFAULT_CACHE_QUOTA: u64 = 4 * 1024 * 1024 * 1024;
 /// Files used this recently are never evicted, so a host sharing the cache keeps a file between
 /// its check and its read.
 const EVICTION_GRACE: Duration = Duration::from_secs(3600);
-/// Numbers partial files, so request threads of one host never write the same one.
-static PARTIALS: AtomicU64 = AtomicU64::new(0);
 /// Redirect hops one download follows at most.
 const MAX_REDIRECTS: usize = 5;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -440,9 +437,11 @@ fn touch(file: &Path) {
     }
 }
 
-/// Removes the least recently used files of `directory` until it holds at most `quota` bytes,
-/// keeping files used within [`EVICTION_GRACE`] of `now`.
+/// Removes the partial files nobody writes any more, then the least recently used files of
+/// `directory` until it holds at most `quota` bytes, keeping files used within
+/// [`EVICTION_GRACE`] of `now`.
 fn evict(directory: &Path, quota: u64, now: SystemTime) {
+    PartialFile::sweep(directory, EVICTION_GRACE, now);
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
@@ -560,31 +559,23 @@ impl Fetcher {
             touch(&file);
             return Ok(file);
         }
-        let partial = cache.join(format!(
-            "{sha256}.{}.{}.partial",
-            std::process::id(),
-            PARTIALS.fetch_add(1, Ordering::Relaxed)
-        ));
-        let written = self.download_into(url, &partial, sha256, size);
-        let published = written.and_then(|()| match std::fs::rename(&partial, &file) {
-            Ok(()) => Ok(()),
-            Err(_) if holds(&file, sha256, size, &self.transfer())? => Ok(()),
-            Err(error) => Err(fetch_failed(format!("{}: {error}", file.display()))),
-        });
-        if published.is_err() {
-            let _ = std::fs::remove_file(&partial);
+        let mut partial = PartialFile::create(cache, sha256)
+            .map_err(|error| fetch_failed(format!("{}: {error}", cache.display())))?;
+        self.download_into(url, &mut partial, sha256, size)?;
+        if let Err(error) = partial.publish(&file)
+            && !holds(&file, sha256, size, &self.transfer())?
+        {
+            return Err(fetch_failed(format!("{}: {error}", file.display())));
         }
-        published?;
         evict(cache, self.quota, SystemTime::now());
         Ok(file)
     }
 
-    /// Streams `url` into a new file at `partial`, which holds the pinned bytes when this returns
-    /// `Ok`. Stops once more than `size` bytes arrive, or at the cancel.
+    /// Streams `url` into `partial`, which holds the pinned bytes when this returns `Ok`. Stops once more than `size` bytes arrive, or at the cancel.
     fn download_into(
         &self,
         url: &str,
-        partial: &Path,
+        partial: &mut PartialFile,
         sha256: &str,
         size: u64,
     ) -> Result<(), PluginError> {
@@ -599,11 +590,6 @@ impl Fetcher {
                 ),
             )
         };
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(partial)
-            .map_err(|error| fetch_failed(format!("{}: {error}", partial.display())))?;
         let transfer = self.transfer();
         let mut body = open(
             &*self.download,
@@ -626,14 +612,14 @@ impl Fetcher {
                 return Err(mismatch());
             }
             hasher.update(&buffer[..n]);
-            out.write_all(&buffer[..n])
-                .map_err(|error| fetch_failed(format!("{}: {error}", partial.display())))?;
+            partial
+                .write_all(&buffer[..n])
+                .map_err(|error| fetch_failed(format!("{}: {error}", partial.path().display())))?;
         }
         if received != size || hex(&hasher.finalize()) != sha256 {
             return Err(mismatch());
         }
-        out.sync_all()
-            .map_err(|error| fetch_failed(format!("{}: {error}", partial.display())))
+        Ok(())
     }
 }
 
@@ -716,23 +702,13 @@ impl Fetch for Fetcher {
         if usable_native_copy(&file, sha256, size, &self.transfer())? {
             return Ok(file);
         }
-        let partial = directory.join(format!(
-            "{sha256}.{}.{}.partial",
-            std::process::id(),
-            PARTIALS.fetch_add(1, Ordering::Relaxed)
-        ));
-        let placed =
-            write_native_copy(&partial, &file, bytes, sha256, &self.transfer()).and_then(|()| {
-                match std::fs::rename(&partial, &file) {
-                    Ok(()) => Ok(()),
-                    Err(_) if usable_native_copy(&file, sha256, size, &self.transfer())? => Ok(()),
-                    Err(error) => Err(load_failed(&file, &error)),
-                }
-            });
-        if placed.is_err() {
-            let _ = std::fs::remove_file(&partial);
+        let partial = write_native_copy(&file, bytes, sha256, &self.transfer())?;
+        if let Err(error) = partial.publish(&file)
+            && !usable_native_copy(&file, sha256, size, &self.transfer())?
+        {
+            return Err(load_failed(&file, &error));
         }
-        placed?;
+        PartialFile::sweep(&directory, EVICTION_GRACE, SystemTime::now());
         Ok(file)
     }
 }
@@ -774,30 +750,11 @@ fn write_signed_digest(
         .sha256(File::open(signed).map_err(unread)?)?
         .map_err(unread)?;
     let sidecar = signed_digest_path(file);
-    let partial = file.with_file_name(format!(
-        "{}.{}.{}.signed-sha256.partial",
-        file.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("native"),
-        std::process::id(),
-        PARTIALS.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&partial)
-        .and_then(|mut out| {
-            out.write_all(digest.as_bytes())
-                .and_then(|()| out.sync_all())
-        })
-        .map_err(|error| load_failed(&partial, &error))
-        .and_then(|()| {
-            std::fs::rename(&partial, &sidecar).map_err(|error| load_failed(&sidecar, &error))
-        });
-    if written.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
-    written
+    let mut partial = partial_beside(&sidecar)?;
+    partial
+        .write_all(digest.as_bytes())
+        .and_then(|()| partial.publish(&sidecar))
+        .map_err(|error| load_failed(&sidecar, &error))
 }
 
 /// Whether the copy at `file` may load: it holds the pinned bytes, or on macOS, where signing
@@ -823,42 +780,47 @@ fn usable_native_copy(
     }
 }
 
-/// Writes `bytes` to the new file `partial` and syncs it; on macOS also signs it ad hoc with
-/// `sha256` as its identifier and records the signed binary's digest beside `file`.
+fn partial_beside(file: &Path) -> Result<PartialFile, PluginError> {
+    let directory = file.parent().unwrap_or_else(|| Path::new("."));
+    let stem = file.file_name().unwrap_or_default().to_string_lossy();
+    PartialFile::create(directory, &stem).map_err(|error| load_failed(file, &error))
+}
+
+/// Writes `bytes` to a new file beside `file`; on macOS also signs it ad hoc with `sha256` as its
+/// identifier and records the signed binary's digest beside `file`.
 fn write_native_copy(
-    partial: &Path,
     file: &Path,
     bytes: &[u8],
     sha256: &str,
     transfer: &Transfer<'_>,
-) -> Result<(), PluginError> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(partial)
-        .and_then(|mut out| out.write_all(bytes).and_then(|()| out.sync_all()))
-        .map_err(|error| load_failed(partial, &error))?;
+) -> Result<PartialFile, PluginError> {
+    let mut partial = partial_beside(file)?;
+    partial
+        .write_all(bytes)
+        .and_then(|()| partial.close())
+        .map_err(|error| load_failed(partial.path(), &error))?;
     if cfg!(target_os = "macos") {
         let status = std::process::Command::new("/usr/bin/codesign")
             .args(["--force", "--sign", "-", "--identifier", sha256])
-            .arg(partial)
+            .arg(partial.path())
             .status()
             .map_err(|error| load_failed(Path::new("codesign"), &error))?;
         if !status.success() {
             return Err(PluginError::new(
                 codes::LOAD_FAILED,
-                format!("codesign failed for {}", partial.display()),
+                format!("codesign failed for {}", partial.path().display()),
             ));
         }
-        write_signed_digest(file, partial, transfer)?;
+        write_signed_digest(file, partial.path(), transfer)?;
     }
-    Ok(())
+    Ok(partial)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// A directory removed when the test ends.
     struct Scratch(PathBuf);
@@ -1104,6 +1066,51 @@ mod tests {
             .fetch("a.wasm", &pinned, 1)
             .expect_err("cancelled");
         assert_eq!(error.code, alpha2_host_plugins::CANCELLED, "{error}");
+    }
+
+    #[test]
+    fn a_partial_another_host_with_this_process_id_writes_is_left_alone() {
+        let cache = Scratch::new("same-process-id");
+        std::fs::create_dir_all(&cache.0).expect("dir");
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            &cache.0,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+        )
+        .expect("chmod");
+        let pinned = sha256_hex(b"x");
+        let theirs = (0..64)
+            .map(|number| {
+                cache
+                    .0
+                    .join(format!("{pinned}.{}.{number}.partial", std::process::id()))
+            })
+            .collect::<Vec<_>>();
+        for partial in &theirs {
+            std::fs::write(partial, b"").expect("write");
+        }
+        fetcher(&cache.0, b"x")
+            .fetch("a.wasm", &pinned, 1)
+            .expect("fetched");
+        assert!(theirs.iter().all(|partial| partial.exists()));
+    }
+
+    #[test]
+    fn leftover_partials_are_swept_after_an_hour() {
+        let cache = Scratch::new("sweep");
+        std::fs::create_dir_all(&cache.0).expect("dir");
+        let now = SystemTime::now();
+        for (name, minutes) in [("a.1.partial", 61), ("b.2.partial", 59), ("c.wasm", 61)] {
+            let path = cache.0.join(name);
+            std::fs::write(&path, b"x").expect("file");
+            File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(now - Duration::from_secs(minutes * 60)))
+                .expect("mtime");
+        }
+        evict(&cache.0, 1000, now);
+        assert_eq!(names(&cache.0), ["b.2.partial", "c.wasm"]);
     }
 
     #[test]
