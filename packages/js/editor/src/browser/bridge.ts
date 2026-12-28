@@ -2149,7 +2149,7 @@ export function createBrowserBridge(
   function stopRendering(): void {
     seekInFlight = null;
     engine?.invalidate();
-    if (workerPreview) void workerPreview.cancel().catch(onError);
+    if (workerPreview) void workerPreview.cancel().catch(() => {});
   }
   async function renderAsked<T>(render: () => Promise<T>): Promise<T> {
     unfinished = true;
@@ -2191,7 +2191,7 @@ export function createBrowserBridge(
     sought: boolean,
   ): ReturnType<WorkerPreview["seek"]> {
     if (!sought) return renderAsked(() => preview.seek(at));
-    const stop = (): void => void preview.cancel().catch(onError);
+    const stop = (): void => void preview.cancel().catch(() => {});
     return renderSought(at, stop, (nearestShown) =>
       preview.seek(at, {
         onProvisional: (bitmap) => {
@@ -2982,6 +2982,8 @@ export function createBrowserBridge(
       skippedRequests = 0;
       bitmapTransfers = 0;
       if (!(await buildPreview(canvas, token))) return;
+      if (token === binding && !disposed)
+        globalThis.document?.addEventListener("visibilitychange", visibility);
       // The surface is bound; a failing first frame is reported like any later one.
       try {
         await renderAt(tick, await loaded());
@@ -2989,7 +2991,6 @@ export function createBrowserBridge(
         onError(error);
       }
     });
-    globalThis.document?.addEventListener("visibilitychange", visibility);
     let released = false;
     return {
       get canvas() {

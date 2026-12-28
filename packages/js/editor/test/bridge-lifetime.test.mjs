@@ -408,3 +408,115 @@ for (const mute of ["seek", "init"])
       editor.dispose();
     },
   );
+
+test(
+  "a bridge disposed while its preview is being bound leaves no listener on the document",
+  { skip },
+  async (t) => {
+    const listeners = [];
+    const before = globalThis.document;
+    globalThis.document = {
+      hidden: false,
+      addEventListener: (type, listener) => listeners.push([type, listener]),
+      removeEventListener: (type, listener) => {
+        const at = listeners.findIndex(
+          ([kind, held]) => kind === type && held === listener,
+        );
+        if (at >= 0) listeners.splice(at, 1);
+      },
+    };
+    t.after(() => {
+      globalThis.document = before;
+      globalThis.stubEngine.start = null;
+    });
+    for (const during of ["bound", "being bound"]) {
+      const { editor, bridge } = await previewSession({
+        workerFactory: undefined,
+      });
+      let entered;
+      const starting = new Promise((resolve) => (entered = resolve));
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      if (during === "being bound")
+        globalThis.stubEngine.start = async () => {
+          globalThis.stubEngine.start = null;
+          entered();
+          await held;
+        };
+      const binding = bridge.bindPreview(new FakeCanvas(64, 36));
+      if (during === "being bound") await starting;
+      else await binding;
+      const disposing = bridge.dispose();
+      release();
+      await disposing;
+      await (await binding).dispose();
+      editor.dispose();
+    }
+    assert.deepEqual(
+      listeners.map(([type]) => type),
+      [],
+    );
+  },
+);
+
+test(
+  "an editor session disposed while its preview is being bound can be collected",
+  { skip },
+  async (t) => {
+    const { default: v8 } = await import("node:v8");
+    const { default: vm } = await import("node:vm");
+    v8.setFlagsFromString("--expose-gc");
+    const gc = vm.runInNewContext("gc");
+    const listeners = new Set();
+    const before = globalThis.document;
+    globalThis.document = {
+      hidden: false,
+      addEventListener: (type, listener) => listeners.add(listener),
+      removeEventListener: (type, listener) => listeners.delete(listener),
+    };
+    t.after(() => {
+      globalThis.document = before;
+      globalThis.stubEngine.start = null;
+    });
+    const boundAndDisposed = async (during) => {
+      const { editor, bridge } = await previewSession({
+        workerFactory: undefined,
+      });
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      let entered;
+      const starting = new Promise((resolve) => (entered = resolve));
+      if (during === "being bound")
+        globalThis.stubEngine.start = async () => {
+          globalThis.stubEngine.start = null;
+          entered();
+          await held;
+        };
+      const binding = bridge.bindPreview(new FakeCanvas(64, 36));
+      if (during === "being bound") await starting;
+      else await binding;
+      const disposing = bridge.dispose();
+      release();
+      await disposing;
+      await (await binding).dispose();
+      editor.dispose();
+      globalThis.stubEngine.engines.length = 0;
+      globalThis.stubEngine.mixers.length = 0;
+      return new WeakRef(editor);
+    };
+    const alive = {};
+    for (const during of ["bound", "being bound"]) {
+      const made = [];
+      for (let turn = 0; turn < 6; turn += 1)
+        made.push(await boundAndDisposed(during));
+      for (let turn = 0; turn < 5; turn += 1) {
+        await settle(5);
+        gc();
+      }
+      alive[during] = made
+        .slice(0, 5)
+        .filter((ref) => ref.deref() !== undefined).length;
+    }
+    assert.deepEqual(alive, { bound: 0, "being bound": 0 });
+  },
+);

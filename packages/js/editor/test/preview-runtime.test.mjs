@@ -84,6 +84,7 @@ async function session({
   document,
   previewScale,
   previewShutterSamples,
+  workerRequestTimeoutMs,
 } = {}) {
   resetPageGpuLosses();
   const reported = [];
@@ -98,6 +99,7 @@ async function session({
     onError: (error) => reported.push(error),
     ...(previewScale === undefined ? {} : { previewScale }),
     ...(previewShutterSamples === undefined ? {} : { previewShutterSamples }),
+    ...(workerRequestTimeoutMs === undefined ? {} : { workerRequestTimeoutMs }),
   });
   return { editor, bridge, reported };
 }
@@ -2304,3 +2306,99 @@ for (const [what, code] of [
       editor.dispose();
     },
   );
+
+test(
+  "a preview worker that crashes while idle is reported once, as preview_worker_failed",
+  { skip },
+  async () => {
+    for (const act of ["pause", "play"]) {
+      let worker;
+      const { editor, bridge, reported } = await session({
+        workerFactory: () => (worker = workingWorker()),
+      });
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.equal(await bridge.seek(0), true);
+      assert.equal(bridge.previewBackend, "worker");
+      worker.onerror({ message: "the worker ran out of memory" });
+      if (act === "pause") bridge.pause();
+      else {
+        await bridge.play();
+        await settle(30);
+        bridge.pause();
+      }
+      await bridge.seek(4000);
+      assert.equal(bridge.previewBackend, "main-thread");
+      const codes = reported.map((error) => [error.name, error.code]);
+      assert.deepEqual(codes, [["EditorError", "preview_worker_failed"]]);
+      await bridge.dispose();
+      editor.dispose();
+    }
+  },
+);
+
+test(
+  "disposing the bridge while its worker is busy reports nothing",
+  { skip },
+  async () => {
+    const busy = () => {
+      const worker = workingWorker();
+      const post = worker.postMessage;
+      worker.postMessage = (message) => {
+        if (message.type !== "cancel" && message.type !== "dispose")
+          post(message);
+      };
+      return worker;
+    };
+    const { editor, bridge, reported } = await session({ workerFactory: busy });
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(await bridge.seek(0), true);
+    await bridge.dispose();
+    await settle(20);
+    assert.deepEqual(reported.map(String), []);
+    editor.dispose();
+  },
+);
+
+test("a drag over a worker that hangs is reported once", { skip }, async () => {
+  let hung = false;
+  const hanging = () => {
+    const worker = workingWorker();
+    const post = worker.postMessage;
+    worker.postMessage = (message) => {
+      if (!hung) return post(message);
+      if (message.type === "seek")
+        queueMicrotask(() =>
+          worker.onmessage({
+            data: {
+              type: "provisional-frame",
+              sessionId: message.sessionId,
+              requestId: message.requestId,
+              bitmap: { close() {} },
+            },
+          }),
+        );
+    };
+    return worker;
+  };
+  const { editor, bridge, reported } = await session({
+    workerFactory: hanging,
+    workerRequestTimeoutMs: 200,
+  });
+  addColor(editor);
+  await bridge.bindPreview(new FakeCanvas(64, 36));
+  assert.equal(await bridge.seek(0), true);
+  hung = true;
+  const drag = [];
+  for (let tick = 4000; tick <= 20000; tick += 4000) {
+    drag.push(bridge.seek(tick));
+    await settle(5);
+  }
+  await Promise.allSettled(drag);
+  await settle(300);
+  const codes = reported.map((error) => error.code);
+  assert.deepEqual(codes, ["preview_worker_failed"]);
+  await bridge.dispose();
+  editor.dispose();
+});
