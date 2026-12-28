@@ -2,6 +2,7 @@
 
 use std::f32::consts::TAU;
 
+use super::keying::tap_count;
 use super::{
     CpuKernel, KernelContext, KernelScratch, aspect, effect_row, gray, grow, luminance, margin,
     output, premultiplied, sample_edge, saturate, scaled_about, seed, straight,
@@ -590,6 +591,10 @@ impl CpuKernel for EdgeDetect {
 struct Outline;
 
 impl CpuKernel for Outline {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        tap_count(context.max_filter_samples(), 8.0) as usize
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
         let reach = margin(context.float("width") * context.size.height as f32);
@@ -758,6 +763,10 @@ impl CpuKernel for Letterbox {
 struct OilPaint;
 
 impl CpuKernel for OilPaint {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        tap_count(context.max_filter_samples(), 4.0) as usize
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
         let reach = margin(context.float("radius") * context.size.height as f32);

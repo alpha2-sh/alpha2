@@ -115,6 +115,10 @@ fn add_between(sum: &mut [f32; 4], a: [f32; 4], b: [f32; 4], t: f32, weight: f32
 struct BlurPass;
 
 impl CpuKernel for BlurPass {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        Taps::new(context).offsets.len()
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
         let reach = Taps::new(context).reach as f32;
@@ -284,6 +288,10 @@ fn resampled_bounds(context: &KernelContext<'_>, reach: [f32; 2]) -> PixelBox {
 struct Reduce;
 
 impl CpuKernel for Reduce {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        usize::from(reducing_taps(context))
+    }
+
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
         resampled_bounds(context, context.vec2("reach"))
     }

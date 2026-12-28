@@ -217,6 +217,10 @@ pub(crate) trait CpuKernel: Sync + Send {
         false
     }
 
+    fn samples_per_pixel(&self, _: &KernelContext<'_>) -> usize {
+        1
+    }
+
     /// Shades pixels `x0..x0 + out.len()` of row `y` into `out`, before storage.
     fn row(
         &self,

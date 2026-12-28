@@ -189,6 +189,10 @@ impl CpuKernel for AlphaAdjust {
 struct MatteChoker;
 
 impl CpuKernel for MatteChoker {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        tap_count(context.max_filter_samples(), 8.0) as usize
+    }
+
     // Dilating spreads the matte by the radius.
     #[allow(clippy::cast_precision_loss)]
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {

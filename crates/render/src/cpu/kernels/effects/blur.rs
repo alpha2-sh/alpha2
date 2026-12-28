@@ -97,6 +97,10 @@ fn grown_by_radius(context: &KernelContext<'_>) -> PixelBox {
 struct RadialBlur;
 
 impl CpuKernel for RadialBlur {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        tap_count(context.max_filter_samples(), 1.0) as usize
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
         let source = context.source_a.bounds();
@@ -180,6 +184,10 @@ impl CpuKernel for RadialBlur {
 struct LensBlur;
 
 impl CpuKernel for LensBlur {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        tap_count(context.max_filter_samples(), 1.0) as usize
+    }
+
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
         grown_by_radius(context)
     }
@@ -237,6 +245,10 @@ impl CpuKernel for LensBlur {
 struct SurfaceBlur;
 
 impl CpuKernel for SurfaceBlur {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        tap_count(context.max_filter_samples(), 1.0) as usize
+    }
+
     // Next to the content a transparent pixel's taps differ from it but are still averaged in.
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
         grown_by_radius(context)
