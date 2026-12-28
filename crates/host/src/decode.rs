@@ -1353,7 +1353,17 @@ impl ExportDecodeState {
         requested: MediaTime,
         following: bool,
     ) -> DecodePlace {
-        if !self.has_hardware_context() || self.software_only.contains(&cursor.0) {
+        #[cfg(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        ))]
+        let has_context = self.has_hardware_context();
+        #[cfg(not(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        )))]
+        let has_context = false;
+        if !has_context || self.software_only.contains(&cursor.0) {
             return DecodePlace::Software;
         }
         if self.requires_hardware() {
@@ -1366,6 +1376,10 @@ impl ExportDecodeState {
         }
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos", target_os = "windows"),
+        feature = "hwdecode"
+    ))]
     const fn has_hardware_context(&self) -> bool {
         #[cfg(all(target_os = "linux", feature = "hwdecode"))]
         return self.shared_vulkan.is_some();
@@ -1373,11 +1387,6 @@ impl ExportDecodeState {
         return self.shared_metal.is_some();
         #[cfg(all(target_os = "windows", feature = "hwdecode"))]
         return self.shared_d3d12.is_some();
-        #[cfg(not(all(
-            any(target_os = "linux", target_os = "macos", target_os = "windows"),
-            feature = "hwdecode"
-        )))]
-        false
     }
 
     fn open_video(
@@ -1388,6 +1397,10 @@ impl ExportDecodeState {
         if place == DecodePlace::Hardware || self.software_only.contains(source) {
             return self.open_decoder(source, MediaKind::Video);
         }
+        #[cfg(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        ))]
         if self.has_hardware_context() {
             self.record_fallback(
                 HardwareDecodeFallback::ReverseWindow,
@@ -1483,8 +1496,12 @@ impl ExportDecodeState {
         source: &SourceId,
         kind: MediaKind,
     ) -> Result<NativeExportDecoder, HostPipelineError> {
-        let path = self.source_path(source)?.clone();
         self.heartbeat.beat();
+        #[cfg(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        ))]
+        let path = self.source_path(source)?.clone();
         #[cfg(all(
             any(target_os = "linux", target_os = "macos", target_os = "windows"),
             feature = "hwdecode"
