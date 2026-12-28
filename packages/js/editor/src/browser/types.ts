@@ -1162,7 +1162,7 @@ export interface WorkerPreviewOptions {
   readonly renderer?: "auto" | "gpu" | "cpu";
   /**
    * Milliseconds of active time (a hidden or frozen page does not count) any request waits for
-   * its reply. Default 60000 for `init` and `replaceProject`, 30000 for every other call. Past it
+   * its reply, counted once the requests before it are answered. Default 60000 for `init` and `replaceProject`, 30000 for every other call. Past it
    * the call and every later one reject with a fatal `worker_timeout`.
    */
   readonly requestTimeoutMs?: number;

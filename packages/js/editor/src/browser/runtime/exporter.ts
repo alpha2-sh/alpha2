@@ -51,6 +51,7 @@ import type { AudioAssetLookup, AudioWindowSupplier } from "./audio.js";
 import {
   abortStems,
   chooseAudioCodec,
+  endFailedExport,
   finishStems,
   openStems,
 } from "./audio-files.js";
@@ -1442,12 +1443,4 @@ function abortReason(signal: AbortSignal): Error {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortReason(signal);
-}
-
-function endFailedExport(engine: Pick<WasmCanvasRenderer, "endExport">): void {
-  try {
-    engine.endExport();
-  } catch {
-    return;
-  }
 }

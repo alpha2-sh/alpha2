@@ -960,7 +960,7 @@ test("a preset's composition sources get ids apart from the project's and from e
   const e = createEditor({ document: createDocument(project) });
   const preset = {
     format: "alpha2-graph-preset",
-    version: 1,
+    version: 2,
     name: "Cards",
     compositions: [
       {
@@ -1708,7 +1708,7 @@ test("a preset applied to one clip of a shared composition leaves the other clip
   );
   const preset = {
     format: "alpha2-graph-preset",
-    version: 1,
+    version: 2,
     name: "Look",
     compositions: [
       {
@@ -1740,7 +1740,7 @@ test("a preset applied to one clip of a shared composition leaves the other clip
 
 const lookPreset = {
   format: "alpha2-graph-preset",
-  version: 1,
+  version: 2,
   name: "Look",
   compositions: [
     {

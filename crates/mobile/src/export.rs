@@ -533,7 +533,7 @@ fn attempt(
         media,
         settings.sample_rate,
         target.existing,
-        &lanes.sound,
+        &job.cancel,
     )
     .map_err(encode)?;
 

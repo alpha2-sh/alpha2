@@ -290,6 +290,24 @@ test("a worker error fails pending and later calls at once", async () => {
   }
 });
 
+test("a request's deadline starts when the requests before it are answered", async () => {
+  const worker = silentWorker();
+  const sent = [];
+  worker.postMessage = (message) => sent.push(message);
+  const answer = ({ requestId, sessionId, revision }) =>
+    worker.onmessage({ data: { requestId, sessionId, revision, ok: true } });
+  const after = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const preview = createWorkerPreview(worker, { requestTimeoutMs: 1000 });
+  const behind = preview.cancel();
+  await after(600);
+  answer(sent[0]);
+  await preview.ready;
+  await after(600);
+  answer(sent[1]);
+  await behind;
+  await preview.dispose();
+});
+
 test("a request unanswered past its active-time deadline fails the worker with a fatal timeout", async () => {
   const worker = silentWorker();
   const preview = createWorkerPreview(worker, { requestTimeoutMs: 300 });

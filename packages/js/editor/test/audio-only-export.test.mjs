@@ -163,7 +163,7 @@ function scripted({
       onProgress: (progress) => log.progress.push(progress),
       ...extra,
     });
-  return { log, run };
+  return { engine, log, run };
 }
 
 const quiet = async (body) => {
@@ -384,6 +384,27 @@ test(
       reason,
     );
     assert.deepEqual(log.order, ["setAudioTaps", "beginExport", "endExport"]);
+    assert.deepEqual(log.aborted.toSorted(), ["Song.0.wav", "Song.wav"]);
+  },
+);
+
+test(
+  "an audio-only export discards every output after its engine trapped",
+  { skip },
+  async () => {
+    const { engine, log, run } = scripted();
+    const trapped = () => {
+      throw new WebAssembly.RuntimeError("unreachable");
+    };
+    engine.renderAudio = trapped;
+    engine.endExport = trapped;
+    await assert.rejects(
+      run({
+        container: "wav",
+        stems: [{ node: { bus: "bed" }, container: "wav" }],
+      }),
+      (error) => error.name === "ExportFailureError",
+    );
     assert.deepEqual(log.aborted.toSorted(), ["Song.0.wav", "Song.wav"]);
   },
 );

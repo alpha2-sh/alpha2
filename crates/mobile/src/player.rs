@@ -58,7 +58,7 @@ const DETACH_WAIT: Duration = Duration::from_secs(4);
 
 /// How long the device may take no sample, with samples waiting for it, before the preview takes
 /// the output for stopped and keeps time by the wall clock.
-const AUDIO_STALL: Duration = Duration::from_millis(500);
+pub(crate) const AUDIO_STALL: Duration = Duration::from_millis(500);
 
 const MOST_AUDIO_OFFSET_MS: i32 = 2_000;
 
@@ -1781,6 +1781,9 @@ impl State {
             return;
         };
         let options = run.options;
+        if !options.audible() {
+            return;
+        }
         let taken = audio.taken_run_sample();
         let proven = taken.saturating_sub(i64::from(self.rate));
         self.replacement_from.take_if(|from| *from <= proven);

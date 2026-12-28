@@ -32,7 +32,7 @@ export interface PresetDataSet {
  */
 export interface GraphPreset {
   readonly format: "alpha2-graph-preset";
-  readonly version: 1;
+  readonly version: 2;
   readonly name: string;
   /** The group's composition first, then those its group nodes and composition sources use. */
   readonly compositions: readonly Composition[];
@@ -112,7 +112,7 @@ export function graphPreset(
     uses(generatorEffect(source.generator));
   return {
     format: "alpha2-graph-preset",
-    version: 1,
+    version: 2,
     name,
     compositions,
     requires: {
