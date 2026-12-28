@@ -698,7 +698,10 @@ export interface BrowserBridge {
    * {@link BrowserBridge.hasOriginal} to ask whether the original itself is linked.
    */
   getAsset(id: string): RuntimeAsset | null;
-  /** Notifies when derived runtime data (such as waveform peaks) arrives for an imported asset. */
+  /**
+   * Notifies when derived runtime data (such as waveform peaks) arrives for an imported asset. What
+   * a listener throws becomes an uncaught error.
+   */
   subscribeAssets(listener: () => void): () => void;
   /**
    * Calls `listener` with the levels of each block of preview audio as it is heard, whether the

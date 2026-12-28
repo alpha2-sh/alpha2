@@ -1,3 +1,4 @@
+import { notify } from "../core/notify.js";
 import { frameAt, frameStart } from "../core/time.js";
 import {
   compileEditorDocument,
@@ -1146,11 +1147,11 @@ export function createBrowserBridge(
   const assetListeners = new Set<() => void>();
   const levelListeners = new Set<(levels: AudioLevels) => void>();
   const notifyLevels = (levels: AudioLevels): void => {
-    for (const listener of levelListeners) listener(levels);
+    notify(levelListeners, levels);
   };
   let analysis = Promise.resolve();
   const notifyAssets = (): void => {
-    for (const listener of assetListeners) listener();
+    notify(assetListeners);
   };
   /** Running waveform analyses by runtime, aborted when the runtime is released. */
   const analyses = new Map<BridgeRuntime, AbortController>();
@@ -2088,7 +2089,7 @@ export function createBrowserBridge(
   const setPreviewIssue = (issue: string | null): void => {
     if (issue === previewIssue) return;
     previewIssue = issue;
-    for (const listener of previewListeners) listener();
+    notify(previewListeners);
   };
   /**
    * Renders the frame at `at`. A composition that cannot draw its output yet keeps the previous
@@ -4639,8 +4640,6 @@ export function createBrowserBridge(
         return false;
       };
       if (adoptedFits()) return;
-      proxyJobs.set(id, 0);
-      notifyAssets();
       // A conversion lives as long as the bridge, not the project: a proxy serves every project
       // with the same media.
       const stop = signal
@@ -4648,6 +4647,8 @@ export function createBrowserBridge(
         : lifetime.signal;
       let hold: ProxyHold | null = null;
       try {
+        proxyJobs.set(id, 0);
+        notifyAssets();
         for (;;) {
           // One proxy at a time and none during an export; a starting export preempts it.
           const turn = await proxyTurn(stop);

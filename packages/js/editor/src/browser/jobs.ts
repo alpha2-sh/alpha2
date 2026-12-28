@@ -1,3 +1,4 @@
+import { notify } from "../core/notify.js";
 import {
   classifyBrowserFailure,
   failureOf,
@@ -104,7 +105,7 @@ export class ExportJob {
     const signal = this.#controller.signal;
     const progress = (value: ExportProgress) => {
       this.#progress = Object.freeze(value);
-      for (const listener of this.#listeners) listener(this.#progress);
+      notify(this.#listeners, this.#progress);
     };
     const cancelledBy = (cause: unknown) =>
       signal.aborted &&
@@ -309,8 +310,8 @@ export class ExportJob {
     return [...this.#attempts];
   }
   /**
-   * Calls `listener` with the current progress now and on every change. Returns the unsubscribe
-   * function.
+   * Calls `listener` with the current progress now and on every change. What it throws on a change
+   * becomes an uncaught error and does not touch the export. Returns the unsubscribe function.
    */
   subscribe(listener: (value: ExportProgress) => void): () => void {
     this.#listeners.add(listener);
@@ -324,13 +325,13 @@ export class ExportJob {
    */
   async cancel(): Promise<void> {
     if (!this.#settled) {
+      this.#controller.abort();
       this.#progress = {
         phase: "cancelling",
         fraction: this.#progress.fraction,
         attempt: this.#current,
       };
-      for (const listener of this.#listeners) listener(this.#progress);
-      this.#controller.abort();
+      notify(this.#listeners, this.#progress);
     }
     await this.result.catch((error: unknown) => {
       if (error instanceof EditorError && error.code === "cancel_failed")
