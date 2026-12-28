@@ -4,7 +4,7 @@
 //! The engine asks only for a source's media for a purpose; an [`AssetResolver`] answers for
 //! originals and a [`DerivativeProvider`] for proxies.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -187,7 +187,7 @@ pub fn resolve_sources(
     let wanted = sources
         .iter()
         .map(|source| source.id.clone())
-        .collect::<Vec<_>>();
+        .collect::<HashSet<_>>();
     for source in sources
         .into_iter()
         .filter(|source| source.is_host_supplied())
