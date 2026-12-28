@@ -2654,6 +2654,7 @@ impl State {
             &asset_paths(&self.showing.request),
             Arc::clone(decoders),
             self.rate,
+            None,
         )
         .map_err(|error| error.to_string())?;
         let stale = stale.clone();
@@ -2779,6 +2780,7 @@ fn open_audio(
         &assets,
         Arc::clone(decoders),
         (showing.project().settings.sample_rate, PREVIEW_AUDIO_BYTES),
+        None,
     )
     .map_err(|error| error.to_string())?;
     PreviewAudio::start(

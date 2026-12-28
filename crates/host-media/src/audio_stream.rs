@@ -21,7 +21,9 @@ use alpha2_media::{
 use alpha2_time::{AudioFrameGrid, MediaTime, TICKS_PER_SECOND, audio_frame_grid};
 
 use crate::audio_timeline::{SourceTimeline, continues};
-use crate::recovery::{DecodePolicy, Recovery, WorkBudget, audio_timestamp_in_range};
+use crate::recovery::{
+    DecodeDiagnostic, DecodePolicy, Recovery, WorkBudget, audio_timestamp_in_range,
+};
 use crate::rematrix::rematrix;
 use crate::video_stream::{BackendError, Submit, packet_or_end};
 
@@ -717,6 +719,14 @@ impl AudioStream {
     #[must_use]
     pub const fn recovery(&self) -> &Recovery {
         &self.recovery
+    }
+
+    /// Hands each gap, overlap and damaged packet to `reporter` as it is met.
+    pub fn set_decode_reporter(
+        &mut self,
+        reporter: impl Fn(DecodeDiagnostic) + Send + Sync + 'static,
+    ) {
+        self.recovery.reporter = Some(Box::new(reporter));
     }
 
     /// The next block of up to 1024 samples at the project rate; `None` at the end.

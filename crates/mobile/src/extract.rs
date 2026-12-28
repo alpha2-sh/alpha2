@@ -386,6 +386,7 @@ impl TimelineAudio {
                         self.project.settings.sample_rate,
                         crate::export::AUDIO_WINDOW_BYTES,
                     ),
+                    None,
                 )?;
                 let snapshot = alpha2_engine::EngineProject::new(self.project.clone())
                     .map_err(|error| Alpha2Error::invalid(error.to_string()))?;

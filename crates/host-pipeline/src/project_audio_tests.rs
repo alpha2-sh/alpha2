@@ -505,7 +505,7 @@ fn normalized(
     let outcome = render_project_audio_normalized(
         &tone_project(),
         &tone_request(&[]),
-        target,
+        (target, Box::new(tone(amplitude))),
         &mut tone(amplitude),
         (&mut sink, &mut []),
         &CancelToken::default(),
@@ -556,7 +556,7 @@ fn a_normalized_render_measures_at_its_target() {
     render_project_audio_normalized(
         &tone_project(),
         &tone_request(&taps),
-        target,
+        (target, Box::new(tone(0.5))),
         &mut tone(0.5),
         (&mut mix, &mut [&mut stem]),
         &CancelToken::default(),
@@ -634,13 +634,16 @@ impl ProjectAudioSources for CancelOnPrepare {
 #[test]
 fn a_cancel_in_the_first_pass_writes_nothing() {
     let cancel = CancelToken::default();
-    let mut sources = CancelOnPrepare(tone(0.5), cancel.clone());
+    let metering = CancelOnPrepare(tone(0.5), cancel.clone());
     let mut sink = CollectSink::default();
     let outcome = render_project_audio_normalized(
         &tone_project(),
         &tone_request(&[]),
-        LoudnessTarget::new(-23.0, -1.0).expect("target"),
-        &mut sources,
+        (
+            LoudnessTarget::new(-23.0, -1.0).expect("target"),
+            Box::new(metering),
+        ),
+        &mut tone(0.5),
         (&mut sink, &mut []),
         &cancel,
         |_| Ok(()),
@@ -655,8 +658,11 @@ fn a_cancel_in_the_first_pass_writes_nothing() {
     let outcome = render_project_audio_normalized(
         &tone_project(),
         &tone_request(&[]),
-        LoudnessTarget::new(-23.0, -1.0).expect("target"),
-        &mut DecodedAudioSources::new(),
+        (
+            LoudnessTarget::new(-23.0, -1.0).expect("target"),
+            Box::new(DecodedAudioSources::new()),
+        ),
+        &mut tone(0.5),
         (&mut sink, &mut []),
         &CancelToken::default(),
         |_| Ok(()),

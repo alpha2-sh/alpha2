@@ -15,6 +15,7 @@ use alpha2_host_media::encode::{
     AudioEncodeConfig, AudioEncoders, EncodeSink, VideoEncodeConfig, VideoEncoders,
 };
 use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
+use alpha2_host_media::recovery::DecodeReport;
 use alpha2_host_media::stills::{decode_still, read_still};
 use alpha2_host_media::video_stream::{
     BackendKind, DecodePreference, DecoderReport, StreamOptions, VideoBackends, VideoStream,
@@ -24,7 +25,7 @@ use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio, WindowedA
 use alpha2_host_pipeline::export::{
     ExportError, ExportHost, ExportRenderer, SourceError, SourceStream, StreamSources, export_video,
 };
-use alpha2_host_pipeline::providers::{ProviderFiles, ProviderMedia};
+use alpha2_host_pipeline::providers::ProviderFiles;
 use alpha2_media::{
     CancelToken, Container, DecodeError, EncodeError, EncoderRefusal, OpenFailureKind, SourceId,
     SpeakerLayout,
@@ -35,9 +36,10 @@ use serde_json::json;
 
 use crate::error::Alpha2Error;
 use crate::export_audio;
-use crate::export_lanes::{Lanes, MixedSound, ShrinkingWindows, SoundCount};
+use crate::export_lanes::{Lanes, MixedSound, SoundCount};
 use crate::export_options;
 use crate::inputs::Reads;
+use crate::notes::DrawNotes;
 use crate::platform::ExportJob;
 use crate::session::{ExportOutcome, ExportProgressEvent, RendererMode, VideoFrameMode};
 use crate::zero_copy::{DeviceRequest, GpuFrames};
@@ -440,16 +442,18 @@ fn attempt(
     runtime.check(&snapshot)?;
     let mut texts = text_textures(&job.fonts)?;
 
-    let audio_sources = if reads_sound {
-        Some(audio_windows(
-            &project,
-            &assets,
-            Arc::clone(&media.audio_decoders),
-            (settings.sample_rate, AUDIO_WINDOW_BYTES),
-        )?)
-    } else {
-        None
-    };
+    let mut notes = DrawNotes::default();
+    let audio_sources = reads_sound
+        .then(|| {
+            export_audio::MixSources::open(
+                (&project, &assets),
+                media,
+                loudness,
+                &job.budget,
+                &notes.decode,
+            )
+        })
+        .transpose()?;
 
     let target = OutputTarget {
         path: output.clone(),
@@ -553,8 +557,7 @@ fn attempt(
                     block_sizes: &[AUDIO_BLOCK],
                     taps: &taps,
                 },
-                loudness,
-                &mut ShrinkingWindows::new(sources, &job.budget),
+                sources,
                 (
                     &mut MixedSound {
                         lane,
@@ -575,13 +578,12 @@ fn attempt(
     });
 
     let preference = crate::session::decode_preference(job.config.video_decode);
-    let providers = Arc::new(ProviderMedia::new(
-        std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
+    let providers = notes.provider_media(
         &snapshot,
         provider_files(job),
         (size.width, size.height),
         PROVIDER_SOURCE_BYTES,
-    ));
+    );
     let gpu_frames = drawing.gpu_frames();
     let decoders = gpu_frames.map_or_else(
         || Arc::clone(&media.video_decoders),
@@ -645,7 +647,7 @@ fn attempt(
             .expect("lock")
             .insert(output.clone(), renderer.diagnostics().graph_passes);
     }
-    let decode_diagnostics = layer_diagnostics(sources.dropped_layers());
+    notes.drew(sources.dropped_layers(), &texts);
     let decoder_handovers = sources.handovers();
     let decoders = decoders_json(&sources.decoders());
     drop(sources);
@@ -659,7 +661,7 @@ fn attempt(
     partial
         .finish(&job.cancel)
         .map_err(|error| encode(crate::export_audio::already_in_place(error, &published)))?;
-    let report = json!({
+    let mut report = json!({
         "container": container.as_str(),
         "videoCodec": video_codec.as_str(),
         "videoEncoder": video_encoder_name,
@@ -678,7 +680,6 @@ fn attempt(
         "surfaceFallbacks": surface_fallbacks,
         "framesRenderedInPlace": in_place,
         "framesOverlapped": drawn.frames_overlapped,
-        "decodeDiagnostics": decode_diagnostics,
         "decoderHandovers": decoder_handovers,
         "decoders": decoders,
         "frames": pictures.encoded,
@@ -688,6 +689,7 @@ fn attempt(
         "loudness": loudness_outcome.as_ref().map(alpha2_host_media::LoudnessOutcome::to_json),
         "stems": stems,
     });
+    notes.write_into(&mut report);
     Ok(ExportOutcome {
         output_path: request.output_path.clone(),
         report_json: report.to_string(),
@@ -826,23 +828,6 @@ impl ExportHost for Pictures<'_> {
     fn waiting(&mut self) {
         self.tell();
     }
-}
-
-/// The desktop export report's `layerDropped` entries for `dropped`.
-fn layer_diagnostics(
-    dropped: &BTreeMap<SourceId, alpha2_host_media::video_stream::DroppedLayer>,
-) -> serde_json::Value {
-    dropped
-        .iter()
-        .map(|(source, dropped)| {
-            json!({
-                "type": "layerDropped",
-                "code": dropped.code,
-                "source": source.as_str(),
-                "reason": dropped.reason,
-            })
-        })
-        .collect()
 }
 
 fn decoders_json(decoders: &BTreeMap<SourceId, Vec<DecoderReport>>) -> serde_json::Value {
@@ -1096,8 +1081,9 @@ pub(crate) fn audio_windows(
     assets: &HashMap<String, PathBuf>,
     decoders: Arc<dyn AudioBackends>,
     (project_rate, ceiling): (u32, u64),
+    report: Option<Arc<DecodeReport>>,
 ) -> Result<WindowedAudioSources<AudioStream>, Alpha2Error> {
-    let open = audio_opener(project, assets, decoders, project_rate)?;
+    let open = audio_opener(project, assets, decoders, project_rate, report)?;
     let bytes = alpha2_os::memory_capacity()
         .headroom()
         .map_or(ceiling, |free| (free / 4).min(ceiling));
@@ -1109,6 +1095,7 @@ pub(crate) fn audio_opener(
     assets: &HashMap<String, PathBuf>,
     decoders: Arc<dyn AudioBackends>,
     project_rate: u32,
+    report: Option<Arc<DecodeReport>>,
 ) -> Result<OpenAudio<AudioStream>, Alpha2Error> {
     let mut paths = HashMap::new();
     for source in project
@@ -1128,14 +1115,19 @@ pub(crate) fn audio_opener(
         let path = paths.get(source).ok_or_else(|| {
             AudioWindowError::MissingInput(format!("audio source {source} has no asset path"))
         })?;
-        AudioStream::open_file(
+        let mut audio = AudioStream::open_file(
             path,
             Arc::clone(&decoders),
             project_rate,
             stream,
             DecodePolicy::default(),
         )
-        .map_err(AudioWindowError::Decode)
+        .map_err(AudioWindowError::Decode)?;
+        if let Some(report) = &report {
+            let (report, source) = (Arc::clone(report), source.clone());
+            audio.set_decode_reporter(move |diagnostic| report.record(&source, &diagnostic));
+        }
+        Ok(audio)
     }))
 }
 
@@ -2030,8 +2022,13 @@ mod tests {
             reason: "alpha in an HEVC auxiliary layer is not decoded".into(),
         };
         let source = SourceId::new("overlay").expect("id");
+        let mut notes = DrawNotes::default();
+        notes.drew(
+            &std::collections::BTreeMap::from([(source, dropped)]),
+            &TextTextures::new(),
+        );
         assert_eq!(
-            layer_diagnostics(&std::collections::BTreeMap::from([(source, dropped)])),
+            serde_json::Value::Array(notes.decode.entries()),
             json!([{
                 "type": "layerDropped",
                 "code": "alpha-dropped",
