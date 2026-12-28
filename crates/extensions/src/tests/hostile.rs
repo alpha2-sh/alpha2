@@ -208,6 +208,7 @@ fn pdf_seeds() -> Seeds {
         ("pages-doubling.pdf", pdf_doubling_pages(60)),
         ("glyphs-filled.pdf", pdf_embedded_glyphs(0, 100)),
         ("glyphs-stroked.pdf", pdf_embedded_glyphs(1, 100_000)),
+        ("nested-tiles.pdf", pdf_nested_tiles(250)),
         ("jbig2-references.pdf", pdf_jbig2_references(100_000)),
         (
             "jpx-palette.pdf",
@@ -916,6 +917,28 @@ pub(crate) fn pdf_named_forms(
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_nested_flate_forms(levels: usize, invocations: usize) -> Vec<u8> {
     pdf_forms(invocations, levels, &vec![b' '; 1 << 20])
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_nested_tiles(levels: usize) -> Vec<u8> {
+    let resources = |object: usize| format!("<< /Pattern << /P {object} 0 R >> >>");
+    let paint = b"/Pattern cs /P scn 0 0 1 1 re f";
+    let tile = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /XStep 60 /YStep 30 \
+                /BBox [0 0 60 30]";
+    let tiles: Vec<Vec<u8>> = (1..=levels)
+        .map(|level| {
+            let content = if level < levels {
+                &paint[..]
+            } else {
+                PDF_RECTANGLE
+            };
+            pdf_stream(
+                &format!("{tile} /Resources {}", resources(level + 5)),
+                content,
+            )
+        })
+        .collect();
+    pdf_one_page(&resources(5), paint, &tiles)
 }
 
 /// A page whose form invokes itself.

@@ -36,7 +36,7 @@ const MAX_CONTENT_BYTES: u64 = MAX_SVG_DOCUMENT_BYTES as u64;
 const MAX_DRAWS: u64 = MAX_SVG_DOCUMENT_BYTES as u64 / 128;
 
 /// Deepest chain of forms, patterns, and glyph procedures counted; hayro stops at 50.
-const MAX_INVOCATION_DEPTH: usize = 256;
+const MAX_INVOCATION_DEPTH: usize = 64;
 
 /// Most objects, direct or not, the walk from one page visits.
 const MAX_VISITS: usize = 1 << 21;
