@@ -368,6 +368,59 @@ fn plugins_the_policy_or_the_pins_refuse_end_with_their_codes() {
     assert_eq!(serving.finish(), Some(0));
 }
 
+#[test]
+fn params_the_schema_forbids_are_refused_before_an_artifact_is_fetched() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-params");
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[("ALPHA2_TEST_SERVE_ARGS", "--plugin-root any")],
+    );
+    let input = json!({ "from": "source", "source_id": "v",
+                        "range": { "start": 0, "end": 40_000 }, "size": 96 });
+    for (name, kind, operation, file) in [
+        ("scripted", "extractor", "extract", "scripted"),
+        ("matte-box", "processor", "processPlugin", "matte_box"),
+    ] {
+        let root = dir.join(name);
+        let (manifest, sha256) = plugin_dir_with_kind(&root, name, kind, true, false);
+        std::fs::remove_file(root.join(format!("alpha2_plugin_fixture_{file}.wasm")))
+            .expect("artifact");
+        for (params, code, message) in [
+            (
+                json!({ "raport": "b" }),
+                "INVALID_INPUT",
+                "invalid params: params.raport is not allowed",
+            ),
+            (json!({}), "PLUGIN_FETCH_FAILED", ""),
+        ] {
+            let mut request = json!({
+                "protocolVersion": 2, "requestId": "r", "operation": operation,
+                "project": project(), "assets": { "v": corpus(VIDEO) },
+                "plugin": { "manifest": manifest, "sha256": sha256 },
+            });
+            if operation == "extract" {
+                request["request"] = json!({ "extractor": "alpha2.test.scripted", "version": 1,
+                    "params": params, "input": input, "outputs": { "words": "w" } });
+            } else {
+                request["input"] = input.clone();
+                request["params"] = params;
+                request["outputs"] = json!({ "matte": dir.join("out.mp4") });
+            }
+            serving.write(&request.to_string());
+            let error = &answer(&serving, "r")["error"];
+            assert_eq!(error["code"], code, "{name}: {error}");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(message)),
+                "{name}: {error}"
+            );
+        }
+    }
+    assert_eq!(serving.finish(), Some(0));
+}
+
 /// The SHA-256 of the artifact of `kind` in the manifest at `path`.
 fn artifact_sha(path: &Path, kind: &str) -> Value {
     let manifest: Value =

@@ -29,7 +29,7 @@ fn key(text: &str) -> String {
 pub fn join(earlier: &[Word], later: &[Word], overlap: (i64, i64)) -> (usize, usize) {
     let (from, to) = overlap;
     let middle = from + (to - from) / 2;
-    let mut best: Option<(i64, usize, usize)> = None;
+    let mut best: Option<((i64, i64), usize, usize)> = None;
     for (i, word) in earlier.iter().enumerate() {
         let at = word.middle();
         if at < from || at >= to - EDGE_SAMPLES {
@@ -44,22 +44,23 @@ pub fn join(earlier: &[Word], later: &[Word], overlap: (i64, i64)) -> (usize, us
             if other_at < from + EDGE_SAMPLES || other_at >= to {
                 continue;
             }
-            if (other_at - at).abs() > SAME_WORD_SAMPLES || key(&other.text) != wanted {
+            let apart = (other_at - at).abs();
+            if apart > SAME_WORD_SAMPLES || key(&other.text) != wanted {
                 continue;
             }
-            let distance = (at - middle).abs();
+            let distance = ((at - middle).abs(), apart);
             if best.is_none_or(|(known, ..)| distance < known) {
                 best = Some((distance, i, j));
             }
         }
     }
-    match best {
-        Some((_, i, j)) => (i + 1, j + 1),
-        None => (
-            earlier.partition_point(|word| word.middle() < middle),
-            later.partition_point(|word| word.middle() < middle),
-        ),
+    if let Some((_, i, j)) = best {
+        return (i + 1, j + 1);
     }
+    let keep = earlier.partition_point(|word| word.start < middle);
+    let kept_until = earlier[..keep].last().map_or(i64::MIN, |word| word.end);
+    let first = later.partition_point(|word| word.end <= middle || word.middle() < kept_until);
+    (keep, first)
 }
 
 #[cfg(test)]
@@ -173,5 +174,72 @@ mod tests {
         let earlier = words(&[("-", 27.0)]);
         let later = words(&[("-", 27.0)]);
         assert_eq!(join(&earlier, &later, (25 * SECOND, 30 * SECOND)), (1, 1));
+    }
+
+    fn spans(list: &[(&str, f64, f64)]) -> Vec<Word> {
+        list.iter()
+            .map(|&(text, from, to)| {
+                #[expect(clippy::cast_possible_truncation, reason = "times of a few seconds")]
+                let at = |seconds: f64| (seconds * 16_000.0) as i64;
+                Word {
+                    start: at(from),
+                    end: at(to),
+                    text: text.to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_unspaced_sentence_across_the_overlap_is_written_once() {
+        let earlier = spans(&[("kyou wa tenki ga", 24.0, 30.0)]);
+        let later = spans(&[("wa tenki ga ii node eki made", 25.0, 32.0)]);
+        let text = joined(&earlier, &later, (25 * SECOND, 30 * SECOND)).join("");
+        assert_eq!(text.matches("tenki").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn an_unspaced_sentence_heard_a_little_differently_is_not_lost() {
+        let earlier = spans(&[("eki made arukimashou", 25.4, 29.7)]);
+        let later = spans(&[("eki made arukimasho", 25.4, 29.5)]);
+        let text = joined(&earlier, &later, (25 * SECOND, 30 * SECOND)).join("");
+        assert_eq!(text.matches("eki").count(), 1, "{text:?}");
+    }
+
+    #[test]
+    fn spaced_words_at_the_same_times_are_written_once() {
+        let earlier = words(&[("kyou", 24.5), ("wa", 25.6), ("tenki", 27.0), ("ga", 28.8)]);
+        let later = words(&[("wa", 25.6), ("tenki", 27.0), ("ga", 28.8), ("ii", 30.5)]);
+        assert_eq!(
+            joined(&earlier, &later, (25 * SECOND, 30 * SECOND)),
+            ["kyou", "wa", "tenki", "ga", "ii"]
+        );
+    }
+
+    #[test]
+    fn the_later_word_nearest_in_time_joins() {
+        let earlier = words(&[("very", 27.4), ("good", 27.7)]);
+        let later = words(&[("very", 27.1), ("very", 27.4), ("nice", 27.7)]);
+        assert_eq!(join(&earlier, &later, (25 * SECOND, 30 * SECOND)), (1, 2));
+    }
+
+    #[test]
+    fn a_word_across_the_middle_is_kept_once() {
+        let earlier = spans(&[("before", 26.0, 26.4), ("wether", 27.25, 27.65)]);
+        let later = spans(&[("whether", 27.35, 27.75), ("after", 28.5, 28.9)]);
+        assert_eq!(
+            joined(&earlier, &later, (25 * SECOND, 30 * SECOND)),
+            ["before", "wether", "after"]
+        );
+    }
+
+    #[test]
+    fn a_word_only_the_later_window_heard_across_the_middle_is_kept() {
+        let earlier = spans(&[("before", 26.0, 26.4)]);
+        let later = spans(&[("whether", 27.2, 27.6), ("after", 28.5, 28.9)]);
+        assert_eq!(
+            joined(&earlier, &later, (25 * SECOND, 30 * SECOND)),
+            ["before", "whether", "after"]
+        );
     }
 }

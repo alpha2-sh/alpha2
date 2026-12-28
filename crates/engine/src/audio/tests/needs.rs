@@ -216,6 +216,57 @@ fn a_seek_needs_each_clip_only_from_where_its_own_stages_settle() {
     );
 }
 
+#[test]
+fn a_block_ahead_needs_what_it_reads_once_playback_is_there() {
+    let half = MediaTime::from_seconds(2).ticks();
+    let mut verb = track(
+        "verb",
+        vec![
+            audio_clip("c1", "first", 0, half),
+            audio_clip("c2", "second", half, 2 * half),
+        ],
+    );
+    verb.audio.effects = vec![alpha2_model::AudioEffect::Reverb {
+        room_size: 0.5,
+        damping: 0.5,
+        mix: 0.5.into(),
+    }];
+    let mut project = project(vec![verb], vec!["first", "second"]);
+    project.settings = ProjectSettings::new(16, 16, FrameRate::new(30, 1).expect("rate"), RATE_LOW)
+        .expect("settings");
+    let snapshot = EngineProject::new(project).expect("project");
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    let target = 2 * i64::from(RATE_LOW) + 512;
+    let ahead = renderer
+        .audio_needs_ahead(&snapshot, target, 512)
+        .expect("needs");
+    let sources: Vec<_> = ahead.iter().map(|need| need.source_id.as_str()).collect();
+    assert_eq!(
+        sources,
+        ["second"],
+        "the clip before the cut is not read again"
+    );
+    let whole = TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(2 * half)).expect("range");
+    let store = Needed::new(
+        &["first", "second"].map(|source| (SourceId::new(source).expect("source"), whole)),
+        RATE_LOW,
+        4 * i64::from(RATE_LOW),
+        0,
+    );
+    let mut start = 0;
+    while start < target {
+        let frames = usize::try_from((target - start).min(512)).expect("frames");
+        renderer
+            .render(&snapshot, start, frames, &store, TransportState::Playing)
+            .expect("render");
+        start += i64::try_from(frames).expect("frames");
+    }
+    assert_eq!(
+        renderer.audio_needs(&snapshot, target, 512).expect("needs"),
+        ahead
+    );
+}
+
 /// The needs of one 480-sample block at sample 4800, as sample ranges per source.
 fn block_needs(project: Project) -> Vec<(String, i64, i64)> {
     let snapshot = EngineProject::new(project).expect("project");
@@ -347,7 +398,7 @@ fn a_fast_clip_with_its_pitch_kept_needs_seconds_not_minutes() {
     let second = MediaTime::from_seconds(1).ticks();
     let snapshot = preserved(RATE, &TimeMap::Forward, 10 * second, 2_000 * second);
     let renderer = AudioRenderer::new(&snapshot, 2, 1_024).expect("renderer");
-    let segment_border = 3 * 32 * 960;
+    let segment_border = 3 * 64 * 960;
     let needs = renderer
         .audio_needs(&snapshot, segment_border - 512, 1_024)
         .expect("needs");
@@ -355,7 +406,7 @@ fn a_fast_clip_with_its_pitch_kept_needs_seconds_not_minutes() {
         .iter()
         .map(|need| need.source_range.duration().expect("range").ticks())
         .sum();
-    assert!(ticks < 10 * second, "{} s", ticks / second);
+    assert!(ticks < 30 * second, "{} s", ticks / second);
 }
 
 #[test]

@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use alpha2_engine::{
-    EngineProject, FramesWithText, PlaybackClock, PlaybackPolicy, Player as FramePlayer,
+    EngineProject, FramesWithText, Heard, PlaybackClock, PlaybackPolicy, Player as FramePlayer,
     QualityProfile, StalePresentations, TextTextures,
 };
 use alpha2_host_media::audio_stream::AudioBackends;
@@ -944,7 +944,6 @@ impl Given {
 }
 
 struct Showing {
-    project: Project,
     snapshot: Arc<EngineProject>,
     request: Arc<PlayerRequest>,
     fonts: Arc<[LoadedFont]>,
@@ -958,6 +957,10 @@ struct Showing {
 }
 
 impl Showing {
+    fn project(&self) -> &Project {
+        self.snapshot.project()
+    }
+
     fn given(&self) -> Given {
         Given {
             snapshot: Arc::clone(&self.snapshot),
@@ -988,33 +991,30 @@ impl Showing {
         let effects = EffectSet::parse(request.effects_json.as_deref())?;
         let project = Project::from_json(&request.project_json)
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-        let snapshot = EngineProject::new(project.clone())
-            .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+        let snapshot =
+            EngineProject::new(project).map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         if let Some(scale) = request.preview_scale {
             check_scale(scale)?;
         }
         preview_quality(&request, None)
             .validate()
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-        let rate = project.settings.frame_rate;
+        let rate = snapshot.project().settings.frame_rate;
         let range = snapshot.timeline_range();
         let (decoder_peak, kept_peak, reads) = range.map_or_else(
             || (1, 0, CursorReads::default()),
             |range| {
-                let reads = alpha2_eval::ActiveIndex::build(&project)
-                    .map(|index| index.source_reads(range, |_| true))
-                    .unwrap_or_default();
+                let reads = snapshot.index().source_reads(range, |_| true);
                 let alpha2_host_pipeline::cursor::VisualDecodeReads {
                     decoder_peak,
                     kept_peak,
                     ..
-                } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+                } = alpha2_host_pipeline::cursor::visual_decode_reads(&snapshot, range);
                 (decoder_peak, kept_peak, CursorReads::new(reads))
             },
         );
         Ok(Self {
             end: range.map_or(MediaTime::ZERO, alpha2_time::TimeRange::end),
-            project,
             snapshot: Arc::new(snapshot),
             request: Arc::new(request),
             fonts: fonts.into(),
@@ -1038,7 +1038,10 @@ impl Showing {
             std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
             &self.snapshot,
             files,
-            (self.project.settings.width, self.project.settings.height),
+            (
+                self.project().settings.width,
+                self.project().settings.height,
+            ),
             PREVIEW_PROVIDER_BYTES,
         );
         providers.share_budget(self.kept_peak);
@@ -1571,7 +1574,7 @@ impl Run {
         MediaTime::from_ticks(self.from.ticks().saturating_add(advanced.floor() as i64))
     }
 
-    fn turn(&mut self, now_ms: f64, heard: Option<i64>, content_end: MediaTime) -> Turn {
+    fn turn(&mut self, now_ms: f64, heard: Heard, content_end: MediaTime) -> Turn {
         let step = self.clock.step(now_ms, heard, true);
         let (start, end) = self.options.range(content_end, self.frame_rate);
         let (first, last) = (
@@ -1646,7 +1649,7 @@ impl State {
             providers,
             texts: text_textures(&showing.fonts, shared),
             position: MediaTime::ZERO,
-            rate: showing.project.settings.sample_rate,
+            rate: showing.project().settings.sample_rate,
             showing,
             run: None,
             played_frame: None,
@@ -2006,7 +2009,10 @@ impl State {
             .audio
             .as_ref()
             .filter(|_| audible)
-            .map(|audio| self.ticks_at(audio.heard_run_sample()));
+            .map_or(Heard::None, |audio| Heard::At {
+                tick: self.ticks_at(audio.heard_run_sample()),
+                waiting: !audio.buffered(),
+            });
         let end = self.showing.end;
         let run = self.run.as_mut()?;
         let now = run.now_ms();
@@ -2393,7 +2399,7 @@ impl State {
         let snapshot = &showing.snapshot;
         let size = self
             .quality
-            .render_size(&showing.project.settings)
+            .render_size(&showing.project().settings)
             .map_err(|error| error.to_string())?;
         #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
         {
@@ -2402,7 +2408,7 @@ impl State {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some((size.width, size.height));
         }
-        let color = alpha2_engine::color_policy(&showing.project.settings.color);
+        let color = alpha2_engine::color_policy(&showing.project().settings.color);
         let needs = snapshot
             .frame_needs(time)
             .map_err(|error| error.to_string())?;
@@ -2504,7 +2510,7 @@ impl State {
         let (before, after) = (self.showing.given(), next.given());
         let mut stale = stale_sources(&before, &after);
         let all_frames = matches!(
-            alpha2_engine::stale_presentations(&self.showing.project, &next.project),
+            alpha2_engine::stale_presentations(self.showing.project(), next.project()),
             StalePresentations::All
         );
         if providers_changed(&before, &after, &stale) {
@@ -2545,7 +2551,7 @@ impl State {
         } else {
             self.position
         };
-        let rate = next.project.settings.sample_rate;
+        let rate = next.project().settings.sample_rate;
         let previous_rate = self.showing.frame_rate;
         let previous_end = self.showing.end;
         let gains_audio = self.audio.is_none()
@@ -2561,7 +2567,7 @@ impl State {
         }
         if rate == self.rate {
             let had_audio = self.audio.is_some();
-            if !audible(&self.showing.project) {
+            if !audible(self.showing.project()) {
                 self.audio = None;
             } else if let Err(error) = self.replace_audio(session, &stale) {
                 self.goes_silent(error, shared);
@@ -2606,7 +2612,7 @@ impl State {
         let time = now.min(self.showing.end).max(MediaTime::ZERO);
         let in_range = now.clamp(range.0, last_frame(rate, range.1));
         let range_moved = options.looping && options.range(previous_end, previous_rate) != range;
-        let opens_audio = gains_audio && options.audible() && audible(&self.showing.project);
+        let opens_audio = gains_audio && options.audible() && audible(self.showing.project());
         if range_moved || opens_audio {
             let target = if range_moved { in_range } else { time };
             self.start_playing(target, options, session, shared);
@@ -2644,14 +2650,14 @@ impl State {
             return Ok(());
         };
         let open = crate::export::audio_opener(
-            &self.showing.project,
+            self.showing.project(),
             &asset_paths(&self.showing.request),
             Arc::clone(decoders),
             self.rate,
         )
         .map_err(|error| error.to_string())?;
         let stale = stale.clone();
-        audio.replace((*self.showing.snapshot).clone(), move |sources| {
+        audio.replace(Arc::clone(&self.showing.snapshot), move |sources| {
             sources.rebind(Arc::clone(&open), |source| !stale.contains(source));
         });
         Ok(())
@@ -2674,7 +2680,7 @@ fn sound_changed(previous: &Showing, next: &Showing, stale: &HashSet<SourceId>) 
 
 fn sound_inputs(showing: &Showing) -> BTreeSet<(SourceId, Option<&String>)> {
     showing
-        .project
+        .project()
         .used_sources()
         .into_iter()
         .filter(|source| source.is_audible())
@@ -2741,7 +2747,7 @@ fn opener(session: &Session, showing: &Showing, frames: Option<&GpuFrames>) -> S
         .map(|frames| Arc::clone(&frames.decoders))
         .or_else(|| session.video.clone());
     Arc::new(crate::export::source_opener(
-        &showing.project,
+        showing.project(),
         assets,
         video,
         session.preference,
@@ -2764,20 +2770,26 @@ fn open_audio(
     let Some(decoders) = session.audio.as_ref() else {
         return Ok(None);
     };
-    if !audible(&showing.project) {
+    if !audible(showing.project()) {
         return Ok(None);
     }
     let assets = asset_paths(&showing.request);
     let sources = crate::export::audio_windows(
-        &showing.project,
+        showing.project(),
         &assets,
         Arc::clone(decoders),
-        (showing.project.settings.sample_rate, PREVIEW_AUDIO_BYTES),
+        (showing.project().settings.sample_rate, PREVIEW_AUDIO_BYTES),
     )
     .map_err(|error| error.to_string())?;
-    PreviewAudio::start((*showing.snapshot).clone(), sources, sample, looped, levels)
-        .map(Some)
-        .map_err(|error| error.to_string())
+    PreviewAudio::start(
+        Arc::clone(&showing.snapshot),
+        sources,
+        sample,
+        looped,
+        levels,
+    )
+    .map(Some)
+    .map_err(|error| error.to_string())
 }
 
 fn register_resources(
@@ -2788,7 +2800,7 @@ fn register_resources(
 ) {
     let effect_assets = effect_asset_paths(&showing.request);
     let wanted = showing
-        .project
+        .project()
         .effect_resources
         .iter()
         .map(|resource| {
@@ -2804,7 +2816,7 @@ fn register_resources(
         kept
     });
     let unregistered = showing
-        .project
+        .project()
         .effect_resources
         .iter()
         .filter(|resource| !registered.contains_key(resource.id.as_str()))
@@ -3672,7 +3684,7 @@ mod tests {
         };
         let content_end = MediaTime::from_ticks(600_000);
         let mut run = Run::new(MediaTime::from_ticks(2_000_000), options, frame_rate);
-        let time = match run.turn(0.0, None, content_end) {
+        let time = match run.turn(0.0, Heard::None, content_end) {
             Turn::Show(time) | Turn::End(time) | Turn::Wrap(time) => time,
         };
         assert!(time >= MediaTime::ZERO && time < content_end, "{time:?}");
@@ -3706,7 +3718,7 @@ mod tests {
         let content_end = MediaTime::from_ticks(600_000);
         let (start, _) = options.range(content_end, frame_rate);
         let mut run = Run::new(start, options, frame_rate);
-        assert_ne!(run.turn(0.0, None, content_end), Turn::Wrap(start));
+        assert_ne!(run.turn(0.0, Heard::None, content_end), Turn::Wrap(start));
     }
 
     fn frames_asked(rate: f64, from: i64, range: (i64, i64)) -> (Vec<i64>, Turn) {
@@ -3720,7 +3732,11 @@ mod tests {
         let mut run = Run::new(MediaTime::from_ticks(from), options, frame_rate);
         let mut asked = Vec::<i64>::new();
         for ms in 0..100_000 {
-            match run.turn(f64::from(ms), None, MediaTime::from_ticks(range.1 * 2)) {
+            match run.turn(
+                f64::from(ms),
+                Heard::None,
+                MediaTime::from_ticks(range.1 * 2),
+            ) {
                 Turn::Show(time) => {
                     if asked.last() != Some(&time.ticks()) {
                         asked.push(time.ticks());
@@ -3764,7 +3780,7 @@ mod tests {
             FrameRate::new(30, 1).expect("rate"),
         );
         assert_eq!(
-            run.turn(200.0, None, MediaTime::from_ticks(60 * frame)),
+            run.turn(200.0, Heard::None, MediaTime::from_ticks(60 * frame)),
             Turn::Wrap(MediaTime::from_ticks(3 * frame))
         );
         let mut gapless = Run::new(
@@ -3774,11 +3790,11 @@ mod tests {
         );
         gapless.gapless = true;
         assert_eq!(
-            gapless.turn(200.0, None, MediaTime::from_ticks(60 * frame)),
+            gapless.turn(200.0, Heard::None, MediaTime::from_ticks(60 * frame)),
             Turn::Show(MediaTime::from_ticks(3 * frame))
         );
         assert_eq!(
-            gapless.turn(250.0, None, MediaTime::from_ticks(60 * frame)),
+            gapless.turn(250.0, Heard::None, MediaTime::from_ticks(60 * frame)),
             Turn::Show(MediaTime::from_ticks(4 * frame))
         );
         let mut backwards = Run::new(
@@ -3790,9 +3806,37 @@ mod tests {
             FrameRate::new(30, 1).expect("rate"),
         );
         assert_eq!(
-            backwards.turn(40.0, None, MediaTime::from_ticks(60 * frame)),
+            backwards.turn(40.0, Heard::None, MediaTime::from_ticks(60 * frame)),
             Turn::Wrap(MediaTime::from_ticks(5 * frame))
         );
+    }
+
+    #[test]
+    fn a_mix_that_falls_behind_holds_the_picture() {
+        let options = PlayOptions {
+            start_ticks: None,
+            end_ticks: None,
+            looping: false,
+            rate: 1.0,
+        };
+        let shown_after = |waiting| {
+            let rate = FrameRate::new(30, 1).expect("rate");
+            let mut run = Run::new(MediaTime::ZERO, options, rate);
+            let mut shown = Turn::Show(MediaTime::ZERO);
+            for ms in (0..2_000_u32).step_by(10) {
+                let heard = Heard::At {
+                    tick: i64::from(ms.min(500)) * 120,
+                    waiting: waiting && ms > 500,
+                };
+                shown = run.turn(f64::from(ms), heard, MediaTime::from_ticks(1_200_000));
+            }
+            let Turn::Show(time) = shown else {
+                panic!("playing ended: {shown:?}");
+            };
+            time.ticks()
+        };
+        assert!((60_000..=72_000).contains(&shown_after(true)));
+        assert!(shown_after(false) > 180_000);
     }
 
     fn state_at_rate(numerator: u32) -> (State, Arc<Shared>) {

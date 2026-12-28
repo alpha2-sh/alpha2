@@ -1,4 +1,5 @@
-use crate::{ProcessCtx, Processor, StateBlob, StateError};
+use crate::processor::settling_samples;
+use crate::{ProcessCtx, Processor, SettlingHorizon, StateBlob, StateError};
 
 /// Linked-channel peak limiter with instantaneous attack and exponential release.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -67,8 +68,8 @@ impl Processor for PeakLimiter {
         self.envelope = 0.0;
     }
 
-    fn history_samples(&self) -> u32 {
-        crate::processor::settling_samples(f64::from(self.release_coefficient))
+    fn history_samples(&self, horizon: SettlingHorizon) -> u32 {
+        settling_samples(f64::from(self.release_coefficient), horizon)
     }
 
     fn save_state(&self) -> StateBlob {

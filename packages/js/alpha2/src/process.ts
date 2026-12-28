@@ -21,11 +21,12 @@ import {
   type Processor,
   type ProcessProgress,
   type ProcessRun,
-  schemaProblem,
 } from "./extractor.js";
 import {
   type MadeByPlugin,
+  type MediaFingerprint,
   type Project,
+  type SourceMadeBy,
   TICKS_PER_SECOND,
 } from "./generated/project-schema.js";
 import { PluginError } from "./plugin-manifest.js";
@@ -38,7 +39,7 @@ import {
   packLuma8ToI420,
 } from "./process-media.js";
 import { Sha256 } from "./sha256.js";
-import { beginStep, endingAborted, step } from "./run-steps.js";
+import { beginStep, endingAborted, isLoadedPlugin, step } from "./run-steps.js";
 import type { SourceAudio } from "./source-audio.js";
 import type { SourceFrames } from "./source-frames.js";
 
@@ -184,6 +185,30 @@ export interface BrowserProcessMadeBy {
   readonly params: Readonly<Record<string, unknown>>;
   readonly input: ProcessRun["input"];
   readonly plugin?: MadeByPlugin;
+}
+
+/**
+ * `madeBy` as the project records it on the source made from output `output`: a media source's
+ * `made_by`. `inputFingerprint` is the fingerprint of the source that was read, when one was.
+ */
+export function sourceMadeBy(
+  madeBy: BrowserProcessMadeBy,
+  output: string,
+  inputFingerprint?: MediaFingerprint | null,
+): SourceMadeBy {
+  const { from, source_id, range } = madeBy.input;
+  return {
+    processor: madeBy.processor,
+    version: madeBy.version,
+    output,
+    params: madeBy.params,
+    ...(from === "source" && source_id !== undefined ? { source_id } : {}),
+    range: { start: range.start, end: range.end },
+    ...(inputFingerprint == null
+      ? {}
+      : { input_fingerprint: inputFingerprint }),
+    ...(madeBy.plugin === undefined ? {} : { plugin: madeBy.plugin }),
+  };
 }
 
 /** What {@link runProcessor} runs over. */
@@ -540,12 +565,6 @@ export class MatteVideoWriter {
   }
 }
 
-function isLoadedPlugin(
-  target: Processor | LoadedPlugin,
-): target is LoadedPlugin {
-  return "processor" in target && typeof target.processor === "function";
-}
-
 function requireSafeInt(value: number, what: string): bigint {
   if (!Number.isSafeInteger(value))
     throw new PluginError("INVALID_EMIT", `${what} must be an integer`);
@@ -581,9 +600,7 @@ async function processing(
   target: Processor | LoadedPlugin,
 ): Promise<ProcessResult> {
   const started = performance.now();
-  const processor = isLoadedPlugin(target)
-    ? target.processor(request.request.params)
-    : target;
+  const processor = isLoadedPlugin(target) ? target.processor() : target;
   const descriptor = processor.describe();
   if (
     descriptor.outputs.length === 0 ||
@@ -596,9 +613,6 @@ async function processing(
       `plugin ${descriptor.id} is an extractor and cannot run with runProcessor`,
     );
   const params = request.request.params ?? {};
-  const problem = schemaProblem(descriptor.params_schema, params);
-  if (problem !== undefined)
-    throw coded("INVALID_INPUT", `invalid params: ${problem}`);
   const wantedNames =
     request.request.outputs ?? descriptor.outputs.map((output) => output.name);
   if (wantedNames.length === 0)

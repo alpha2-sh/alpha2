@@ -593,7 +593,7 @@ fn attempt(
         kept_peak,
         reads,
         ..
-    } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+    } = alpha2_host_pipeline::cursor::visual_decode_reads(&snapshot, range);
     providers.share_budget(kept_peak);
     let mut sources = StreamSources::new(source_opener(
         &project,

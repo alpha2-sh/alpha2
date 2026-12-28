@@ -1,3 +1,4 @@
+import { notify } from "../core/notify.js";
 import {
   classifyBrowserFailure,
   failureOf,
@@ -104,7 +105,7 @@ export class ExportJob {
     const signal = this.#controller.signal;
     const progress = (value: ExportProgress) => {
       this.#progress = Object.freeze(value);
-      for (const listener of this.#listeners) listener(this.#progress);
+      notify(this.#listeners, this.#progress);
     };
     const cancelledBy = (cause: unknown) =>
       signal.aborted &&
@@ -309,8 +310,8 @@ export class ExportJob {
     return [...this.#attempts];
   }
   /**
-   * Calls `listener` with the current progress now and on every change. Returns the unsubscribe
-   * function.
+   * Calls `listener` with the current progress now and on every change. What it throws on a change
+   * becomes an uncaught error and does not touch the export. Returns the unsubscribe function.
    */
   subscribe(listener: (value: ExportProgress) => void): () => void {
     this.#listeners.add(listener);
@@ -324,13 +325,13 @@ export class ExportJob {
    */
   async cancel(): Promise<void> {
     if (!this.#settled) {
+      this.#controller.abort();
       this.#progress = {
         phase: "cancelling",
         fraction: this.#progress.fraction,
         attempt: this.#current,
       };
-      for (const listener of this.#listeners) listener(this.#progress);
-      this.#controller.abort();
+      notify(this.#listeners, this.#progress);
     }
     await this.result.catch((error: unknown) => {
       if (error instanceof EditorError && error.code === "cancel_failed")
@@ -387,10 +388,11 @@ function phaseOf(progress: ExportProgress): ExportFailure["phase"] {
 }
 
 /**
- * One extraction running on the page. It stops when `signal` aborts, on {@link cancel}, or when
- * the bridge is disposed; a stopped run rejects with `EditorError` `cancelled`.
+ * One plugin run, or the run of a client's own extractor or processor. It stops when `signal`
+ * aborts, on {@link cancel}, or when the bridge is disposed; a stopped run rejects with
+ * `EditorError` `cancelled`.
  */
-export class ExtractionJob<T> {
+export class PluginRunJob<T> {
   /** What `run` resolves to. */
   readonly result: Promise<T>;
   #controller = new AbortController();
@@ -403,6 +405,7 @@ export class ExtractionJob<T> {
   constructor(
     run: (signal: AbortSignal) => Promise<T>,
     signal: AbortSignal | undefined,
+    operation: "extract" | "process",
     release: () => void,
   ) {
     const own = this.#controller.signal;
@@ -415,8 +418,10 @@ export class ExtractionJob<T> {
         if (!own.aborted) throw cause;
         throw new EditorError(
           "cancelled",
-          "Extraction cancelled",
-          "extract",
+          operation === "extract"
+            ? "Extraction cancelled"
+            : "Processing cancelled",
+          operation,
           undefined,
           true,
           { cause },

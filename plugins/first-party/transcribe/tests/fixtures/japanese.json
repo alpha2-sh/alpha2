@@ -1,0 +1,8 @@
+{
+  "source": "https://archive.org/download/toshisyun_um_librivox/toshisyun_01_akutagawa_64kb.mp3",
+  "source_sha1": "fa6a9e2070aee774319ac47a707f5ee4e4110ace",
+  "decoded": "ffmpeg -i <source> -ac 1 -ar 16000 -f s16le",
+  "source_start_sample": 440000,
+  "source_end_sample": 612800,
+  "text": "若者は名を杜子春といって、もとは金持ちの息子でしたが、今は財産を使いつくして、その日の暮らしにも困るくらい、憐れな身分になっているのです。"
+}

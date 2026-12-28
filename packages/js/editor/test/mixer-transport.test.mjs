@@ -30,6 +30,7 @@ test("a stop while the first block is still decoding ends Play's start without a
   let supplying = null;
   // The first block waits on a decode the transport's signal aborts, like the real supplier's.
   const supplier = {
+    prepare: async () => {},
     supply: (start, frames, { signal }) =>
       new Promise((_, reject) => {
         supplying = signal;
@@ -78,7 +79,7 @@ test("an output suspended under playback stops the mixer and is reported once", 
     audioChannels: () => 2,
     audioMissingSources: () => "[]",
   };
-  const supplier = { supply: async () => {} };
+  const supplier = { supply: async () => {}, prepare: async () => {} };
   await mixer.attach(engine, { settings: { sample_rate: 48_000 } }, supplier);
   mixer.setLatencyOffset(30);
   await mixer.start(0);
@@ -94,10 +95,52 @@ test("an output suspended under playback stops the mixer and is reported once", 
   await mixer.close();
 });
 
+for (const state of ["suspended", "interrupted"])
+  test(`a start over an output that is ${state} asks it to run and waits for it`, async () => {
+    const mixer = new EngineAudioMixer({}, { enabled: true });
+    const engine = {
+      resetAudio() {},
+      setAudioContinuity() {},
+      renderAudio: (start, frames) => new Float32Array(2 * frames),
+      audioChannels: () => 2,
+      audioMissingSources: () => "[]",
+    };
+    await mixer.attach(
+      engine,
+      { settings: { sample_rate: 48_000 } },
+      { supply: async () => {}, prepare: async () => {} },
+    );
+    await mixer.start(0);
+    assert.notEqual(mixer.tick, null, "playing");
+    mixer.stop();
+    const context = mixer.context;
+    let resumes = 0;
+    context.resume = () => {
+      resumes += 1;
+      return new Promise(() => {});
+    };
+    context.state = state;
+    const started = await Promise.race([
+      mixer.start(0).then(() => "started"),
+      new Promise((resolve) => setTimeout(() => resolve("waits"), 100)),
+    ]);
+    const { tick } = mixer;
+    mixer.stop();
+    assert.deepEqual(
+      { resumes, started, tick },
+      {
+        resumes: 1,
+        started: "waits",
+        tick: null,
+      },
+    );
+  });
+
 test("a source that never arrives plays silent after a few mixes, reported once, and the rest plays", async () => {
   const mixer = new EngineAudioMixer({}, { enabled: true });
   const supplied = [];
   const supplier = {
+    prepare: async () => {},
     supply: async (start, frames, { silentSources = new Set() } = {}) => {
       supplied.push([...silentSources]);
       if (silentSources.has("gone")) silent = true;
@@ -143,6 +186,7 @@ test("a start whose first block fails stops the mixer before it rethrows", async
   const mixer = new EngineAudioMixer({}, { enabled: true });
   let transport = null;
   const supplier = {
+    prepare: async () => {},
     supply: async (start, frames, { signal }) => {
       transport = signal;
       throw new Error("the decoder failed");
@@ -203,7 +247,7 @@ test("each block's levels arrive once it is heard, by where each node was measur
   await mixer.attach(
     engine,
     { settings: { sample_rate: 48_000 } },
-    { supply: async () => {} },
+    { supply: async () => {}, prepare: async () => {} },
   );
   assert.deepEqual(engine.levelsOn, [true]);
   mixer.setLatencyOffset(2000);
@@ -243,7 +287,7 @@ test("levels stop with the listener and with the transport", async () => {
   await mixer.attach(
     engine,
     { settings: { sample_rate: 48_000 } },
-    { supply: async () => {} },
+    { supply: async () => {}, prepare: async () => {} },
   );
   assert.deepEqual(engine.levelsOn, [], "not measured without a listener");
   let heard = 0;
@@ -285,6 +329,7 @@ async function recordedMixer() {
     replaced: [],
     duringSupply: null,
     silent: [],
+    prepare: async () => {},
     async supply(start, frames, { silentSources }) {
       calls.push("supply");
       supplier.silent = [...silentSources];

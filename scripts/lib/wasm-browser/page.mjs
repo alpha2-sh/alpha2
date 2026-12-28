@@ -259,6 +259,18 @@ const presentationControl = async (capture, width, height, kind = "webgpu") => {
     skip("presentation-capture", "the positive control (a " + kind + " canvas cleared without the engine, through the same capture) captured blank", { control: pixel });
   return pixel;
 };
+const presentsWebgpu = () =>
+  presentationControl(async (canvas) => {
+    const context = new OffscreenCanvas(1, 1).getContext("2d");
+    context.drawImage(await createImageBitmap(canvas), 0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data;
+  }, 16, 16).then(
+    () => true,
+    (error) => {
+      if (error instanceof CaseSkip) return false;
+      throw error;
+    },
+  );
 const gpuEngine = async (Registry) => {
   if (!(await navigator.gpu?.requestAdapter())) skip("webgpu", "no WebGPU adapter");
   return Registry.create();

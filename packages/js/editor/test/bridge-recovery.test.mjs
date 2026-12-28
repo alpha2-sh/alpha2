@@ -2,6 +2,7 @@ import {
   FakeCanvas,
   failingWorker,
   resetPageGpuLosses,
+  workingWorker,
 } from "./support/preview-stubs.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -149,6 +150,37 @@ test(
       reported.map((error) => [error.code, error.entityId]),
       [["effect_unavailable", "blur@1"]],
     );
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a GPU lost again under the recovered frame moves that frame to the cpu without an error",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(await bridge.seek(0), true);
+    const engines = globalThis.stubEngine.engines.length;
+    loseUnderNextFrame(latestEngine(), Date.now() - 5000);
+    globalThis.stubEngine.start = async (engine) => {
+      if (engine.options.renderer !== "cpu") loseUnderNextFrame(engine);
+    };
+    try {
+      assert.equal(await bridge.seek(4000), true);
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
+    assert.deepEqual(
+      globalThis.stubEngine.engines
+        .slice(engines)
+        .map((engine) => engine.options.renderer),
+      ["auto", "cpu"],
+    );
+    assert.equal(bridge.previewRecoveries, 2);
+    assert.deepEqual(reported, []);
     await bridge.dispose();
     editor.dispose();
   },
@@ -559,3 +591,67 @@ test(
     editor.dispose();
   },
 );
+
+for (const place of ["main thread", "worker"])
+  for (const [control, throwing] of [
+    ["(control: a listener that does not fail)", false],
+    ["", true],
+  ])
+    test(
+      `preview on the ${place}: leaving during an export lets the preview go when a listener of the job fails at "cancelling" ${control}`,
+      { skip },
+      async (t) => {
+        const { queueMicrotask } = globalThis;
+        t.mock.method(globalThis, "queueMicrotask", (task) =>
+          queueMicrotask(() => {
+            try {
+              task();
+            } catch (error) {
+              if (error.message !== "listener") throw error;
+            }
+          }),
+        );
+        const worker = workingWorker();
+        const { editor, bridge } = await session(
+          place === "worker" ? { workerFactory: () => worker } : {},
+        );
+        addColor(editor);
+        await bridge.bindPreview(new FakeCanvas(64, 36));
+        assert.equal(await bridge.seek(0), true);
+        const preview = latestEngine();
+        let disposals = 0;
+        if (place === "main thread") {
+          const { dispose } = preview;
+          preview.dispose = async function () {
+            disposals += 1;
+            return dispose.call(this);
+          };
+        }
+        await bridge.conform("export_original");
+        globalThis.stubEngine.start = () =>
+          new Promise((resolve) => setTimeout(resolve, 40));
+        let first;
+        try {
+          const exported = bridge.startExport({ output: { kind: "memory" } });
+          exported.subscribe((p) => {
+            if (throwing && p.phase === "cancelling")
+              throw new Error("listener");
+          });
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const outcome = () =>
+            bridge.dispose().then(
+              () => "resolves",
+              (error) => `rejects with "${error.message}"`,
+            );
+          first = await outcome();
+          await bridge.dispose();
+          await exported.result.catch(() => {});
+        } finally {
+          globalThis.stubEngine.start = null;
+        }
+        const gone = place === "worker" ? worker.terminated : disposals === 1;
+        await editor.dispose().catch(() => {});
+        assert.equal(first, "resolves");
+        assert.equal(gone, true);
+      },
+    );

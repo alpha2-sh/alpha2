@@ -7,6 +7,7 @@ use super::descriptor::{
     VideoFormat, plain_text,
 };
 use super::manifest::{PlaceStep, PluginKind, Refusal};
+use super::params::params_problem;
 use super::pixels::{luma8_from_rgba8, luma8_into};
 use crate::AudioTap;
 use alpha2_media::{SourceId, SpeakerLayout};
@@ -268,6 +269,8 @@ pub enum RequestError {
     WrongExtractor,
     /// The descriptor breaks a rule (outputs, block size, size).
     InvalidDescriptor(String),
+    /// The params break the descriptor's `params_schema`.
+    InvalidParams(String),
     /// The request reads an input the descriptor does not, or a source the project lacks or
     /// that cannot feed the input.
     InvalidInput(String),
@@ -290,6 +293,7 @@ impl fmt::Display for RequestError {
                 formatter.write_str("the request names another extractor or version")
             }
             Self::InvalidDescriptor(why) => write!(formatter, "invalid descriptor: {why}"),
+            Self::InvalidParams(why) => write!(formatter, "invalid params: {why}"),
             Self::InvalidInput(why) => write!(formatter, "invalid input: {why}"),
             Self::InvalidRange => {
                 formatter.write_str("the range is empty or negative, or a pass starts outside it")
@@ -518,6 +522,8 @@ impl GpuHints {
 /// What the extractor is told when the run begins.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunContext {
+    /// The request's params, which fit the descriptor's `params_schema`.
+    pub params: serde_json::Map<String, serde_json::Value>,
     /// The interval read.
     pub range: TimeRange,
     /// The passes, in order.
@@ -971,7 +977,10 @@ impl InputStepper {
         Ok((stepper, source))
     }
 
-    pub(crate) fn context(&self) -> RunContext {
+    pub(crate) fn context(
+        &self,
+        params: &serde_json::Map<String, serde_json::Value>,
+    ) -> RunContext {
         let (video, audio, frame_rate) = match &self.input {
             Input::SourceVideo {
                 size, format, grid, ..
@@ -993,6 +1002,7 @@ impl InputStepper {
             } => (None, Some((*rate, *channels, *block)), None),
         };
         RunContext {
+            params: params.clone(),
             range: self.range,
             passes: self.passes.clone(),
             from: self.from,
@@ -1549,6 +1559,9 @@ impl ExtractSession {
         if request.extractor != descriptor.id || request.version != descriptor.version {
             return Err(RequestError::WrongExtractor);
         }
+        if let Some(why) = params_problem(&descriptor.params_schema, &request.params) {
+            return Err(RequestError::InvalidParams(why));
+        }
         let (stepper, source) = InputStepper::new(project, descriptor, &request.input)?;
         let mut ids = HashSet::new();
         for (name, id) in &request.outputs {
@@ -1583,7 +1596,7 @@ impl ExtractSession {
     /// The run's context, for the extractor's `begin`.
     #[must_use]
     pub fn context(&self) -> RunContext {
-        self.stepper.context()
+        self.stepper.context(&self.request.params)
     }
 
     /// The descriptor the session runs.

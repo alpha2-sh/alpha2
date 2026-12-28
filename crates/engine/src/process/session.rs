@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::extract::{
     AudioChannels, Descriptor, Direction, InputStepper, MaskFormat, OutputSpec, PassProgress,
     PluginKind, RequestError, RequestInput, RunContext, SessionError, Stage, Step, SuppliedAudio,
-    SuppliedFrame, samples_ceil, validate_descriptor,
+    SuppliedFrame, params_problem, samples_ceil, validate_descriptor,
 };
 
 /// Maximum pixels per emitted matte frame (`2048 * 2048`).
@@ -39,7 +39,7 @@ pub struct ProcessRequest {
     pub processor: String,
     /// The descriptor's version.
     pub version: u32,
-    /// Parameters, validated against the descriptor's schema by the surface helper.
+    /// Parameters, which the descriptor's `params_schema` takes.
     #[serde(default)]
     pub params: serde_json::Map<String, serde_json::Value>,
     /// What is read.
@@ -312,6 +312,9 @@ impl ProcessSession {
         if request.processor != descriptor.id || request.version != descriptor.version {
             return Err(RequestError::WrongExtractor);
         }
+        if let Some(why) = params_problem(&descriptor.params_schema, &request.params) {
+            return Err(RequestError::InvalidParams(why));
+        }
         let (stepper, _) = InputStepper::new(project, descriptor, &request.input)?;
         for name in &request.outputs {
             if !descriptor
@@ -350,7 +353,7 @@ impl ProcessSession {
     /// The run's context, for the processor's `begin`.
     #[must_use]
     pub fn context(&self) -> RunContext {
-        self.stepper.context()
+        self.stepper.context(&self.request.params)
     }
 
     /// The descriptor the session runs.

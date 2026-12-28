@@ -642,12 +642,8 @@ fn extract(
     };
     let parsed = Project::from_json(project.text())
         .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
-    let session = ExtractSession::new(&parsed, &descriptor, request.clone()).map_err(|error| {
-        HostError::new(
-            "INVALID_REQUEST",
-            format!("invalid extract request: {error}"),
-        )
-    })?;
+    let session = ExtractSession::new(&parsed, &descriptor, request.clone())
+        .map_err(|error| request_refused(&error, "extract"))?;
     let (paths, original) = host.extract_media(
         project.text(),
         &assets,
@@ -771,6 +767,21 @@ fn extract(
             "clientMs": waited.as_secs_f64() * 1_000.0,
         },
     }))
+}
+
+pub(crate) fn request_refused(
+    error: &alpha2_engine::extract::RequestError,
+    method: &str,
+) -> HostError {
+    match error {
+        alpha2_engine::extract::RequestError::InvalidParams(_) => {
+            HostError::new("INVALID_INPUT", error.to_string())
+        }
+        _ => HostError::new(
+            "INVALID_REQUEST",
+            format!("invalid {method} request: {error}"),
+        ),
+    }
 }
 
 fn plugin_error(error: alpha2_host_plugins::PluginError) -> HostError {
