@@ -14,6 +14,7 @@ if (typeof AudioEncoder === "undefined" || typeof AudioDecoder === "undefined") 
   const exportTone = async (codec, projectRate, encoderRate) => {
     const sink = new MediabunnySink({
       container: "mp4",
+      durationSeconds: 1,
       audioCodec: codec,
       audioBitrate: 128000,
       audioSampleRate: encoderRate,
@@ -93,6 +94,16 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
   const FRAME_RATE = { num: 30, den: 1 };
   /** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
   const videoRateControl = { bitrate: 1000000, bitrateMode: "variable" };
+  const topLevelBoxes = (buffer) => {
+    const view = new DataView(buffer);
+    const names = [];
+    for (let at = 0; at < buffer.byteLength; ) {
+      names.push(String.fromCharCode(...new Uint8Array(buffer, at + 4, 4)));
+      const size = view.getUint32(at);
+      at += size === 1 ? Number(view.getBigUint64(at + 8)) : size;
+    }
+    return names;
+  };
   const formats = { mp4: "MP4", mov: "QuickTime File Format", mkv: "Matroska", webm: "WebM" };
   const exportOne = async (container, videoCodec, audioCodecs) => {
     const videoEncoding = await canEncodeVideoTrack(videoCodec, { width: WIDTH, height: HEIGHT, frameRate: FRAME_RATE, rate: videoRateControl });
@@ -106,6 +117,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
     }
     const sink = new MediabunnySink({
       container,
+      durationSeconds: 1,
       videoCodec,
       videoRateControl,
       ...(videoEncoding.codecString === undefined ? {} : { videoCodecString: videoEncoding.codecString }),
@@ -130,6 +142,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
       return { sourceId: "mix", startSample: start, generation: 0, sampleRate: 48000, channels: [left, left.slice()] };
     }, track);
     await Promise.all([writeVideo(sink.videoTrack), ...(audioCodec === undefined ? [] : [writeAudio(sink.audioTrack)])]);
+    const boxes = container === "mp4" || container === "mov" ? topLevelBoxes(/** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer) : [];
     const input = new mb.Input({ source: new mb.BufferSource(/** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer), formats: mb.ALL_FORMATS });
     try {
       const format = (await input.getFormat()).name;
@@ -152,6 +165,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
         && latency.count === FRAMES && latency.max >= latency.mean
         && (audioCodec !== "aac" || (typeof priming?.outcome === "string" && priming.attempts >= 1));
       const ok = reported
+        && (boxes.length === 0 || (boxes.includes("moov") && boxes.indexOf("moov") < boxes.indexOf("mdat")))
         && format === formats[container]
         && video.codec === videoCodec
         && (audio?.codec ?? undefined) === audioCodec
@@ -160,7 +174,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
         && Math.abs(videoDuration - 1) <= 1 / 30 + slack
         && (audioDuration === null || Math.abs(audioDuration - 1) < 0.05);
       return {
-        ok, format, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
+        ok, format, boxes, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
         reported, latencyProbe: probe, encodeLatency: latency, primingProbe: priming ?? null,
         videoDuration: Number(videoDuration.toFixed(4)),
         audioDuration: audioDuration === null ? null : Number(audioDuration.toFixed(4)),
@@ -177,7 +191,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
   };
   let refused = null;
   try {
-    new MediabunnySink({ container: "mov", audioCodec: "opus", audioBitrate: 128000, destination: { kind: "memory", maxBytes: 1 << 20 } });
+    new MediabunnySink({ container: "mov", durationSeconds: 1, audioCodec: "opus", audioBitrate: 128000, destination: { kind: "memory", maxBytes: 1 << 20 } });
   } catch (error) {
     refused = error instanceof RangeError ? error.message : String(error);
   }
@@ -205,7 +219,7 @@ if (rate === null) {
   const results = {};
   for (const container of /** @type {const} */ (["mp4", "mov", "mkv"])) {
     const sink = new MediabunnySink({
-      container, audioCodec: "aac", audioBitrate: 128000,
+      container, durationSeconds: 1, audioCodec: "aac", audioBitrate: 128000,
       destination: { kind: "memory", maxBytes: 1 << 24 },
     });
     await renderOfflineAudio(BigInt(rate / 2), [1024], async (start, frames) => {
@@ -542,7 +556,7 @@ for (const { codec, width, height, minimum } of cases) {
     continue;
   }
   const sink = new MediabunnySink({
-    container: "mp4", videoCodec: codec, videoBitDepth: 10, frameRate: { num: 30, den: 1 },
+    container: "mp4", durationSeconds: 1, videoCodec: codec, videoBitDepth: 10, frameRate: { num: 30, den: 1 },
     videoSize: { width, height },
     videoRateControl: { bitrate: picture.bitrate, bitrateMode: "variable" },
     destination: { kind: "memory", maxBytes: 1 << 27 },
@@ -655,6 +669,7 @@ const refill = async (waiting) => {
 const exporter = new Alpha2Exporter(new WorkerExportBackend(backend, "h264"), { num: 30n, den: 1n }, 0n, 240000n);
 const sink = new MediabunnySink({
   container: "mp4",
+  durationSeconds: 2,
   videoCodec: "avc",
   videoRateControl: rateControl,
   ...(encoding.codecString === undefined ? {} : { videoCodecString: encoding.codecString }),
@@ -703,6 +718,7 @@ const exportOnce = async (name, cancel) => {
   const handle = await root.getFileHandle(name, { create: true });
   const sink = new MediabunnySink({
     container: "mp4",
+    durationSeconds: 1,
     videoCodec: "avc",
     videoRateControl: rate,
     ...(encoding.codecString === undefined ? {} : { videoCodecString: encoding.codecString }),
