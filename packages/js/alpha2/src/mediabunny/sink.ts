@@ -262,7 +262,7 @@ export class MediabunnySink
   implements BrowserEncodeSink, BrowserAudioBlockSink
 {
   readonly #target: BufferTarget | StreamTarget;
-  readonly #file?: WritableStreamDefaultWriter<PositionedWrite>;
+  #file?: WritableStreamDefaultWriter<PositionedWrite>;
   #discarded = false;
   readonly #output: Output;
   #written = 0;
@@ -318,55 +318,13 @@ export class MediabunnySink
       includeAudio: options.audioCodec !== undefined,
     });
     const destination = options.destination;
-    if (destination.kind === "memory") {
-      if (
-        !Number.isSafeInteger(destination.maxBytes) ||
-        destination.maxBytes <= 0
-      )
-        throw new RangeError(
-          "memory destination maxBytes must be a positive safe integer",
-        );
-      this.#target = new BufferTarget();
-      // Stopping at the reserved size keeps the output within its budget.
-      this.#target.onwrite = (_start, end) => {
-        this.#finishing?.reset();
-        this.#written = Math.max(this.#written, end);
-        if (end > destination.maxBytes)
-          this.#overflow ??= new ExportFailureError({
-            code: "RESOURCE_LIMIT",
-            message: `The export passed the ${destination.maxBytes}-byte limit set for an output kept in memory`,
-            origin: "browser",
-            operation: "export",
-            backend: "unknown",
-            phase: "mux",
-            resource: "js",
-            requestedBytes: end,
-          });
-      };
-    } else {
-      // mediabunny closes its stream on finish, failure and cancel alike, and closing commits a
-      // file, so the muxer gets its own stream and this sink commits or discards.
-      const file = destination.writable.getWriter();
-      this.#file = file;
-      const muxed = new WritableStream<PositionedWrite>({
-        write: async (chunk) => {
-          await file.ready;
-          void file.write(chunk).then(
-            () => this.#finishing?.reset(),
-            () => {},
-          );
-        },
-      });
-      this.#target = new StreamTarget(muxed, { chunked: false });
-      this.#target.onwrite = (_start, end) => {
-        this.#finishing?.reset();
-        this.#written = Math.max(this.#written, end);
-      };
-    }
-    this.#output = new Output({
-      format: outputFormat(options.container),
-      target: this.#target,
-    });
+    if (
+      destination.kind === "memory" &&
+      (!Number.isSafeInteger(destination.maxBytes) || destination.maxBytes <= 0)
+    )
+      throw new RangeError(
+        "memory destination maxBytes must be a positive safe integer",
+      );
     this.#hasVideo = options.videoCodec !== undefined;
     if (this.#hasVideo && options.videoRateControl === undefined)
       throw new RangeError("videoRateControl is required with videoCodec");
@@ -423,7 +381,58 @@ export class MediabunnySink
     }
     if (!this.#hasVideo && this.#audio === undefined)
       throw new RangeError("at least one output track is required");
+    this.#target =
+      destination.kind === "memory"
+        ? this.#memoryTarget(destination.maxBytes)
+        : this.#fileTarget(destination.writable.getWriter());
+    this.#output = new Output({
+      format: outputFormat(options.container),
+      target: this.#target,
+    });
     this.#ready = this.#open(options);
+  }
+
+  #memoryTarget(maxBytes: number): BufferTarget {
+    const target = new BufferTarget();
+    target.onwrite = (_start, end) => {
+      this.#finishing?.reset();
+      this.#written = Math.max(this.#written, end);
+      if (end > maxBytes)
+        this.#overflow ??= new ExportFailureError({
+          code: "RESOURCE_LIMIT",
+          message: `The export passed the ${maxBytes}-byte limit set for an output kept in memory`,
+          origin: "browser",
+          operation: "export",
+          backend: "unknown",
+          phase: "mux",
+          resource: "js",
+          requestedBytes: end,
+        });
+    };
+    return target;
+  }
+
+  #fileTarget(
+    file: WritableStreamDefaultWriter<PositionedWrite>,
+  ): StreamTarget {
+    // mediabunny closes its stream on finish, failure and cancel alike, and closing commits a
+    // file, so the muxer gets its own stream and this sink commits or discards.
+    this.#file = file;
+    const muxed = new WritableStream<PositionedWrite>({
+      write: async (chunk) => {
+        await file.ready;
+        void file.write(chunk).then(
+          () => this.#finishing?.reset(),
+          () => {},
+        );
+      },
+    });
+    const target = new StreamTarget(muxed, { chunked: false });
+    target.onwrite = (_start, end) => {
+      this.#finishing?.reset();
+      this.#written = Math.max(this.#written, end);
+    };
+    return target;
   }
 
   async #open(options: MediabunnySinkOptions): Promise<void> {
