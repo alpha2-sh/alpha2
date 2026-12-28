@@ -7,7 +7,10 @@
 // WebCodecs cannot open or frames that keep failing.
 
 import { decoderCursorKey } from "alpha2/frame-supply";
-import type { FrameSupplyRasterFrame } from "alpha2/frame-supply";
+import type {
+  FrameSupplyRasterFrame,
+  OpaquePicture,
+} from "alpha2/frame-supply";
 import type { ChromaSiting } from "alpha2/hdr-frames";
 import type {
   Extensions,
@@ -337,6 +340,8 @@ export class SourcePixels {
     { readonly asset: SourceAssetLike; readonly fonts: readonly SourceFont[] }
   >();
 
+  readonly #opaque = new WeakMap<SourceAssetLike, OpaquePicture | null>();
+
   readonly decoderLimit: number;
   readonly rasterBudgetBytes: number;
   readonly providerSourceBytes: number;
@@ -448,6 +453,10 @@ export class SourcePixels {
     const content = { asset, fonts: this.#fonts };
     this.#fontContents.set(asset, content);
     return content;
+  }
+
+  opaqueOf(asset: SourceAssetLike): OpaquePicture | null {
+    return this.#opaque.get(asset) ?? null;
   }
 
   invalidate(assetId: string): void {
@@ -1204,6 +1213,7 @@ export class SourcePixels {
       throw new Error(`the decoder of ${decoder.sourceId} was closed`);
     }
     decoder.video = video;
+    this.#opaque.set(decoder.asset, video.opaquePicture);
     shared.play();
   }
 
