@@ -17,9 +17,15 @@ use alpha2_host_media::{StillInfo, still_format};
 
 use crate::convert::{
     adapter_error, check_frame_size, codec_thread_budget, color_metadata, convert_video_frame,
-    declared_sar, frame_color_metadata, guess_sar, orientation_from_display,
-    reject_unused_decode_options, stream_rotation, tick_base, timestamp, video_decoder_options,
+    declared_sar, frame_color_metadata, guess_sar, orientation_from_display, stream_rotation,
+    tick_base, timestamp,
 };
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+use crate::open_recipe::HardwareRecipe;
+use crate::open_recipe::OpenRecipe;
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
@@ -1298,22 +1304,24 @@ impl NativeDecoder {
         // HDR decodes like any 10-bit stream; the renderer tone-maps it or the project refuses it.
         let color = selected.color;
         let alpha = selected.alpha;
-        let (time_base, decoder, dropped_layer) = {
+        let (recipe, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
-            let codec = software_video_decoder(parameters.codec_id)?;
-            let dropped_layer = session_dropped_layer(&parameters, alpha);
-            let mut decoder = AVCodecContext::new(&codec);
-            decoder.apply_codecpar(&parameters).map_err(adapter_error)?;
-            decoder.set_pkt_timebase(stream.time_base);
-            let unused = alpha2_ffmpeg_bridge::open_codec_context(
-                &mut decoder,
-                video_decoder_options(threads),
-            )
-            .map_err(adapter_error)?;
-            reject_unused_decode_options(unused)?;
-            (stream.time_base, decoder, dropped_layer)
+            let recipe = OpenRecipe {
+                codec: software_video_decoder(parameters.codec_id)?,
+                parameters: parameters.clone(),
+                time_base: stream.time_base,
+                threads,
+                #[cfg(all(
+                    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+                    feature = "hwdecode"
+                ))]
+                hardware: None,
+            };
+            (recipe, session_dropped_layer(&parameters, alpha))
         };
+        let time_base = recipe.time_base;
+        let decoder = recipe.open()?;
         let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
         let (alpha, alpha_dropped) =
             alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
@@ -1389,7 +1397,7 @@ impl NativeDecoder {
                 DecodeError::Unsupported("hardware export currently supports SDR only".into()),
             ));
         }
-        let (time_base, decoder, dropped_layer) = {
+        let (recipe, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
             let dropped_layer = session_dropped_layer(&parameters, selected.alpha);
@@ -1466,25 +1474,23 @@ impl NativeDecoder {
             }
             check_hardware_sample_profile(parameters.format, spec)?;
             check_hardware_crop(&parameters, spec)?;
-            let open_failed = |error| HardwareOpenError::new(DecoderOpenFailed, error);
-            let mut decoder = AVCodecContext::new(&codec);
-            decoder
-                .apply_codecpar(&parameters)
-                .map_err(adapter_error)
-                .map_err(open_failed)?;
-            decoder.set_pkt_timebase(stream.time_base);
-            decoder.set_get_format(Some(spec.get_format));
-            decoder.set_hw_device_ctx(device);
-            // Hardware decoders failing to open is expected here, so the open must fail cleanly.
-            let unused = alpha2_ffmpeg_bridge::open_codec_context(
-                &mut decoder,
-                video_decoder_options(threads),
-            )
-            .map_err(adapter_error)
-            .map_err(open_failed)?;
-            reject_unused_decode_options(unused).map_err(open_failed)?;
-            (stream.time_base, decoder, dropped_layer)
+            let recipe = OpenRecipe {
+                codec,
+                parameters: parameters.clone(),
+                time_base: stream.time_base,
+                threads,
+                hardware: Some(HardwareRecipe {
+                    device,
+                    get_format: spec.get_format,
+                }),
+            };
+            (recipe, dropped_layer)
         };
+        let time_base = recipe.time_base;
+        // Hardware decoders failing to open is expected here, so the open must fail cleanly.
+        let decoder = recipe
+            .open()
+            .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
         let (alpha, alpha_dropped) =
             alpha_companion(selected.alpha, &prefetched, video_index, threads, time_base)
