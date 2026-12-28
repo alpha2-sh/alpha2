@@ -1,3 +1,4 @@
+import { notify } from "../core/notify.js";
 import { frameAt, frameStart } from "../core/time.js";
 import {
   compileEditorDocument,
@@ -25,7 +26,9 @@ import type {
   MediaSource,
   Project,
   ProviderSource,
+  SourceMadeBy,
 } from "alpha2/project";
+import { validSourceMadeBy } from "alpha2/project";
 import type { PlaybackPolicy } from "alpha2";
 import { containerPolicy } from "alpha2/containers";
 import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
@@ -35,10 +38,25 @@ import {
   runExtractor,
   schemaProblem,
 } from "alpha2/extract";
-import type { TimelineAudio } from "alpha2/extract";
+import type { RunExtractorRequest, TimelineAudio } from "alpha2/extract";
+import type {
+  Extractor,
+  ExtractProgress,
+  ExtractResult,
+  ExtractRun,
+  Processor,
+  ProcessProgress,
+  ProcessRun,
+} from "alpha2/extractor";
+import type { ProcessBinding, ProcessResult } from "alpha2/process";
 import { raceAbort } from "alpha2/abort";
 import { loadPlugin } from "alpha2/plugins";
-import type { LoadedPlugin, PluginCapabilities } from "alpha2/plugins";
+import type {
+  LoadedPlugin,
+  PluginCapabilities,
+  PluginKind,
+  PluginLoadProgress,
+} from "alpha2/plugins";
 import type { TextBreaksBinding } from "alpha2/text";
 import type {
   BuiltinEffectCatalog,
@@ -62,7 +80,7 @@ import { ResourceRegistry } from "./resources.js";
 import type { Lease } from "./resources.js";
 import {
   ExportJob,
-  ExtractionJob,
+  PluginRunJob,
   releaseArtifact,
   requireExportFrameRate,
 } from "./jobs.js";
@@ -91,7 +109,7 @@ import {
 } from "./runtime/sources.js";
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
-import type { SoundShape } from "./runtime/fingerprint.js";
+import type { SoundShape } from "./runtime/sound-shape.js";
 import { classifyDrawError, isGpuLoss } from "./runtime/draw-errors.js";
 import { engineLoader } from "./runtime/media-end.js";
 import {
@@ -105,9 +123,10 @@ import {
 } from "./runtime/range-file.js";
 import { openMediaReference } from "./runtime/media-reference.js";
 import { hashInWorker } from "./hash-worker.js";
-import { extractInWorker } from "./extract-worker.js";
+import { runInWorker } from "./extract-worker.js";
 import { callExtensions } from "./extensions-worker.js";
 import {
+  MAX_RESOURCE_BYTES,
   keepProviderChoices,
   mayBeExtension,
   providerDocumentLimit,
@@ -136,6 +155,7 @@ import type {
 } from "alpha2/assets";
 import type { BrowserTextTexture } from "alpha2/text";
 import type { LayoutBounds } from "alpha2/layout";
+import type { ExtractionRead } from "../core/session.js";
 import type { ExportArtifact, ExportBackend } from "../ports/index.js";
 import { EngineAudioMixer, AudioWindowSupplier } from "./runtime/audio.js";
 import type { AudioMixEngine } from "./runtime/audio.js";
@@ -147,12 +167,14 @@ import type {
   AudioLevels,
   BrowserBridge,
   BrowserBridgeOptions,
+  BridgePlugin,
   BrowserExportOptions,
   BrowserMediaAdapter,
   MediaReference,
   NativeAsset,
   PreviewRenderer,
   RangeFile,
+  ResourceFiles,
   RuntimeAsset,
   RuntimeFont,
   StagedAsset,
@@ -161,7 +183,47 @@ import type {
   WorkerPreview,
 } from "./types.js";
 
-const EXTRACT_CAPABILITIES: PluginCapabilities = Object.freeze({
+interface PluginRunner<Run, Own, Progress, Result> {
+  readonly kind: PluginKind;
+  readonly operation: "extract" | "process";
+  readonly refusal: string;
+  onPage(
+    request: Omit<RunExtractorRequest, "request" | "onProgress"> & {
+      readonly binding: ProcessBinding;
+      readonly request: Run;
+      readonly onProgress?: (progress: Progress) => void;
+    },
+    target: Own | LoadedPlugin,
+  ): Promise<Result>;
+}
+
+const EXTRACTION: PluginRunner<
+  ExtractRun,
+  Extractor,
+  ExtractProgress,
+  ExtractResult
+> = {
+  kind: "extractor",
+  operation: "extract",
+  refusal: "Pass a plugin or an extractor",
+  onPage: runExtractor,
+};
+
+const PROCESSING: PluginRunner<
+  ProcessRun,
+  Processor,
+  ProcessProgress,
+  ProcessResult
+> = {
+  kind: "processor",
+  operation: "process",
+  refusal: "Pass a plugin or a processor",
+  onPage: async (request, target) =>
+    (await import("alpha2/process")).runProcessor(request, target),
+};
+
+const PLUGIN_CAPABILITIES: PluginCapabilities = Object.freeze({
+  kinds: Object.freeze(["extractor", "processor"] as const),
   inputs: Object.freeze({
     video: Object.freeze(["source", "timeline"] as const),
     audio: Object.freeze(["source", "timeline"] as const),
@@ -212,6 +274,7 @@ interface BridgeRuntime {
   provider?: ProviderSource;
   report?: ExtensionReport;
   frameFiles?: ReadonlyMap<string, MediaFile>;
+  resourceFiles?: ReadonlyMap<string, MediaFile>;
   described?: ProviderSource;
   describing?: ProviderSource;
 }
@@ -262,6 +325,7 @@ interface PlaybackClockHandle {
   step(
     now: number,
     heard: number | undefined,
+    waiting: boolean,
     presented: boolean,
   ): { readonly tick: number; readonly waitForFrame: boolean; free(): void };
   free(): void;
@@ -303,6 +367,7 @@ interface PreviewEngine {
   start(): Promise<unknown>;
   setPreviewScale(scale: number): readonly [number, number] | null;
   setPreviewShutterSamples(samples: number | null): void;
+  setIdle(idle: boolean): void;
   setPassTiming?(enabled: boolean): void;
   capabilityReport(): EngineCapabilitySnapshot | null;
   lossReport(): GpuLossReport | undefined;
@@ -367,6 +432,7 @@ interface SeekInFlight {
 
 interface StageUnit {
   readonly name: string | null;
+  readonly madeBy?: SourceMadeBy;
   stage(signal: AbortSignal): Promise<StagedAsset & { readonly name?: string }>;
 }
 
@@ -447,6 +513,18 @@ const DEGRADED_PREVIEW_ISSUE =
  * audio worklet and decodes the first block, about 1.5 s on Firefox.
  */
 const AUDIO_START_TIMEOUT_MS = 3000;
+const MAX_RECOVERIES_PER_FRAME = 2;
+
+function withoutSignals(
+  files: ReadonlyMap<string, MediaFile>,
+): ReadonlyMap<string, MediaFile> {
+  return new Map(
+    [...files].map(([locator, file]) => [
+      locator,
+      withoutSignal(file) as MediaFile,
+    ]),
+  );
+}
 
 /**
  * The default media adapter. Each file stages in its own `AssetLibrary`, apart from the bridge's
@@ -494,11 +572,17 @@ export function createMediaAdapter({
     file: MediaFile,
     signal: AbortSignal,
     thumbnail?: ThumbnailOption,
+    resources?: ReadonlyMap<string, MediaFile>,
   ): Promise<unknown> => {
     try {
       return await callExtensions(
         module,
-        { call, file: file as Blob & { name?: string }, thumbnail },
+        {
+          call,
+          file: file as Blob & { name?: string },
+          thumbnail,
+          ...(resources?.size ? { resources } : {}),
+        },
         { signal },
       );
     } catch (error) {
@@ -528,7 +612,12 @@ export function createMediaAdapter({
     async stage(
       file,
       signal,
-      { fingerprint: wanted = true, contentHash = true, thumbnail = true } = {},
+      {
+        fingerprint: wanted = true,
+        contentHash = true,
+        thumbnail = true,
+        resources,
+      } = {},
     ) {
       signal.throwIfAborted();
       resolveThumbnailWidth(thumbnail);
@@ -553,7 +642,13 @@ export function createMediaAdapter({
             })
           : undefined;
       try {
-        return await stageFile(file, signal, fingerprintOf, thumbnail);
+        return await stageFile(
+          file,
+          signal,
+          fingerprintOf,
+          thumbnail,
+          resources,
+        );
       } catch (error) {
         hashing.abort(error);
         throw error;
@@ -571,6 +666,7 @@ export function createMediaAdapter({
       options?: MeasuredMedia,
     ) => Promise<MediaFingerprint> | undefined,
     thumbnail: ThumbnailOption,
+    resources: ReadonlyMap<string, MediaFile> | undefined,
   ): Promise<StagedAsset> {
     // Sniff the bytes first; the provider module loads only for bytes that could match.
     const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
@@ -583,7 +679,13 @@ export function createMediaAdapter({
           `${file.name} is ${file.size} bytes; a ${document.what} is read up to ${document.limit}`,
           "import",
         );
-      const found = (await read("read", file, signal, thumbnail)) as {
+      const found = (await read(
+        "read",
+        file,
+        signal,
+        thumbnail,
+        resources,
+      )) as {
         readonly report: ExtensionReport;
         readonly provider: ProviderSource;
         readonly thumbnail: RuntimeAsset["thumbnail"];
@@ -594,6 +696,7 @@ export function createMediaAdapter({
           file,
           found,
           await fingerprintOf("image"),
+          resources,
         ) as StagedAsset;
     }
     if (/\.(ttf|otf|ttc|otc)$/i.test(file.name)) {
@@ -1147,11 +1250,11 @@ export function createBrowserBridge(
   const assetListeners = new Set<() => void>();
   const levelListeners = new Set<(levels: AudioLevels) => void>();
   const notifyLevels = (levels: AudioLevels): void => {
-    for (const listener of levelListeners) listener(levels);
+    notify(levelListeners, levels);
   };
   let analysis = Promise.resolve();
   const notifyAssets = (): void => {
-    for (const listener of assetListeners) listener();
+    notify(assetListeners);
   };
   /** Running waveform analyses by runtime, aborted when the runtime is released. */
   const analyses = new Map<BridgeRuntime, AbortController>();
@@ -1196,8 +1299,8 @@ export function createBrowserBridge(
       .catch(() => {});
   };
   const jobs = new Set<ExportJob>();
-  /** Running extractions, kept apart from `jobs` so an export never waits for one. */
-  const extractions = new Set<ExtractionJob<unknown>>();
+  /** Running extractors and processors, kept apart from `jobs` so an export never waits for one. */
+  const pluginRuns = new Set<PluginRunJob<unknown>>();
   let disposed = false,
     engine: PreviewEngine | null = null,
     workerPreview: WorkerPreview | null = null,
@@ -1835,6 +1938,7 @@ export function createBrowserBridge(
               "fit",
               "provider",
               "frameFiles",
+              "resourceFiles",
             ])
               if (record[field] !== undefined) data[field] = record[field];
             return data as unknown as RuntimeAsset;
@@ -1964,6 +2068,7 @@ export function createBrowserBridge(
             call: "svg-diagnostics",
             file: runtime.file as Blob & { name?: string },
             provider: runtime.provider,
+            resources: runtime.resourceFiles,
             fonts: fonts.map((font) => font.bytes),
           },
           { signal: lifetime.signal, operation: "report" },
@@ -2121,7 +2226,7 @@ export function createBrowserBridge(
   const setPreviewIssue = (issue: string | null): void => {
     if (issue === previewIssue) return;
     previewIssue = issue;
-    for (const listener of previewListeners) listener();
+    notify(previewListeners);
   };
   /**
    * Renders the frame at `at`. A composition that cannot draw its output yet keeps the previous
@@ -2130,11 +2235,11 @@ export function createBrowserBridge(
   async function renderAt(
     at: number,
     project: Project,
-    recovered = false,
+    recoveries = 0,
     sought = false,
   ): Promise<boolean> {
     try {
-      const rendered = await renderFrame(at, project, recovered, sought);
+      const rendered = await renderFrame(at, project, recoveries > 0, sought);
       setPreviewIssue(degradedShown.length > 0 ? DEGRADED_PREVIEW_ISSUE : null);
       return rendered;
     } catch (error) {
@@ -2155,7 +2260,13 @@ export function createBrowserBridge(
         throw error;
       }
       const lost = failed === "gpu" && (deviceLost || isGpuLoss(error));
-      if (recovered || !lost || !boundCanvas || disposed) throw error;
+      if (
+        !lost ||
+        !boundCanvas ||
+        disposed ||
+        recoveries >= MAX_RECOVERIES_PER_FRAME
+      )
+        throw error;
       // The worker's report travels with its error; the main renderer reads its own.
       const report =
         lossReportOf(error) ??
@@ -2167,7 +2278,7 @@ export function createBrowserBridge(
         webgpuAdapter: false,
       });
       if (!(await recoverPreview(step))) return false;
-      return renderAt(at, await loaded(), true);
+      return renderAt(at, await loaded(), recoveries + 1);
     }
   }
   let seekInFlight: SeekInFlight | null = null;
@@ -2182,7 +2293,7 @@ export function createBrowserBridge(
   function stopRendering(): void {
     seekInFlight = null;
     engine?.invalidate();
-    if (workerPreview) void workerPreview.cancel().catch(onError);
+    if (workerPreview) void workerPreview.cancel().catch(() => {});
   }
   async function renderAsked<T>(render: () => Promise<T>): Promise<T> {
     unfinished = true;
@@ -2195,7 +2306,9 @@ export function createBrowserBridge(
   }
   function showBitmap(bitmap: ImageBitmap | undefined): void {
     if (!bitmap || !boundCanvas) return;
-    boundCanvas.getContext("bitmaprenderer")?.transferFromImageBitmap(bitmap);
+    (boundCanvas as HTMLCanvasElement)
+      .getContext("bitmaprenderer")
+      ?.transferFromImageBitmap(bitmap);
     bitmapTransfers += 1;
   }
   async function renderSought<T>(
@@ -2224,7 +2337,7 @@ export function createBrowserBridge(
     sought: boolean,
   ): ReturnType<WorkerPreview["seek"]> {
     if (!sought) return renderAsked(() => preview.seek(at));
-    const stop = (): void => void preview.cancel().catch(onError);
+    const stop = (): void => void preview.cancel().catch(() => {});
     return renderSought(at, stop, (nearestShown) =>
       preview.seek(at, {
         onProvisional: (bitmap) => {
@@ -2338,6 +2451,7 @@ export function createBrowserBridge(
     workerSent = new Map();
     workerFonts = null;
     copySurface = true;
+    tellIdle();
     await failed?.dispose().catch(() => {});
     if (isGpuLoss(error) || disposed) return;
     workerGivenUp = true;
@@ -2377,7 +2491,7 @@ export function createBrowserBridge(
       if (!(await previewReady())) return false;
       const project = await loaded();
       if (requested !== tick) return false;
-      return renderAt(requested, project, false, true);
+      return renderAt(requested, project, 0, true);
     });
   }
   function pause(): void {
@@ -2396,8 +2510,14 @@ export function createBrowserBridge(
     stopRendering();
     unfinished = false;
   }
+  function tellIdle(): void {
+    engine?.setIdle(!playing && workerPreview === null);
+    void workerPreview?.setIdle(!playing).catch(() => {});
+  }
   function haltPlayback(): void {
+    const played = playing;
     playing = false;
+    if (played) tellIdle();
     playGeneration++;
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
@@ -2517,6 +2637,7 @@ export function createBrowserBridge(
       return;
     }
     playing = true;
+    tellIdle();
     playRequest = { rate, loop, policy };
     const clock = (playClock = engine.playbackClock(
       policy,
@@ -2529,10 +2650,8 @@ export function createBrowserBridge(
     let presented = false;
     const step = (now: number): void => {
       if (!playing || disposed || generation !== playGeneration) return;
-      // At 1x under the default policy the audio clock leads while output consumes samples; the
-      // engine falls back to the wall clock while it stands still.
       const heard = audible && mixer ? (mixer.tick ?? undefined) : undefined;
-      const wanted = clock.step(now, heard, presented);
+      const wanted = clock.step(now, heard, mixer?.waiting ?? false, presented);
       tick = wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();
@@ -2707,6 +2826,7 @@ export function createBrowserBridge(
       workerFonts = null;
       loadedAssets = new Map();
       loadedFonts = null;
+      tellIdle();
     } catch (error) {
       void starting?.preview?.dispose();
       leaveWorker();
@@ -3015,6 +3135,8 @@ export function createBrowserBridge(
       skippedRequests = 0;
       bitmapTransfers = 0;
       if (!(await buildPreview(canvas, token))) return;
+      if (token === binding && !disposed)
+        globalThis.document?.addEventListener("visibilitychange", visibility);
       // The surface is bound; a failing first frame is reported like any later one.
       try {
         await renderAt(tick, await loaded());
@@ -3022,7 +3144,6 @@ export function createBrowserBridge(
         onError(error);
       }
     });
-    globalThis.document?.addEventListener("visibilitychange", visibility);
     let released = false;
     return {
       get canvas() {
@@ -3069,6 +3190,20 @@ export function createBrowserBridge(
       ? (file as File)
       : openMediaReference(file, signal);
   }
+  async function openResource(
+    name: string,
+    given: File | MediaReference,
+    signal: AbortSignal,
+  ): Promise<MediaFile> {
+    const file = await openMedia(given, signal);
+    if (file.size > MAX_RESOURCE_BYTES)
+      throw new EditorError(
+        "too_large",
+        `${name} is ${file.size} bytes; a file a document refers to is read up to ${MAX_RESOURCE_BYTES}`,
+        "import",
+      );
+    return file;
+  }
   async function nativeBytes(
     file: MediaFile,
   ): Promise<{ readonly blob: Blob } | { readonly path: string }> {
@@ -3083,18 +3218,33 @@ export function createBrowserBridge(
     {
       contentHash = true,
       thumbnail = true,
+      resources = {},
+      madeBy,
       ...options
     }: {
       signal?: AbortSignal;
       relinkId?: string;
       contentHash?: boolean;
       thumbnail?: ThumbnailOption;
+      resources?: ResourceFiles;
+      madeBy?: readonly (SourceMadeBy | null)[];
     } = {},
   ): Promise<{ assetIds: string[] }> {
     resolveThumbnailWidth(thumbnail);
+    if (madeBy !== undefined) requireMadeBy(madeBy, files.length);
+    const given = Object.entries(resources);
+    let opening: Promise<ReadonlyMap<string, MediaFile>> | undefined;
+    const openResources = (signal: AbortSignal) =>
+      (opening ??= Promise.all(
+        given.map(
+          async ([name, file]) =>
+            [name, await openResource(name, file, signal)] as const,
+        ),
+      ).then((files) => new Map(files)));
     return importUnits(
-      files.map((file) => ({
+      files.map((file, index) => ({
         name: file.name,
+        ...(madeBy?.[index] ? { madeBy: madeBy[index] } : {}),
         stage: async (signal) => {
           const opened = await openMedia(file, signal);
           let staged;
@@ -3102,9 +3252,13 @@ export function createBrowserBridge(
             staged = await mediaAdapter.stage(opened, signal, {
               contentHash,
               thumbnail,
+              ...(given.length > 0
+                ? { resources: await openResources(signal) }
+                : {}),
             });
           } catch (error) {
             if (isRangeFile(opened)) dropRangeBlocks(opened);
+            void opening?.then(dropFileBlocks, () => {});
             throw error;
           }
           if ((staged.runtime as BridgeRuntime).kind === "video")
@@ -3112,8 +3266,29 @@ export function createBrowserBridge(
           return staged;
         },
       })),
-      options,
+      {
+        ...options,
+        accept: (items) => {
+          if (
+            given.length === 0 ||
+            items.some(
+              ({ runtime }) => (runtime as BridgeRuntime).resourceFiles,
+            )
+          )
+            return;
+          void opening?.then(dropFileBlocks, () => {});
+          throw new EditorError(
+            "invalid_resources",
+            `resources gives ${given.map(([name]) => name).join(", ")}, but no imported file is an SVG or a Lottie document: only those refer to other files`,
+            "import",
+          );
+        },
+      },
     );
+  }
+  function dropFileBlocks(files: ReadonlyMap<string, MediaFile>): void {
+    for (const file of files.values())
+      if (isRangeFile(file)) dropRangeBlocks(file);
   }
   function dropFile(file: RangeFile): void {
     dropRangeBlocks(file);
@@ -3246,7 +3421,15 @@ export function createBrowserBridge(
    */
   async function importUnits(
     units: readonly StageUnit[],
-    { signal, relinkId }: { signal?: AbortSignal; relinkId?: string } = {},
+    {
+      signal,
+      relinkId,
+      accept,
+    }: {
+      signal?: AbortSignal;
+      relinkId?: string;
+      accept?: (items: readonly StagedAsset[]) => void;
+    } = {},
   ): Promise<{ assetIds: string[] }> {
     if (disposed)
       throw new EditorError("disposed", "Bridge is disposed", "import");
@@ -3308,6 +3491,7 @@ export function createBrowserBridge(
         Array.from({ length: Math.min(limit, units.length) }, stageNext),
       );
       if (failed.set) throw failed.error;
+      accept?.(staged.filter((item) => item !== undefined));
       // Loaded before the commit loop, which must not await.
       const binding =
         relinkId && staged[0]?.fingerprint ? await decisions() : null;
@@ -3373,14 +3557,10 @@ export function createBrowserBridge(
             ? { file: withoutSignal(itemRuntime.file) as MediaFile }
             : {}),
           ...(itemRuntime.frameFiles
-            ? {
-                frameFiles: new Map(
-                  [...itemRuntime.frameFiles].map(([locator, file]) => [
-                    locator,
-                    withoutSignal(file) as MediaFile,
-                  ]),
-                ),
-              }
+            ? { frameFiles: withoutSignals(itemRuntime.frameFiles) }
+            : {}),
+          ...(itemRuntime.resourceFiles
+            ? { resourceFiles: withoutSignals(itemRuntime.resourceFiles) }
             : {}),
           id,
           ...(provider ? { provider } : {}),
@@ -3404,7 +3584,11 @@ export function createBrowserBridge(
         try {
           // Call as a method, since a staged asset may be a class instance.
           lease = registry.put(id, contentRevision, runtime, () => {
-            if (isRangeFile(runtime.file)) dropFile(runtime.file);
+            for (const file of [
+              runtime.file,
+              ...(runtime.resourceFiles?.values() ?? []),
+            ])
+              if (isRangeFile(file)) dropFile(file);
             item.dispose();
           });
         } catch (error) {
@@ -3440,8 +3624,16 @@ export function createBrowserBridge(
                   kept.color_metadata ?? runtime.colorMetadata ?? null,
                 ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
                 ...(runtime.provider ? { provider: runtime.provider } : {}),
+                ...(unit.madeBy ? { made_by: unit.madeBy } : {}),
               } as MediaSource)
             : undefined;
+        if (unit.madeBy && !source)
+          throw new EditorError(
+            "invalid_command",
+            `${fileName} becomes no source, so it has no made_by`,
+            operation,
+            id,
+          );
         commands.push({
           type: "asset.put",
           asset,
@@ -3667,6 +3859,180 @@ export function createBrowserBridge(
         opened?.engine.free();
       },
     };
+  }
+  async function runPlugin<
+    Run extends Pick<ExtractRun, "input" | "params">,
+    Own extends Pick<Extractor | Processor, "describe">,
+    Progress,
+    Result,
+  >(
+    runner: PluginRunner<Run, Own, Progress, Result>,
+    run: Run,
+    {
+      plugin,
+      own,
+      signal,
+      onProgress,
+    }: {
+      readonly plugin: BridgePlugin | undefined;
+      readonly own: Own | undefined;
+      readonly signal: AbortSignal | undefined;
+      readonly onProgress:
+        ((progress: PluginLoadProgress | Progress) => void) | undefined;
+    },
+  ): Promise<{
+    readonly result: Result;
+    readonly read: ExtractionRead;
+    readonly madeFrom: MediaFingerprint | undefined;
+  }> {
+    if (disposed)
+      throw new EditorError("disposed", "Bridge is disposed", runner.operation);
+    if ((plugin === undefined) === (own === undefined))
+      throw new EditorError(
+        "invalid_command",
+        runner.refusal,
+        runner.operation,
+      );
+    const timeline = run.input.from === "timeline";
+    if (timeline) {
+      const binding = await decisions();
+      if (disposed)
+        throw new EditorError(
+          "disposed",
+          "Bridge is disposed",
+          runner.operation,
+        );
+      materializeText(editor.document, binding);
+    }
+    const { project, read } = editor.extractionProject();
+    const document = editor.document;
+    const id = run.input.from === "source" ? (run.input.source_id ?? "") : "";
+    const file = timeline ? undefined : originalOf(document, id)?.file;
+    if (!timeline && !file)
+      throw new EditorError(
+        "missing_asset",
+        "Relink the original to run a plugin over it",
+        runner.operation,
+        id,
+      );
+    const pluginDescriptor =
+      plugin && "descriptor" in plugin ? plugin.descriptor : undefined;
+    const reads = (own?.describe() ?? pluginDescriptor)?.input.media;
+    const frames =
+      timeline && reads !== "audio"
+        ? holdTimelineFrames(document, project)
+        : null;
+    let sound: ReturnType<typeof holdTimelineAudio> | null = null;
+    try {
+      if (timeline && reads !== "video")
+        sound = holdTimelineAudio(document, project);
+    } catch (error) {
+      void frames?.close();
+      throw error;
+    }
+    const madeFrom = timeline
+      ? undefined
+      : (project.sources.find((source) => source.id === id)?.fingerprint ??
+        document.assets[id]?.fingerprint);
+    const job = new PluginRunJob(
+      async (aborted) => {
+        const loaded: LoadedPlugin | undefined =
+          plugin === undefined
+            ? undefined
+            : isLoadedPlugin(plugin)
+              ? plugin
+              : await loadPlugin(
+                  await loadWasm(),
+                  plugin.manifest,
+                  plugin.sha256,
+                  {
+                    ...(plugin.memoryBytes === undefined
+                      ? {}
+                      : { memoryBytes: plugin.memoryBytes }),
+                    ...(plugin.fetch === undefined
+                      ? {}
+                      : { fetch: plugin.fetch }),
+                    ...(plugin.supplied === undefined
+                      ? {}
+                      : { supplied: plugin.supplied }),
+                    ...(onProgress ? { onProgress } : {}),
+                    signal: aborted,
+                  },
+                );
+        const params = run.params ?? {};
+        if (
+          loaded &&
+          schemaProblem(loaded.descriptor.params_schema, params) === undefined
+        )
+          await loaded.prefetch(params, {
+            ...(onProgress ? { onProgress } : {}),
+            signal: aborted,
+          });
+        const target = loaded ?? own;
+        if (!target)
+          throw new EditorError(
+            "invalid_command",
+            runner.refusal,
+            runner.operation,
+          );
+        const reading = {
+          project,
+          request: run,
+          ...(file ? { media: { [id]: file } } : {}),
+          ...(frames
+            ? {
+                timelineFrame: (time: bigint, width: number, height: number) =>
+                  frames.frame(time, width, height),
+              }
+            : {}),
+          ...(sound
+            ? {
+                timelineAudio: (
+                  startSample: bigint,
+                  frameCount: number,
+                  tap?: Parameters<TimelineAudio>[2],
+                ) => sound.mix(startSample, frameCount, tap),
+              }
+            : {}),
+          ...(madeFrom ? { madeFrom } : {}),
+          ...(onProgress ? { onProgress } : {}),
+          signal: aborted,
+        };
+        const factory = runtimeAssets.extractWorkerFactory;
+        const inWorker: Result | null =
+          loaded && typeof factory === "function"
+            ? ((await runInWorker(factory, {
+                ...reading,
+                ...(runtimeAssets.wasmUrl === undefined
+                  ? {}
+                  : {
+                      wasmUrl: new URL(
+                        runtimeAssets.wasmUrl,
+                        globalThis.location?.href,
+                      ).href,
+                    }),
+                kind: runner.kind,
+                plugin: loaded,
+              })) as Result | null)
+            : null;
+        if (inWorker !== null) return { result: inWorker, read, madeFrom };
+        const binding = await loadWasm();
+        const result = await runner.onPage(
+          { ...reading, binding, audioBinding: binding },
+          target,
+        );
+        return { result, read, madeFrom };
+      },
+      signal,
+      runner.operation,
+      () => {
+        pluginRuns.delete(job);
+        void frames?.close();
+        void sound?.close();
+      },
+    );
+    pluginRuns.add(job);
+    return job.result;
   }
   /**
    * Refuses an export up front when it shows a source imported for a degraded preview: the engine
@@ -4168,7 +4534,7 @@ export function createBrowserBridge(
       for (const controller of analyses.values()) controller.abort();
       globalThis.document?.removeEventListener("visibilitychange", visibility);
       await Promise.all([...jobs].map((job) => job.cancel()));
-      await Promise.all([...extractions].map((job) => job.cancel()));
+      await Promise.all([...pluginRuns].map((job) => job.cancel()));
       // Its conversion stops on `lifetime`; nothing may write after teardown.
       await proxyRun?.done;
       // Before the queue drains, so a queued render waiting on the worker is rejected.
@@ -4290,7 +4656,9 @@ export function createBrowserBridge(
       if (!items.includes(animation))
         throw new EditorError(
           "unsupported_media",
-          `The package has no animation ${animation}`,
+          items.length > 0
+            ? `The package has no animation ${animation}; it has ${items.join(", ")}`
+            : `The file is not a package, so it has no animation ${animation} to choose`,
           "provider",
           id,
         );
@@ -4440,181 +4808,47 @@ export function createBrowserBridge(
       if (!result.ok) throw result.error;
       return result.value;
     },
-    extractCapabilities() {
-      return EXTRACT_CAPABILITIES;
+    pluginCapabilities() {
+      return PLUGIN_CAPABILITIES;
     },
     async extract(run, { plugin, extractor, signal, onProgress } = {}) {
-      if (disposed)
-        throw new EditorError("disposed", "Bridge is disposed", "extract");
-      if ((plugin === undefined) === (extractor === undefined))
-        throw new EditorError(
-          "invalid_command",
-          "Pass a plugin or an extractor",
-          "extract",
-        );
-      const timeline = run.input.from === "timeline";
-      if (timeline) {
-        const binding = await decisions();
-        if (disposed)
-          throw new EditorError("disposed", "Bridge is disposed", "extract");
-        materializeText(editor.document, binding);
-      }
-      const { project, read } = editor.extractionProject();
-      const document = editor.document;
-      const id = run.input.from === "source" ? (run.input.source_id ?? "") : "";
-      const file = timeline ? undefined : originalOf(document, id)?.file;
-      if (!timeline && !file)
-        throw new EditorError(
-          "missing_asset",
-          "Relink the original to extract from it",
-          "extract",
-          id,
-        );
-      const pluginDescriptor =
-        plugin && "descriptor" in plugin ? plugin.descriptor : undefined;
-      const reads = (extractor?.describe() ?? pluginDescriptor)?.input.media;
-      const frames =
-        timeline && reads !== "audio"
-          ? holdTimelineFrames(document, project)
-          : null;
-      let sound: ReturnType<typeof holdTimelineAudio> | null = null;
-      try {
-        if (timeline && reads !== "video")
-          sound = holdTimelineAudio(document, project);
-      } catch (error) {
-        void frames?.close();
-        throw error;
-      }
-      const madeFrom = timeline
-        ? undefined
-        : (project.sources.find((source) => source.id === id)?.fingerprint ??
-          document.assets[id]?.fingerprint);
-      const job = new ExtractionJob(
-        async (aborted) => {
-          const loaded: LoadedPlugin | undefined =
-            plugin === undefined
-              ? undefined
-              : isLoadedPlugin(plugin)
-                ? plugin
-                : await loadPlugin(
-                    await loadWasm(),
-                    plugin.manifest,
-                    plugin.sha256,
-                    {
-                      ...(plugin.memoryBytes === undefined
-                        ? {}
-                        : { memoryBytes: plugin.memoryBytes }),
-                      ...(plugin.fetch === undefined
-                        ? {}
-                        : { fetch: plugin.fetch }),
-                      ...(plugin.supplied === undefined
-                        ? {}
-                        : { supplied: plugin.supplied }),
-                      ...(onProgress ? { onProgress } : {}),
-                      signal: aborted,
-                    },
-                  );
-          const params = run.params ?? {};
-          if (
-            loaded &&
-            schemaProblem(loaded.descriptor.params_schema, params) === undefined
-          )
-            await loaded.prefetch(params, {
-              ...(onProgress ? { onProgress } : {}),
-              signal: aborted,
-            });
-          const factory = runtimeAssets.extractWorkerFactory;
-          const inWorker =
-            loaded && typeof factory === "function"
-              ? await extractInWorker(factory, {
-                  ...(runtimeAssets.wasmUrl === undefined
-                    ? {}
-                    : {
-                        wasmUrl: new URL(
-                          runtimeAssets.wasmUrl,
-                          globalThis.location?.href,
-                        ).href,
-                      }),
-                  plugin: loaded,
-                  project,
-                  request: run,
-                  ...(file ? { media: { [id]: file } } : {}),
-                  ...(frames
-                    ? {
-                        timelineFrame: (
-                          time: bigint,
-                          width: number,
-                          height: number,
-                        ) => frames.frame(time, width, height),
-                      }
-                    : {}),
-                  ...(sound
-                    ? {
-                        timelineAudio: (
-                          startSample: bigint,
-                          frameCount: number,
-                          tap?: Parameters<TimelineAudio>[2],
-                        ) => sound.mix(startSample, frameCount, tap),
-                      }
-                    : {}),
-                  ...(madeFrom ? { madeFrom } : {}),
-                  ...(onProgress ? { onProgress } : {}),
-                  signal: aborted,
-                })
-              : null;
-          if (inWorker !== null) return { result: inWorker, read };
-          const binding = await loadWasm();
-          const activeExtractor = loaded
-            ? loaded.extractor(run.params)
-            : extractor;
-          if (!activeExtractor)
-            throw new EditorError(
-              "invalid_command",
-              "Pass a plugin or an extractor",
-              "extract",
-            );
-          const result = await runExtractor(
-            {
-              binding,
-              audioBinding: binding,
-              project,
-              request: run,
-              ...(file ? { media: { [id]: file } } : {}),
-              ...(frames
-                ? {
-                    timelineFrame: (
-                      time: bigint,
-                      width: number,
-                      height: number,
-                    ) => frames.frame(time, width, height),
-                  }
-                : {}),
-              ...(sound
-                ? {
-                    timelineAudio: (
-                      startSample: bigint,
-                      frameCount: number,
-                      tap?: Parameters<TimelineAudio>[2],
-                    ) => sound.mix(startSample, frameCount, tap),
-                  }
-                : {}),
-              ...(madeFrom ? { madeFrom } : {}),
-              signal: aborted,
-              ...(onProgress ? { onProgress } : {}),
-            },
-            activeExtractor,
-          );
-          return { result, read };
-        },
+      const { result, read } = await runPlugin(EXTRACTION, run, {
+        plugin,
+        own: extractor,
         signal,
-        () => {
-          extractions.delete(job);
-          void frames?.close();
-          void sound?.close();
-        },
-      );
-      extractions.add(job);
-      return job.result;
+        onProgress,
+      });
+      return { result, read };
+    },
+    async process(run, { plugin, processor, signal, onProgress } = {}) {
+      const { from, source_id: id = "" } = run.input;
+      const inputName =
+        from === "source" ? editor.document.assets[id]?.name : undefined;
+      const stem = inputName?.replace(/\.[^.]*$/, "") || "timeline";
+      const { result, read, madeFrom } = await runPlugin(PROCESSING, run, {
+        plugin,
+        own: processor,
+        signal,
+        onProgress,
+      });
+      const { sourceMadeBy } = await import("alpha2/process");
+      return {
+        read,
+        outputs: Object.fromEntries(
+          Object.entries(result.outputs).map(([name, { blob, ...facts }]) => [
+            name,
+            {
+              ...facts,
+              file: new File(
+                [blob],
+                `${stem}-${name}.${facts.kind === "audio" ? "wav" : "mp4"}`,
+                { type: blob.type },
+              ),
+              madeBy: sourceMadeBy(result.madeBy, name, madeFrom),
+            },
+          ]),
+        ),
+      };
     },
     async generateProxy(id, { signal, longEdge } = {}) {
       if (disposed)
@@ -4671,8 +4905,6 @@ export function createBrowserBridge(
         return false;
       };
       if (adoptedFits()) return;
-      proxyJobs.set(id, 0);
-      notifyAssets();
       // A conversion lives as long as the bridge, not the project: a proxy serves every project
       // with the same media.
       const stop = signal
@@ -4680,6 +4912,8 @@ export function createBrowserBridge(
         : lifetime.signal;
       let hold: ProxyHold | null = null;
       try {
+        proxyJobs.set(id, 0);
+        notifyAssets();
         for (;;) {
           // One proxy at a time and none during an export; a starting export preempts it.
           const turn = await proxyTurn(stop);
@@ -4888,6 +5122,14 @@ export function createBrowserBridge(
             });
             continue;
           }
+          for (const [locator, file] of runtime.resourceFiles ?? [])
+            result.push({
+              id: asset.id,
+              kind: "resources",
+              ...(await nativeBytes(file)),
+              name: file.name,
+              locator,
+            });
           const kind =
             asset.kind === "font"
               ? ("caption-fonts" as const)
@@ -5084,10 +5326,29 @@ function textAuthoringOf(asset: AssetDescriptor): unknown {
   return (authoring as Record<string, unknown>).text;
 }
 
-function isLoadedPlugin(
-  plugin: NonNullable<Parameters<BrowserBridge["extract"]>[1]["plugin"]>,
-): plugin is LoadedPlugin {
+function isLoadedPlugin(plugin: BridgePlugin): plugin is LoadedPlugin {
   return "extractor" in plugin && typeof plugin.extractor === "function";
+}
+
+function requireMadeBy(
+  madeBy: readonly (SourceMadeBy | null)[],
+  files: number,
+): void {
+  if (madeBy.length !== files)
+    throw new EditorError(
+      "invalid_command",
+      `madeBy has ${madeBy.length} entries for ${files} files`,
+      "import",
+    );
+  const invalid = madeBy.findIndex(
+    (entry) => entry != null && !validSourceMadeBy(entry),
+  );
+  if (invalid !== -1)
+    throw new EditorError(
+      "invalid_command",
+      `madeBy[${invalid}] is no valid made_by of a source`,
+      "import",
+    );
 }
 
 function errorCodeOf(error: unknown): unknown {

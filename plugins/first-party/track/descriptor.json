@@ -1,6 +1,6 @@
 {
   "id": "alpha2.track",
-  "version": 1,
+  "version": 2,
   "recommended_backend": "cpu",
   "input": {
     "media": "video",
@@ -80,12 +80,12 @@
       "description": "The centre of the tracked box on each frame, as a fraction of the frame's width and height; lost where the box is not found."
     },
     {
-      "name": "motion",
+      "name": "correction",
       "kind": "similarity",
       "interpolation": "hold",
       "suggest": "bind",
-      "label": "Box motion",
-      "description": "The translation, rotation and uniform scale about the picture's centre that carry the box from the picked frame onto each frame; lost where the box is not found."
+      "label": "Correction",
+      "description": "The translation, rotation and uniform scale about the picture's centre that hold the picked box where it was on the picked frame, as a clip's `visual.correction` takes them; lost where the box is not found."
     }
   ]
 }

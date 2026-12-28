@@ -26,11 +26,20 @@ if (typeof AudioDecoder === "undefined") {
     ["audio-he-aac-v2.m4a", [0.05, 1.5], 0.7771, 1e-2],
   ])) {
     const bytes = new Uint8Array(await (await fetch("/tests/corpus/" + name)).arrayBuffer());
-    const decoder = await MediabunnyAudioDecoder.open("a", bytes, wasm);
-    const request = (start, end) => decoder.refill({ sourceId: "a", startMediaTimeTicks: ticks(start), endMediaTimeTicks: ticks(end), generation: 1 }, 48000);
-    const straight = await request(whole[0], whole[1]);
-    const windowed = await request(later, whole[1]);
-    decoder.close();
+    const refill = (decoder, start, end) => decoder.refill({ sourceId: "a", startMediaTimeTicks: ticks(start), endMediaTimeTicks: ticks(end), generation: 1 }, 48000);
+    const first = await MediabunnyAudioDecoder.open("a", bytes, wasm);
+    const straight = await refill(first, whole[0], whole[1]);
+    first.close();
+    const second = await MediabunnyAudioDecoder.open("a", bytes, wasm);
+    const windowed = await refill(second, later, whole[1]);
+    let seam = 0;
+    for (let at = whole[0]; at < whole[1] - 0.05; at += 0.05) {
+      const next = await refill(second, at, at + 0.07);
+      const offset = Number(next.startSample - straight.startSample);
+      for (let sample = 4; sample < 0.05 * 48000 && offset + sample < straight.channels[0].length - 4; sample += 1)
+        seam = Math.max(seam, Math.abs(next.channels[0][sample] - straight.channels[0][offset + sample]));
+    }
+    second.close();
     const from = Math.ceil(later * 48000);
     const to = Math.floor(whole[1] * 48000);
     let error = 0;
@@ -41,9 +50,9 @@ if (typeof AudioDecoder === "undefined") {
       error = Math.max(error, Math.abs(got - expected));
       peak = Math.max(peak, Math.abs(expected));
     }
-    results[name] = { error, peak, tolerance };
+    results[name] = { error, peak, tolerance, seam };
   }
-  const ok = Object.values(results).every(({ error, peak, tolerance }) => peak > 0.1 && error <= tolerance);
+  const ok = Object.values(results).every(({ error, peak, tolerance, seam }) => peak > 0.1 && error <= tolerance && seam < 1e-6);
   report({ ok, ...results });
 }
 `;
@@ -880,5 +889,108 @@ const level = Math.round(Math.abs(mixed[512]) * 1000) / 1000;
 await supplier.close();
 engine.free();
 report({ ok: missing.length === 0 && level > 0.1, missing, level });
+`;
+}
+
+export function editorAudioOpenFiles() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { BlobSource } = await import("mediabunny");
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { AudioWindowSupplier } = await import("/packages/js/editor/dist/browser/runtime/audio.js");
+const FILES = 24;
+const SECONDS = 40;
+const RATE = 48000;
+const BLOCK = 4096;
+/** @type {Set<any>} */
+const inputs = new Set();
+const prototype = /** @type {any} */ (BlobSource.prototype);
+const read = prototype._read;
+prototype._read = function (/** @type {any[]} */ ...range) {
+  inputs.add(this);
+  return read.apply(this, range);
+};
+let open = 0;
+let opened = 0;
+const openDecoder = MediabunnyAudioDecoder.open;
+MediabunnyAudioDecoder.open = async (...values) => {
+  const decoder = await openDecoder.apply(MediabunnyAudioDecoder, values);
+  opened += 1;
+  open += 1;
+  const close = decoder.close.bind(decoder);
+  decoder.close = () => {
+    open -= 1;
+    close();
+  };
+  return decoder;
+};
+const frames = SECONDS * RATE;
+const header = new DataView(new ArrayBuffer(44));
+const text = (/** @type {number} */ at, /** @type {string} */ letters) =>
+  [...letters].forEach((letter, index) => header.setUint8(at + index, letter.charCodeAt(0)));
+text(0, "RIFF");
+header.setUint32(4, 36 + frames * 4, true);
+text(8, "WAVEfmt ");
+header.setUint32(16, 16, true);
+header.setUint16(20, 1, true);
+header.setUint16(22, 2, true);
+header.setUint32(24, RATE, true);
+header.setUint32(28, RATE * 4, true);
+header.setUint16(32, 4, true);
+header.setUint16(34, 16, true);
+text(36, "data");
+header.setUint32(40, frames * 4, true);
+const samples = new Int16Array(frames * 2).fill(8192);
+const ids = Array.from({ length: FILES }, (_, index) => "clip" + index);
+const assets = new Map(ids.map((id) => [id, { id, kind: "audio", hasAudio: true, audioDecodable: true,
+  file: new File([header, samples], id + ".wav", { type: "audio/wav" }) }]));
+const span = SECONDS * 120000;
+const project = {
+  schema_version: 1, id: "many", name: "Many",
+  settings: { width: 16, height: 16, frame_rate: { num: 30, den: 1 }, sample_rate: RATE },
+  sources: ids.map((id) => ({ id, locator: "asset://" + id, kind: "audio" })),
+  timeline: { tracks: [{ id: "a", name: "A", kind: "audio", clips: ids.map((id, index) => ({ id: "c" + index, source_id: id,
+    timeline_range: { start: index * span, end: (index + 1) * span }, source_range: { start: 0, end: span } })) }] },
+};
+const engine = wasm.WebEffectRegistry.createCpu();
+engine.loadProject(JSON.stringify(project));
+/** @type {string[]} */
+const errors = [];
+const supplier = new AudioWindowSupplier({ get: (id) => assets.get(id) }, { onError: (error) => errors.push(String(error)) });
+supplier.configure(engine, project);
+const CACHE_LIMIT = 1024 * 1024;
+const LONGEST_READ = 2 * 65536;
+const cachedBytes = () => [...inputs].map((input) =>
+  input._orchestrator.cache.reduce((/** @type {number} */ held, /** @type {any} */ entry) => held + entry.bytes.length, 0));
+let quietest = 1, mostOfOneFile = 0, mostOfAll = 0;
+const play = async (/** @type {number} */ from, /** @type {number} */ to) => {
+  for (let start = from; start < to; start += BLOCK) {
+    await supplier.supply(start, BLOCK);
+    const mix = engine.renderAudio(BigInt(start), BLOCK, true);
+    quietest = Math.min(quietest, Math.abs(mix[BLOCK / 2]));
+    const cached = cachedBytes();
+    mostOfOneFile = Math.max(mostOfOneFile, ...cached);
+    mostOfAll = Math.max(mostOfAll, cached.reduce((sum, bytes) => sum + bytes, 0));
+  }
+};
+const heldSeconds = () => ids.flatMap((id) => JSON.parse(engine.audioRetainedWindows(id, undefined)))
+  .reduce((sum, { startSample, endSample }) => sum + (endSample - startSample) / RATE, 0);
+await play(0, frames);
+let mostOpen = 0, mostSeconds = 0;
+for (let index = 1; index < FILES; index += 1) {
+  await play(index * frames, index * frames + RATE);
+  mostOpen = Math.max(mostOpen, open);
+  mostSeconds = Math.max(mostSeconds, heldSeconds());
+}
+const openedFiles = opened;
+await supplier.close();
+await new Promise((resolve) => setTimeout(resolve));
+engine.free();
+report({
+  ok: errors.length === 0 && quietest > 0.1 && openedFiles === FILES && mostOpen <= 5 && open === 0
+    && mostOfOneFile > 0 && mostOfOneFile <= CACHE_LIMIT + LONGEST_READ && mostOfAll <= 5 * (CACHE_LIMIT + LONGEST_READ) && mostSeconds < 30,
+  errors, quietest, openedFiles, mostOpen, leftOpen: open, fileBytes: header.byteLength + samples.byteLength, mostOfOneFile, mostOfAll, mostSeconds,
+});
 `;
 }

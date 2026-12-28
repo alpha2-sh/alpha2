@@ -80,7 +80,7 @@ fn run_as_growing_worker() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_worker_past_its_footprint_limit_is_killed() {
-    let mut worker = LiveWorker::start(
+    let worker = LiveWorker::start(
         KIND,
         helper(own_program().expect("own program"), "run_as_growing_worker"),
         Arc::new(|| false),
@@ -90,7 +90,9 @@ fn a_worker_past_its_footprint_limit_is_killed() {
     )
     .expect("a worker");
     worker.arm(START_DEADLINE);
-    while worker.read(64).is_ok() {}
+    while worker.killed().is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(worker.killed(), Some(Killed::Memory));
 }
 

@@ -873,6 +873,8 @@ for (const [name, extra] of [
       () =>
         new MediabunnySink({
           container: "mp4",
+          durationSeconds: 1,
+          frameRate: { num: 30, den: 1 },
           videoCodec: "avc",
           videoRateControl: { bitrate: 8_000_000, bitrateMode: "variable" },
           videoLatencyMode: "quality",

@@ -14,7 +14,7 @@ use alpha2_engine::extract::{
 use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
 use alpha2_model::{MediaFingerprint, Project};
-use alpha2_time::{MediaTime, TimeRange};
+use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -436,14 +436,16 @@ impl HostSupplier<'_> {
     }
 
     pub(crate) fn take_host_error(&mut self, fallback: String) -> HostError {
-        self.last_error
+        let error = self
+            .last_error
             .take()
             .or_else(|| {
                 self.reader
                     .take_failure()
                     .map(HostPipelineError::from_error)
             })
-            .map_or_else(|| HostError::new("ALPHA2_ERROR", fallback), HostError::from)
+            .unwrap_or_else(|| HostPipelineError::coded("ALPHA2_ERROR", fallback));
+        crate::termination::cancelled_by_request_or_termination(error).into()
     }
 
     pub(crate) fn finish(&mut self) -> Result<(), HostError> {
@@ -465,6 +467,7 @@ pub(crate) struct TimelineFrames<'a> {
     pub(crate) effect_assets: &'a HashMap<String, PathBuf>,
     pub(crate) effects: Vec<crate::protocol::EffectRequest>,
     pub(crate) range: TimeRange,
+    pub(crate) rate: FrameRate,
     pub(crate) session: Option<StillSession>,
 }
 
@@ -484,7 +487,10 @@ impl TimelineFrames<'_> {
                 effects: self.effects.clone(),
                 alpha: false,
             },
-            &StillTimes::Within(self.range),
+            &StillTimes::Passes {
+                range: self.range,
+                rate: self.rate,
+            },
         )
     }
 
@@ -567,6 +573,7 @@ pub(crate) fn source_video_reader(
     project: &Project,
     id: &alpha2_media::SourceId,
     location: impl Into<alpha2_host_media::remote::SourceLocation>,
+    input: &alpha2_engine::extract::RequestInput,
     cancel: &CancelToken,
 ) -> Result<alpha2_host_pipeline::extract::VideoReader<alpha2_native::NativeDecoder>, HostError> {
     let mut decoder = alpha2_native::NativeDecoder::open(location)
@@ -577,6 +584,7 @@ pub(crate) fn source_video_reader(
         decoder,
         id.clone(),
         slack,
+        input.into(),
         cancel.clone(),
     ))
 }
@@ -638,12 +646,8 @@ fn extract(
     };
     let project = RequestProject::read(project.text())?;
     let parsed = project.document();
-    let session = ExtractSession::new(parsed, &descriptor, request.clone()).map_err(|error| {
-        HostError::new(
-            "INVALID_REQUEST",
-            format!("invalid extract request: {error}"),
-        )
-    })?;
+    let session = ExtractSession::new(parsed, &descriptor, request.clone())
+        .map_err(|error| request_refused(&error, "extract"))?;
     let (paths, original) = host.extract_media(
         &project,
         &assets,
@@ -656,7 +660,7 @@ fn extract(
         request.input.source_id.as_ref(),
         remote_content_hash,
     )?;
-    let renderer = alpha2_render::CpuRenderer::new(1);
+    let renderer = alpha2_render::CpuRenderer::new(crate::config::configured_render_threads());
     let source = request.input.source_id.clone();
     let path = |id: &alpha2_media::SourceId| paths.get(id.as_str()).cloned();
     let video = match (&source, &descriptor.input) {
@@ -664,7 +668,13 @@ fn extract(
             let path = path(id).ok_or_else(|| {
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
-            Some(source_video_reader(parsed, id, &path, &cancel)?)
+            Some(source_video_reader(
+                parsed,
+                id,
+                &path,
+                &request.input,
+                &cancel,
+            )?)
         }
         _ => None,
     };
@@ -708,8 +718,13 @@ fn extract(
         }
         _ => None,
     };
+    let rate = session
+        .context()
+        .frame_rate
+        .unwrap_or(parsed.settings.frame_rate);
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
+        rate,
         project,
         assets: &paths,
         effect_assets: &effect_assets,
@@ -761,6 +776,21 @@ fn extract(
             "clientMs": waited.as_secs_f64() * 1_000.0,
         },
     }))
+}
+
+pub(crate) fn request_refused(
+    error: &alpha2_engine::extract::RequestError,
+    method: &str,
+) -> HostError {
+    match error {
+        alpha2_engine::extract::RequestError::InvalidParams(_) => {
+            HostError::new("INVALID_INPUT", error.to_string())
+        }
+        _ => HostError::new(
+            "INVALID_REQUEST",
+            format!("invalid {method} request: {error}"),
+        ),
+    }
 }
 
 fn plugin_error(error: alpha2_host_plugins::PluginError) -> HostError {
@@ -827,10 +857,16 @@ pub(crate) fn load_plugin_with<T>(
         ));
     }
     let download = crate::plugin_fetch::https(operator.private_addresses);
-    let (text, base) =
-        crate::plugin_fetch::manifest(&plugin.manifest, &plugin.sha256, &*download, operator)
-            .map_err(plugin_error)?;
+    let (text, base) = crate::plugin_fetch::manifest(
+        &plugin.manifest,
+        &plugin.sha256,
+        &*download,
+        operator,
+        cancel,
+    )
+    .map_err(plugin_error)?;
     let manifest = plugins::parse_manifest(&text).map_err(plugin_error)?;
+    let cache = crate::plugin_fetch::cache_directory();
     let policy = plugins::Policy {
         allow_native: plugin.allow_native && operator.allows_native(),
         force_wasm: plugin.force_wasm,
@@ -842,18 +878,14 @@ pub(crate) fn load_plugin_with<T>(
         gpu: host.plugin_gpu_probe(),
         warm_workers: operator.warm_workers,
         worker_pool: operator.warm_workers.then(|| host.plugin_worker_pool()),
+        module_cache: cache.as_deref().map(crate::plugin_fetch::compiled_modules),
     };
-    let mut fetcher = crate::plugin_fetch::Fetcher::new(
-        base,
-        crate::plugin_fetch::cache_directory(),
-        download,
-        operator,
-    )
-    .with_cancel(cancel.clone());
+    let mut fetcher = crate::plugin_fetch::Fetcher::new(base, cache, download, operator)
+        .with_cancel(cancel.clone());
     let _loading = matches!(policy.isolation, plugins::Isolation::Child(_))
         .then(crate::heartbeat::request_idle)
         .flatten();
-    loader(
+    let outcome = loader(
         plugins::LoadRequest {
             manifest: &manifest,
             manifest_sha256: &plugin.sha256,
@@ -863,34 +895,36 @@ pub(crate) fn load_plugin_with<T>(
         &policy,
         &mut fetcher,
         cancel,
-    )
-    .map_err(|error| {
-        if resource_root_refusal(&error) {
-            let message = match &operator.resource_root {
-                plugins::ResourceRoot::Dir(root) => format!(
-                    "{}; this host was started with --plugin-resource-root {}",
-                    error.message,
-                    root.display()
-                ),
-                _ => "this host was started without --plugin-resource-root, so a request may \
+    );
+    fetcher.evict();
+    outcome
+        .map_err(|error| {
+            if resource_root_refusal(&error) {
+                let message = match &operator.resource_root {
+                    plugins::ResourceRoot::Dir(root) => format!(
+                        "{}; this host was started with --plugin-resource-root {}",
+                        error.message,
+                        root.display()
+                    ),
+                    _ => "this host was started without --plugin-resource-root, so a request may \
                       not fill a resource slot"
-                    .to_owned(),
-            };
-            plugins::PluginError { message, ..error }
-        } else if error.code == plugins::codes::NATIVE_REFUSED && plugin.allow_native {
-            plugins::PluginError::new(
-                error.code,
-                format!(
-                    "{} runs here only as native code, and this host was not started with \
+                        .to_owned(),
+                };
+                plugins::PluginError { message, ..error }
+            } else if error.code == plugins::codes::NATIVE_REFUSED && plugin.allow_native {
+                plugins::PluginError::new(
+                    error.code,
+                    format!(
+                        "{} runs here only as native code, and this host was not started with \
                          --plugins native",
-                    manifest.id
-                ),
-            )
-        } else {
-            error
-        }
-    })
-    .map_err(plugin_error)
+                        manifest.id
+                    ),
+                )
+            } else {
+                error
+            }
+        })
+        .map_err(plugin_error)
 }
 
 pub(crate) fn extract_media_step() {

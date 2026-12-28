@@ -463,6 +463,18 @@ impl<'s> Walker<'s, '_> {
                 return true;
             }
         }
+        let tags = |form: &SchemaId| {
+            let form = schema.node(schema.resolve(*form));
+            (form.tag.as_deref(), form.partial_tag.as_deref())
+        };
+        let written = |tag: Option<&str>| tag.is_some_and(|tag| node.get(tag).is_some());
+        if candidates
+            .iter()
+            .map(tags)
+            .any(|(tag, partial)| written(tag.or(partial)))
+        {
+            candidates.retain(|form| tags(form).0.is_none_or(|tag| written(Some(tag))));
+        }
         match candidates.as_slice() {
             [] => {
                 let types = schema.types(id);

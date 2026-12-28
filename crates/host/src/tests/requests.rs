@@ -2037,6 +2037,9 @@ fn serve_standard_input() {
             std::sync::atomic::Ordering::Relaxed,
         );
     }
+    if let Some(root) = std::env::var_os("ALPHA2_TEST_TRUST_ROOT") {
+        crate::media_fetch::trust_test_root(&std::fs::read(root).expect("the test root"));
+    }
     if let Ok(step) = std::env::var("ALPHA2_TEST_REQUEST_STALL_AT") {
         *crate::heartbeat::INJECT_REQUEST_STALL
             .lock()

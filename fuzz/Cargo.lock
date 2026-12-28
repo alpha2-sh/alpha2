@@ -201,6 +201,8 @@ dependencies = [
  "alpha2-host-media",
  "alpha2-host-plugins",
  "alpha2-host-protocol",
+ "alpha2-host-readers",
+ "alpha2-host-worker",
  "alpha2-media",
  "alpha2-model",
  "alpha2-plugin-abi",
@@ -281,6 +283,21 @@ dependencies = [
  "alpha2-time",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "alpha2-host-readers"
+version = "0.14.0"
+dependencies = [
+ "alpha2-extensions",
+ "alpha2-host-worker",
+ "alpha2-model",
+ "alpha2-os",
+ "alpha2-text",
+ "alpha2-time",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
 ]
 
 [[package]]
@@ -3220,6 +3237,7 @@ dependencies = [
  "once_cell",
  "postcard",
  "pulley-interpreter",
+ "rayon",
  "rustix",
  "serde",
  "serde_derive",

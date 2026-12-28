@@ -1,9 +1,9 @@
-use alpha2_audio::{Interpolator, MAX_FILTERED_SPEED, Stretch};
+use alpha2_audio::{Interpolator, MAX_FILTERED_SPEED};
 use alpha2_eval::{ActiveAudioClip, Direction, PieceMotion, Stretch as Run, TimeCurve, TimePiece};
 use alpha2_media::AudioBlockProvider;
 use alpha2_time::TICKS_PER_SECOND;
 
-use super::stretch_read::{CurveRun, stretched_requests, stretches};
+use super::stretch_read::{CurveRun, stretches};
 use super::{
     AudioRenderer, Fill, SourceMap, SourcePlanes, filtered_sample, sample_at_or_after, ticks_at,
     wrap_fade,
@@ -159,9 +159,33 @@ fn runs<'a>(
     }
 }
 
-pub(super) fn curve_requests(
+pub(super) fn stretched_runs(
     snapshot: &EngineProject,
-    stretch: &Stretch,
+    clip: &ActiveAudioClip,
+    first_sample: i64,
+    count: usize,
+    rate: u32,
+    mut each: impl FnMut(Option<&CurveRun<'_>>, i64, usize),
+) {
+    if count == 0 || !stretches(clip) {
+        return;
+    }
+    let Some(curve) = TimeCurve::of(clip.time_map) else {
+        each(None, first_sample, count);
+        return;
+    };
+    let all = snapshot.curve_stretches(clip.clip_id);
+    runs(
+        curve,
+        all,
+        first_sample,
+        count,
+        rate,
+        |run, from, _, length| each(Some(&run), from, length),
+    );
+}
+
+pub(super) fn curve_requests(
     clip: &ActiveAudioClip,
     first_sample: i64,
     count: usize,
@@ -171,20 +195,6 @@ pub(super) fn curve_requests(
     let Some(curve) = TimeCurve::of(clip.time_map) else {
         return;
     };
-    if stretches(clip) {
-        let all = snapshot.curve_stretches(clip.clip_id);
-        runs(
-            curve,
-            all,
-            first_sample,
-            count,
-            rate,
-            |run, from, _, length| {
-                stretched_requests(stretch, clip, Some(&run), from, length, rate, &mut request);
-            },
-        );
-        return;
-    }
     spans(clip, &curve, first_sample, count, rate, |span| {
         let window = match span.piece.motion {
             PieceMotion::Level => None,

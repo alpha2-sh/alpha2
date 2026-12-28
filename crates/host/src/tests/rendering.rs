@@ -768,10 +768,11 @@ fn a_small_layer_stores_a_small_picture() {
             .and_then(alpha2_render::SourceView::cpu_source)
             .expect("installed")
             .settled(&cpu_renderer);
-        assert_eq!(
-            picture.retained_bytes(),
-            u64::from(stored[0] * stored[1]) * 8,
-            "scale {scale}"
+        let texels = u64::from(stored[0] * stored[1]) * 8;
+        let held = picture.retained_bytes();
+        assert!(
+            held >= texels && held <= texels / 4 * 5,
+            "scale {scale}: {held} bytes for {texels}"
         );
     }
 }

@@ -296,8 +296,8 @@ function canvasOf(project: Project): Canvas {
   return [Number(settings.width), Number(settings.height)];
 }
 
-/** Mirrors `SourceMadeBy::is_valid`. */
-function validSourceMadeBy(madeBy: unknown): boolean {
+/** Whether `madeBy` is well formed as a media source's `made_by`; mirrors `SourceMadeBy::is_valid`. */
+export function validSourceMadeBy(madeBy: unknown): boolean {
   if (!isRecord(madeBy)) return false;
   if (
     typeof madeBy.processor !== "string" ||

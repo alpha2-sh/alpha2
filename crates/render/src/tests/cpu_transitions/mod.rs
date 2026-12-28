@@ -9,6 +9,7 @@ mod three_d;
 mod wipes;
 mod zoom_blur;
 
+use super::cpu_bounds::{Random, drawn, layer, renderer};
 use super::cpu_parity::{Parity, Side, Tolerance, test_card};
 use crate::{EffectId, EffectParams, EffectRuntime, ParamValue, RenderSize};
 
@@ -422,6 +423,61 @@ fn every_transition_has_a_kernel() {
             definition.id
         );
     }
+}
+
+fn noise_layers(seed: u32) -> [super::cpu_bounds::Layer; 2] {
+    let mut random = Random(seed);
+    [(); 2].map(|()| layer(size(), crate::cpu::PixelBox::whole(size()), &mut random))
+}
+
+#[test]
+fn the_ends_of_every_transition_are_its_inputs() {
+    let renderer = renderer();
+    let [from, to] = noise_layers(11);
+    for definition in crate::builtin_transition_definitions() {
+        for (progress, end) in [(0.0, &from.bits), (1.0, &to.bits)] {
+            let sources = [&from.boxed, &to.boxed];
+            let picture = drawn(
+                &renderer,
+                size(),
+                &definition,
+                sources,
+                &Vec::new(),
+                progress,
+            );
+            assert!(
+                picture.stored_bits() == *end,
+                "{} at {progress}",
+                definition.id
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fade_mixes_the_pixels_themselves() {
+    let [from, to] = noise_layers(12);
+    let definitions = crate::builtin_transition_definitions();
+    let fade = definitions
+        .iter()
+        .find(|definition| definition.id == "alpha2.transition.fade")
+        .expect("a built-in");
+    let progress = 0.37;
+    let sources = [&from.boxed, &to.boxed];
+    let picture = drawn(&renderer(), size(), fade, sources, &Vec::new(), progress);
+    let mixed = from
+        .bits
+        .into_iter()
+        .zip(to.bits)
+        .map(|(from, to)| {
+            let [from, to] = [from, to].map(crate::cpu::half::load4);
+            let mix = |c: usize| from[c] * (1.0 - progress) + to[c] * progress;
+            crate::cpu::half::store4_nearest([mix(0), mix(1), mix(2), mix(3)])
+        })
+        .collect::<Vec<_>>();
+    let stored = picture.stored_bits();
+    let differing = stored.iter().zip(&mixed).find(|(a, b)| a != b);
+    assert_eq!(differing, None);
 }
 
 #[test]

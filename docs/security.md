@@ -60,11 +60,33 @@ Additional network rules:
 
 ## Cache directory permissions
 
-Private cache directories (such as `ALPHA2_PLUGIN_CACHE` and its `native/` subdirectory) are created and verified by `alpha2_os::create_private_directory`:
+Private cache directories (such as `ALPHA2_PLUGIN_CACHE` and its `native/` and `compiled/` subdirectories) are created and verified by `alpha2_os::create_private_directory`:
 
 - **Unix**: checks `symlink_metadata`, refuses symlinks and group/other permission bits, enforces mode `0700` owned by the current user, and verifies ancestor directories are not world-writable without the sticky bit.
 - **Windows**: applies a protected DACL granting access to the current user, `SYSTEM`, and `Administrators` to the directory and to every missing parent it creates, refuses reparse points, requires the current user as owner (or `Administrators` when the process runs with that group enabled), and refuses an allow ACE granting any write right to anyone else, as well as ACE types it cannot check; deny ACEs are ignored. Existing parents are not examined. A directory refused this way names the SID that can write it; remove that ACE (`icacls <dir> /remove <sid>`) or point the cache elsewhere.
 - **macOS native plugin cache**: native plugin copies cached under `native/` are ad-hoc signed with `codesign --force --sign - --identifier <sha256>` and paired with an atomic `.signed-sha256` sidecar whose digest is verified before loading. A host signed with library validation cannot load them; see [Signing the macOS host into an application](native.md#signing-the-macos-host-into-an-application).
+- **Compiled wasm modules**: `compiled/` holds machine code that the host runs in its own process. Its digest finds damage but not tampering, since whoever can write a file can write its digest. Only the directory's permissions protect it: do not share one `ALPHA2_PLUGIN_CACHE` between hosts of different trust.
+
+## Readers
+
+`alpha2-host` reads documents (SVG, PDF, Lottie and LaTeX sources) in reader processes, `alpha2-host source-reader`, and lets a reader read each font file to its end before the host draws with it. When a file ends its reader, the request fails and the host serves on:
+
+| Flag (`serve`, `export`, `conform`) | Default | A file past it |
+| --- | --- | --- |
+| `--reader-isolation process`, `in-process` | `process` | With `process`, a file that crashes its reader fails its request with `INVALID_INPUT`. With `in-process`, everything is read in the host and none of these walls exists. |
+| `--reader-memory-limit <bytes>` | 2 GiB, or half of the usable memory when that is less | `RESOURCE_LIMIT`. At least 64 MiB. |
+| `--reader-call-timeout <ms>` | `30000` | `RESOURCE_LIMIT`. The time of one open, one picture or one font, without the time the host needs to answer the reader. |
+
+What the wall is:
+
+- A crash, an abort, a stack overflow, a hang and a runaway allocation end the reader and nothing else. `details.reader` says which ([Host protocol: Readers](host-protocol.md#readers)). A reader that does not start fails the request with `INTERNAL`; nothing is read in the host instead.
+- A reader holds one open source. The next source gets it only after the first was closed, if no call of it was cancelled or ended by a limit, and if it holds at most 64 MiB more memory than at first. At most 16 readers live at once, and at most 2 wait for a source.
+- The host sends the bytes of a file, of the resources a request supplies for it, and of the request's fonts. It checks every answer before it uses it: sizes, lengths, counts and times.
+
+What it is not:
+
+- No sandbox. A reader is the host's own program with the rights of the host's user. A file that takes over its reader can do what the host can do, so [run the host contained](#running-contained).
+- Not around everything. Images, animated images, OpenEXR, image sequences and media are decoded in the host. Text is shaped and drawn in the host: the reader has read every glyph's outline and picture and one line of the font's characters before, but not every text that the font can shape.
 
 ## Plugin isolation
 
@@ -90,19 +112,19 @@ Runtime effects are WGSL shaders executed on the GPU. The engine validates defin
 
 ### Shared host processes
 
-`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 100,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, what it measured of local files ([`conform`](host-protocol.md#conform)), and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, document parser, or native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
+`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 100,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, what it measured of local files ([`conform`](host-protocol.md#conform)), and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, or in-process native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
 
 - Route requests from mutually untrusted tenants to separate host processes (one host per tenant).
-- Route untrusted external input to a disposable process: `alpha2-host serve --max-running 1 --max-requests 1`. For PDF pages and FFmpeg decoders, process disposal is the only containment boundary.
-- The Node and Python clients reuse host processes across requests and pass only plugin and media flags. For per-tenant or per-request isolation, create a client per tenant and call `close()` after each job, or run `serve` directly.
+- Route untrusted external input to a disposable process: `alpha2-host serve --max-running 1 --max-requests 1`. For FFmpeg decoders, process disposal is the only containment boundary. Such a host also keeps no reader for a next source.
+- The Node and Python clients reuse host processes across requests and pass only plugin, media and reader flags. For per-tenant or per-request isolation, create a client per tenant and call `close()` after each job, or run `serve` directly.
 
 ### Running contained
 
-Decoders, document parsers, font shaping, and the GPU driver run in the host process with its rights. For untrusted input:
+Decoders, font shaping, and the GPU driver run in the host process, and [readers](#readers) in processes of their own, all with the host's rights. For untrusted input:
 
 - Run the host as a dedicated user or in a container with read-only inputs and a single writable directory for outputs (plus the render cache, `ALPHA2_PLUGIN_CACHE` if used, and the temporary directory). Restrict write permissions on both caches to that user so other users cannot plant entries.
 - Grant no network access unless fetching plugins or remote media, and then allow only `--plugin-origins` and `--media-origins`.
-- Set a process memory limit (a cgroup on Linux, a job object on Windows). The host reads it to size budgets, stops exports on exhaustion, and drains past `--max-memory-share`. Avoid `ulimit -v`, which turns exhaustion into an abort.
+- Set a process memory limit (a cgroup on Linux, a job object on Windows). The host reads it to size budgets, stops exports on exhaustion, and drains past `--max-memory-share`. Readers count toward a cgroup's limit beside the host, each up to `--reader-memory-limit`. Avoid `ulimit -v`, which turns exhaustion into an abort.
 - Enforce your own wall-clock deadline per request and cancel it (`cancel`, or client `signal`/`cancel`). The host has no per-request wall-clock limit: it fails a request stuck in one step for three times the stall limit, `3 * (10 s + ALPHA2_GPU_TIMEOUT_MS)` (120 seconds by default), and retires, but a step that keeps making progress runs indefinitely.
 - For GPU rendering in containers, mount the GPU device: `/dev/dri/renderD*` on Linux for Mesa Vulkan/GL, or the NVIDIA Container Toolkit device and driver libraries (hardware decode and encode use the same devices). Without a GPU, `ALPHA2_RENDERER=cpu` (`--renderer cpu` for `export`) renders on the CPU and opens no graphics driver; plugin GPU access is switched off with `--plugin-gpu off` (the default `--plugins wasm` mode and `--plugins off` also open no graphics driver).
 - Start with a clean environment containing only explicit variables. Environment variables control loaded libraries (`ALPHA2_OPENH264_LIBRARY`, `ALPHA2_OPENH264_UNVERIFIED`, `ALPHA2_DXC_PATH`), caches (`ALPHA2_PLUGIN_CACHE`, `ALPHA2_HOST_CACHE_DIR`), renderer/adapter/decode modes, budgets, and capture hooks (`ALPHA2_EXPORT_FRAMES_Y4M`, `ALPHA2_EXPORT_TRACE`); [Native: Environment variables](native.md#environment-variables) lists every variable. The export fault-injection hooks exist only in hosts built with the `test-hooks` feature, which releases are not.
@@ -125,9 +147,9 @@ Each boundary below fails with a typed error before or while performing work:
 - **Compiled compositions**: one project's compositions hold at most 256 MiB of settings once their groups are inlined. Past that no composition is drawn.
 - **Captions from words**: 65,536 cues and 200,000 mapped words a track, and 400,000 mapped words a project (`MAX_PROJECT_DERIVED_WORDS`), where tracks that ask for the same cues count once.
 - **Dashed strokes**: 100,000 dashes in one stroke and 200,000 in one picture; a stroke past either, or with a pattern shorter than half a pixel, is drawn as an even stroke.
-- **Extension sources** (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), shared by native hosts and the browser module. A file a native host reads for a source is at most 256 MiB and a regular file, checked before it is read or opened.
+- **Extension sources** (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), shared by native hosts and the browser module. On `alpha2-host` a [reader](#readers) adds a limit of memory and of time to documents. A file a native host reads for a source is at most 256 MiB and a regular file, checked before it is read or opened.
 - **Mobile stills** (PNG, JPEG, WebP on iOS and Android): a file over 576 MiB (the frame pixel limit in 16-bit RGBA, plus one eighth) is refused before it is read; the probe reads only headers and at most 64 KiB of Exif, walking at most 65,536 chunks or segments, without reading image data. An image sequence's first frame is read up to the 256 MiB provider limit, as on the desktop host.
-- **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on composite glyphs, 65,536 charstring steps per CFF or CFF2 glyph, color glyph paint graph budgets, color glyph lists sorted by glyph) with fixed budgets on outline, painting, and bitmap sinks, and 2^29 drawing steps for all letters and strokes of a text together.
+- **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on composite glyphs, 65,536 charstring steps per CFF or CFF2 glyph, color glyph paint graph budgets, color glyph lists sorted by glyph) with fixed budgets on outline, painting, and bitmap sinks, and 2^29 drawing steps for all letters and strokes of a text together. On `alpha2-host` a [reader](#readers) reads each font file whole first, within its memory and time.
 - **Diagnose**: recoveries, diagnostics and fixes are capped and their cost is linear in the document ([Diagnostics: Limits](diagnostics.md#limits)).
 - **Caption files**: cue and word count limits, and file size capped at the project document limit.
 - **Runtime effects**: definition size, code rules, allowed calls, and a cost model.
@@ -141,10 +163,10 @@ Operators must contain these with process and OS limits:
 
 - Request wall-clock duration, output size, and disk consumption.
 - FFmpeg decoders and parsers on file bytes.
-- PDF interpreter execution (font programs, shadings, functions) and its image codecs.
+- PDF interpreter execution (font programs, shadings, functions) and its image codecs, outside a [reader](#readers): in the browser, in the mobile library and with `--reader-isolation in-process`.
 - GPU driver shader compilation, variable font point deltas (`gvar`), and text shaping (`GSUB` and `GPOS` lookups).
 - Native plugin memory (or all behavior of an in-process native plugin).
-- Long-running extension provider calls, which cannot be canceled and are caught only by the stall report.
+- Long-running extension provider calls outside a reader. One that decodes an animated image or a sequence stops for a cancel between two steps; a document read in the host's own process does not, and only the stall report catches it.
 
 ### Operator-only diagnostics
 
@@ -168,7 +190,7 @@ Error messages, `failure.diagnostics`, response `details`, `capabilities` (GPU a
 ## Browsers
 
 - The browser package fetches nothing on its own. It instantiates wasm from page-supplied URLs; only plugin files are checked against pinned hashes (`loadPlugin`), with `loadPlugin`'s `fetch` option controlling retrieval.
-- SVG, Lottie, and image sequence sources reference external files by locator, resolved by the page's `ResourceReader`. A reader that fetches arbitrary URLs exposes any URL the page can reach.
+- SVG, Lottie, and image sequence sources reference external files by locator. The editor resolves a locator only from the files the page gave with the import (`resources`, `importSequence`) and fetches nothing a document names. A page that uses `alpha2/extensions` itself resolves them with its own `ResourceReader`: one that fetches arbitrary URLs exposes any URL the page can reach.
 - A trap or stack overflow in an extension provider restarts its wasm module and invalidates previously opened sources from it. Run provider calls in a worker with a deadline (as the editor's import does).
 - wasm plugin memory is capped (`memoryBytes`, 1 GiB default; a trap after a refused growth is `PLUGIN_LIMIT`), but the loader sets no call deadline; run extractions in a terminable worker.
 - Runtime effects compile and run on the user's GPU through browser and engine checks.

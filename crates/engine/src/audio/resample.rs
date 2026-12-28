@@ -1,4 +1,4 @@
-use alpha2_audio::{ChannelLayout, Interpolator, MAX_SOURCE_SAMPLE, Stretch, sound_sample};
+use alpha2_audio::{ChannelLayout, Interpolator, MAX_SOURCE_SAMPLE, sound_sample};
 use alpha2_eval::ActiveAudioClip;
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId};
 use alpha2_model::{LOOP_FADE_SECONDS, LoopMode, TimeMap};
@@ -7,8 +7,8 @@ use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 use crate::downmix::{ChannelMix, Downmix};
 use crate::{AudioMisfit, EngineError, EngineProject};
 
-use super::curve_read::curve_requests;
-use super::stretch_read::{stretched_requests, stretches};
+use super::curve_read::{curve_requests, stretched_runs};
+use super::stretch_read::{Part, Searched, stretched_requests, stretches};
 use super::{AudioNeed, AudioRenderer, Fill, MAX_CACHED_WEIGHTS};
 
 impl AudioRenderer {
@@ -357,6 +357,13 @@ pub(super) struct SourcePlanes<'a> {
 }
 
 impl<'a> SourcePlanes<'a> {
+    pub(super) fn unchecked(block: &'a AudioBlock) -> Self {
+        Self {
+            planes: &block.channels,
+            sound: false,
+        }
+    }
+
     pub(super) fn of(block: &'a AudioBlock, from: i64, to: i64) -> Self {
         let place = |at: i64| usize::try_from(at.saturating_sub(block.start_sample)).unwrap_or(0);
         let (from, to) = (place(from), place(to));
@@ -461,26 +468,41 @@ pub(super) fn merge_need(
 
 /// Calls `request` with each source window `[from, to)` that [`AudioRenderer::fill_clip`] would
 /// read for the same arguments.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a read is a clip, a span of it, how far it is searched and the part to supply"
+)]
 pub(super) fn source_requests(
     snapshot: &EngineProject,
-    stretch: &Stretch,
+    searched: Searched<'_>,
+    part: Part,
     clip: &ActiveAudioClip,
     first_sample: i64,
     count: usize,
     rate: u32,
     mut request: impl FnMut(i64, i64),
-) {
+) -> bool {
     if count == 0 {
-        return;
+        return false;
+    }
+    if stretches(clip) {
+        let mut to_search = false;
+        stretched_runs(
+            snapshot,
+            clip,
+            first_sample,
+            count,
+            rate,
+            |run, from, length| {
+                to_search |=
+                    stretched_requests(searched, part, clip, run, from, length, rate, &mut request);
+            },
+        );
+        return to_search;
     }
     match clip.time_map {
         TimeMap::Freeze { .. } => {}
-        TimeMap::Curve { .. } => {
-            curve_requests(snapshot, stretch, clip, first_sample, count, rate, request);
-        }
-        TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
-            stretched_requests(stretch, clip, None, first_sample, count, rate, request);
-        }
+        TimeMap::Curve { .. } => curve_requests(clip, first_sample, count, rate, request),
         TimeMap::Forward | TimeMap::Reverse => {
             let reversed = *clip.time_map == TimeMap::Reverse;
             if let Some((from, to)) = SourceMap::stretched(clip, reversed, rate)
@@ -497,6 +519,7 @@ pub(super) fn source_requests(
             });
         }
     }
+    false
 }
 
 pub(super) fn wrap_fade(rate: u32) -> i64 {

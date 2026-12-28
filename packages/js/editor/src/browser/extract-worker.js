@@ -1,8 +1,9 @@
-// Runs a plugin's extraction off the page's thread. Hosts bundling the
+// Runs a plugin off the page's thread. Hosts bundling the
 // `@alpha2-sh/editor/extract-worker` entry pass `runtimeAssets.extractWorkerFactory`; each run gets
 // its own worker, terminated when it settles or is cancelled.
 import { runExtractor } from "alpha2/extract";
 import { restorePlugin } from "alpha2/plugins";
+import { runProcessor } from "alpha2/process";
 
 import { reviveRangeFile } from "./runtime/range-file.js";
 import { loadEngineWasm } from "./runtime/wasm.js";
@@ -30,9 +31,9 @@ function pageError(wired) {
 
 /**
  * Answers one `{ type: "run" }` posted to `scope` (a dedicated worker's global): runs the plugin
- * with `runExtractor`, posting `{ type: "progress" }` as it goes, `{ type: "frame", id, time,
- * width, height }` for each timeline frame, which the page answers with `{ type: "frame", id,
- * rgba }` or `{ id, error }`, and `{ type: "audio", id, startSample, frames, tap }` for each block
+ * with `runExtractor`, or `runProcessor` when its `kind` is `processor`, posting
+ * `{ type: "progress" }` as it goes, `{ type: "frame", id, time, width, height }` for each timeline
+ * frame, which the page answers with `{ type: "frame", id, rgba }` or `{ id, error }`, and `{ type: "audio", id, startSample, frames, tap }` for each block
  * of the timeline's mix, answered with `{ type: "audio", id, left, right }` or `{ id, error }`;
  * then `{ type: "done", result }` or `{ type: "failed", error }`.
  * @param {{ onmessage: ((event: MessageEvent) => void) | null, postMessage(message: unknown, transfer?: Transferable[]): void }} scope
@@ -68,7 +69,8 @@ export function installExtractWorker(scope) {
         ? (startSample, frames, tap) =>
             askPage({ type: "audio", startSample, frames, tap })
         : undefined;
-      const result = await runExtractor(
+      const run = data.kind === "processor" ? runProcessor : runExtractor;
+      const result = await run(
         {
           binding,
           audioBinding: binding,
@@ -90,7 +92,7 @@ export function installExtractWorker(scope) {
           onProgress: (progress) =>
             scope.postMessage({ type: "progress", progress }),
         },
-        plugin.extractor(data.request.params),
+        plugin,
       );
       scope.postMessage({ type: "done", result });
     } catch (error) {
@@ -101,26 +103,28 @@ export function installExtractWorker(scope) {
 
 /**
  * Runs `plugin` (`loadPlugin`'s) in a worker from `factory` (running {@link installExtractWorker})
- * over `run`, as `runExtractor` would on the page. `timelineFrame` draws the frames and
- * `timelineAudio` mixes the sound a timeline input asks for, on the page. Aborting `signal`
+ * over `request`, as `runExtractor` or, for a `processor`, `runProcessor` would on the page.
+ * `timelineFrame` draws the frames and `timelineAudio` mixes the sound a timeline input asks for, on the page. Aborting `signal`
  * terminates the worker at once, a plugin call in flight included, and rejects with its reason.
  * Resolves with `null` when the worker does not start, so the caller can run on the page instead.
+ * @template Progress
  * @param {() => Worker} factory
  * @param {{
  *   wasmUrl?: string,
+ *   kind: import("alpha2/plugins").PluginKind,
  *   plugin: import("alpha2/plugins").LoadedPlugin,
  *   project: import("alpha2/project").Project,
- *   request: import("alpha2/extractor").ExtractRun,
+ *   request: Pick<import("alpha2/extractor").ExtractRun, "input" | "params">,
  *   media?: Readonly<Record<string, Blob | import("./types.js").RangeFile>>,
  *   timelineFrame?: (time: bigint, width: number, height: number) => Promise<{ rgba: Uint8Array }>,
  *   timelineAudio?: import("alpha2/extract").TimelineAudio,
  *   madeFrom?: unknown,
- *   onProgress?: (progress: import("alpha2/extractor").ExtractProgress) => void,
+ *   onProgress?: (progress: Progress) => void,
  *   signal: AbortSignal,
  * }} options
- * @returns {Promise<import("alpha2/extractor").ExtractResult | null>}
+ * @returns {Promise<unknown>}
  */
-export async function extractInWorker(factory, options) {
+export async function runInWorker(factory, options) {
   const { transferablePlugin } = await import("alpha2/plugins");
   const { signal } = options;
   signal.throwIfAborted();
@@ -193,11 +197,12 @@ export async function extractInWorker(factory, options) {
       event?.preventDefault?.();
       end();
       if (started)
-        reject(new Error(`the extraction worker failed: ${event?.message}`));
+        reject(new Error(`the plugin worker failed: ${event?.message}`));
       else resolve(null);
     };
     worker.postMessage({
       type: "run",
+      kind: options.kind,
       ...(options.wasmUrl === undefined ? {} : { wasmUrl: options.wasmUrl }),
       plugin: transferablePlugin(options.plugin),
       project: options.project,

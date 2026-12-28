@@ -400,6 +400,20 @@ pub(crate) fn export_cancel() -> ExportCancel {
     TERMINATIONS.export_cancel()
 }
 
+pub(crate) struct WatchedCalls {
+    _watch: alpha2_extensions::CancelWatch,
+    _cancel: ExportCancel,
+}
+
+pub(crate) fn watch_provider_calls() -> WatchedCalls {
+    let cancel = export_cancel();
+    let token = (*cancel).clone();
+    WatchedCalls {
+        _watch: alpha2_extensions::watch_cancel(std::sync::Arc::new(move || token.is_cancelled())),
+        _cancel: cancel,
+    }
+}
+
 pub(crate) fn request_stopped() -> bool {
     TERMINATIONS.request_stopped()
 }

@@ -1100,8 +1100,8 @@ pub fn h264_encoder_remedy() -> String {
         ),
     };
     format!(
-        "{openh264}, build alpha2-host from source against an FFmpeg 8 that has libx264, or \
-         export VP9 (.webm) or AV1 instead"
+        "{openh264}, build alpha2-host from source against an FFmpeg 8.1 or later 8.x that has \
+         libx264, or export VP9 (.webm) or AV1 instead"
     )
 }
 

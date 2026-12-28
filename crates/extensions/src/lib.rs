@@ -35,7 +35,7 @@ mod tests;
 #[cfg(feature = "animated-image")]
 pub use animated::AnimatedImageProvider;
 pub use api::{
-    ColorOrigin, Diagnostic, ExtensionError, Format, FramePixels, LinearColor,
+    ColorOrigin, Diagnostic, ExtensionError, Format, FramePixels, FrameShape, LinearColor,
     MAX_NORMALIZED_DELAY_MS, NORMALIZED_DELAY_MS, NoResources, ProbeReport, ReaderEnd,
     ResourceResolver, SharedResolver, Timing, VisualFrame, VisualProvider, VisualSource,
     premultiply,

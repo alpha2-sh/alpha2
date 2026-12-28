@@ -11,7 +11,7 @@ use super::CpuRenderer;
 use super::composite::{CompositeSettings, LayerInput, composite};
 use super::half;
 use super::image::{CpuImage, PixelBox};
-use super::kernels::{CpuLut, KernelContext};
+use super::kernels::{CpuLut, KernelContext, KernelScratch};
 use super::renderer::add_elapsed;
 use crate::graph::{RenderGraph, RenderNode, RenderNodeId};
 use crate::graph_cache::renderer_node_key;
@@ -330,16 +330,17 @@ impl CpuRenderer {
         }
         let width = bounds.width as usize;
         let mut pixels = self.frame_pool.take(bounds.pixels());
-        self.workers.bands_with(
+        self.workers.weighted_bands_with(
             &mut pixels,
             width,
-            || vec![[0.0_f32; 4]; width],
-            |row, first_row, band| {
+            width * kernel.samples_per_pixel(&context),
+            || (vec![[0.0_f32; 4]; width], KernelScratch::default()),
+            |(row, scratch), first_row, band| {
                 row.fill([0.0; 4]);
                 for (index, line) in band.chunks_mut(width).enumerate() {
                     #[allow(clippy::cast_possible_truncation)]
                     let y = bounds.y + (first_row + index) as u32;
-                    kernel.row(&context, y, bounds.x, row);
+                    kernel.row(&context, scratch, y, bounds.x, row);
                     for (out, value) in line.iter_mut().zip(row.iter()) {
                         *out = half::store4_nearest(*value);
                     }

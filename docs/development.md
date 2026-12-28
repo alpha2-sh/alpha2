@@ -25,7 +25,7 @@ How to build alpha2 from a checkout and run its checks on one machine.
 
 ## FFmpeg
 
-The native crates (`alpha2-ffmpeg-bridge`, `alpha2-native`, `alpha2-native-gpu`, `alpha2-host`) link FFmpeg 8. Development and CI use the pinned LGPL FFmpeg SDK in `release/ffmpeg-lgpl/manifest.toml`. `scripts/fetch-ffmpeg-sdk.sh` downloads it once into `target/ffmpeg-sdk-cache/`, verifies it, and prints its directory.
+The native crates (`alpha2-ffmpeg-bridge`, `alpha2-native`, `alpha2-native-gpu`, `alpha2-host`) link FFmpeg 8.1 or a later 8.x release. Development and CI use the pinned LGPL FFmpeg SDK in `release/ffmpeg-lgpl/manifest.toml`. `scripts/fetch-ffmpeg-sdk.sh` downloads it once into `target/ffmpeg-sdk-cache/`, verifies it, and prints its directory.
 
 Set the environment in each build shell:
 
@@ -103,6 +103,7 @@ WGPU_BACKEND=vulkan cargo test -p alpha2-render -p alpha2-engine -- --test-threa
 - **Goldens and intermediates**: goldens live in `tests/golden/` (`ALPHA2_UPDATE_GOLDENS=1` rewrites them; `ALPHA2_GOLDEN_ACTUAL_DIR=<dir>` saves mismatches). `ALPHA2_TEST_INTERMEDIATE=rgba8unorm` tests the 8-bit intermediate format.
 - **Validation and GPU export scripts**:
   - `npm run test:gpu-validation`: runs GPU tests under backend validation layers (`-- --release`, `--shard <i>/<n>`); Vulkan shader cache lives in `target/gpu-validation-cache/`.
+  - Test builds read `ALPHA2_VALIDATION_LOG` (`off`; `report`, the default, prints validation messages; `fail` also fails the test that caused an error; another value panics) and `ALPHA2_VALIDATION_REPORT` (a file the messages are appended to as JSONL).
   - `npm run test:gpu-export`: tests GPU-resident export through one `alpha2-host serve` session (`--repeats`, `--standalone-cancels <n>` default `4`, `--shard <i>/<n>`, `--skip-build`). `npm run test:vulkan-validation` accepts `--shard` and `--skip-build`.
 - **Capability skips**: unavailable capabilities skip with names defined in `tests/capabilities.json`. Set `ALPHA2_REQUIRE=<comma list>` (e.g., `videotoolbox,gpu-resident` on macOS or `d3d12-video,d3d12-encode,gpu-resident` on Windows; unknown names fail immediately) to turn skips into failures. `ALPHA2_SKIP_LOG=<absolute path>` logs skips as JSONL across Rust, JS, and Python; summarize with `node scripts/skip-log-summary.mjs <path>`.
 
@@ -122,7 +123,7 @@ npm run test:package       # npm tarball contents and exports
 - **Chrome/Edge GPU stack**: `ALPHA2_CHROME_GPU` selects `machine` (default on macOS/Windows), `swiftshader` (default on Linux), or `none` (CPU fallback). `ALPHA2_CHROME_GPU_FLAGS` overrides all GPU flags (e.g., `"--use-angle=vulkan --enable-features=Vulkan"`).
 - **Linux real-GPU browser runs**: `machine` needs a headed Chrome on DRI3 (Xvfb hangs on Mesa Vulkan). Use `scripts/run-with-gpu-display.sh [--gpu amd|nvidia|any] <command>` (requires `weston`, plus `bwrap` for `--gpu amd`).
 - **Browser modes**: `ALPHA2_BROWSER_HEADED=1` shows a window (required for WebGPU in Firefox on macOS; Safari is always headed). `ALPHA2_BROWSER_SETTINGS=stock` disables harness Chrome flags and Firefox prefs (default `harness`). Every run prints a `browser-run:` probe line and writes full reports to `target/browser-reports/`.
-- **Safari**: requires `safaridriver --enable`, Develop > Allow Remote Automation, and an unlocked GUI session. Over SSH/CI, use `scripts/macos-gui-run.sh <log> <command>` from a checkout outside `~/Documents`, `~/Desktop`, and `~/Downloads`.
+- **Safari**: requires `safaridriver --enable`, Develop > Allow Remote Automation, and the same user logged in with the console unlocked; a locked console fails the run. The scripts then also run over SSH. Where an SSH or CI session gets no automation session, use `scripts/macos-gui-run.sh <log> <command>` from a checkout outside `~/Documents`, `~/Desktop`, and `~/Downloads`.
 - **Runner options**:
   - `ALPHA2_REQUIRE=wasm,browser` fails instead of skipping when wasm or browser is missing.
   - `scripts/test-wasm-browser.mjs` (or `ALPHA2_SKIP_BUILD=1 npm run test:wasm-browser` / `npm run test:wasm-browser:run`) accepts `--concurrency <n>` (up to 4 Chrome/Edge, 1 Firefox/Safari), `--shard <i>/<n>`, `--filter <pattern>`, `--tier <full|fast>`, `--skip-build`, and `--no-reuse`.

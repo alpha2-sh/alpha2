@@ -11,7 +11,6 @@ use alpha2_engine::{
 use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
 use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
 use alpha2_host_pipeline::export::{FrameBudget, SourceFrameCache, StreamSources};
-use alpha2_host_pipeline::providers::ProviderMedia;
 use alpha2_media::CancelToken;
 use alpha2_model::ValidProject;
 use alpha2_time::MediaTime;
@@ -22,6 +21,7 @@ use crate::export::{Drawing, failed, files_of, source_opener};
 use crate::handover::Put;
 use crate::inputs::Reads;
 use crate::kept::KeptSlot;
+use crate::notes::DrawNotes;
 use crate::session::{EngineConfig, LoadedFont, PauseGate, StillsRequest};
 
 /// Bytes the open extension sources may hold while stills render.
@@ -77,17 +77,20 @@ pub(crate) fn render(
             Ok(Put::Taken)
         },
     )?;
-    Ok(json!({
+    let mut answer = json!({
         "stills": answers,
         "renderer": drawn.renderer,
         "gpuUnavailable": drawn.gpu_unavailable,
-    }))
+    });
+    drawn.notes.write_into(&mut answer);
+    Ok(answer)
 }
 
 pub(crate) struct Drawn {
     pub renderer: &'static str,
     pub gpu_unavailable: Option<String>,
     pub opened_in: Option<std::time::Duration>,
+    pub notes: DrawNotes,
 }
 
 pub(crate) type Frame = Result<(MediaTime, alpha2_render::RenderSize, Vec<u8>), Alpha2Error>;
@@ -147,6 +150,7 @@ pub(crate) fn render_each(
     let mut opened_in = None;
     let mut opaque = crate::covers::OpaqueFiles::default();
     let mut replaced_device = false;
+    let mut notes = DrawNotes::default();
     loop {
         let drawn = kept_slot.with((gate, cancel), config, |kept| {
             let prepared = kept.prepare((&project, &snapshot), &effect_assets, effects.clone());
@@ -160,13 +164,12 @@ pub(crate) fn render_each(
             }
             let drawing = &kept.drawing;
             let mut texts = crate::export::text_textures(fonts)?;
-            let providers = Arc::new(ProviderMedia::new(
-                std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
+            let providers = notes.provider_media(
                 &snapshot,
                 files_of(&request.assets, &request.frames, &request.resources, fonts),
                 (size.width, size.height),
                 PROVIDER_SOURCE_BYTES,
-            ));
+            );
             providers.share_budget(kept_peak);
             let gpu_frames = drawing.gpu_frames();
             let video = gpu_frames.map_or_else(
@@ -199,6 +202,7 @@ pub(crate) fn render_each(
                 );
                 step += 1;
                 cache.unpin();
+                notes.drew(sources.dropped_layers(), &texts);
                 if frame.is_err() && cancel.is_cancelled() {
                     return Err(Alpha2Error::Aborted);
                 }
@@ -217,6 +221,7 @@ pub(crate) fn render_each(
                 renderer: drawing.name(),
                 gpu_unavailable: drawing.gpu_unavailable().map(str::to_owned),
                 opened_in,
+                notes: std::mem::take(&mut notes),
             }))
         })?;
         if let Some(drawn) = drawn {

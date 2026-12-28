@@ -1011,23 +1011,44 @@ impl NativeWavEncodeSink {
         speakers: SpeakerLayout,
         samples: PcmSampleFormat,
     ) -> Result<Self, EncodeError> {
-        wav_layout(sample_rate, &speakers)?;
+        let (_, channel_mask, plane_order) = wav_layout(sample_rate, &speakers)?;
         let partial = PartialOutput::claim(&path.into(), SeekNeed::Required)?;
-        Self::create_claimed(partial, sample_rate, speakers, samples)
+        Self::create_claimed(
+            partial,
+            sample_rate,
+            (speakers, channel_mask, plane_order),
+            samples,
+        )
     }
 
-    /// [`Self::create_with_format`] into a partial output the caller claimed with
-    /// [`SeekNeed::Required`]; a refused format drops the claim, which removes its partial file.
+    /// Writes sound derived from another file as float samples into a partial output the caller
+    /// claimed with [`SeekNeed::Required`]. Speakers a channel mask cannot say get mask 0, which
+    /// names no positions, in their own order. A refused format drops the claim, which removes
+    /// its partial file.
     ///
     /// # Errors
-    /// As [`Self::create_with_format`], without the claim's.
-    pub fn create_claimed(
+    /// For an invalid PCM format or a filesystem failure.
+    pub fn create_derived(
         partial: PartialOutput,
         sample_rate: u32,
         speakers: SpeakerLayout,
+    ) -> Result<Self, EncodeError> {
+        let (channel_mask, plane_order) = alpha2_container::derived_wave_layout(&speakers);
+        Self::create_claimed(
+            partial,
+            sample_rate,
+            (speakers, channel_mask, plane_order),
+            PcmSampleFormat::F32,
+        )
+    }
+
+    fn create_claimed(
+        partial: PartialOutput,
+        sample_rate: u32,
+        (speakers, channel_mask, plane_order): (SpeakerLayout, Option<u32>, Vec<usize>),
         samples: PcmSampleFormat,
     ) -> Result<Self, EncodeError> {
-        let (channels, channel_mask, plane_order) = wav_layout(sample_rate, &speakers)?;
+        let channels = wav_channels(sample_rate, &speakers)?;
         let mut file = BufWriter::with_capacity(WAV_WRITE_BUFFER, partial.open_file()?);
         let format = WavFormat {
             sample_rate,
@@ -1242,14 +1263,18 @@ impl Drop for NativeWavEncodeSink {
     }
 }
 
+fn wav_channels(sample_rate: u32, speakers: &SpeakerLayout) -> Result<u16, EncodeError> {
+    u16::try_from(speakers.channels())
+        .ok()
+        .filter(|_| sample_rate != 0 && speakers.channels() <= MAX_AUDIO_CHANNELS)
+        .ok_or_else(|| EncodeError::Adapter("invalid WAV format".into()))
+}
+
 fn wav_layout(
     sample_rate: u32,
     speakers: &SpeakerLayout,
 ) -> Result<(u16, Option<u32>, Vec<usize>), EncodeError> {
-    let channels = u16::try_from(speakers.channels())
-        .ok()
-        .filter(|_| sample_rate != 0 && speakers.channels() <= MAX_AUDIO_CHANNELS)
-        .ok_or_else(|| EncodeError::Adapter("invalid WAV format".into()))?;
+    let channels = wav_channels(sample_rate, speakers)?;
     let (channel_mask, plane_order) = wav_channel_layout(speakers)?;
     Ok((channels, channel_mask, plane_order))
 }

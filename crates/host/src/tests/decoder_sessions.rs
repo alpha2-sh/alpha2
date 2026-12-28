@@ -184,6 +184,28 @@ fn an_export_larger_than_available_memory_is_refused_before_output() {
 
 #[test]
 fn an_export_does_not_read_what_a_cover_hides() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "tests::decoder_sessions::covered_exports_with_one_encoder_thread",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("ALPHA2_FFMPEG_THREADS", "1")
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "run by an_export_does_not_read_what_a_cover_hides: `mpeg4` writes a slice per thread"]
+fn covered_exports_with_one_encoder_thread() {
     let _gpu = gpu_test_lock();
     let mut host = create_host(VideoDecodePolicy::Software).expect("host");
     let directory = scratch_directory("covered-tracks");

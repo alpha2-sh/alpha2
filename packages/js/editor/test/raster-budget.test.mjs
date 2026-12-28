@@ -67,8 +67,8 @@ const title = (id, seed) => ({
   kind: "text",
   fit: "native",
   raster: {
-    texture: { width: 4, height: 2 },
-    rgba8: new Uint8Array(4 * 2 * 4).fill(seed),
+    texture: { width: 1024, height: 256 },
+    rgba8: new Uint8ClampedArray(1024 * 256 * 4).fill(seed),
   },
 });
 
@@ -140,7 +140,10 @@ test("stills and titles past the budget stay within it, counted in bytes", async
       titles[index],
     ]);
     assert.equal(still.pixels.length, 512 * 512 * 4);
-    assert.equal(text.length, 640 * 360 * 4);
+    assert.deepEqual(
+      [text.width, text.height, text.placement],
+      [1024, 256, "native"],
+    );
     const { cachedRasters, cachedRasterBytes } = pixels.diagnostics;
     assert.ok(
       cachedRasterBytes <= budget,
@@ -158,7 +161,7 @@ test("a raster evicted and read again has the same pixels", async () => {
   const pixels = new SourcePixels(library, { rasterBudgetBytes: 2 * MiB });
   pixels.setOutputSize(640, 360);
   const [still, text] = await frame(pixels, live, [stills[0], titles[0]]);
-  const first = { still: still.pixels.slice(), text: text.slice() };
+  const first = { still: still.pixels.slice(), text: text.pixels.slice() };
   for (let index = 1; index < 4; index += 1)
     await frame(pixels, live, [stills[index], titles[index]]);
   assert.equal(decodes.get(stills[0].file), 1);
@@ -168,7 +171,7 @@ test("a raster evicted and read again has the same pixels", async () => {
   assert.deepEqual(again.pixels, first.still);
   assert.deepEqual([again.width, again.height], [512, 512]);
   assert.notEqual(textAgain, text);
-  assert.deepEqual(textAgain, first.text);
+  assert.deepEqual(textAgain.pixels, first.text);
   assert.ok(bitmaps.every((bitmap) => bitmap.closed));
 });
 

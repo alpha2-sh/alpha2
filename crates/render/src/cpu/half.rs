@@ -60,6 +60,8 @@ fn store_slow(bits: u32) -> u16 {
     sign
 }
 
+pub(crate) const ONE: u16 = 0x3c00;
+
 const SMALLEST_NORMAL: f32 = 1.0 / 16_384.0;
 
 const SUBNORMAL_STEPS: f32 = 16_777_216.0;
@@ -68,6 +70,9 @@ const SUBNORMAL_STEPS: f32 = 16_777_216.0;
 #[must_use]
 #[inline]
 pub(crate) fn nearest(value: f32) -> f32 {
+    if value == 0.0 {
+        return value;
+    }
     if value.abs() >= SMALLEST_NORMAL {
         let bits = value.to_bits();
         f32::from_bits(bits.wrapping_add(0x0fff + ((bits >> 13) & 1)) & 0xffff_e000)
@@ -105,6 +110,23 @@ pub(crate) fn store4(value: [f32; 4]) -> [u16; 4] {
 #[inline]
 pub(crate) fn load(bits: u16) -> f32 {
     table()[usize::from(bits)]
+}
+
+pub(crate) fn load_row(stored: &[[u16; 4]], out: &mut [[f32; 4]]) {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        // `half` converts with the CPU's own instruction where it has one, exactly either way.
+        use ::half::slice::{HalfBitsSliceExt as _, HalfFloatSliceExt as _};
+        let stored: &[::half::f16] = stored.as_flattened().reinterpret_cast();
+        stored.convert_to_f32_slice(out.as_flattened_mut());
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let table = table();
+        for (pixel, bits) in out.iter_mut().zip(stored) {
+            *pixel = bits.map(|bits| table[usize::from(bits)]);
+        }
+    }
 }
 
 /// The four components of a stored pixel.

@@ -9,11 +9,11 @@
 
 use std::sync::Arc;
 
-use alpha2_backend_conformance::{Backend, Outcome, corpus, video_or_refusal};
+use alpha2_backend_conformance::{Backend, Outcome, corpus, first_frame, video_or_refusal};
 use alpha2_engine::extract::fixtures::{digest_descriptor, fnv1a, video_input};
 use alpha2_engine::extract::{
-    AudioInput, Descriptor, Direction, Emitter, Extractor, ExtractorError, FrameFrom, InputFrom,
-    Pass, PassInfo, RequestInput, RunContext, VideoFormat, VideoInput,
+    AudioInput, Descriptor, Direction, Emitter, Extractor, ExtractorError, InputFrom, Pass,
+    PassInfo, RequestInput, RunContext, VideoFormat, VideoInput,
 };
 use alpha2_host_pipeline::extract::{
     ReaderSupplier, VideoReader, displayed_size, present_for_extraction,
@@ -51,8 +51,8 @@ impl Decoder for Boxed {
     }
 }
 
-/// A reader over `name`, `None` when the backend refuses it as it says it does.
-fn reader(backend: &dyn Backend, name: &str) -> Result<Option<VideoReader<Boxed>>, String> {
+/// A decoder of `name`, `None` when the backend refuses it as it says it does.
+fn decoder(backend: &dyn Backend, name: &str) -> Result<Option<Boxed>, String> {
     // A refusal is checked on a decoder of its own: it may consume the first picture.
     if video_or_refusal(backend, name)?.is_none() {
         return Ok(None);
@@ -60,13 +60,7 @@ fn reader(backend: &dyn Backend, name: &str) -> Result<Option<VideoReader<Boxed>
     let decoder = backend
         .open_video(&corpus(name))
         .map_err(|error| format!("{name}: {error}"))?;
-    let slack = decoder.presentation_slack();
-    Ok(Some(VideoReader::new(
-        Boxed(decoder),
-        SourceId::new("v").expect("id"),
-        slack,
-        CancelToken::default(),
-    )))
+    Ok(Some(Boxed(decoder)))
 }
 
 fn project() -> Project {
@@ -122,7 +116,7 @@ fn deliveries(
     passes: Vec<Pass>,
     size: u32,
 ) -> Result<Option<Vec<(i64, u32)>>, String> {
-    let Some(reader) = reader(backend, name)? else {
+    let Some(decoder) = decoder(backend, name)? else {
         return Ok(None);
     };
     let mut extractor = Deliveries {
@@ -154,6 +148,14 @@ fn deliveries(
         .into(),
     };
     let renderer = CpuRenderer::new(1);
+    let slack = decoder.0.presentation_slack();
+    let reader = VideoReader::new(
+        decoder,
+        SourceId::new("v").expect("id"),
+        slack,
+        (&request.input).into(),
+        CancelToken::default(),
+    );
     let mut supplier = ReaderSupplier::<Boxed, Boxed>::new(&renderer, Some(reader), None);
     alpha2_host_pipeline::extract::run(
         &project(),
@@ -247,13 +249,11 @@ pub fn reader_delivers_the_displayed_size(backend: &dyn Backend) -> Outcome {
         "odd-dimensions.avi",
         "hdr-pq.mp4",
     ] {
-        let Some(mut reader) = reader(backend, name)? else {
+        let Some(Boxed(mut decoder)) = decoder(backend, name)? else {
             continue;
         };
-        let frame = reader
-            .frame(FrameFrom::Start(MediaTime::ZERO), Direction::Forward)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("{name}: no frame"))?;
+        let frame =
+            Arc::new(first_frame(decoder.as_mut()).map_err(|error| format!("{name}: {error}"))?);
         let displayed = displayed_size(&frame);
         let delivered = present_for_extraction(&renderer, Arc::clone(&frame), MediaTime::ZERO, 100)
             .map_err(|error| format!("{name}: {error}"))?;

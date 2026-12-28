@@ -7,27 +7,28 @@ use libm::{atan2f, cosf, powf, sinf};
 
 use super::{
     KernelContext, Rgba, Transition, Vec2, add, add4, builtin_interval_coverage,
-    builtin_premultiply, builtin_smoothstep, dot, fract, fwidth_fine, gl_from_color, gl_to_color,
-    gl_uv, length, mix, mix4, scale, step, sub, transition_row,
+    builtin_premultiply, builtin_smoothstep, dot, fract, gl_aa_steps, gl_from_color, gl_quad,
+    gl_to_color, gl_uv, length, mix, mix4, scale, step, sub, transition_row,
 };
-use crate::cpu::kernels::{
-    builtin_aa_step, builtin_cell, builtin_hash3, builtin_unit, builtin_valid,
-};
+use crate::cpu::kernels::{builtin_cell, builtin_hash3, builtin_unit, builtin_valid};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
-    ("defocus-blur", Transition(defocus_blur)),
-    ("dreamy-zoom", Transition(dreamy_zoom)),
-    ("revolve", Transition(revolve)),
-    ("linear-blur", Transition(linear_blur)),
-    ("mosaic-tiles", Transition(mosaic_tiles)),
-    ("rotate-scale-fade", Transition(rotate_scale_fade)),
-    ("rotate-scale-vanish", Transition(rotate_scale_vanish)),
-    ("scale-in", Transition(scale_in)),
-    ("simple-zoom-out", Transition(simple_zoom_out)),
-    ("zoom-in-circles", Transition(zoom_in_circles)),
-    ("zoom-in-out", Transition(zoom_in_out)),
-    ("zoom-blur", Transition(zoom_blur)),
-    ("whip-pan", Transition(whip_pan)),
+    ("defocus-blur", Transition::anywhere(defocus_blur)),
+    ("dreamy-zoom", Transition::anywhere(dreamy_zoom)),
+    ("revolve", Transition::anywhere(revolve)),
+    ("linear-blur", Transition::anywhere(linear_blur)),
+    ("mosaic-tiles", Transition::anywhere(mosaic_tiles)),
+    ("rotate-scale-fade", Transition::anywhere(rotate_scale_fade)),
+    (
+        "rotate-scale-vanish",
+        Transition::anywhere(rotate_scale_vanish),
+    ),
+    ("scale-in", Transition::anywhere(scale_in)),
+    ("simple-zoom-out", Transition::anywhere(simple_zoom_out)),
+    ("zoom-in-circles", Transition::anywhere(zoom_in_circles)),
+    ("zoom-in-out", Transition::anywhere(zoom_in_out)),
+    ("zoom-blur", Transition::anywhere(zoom_blur)),
+    ("whip-pan", Transition::anywhere(whip_pan)),
 ];
 
 /// A tap loop's count: `u32(clamp(max_filter_samples(), 1.0, 64.0))`.
@@ -52,14 +53,6 @@ fn scale4(color: Rgba, factor: f32) -> Rgba {
         color[1] * factor,
         color[2] * factor,
         color[3] * factor,
-    ]
-}
-
-/// `fwidthFine` of both components of a uv-valued field.
-fn uv_width(context: &KernelContext<'_>, x: u32, y: u32, field: impl Fn(Vec2) -> Vec2) -> Vec2 {
-    [
-        fwidth_fine(context.size, x, y, |uv| field(uv)[0]),
-        fwidth_fine(context.size, x, y, |uv| field(uv)[1]),
     ]
 }
 
@@ -319,7 +312,6 @@ fn rotate_scale_fade(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rg
     let s = sinf(angle);
     let current_scale = mix(context.float("scale"), 1.0, 2.0 * (progress - 0.5).abs());
     let turned_uv = |uv: Vec2| {
-        let uv = gl_uv(uv);
         let difference = [(uv[0] - center[0]) * ratio, (uv[1] - center[1]) * 1.0];
         let turned = [
             difference[0] * c - difference[1] * s,
@@ -330,9 +322,8 @@ fn rotate_scale_fade(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rg
             center[1] + turned[1] / current_scale / 1.0,
         ]
     };
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = uv_width(context, x, y, turned_uv);
-        let q = turned_uv(uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let (q, width) = gl_quad(context, x, y, turned_uv);
         let inside =
             builtin_interval_coverage(q[0], width[0]) * builtin_interval_coverage(q[1], width[1]);
         let image = mix4(gl_from_color(context, q), gl_to_color(context, q), progress);
@@ -357,7 +348,6 @@ fn rotate_scale_vanish(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [
     let s1 = sinf(theta);
     let rad = (1.0 - t).max(0.00001);
     let shrunk_uv = |uv: Vec2| {
-        let uv = gl_uv(uv);
         let centred = [(uv[0] - 0.5) * ratio, (uv[1] - 0.5) * 1.0];
         let turned = [
             (centred[0] * c1 - centred[1] * s1) / rad,
@@ -368,16 +358,14 @@ fn rotate_scale_vanish(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [
             (turned[1] + 1.0 / 2.0) / 1.0,
         ]
     };
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = uv_width(context, x, y, shrunk_uv);
-        let q = shrunk_uv(uv);
-        let uv = gl_uv(uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let (q, width) = gl_quad(context, x, y, shrunk_uv);
         let inside =
             builtin_interval_coverage(q[0], width[0]) * builtin_interval_coverage(q[1], width[1]);
         let (color_to, shrinking) = if reversed {
-            (gl_from_color(context, uv), gl_to_color(context, q))
+            (context.from_here(x, y), gl_to_color(context, q))
         } else {
-            (gl_to_color(context, uv), gl_from_color(context, q))
+            (context.to_here(x, y), gl_from_color(context, q))
         };
         let outside = if fade_in_second { back_color } else { color_to };
         let col3 = mix4(outside, shrinking, inside);
@@ -388,11 +376,11 @@ fn rotate_scale_vanish(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [
 /// `scale-in.wgsl`.
 fn scale_in(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let scaled = add([0.5, 0.5], scale(sub(uv, [0.5, 0.5]), progress));
         mix4(
-            gl_from_color(context, uv),
+            context.from_here(x, y),
             gl_to_color(context, scaled),
             progress,
         )
@@ -406,11 +394,11 @@ fn simple_zoom_out(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba
     let amount = builtin_smoothstep(1.0 - quick, 1.0, progress);
     let cut = if progress < 1.0 - quick { 0.0 } else { 1.0 };
     let weight = if context.boolean("fade") { amount } else { cut };
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let zoomed = add([0.5, 0.5], scale(sub(uv, [0.5, 0.5]), 1.0 - (1.0 - amount)));
         mix4(
-            gl_from_color(context, uv),
+            context.from_here(x, y),
             gl_to_color(context, zoomed),
             weight,
         )
@@ -441,18 +429,13 @@ fn zoom_in_circles(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba
     };
     let edges = [0.5 + z, 0.8 + z * 1.5, 1.2 + z * 2.5];
     let ring_length = |uv: Vec2| {
-        let uv = gl_uv(uv);
         length([
             2.0 * ((uv[0] - 0.5) * ratio2[0]),
             2.0 * ((uv[1] - 0.5) * ratio2[1]),
         ])
     };
     transition_row(context, y, x0, out, |x, uv| {
-        let l = ring_length(uv);
-        let beyond = edges.map(|edge| {
-            let width = fwidth_fine(context.size, x, y, |uv| ring_length(uv) - edge);
-            builtin_aa_step(edge, l, width)
-        });
+        let beyond = gl_aa_steps(context, x, y, edges, ring_length);
         let uv = gl_uv(uv);
         let ring0 = zoom_ring(context, uv, 1.0, t);
         let ring1 = zoom_ring(context, uv, 1.0 - 0.15 * pro, t * 0.5);

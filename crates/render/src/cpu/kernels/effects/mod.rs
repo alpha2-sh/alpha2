@@ -1,7 +1,7 @@
 //! CPU ports of the public built-in effects from `crates/shaders/shaders/runtime/effects`,
 //! one module per catalog group, plus the shared effect helpers (`helpers.wgsl`).
 
-use super::{CpuKernel, KernelContext, fwidth_fine, pixel_uv};
+use super::{CpuKernel, KernelContext, KernelScratch, pixel_uv, quad};
 use crate::RenderSize;
 use crate::builtins::{
     DIRECTIONAL_BLUR_ID, DROP_SHADOW_ID, GAUSSIAN_BLUR_ID, GLINT_ID, GLOW_ID, TILT_SHIFT_ID,
@@ -55,7 +55,7 @@ pub(super) fn effect_row(
     for (offset, pixel) in out.iter_mut().enumerate() {
         #[allow(clippy::cast_possible_truncation)]
         let x = x0 + offset as u32;
-        let src = centre(context.source_a, context.size, x, y);
+        let src = context.from_here(x, y);
         *pixel = effect(x, pixel_uv(context.size, x, y), src);
     }
 }
@@ -74,6 +74,39 @@ pub(super) fn grow(region: PixelBox, x: u32, y: u32, size: RenderSize) -> PixelB
         y: top,
         width: right.saturating_sub(left),
         height: bottom.saturating_sub(top),
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+pub(super) fn scaled_about(
+    region: PixelBox,
+    center: [f32; 2],
+    [least, most]: [f32; 2],
+    size: RenderSize,
+) -> PixelBox {
+    if region.is_empty() {
+        return region;
+    }
+    let along = |start: u32, end: u32, center: f32, extent: u32| {
+        let extent = extent as f32;
+        let center = center * extent;
+        let (start, end) = (start as f32 - 1.0 - center, end as f32 + 1.0 - center);
+        let low = center + (start * least).min(start * most);
+        let high = center + (end * least).max(end * most);
+        let low = (low - 1.0).clamp(0.0, extent) as u32;
+        (low, (high + 1.0).ceil().clamp(0.0, extent) as u32 - low)
+    };
+    let (x, width) = along(region.x, region.right(), center[0], size.width);
+    let (y, height) = along(region.y, region.bottom(), center[1], size.height);
+    PixelBox {
+        x,
+        y,
+        width,
+        height,
     }
 }
 
@@ -179,12 +212,34 @@ pub(super) fn aspect(context: &KernelContext<'_>) -> [f32; 2] {
     [resolution[0] / resolution[1], 1.0]
 }
 
+#[derive(Copy, Clone)]
+pub(super) struct Rotation {
+    cosine: f32,
+    sine: f32,
+}
+
+impl Rotation {
+    #[inline]
+    pub(super) fn new(radians: f32) -> Self {
+        Self {
+            cosine: libm::cosf(radians),
+            sine: libm::sinf(radians),
+        }
+    }
+
+    #[inline]
+    pub(super) fn of(self, v: [f32; 2]) -> [f32; 2] {
+        [
+            self.cosine * v[0] - self.sine * v[1],
+            self.sine * v[0] + self.cosine * v[1],
+        ]
+    }
+}
+
 /// `builtin_rotate(v, radians)`.
 #[inline]
 pub(super) fn rotate(v: [f32; 2], radians: f32) -> [f32; 2] {
-    let c = libm::cosf(radians);
-    let s = libm::sinf(radians);
-    [c * v[0] - s * v[1], s * v[0] + c * v[1]]
+    Rotation::new(radians).of(v)
 }
 
 /// `builtin_wrap(uv, mode)`: 0 transparent, 1 clamp, 2 repeat, 3 mirror.
@@ -197,7 +252,7 @@ pub(super) fn wrap(uv: [f32; 2], mode: u32) -> [f32; 2] {
     }
 }
 
-/// `builtin_edge_coverage(uv, width, mode)`; `width` is `uv`'s `fwidthFine` ([`uv_width`]).
+/// `builtin_edge_coverage(uv, width, mode)`; `width` is `uv`'s `fwidthFine` ([`quad`]).
 #[inline]
 pub(super) fn edge_coverage(uv: [f32; 2], width: [f32; 2], mode: u32) -> f32 {
     if mode != 0 {
@@ -205,20 +260,6 @@ pub(super) fn edge_coverage(uv: [f32; 2], width: [f32; 2], mode: u32) -> f32 {
     }
     super::builtin_interval_coverage(uv[0], width[0])
         * super::builtin_interval_coverage(uv[1], width[1])
-}
-
-/// `fwidthFine(source)` at `(x, y)` for a source position derived from `uv`.
-#[inline]
-pub(super) fn uv_width(
-    size: RenderSize,
-    x: u32,
-    y: u32,
-    source: impl Fn([f32; 2]) -> [f32; 2],
-) -> [f32; 2] {
-    [
-        fwidth_fine(size, x, y, |uv| source(uv)[0]),
-        fwidth_fine(size, x, y, |uv| source(uv)[1]),
-    ]
 }
 
 /// `builtin_sample_edge(uv, width, mode)`.
@@ -235,6 +276,23 @@ pub(super) fn sample_edge(
         .map(|value| value * coverage)
 }
 
+/// `builtin_sample_edge` at `source`'s position for pixel `(x, y)`.
+#[inline]
+pub(super) fn sample_moved(
+    context: &KernelContext<'_>,
+    x: u32,
+    y: u32,
+    mode: u32,
+    source: impl Fn([f32; 2]) -> [f32; 2],
+) -> [f32; 4] {
+    if mode != 0 {
+        let position = source(pixel_uv(context.size, x, y));
+        return context.sample_src(wrap(position, mode));
+    }
+    let (position, width) = quad(context.size, x, y, source);
+    sample_edge(context, position, width, mode)
+}
+
 /// Effects drawn as internal passes (blurs, glow, drop shadow). Their own body is never drawn;
 /// the kernel exists so the CPU catalog lists them.
 struct Expanded;
@@ -244,7 +302,14 @@ impl CpuKernel for Expanded {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         effect_row(context, y, x0, out, |_, _, src| src);
     }
 }

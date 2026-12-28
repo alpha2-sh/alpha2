@@ -388,9 +388,11 @@ mod platform {
     const SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
 
     pub(super) fn create(len: usize, writer: Writer) -> io::Result<(Mapping, Share)> {
+        // Android's libc has no `memfd_create` before API level 30.
         // SAFETY: the name is a valid C string; the call returns a new descriptor or fails.
         let descriptor = unsafe {
-            libc::memfd_create(
+            libc::syscall(
+                libc::SYS_memfd_create,
                 c"alpha2-frames".as_ptr(),
                 libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
             )
@@ -398,6 +400,7 @@ mod platform {
         if descriptor < 0 {
             return Err(io::Error::last_os_error());
         }
+        let descriptor = libc::c_int::try_from(descriptor).map_err(io::Error::other)?;
         // SAFETY: `descriptor` is new and owned by nothing else.
         let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
         unix::set_len(descriptor.as_fd(), len)?;

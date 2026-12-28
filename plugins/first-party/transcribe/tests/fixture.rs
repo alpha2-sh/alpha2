@@ -33,6 +33,17 @@ const SPOKEN: [&str; 6] = [
 ];
 const NEAR_SECONDS: f64 = 0.15;
 
+fn japanese() -> (Vec<f32>, String) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("japanese.json")).expect("json"))
+            .expect("json");
+    (
+        wav(&dir.join("japanese.wav")),
+        meta["text"].as_str().expect("text").to_owned(),
+    )
+}
+
 /// Held by every transcription, so one model runs at a time.
 static ONE_MODEL_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -52,18 +63,21 @@ fn model() -> Option<PathBuf> {
     model_from("ALPHA2_TEST_WHISPER_MODEL")
 }
 
-fn fixture() -> (Vec<f32>, Vec<(f64, f64)>) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../silence/tests/fixtures");
-    let wav = std::fs::read(dir.join("speech.wav")).expect("speech.wav");
-    let meta: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("speech.json")).expect("json"))
-            .expect("json");
-    let speech: Vec<f32> = wav[44..]
+fn wav(path: &Path) -> Vec<f32> {
+    std::fs::read(path).expect("wav")[44..]
         .as_chunks::<2>()
         .0
         .iter()
         .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0)
-        .collect();
+        .collect()
+}
+
+fn fixture() -> (Vec<f32>, Vec<(f64, f64)>) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../silence/tests/fixtures");
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("speech.json")).expect("json"))
+            .expect("json");
+    let speech = wav(&dir.join("speech.wav"));
     let phrases = meta["phrases"].as_array().expect("phrases");
     let mut samples = Vec::new();
     let mut spans = Vec::new();
@@ -105,8 +119,12 @@ fn normalized(text: &str) -> String {
 fn accuracy(heard: &[&str], spoken: &[&str]) -> f64 {
     let heard: Vec<String> = heard.iter().map(|word| normalized(word)).collect();
     let spoken: Vec<String> = spoken.iter().map(|word| normalized(word)).collect();
+    similarity(&heard, &spoken)
+}
+
+fn similarity<T: PartialEq>(heard: &[T], spoken: &[T]) -> f64 {
     let mut row: Vec<usize> = (0..=spoken.len()).collect();
-    for word in &heard {
+    for word in heard {
         let mut diagonal = row[0];
         row[0] += 1;
         for (at, expected) in spoken.iter().enumerate() {
@@ -394,6 +412,42 @@ fn a_multilingual_model_detects_english_and_keeps_it() {
     }
 }
 
+#[test]
+fn unspaced_speech_is_given_in_timed_pieces() {
+    let Some(model) = model_from("ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL") else {
+        return;
+    };
+    let (speech, spoken) = japanese();
+    let said = |run: &Run| -> Vec<char> { normalized(&run.texts().concat()).chars().collect() };
+    let single = run(&model, &speech, &json!({}), &forward(&speech));
+    let spoken: Vec<char> = normalized(&spoken).chars().collect();
+    let alike = similarity(&said(&single), &spoken);
+    eprintln!("{alike:.3} of the characters: {:?}", single.words);
+    assert!(single.words.len() > 10, "{:?}", single.words);
+    for word in &single.words {
+        assert!(
+            word.text.len() <= 30 || word.text.contains(|c: char| c.is_ascii_alphabetic()),
+            "{word:?}"
+        );
+    }
+    assert!(alike >= 0.6, "{alike}");
+
+    let copies = 6;
+    let mut samples = Vec::new();
+    for _ in 0..copies {
+        samples.extend_from_slice(&speech);
+        samples.resize(samples.len() + RATE as usize, 0.0);
+    }
+    let many = run(&model, &samples, &json!({}), &forward(&samples));
+    let (once, all) = (said(&single).len(), said(&many).len());
+    eprintln!("{once} characters once, {all} in {copies} copies");
+    assert!(
+        (all as f64 / (copies * once) as f64 - 1.0).abs() <= 0.1,
+        "{once} characters once, {all} in {copies} copies: {:?}",
+        many.texts()
+    );
+}
+
 fn ggml(vocabulary: i32, audio_context: i32, tensor_bytes: usize) -> Vec<u8> {
     let mut bytes = 0x6767_6d6c_u32.to_le_bytes().to_vec();
     let mut push = |values: &[i32]| {
@@ -499,4 +553,46 @@ fn a_pass_from_inside_the_range_hears_nothing_before_it() {
         .filter(|word| word.start < before)
         .collect();
     assert!(early.is_empty(), "words before the pass start: {early:?}");
+}
+
+#[test]
+fn a_pass_that_ends_in_the_shared_part_of_two_windows_is_heard_to_its_end() {
+    let Some(model) = model() else { return };
+    let (speech, spans) = fixture();
+    let speech = &speech[..(spans[5].1 * RATE as f64) as usize];
+    let ends = 29 * RATE as usize;
+    let mut samples = vec![0.0; ends - speech.len()];
+    samples.extend_from_slice(speech);
+    samples.resize(60 * RATE as usize, 0.0);
+    let run = run(
+        &model,
+        &samples,
+        &json!({}),
+        &[(direction::FORWARD, (0..ends / BLOCK).collect())],
+    );
+    let accuracy = accuracy(&run.texts(), &spoken_words(1));
+    assert!(accuracy >= 0.75, "{accuracy} {:?}", run.texts());
+    let last = run.words.last().expect("words");
+    assert!((last.end - 29.0).abs() <= NEAR_SECONDS, "{last:?}");
+}
+
+#[test]
+fn sound_under_the_silence_level_gives_no_words() {
+    let Some(model) = model_from("ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL") else {
+        return;
+    };
+    for seed in 1..=4_u32 {
+        let mut state = seed;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as f32 / u32::MAX as f32 - 0.5
+        };
+        let samples: Vec<f32> = (0..60 * RATE)
+            .map(|_| 1e-5 * (0..12).map(|_| uniform()).sum::<f32>())
+            .collect();
+        let run = run(&model, &samples, &json!({}), &forward(&samples));
+        assert_eq!(run.texts(), [""; 0], "seed {seed}");
+    }
 }

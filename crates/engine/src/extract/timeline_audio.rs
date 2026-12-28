@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use alpha2_audio::{ResampleError, Resampler};
+use alpha2_media::SpeakerLayout;
 
 use super::descriptor::AudioChannels;
 use super::session::SuppliedAudio;
@@ -143,14 +144,14 @@ impl TimelineAudioRead {
                     *mean = f32::midpoint(*mean, *right);
                 }
                 SuppliedAudio {
-                    channels: 1,
+                    speakers: SpeakerLayout::MONO,
                     samples,
                 }
             }
             AudioChannels::Source => {
                 samples.extend_from_slice(&right);
                 SuppliedAudio {
-                    channels: 2,
+                    speakers: SpeakerLayout::STEREO,
                     samples,
                 }
             }
@@ -199,7 +200,7 @@ mod tests {
     fn a_read_at_the_project_rate_is_the_mix_in_blocks_that_follow_on() {
         let mut reader = TimelineAudioRead::new(48_000, 48_000).expect("reader");
         let (first, mixed) = read_and_blocks_mixed(&mut reader, 0, 6_000, AudioChannels::Source);
-        assert_eq!(first.channels, 2);
+        assert_eq!(first.channels(), 2);
         assert_eq!(first.samples, stereo(0..6_000));
         assert_eq!(mixed, [(0, TIMELINE_MIX_BLOCK), (4_096, 1_904)]);
         let (second, mixed) =
@@ -278,7 +279,7 @@ mod tests {
             let mut reader = TimelineAudioRead::new(48_000, rate).expect("reader");
             let (both, _) = read_and_blocks_mixed(&mut reader, 2_000, 300, AudioChannels::Source);
             let (mono, _) = read_and_blocks_mixed(&mut reader, 2_000, 300, AudioChannels::Mono);
-            assert_eq!(mono.channels, 1);
+            assert_eq!(mono.channels(), 1);
             let mean: Vec<f32> = (0..300)
                 .map(|at| f32::midpoint(both.samples[at], both.samples[300 + at]))
                 .collect();

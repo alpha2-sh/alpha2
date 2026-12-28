@@ -2,6 +2,7 @@
 // retries), hand the frame to the browser's conversion, or request a software decode. Used by
 // `FrameSupply` and the render worker host.
 
+import type { KnownErrorCode } from "./export-failure.js";
 import type { ColorMetadata } from "./generated/project-schema.js";
 import {
   NonPlanarVideoFrameError,
@@ -47,7 +48,7 @@ export type VideoFrameIntake =
   | { readonly kind: "redecode"; readonly cause: unknown };
 
 export interface VideoFrameIntakeOptions {
-  /** Whether the engine must convert the frame (HDR, or project-declared color). */
+  /** Whether the engine must convert the frame (`needsPlanes`). */
   readonly required: boolean;
   /** Project-declared color, which overrides the frame's own. */
   readonly declared: ColorMetadata | null;
@@ -156,7 +157,7 @@ export type SoftwareDecodeReason = "non-planar" | "unreadable";
  * survives a worker boundary.
  */
 export class SoftwareDecodeRequiredError extends Error {
-  readonly code = "SOFTWARE_DECODE_REQUIRED";
+  readonly code = "SOFTWARE_DECODE_REQUIRED" satisfies KnownErrorCode;
   readonly fatal = false;
   readonly failure: {
     readonly code: "UNKNOWN";

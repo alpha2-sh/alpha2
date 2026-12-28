@@ -99,7 +99,14 @@ for (const until of steps) {
   const sought = await bridge.seek(0).then((rendered) => ({ rendered }), (error) => ({ error: say(error) }));
   const ms = Math.round(performance.now() - started);
   const again = q.get("again") === "0" ? null : await bridge.seek(0).then((rendered) => ({ rendered }), (error) => ({ error: say(error) }));
-  rows.push({ pictures: ids.length, ...sought, ms, uploads: uploads.count - before, shown: q.get("again") === "0" ? null : seen(), again,
+  let shown = q.get("again") === "0" ? null : seen();
+  const settledBy = performance.now() + 20_000;
+  while (bridge.previewRecoveries > 0 && shown !== null && shown < ids.length && performance.now() < settledBy) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await bridge.seek(0).catch(() => false);
+    shown = seen();
+  }
+  rows.push({ pictures: ids.length, ...sought, ms, uploads: uploads.count - before, shown, again,
     backend: bridge.previewBackend, drawnBy: bridge.capabilities.renderer?.renderer, issue: bridge.previewIssue ?? null, recoveries: bridge.previewRecoveries,
     errors: errors.slice(errorsBefore) });
 }
@@ -166,9 +173,12 @@ if (wantsExport) {
     }, (error) => ({ error: say(error) }));
 }
 const diagnostics = bridge.diagnostics;
-const drawn = rows.every((row) => row.rendered && (row.drawnBy !== "cpu" || row.shown === row.pictures)) && (steps.length > 1 || rows.every((row) => row.uploads === n)) && !rebound?.error && !extracted?.error
+const recovered = rows.some((row) => row.recoveries > 0);
+const presents = !recovered || (await presentsWebgpu());
+const drawn = rows.every((row) => row.rendered && (row.shown === null || row.shown === row.pictures)) && (!recovered || !presents)
+  && (steps.length > 1 || rows.every((row) => row.uploads === n * (1 + row.recoveries))) && !rebound?.error && !extracted?.error
   && (!wantsExport || exported?.shown === ids.length);
-report({ ok: drawn, extracted, pixels, canvas: [canvas.width, canvas.height], project: [w, h], picture: [pw, ph], bind, rows, rebound, automatic, exported, exportUploads: uploads.exportCount,
+report({ ok: drawn, presents, extracted, pixels, canvas: [canvas.width, canvas.height], project: [w, h], picture: [pw, ph], bind, rows, rebound, automatic, exported, exportUploads: uploads.exportCount,
   attempts: job?.attempts.map((one) => ({ renderer: one.renderer, profile: one.profile.name, outcome: one.outcome, code: one.failure?.code, message: one.failure?.message?.slice(0, 200), decision: one.decision })),
   renderer: bridge.capabilities.renderer, sourceFrames: diagnostics?.sourceFrames ?? null, adapter: diagnostics?.adapter ?? null });
 await bridge.dispose();

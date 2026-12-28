@@ -965,6 +965,7 @@ impl DeviceHealth {
     /// Records a loss reported outside wgpu, such as a WebGL context loss event.
     pub(crate) fn mark_lost(&self, reason: &str, message: &str) {
         self.lost_at.get_or_init(web_sys::js_sys::Date::now);
+        self.reports.report_loss();
         if !self.lost.swap(true, Ordering::AcqRel) {
             self.log.push(GpuDiagnostic::DeviceLost {
                 reason: reason.to_owned(),

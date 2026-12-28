@@ -3,13 +3,13 @@ use std::collections::HashMap;
 use alpha2_audio::{
     Biquad, BiquadKind, ChannelLayout, Compressor, CompressorSettings, Controls, Delay, Detector,
     DetectorFilter, Ducker, Expander, ExpanderSettings, Matrix, ProcessCtx, Processor,
-    ProcessorChain, SchroederReverb,
+    ProcessorChain, SchroederReverb, SettlingHorizon,
 };
 use alpha2_model::{AudioEffect, ClipId, Domain, EqBandKind, MasterAudio};
 
 use super::control::{self, ChainControl, Param, Retuned};
-use super::graph::MixGraph;
-use super::{ClipChain, ClipSlot, MixNode};
+use super::graph::settle_taps_and_longest_reader_lead;
+use super::{ClipChain, ClipSlot, Edge, MixNode};
 
 pub(super) fn master_chain_of(
     master: &MasterAudio,
@@ -58,7 +58,7 @@ pub(super) fn clip_slots(
                     chain: None,
                     ran_in: 0,
                     latency: i64::from(chain.latency_samples()),
-                    history: chain.history_samples(),
+                    histories: Histories::of(&chain),
                     next_input: None,
                     lead: 0,
                 }
@@ -80,25 +80,54 @@ pub(super) fn clip_processors(
     (chain, control)
 }
 
-pub(super) fn assign_leads(graph: &mut MixGraph, master_lead: i64, settling: Settling) -> i64 {
+#[derive(Clone, Copy)]
+pub(super) struct Histories {
+    exact: u32,
+    live: u32,
+}
+
+impl Histories {
+    fn of(chain: &ProcessorChain) -> Self {
+        Self {
+            exact: chain.history_samples(SettlingHorizon::Exact),
+            live: chain.history_samples(SettlingHorizon::Live),
+        }
+    }
+
+    const fn at(self, horizon: SettlingHorizon) -> u32 {
+        match horizon {
+            SettlingHorizon::Exact => self.exact,
+            SettlingHorizon::Live => self.live,
+        }
+    }
+}
+
+pub(super) fn assign_leads(
+    nodes: &mut [MixNode],
+    (edges, nodes_sources_first): (&[Edge], &[usize]),
+    master_lead: i64,
+    settling: Settling,
+) -> i64 {
     let mut longest = master_lead;
-    for position in (0..graph.nodes_sources_first.len()).rev() {
-        let index = graph.nodes_sources_first[position];
-        let readers = graph.settle_taps_and_longest_reader_lead(index, master_lead, settling);
-        let bus = &mut graph.nodes[index];
-        bus.chain_lead = settling.lead(readers, bus.chain.history_samples());
+    for &index in nodes_sources_first.iter().rev() {
+        let readers =
+            settle_taps_and_longest_reader_lead(nodes, edges, (index, master_lead), settling);
+        let bus = &mut nodes[index];
+        bus.chain_lead = settling.lead(readers, bus.chain.history_samples(settling.horizon));
         longest = longest.max(bus.chain_lead);
         for clip in bus.clips.iter_mut().filter_map(|slot| slot.chain.as_mut()) {
-            clip.lead = settling.lead(bus.chain_lead, clip.history);
+            clip.lead = settling.lead(bus.chain_lead, clip.histories.at(settling.horizon));
             longest = longest.max(clip.lead);
         }
     }
     longest
 }
 
-/// The lead cap in samples ([`MAX_SETTLING_SECONDS`]).
 #[derive(Clone, Copy)]
-pub(super) struct Settling(pub(super) i64);
+pub(super) struct Settling {
+    pub(super) longest_lead: i64,
+    pub(super) horizon: SettlingHorizon,
+}
 
 impl Settling {
     /// The lead of a stage with `history` feeding one with lead `downstream`. Never shorter than
@@ -106,7 +135,7 @@ impl Settling {
     pub(super) fn lead(self, downstream: i64, history: u32) -> i64 {
         downstream
             .saturating_add(i64::from(history))
-            .min(self.0.max(downstream))
+            .min(self.longest_lead.max(downstream))
     }
 }
 
@@ -133,9 +162,9 @@ impl Stages {
 }
 
 /// Every distinct stage lead, longest first.
-pub(super) fn stage_leads(graph: &MixGraph, master_lead: i64, limiter_lead: i64) -> Vec<i64> {
+pub(super) fn stage_leads(nodes: &[MixNode], master_lead: i64, limiter_lead: i64) -> Vec<i64> {
     let mut leads = vec![master_lead, limiter_lead];
-    for bus in &graph.nodes {
+    for bus in nodes {
         leads.push(bus.chain_lead);
         leads.extend(
             bus.clips
@@ -145,8 +174,7 @@ pub(super) fn stage_leads(graph: &MixGraph, master_lead: i64, limiter_lead: i64)
         );
     }
     leads.extend(
-        graph
-            .nodes
+        nodes
             .iter()
             .flat_map(|node| &node.delayed_taps)
             .map(|tap| tap.settling_lead),

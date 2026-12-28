@@ -939,5 +939,108 @@
     "errors": 1,
     "text": "{\n  \"schema_version\": 1,\n  \"id\": \"p\",\n  \"name\": \"P\",\n  \"settings\": {\n    \"width\": 1920,\n    \"height\": 1080,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000\n  },\n  \"sources\": [\n    {\n      \"id\": \"v1\",\n      \"kind\": \"video\",\n      \"locator\": \"\"\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"t1\",\n        \"name\": \"T1\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"c1\",\n            \"source_id\": \"v1\",\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            }\n          }\n        ],\n        \"transitions\": []\n      }\n    ]\n  }\n}\n",
     "expect": [{ "code": "model.empty_locator" }]
+  },
+  {
+    "name": "a-misspelt-field-of-a-gradient-stop-in-a-layout-fill",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.sources[0]",
+        "value": {
+          "id": "image-1",
+          "kind": "generated",
+          "generator": { "type": "layout", "root": {
+              "text": { "mode": "constant", "value": "Hi" },
+              "fill": {
+                "type": "linear_gradient",
+                "start": { "x": 0, "y": 0 },
+                "end": { "x": 1, "y": 0 },
+                "stops": [
+                  { "offset": 0, "color": "#ffffff" },
+                  { "offset": 1, "cloor": "#000000" }
+                ]
+              }
+            } }
+        }
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "project.sources[0].generator.root.fill.stops[1].cloor",
+        "help_has": "color",
+        "fix": "likely"
+      }
+    ],
+    "absent": [{ "code": "shape.missing_tag" }]
+  },
+  {
+    "name": "a-named-grid-line-in-a-layout",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.sources[0]",
+        "value": {
+          "id": "image-1",
+          "kind": "generated",
+          "generator": { "type": "layout", "root": {
+              "children": [
+                { "text": { "mode": "constant", "value": "Hi" } },
+                {
+                  "text": { "mode": "constant", "value": "There" },
+                  "grid_row": "header"
+                }
+              ]
+            } }
+        }
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "load.refused",
+        "path": "project.sources[0].generator.root.children[1].grid_row"
+      }
+    ]
+  },
+  {
+    "name": "an-output-names-a-node-of-another-composition",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.compositions",
+        "value": [
+          {
+            "id": "first",
+            "nodes": [{ "id": "shown", "op": { "type": "clip" } }],
+            "output": "shown"
+          },
+          {
+            "id": "second",
+            "nodes": [{ "id": "drawn", "op": { "type": "clip" } }],
+            "output": "shown"
+          }
+        ]
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "model.unknown_composition_output",
+        "path": "project.compositions[1].output",
+        "help_has": "\"shown\" is a node of the composition \"first\""
+      }
+    ],
+    "absent": [{ "help_has": "not of a composition node" }]
   }
 ]

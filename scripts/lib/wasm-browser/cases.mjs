@@ -2,6 +2,7 @@
 
 import {
   extractDigest,
+  extractSourceLuma,
   extractDigestSoftwareFails,
   extractDigestSoftwareUnlisted,
   extractInvalidEmit,
@@ -43,11 +44,18 @@ import {
   editorLiveAudioEdit,
   editorPauseKeepsEdit,
   editorPauseShowsPlayhead,
+  editorPlayAfterHistory,
   editorRangeCacheAndCancel,
+  editorSvgWithItsImage,
+  effectsPreparedWhileIdle,
+  rendererOversizedProject,
+  editorTitlePictureSize,
+  editorTitleThumbnailPerStep,
   editorRemovesShownProxy,
   editorScrubForwardSteps,
   editorScrubNearestFirst,
   pluginEditorExtract,
+  pluginEditorProcess,
   pluginEditorSupplied,
   pluginEditorTimeline,
   pluginEditorTimelineAudio,
@@ -68,6 +76,7 @@ import {
   fixedAudioMix,
   loudnessUnderLimiter,
   stemsAreWrittenFromTaps,
+  editorAudioOpenFiles,
 } from "./audio.mjs";
 import {
   audioClockTracking,
@@ -104,6 +113,8 @@ import {
   webgpuDroppedWork,
   webgpuRejectedFrame,
   webgpuUnconfiguredSurface,
+  nativeRasterPlacement,
+  firstEffectFrame,
 } from "./backends.mjs";
 import {
   bindingRefusalCodes,
@@ -202,6 +213,7 @@ if (!inSafari) await simulate(${JSON.stringify(names)}${check ? `, ${check}` : "
 
 export const cases = {
   "extract-digest": extractDigest,
+  "extract-source-luma": extractSourceLuma,
   "extract-digest-software-fails": extractDigestSoftwareFails,
   "extract-digest-software-unlisted": extractDigestSoftwareUnlisted,
   "extract-invalid-emit": extractInvalidEmit,
@@ -215,6 +227,7 @@ export const cases = {
   "plugin-conformance": pluginConformance,
   "plugin-process": pluginProcess,
   "plugin-editor-extract": pluginEditorExtract,
+  "plugin-editor-process": pluginEditorProcess,
   "plugin-editor-timeline": pluginEditorTimeline,
   "plugin-editor-timeline-audio": pluginEditorTimelineAudio,
   "plugin-editor-supplied": pluginEditorSupplied,
@@ -226,6 +239,7 @@ export const cases = {
   "editor-conform-stale-data": editorConformStaleData,
   "editor-audio-lane-failure": editorAudioLaneFailure,
   "editor-live-audio-edit": editorLiveAudioEdit,
+  "editor-play-after-history": editorPlayAfterHistory,
   "editor-export-undecodable-audio": editorExportUndecodableAudio,
   "editor-export-audio-only": editorExportAudioOnly,
   "editor-export-loudness-target": editorExportLoudnessTarget,
@@ -244,6 +258,17 @@ export const cases = {
   "editor-edit-while-playing-worker": () => editorEditWhilePlaying(true),
   "editor-expired-url-main-renderer": editorExpiredUrlMainRenderer,
   "editor-failed-reads": editorFailedReads,
+  "editor-title-picture-size": editorTitlePictureSize,
+  "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
+  "native-raster-placement": nativeRasterPlacement,
+  "editor-svg-with-its-image": editorSvgWithItsImage,
+  "effects-prepared-while-idle": effectsPreparedWhileIdle,
+  "renderer-oversized-project": () =>
+    rendererOversizedProject({ webgpu: true, webgl2Opens: true }),
+  "renderer-oversized-project-webgl2": () =>
+    rendererOversizedProject({ webgpu: false, webgl2Opens: true }),
+  "renderer-refused-webgl2": () =>
+    rendererOversizedProject({ webgpu: false, webgl2Opens: false }),
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
@@ -278,6 +303,7 @@ export const cases = {
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
+  "editor-audio-open-files": editorAudioOpenFiles,
   "decoder-damaged-packet": decoderDamagedPacket,
   "webcodecs-decoder-queue": webcodecsDecoderQueue,
   "hdr-hevc-source": hdrHevcSource,
@@ -495,6 +521,7 @@ export const perfCases = {
     editorPauseShowsPlayhead(true, LONG_GOP_4K),
   "editor-pause-keeps-edit-4k": () => editorPauseKeepsEdit(true, LONG_GOP_4K),
   "export-perf": exportPerf,
+  "first-effect-frame": firstEffectFrame,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
 };
 
@@ -534,6 +561,7 @@ export const serialCases = new Set([
   "preview-every-animation-frame",
   "editor-audio-lane-failure",
   "editor-live-audio-edit",
+  "editor-play-after-history",
   "decoder-cursor-budget",
   "editor-idle-decoder-frames",
   "editor-paused-preview-frames",

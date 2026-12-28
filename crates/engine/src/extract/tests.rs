@@ -1,5 +1,6 @@
 use super::fixtures::{Digest, Scripted, audio_input, digest_values, fnv1a, video_input};
 use super::*;
+use alpha2_media::SpeakerLayout;
 use alpha2_model::{DataInterpolation, DataInterval, DataKind, DataValues, DataWord, Project};
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
@@ -162,7 +163,8 @@ impl Supplier for Fake {
             }
         }
         Ok(SuppliedAudio {
-            channels: u32::try_from(count).expect("count"),
+            speakers: SpeakerLayout::default_for(usize::try_from(count).expect("count"))
+                .expect("a layout"),
             samples,
         })
     }
@@ -702,6 +704,30 @@ fn session_at_done(outputs: Vec<OutputSpec>, requested: &[&str]) -> ExtractSessi
             Step::Done => return session,
         }
     }
+}
+
+#[test]
+fn data_sets_come_sorted_by_output_name() {
+    let output = |name: &str, kind| {
+        OutputSpec::Data(DataOutputSpec {
+            name: name.into(),
+            kind,
+            channels: vec![],
+            interpolation: None,
+            suggest: None,
+            label: None,
+            description: None,
+        })
+    };
+    let outputs = vec![
+        output("w", DataKind::Words),
+        output("i", DataKind::Intervals),
+    ];
+    let sets = session_at_done(outputs, &["w", "i"])
+        .finish()
+        .expect("data sets");
+    let kinds: Vec<_> = sets.iter().map(|set| set.values.kind()).collect();
+    assert_eq!(kinds, [DataKind::Intervals, DataKind::Words]);
 }
 
 fn refused_at(result: Result<(), SessionError>) -> usize {
@@ -1955,4 +1981,56 @@ fn a_need_names_a_stream_only_when_the_run_does() {
         asked.dedup();
         assert_eq!(asked, [Some(stream)]);
     }
+}
+
+#[test]
+fn params_are_judged_as_the_shared_corpus_says() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/cases/params-schema-corpus.json"
+    );
+    let corpus: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("corpus")).expect("json");
+    let cases = corpus["cases"].as_array().expect("cases");
+    assert!(cases.len() >= 20);
+    for case in cases {
+        let params = case["params"].as_object().expect("params");
+        for schema in ["schema", "annotated"] {
+            assert_eq!(
+                params_problem(&corpus[schema], params).as_deref(),
+                case["problem"].as_str(),
+                "{} with {schema}",
+                case["name"]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_run_with_params_outside_the_schema_does_not_start() {
+    let mut descriptor = Digest::new(audio_input(64)).describe().clone();
+    descriptor.params_schema = serde_json::json!({
+        "type": "object",
+        "properties": { "gain": { "type": "number", "maximum": 4.0 } },
+        "additionalProperties": false
+    });
+    let mut request = request(&descriptor, InputFrom::Source, range(0, 1_000), Vec::new());
+    for (params, problem) in [
+        (
+            serde_json::json!({ "gain": 5 }),
+            "params.gain must be at most 4",
+        ),
+        (
+            serde_json::json!({ "gian": 1 }),
+            "params.gian is not allowed",
+        ),
+    ] {
+        request.params = params.as_object().expect("params").clone();
+        assert_eq!(
+            ExtractSession::new(&project(), &descriptor, request.clone()).err(),
+            Some(RequestError::InvalidParams(problem.to_owned()))
+        );
+    }
+    request.params = serde_json::Map::from_iter([("gain".to_owned(), serde_json::json!(4))]);
+    ExtractSession::new(&project(), &descriptor, request).expect("params that fit");
 }

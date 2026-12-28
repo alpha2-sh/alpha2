@@ -202,6 +202,8 @@ function serveEditorWorker(scope) {
             const renderSize = sizeCanvas();
             scope.postMessage({ ...response, ok: true, value: { renderSize } });
             return;
+          } else if (type === "set-idle") {
+            engine.setIdle(request.idle);
           } else if (type === "set-preview-shutter-samples") {
             engine.setPreviewShutterSamples(request.samples);
           } else if (type === "warm-file") {
@@ -459,6 +461,10 @@ export function createWorkerPreview(
     async setPreviewShutterSamples(samples) {
       await ready;
       return call("set-preview-shutter-samples", { samples });
+    },
+    async setIdle(idle) {
+      await ready;
+      return call("set-idle", { idle });
     },
     async setTracing(options) {
       await ready;

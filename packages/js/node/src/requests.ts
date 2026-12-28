@@ -18,6 +18,7 @@ import {
   type PluginHostPolicy,
   type ProxyFile,
   QUALITY_LEVELS,
+  type ReaderHostPolicy,
   type RemoteMediaPolicy,
   type RenderInputs,
   type RendererMode,
@@ -164,6 +165,41 @@ export function pluginFlags(
 }
 
 const MAX_PLUGIN_MEMORY_BYTES = 2 ** 31;
+const LEAST_READER_MEMORY_BYTES = 2 ** 26;
+
+/** The `serve` flags of `policy`; throws `INVALID_INPUT` for a malformed one. */
+export function readerFlags(policy: ReaderHostPolicy | undefined): string[] {
+  if (policy === undefined) return [];
+  const invalid = (message: string) =>
+    new Alpha2HostError("INVALID_INPUT", `readers.${message}`);
+  if (typeof policy !== "object" || policy === null)
+    throw invalid("must be an object");
+  const flags: string[] = [];
+  const { isolation, memoryLimitBytes, callTimeoutMs } = policy;
+  if (isolation !== undefined) {
+    if (isolation !== "process" && isolation !== "in-process")
+      throw invalid("isolation must be process or in-process");
+    flags.push("--reader-isolation", isolation);
+  }
+  if (memoryLimitBytes !== undefined) {
+    if (
+      !isPositiveSafeInteger(memoryLimitBytes) ||
+      memoryLimitBytes < LEAST_READER_MEMORY_BYTES
+    )
+      throw invalid(
+        `memoryLimitBytes must be a whole number of bytes from ${LEAST_READER_MEMORY_BYTES}`,
+      );
+    flags.push("--reader-memory-limit", String(memoryLimitBytes));
+  }
+  if (callTimeoutMs !== undefined) {
+    if (!isPositiveSafeInteger(callTimeoutMs))
+      throw invalid(
+        "callTimeoutMs must be a positive whole number of milliseconds",
+      );
+    flags.push("--reader-call-timeout", String(callTimeoutMs));
+  }
+  return flags;
+}
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;

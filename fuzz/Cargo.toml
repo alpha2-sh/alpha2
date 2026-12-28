@@ -22,6 +22,8 @@ alpha2-gpu = { path = "../crates/gpu" }
 alpha2-host-media = { path = "../crates/host-media", default-features = false }
 alpha2-host-plugins = { path = "../crates/host-plugins", default-features = false, features = ["wire-fuzz"] }
 alpha2-host-protocol = { path = "../crates/host-protocol", default-features = false, features = ["requests"] }
+alpha2-host-readers = { path = "../crates/host-readers", features = ["wire-fuzz"] }
+alpha2-host-worker = { path = "../crates/host-worker" }
 alpha2-media = { path = "../crates/media" }
 alpha2-model = { path = "../crates/model" }
 alpha2-plugin-abi = { path = "../crates/plugin-abi" }
@@ -213,6 +215,13 @@ bench = false
 [[bin]]
 name = "plugin_wire"
 path = "fuzz_targets/plugin_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reader_wire"
+path = "fuzz_targets/reader_wire.rs"
 test = false
 doc = false
 bench = false

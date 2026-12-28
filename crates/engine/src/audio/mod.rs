@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use alpha2_audio::{
-    ChannelLayout, LoudnessMeter, LoudnessReport, PeakLimiter, Processor, ProcessorChain, Stretch,
+    ChannelLayout, LoudnessMeter, LoudnessReport, PeakLimiter, Processor, ProcessorChain,
+    SettlingHorizon,
 };
 #[cfg(test)]
 pub(in crate::audio) use alpha2_audio::{ProcessCtx, TransportState};
@@ -38,7 +39,7 @@ mod settling;
 mod stretch_read;
 
 pub(in crate::audio) use chain::{
-    ChainLayout, Settling, Stages, assign_leads, buffers, clip_slots, master_chain_of,
+    ChainLayout, Histories, Settling, Stages, assign_leads, buffers, clip_slots, master_chain_of,
     push_effects, slots_by_clip, stage_leads,
 };
 pub use checkpoint::AudioCheckpoint;
@@ -58,7 +59,7 @@ pub(in crate::audio) use resample::{
     sample_at_or_after, source_requests, ticks_at, ticks_at_or_after, wrap_fade,
 };
 pub use settling::AudioSettling;
-use stretch_read::StretchSlot;
+use stretch_read::{Part, Searched, StretchReaders};
 
 /// Cap on cached interpolation weights for a retimed read (256 KiB).
 const MAX_CACHED_WEIGHTS: usize = 1 << 15;
@@ -97,7 +98,8 @@ pub enum AudioContinuity {
     /// where the previous one ended continues from that state without a reset or replay, so a
     /// small step costs one block instead of up to [`MAX_SETTLING_SECONDS`] of replay. The result
     /// differs from a fresh renderer's but is still determined by the blocks asked for, in order.
-    /// Longer jumps, and the first block after a reset, are exact.
+    /// Longer jumps, and the first block after a reset, are mixed as a fresh renderer with the same
+    /// [`SettlingHorizon`] would.
     ContinueSmallGaps,
 }
 
@@ -252,7 +254,7 @@ struct ClipChain {
     /// Samples the chain delays its input by.
     latency: i64,
     /// Samples the chain's nodes need to settle, excluding their delay.
-    history: u32,
+    histories: Histories,
     /// Input position the chain continues from; anything else resets it.
     next_input: Option<i64>,
     /// How long before a seek target the chain must run to settle.
@@ -282,6 +284,7 @@ pub struct AudioRenderer {
     master_latency: i64,
     /// The longest latency from any clip's source to the output.
     lookahead: i64,
+    horizon: SettlingHorizon,
     /// Settling history beyond latency compensation: the longest lead of any stage.
     history: i64,
     /// How long before a seek target the master chain must run to settle.
@@ -323,8 +326,7 @@ pub struct AudioRenderer {
     levels: Vec<NodeLevels>,
     levels_measured: bool,
     /// Pitch-preserving stretch state for clips a block reads.
-    stretch: Stretch,
-    stretch_slots: HashMap<(ClipId, usize), StretchSlot>,
+    stretches: StretchReaders,
     misfit: Option<AudioMisfit>,
     /// The most clip effects, and their delay in ticks, built at once.
     #[cfg(test)]
@@ -407,13 +409,8 @@ impl AudioRenderer {
             .collect();
         let slot_of_clip = slots_by_clip(&graph.nodes);
         let lookahead = graph.longest_read_lead(master_latency);
-        let settling = Settling(i64::from(sample_rate) * i64::from(MAX_SETTLING_SECONDS));
-        let limiter_lead = settling.lead(0, limiter.as_ref().map_or(0, Processor::history_samples));
-        let master_lead = settling.lead(limiter_lead, master_chain.history_samples());
-        let history = assign_leads(&mut graph, master_lead, settling).max(master_lead);
-        let stage_leads = stage_leads(&graph, master_lead, limiter_lead);
 
-        Ok(Self {
+        let mut renderer = Self {
             layout,
             sample_rate,
             max_block,
@@ -431,10 +428,11 @@ impl AudioRenderer {
             master_control,
             master_latency,
             lookahead,
-            history,
-            master_lead,
-            limiter_lead,
-            stage_leads,
+            horizon: SettlingHorizon::Exact,
+            history: 0,
+            master_lead: 0,
+            limiter_lead: 0,
+            stage_leads: Vec::new(),
             master: project.audio.clone(),
             graph: GraphKey::of(project),
             limiter,
@@ -454,8 +452,7 @@ impl AudioRenderer {
             blocks_mixed: 0,
             weights: Vec::new(),
             phase_weights: Vec::new(),
-            stretch: Stretch::new(sample_rate),
-            stretch_slots: HashMap::new(),
+            stretches: StretchReaders::new(sample_rate, layout.channels()),
             misfit: None,
             host_taps,
             measures_levels: false,
@@ -465,7 +462,31 @@ impl AudioRenderer {
             most_held: (0, 0),
             #[cfg(test)]
             samples_read: 0,
-        })
+        };
+        renderer.assign_leads();
+        Ok(renderer)
+    }
+
+    fn assign_leads(&mut self) {
+        let settling = Settling {
+            longest_lead: i64::from(self.sample_rate) * i64::from(MAX_SETTLING_SECONDS),
+            horizon: self.horizon,
+        };
+        let limiter = self.limiter.as_ref();
+        self.limiter_lead = settling.lead(
+            0,
+            limiter.map_or(0, |limiter| limiter.history_samples(self.horizon)),
+        );
+        let master = self.master_chain.history_samples(self.horizon);
+        self.master_lead = settling.lead(self.limiter_lead, master);
+        self.history = assign_leads(
+            &mut self.nodes,
+            (&self.edges, &self.nodes_sources_first),
+            self.master_lead,
+            settling,
+        )
+        .max(self.master_lead);
+        self.stage_leads = stage_leads(&self.nodes, self.master_lead, self.limiter_lead);
     }
 
     /// Replaces the taps with `taps` of `snapshot` and resets the renderer: the next block is
@@ -485,6 +506,7 @@ impl AudioRenderer {
         rebuilt.normalization_gain = self.normalization_gain;
         rebuilt.hold_incomplete = self.hold_incomplete;
         rebuilt.continuity = self.continuity;
+        rebuilt.set_settling_horizon(self.horizon);
         rebuilt.meter = self.meter.take();
         rebuilt.output_meter = self.output_meter.take();
         rebuilt.set_levels(self.measures_levels);
@@ -494,7 +516,7 @@ impl AudioRenderer {
 
     /// Mixes `snapshot` from the next block on with every processor's state kept, when its audio
     /// graph is the one the renderer was built for: the same tracks, buses, routing and effects,
-    /// the same clips with the same effects, and faders and pans that move where they moved.
+    /// the same clips with effects, and faders and pans that move where they moved.
     /// Their values come from `snapshot`. Returns `false` and changes nothing otherwise.
     ///
     /// For live preview: a renderer built for `snapshot` replays its settling history first, so
@@ -610,9 +632,10 @@ impl AudioRenderer {
     /// The source intervals rendering `frames` samples from `start_sample` reads, for a host to
     /// decode first.
     ///
-    /// These are exactly what [`Self::render`] would read, including any settling replay, so a
-    /// host that holds them needs no margin. Overlapping or touching intervals of one source are
-    /// merged; disjoint ones stay separate.
+    /// These are exactly what [`Self::render`] would read from where the renderer stands, including
+    /// any settling replay, so a host that holds them needs no margin. A clip that keeps or shifts
+    /// its pitch reads less once the blocks before, or [`Self::step_settling`], have searched it.
+    /// Overlapping or touching intervals of one source are merged; disjoint ones stay separate.
     ///
     /// # Errors
     /// Returns [`EngineError::InvalidAudioConfiguration`] for a negative start, an empty or
@@ -627,12 +650,15 @@ impl AudioRenderer {
         self.check_block(start_sample, frames)?;
         let mut needs = Vec::new();
         let mut scratch = AudioSpanScratch::default();
+        let mut searched = self.stretches.searched();
         if self.continues_at(start_sample).is_none() {
+            searched = self.stretches.unread();
             let mut position = self.preroll_start(start_sample)?;
             while position < start_sample {
                 let count = self.replay_frames(position, start_sample);
                 self.block_needs(
                     snapshot,
+                    (searched, Part::Render),
                     position,
                     count,
                     Some(start_sample),
@@ -644,6 +670,7 @@ impl AudioRenderer {
         }
         self.block_needs(
             snapshot,
+            (searched, Part::Render),
             start_sample,
             frames,
             None,
@@ -653,16 +680,50 @@ impl AudioRenderer {
         Ok(needs)
     }
 
+    /// The source intervals the block at `start_sample` reads once playback has reached it, for a
+    /// host that opens or decodes sources early.
+    ///
+    /// Unlike [`Self::audio_needs`] this does not depend on where the renderer stands now: it never
+    /// adds the settling replay of a seek, and has all that a clip which keeps or shifts its pitch
+    /// could still have to search.
+    ///
+    /// # Errors
+    /// As [`Self::audio_needs`].
+    pub fn audio_needs_ahead(
+        &self,
+        snapshot: &EngineProject,
+        start_sample: i64,
+        frames: usize,
+    ) -> Result<Vec<AudioNeed>, EngineError> {
+        self.check_block(start_sample, frames)?;
+        let mut needs = Vec::new();
+        self.block_needs(
+            snapshot,
+            (self.stretches.unread(), Part::Render),
+            start_sample,
+            frames,
+            None,
+            &mut AudioSpanScratch::default(),
+            &mut needs,
+        )?;
+        Ok(needs)
+    }
+
     /// Adds what one block of [`Self::mix_block`] reads to `needs`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a block is its span and stage, how far its clips are searched and the part to supply"
+    )]
     fn block_needs(
         &self,
         snapshot: &EngineProject,
+        (searched, part): (Searched<'_>, Part),
         start: i64,
         frames: usize,
         replay_target: Option<i64>,
         scratch: &mut AudioSpanScratch,
         needs: &mut Vec<AudioNeed>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<bool, EngineError> {
         let frames_i64 = i64::try_from(frames).map_err(|_| EngineError::OutOfRange)?;
         let stages = Stages {
             target: replay_target,
@@ -674,13 +735,15 @@ impl AudioRenderer {
             .evaluate_audio_in(span, scratch)
             .map_err(EngineError::Evaluate)?;
         let rate = self.sample_rate;
+        let mut to_search = false;
         for clip in described.iter() {
             let Some(read) = self.clip_read(&clip, start, frames, stages) else {
                 continue;
             };
-            source_requests(
+            to_search |= source_requests(
                 snapshot,
-                &self.stretch,
+                searched,
+                part,
                 &clip,
                 read.first,
                 read.window.content,
@@ -699,7 +762,7 @@ impl AudioRenderer {
                 },
             );
         }
-        Ok(())
+        Ok(to_search)
     }
 
     fn check_block(&self, start_sample: i64, frames: usize) -> Result<(), EngineError> {
@@ -783,6 +846,22 @@ impl AudioRenderer {
             self.reset();
             self.continuity = continuity;
         }
+    }
+
+    /// Sets how closely a replay after a jump or a reset settles every stage (default
+    /// [`SettlingHorizon::Exact`]). Changing it resets the renderer.
+    pub fn set_settling_horizon(&mut self, horizon: SettlingHorizon) {
+        if self.horizon != horizon {
+            self.reset();
+            self.horizon = horizon;
+            self.assign_leads();
+        }
+    }
+
+    /// The horizon [`Self::set_settling_horizon`] last chose.
+    #[must_use]
+    pub const fn settling_horizon(&self) -> SettlingHorizon {
+        self.horizon
     }
 
     /// The policy [`Self::set_continuity`] last chose.

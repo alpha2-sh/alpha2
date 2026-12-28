@@ -110,6 +110,9 @@ pub struct FramesSummary {
     pub renderer_open_ms: Option<f64>,
     /// From the start of the work to its last picture.
     pub elapsed_ms: f64,
+    /// What the pictures lack, as JSON: `providerDiagnostics`, `providerDiagnosticsOmitted`,
+    /// `decodeDiagnostics` and `unmatchedFontFamilies`, as an export's report has them.
+    pub report_json: String,
 }
 
 /// Receives the pictures of [`Alpha2::frames`] on a library thread of its own, one at a time and
@@ -443,6 +446,8 @@ fn draw(
         }
         drawn
     })?;
+    let mut report = serde_json::json!({});
+    drawn.notes.write_into(&mut report);
     Ok(FramesSummary {
         made: delivery.made,
         failed: delivery.failed,
@@ -450,6 +455,7 @@ fn draw(
         gpu_unavailable: drawn.gpu_unavailable,
         renderer_open_ms: drawn.opened_in.map(|opened| opened.as_secs_f64() * 1000.0),
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        report_json: report.to_string(),
     })
 }
 

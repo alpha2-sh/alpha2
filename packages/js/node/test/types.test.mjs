@@ -1,51 +1,30 @@
-// Nothing checks the host's JSON against the declarations at run time; this keeps them in step.
 import assert from "node:assert/strict";
-import { join, resolve } from "node:path";
 import test from "node:test";
 
-import ts from "typescript";
-
-const packageDirectory = resolve(import.meta.dirname, "..");
-
-function typeErrors(source) {
-  const file = join(packageDirectory, "test/declared-shapes-check.ts");
-  const options = {
-    strict: true,
-    noEmit: true,
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.NodeNext,
-    moduleResolution: ts.ModuleResolutionKind.NodeNext,
-    skipLibCheck: true,
-    types: ["node"],
-  };
-  const host = ts.createCompilerHost(options);
-  // The compiler uses forward slashes even on Windows.
-  const isChecked = (name) => resolve(name) === file;
-  const getSourceFile = host.getSourceFile.bind(host);
-  host.getSourceFile = (name, language, ...rest) =>
-    isChecked(name)
-      ? ts.createSourceFile(name, source, language)
-      : getSourceFile(name, language, ...rest);
-  const fileExists = host.fileExists.bind(host);
-  host.fileExists = (name) => isChecked(name) || fileExists(name);
-  const program = ts.createProgram([file], options, host);
-  const checked = program.getSourceFile(file);
-  assert.ok(checked, `${file} is not in the program`);
-  return [
-    ...program.getSyntacticDiagnostics(checked),
-    ...program.getSemanticDiagnostics(checked),
-  ].map((diagnostic) =>
-    ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
-  );
-}
+import { typeErrors } from "./type-errors.mjs";
 
 test("the declared export result and capabilities have the host's non-scalar fields", () => {
   assert.deepEqual(
     typeErrors(`
-import type { HostCapabilities, NativeExportResult } from "../dist/index.js";
+import type { HostCapabilities, NativeAudioExportResult, NativeExportResult } from "../dist/index.js";
 
 declare const result: NativeExportResult;
+declare const sound: NativeAudioExportResult;
 declare const capabilities: HostCapabilities;
+const withAlpha: readonly string[] = capabilities.capabilities.encode.output.alpha;
+const tenBit: readonly string[] = capabilities.capabilities.encode.output.tenBit;
+const path = capabilities.capabilities.encode.gpuOutputPath;
+const quality: boolean = path.rateControlModes?.includes("qvbr") ?? path.codecs?.[0]?.rateControlModes[0] === "qvbr";
+const windows: boolean = path.backend === "d3d12va";
+const budgets: readonly number[] = [result, sound].map(({ memoryPolicy }) => memoryPolicy.inFlightBytes.bytes);
+const lowered: boolean = result.memoryPolicy.remoteCacheBytes.source === "gpu";
+const available: number | null = sound.memoryPolicy.machine.available;
+const remote: readonly (number | undefined)[] = [
+  sound.performance.remoteBytes,
+  sound.performance.remoteRequests,
+  sound.performance.remoteRetries,
+  sound.performance.remoteReadWaitMs,
+];
 const samples: number = result.performance.encodeChannelDepthSamples?.length ?? 0;
 const fallbacks: number = result.performance.hardwareFallbackReasons?.["unsupported-profile"] ?? 0;
 const reserved: number | undefined = result.performance.gpuEncodeBudget?.reservedBytes;
@@ -60,7 +39,7 @@ const pluginGpuClass: "discrete" | "apple_unified" | "integrated" | "mobile" | "
 const pluginGpuBackend: "vulkan" | "metal" | "dx12" | "none" = capabilities.plugins.gpu.backend;
 // A counter the declarations do not name is any of the values the host writes, null included.
 const other: number | boolean | string | null | object | undefined = result.performance.renderMs;
-export { samples, fallbacks, reserved, why, renderer, fellBack, threads, cpuMs, cpuBytes, pluginGpuAllowed, pluginGpuClass, pluginGpuBackend, other };
+export { samples, fallbacks, reserved, why, renderer, fellBack, threads, cpuMs, cpuBytes, pluginGpuAllowed, pluginGpuClass, pluginGpuBackend, other, withAlpha, tenBit, quality, windows, budgets, lowered, available, remote };
 `),
     [],
   );

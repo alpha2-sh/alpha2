@@ -901,6 +901,57 @@ test("extractors refuse media emits and processor plugins refuse extractor handl
   });
 });
 
+test("AudioWavWriter writes a channel mask and orders its planes", async () => {
+  const result = encodeFloat32WavBlob(
+    [
+      {
+        startSample: 1,
+        frames: 2,
+        rate: 48_000,
+        channels: 3,
+        samples: new Float32Array([1, 2, 3, 4, 5, 6]),
+      },
+    ],
+    { originSample: 0, channelMask: 0x103, planeOrder: [2, 0, 1] },
+  );
+  const bytes = new Uint8Array(await result.blob.arrayBuffer());
+  const view = new DataView(bytes.buffer);
+  assert.equal(bytes.byteLength, 68 + 36);
+  assert.equal(result.bytes, 68 + 36);
+  assert.equal(view.getUint32(4, true), bytes.byteLength - 8);
+  assert.equal(view.getUint32(16, true), 40);
+  assert.equal(view.getUint16(20, true), 0xfffe);
+  assert.equal(view.getUint16(36, true), 22);
+  assert.equal(view.getUint16(38, true), 32);
+  assert.equal(view.getUint32(40, true), 0x103);
+  assert.equal(
+    Buffer.from(bytes.subarray(44, 60)).toString("hex"),
+    "0300000000001000800000aa00389b71",
+  );
+  assert.equal(new TextDecoder().decode(bytes.subarray(60, 64)), "data");
+  assert.equal(view.getUint32(64, true), 36);
+  assert.deepEqual(
+    [...new Float32Array(bytes.buffer.slice(68))],
+    [0, 0, 0, 5, 1, 3, 6, 2, 4],
+  );
+  assert.throws(
+    () =>
+      encodeFloat32WavBlob(
+        [
+          {
+            startSample: 0,
+            frames: 1,
+            rate: 48_000,
+            channels: 1,
+            samples: new Float32Array(1),
+          },
+        ],
+        { channelMask: 4, maxBytes: 71 },
+      ),
+    { code: "RESOURCE_LIMIT" },
+  );
+});
+
 test("AudioWavWriter writes valid 32-bit IEEE float RIFF WAV, pads from originSample, and enforces bounds", async () => {
   const result = encodeFloat32WavBlob([
     {
@@ -1759,4 +1810,56 @@ test("a matte counts from the range start, also when the first frame begins befo
   const from = (rangeStart, ticks) => writtenMatte({ rangeStart }, ticks);
   assert.deepEqual(await from(4000, [4000, 8000, 12000]), [0, 4000, 8000]);
   assert.deepEqual(await from(2000, [0, 4000, 8000]), [0, 2000, 6000]);
+});
+
+test("a processor run gives the plugin its request's params, whatever form it was passed in", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
+  const gain = await loadPackedFixture("audio-gain");
+  if (gain === null)
+    return t.skip(
+      recordSkip({
+        suite: suiteOf(import.meta.url),
+        test: t.name,
+        capability: "packed-plugins",
+        reason: "packed fixture plugins are not available",
+      }),
+    );
+  const run = (target, params) =>
+    runProcessor(
+      {
+        binding: wasm,
+        project: BASE_PROJECT,
+        request: {
+          ...(params === undefined ? {} : { params }),
+          input: { from: "timeline", range: { start: 0, end: 12_000 } },
+        },
+        timelineAudio: (_start, frames) => ({
+          left: new Float32Array(frames).fill(0.5),
+          right: new Float32Array(frames).fill(0.5),
+        }),
+      },
+      target,
+    );
+  const { plugin } = gain;
+  for (const [target, params, sample] of [
+    [plugin, { gain: 1 }, 0.5],
+    [plugin.processor(), { gain: 1 }, 0.5],
+    [plugin.processor({ gain: 1 }), { gain: 1 }, 0.5],
+    [plugin.processor(), undefined, 0.25],
+  ]) {
+    const { outputs, madeBy } = await run(target, params);
+    const wav = new DataView(await outputs.audio.blob.arrayBuffer());
+    assert.equal(wav.getFloat32(44, true), sample);
+    assert.deepEqual(madeBy.params, params ?? {});
+  }
+  for (const [target, params] of [
+    [plugin.processor({ gain: 1 }), { gain: 2 }],
+    [plugin.processor({ gain: 1 }), undefined],
+    [plugin.processor({}), { gain: 1 }],
+  ])
+    await assert.rejects(run(target, params), {
+      code: "INVALID_INPUT",
+      message: /other params than the request's/,
+    });
 });

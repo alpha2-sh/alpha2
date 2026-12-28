@@ -117,6 +117,13 @@ export class ProxyStore {
     return this.#memory.get(hash) ?? this.#findOnDisk(hash);
   }
 
+  #memoryBytesBeside(hash) {
+    let bytes = 0;
+    for (const [other, { file }] of this.#memory)
+      if (other !== hash) bytes += file.size;
+    return bytes;
+  }
+
   async #findOnDisk(hash) {
     const directory = await proxyDirectory();
     if (!directory) return null;
@@ -479,7 +486,17 @@ export class ProxyStore {
     }
     // An empty file a browser without `createWritable` could not fill.
     if (handle) await directory?.removeEntry(name).catch(() => {});
-    const maxBytes = Math.floor(this.#memoryLimit / MEMORY_OUTPUT_COPIES);
+    const overflows = (bytes) => {
+      const others = this.#memoryBytesBeside(hash);
+      if (bytes <= (this.#memoryLimit - others) / MEMORY_OUTPUT_COPIES)
+        return null;
+      const megabytes = (count) => `${Math.round(count / 1e6)} MB`;
+      return new EditorError(
+        "resource_limit",
+        `This browser cannot keep proxies on disk, and the proxies kept in memory may take at most ${megabytes(this.#memoryLimit)} together, the copies made while one is written included. ${others ? `The others take ${megabytes(others)}: remove some, or preview` : "Preview"} from the original instead.`,
+        "proxy",
+      );
+    };
     const target = new BufferTarget();
     /** @type {File | null} */
     let finished = null;
@@ -491,19 +508,17 @@ export class ProxyStore {
         (finished ??= new File([target.buffer], kept, { type: "video/mp4" })),
       keep: async (record) => {
         const file = await sink.file();
+        const failure = overflows(file.size);
+        if (failure) throw failure;
         this.#memory.set(hash, { record, file });
         return file;
       },
       discard: async () => {},
     };
     target.onwrite = (_start, end) => {
-      if (end <= maxBytes || sink.failure) return;
-      sink.failure = new EditorError(
-        "resource_limit",
-        `This browser cannot keep proxies on disk, and a proxy kept in memory may take at most ${Math.round(maxBytes / 1e6)} MB. Preview from the original instead.`,
-        "proxy",
-      );
-      sink.onOverflow();
+      if (sink.failure) return;
+      sink.failure = overflows(end);
+      if (sink.failure) sink.onOverflow();
     };
     return sink;
   }

@@ -1,5 +1,6 @@
 //! Pictures the CPU renderer keeps: node results and lent source pictures.
 
+use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use super::frames::{FramePool, HalfPixel};
@@ -195,17 +196,57 @@ impl CpuImage {
         self.bounds
     }
 
+    #[cfg(test)]
     pub(crate) const fn pixels(&self) -> &Pixels {
         &self.pixels
+    }
+
+    pub(crate) fn opaque_row(&self, y: u32, columns: Range<u32>) -> Option<OpaqueRow<'_>> {
+        let bounds = self.bounds;
+        let held = y >= bounds.y
+            && y < bounds.bottom()
+            && columns.start >= bounds.x
+            && columns.end <= bounds.right();
+        if !held {
+            return None;
+        }
+        let row = (y - bounds.y) as usize * bounds.width as usize;
+        let texels =
+            row + (columns.start - bounds.x) as usize..row + (columns.end - bounds.x) as usize;
+        match &self.pixels {
+            Pixels::Half(pixels) => {
+                let row = &pixels[texels];
+                let (most, least_alpha) =
+                    row.iter().fold((0, half::ONE), |(most, least), pixel| {
+                        let largest = pixel.iter().fold(most, |most, bits| most.max(*bits));
+                        (largest, pixel[3].min(least))
+                    });
+                (most <= half::ONE && least_alpha == half::ONE).then_some(OpaqueRow::Half(row))
+            }
+            Pixels::Unorm8(pixels) => {
+                let row = &pixels[texels];
+                let least_alpha = row.iter().fold(255, |least, pixel| pixel[3].min(least));
+                (least_alpha == 255).then_some(OpaqueRow::Unorm8(row))
+            }
+        }
     }
 
     /// Bytes the picture holds.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
-        let pixels = self.bounds.pixels() as u64;
-        match self.pixels {
-            Pixels::Half(_) => pixels * 8,
-            Pixels::Unorm8(_) => pixels * 4,
+        match &self.pixels {
+            Pixels::Half(pixels) => pixels.capacity() as u64 * 8,
+            Pixels::Unorm8(pixels) => pixels.len() as u64 * 4,
+        }
+    }
+
+    pub(crate) fn largest_magnitude(&self) -> f32 {
+        match &self.pixels {
+            Pixels::Half(pixels) => {
+                let bits = pixels.as_flattened().iter().map(|bits| bits & 0x7fff);
+                half::load(bits.max().unwrap_or(0))
+            }
+            Pixels::Unorm8(_) => 1.0,
         }
     }
 
@@ -323,18 +364,29 @@ impl CpuImage {
         let target = &mut out[(start - x0) as usize..(end - x0) as usize];
         let source = row + (start - bounds.x) as usize..row + (end - bounds.x) as usize;
         match &self.pixels {
-            Pixels::Half(pixels) => {
-                let table = half::table();
-                for (pixel, bits) in target.iter_mut().zip(&pixels[source]) {
-                    *pixel = bits.map(|bits| table[usize::from(bits)]);
-                }
-            }
+            Pixels::Half(pixels) => half::load_row(&pixels[source], target),
             Pixels::Unorm8(pixels) => {
                 for (pixel, codes) in target.iter_mut().zip(&pixels[source]) {
                     *pixel = codes.map(half::unorm8_value);
                 }
             }
         }
+    }
+
+    /// As [`Self::decode_row`] from any column, repeating the edge texels.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )]
+    pub(crate) fn decode_row_repeated(&self, y: u32, column: i64, out: &mut [[f32; 4]]) {
+        let length = out.len() as i64;
+        let left = (-column).clamp(0, length);
+        let right = (i64::from(self.size.width) - column).clamp(left, length);
+        let (left, right) = (left as usize, right as usize);
+        self.decode_row(y, column.max(0) as u32, &mut out[left..right]);
+        out[..left].fill(self.texel(0, y));
+        out[right..].fill(self.texel(self.size.width - 1, y));
     }
 
     /// [`Texels::texel_clamped`] of this picture.
@@ -349,6 +401,24 @@ impl CpuImage {
     #[allow(clippy::inline_always)]
     pub(crate) fn sample(&self, u: f32, v: f32) -> [f32; 4] {
         self.texels().sample(u, v)
+    }
+}
+
+pub(crate) enum OpaqueRow<'a> {
+    Half(&'a [[u16; 4]]),
+    Unorm8(&'a [[u8; 4]]),
+}
+
+impl OpaqueRow<'_> {
+    pub(crate) fn copy_to(&self, out: &mut [[u16; 4]]) {
+        match self {
+            Self::Half(row) => out.copy_from_slice(row),
+            Self::Unorm8(row) => {
+                for (out, pixel) in out.iter_mut().zip(*row) {
+                    *out = half::store4_nearest(pixel.map(half::unorm8_value));
+                }
+            }
+        }
     }
 }
 

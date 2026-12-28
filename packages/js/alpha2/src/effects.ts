@@ -40,15 +40,33 @@ export interface BuiltinEffectCatalogEntry {
   /** What it draws, in a sentence or two; for a direction, angle or centre, which way is which. */
   readonly description: string;
   readonly group: string;
-  readonly params: readonly (EffectParameter & {
-    readonly label: string;
-    readonly description: string;
-    readonly step?: number;
-    /** Whether keyframes interpolate; enum and bool keyframes only hold. */
-    readonly animatable: boolean;
-  })[];
+  readonly params: readonly BuiltinEffectCatalogParameter[];
   readonly resources: readonly EffectResourceSpec[];
+  /**
+   * Transitions only: whether drawing two pictures under one matte or mask through it gives the
+   * same as drawing the matte or mask over their transition.
+   */
+  readonly coverage_commutes?: boolean;
 }
+
+/** One parameter of a built-in effect. Every field is present, whatever its `type`. */
+export type BuiltinEffectCatalogParameter = CatalogParameter<EffectParameter>;
+
+type CatalogParameter<P> = P extends EffectParameter
+  ? Omit<P, "min" | "max" | "step" | "enumValues"> & {
+      readonly label: string;
+      readonly description: string;
+      /** `null` where the parameter has no such limit. */
+      readonly min: number | null;
+      readonly max: number | null;
+      /** The step of an editor's control; `null` where none is suggested. */
+      readonly step: number | null;
+      /** The names of an enum's values; empty for the other types. */
+      readonly enumValues: readonly string[];
+      /** Whether keyframes interpolate; enum and bool keyframes only hold. */
+      readonly animatable: boolean;
+    }
+  : never;
 
 /** Discoverable catalog shared by native and WebAssembly hosts. */
 export interface BuiltinEffectCatalog {
@@ -241,7 +259,8 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * Loads a project document and ends a running export. Uploaded frames and audio stay for sources
    * that did not change. The audio mix starts fresh, except under `"continue-small-gaps"`
    * ({@link setAudioContinuity}), where an unchanged audio graph (tracks, buses, routing, effects,
-   * clips, which faders are animated) keeps its effects' state; call {@link resetAudio} to clear it.
+   * clips with effects, which faders are animated) keeps its effects' state; call
+   * {@link resetAudio} to clear it.
    */
   loadProject(projectJson: string): void;
   /**
@@ -314,6 +333,11 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     mirror: boolean,
     reduction?: number,
   ): FrameUploadReceipt;
+  /**
+   * Compiles the next built-in effect of the loaded project that has not been drawn yet, for a host
+   * with time to spare, and resolves to whether it found one.
+   */
+  prepareNextEffect(): Promise<boolean>;
   /** Whether the loaded project declares `sourceId` HDR. */
   hdrSource(sourceId: string): boolean;
   /** Project-declared color for `sourceId`, as JSON. */
@@ -401,6 +425,11 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    */
   audioNeeds(startSample: bigint, frames: number): string;
   /**
+   * {@link audioNeeds} for a block that playback has yet to reach, for a host that opens or decodes
+   * sources early: without the settling history a seek there would replay.
+   */
+  audioNeedsAhead(startSample: bigint, frames: number): string;
+  /**
    * Starts (from empty) or stops loudness metering before the master limiter. Starting resets the
    * normalization gain so the mix is measured as authored.
    */
@@ -473,9 +502,10 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * How `renderAudio` handles a block that does not continue the previous one, outside an export.
    * `"exact"` (default) replays up to 30 s of settling history, matching a fresh renderer.
    * `"continue-small-gaps"` (live preview) continues across steps of up to {@link audioMaxBlock}
-   * samples and replays only on larger jumps or after {@link resetAudio}, and {@link loadProject}
-   * keeps the state of an unchanged audio graph. Exports are always exact. Changing the policy
-   * resets the audio; an unknown name throws `INVALID_INPUT`.
+   * samples, replays less than half of that history on larger jumps or after {@link resetAudio}
+   * (what is left out is 122 dB down), and {@link loadProject} keeps the state of an unchanged
+   * audio graph. Exports are always exact. Changing the policy resets the audio; an unknown name
+   * throws `INVALID_INPUT`.
    */
   setAudioContinuity(policy: AudioContinuity): void;
   /**

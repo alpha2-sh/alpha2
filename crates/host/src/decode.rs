@@ -757,7 +757,7 @@ impl Drop for DecodeWorker {
 }
 
 /// The exporter's prefetch limit; a longer run is planned again where the last plan ended.
-const REVERSE_RUN_FRAMES: u32 = 120;
+pub(crate) const REVERSE_RUN_FRAMES: u32 = 120;
 
 /// Feeds the decode pool up to `depth` frames ahead of the coordinator, and plans backward runs.
 pub struct DecodeScheduler {
@@ -813,9 +813,7 @@ impl DecodeScheduler {
             .filter(|frame| frame.index >= self.next_index)
             .collect::<Vec<_>>();
         for frame in &mut candidates {
-            frame
-                .needs
-                .retain(|need| self.visual_sources.contains(&need.source_id));
+            self.keep_visual(&mut frame.needs);
         }
         let sending = free.min(candidates.len().saturating_sub(past_depth));
         let mut horizon = None;
@@ -826,30 +824,49 @@ impl DecodeScheduler {
                     .prefetch_needs(project, REVERSE_RUN_FRAMES)
                     .map_err(HostPipelineError::from_error)
             })?;
-            for need in &candidates[position].needs {
-                self.last_cursor_times
-                    .insert(decode_cursor_key(need), need.media_time);
-            }
+            self.note_cursors(&candidates[position]);
             runs.push(planned);
         }
         metrics.evaluate = metrics.evaluate.saturating_add(evaluate_started.elapsed());
         for (frame, reverse_runs) in candidates.into_iter().zip(runs) {
-            let ExportFrameNeeds { index, time, needs } = frame;
-            let backpressured = worker.send(DecodeJob {
-                generation: self.generation,
-                index,
-                time,
-                needs,
-                reverse_runs,
-            })?;
-            self.next_index = index.saturating_add(1);
-            self.outstanding = self.outstanding.saturating_add(1);
-            metrics.decode_backpressure = metrics
-                .decode_backpressure
-                .saturating_add(u64::from(backpressured));
-            metrics.max_decode_queue = metrics.max_decode_queue.max(self.outstanding);
+            self.send_frame(frame, reverse_runs, worker, metrics)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn send_frame(
+        &mut self,
+        frame: ExportFrameNeeds,
+        reverse_runs: HashMap<DecodeCursorKey, Vec<MediaTime>>,
+        worker: &DecodeWorker,
+        metrics: &mut ExportMetrics,
+    ) -> Result<(), HostPipelineError> {
+        let ExportFrameNeeds { index, time, needs } = frame;
+        let backpressured = worker.send(DecodeJob {
+            generation: self.generation,
+            index,
+            time,
+            needs,
+            reverse_runs,
+        })?;
+        self.next_index = index.saturating_add(1);
+        self.outstanding = self.outstanding.saturating_add(1);
+        metrics.decode_backpressure = metrics
+            .decode_backpressure
+            .saturating_add(u64::from(backpressured));
+        metrics.max_decode_queue = metrics.max_decode_queue.max(self.outstanding);
+        Ok(())
+    }
+
+    pub(crate) fn keep_visual(&self, needs: &mut Vec<FrameNeed>) {
+        needs.retain(|need| self.visual_sources.contains(&need.source_id));
+    }
+
+    pub(crate) fn note_cursors(&mut self, frame: &ExportFrameNeeds) {
+        for need in &frame.needs {
+            self.last_cursor_times
+                .insert(decode_cursor_key(need), need.media_time);
+        }
     }
 
     /// A cursor runs backward when its time is below the one it last asked for or above the one it
@@ -1336,7 +1353,17 @@ impl ExportDecodeState {
         requested: MediaTime,
         following: bool,
     ) -> DecodePlace {
-        if !self.has_hardware_context() || self.software_only.contains(&cursor.0) {
+        #[cfg(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        ))]
+        let has_context = self.has_hardware_context();
+        #[cfg(not(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        )))]
+        let has_context = false;
+        if !has_context || self.software_only.contains(&cursor.0) {
             return DecodePlace::Software;
         }
         if self.requires_hardware() {
@@ -1349,6 +1376,10 @@ impl ExportDecodeState {
         }
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos", target_os = "windows"),
+        feature = "hwdecode"
+    ))]
     const fn has_hardware_context(&self) -> bool {
         #[cfg(all(target_os = "linux", feature = "hwdecode"))]
         return self.shared_vulkan.is_some();
@@ -1356,11 +1387,6 @@ impl ExportDecodeState {
         return self.shared_metal.is_some();
         #[cfg(all(target_os = "windows", feature = "hwdecode"))]
         return self.shared_d3d12.is_some();
-        #[cfg(not(all(
-            any(target_os = "linux", target_os = "macos", target_os = "windows"),
-            feature = "hwdecode"
-        )))]
-        false
     }
 
     fn open_video(
@@ -1371,6 +1397,10 @@ impl ExportDecodeState {
         if place == DecodePlace::Hardware || self.software_only.contains(source) {
             return self.open_decoder(source, MediaKind::Video);
         }
+        #[cfg(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        ))]
         if self.has_hardware_context() {
             self.record_fallback(
                 HardwareDecodeFallback::ReverseWindow,
@@ -1466,8 +1496,12 @@ impl ExportDecodeState {
         source: &SourceId,
         kind: MediaKind,
     ) -> Result<NativeExportDecoder, HostPipelineError> {
-        let path = self.source_path(source)?.clone();
         self.heartbeat.beat();
+        #[cfg(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        ))]
+        let path = self.source_path(source)?.clone();
         #[cfg(all(
             any(target_os = "linux", target_os = "macos", target_os = "windows"),
             feature = "hwdecode"

@@ -1,5 +1,5 @@
 {
-  "description": "The failure class (export-failure's `code`) and memory region each error code is evidence of on its own, with nothing else known: no message, no device diagnostics, no typed evidence. `protocol` is every host protocol code, read by alpha2-host's classify_failure test and by alpha2's failureForCode test; `node` the codes only the host clients make (@alpha2-sh/node, read by its test, and the alpha2 Python package, read by its tests, which make the same ones); `browser` the codes only the browser runtime makes (alpha2's decode refusals, frame-supply failures, wasm traps and worker errors, and alpha2-wasm's INVALID_STATE), read by alpha2's failureForCode test, which also checks it lists exactly BROWSER_ERROR_CODES, and by alpha2-wasm's code test; `editor` @alpha2-sh/editor's EditorError codes, read by its test. A code missing here is a test failure, so a new code is classified when it is added.",
+  "description": "The failure class (export-failure's `code`) and memory region each error code is evidence of on its own, with nothing else known: no message, no device diagnostics, no typed evidence. `protocol` is every host protocol code, read by alpha2-host's classify_failure test and by alpha2's failureForCode test; `node` the codes only the host clients make (@alpha2-sh/node, read by its test, and the alpha2 Python package, read by its tests, which make the same ones); `browser` the codes only the browser runtime makes (alpha2's decode refusals, missing audio streams, frame-supply failures, wasm traps and worker errors, and alpha2-wasm's INVALID_STATE), read by alpha2's failureForCode test, which also checks it lists exactly BROWSER_ERROR_CODES, and by alpha2-wasm's code test; `editor` @alpha2-sh/editor's EditorError codes, read by its test. A protocol, client or editor code missing here is a test failure, so a new code is classified when it is added; in `alpha2`'s own source the compiler checks it, through the type `KnownErrorCode`.",
   "protocol": {
     "UNSUPPORTED_PROTOCOL": { "code": "INVALID_INPUT", "resource": "unknown" },
     "INVALID_REQUEST": { "code": "INVALID_INPUT", "resource": "unknown" },
@@ -56,7 +56,9 @@
     "DECODE_UNAVAILABLE": { "code": "INVALID_INPUT", "resource": "unknown" },
     "PLANAR_DECODE_UNAVAILABLE": { "code": "INVALID_INPUT", "resource": "unknown" },
     "NON_PLANAR_FRAME": { "code": "INVALID_INPUT", "resource": "unknown" },
+    "AUDIO_STREAM_MISSING": { "code": "INVALID_INPUT", "resource": "unknown" },
     "FRAME_SUPPLY_FAILED": { "code": "UNKNOWN", "resource": "unknown" },
+    "FRAME_UNREADABLE": { "code": "UNKNOWN", "resource": "unknown" },
     "SOFTWARE_DECODE_REQUIRED": { "code": "UNKNOWN", "resource": "unknown" },
     "WASM_TRAP": { "code": "DEFECT", "resource": "unknown" },
     "WASM_TRAPPED": { "code": "DEFECT", "resource": "unknown" },
@@ -115,6 +117,7 @@
     "invalid_projection": "INVALID_INPUT",
     "invalid_proxy_long_edge": "INVALID_INPUT",
     "invalid_rate": "INVALID_INPUT",
+    "invalid_resources": "INVALID_INPUT",
     "invalid_result": "UNKNOWN",
     "invalid_text": "INVALID_INPUT",
     "invalid_thumbnail": "INVALID_INPUT",

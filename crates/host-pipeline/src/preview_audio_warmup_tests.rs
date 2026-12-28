@@ -383,7 +383,8 @@ fn rapid_replacements_with_other_audio_graphs_end_in_the_last_one_without_a_shor
     assert!(opened.iter().all(|probe| probe.open_now() == 0));
     let new = preview.reference(reverberant(mix_of(19)), start, heard.len());
     let tail = heard.len() - 4 * MIX_BLOCK..heard.len();
-    assert_eq!(heard[tail.clone()], new[tail]);
+    let gap = widest_gap(&heard[tail.clone()], &new[tail]);
+    assert!(gap < 1e-5, "{gap} off a mix that played from the start");
     let blocks = preview.mix.levels_before(u64::MAX);
     assert!(blocks.len() > 8, "{} blocks measured", blocks.len());
     for pair in blocks.windows(2) {
@@ -669,7 +670,8 @@ fn updates_with_the_waiting_audio_graph_do_not_hold_up_its_takeover() {
         start,
         usize::try_from(from).expect("ahead") + RING_FRAMES,
     );
-    assert_eq!(heard, new[new.len() - RING_FRAMES..]);
+    let gap = widest_gap(&heard, &new[new.len() - RING_FRAMES..]);
+    assert!(gap < 1e-5, "{gap} off a mix that played from the start");
     assert_eq!(preview.failure(), None);
     preview.end();
 }

@@ -252,6 +252,10 @@ impl<T> PipelineSlot<T> {
         self.ready.get()
     }
 
+    pub(crate) fn keep(&self, value: T) {
+        let _ = self.ready.set(value);
+    }
+
     pub(crate) fn get_or_create(
         &self,
         pipeline: &str,
@@ -313,6 +317,7 @@ struct ReportState {
     handled: AtomicU64,
     /// The last kind, encoded by [`kind_code`].
     last: AtomicU8,
+    lost_at: OnceLock<web_time::Instant>,
 }
 
 impl GpuErrorReports {
@@ -321,6 +326,20 @@ impl GpuErrorReports {
     pub fn report(&self, kind: GpuErrorKind) {
         self.inner.last.store(kind_code(kind), Ordering::Release);
         self.inner.reported.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Records that the device is lost, as of now; only the first call counts. A submission is not
+    /// charged for time after it.
+    pub fn report_loss(&self) {
+        self.report_loss_at(web_time::Instant::now());
+    }
+
+    pub(crate) fn report_loss_at(&self, at: web_time::Instant) {
+        self.inner.lost_at.get_or_init(|| at);
+    }
+
+    pub(crate) fn lost_at(&self) -> Option<web_time::Instant> {
+        self.inner.lost_at.get().copied()
     }
 
     /// How many errors have been reported.

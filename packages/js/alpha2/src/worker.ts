@@ -16,7 +16,8 @@ import type {
   WasmMissingFrame,
 } from "./effects.js";
 import type { ExportBackend, ExportTicket } from "./exporter.js";
-import type { BrowserErrorCode } from "./export-failure.js";
+import { coded } from "./coded-error.js";
+import type { KnownErrorCode } from "./export-failure.js";
 import {
   lossReportFromJson,
   type GpuLossReport,
@@ -53,6 +54,7 @@ import { recordRepackedBytes } from "./repacked-bytes.js";
 import {
   type ChromaSiting,
   decodeRefusalMessage,
+  needsPlanes,
   NonPlanarVideoFrameError,
   PlanarCopyPool,
   PlanarDecodeUnavailableError,
@@ -224,7 +226,7 @@ export interface WasmRenderWorkerHostOptions {
    * Handling of a frame whose planes the browser cannot read back. `"redecode"` (default) rejects
    * the upload with `SOFTWARE_DECODE_REQUIRED` so `Alpha2Player` and `exportToSink` refill it in
    * software. `"present"` hands it to the browser's conversion instead, unless the engine must
-   * convert it (HDR or project-declared color). A software-decoded frame still without planes
+   * convert it (`needsPlanes`). A software-decoded frame still without planes
    * rejects with `PlanarDecodeUnavailableError`.
    */
   readonly unreadableFrames?: "redecode" | "present";
@@ -634,7 +636,6 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         frame.frame.close();
         return;
       }
-      // Project-declared color and HDR frames always need the engine's conversion.
       const declaration = this.#wasm.sourceColorMetadata(frame.sourceId);
       declared =
         declaration === undefined
@@ -642,9 +643,8 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
           : (JSON.parse(declaration) as ColorMetadata);
       color = resolveFrameColor(frame.frame, frame.streamColor, declared);
       required =
-        declared !== null ||
         this.#wasm.hdrSource(frame.sourceId) ||
-        color.dynamic_range === "hdr";
+        needsPlanes(color, frame.streamColor, declared);
       convert =
         required ||
         (this.#videoConversion === "engine" && isPlanarVideoFrame(frame.frame));
@@ -1024,12 +1024,10 @@ function redecodeRequest(
       { cause },
     );
   }
-  return Object.assign(
-    new Error(
-      `the browser could not read back the frame of ${frame.sourceId} at ${frame.requestedTimeTicks}, decoded again in software`,
-      { cause },
-    ),
-    { code: "FRAME_SUPPLY_FAILED" },
+  return coded(
+    "FRAME_SUPPLY_FAILED",
+    `the browser could not read back the frame of ${frame.sourceId} at ${frame.requestedTimeTicks}, decoded again in software`,
+    cause,
   );
 }
 
@@ -1357,7 +1355,7 @@ export class WorkerRenderBackend implements RenderBackend {
   /** Fails every pending and later call with one fatal `RENDER_WORKER_FAILED`. */
   #fail(reason: string): Alpha2WasmError {
     this.#failure ??= new Alpha2WasmError({
-      code: "RENDER_WORKER_FAILED" satisfies BrowserErrorCode,
+      code: "RENDER_WORKER_FAILED" satisfies KnownErrorCode,
       message: `${reason}; the render worker must be replaced`,
       fatal: true,
     });
@@ -1421,7 +1419,7 @@ export class WorkerRenderBackend implements RenderBackend {
 
 function lostRenderer(): Alpha2WasmError {
   return new Alpha2WasmError({
-    code: "GPU_DEVICE_LOST",
+    code: "GPU_DEVICE_LOST" satisfies KnownErrorCode,
     message:
       "the GPU device was lost and no renderer has been made again yet; recover(step) makes one",
     fatal: true,

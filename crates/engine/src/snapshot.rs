@@ -41,6 +41,12 @@ impl EngineProject {
         })
     }
 
+    /// The evaluation index of [`Self::project`].
+    #[must_use]
+    pub const fn index(&self) -> &ActiveIndex {
+        &self.index
+    }
+
     /// Tells the snapshot which sources have only opaque pictures, by the files the host decodes,
     /// so what a clip of one covers is neither read nor drawn; replaces what it was told before.
     /// No picture changes, so the snapshot keeps its [`Self::generation`].
@@ -173,12 +179,6 @@ impl EngineProject {
     #[must_use]
     pub fn project(&self) -> &Project {
         &self.project
-    }
-
-    /// The index the snapshot evaluates its project with.
-    #[must_use]
-    pub const fn index(&self) -> &ActiveIndex {
-        &self.index
     }
 
     /// What the project's timeline-time values read their data bindings through.

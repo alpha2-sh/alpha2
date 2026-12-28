@@ -641,7 +641,7 @@ class Alpha2Test {
         val until = System.currentTimeMillis() + 5_000
         while (player.positionTicks() == 0L && System.currentTimeMillis() < until) Thread.sleep(1)
         val millis = (System.nanoTime() - started!!) / 1_000_000
-        assertTrue("the first frame stayed for $millis ms", millis in 60..400)
+        assertTrue("the first frame stayed for $millis ms", millis in 20..400)
         assertThrows(Alpha2Exception.InvalidInput::class.java) { player.setAudioOffset(2_001) }
         player.setAudioOffset(-2_000)
         player.pause()

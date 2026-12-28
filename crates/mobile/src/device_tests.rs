@@ -3417,6 +3417,81 @@ fn runtime_effect_request(body: &str) -> crate::PlayerRequest {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+const FIRST_EFFECTS: [(&str, i64); 3] = [("halftone", 1), ("glow", 2), ("film burn", 3)];
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn first_effects_request() -> crate::PlayerRequest {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let effect = |id: &str| {
+        serde_json::json!({"id": id, "output": "fx", "nodes": [
+            {"id": "clip", "op": {"type": "clip"}},
+            {"id": "fx", "op": {"type": "effect", "input": "clip",
+                "effect": {"id": format!("alpha2.effect.{id}"), "version": 1}}}]})
+    };
+    let clips = (0..4_i64).map(|index| {
+        let source = if index % 2 == 0 { "warm" } else { "cold" };
+        let mut clip = serde_json::json!({"id": format!("c{index}"), "source_id": source,
+            "timeline_range": {"start": index * second,
+                "end": (index + 1) * second + if index == 2 { second } else { 0 }},
+            "source_range": {"start": 0, "end": second + if index == 2 { second } else { 0 }}});
+        if index == 1 || index == 2 {
+            let id = if index == 1 { "halftone" } else { "glow" };
+            clip["composition"] = serde_json::json!({"id": id});
+        }
+        clip
+    });
+    let fill = |id: &str, red: f64| {
+        serde_json::json!({"id": id, "kind": "generated", "generator": {"type": "fill",
+            "paint": {"type": "solid",
+                "color": {"red": red, "green": 0.3, "blue": 0.5, "alpha": 1.0}}}})
+    };
+    crate::PlayerRequest {
+        project_json: serde_json::json!({
+            "schema_version": 1, "id": "first", "name": "first",
+            "settings": {"width": 1920, "height": 1080, "frame_rate": {"num": 30, "den": 1},
+                "sample_rate": 48_000},
+            "sources": [fill("warm", 0.9), fill("cold", 0.1)],
+            "compositions": [effect("halftone"), effect("glow")],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video",
+                "clips": clips.collect::<Vec<_>>(),
+                "transitions": [{"from_clip": "c2", "to_clip": "c3",
+                    "timeline_range": {"start": 3 * second, "end": 4 * second},
+                    "easing": {"type": "linear"},
+                    "effect": {"id": "alpha2.transition.film-burn", "version": 1}}]}]}
+        })
+        .to_string(),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn time_first_effect_frames(player: &crate::Player, idle: std::time::Duration) {
+    std::thread::sleep(idle);
+    let shown_after = |ticks: i64| {
+        let shown = player.frames_presented();
+        let from = std::time::Instant::now();
+        player.seek(ticks);
+        while player.frames_presented() == shown && from.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        from.elapsed().as_secs_f64() * 1000.0
+    };
+    for (name, second) in FIRST_EFFECTS {
+        let start = second * alpha2_time::TICKS_PER_SECOND;
+        let first = shown_after(start + 4_000);
+        let mut later: Vec<f64> = (2..9)
+            .map(|frame| shown_after(start + frame * 4_000))
+            .collect();
+        later.sort_by(f64::total_cmp);
+        measured(&format!(
+            "{name} after {idle:?} idle: first frame {first:.1} ms, later {:.1} ms",
+            later[later.len() / 2]
+        ));
+    }
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn a_preview_scale_keeps_the_picture(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
     let project: Value =
         serde_json::from_str(&video_request(120_000, None).project_json).expect("project");
@@ -4932,6 +5007,30 @@ mod reader_window {
     }
 
     #[test]
+    #[ignore = "a measurement; run it alone, as a driver keeps what a process compiled"]
+    fn time_first_effect_frames_at_once() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::first_effects_request(),
+            |player, _, _| {
+                super::time_first_effect_frames(player, std::time::Duration::from_millis(0));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement; run it alone, as a driver keeps what a process compiled"]
+    fn time_first_effect_frames_after_idle() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::first_effects_request(),
+            |player, _, _| {
+                super::time_first_effect_frames(player, std::time::Duration::from_secs(4));
+            },
+        );
+    }
+
+    #[test]
     fn a_preview_draws_a_runtime_effect_and_an_update_can_change_its_body() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -5470,6 +5569,30 @@ mod metal_layer {
             Arc::clone(&engine),
             super::text_request(),
             |player, wait, _| super::fonts_after_the_player(&engine, player, wait),
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement; run it alone, as a driver keeps what a process compiled"]
+    fn time_first_effect_frames_at_once() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::first_effects_request(),
+            |player, _, _| {
+                super::time_first_effect_frames(player, std::time::Duration::from_millis(0));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement; run it alone, as a driver keeps what a process compiled"]
+    fn time_first_effect_frames_after_idle() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::first_effects_request(),
+            |player, _, _| {
+                super::time_first_effect_frames(player, std::time::Duration::from_secs(4));
+            },
         );
     }
 

@@ -380,6 +380,29 @@ fn classify_loss_marks_a_loss_after_a_submission_near_the_watchdog_as_hung() {
 }
 
 #[test]
+fn completions_that_come_long_after_the_loss_do_not_make_it_hung() {
+    let _lock = gpu_test_lock();
+    let reports = crate::GpuErrorReports::default();
+    let renderer = Renderer::new(gpu()).with_gpu_error_reports(reports.clone());
+    let start = web_time::Instant::now();
+    let after = |ms| start + std::time::Duration::from_millis(ms);
+    let threshold = u64::from(alpha2_gpu::hung_threshold_ms());
+    let clock = &renderer.submission_clock;
+    let sequence = clock.record(start, None, Vec::new(), false).sequence;
+    reports.report_loss_at(after(threshold / 4));
+    clock.still_open(after(threshold * 3));
+    clock.complete(sequence, after(threshold * 3), false);
+    assert_eq!(renderer.hung_submission(), None);
+    let lost = RenderError::GpuDeviceLost;
+    assert_eq!(renderer.classify_loss(lost.clone()), lost);
+    assert_eq!(renderer.loss_classifier().classify(lost.clone()), lost);
+    assert_eq!(
+        renderer.canaries.issue().check(&[0; 16]),
+        Err(RenderError::GpuWorkDropped)
+    );
+}
+
+#[test]
 fn classify_loss_keeps_a_loss_after_short_submissions_as_lost() {
     let _lock = gpu_test_lock();
     let renderer = Renderer::new(gpu());

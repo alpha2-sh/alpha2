@@ -1,8 +1,8 @@
 //! The "Color" group's kernels.
 
 use super::{
-    CpuKernel, KernelContext, decode, decode3, effect_row, encode, gray, luminance, output,
-    pow_tables, premultiplied, saturate, straight, table_pow,
+    CpuKernel, KernelContext, KernelScratch, decode, decode3, effect_row, encode, gray, luminance,
+    output, pow_tables, premultiplied, saturate, straight, table_pow,
 };
 use crate::builtins::LUT_3D_ID;
 use crate::cpu::curves;
@@ -94,7 +94,14 @@ impl CpuKernel for Lut3d {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         // The executor refuses a pass whose table is not registered.
         let Some(lut) = context.lut("lut") else {
             out.fill([0.0; 4]);
@@ -130,7 +137,14 @@ impl CpuKernel for ColorControls {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let exposure = context.float("exposure");
         let temperature = context.float("temperature");
         let tint = context.float("tint");
@@ -208,7 +222,14 @@ impl CpuKernel for Invert {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         grade_row(context, y, x0, out, |rgb| {
             rgb.map(|value| mix(value, 1.0 - value, amount))
@@ -224,7 +245,14 @@ impl CpuKernel for BlackAndWhite {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         let weights = [
             context.float("red"),
@@ -246,7 +274,14 @@ impl CpuKernel for Sepia {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         grade_row(context, y, x0, out, |rgb| {
             let toned = [
@@ -267,7 +302,14 @@ impl CpuKernel for Duotone {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let shadows = rgb_of(context.vec4("shadows"));
         let highlights = rgb_of(context.vec4("highlights"));
         let amount = context.float("amount");
@@ -286,7 +328,14 @@ impl CpuKernel for GradientMap {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let shadows = rgb_of(context.vec4("shadows"));
         let midtones = rgb_of(context.vec4("midtones"));
         let highlights = rgb_of(context.vec4("highlights"));
@@ -312,7 +361,14 @@ impl CpuKernel for Posterize {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         // WGSL `round` takes ties to even.
         let steps = context.float("levels").round_ties_even().max(2.0) - 1.0;
         grade_row(context, y, x0, out, |rgb| {
@@ -329,7 +385,14 @@ impl CpuKernel for Threshold {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let level = context.float("level");
         let half_soft = context.float("softness") * 0.5;
         grade_row(context, y, x0, out, |rgb| {
@@ -347,7 +410,14 @@ impl CpuKernel for Levels {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let mask = match context.choice("channel") {
             1 => [1.0, 0.0, 0.0],
             2 => [0.0, 1.0, 0.0],
@@ -391,7 +461,14 @@ impl CpuKernel for HueSaturation {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let hue = context.float("hue") / 360.0;
         let saturation = 1.0 + context.float("saturation");
         let lightness = context.float("lightness");
@@ -413,7 +490,14 @@ impl CpuKernel for Vibrance {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         grade_row(context, y, x0, out, |rgb| {
             let saturation = rgb[0].max(rgb[1].max(rgb[2])) - rgb[0].min(rgb[1].min(rgb[2]));
@@ -432,7 +516,14 @@ impl CpuKernel for ChannelMixer {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let rows = [
             context.vec4("red"),
             context.vec4("green"),
@@ -454,7 +545,14 @@ impl CpuKernel for LiftGammaGain {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let [lift, gamma, gain] = ["lift", "gamma", "gain"].map(|name| context.vec4(name));
         let lift = [0, 1, 2].map(|channel| lift[channel] + lift[3]);
         let gain = [0, 1, 2].map(|channel| 1.0 + gain[channel] + gain[3]);
@@ -487,7 +585,14 @@ impl CpuKernel for ColorIsolate {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let hue = context.float("hue") / 360.0;
         let range = context.float("range");
         let softness = context.float("softness");
@@ -511,7 +616,14 @@ impl CpuKernel for Solarize {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let threshold = context.float("threshold");
         grade_row(context, y, x0, out, |rgb| {
             rgb.map(|value| {
@@ -533,7 +645,14 @@ impl CpuKernel for Fill {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let color = context.vec4("color");
         let strength = context.float("amount") * color[3];
         grade_row(context, y, x0, out, |rgb| {
@@ -549,7 +668,14 @@ impl CpuKernel for ShadowsHighlights {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let shadows = context.float("shadows");
         let highlights = context.float("highlights");
         let width = context.float("tonal_width");

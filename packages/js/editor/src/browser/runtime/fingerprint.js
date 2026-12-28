@@ -52,7 +52,7 @@ export async function fingerprintFile(file, kind, options = {}) {
   return { ...fingerprint, ...(await probeEvidence(file, options)) };
 }
 
-/** @typedef {{ channels: number, sample_rate: number }} SoundShape */
+/** @typedef {import("./sound-shape.js").SoundShape} SoundShape */
 
 /**
  * What the demuxer sees: the shapes of the default tracks, duration and declared color. `audio` is

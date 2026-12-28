@@ -41,6 +41,7 @@ import {
   mediaRecord,
   nonEmptyString,
   pluginFlags,
+  readerFlags,
   proxiesPayload,
   remoteMediaFlags,
   renderInputsPayload,
@@ -852,6 +853,7 @@ function serveFlagsOf(options: Alpha2NodeOptions): string[] {
     ...extractStepTimeoutFlags(options.extractStepTimeoutMs),
     ...pluginFlags(options.plugins, options.cwd ?? process.cwd()),
     ...remoteMediaFlags(options.remoteMedia),
+    ...readerFlags(options.readers),
   ];
 }
 

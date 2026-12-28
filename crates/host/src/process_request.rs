@@ -14,9 +14,7 @@ use alpha2_engine::process::{
     ProcessSession, Processor, range_start_sample,
 };
 use alpha2_host_protocol::requests::ProcessPluginHostRequest;
-use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, EncodeError, PcmSampleFormat, SpeakerLayout,
-};
+use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, EncodeError, SpeakerLayout};
 use alpha2_native::{
     ExistingOutput, MatteEncodeConfig, NativeMatteEncodeSink, NativeWavEncodeSink, OutputTarget,
     PartialOutput, SealedFileReport, SeekNeed,
@@ -29,7 +27,7 @@ use crate::PROTOCOL_VERSION;
 use crate::error::HostPipelineError;
 use crate::extract_request::{
     ExtractOptions, HostSupplier, TimelineAudio, TimelineFrames, extract_media_step, invalid_emit,
-    load_plugin_with,
+    load_plugin_with, request_refused,
 };
 use crate::host::Host;
 use crate::request_inputs::RequestInputs;
@@ -402,7 +400,7 @@ impl MediaSink for HostMediaSinks<'_> {
         start_sample: i64,
         frames: u32,
         rate: u32,
-        channels: u32,
+        speakers: &SpeakerLayout,
         samples: &[f32],
     ) -> Result<(), String> {
         let Self {
@@ -426,20 +424,18 @@ impl MediaSink for HostMediaSinks<'_> {
         else {
             return Err(format!("unknown audio output {output}"));
         };
-        let channel_count = usize::try_from(channels).unwrap_or(0);
-        let speakers = SpeakerLayout::default_for(channel_count)
-            .ok_or_else(|| format!("unsupported channel count {channels}"))?;
+        let speakers = *speakers;
+        let channel_count = speakers.channels();
         let wav_sink = if let Some(existing_sink) = sink {
             existing_sink
         } else {
             let partial = partial
                 .take()
                 .ok_or_else(|| stash(unclaimed_output(path)))?;
-            let created =
-                NativeWavEncodeSink::create_claimed(partial, rate, speakers, PcmSampleFormat::F32)
-                    .map_err(|error| stash(encode_error(error)))?;
+            let created = NativeWavEncodeSink::create_derived(partial, rate, speakers)
+                .map_err(|error| stash(encode_error(error)))?;
             *sample_rate = Some(rate);
-            *stored_channels = Some(channels);
+            *stored_channels = u32::try_from(channel_count).ok();
             sink.insert(Box::new(created))
         };
         let origin = range_start_sample(*range_start, rate);
@@ -618,12 +614,8 @@ fn process(
         input: input.clone(),
         outputs: outputs.keys().cloned().collect(),
     };
-    let session = ProcessSession::new(parsed, &descriptor, process_request).map_err(|error| {
-        HostError::new(
-            "INVALID_REQUEST",
-            format!("invalid processPlugin request: {error}"),
-        )
-    })?;
+    let session = ProcessSession::new(parsed, &descriptor, process_request)
+        .map_err(|error| request_refused(&error, "processPlugin"))?;
     let (paths, original) = host.extract_media(
         &project,
         &assets,
@@ -636,7 +628,7 @@ fn process(
         input.source_id.as_ref(),
         remote_content_hash,
     )?;
-    let renderer = alpha2_render::CpuRenderer::new(1);
+    let renderer = alpha2_render::CpuRenderer::new(crate::config::configured_render_threads());
     let source = input.source_id.clone();
     let path = |id: &alpha2_media::SourceId| paths.get(id.as_str()).cloned();
     let video = match (&source, &descriptor.input) {
@@ -645,7 +637,7 @@ fn process(
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
             Some(crate::extract_request::source_video_reader(
-                parsed, id, &path, &cancel,
+                parsed, id, &path, &input, &cancel,
             )?)
         }
         _ => None,
@@ -700,6 +692,7 @@ fn process(
         effect_assets: &effect_assets,
         effects,
         range: input.range,
+        rate: frame_rate,
         session: None,
     });
     let mut supplier = HostSupplier {
@@ -767,12 +760,17 @@ fn process(
     }))
 }
 
+fn too_large(error: &SessionError) -> HostError {
+    HostError::new("RESOURCE_LIMIT", error.to_string())
+}
+
 fn emit_into(
     session: &mut ProcessSession,
     emits: &[alpha2_engine::process::ProcessEmit],
     sinks: &mut HostMediaSinks<'_>,
 ) -> Result<(), HostError> {
     session.emit(emits, sinks).map_err(|error| match error {
+        ProcessEmitError::Session(error @ SessionError::OutputTooLarge { .. }) => too_large(&error),
         ProcessEmitError::Session(SessionError::InvalidEmit { index, reason }) => {
             invalid_emit(index, &reason)
         }
@@ -839,7 +837,10 @@ fn run_processor(
                     let block = supplier
                         .audio(&need)
                         .map_err(|message| supplier.take_host_error(message))?;
-                    session.supply_audio(block).map_err(internal)?;
+                    session.supply_audio(block).map_err(|error| match error {
+                        SessionError::OutputTooLarge { .. } => too_large(&error),
+                        other => internal(other),
+                    })?;
                 }
             },
             Step::PassBoundary { pass, direction } => {
@@ -963,10 +964,10 @@ mod tests {
 
         assert_eq!(partial_files(&dir).len(), 2, "both outputs are claimed");
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         sinks
-            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .audio_block("b", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.5; 16])
             .expect("write b");
 
         let b_partial =
@@ -1005,10 +1006,10 @@ mod tests {
         .expect("sinks");
 
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         sinks
-            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .audio_block("b", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.5; 16])
             .expect("write b");
 
         let sealed = sinks.seal_all().expect("seal both");
@@ -1066,10 +1067,10 @@ mod tests {
         .expect("sinks");
 
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         sinks
-            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .audio_block("b", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.5; 16])
             .expect("write b");
 
         let sealed = sinks.seal_all().expect("seal both");
@@ -1136,7 +1137,14 @@ mod tests {
         .expect("sinks");
 
         sinks
-            .audio_block("a", origin + 480, 64, 48_000, 1, &[0.5; 64])
+            .audio_block(
+                "a",
+                origin + 480,
+                64,
+                48_000,
+                &SpeakerLayout::MONO,
+                &[0.5; 64],
+            )
             .expect("write block");
         let sealed = sinks.seal_all().expect("seal");
         let summaries = BTreeMap::from([(
@@ -1182,11 +1190,11 @@ mod tests {
         )
         .expect("sinks");
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("read only");
         cancel.cancel();
-        let written = sinks.audio_block("a", 16, 16, 48_000, 1, &[0.25; 16]);
+        let written = sinks.audio_block("a", 16, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16]);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("restore");
         let error = written
             .map_err(|message| sinks.take_error(message))

@@ -96,9 +96,27 @@ editor.applyExtraction({ dataSets, timings: {} }, { read });
 ```
 
 - In a page, `bridge.extract(run, { plugin, signal, onProgress })` reads original media held by the bridge and resolves with `{ result, read }` for `applyExtraction`.
-- `plugin` accepts a preloaded `loadPlugin` instance or `{ manifest, sha256, fetch? }` (`onProgress` reports `phase: "load"` while fetching, then extraction progress). The files a run's parameters ask for are fetched on the page with the same `fetch`, also when the run itself is in a worker, and kept for the next run of that instance. `bridge.extractCapabilities()` reports supported capabilities for `pluginProblem` in `alpha2/plugins`.
+- `plugin` accepts a preloaded `loadPlugin` instance or `{ manifest, sha256, fetch? }` (`onProgress` reports `phase: "load"` while fetching, then extraction progress). The files a run's parameters ask for are fetched on the page with the same `fetch`, also when the run itself is in a worker, and kept for the next run of that instance. `bridge.pluginCapabilities()` reports what the bridge runs, extractors and processors, for `pluginProblem` in `alpha2/plugins`.
 - Timeline extractions draw frames on a dedicated CPU renderer and mix audio on a dedicated engine instance (master output or `input.node`).
 - `bridge.conform()` lists data sets whose source media changed in `stale_data`; their `made_by` metadata describes how to re-run them.
+
+## Derived media
+
+A processor plugin turns media into new media: `alpha2.denoise` a cleaner voice, `alpha2.matte` the coverage of the person in a picture. `bridge.process(run, { plugin, signal, onProgress })` runs one as `bridge.extract` runs an extractor, over a source's original or the timeline, and resolves with one file per output. Nothing in the document changes until you import a file.
+
+```js
+const range = clip.source_range;
+const { outputs } = await bridge.process(
+  { params: {}, input: { from: "source", source_id: clip.source_id, range } },
+  { plugin: { manifest, sha256 } }, // alpha2.matte
+);
+const { file, madeBy } = outputs.matte;
+const { assetIds: [matteId] } = await bridge.importFiles([file], { madeBy: [madeBy] });
+```
+
+- Each output has its `file` (32-bit float WAVE, or MP4 for a matte), its `sha256` and size, and `madeBy`. The file starts at the start of the range that was read, so place it where that part of the input is.
+- A matte is the picture of its own clip: put it on a video track and point the other clip at it with `matte: { mode: "luma", source: matteClipId }`.
+- `importFiles` records `madeBy` as the source's `made_by`: the processor, its version and parameters, what it read with the fingerprint that had, and the plugin's hashes. That is all a later run needs to make the file again.
 
 ## Browser bridge
 
@@ -148,7 +166,7 @@ await editor.dispose();
 ```
 
 - **Remote and ranged media**: Pass `{ url, name, path? }` for media stored on disk or a server. The URL must answer HTTP `Range` requests (`206` with `Content-Range`, accessible from workers, with CORS when cross-origin); URLs that do not support ranges fail with `unreadable_media`. A file replaced at its URL after the import (another length or another strong `ETag`; expose `ETag` with `Access-Control-Expose-Headers` when cross-origin) fails with `media_changed` instead of mixing the bytes of both. A read that meets a lost connection, a short answer or a busy server (408, 429, 500, 502, 503, 504) is tried up to four times within about two seconds; after that, and at once for any other status, the frame fails with `unreadable_media` and the next one asks again.
-- **Import and providers**: Import validates media, fonts, `.cube` LUTs, and SRT/WebVTT captions (`importCaptions`) in one undoable step. `importSequence` imports numbered PNG or OpenEXR sequences. Fileless provider sources such as LaTeX (`{ format: "latex", latex, font_size }`) are added or edited via `putProviderSource` with optional `then` commands in the same undo step.
+- **Import and providers**: Import validates media, fonts, `.cube` LUTs, and SRT/WebVTT captions (`importCaptions`) in one undoable step. `importSequence` imports numbered PNG or OpenEXR sequences. Fileless provider sources such as LaTeX (`{ format: "latex", latex, font_size }`) are added or edited via `putProviderSource` with optional `then` commands in the same undo step. `bridge.getAsset(id).report` tells what the engine found in an SVG, Lottie, animated image, sequence, OpenEXR or PDF source: `diagnostics` such as text without a font, and the `items` of a Lottie package that `selectAnimation(id, name)` takes. Files an SVG or a Lottie document refers to are given by the name it uses, `importFiles([svg], { resources: { "badge.png": file } })`, and again on a `relink`; the report names each one that is not given as `missing_image`.
 - **Workers**: `bindPreview` runs off the main thread when `runtimeAssets.workerFactory` (`@alpha2-sh/editor/preview-worker`) is provided, falling back to the main thread otherwise. Optional worker factories also offload plugins (`extractWorkerFactory` / `@alpha2-sh/editor/extract-worker`), hashing (`hashWorkerFactory` / `@alpha2-sh/editor/hash-worker`), and extensions (`extensionsWorkerFactory` / `@alpha2-sh/editor/extensions-worker` with `extensionsWasmUrl` and `extensionModuleUrls`).
 - **Playback and metering**: `seek`, `play`, and `pause` control the playhead (following the audio clock when audio is enabled; audio preview requires cross-origin isolation). `subscribeAudioLevels(listener)` delivers per-block peak and RMS for mixed tracks, buses, and master while subscribed.
 - **Export**: `startExport` returns a job with `result`, `subscribe` (progress), and `cancel`.
@@ -202,7 +220,7 @@ const artifact = await job.result;
 ```
 
 - `compileEditorDocument` keeps the clips of a hidden track that something shown reads (a matte, a clip a binding reads through, a track captions take their words from). They draw and play nothing but may lie after `end`, so pass the range: without one a renderer goes on to the last clip.
-- Each asset has an `id`, a `kind` (`assets`, `effect-assets`, `caption-fonts`, `proxies`, `frames`), a `name`, and either its bytes (`blob`) or, for media imported from a reference with a `path`, that `path`. A service accepting paths should restrict them to trusted callers and allowlisted directories.
+- Each asset has an `id`, a `kind` (`assets`, `effect-assets`, `caption-fonts`, `proxies`, `frames`, `resources`), a `name`, and either its bytes (`blob`) or, for media imported from a reference with a `path`, that `path`. A service accepting paths should restrict them to trusted callers and allowlisted directories.
 - `run` is called once per attempt. A failed attempt is retried by the policy in `alpha2/export-retry`, which reads an `ExportFailureError` (`alpha2/export-failure`) by its `failure`; any other error goes through `classifyBrowserFailure`.
 - `dispose({ ok, cancelled })` runs once, when the job settles, and releases what the attempts shared.
 - `requireExportFrameRate(frameRate)` throws `invalid_frame_rate` for a rate the engine cannot read.

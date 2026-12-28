@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use alpha2_container::{
     ContainerWriter, Mp4Flavor, Mp4Writer, Packet, TrackId, TrackInfo, TrackKind, VideoCodec,
-    VideoTrack,
+    VideoTrack, WavShape, derived_wave_layout, float_wave_header,
 };
 use alpha2_engine::extract::{
     Delivery, Descriptor, ExtractorError, MaskFormat, Need, OutputSpec, PassInfo, RequestInput,
-    SessionError, Step, Supplier,
+    SessionError, Step,
 };
 use alpha2_engine::process::ProcessRequest as EngineProcessRequest;
 use alpha2_engine::process::{
@@ -31,7 +31,7 @@ use alpha2_host_media::probe::{ProbeError, sha256};
 use alpha2_host_media::video_stream::Submit;
 use alpha2_media::{
     BitrateMode, CancelToken, ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange,
-    EncodeError, Orientation, PixelLayout, TransferFunction, VideoRateControl,
+    EncodeError, Orientation, PixelLayout, SpeakerLayout, TransferFunction, VideoRateControl,
 };
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -39,14 +39,11 @@ use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
 use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
-use crate::extract::{MediaInputs, open_supplier};
+use crate::extract::{MediaInputs, RunSupplier, open_supplier};
 use crate::job::Job;
 use crate::run_progress::{ProgressReporter, RunProgress};
 use crate::session::{Alpha2, PauseGate};
 
-const WAV_HEADER_BYTES: u64 = 44;
-const WAV_RIFF_OVERHEAD: u32 = 36;
-const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAV_WRITE_BUFFER_BYTES: usize = 1 << 20;
 const SILENCE_GAP_CHUNK_FRAMES: usize = 4096;
 
@@ -151,32 +148,13 @@ fn hash_file(path: &Path, cancel: &CancelToken) -> Result<(u64, String), EncodeE
     Ok((bytes, digest))
 }
 
-fn wav_float_header(sample_rate: u32, channels: u16, data_bytes: u32) -> [u8; 44] {
-    let riff_size = data_bytes.saturating_add(WAV_RIFF_OVERHEAD);
-    let block_align = channels.saturating_mul(4);
-    let byte_rate = sample_rate.saturating_mul(u32::from(block_align));
-    let mut header = [0_u8; 44];
-    header[0..4].copy_from_slice(b"RIFF");
-    header[4..8].copy_from_slice(&riff_size.to_le_bytes());
-    header[8..12].copy_from_slice(b"WAVE");
-    header[12..16].copy_from_slice(b"fmt ");
-    header[16..20].copy_from_slice(&16_u32.to_le_bytes());
-    header[20..22].copy_from_slice(&WAVE_FORMAT_IEEE_FLOAT.to_le_bytes());
-    header[22..24].copy_from_slice(&channels.to_le_bytes());
-    header[24..28].copy_from_slice(&sample_rate.to_le_bytes());
-    header[28..32].copy_from_slice(&byte_rate.to_le_bytes());
-    header[32..34].copy_from_slice(&block_align.to_le_bytes());
-    header[34..36].copy_from_slice(&32_u16.to_le_bytes());
-    header[36..40].copy_from_slice(b"data");
-    header[40..44].copy_from_slice(&data_bytes.to_le_bytes());
-    header
-}
-
 pub(crate) struct FloatWavSink {
     writer: Option<BufWriter<File>>,
     partial: PartialOutput,
     sample_rate: u32,
     channels: u16,
+    channel_mask: Option<u32>,
+    plane_order: Vec<usize>,
     origin_sample: i64,
     next_sample: Option<i64>,
     frames_written: u64,
@@ -189,7 +167,7 @@ impl FloatWavSink {
     pub(crate) fn create(
         path: impl Into<OutputTarget>,
         sample_rate: u32,
-        channels: u16,
+        speakers: &SpeakerLayout,
         origin_sample: i64,
     ) -> Result<Self, EncodeError> {
         if !alpha2_model::SAMPLE_RATE_RANGE.contains(&sample_rate) {
@@ -197,11 +175,8 @@ impl FloatWavSink {
                 "sample rate {sample_rate} is out of range"
             )));
         }
-        if channels == 0 || usize::from(channels) > alpha2_media::MAX_AUDIO_CHANNELS {
-            return Err(EncodeError::Adapter(format!(
-                "unsupported channel count {channels}"
-            )));
-        }
+        let channels = u16::try_from(speakers.channels()).unwrap_or(u16::MAX);
+        let (channel_mask, plane_order) = derived_wave_layout(speakers);
         if origin_sample < 0 {
             return Err(EncodeError::InvalidTimestamp);
         }
@@ -213,7 +188,7 @@ impl FloatWavSink {
             .open(partial.write_path())
             .map_err(|error| EncodeError::Output(error.to_string()))?;
         let mut writer = BufWriter::with_capacity(WAV_WRITE_BUFFER_BYTES, file);
-        let header = wav_float_header(sample_rate, channels, 0);
+        let header = float_wave_header(sample_rate, channels, channel_mask, 0);
         writer
             .write_all(&header)
             .map_err(|error| EncodeError::Output(error.to_string()))?;
@@ -222,6 +197,8 @@ impl FloatWavSink {
             partial,
             sample_rate,
             channels,
+            channel_mask,
+            plane_order,
             origin_sample,
             next_sample: None,
             frames_written: 0,
@@ -286,16 +263,15 @@ impl FloatWavSink {
         let added_frames = gap_frames
             .checked_add(u64::from(frames))
             .ok_or_else(|| EncodeError::Adapter("audio exceeds the 4 GiB RIFF WAV limit".into()))?;
-        let frame_bytes = u64::from(self.channels) * 4;
-        let added_bytes = added_frames
-            .checked_mul(frame_bytes)
-            .and_then(|bytes| u32::try_from(bytes).ok())
-            .ok_or_else(|| EncodeError::Adapter("audio exceeds the 4 GiB RIFF WAV limit".into()))?;
-        let new_data_bytes = self
-            .data_bytes
-            .checked_add(added_bytes)
-            .filter(|bytes| bytes.checked_add(WAV_RIFF_OVERHEAD).is_some())
-            .ok_or_else(|| EncodeError::Adapter("audio exceeds the 4 GiB RIFF WAV limit".into()))?;
+        let new_data_bytes = WavShape {
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            bytes_per_sample: 4,
+            extensible: self.channel_mask.is_some(),
+        }
+        .data_bytes(self.frames_written.saturating_add(added_frames))
+        .map_err(|error| EncodeError::Adapter(error.to_string()))?;
+        let added_bytes = new_data_bytes - self.data_bytes;
 
         let writer = self
             .writer
@@ -323,8 +299,8 @@ impl FloatWavSink {
         self.interleaved.clear();
         self.interleaved.reserve(block_bytes);
         for frame in 0..frame_count {
-            for ch in 0..channel_count {
-                let sample = samples[ch * frame_count + frame];
+            for plane in &self.plane_order {
+                let sample = samples[plane * frame_count + frame];
                 self.interleaved.extend_from_slice(&sample.to_le_bytes());
             }
         }
@@ -352,7 +328,12 @@ impl FloatWavSink {
         writer
             .seek(SeekFrom::Start(0))
             .map_err(|error| EncodeError::Output(error.to_string()))?;
-        let header = wav_float_header(self.sample_rate, self.channels, self.data_bytes);
+        let header = float_wave_header(
+            self.sample_rate,
+            self.channels,
+            self.channel_mask,
+            self.data_bytes,
+        );
         writer
             .write_all(&header)
             .map_err(|error| EncodeError::Output(error.to_string()))?;
@@ -363,7 +344,7 @@ impl FloatWavSink {
 
         let (bytes, sha256) = hash_file(self.partial.write_path(), cancel)
             .map_err(|error| self.partial.explain(error))?;
-        debug_assert_eq!(bytes, WAV_HEADER_BYTES + u64::from(self.data_bytes));
+        debug_assert_eq!(bytes, header.len() as u64 + u64::from(self.data_bytes));
         Ok(EncodedFileReport {
             bytes,
             sha256,
@@ -1161,7 +1142,7 @@ impl MediaSink for MobileMediaSinks<'_> {
         start_sample: i64,
         frames: u32,
         rate: u32,
-        channels: u32,
+        speakers: &SpeakerLayout,
         samples: &[f32],
     ) -> Result<(), String> {
         let Self {
@@ -1186,11 +1167,7 @@ impl MediaSink for MobileMediaSinks<'_> {
         else {
             return Err(format!("unknown audio output {output}"));
         };
-        let ch_u16 = u16::try_from(channels).map_err(|_| {
-            stash(Alpha2Error::invalid(format!(
-                "unsupported channel count {channels}"
-            )))
-        })?;
+        let channels = u32::try_from(speakers.channels()).unwrap_or(u32::MAX);
         let wav_sink = if let Some(existing_sink) = sink {
             existing_sink
         } else {
@@ -1201,7 +1178,7 @@ impl MediaSink for MobileMediaSinks<'_> {
                     existing: *existing,
                 },
                 rate,
-                ch_u16,
+                speakers,
                 origin,
             )
             .map_err(|error| stash(Alpha2Error::from(error)))?;
@@ -1366,12 +1343,21 @@ fn validate_outputs(
     Ok(resolved)
 }
 
+fn too_large(error: &SessionError) -> Alpha2Error {
+    Alpha2Error::Failed {
+        details: None,
+        code: "RESOURCE_LIMIT".into(),
+        reason: error.to_string(),
+    }
+}
+
 fn emit_into(
     session: &mut ProcessSession,
     emits: &[ProcessEmit],
     sinks: &mut MobileMediaSinks<'_>,
 ) -> Result<(), Alpha2Error> {
     session.emit(emits, sinks).map_err(|error| match error {
+        ProcessEmitError::Session(error @ SessionError::OutputTooLarge { .. }) => too_large(&error),
         ProcessEmitError::Session(SessionError::InvalidEmit { index, reason }) => {
             Alpha2Error::Failed {
                 details: None,
@@ -1403,7 +1389,7 @@ fn processor_error(error: ExtractorError) -> Alpha2Error {
 
 fn run_processor(
     mut session: ProcessSession,
-    supplier: &mut dyn Supplier,
+    supplier: &mut dyn RunSupplier,
     processor: &mut dyn Processor,
     sinks: &mut MobileMediaSinks<'_>,
     progress: &ProgressReporter,
@@ -1436,11 +1422,9 @@ fn run_processor(
                                 return Alpha2Error::Aborted;
                             }
                             match error {
-                                ProcessDriveError::Supplier(message) => Alpha2Error::Failed {
-                                    details: None,
-                                    code: "ALPHA2_ERROR".into(),
-                                    reason: message,
-                                },
+                                ProcessDriveError::Supplier(message) => {
+                                    supplier.take_error(message)
+                                }
                                 ProcessDriveError::Session(error) => internal(error),
                                 other => Alpha2Error::Failed {
                                     details: None,
@@ -1455,14 +1439,13 @@ fn run_processor(
                         if cancel.is_cancelled() {
                             Alpha2Error::Aborted
                         } else {
-                            Alpha2Error::Failed {
-                                details: None,
-                                code: "ALPHA2_ERROR".into(),
-                                reason: message,
-                            }
+                            supplier.take_error(message)
                         }
                     })?;
-                    session.supply_audio(block).map_err(internal)?;
+                    session.supply_audio(block).map_err(|error| match error {
+                        SessionError::OutputTooLarge { .. } => too_large(&error),
+                        other => internal(other),
+                    })?;
                 }
             },
             Step::PassBoundary { pass, direction } => {
@@ -1588,7 +1571,7 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
         .context()
         .frame_rate
         .unwrap_or(project.settings.frame_rate);
-    let renderer = CpuRenderer::new(1);
+    let renderer = CpuRenderer::new(crate::export::plugin_draw_threads());
     let mut supplier = open_supplier(
         session,
         &renderer,
@@ -1740,6 +1723,7 @@ pub(crate) mod tests {
     use std::sync::{Mutex, PoisonError};
 
     use alpha2_container::{ContainerReader, Mp4Reader};
+    use alpha2_engine::extract::Supplier;
     use alpha2_host_media::rate_control::AppliedRateControl;
     use bytes::Bytes;
 
@@ -1780,8 +1764,13 @@ pub(crate) mod tests {
         let dir = scratch_dir("wav-rebase");
         let path = dir.join("out.wav");
         let cancel = CancelToken::default();
-        let mut sink =
-            FloatWavSink::create(OutputTarget::replacing(&path), 48_000, 2, 100).expect("create");
+        let mut sink = FloatWavSink::create(
+            OutputTarget::replacing(&path),
+            48_000,
+            &SpeakerLayout::STEREO,
+            100,
+        )
+        .expect("create");
         sink.write_block(100, 2, 48_000, 2, &[0.25, 0.5, -0.25, -0.5], &cancel)
             .expect("first block");
         sink.write_block(105, 1, 48_000, 2, &[0.75, -0.75], &cancel)
@@ -1792,7 +1781,7 @@ pub(crate) mod tests {
         assert_eq!(report.sha256, sha256(&path, &cancel).expect("sha256"));
 
         let (tag, channels, rate, samples) = read_wav_f32(&path);
-        assert_eq!(tag, WAVE_FORMAT_IEEE_FLOAT);
+        assert_eq!(tag, 3);
         assert_eq!(channels, 2);
         assert_eq!(rate, 48_000);
         assert_eq!(
@@ -1804,12 +1793,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn float_wav_sink_writes_a_mask_for_other_speakers() {
+        use alpha2_media::Speaker::{BackCenter, FrontCenter, FrontLeft, FrontRight};
+        let dir = scratch_dir("wav-speakers");
+        let cancel = CancelToken::default();
+        for (name, speakers, mask, frame) in [
+            (
+                "mask",
+                [FrontCenter, FrontLeft, FrontRight],
+                0x7,
+                [0.5_f32, 0.75, 0.25],
+            ),
+            (
+                "no-positions",
+                [BackCenter, FrontLeft, FrontLeft],
+                0,
+                [0.25, 0.5, 0.75],
+            ),
+        ] {
+            let path = dir.join(format!("{name}.wav"));
+            let speakers = SpeakerLayout::new(&speakers).expect("a layout");
+            let mut sink =
+                FloatWavSink::create(OutputTarget::replacing(&path), 48_000, &speakers, 0)
+                    .expect("create");
+            sink.write_block(0, 1, 48_000, 3, &[0.25, 0.5, 0.75], &cancel)
+                .expect("block");
+            let report = sink.finish(&cancel).expect("finish");
+            assert_eq!(report.bytes, 68 + 12);
+            let bytes = std::fs::read(&path).expect("wav");
+            let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("word"));
+            assert_eq!(word(4), 60 + 12);
+            assert_eq!(bytes[20..22], [0xfe, 0xff], "{name}");
+            assert_eq!(word(40), mask, "{name}");
+            assert_eq!(&bytes[60..64], b"data");
+            assert_eq!(word(64), 12);
+            let written = bytes[68..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|sample| f32::from_le_bytes(*sample))
+                .collect::<Vec<_>>();
+            assert_eq!(written, frame, "{name}");
+        }
+    }
+
+    #[test]
     fn float_wav_sink_refuses_overlap_format_change_non_finite_and_4gib_cap() {
         let dir = scratch_dir("wav-refuse");
         let path = dir.join("refused.wav");
         let cancel = CancelToken::default();
-        let mut sink =
-            FloatWavSink::create(OutputTarget::replacing(&path), 48_000, 1, 10).expect("create");
+        let mut sink = FloatWavSink::create(
+            OutputTarget::replacing(&path),
+            48_000,
+            &SpeakerLayout::MONO,
+            10,
+        )
+        .expect("create");
         sink.write_block(10, 4, 48_000, 1, &[0.1, 0.2, 0.3, 0.4], &cancel)
             .expect("initial");
 
@@ -1856,8 +1895,13 @@ pub(crate) mod tests {
         let dir = scratch_dir("wav-origin-cancel");
         let padded_path = dir.join("padded.wav");
         let cancel = CancelToken::default();
-        let mut padded = FloatWavSink::create(OutputTarget::from(&padded_path), 48_000, 1, 48_000)
-            .expect("create");
+        let mut padded = FloatWavSink::create(
+            OutputTarget::from(&padded_path),
+            48_000,
+            &SpeakerLayout::MONO,
+            48_000,
+        )
+        .expect("create");
         padded
             .write_block(48_480, 4, 48_000, 1, &[0.25, 0.5, 0.75, 1.0], &cancel)
             .expect("write offset block");
@@ -1873,8 +1917,13 @@ pub(crate) mod tests {
 
         let cancelled_path = dir.join("cancelled.wav");
         let cancelled_token = CancelToken::default();
-        let mut sink = FloatWavSink::create(OutputTarget::replacing(&cancelled_path), 48_000, 1, 0)
-            .expect("create");
+        let mut sink = FloatWavSink::create(
+            OutputTarget::replacing(&cancelled_path),
+            48_000,
+            &SpeakerLayout::MONO,
+            0,
+        )
+        .expect("create");
         sink.write_block(0, 2, 48_000, 1, &[0.1, 0.2], &cancelled_token)
             .expect("write");
         cancelled_token.cancel();
@@ -2193,12 +2242,12 @@ pub(crate) mod tests {
         .expect("sinks");
 
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         let a_partials = partial_files(&dir);
         assert_eq!(a_partials.len(), 1);
         sinks
-            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .audio_block("b", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.5; 16])
             .expect("write b");
 
         let b_partials: Vec<PathBuf> = partial_files(&dir)
@@ -2241,10 +2290,10 @@ pub(crate) mod tests {
         .expect("sinks");
 
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         sinks
-            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .audio_block("b", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.5; 16])
             .expect("write b");
 
         let sealed = sinks.seal_all().expect("seal both");
@@ -2303,10 +2352,10 @@ pub(crate) mod tests {
         .expect("sinks");
 
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         sinks
-            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .audio_block("b", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.5; 16])
             .expect("write b");
 
         let sealed = sinks.seal_all().expect("seal both");
@@ -2384,13 +2433,15 @@ pub(crate) mod tests {
 
     struct SilentSupplier;
 
+    impl RunSupplier for SilentSupplier {}
+
     impl Supplier for SilentSupplier {
         fn audio(&mut self, need: &Need) -> Result<alpha2_engine::extract::SuppliedAudio, String> {
             let Need::TimelineAudio { frames, .. } = *need else {
                 return Err("unexpected need".into());
             };
             Ok(alpha2_engine::extract::SuppliedAudio {
-                channels: 2,
+                speakers: SpeakerLayout::STEREO,
                 samples: vec![0.0_f32; (frames as usize) * 2],
             })
         }
@@ -2495,7 +2546,7 @@ pub(crate) mod tests {
         .expect("sinks");
         assert!(
             refuse_sinks
-                .audio_block("a", origin, 8, 48_000, 1, &[0.25; 8])
+                .audio_block("a", origin, 8, 48_000, &SpeakerLayout::MONO, &[0.25; 8])
                 .is_err()
         );
         let err = refuse_sinks.take_error("fallback".into());
@@ -2513,7 +2564,14 @@ pub(crate) mod tests {
         )
         .expect("sinks");
         replace_sinks
-            .audio_block("a", origin + 480, 16, 48_000, 1, &[0.5; 16])
+            .audio_block(
+                "a",
+                origin + 480,
+                16,
+                48_000,
+                &SpeakerLayout::MONO,
+                &[0.5; 16],
+            )
             .expect("write offset block");
         let sealed = replace_sinks.seal_all().expect("seal");
         let summaries = BTreeMap::from([(

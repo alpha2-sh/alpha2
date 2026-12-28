@@ -31,8 +31,8 @@ pub use audio::layout::{
 };
 pub use audio::preroll::{SeekPreroll, audio_seek_preroll};
 pub use audio::{
-    MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavShape, WavTooLong, WavWriter, vorbis_order,
-    wave_channel_layout,
+    MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavShape, WavTooLong, WavWriter, derived_wave_layout,
+    float_wave_header, vorbis_order, wave_channel_layout,
 };
 pub use error::{DemuxError, MuxError};
 pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds};

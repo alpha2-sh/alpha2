@@ -654,7 +654,7 @@ fn a_stem_of_a_bus_is_the_tap_an_extractor_reads() {
             alpha2_engine::extract::AudioChannels::Source,
         )
         .expect("tap read");
-    assert_eq!(read.channels, 2);
+    assert_eq!(read.channels(), 2);
     let (left, right) = read.samples.split_at(frames);
     assert_eq!(bits(&written), bits(&[left.to_vec(), right.to_vec()]));
 

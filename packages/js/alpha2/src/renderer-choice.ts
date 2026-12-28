@@ -29,8 +29,8 @@ export type RendererSurface = OffscreenCanvas | HTMLCanvasElement;
  * Creates the renderer `mode` asks for on `surface` and reports which one it is.
  *
  * `"auto"` falls back to the CPU renderer on the same surface when the GPU renderer fails with
- * `GPU_INIT_FAILED` or `INVALID_INPUT`. A failed GPU attempt leaves the surface free for the CPU
- * renderer's 2D context.
+ * `GPU_INIT_FAILED` or `INVALID_INPUT`, which a surface larger than the GPU's largest texture is
+ * too. A failed GPU attempt leaves the surface free for the CPU renderer's 2D context.
  *
  * Rejects when the binding lacks the constructor `mode` needs, or with the GPU's error when `"gpu"`
  * fails, `"auto"` fails for another reason, or the CPU fallback also fails.
@@ -79,7 +79,9 @@ export async function createRenderer(
       return cpu(
         message.startsWith("the browser offers only the software adapter")
           ? `${message}, which renderer "auto" does not draw on`
-          : `the browser offers no hardware GPU renderer (${message})`,
+          : code === "INVALID_INPUT"
+            ? `the GPU renderer cannot draw on this canvas (${message})`
+            : `the browser offers no hardware GPU renderer (${message})`,
       );
     } catch {
       // Report the GPU's failure, which explains why there is no renderer at all.

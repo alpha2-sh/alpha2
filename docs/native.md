@@ -10,7 +10,7 @@ Each release publishes:
 - `alpha2-<version>-schema.tar.gz`: the engine's JSON Schemas and schema reference (matching `share/alpha2/schema/` inside bundled archives).
 - `checksums.sha256`: SHA-256 digests of every release asset except `commit.txt` and itself.
 
-Bundled archives include the LGPL FFmpeg shared libraries (`libavcodec`, `libavdevice`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`) and load them relative to the binaries (`lib/` on Linux and macOS, `bin/` on Windows). Keep `bin/` and `lib/` together when moving or packaging an archive. To use a system FFmpeg 8 instead, build from source (`cargo install alpha2-host` with FFmpeg 8 development files).
+Bundled archives include the LGPL FFmpeg shared libraries (`libavcodec`, `libavdevice`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`) and load them relative to the binaries (`lib/` on Linux and macOS, `bin/` on Windows). Keep `bin/` and `lib/` together when moving or packaging an archive. To use a system FFmpeg instead, build from source (`cargo install alpha2-host` with the development files of FFmpeg 8.1 or a later 8.x release).
 
 ```
 alpha2-<version>-<target>-bundled/
@@ -43,6 +43,8 @@ The macOS archive is ad-hoc signed and not notarized. Applications shipping the 
 
 Sign the enclosing app bundle afterward, keeping `bin/` and `lib/` together (for example under `Contents/Resources` or `Contents/Helpers`; binaries resolve libraries via `@executable_path/../lib`).
 
+[Reader processes](host-protocol.md#readers) are `bin/alpha2-host` started again, so they need no signature or entitlement of their own.
+
 Two entitlement sets are provided in `release/macos/` (neither needs JIT or unsigned-executable-memory entitlements):
 
 - `library-validation.entitlements` (empty, same as passing none): keeps library validation enabled. Replaced FFmpeg libraries must be signed with the app's team identity, and Cisco's OpenH264 (signed by Cisco) cannot load; use Apple's hardware H.264 encoder instead. Fetched native plugins cannot load either, since the plugin cache signs them ad hoc; a load answers `PLUGIN_LOAD_FAILED` with the loader's error and names the other entitlement set. Native plugins signed with the app's team identity still load.
@@ -72,7 +74,7 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
   alpha2-host export --project project.json --asset image-1=image.png --out tutorial.mp4
   ```
 
-- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Takes `--project`, `--asset`, `--proxy`, `--frames`, `--video-decode`, `--purpose` and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)) plus the media policy flags. Each command refuses the other's flags with `INVALID_INPUT` (`export` does not take `--purpose`; `conform` takes none of the output, encode or render flags).
+- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Takes `--project`, `--asset`, `--proxy`, `--frames`, `--video-decode`, `--purpose` and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)) plus the media policy flags and the [reader flags](security.md#readers). Each command refuses the other's flags with `INVALID_INPUT` (`export` does not take `--purpose`; `conform` takes none of the output, encode or render flags).
 - `alpha2-host probe-gpu-encode [<width> [<height>]]`: diagnostic checking whether the GPU-resident encode path opens and encodes a test frame (default `1920x1080`; tests every adapter on Windows).
 - `alpha2-host serve`: runs the length-prefixed stdio [host protocol](host-protocol.md). On Linux with glibc, caps the allocator at 2 arenas unless `MALLOC_ARENA_MAX` is set. The CPU renderer reuses frame buffers within a request and frees them when the request ends.
 
@@ -124,7 +126,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 
 ### `serve` flags
 
-`alpha2-host serve` accepts soft-limit flags (documented in [Host protocol: Host state](host-protocol.md#host-state)), containment flags (documented in [Security: Network and plugin policy flags](security.md#network-and-plugin-policy-flags)), and the plugin execution flags below:
+`alpha2-host serve` accepts soft-limit flags (documented in [Host protocol: Host state](host-protocol.md#host-state)), containment flags (documented in [Security: Network and plugin policy flags](security.md#network-and-plugin-policy-flags)), the limits of its reader processes (`--reader-isolation`, `--reader-memory-limit`, `--reader-call-timeout`; documented in [Security: Readers](security.md#readers)), and the plugin execution flags below:
 
 | Flag | Values | Default | Behavior |
 | --- | --- | --- | --- |
@@ -139,18 +141,16 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | --- | --- | --- | --- |
 | `ALPHA2_RENDERER` | Renderer: `auto`, `cpu` or `gpu`; another value is fatal at the first request needing a device | `auto` | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
 | `ALPHA2_GPU_ADAPTER` | Adapter policy: `auto`, `performance`, an index or a name substring | `auto` | [Which GPU adapter](#which-gpu-adapter) |
-| `ALPHA2_RENDER_THREADS` | CPU renderer threads | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
+| `ALPHA2_RENDER_THREADS` | CPU renderer threads, also for the source frames an extractor or processor is given | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
 | `ALPHA2_GPU_TIMEOUT_MS` | Longest GPU wait in milliseconds; the single-step stall limit is 10 s plus this | `30000` | [Host protocol: Progress, stalls, fatal errors, and exit codes](host-protocol.md#progress-stalls-fatal-errors-and-exit-codes) |
 | `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission seen running for half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
 | `ALPHA2_GPU_STRICT` | `1` panics on an uncaptured GPU error instead of dropping it (always on in debug builds) | off | - |
-| `ALPHA2_VALIDATION_LOG` | GPU validation messages: `off`, `report` or `fail` (an error fails the turn); another value panics | `report` | - |
-| `ALPHA2_VALIDATION_REPORT` | File the validation messages are written to | none | - |
 | `ALPHA2_DXC_PATH` | DXC library for DX12 shaders (Windows) | `dxcompiler.dll` beside the host | [Installing from crates.io](#installing-from-cratesio) |
 | `ALPHA2_GPU_ENCODE` | `0`, `false` or `off` turns off GPU-resident encode (readback only) | on | [Hardware decoding and encoding](#hardware-decoding-and-encoding) |
 | `ALPHA2_YUV_TRANSCODE` | `0`, `false` or `off` turns off copying eligible YUV planes straight to the encoder past the renderer | on | - |
 | `ALPHA2_VIDEO_DECODE` | Decode mode: `auto`, `software` or `hardware-required`; another value is fatal | `auto` | [Hardware decoding and encoding](#hardware-decoding-and-encoding) |
 | `ALPHA2_DECODE_POLICY` | Damaged input: `strict` or `tolerant`; another value is refused | `strict` | [`alpha2`](#alpha2) |
-| `ALPHA2_DECODE_CONCURRENCY` | Decode shards per export, 1 to 4 | `2` | - |
+| `ALPHA2_DECODE_CONCURRENCY` | Decode shards per export, 1 to 4 | `2` for video, up to 4 when extension sources (SVG, Lottie, PDF and others) are drawn too | - |
 | `ALPHA2_DECODE_LOOKAHEAD` | Frames decoded ahead, 1 to 3 | `2` | - |
 | `ALPHA2_DECODE_SURFACES`, `ALPHA2_DECODE_SURFACE_BYTES` | Hardware decode surfaces held at once, and their bytes. Where one frame needs more, `auto` decodes the sources with the fewest pixels in software (`hardwareFallbackReasons.surfaceBudget`), and `hardware-required` refuses the export with `RESOURCE_LIMIT` before it writes output | `32`, 512 MiB | - |
 | `ALPHA2_REVERSE_DECODE_SURFACES` | Hardware surfaces for reverse playback, up to 16 | `0`, or `8` when hardware decode is required | - |
@@ -158,12 +158,12 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `ALPHA2_EXPORT_IN_FLIGHT_FRAMES` | Frames rendered ahead of the encoder, 1 to 3 | `2` | - |
 | `ALPHA2_ENCODE_QUEUE_DEPTH` | Encoder channel depth, up to 8 | from `inFlightBytes` | - |
 | `ALPHA2_EXPORT_PIPELINE` | `0`, `false` or `off` exports on one thread | on | - |
-| `ALPHA2_FFMPEG_THREADS` | Software codec worker budget, 1 to 64 | the machine's cores less two, up to 16 per codec | - |
+| `ALPHA2_FFMPEG_THREADS` | Software codec worker budget, 1 to 64 | the machine's hardware threads, less two from 16 on and less one from 6 to 15; up to 16 per codec | - |
 | `ALPHA2_DETERMINISTIC_ENCODE` | `1` makes software encodes byte-identical at the cost of speed: SVT-AV1 runs at parallelism level 1; only `libsvtav1` depends on it | off | [Encoders](#encoders) |
 | `ALPHA2_VIDEO_ENCODER_HYBRID` | `hardware` tries Media Foundation's hardware transform first (Windows) | software transform | [Encoders](#encoders) |
 | `ALPHA2_EXPORT_IN_FLIGHT_BYTES`, `ALPHA2_DECODE_QUEUE_BYTES`, `ALPHA2_REVERSE_DECODE_CACHE_BYTES`, `ALPHA2_AUDIO_WINDOW_BYTES`, `ALPHA2_PROVIDER_SOURCE_BYTES`, `ALPHA2_DECODER_SESSION_BYTES`, `ALPHA2_REMOTE_CACHE_BYTES` | The export byte budgets `memory.inFlightBytes`, `decodeQueueBytes`, `reverseCacheBytes`, `audioWindowBytes`, `providerSourceBytes`, `decoderSessionBytes` and `remoteCacheBytes` set per request | 256 MiB, 256 MiB, 256 MiB, 256 MiB, 512 MiB, 4 GiB, 64 MiB, scaled to the machine | [Host protocol: Memory budgets and admission](host-protocol.md#memory-budgets-and-admission) |
 | `ALPHA2_HOST_CACHE_DIR` | The host cache directory | the platform cache directory | [The host cache](#the-host-cache) |
-| `ALPHA2_PLUGIN_CACHE`, `ALPHA2_PLUGIN_CACHE_QUOTA` | Fetched plugin files, and the bytes kept before eviction | `<host cache>/plugins`, 4 GiB | [Host protocol: Plugins](host-protocol.md#plugins) |
+| `ALPHA2_PLUGIN_CACHE`, `ALPHA2_PLUGIN_CACHE_QUOTA` | Fetched plugin files and compiled wasm modules, and the bytes kept before eviction | `<host cache>/plugins`, 4 GiB | [Host protocol: Plugins](host-protocol.md#plugins) |
 | `ALPHA2_OPENH264_LIBRARY`, `ALPHA2_OPENH264_UNVERIFIED`, `ALPHA2_OPENH264` | The OpenH264 library to load, whether its hash may differ from Cisco's, and turning it off | discovered | [OpenH264](#openh264-software-h264) |
 | `ALPHA2_EXPORT_FRAMES_Y4M` | Also writes each exported 8-bit frame to this YUV4MPEG2 file | none | [Security: Running contained](security.md#running-contained) |
 | `ALPHA2_EXPORT_TRACE` | Writes per-frame export timings to this file | none | [Security: Running contained](security.md#running-contained) |
@@ -299,7 +299,7 @@ Cisco's binary license is reproduced in `THIRD_PARTY_NOTICES.md`.
 
 ## Installing from crates.io
 
-`cargo install alpha2-host` (or `alpha2-native` for `alpha2`) links against the local FFmpeg 8 (`libavutil` 60, `libavcodec` 62):
+`cargo install alpha2-host` (or `alpha2-native` for `alpha2`) links against the local FFmpeg, which must be 8.1 or a later 8.x release (`libavutil` 60.13.100 or newer, `libavcodec` 62); the build refuses 8.0:
 
 - **Discovery**: pkg-config (`FFMPEG_PKG_CONFIG_PATH` overrides `lib/pkgconfig`). Windows requires `FFMPEG_LIBS_DIR`, `FFMPEG_INCLUDE_DIR`, and `FFMPEG_LINK_MODE=dynamic` (otherwise static linking is used).
 - **Runtime**: dynamic libraries must be discoverable (`LD_LIBRARY_PATH`/system loader on Linux, pkg-config rpath on macOS, `PATH` on Windows).

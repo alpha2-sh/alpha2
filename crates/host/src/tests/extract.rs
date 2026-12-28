@@ -1,6 +1,7 @@
 use super::requests::{SERVE_CHILD, ServeChild};
 use super::*;
 use alpha2_engine::extract::fixtures::{digest_values, fnv1a};
+use alpha2_test_support::in_own_process;
 
 const VIDEO: &str = "h264-bt709-copy.mp4";
 
@@ -139,6 +140,7 @@ fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
         decoder,
         SourceId::new("v").expect("id"),
         slack,
+        (&request.input).into(),
         alpha2_media::CancelToken::default(),
     );
     let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
@@ -182,7 +184,7 @@ impl<F: FnMut(&Value, &[u8])> std::io::Write for Acknowledging<F> {
     }
 }
 
-pub(super) fn extract_on(
+pub(super) fn extract_through_ack_routes(
     host: &mut Host,
     request: &Value,
     seen: impl FnMut(&Value, &[u8]) + Send + 'static,
@@ -238,33 +240,34 @@ fn graded_project(runtime_effect: bool) -> Value {
 #[test]
 fn timeline_frames_of_a_run_are_the_stills_at_their_times() {
     let _gpu = gpu_test_lock();
-    let size = json!({ "width": 64, "height": 43 });
-    for renderer in [
-        crate::config::RendererPolicy::Gpu,
-        crate::config::RendererPolicy::Cpu,
-    ] {
-        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
-        let gpu = renderer == crate::config::RendererPolicy::Gpu;
-        let inputs = json!({
-            "protocolVersion": 2, "project": graded_project(gpu),
-            "assets": super::stills::assets(), "fonts": [super::stills::font()],
-            "effectAssets": { "grade": corpus("parity-grade.cube") },
-            "effects": if gpu { json!([{ "id": "test.tint", "version": 1, "kind": "effect",
-                "wgslBody": "fn effect(uv: vec2f, src: vec4f) -> vec4f { return vec4f(src.r, 0.0, src.b, src.a); }" }]) }
-                else { json!([]) },
-        });
-        let with = |fields: Value| {
-            let mut request = inputs.clone();
-            for (key, value) in fields.as_object().expect("fields") {
-                request[key] = value.clone();
-            }
-            request
-        };
-        let delivered = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let kept = std::sync::Arc::clone(&delivered);
-        let mut described = descriptor();
-        described["input"]["format"] = json!("rgba8");
-        extract_on(
+    in_own_process(|| {
+        let size = json!({ "width": 64, "height": 43 });
+        for renderer in [
+            crate::config::RendererPolicy::Gpu,
+            crate::config::RendererPolicy::Cpu,
+        ] {
+            let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+            let gpu = renderer == crate::config::RendererPolicy::Gpu;
+            let inputs = json!({
+                "protocolVersion": 2, "project": graded_project(gpu),
+                "assets": super::stills::assets(), "fonts": [super::stills::font()],
+                "effectAssets": { "grade": corpus("parity-grade.cube") },
+                "effects": if gpu { json!([{ "id": "test.tint", "version": 1, "kind": "effect",
+                    "wgslBody": "fn effect(uv: vec2f, src: vec4f) -> vec4f { return vec4f(src.r, 0.0, src.b, src.a); }" }]) }
+                    else { json!([]) },
+            });
+            let with = |fields: Value| {
+                let mut request = inputs.clone();
+                for (key, value) in fields.as_object().expect("fields") {
+                    request[key] = value.clone();
+                }
+                request
+            };
+            let delivered = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let kept = std::sync::Arc::clone(&delivered);
+            let mut described = descriptor();
+            described["input"]["format"] = json!("rgba8");
+            extract_through_ack_routes(
             &mut host,
             &with(json!({
                 "requestId": "run", "operation": "extract",
@@ -285,34 +288,35 @@ fn timeline_frames_of_a_run_are_the_stills_at_their_times() {
             },
         )
         .expect("a run");
-        let delivered = std::mem::take(&mut *delivered.lock().expect("delivered"));
-        assert_eq!(delivered.len(), 72, "36 frames each way");
-        let mut again = delivered[..36].to_vec();
-        again.reverse();
-        assert!(
-            again == delivered[36..],
-            "{renderer:?}: the way back differs"
-        );
-        let directory = scratch_directory(&format!("timeline-frames-{renderer:?}"));
-        for (time, picture) in delivered[..36].iter().step_by(5) {
-            let path = directory.join(format!("{time}.png"));
-            let still = with(json!({
-                "requestId": "still", "operation": "still", "size": size,
-                "stills": [{ "time": time, "output": path }],
-            }));
-            host.handle(
-                parse_request(&still.to_string()).expect("a still request"),
-                &mut |_| Ok(()),
-            )
-            .expect("a still");
-            let (drawn, pixels) = super::stills::read_png(&path);
-            assert_eq!(drawn, (64, 43));
+            let delivered = std::mem::take(&mut *delivered.lock().expect("delivered"));
+            assert_eq!(delivered.len(), 72, "36 frames each way");
+            let mut again = delivered[..36].to_vec();
+            again.reverse();
             assert!(
-                pixels == *picture,
-                "{renderer:?}: the frame at {time} differs"
+                again == delivered[36..],
+                "{renderer:?}: the way back differs"
             );
+            let directory = scratch_directory(&format!("timeline-frames-{renderer:?}"));
+            for (time, picture) in delivered[..36].iter().step_by(5) {
+                let path = directory.join(format!("{time}.png"));
+                let still = with(json!({
+                    "requestId": "still", "operation": "still", "size": size,
+                    "stills": [{ "time": time, "output": path }],
+                }));
+                host.handle(
+                    parse_request(&still.to_string()).expect("a still request"),
+                    &mut |_| Ok(()),
+                )
+                .expect("a still");
+                let (drawn, pixels) = super::stills::read_png(&path);
+                assert_eq!(drawn, (64, 43));
+                assert!(
+                    pixels == *picture,
+                    "{renderer:?}: the frame at {time} differs"
+                );
+            }
         }
-    }
+    });
 }
 
 fn with_timeline_frames(
@@ -343,11 +347,12 @@ fn with_timeline_frames(
     let range = project.document().default_export_range().expect("range");
     let mut frames = crate::extract_request::TimelineFrames {
         host: &mut host,
-        project,
         assets: &paths,
         effect_assets: &HashMap::new(),
         effects: Vec::new(),
         range,
+        rate: project.document().settings.frame_rate,
+        project,
         session: None,
     };
     read(&mut frames);
@@ -373,15 +378,105 @@ fn a_timeline_run_keeps_one_decoder_open() {
 }
 
 #[test]
+fn a_backward_timeline_pass_decodes_from_windows() {
+    let _gpu = gpu_test_lock();
+    let end = 60 * 4_000;
+    let mut project = project();
+    project["timeline"]["tracks"][0]["clips"][0]["timeline_range"]["end"] = json!(end);
+    project["timeline"]["tracks"][0]["clips"][0]["source_range"]["end"] = json!(end);
+    with_timeline_frames("h264-4k-long-gop.mp4", &project, |frames| {
+        let mut pass = |order: &mut dyn Iterator<Item = i64>| {
+            order
+                .map(|frame| {
+                    let time = MediaTime::from_ticks(frame * 4_000);
+                    frames.frame(time, 64, None).expect("a frame").rgba
+                })
+                .collect::<Vec<_>>()
+        };
+        let forward = pass(&mut (0..60));
+        let mut backward = pass(&mut (0..60).rev());
+        backward.reverse();
+        assert!(forward == backward, "the way back differs");
+        let metrics = &frames.session.as_ref().expect("one session").metrics;
+        let (hits, windows) = (metrics.reverse_cache_hits, metrics.reverse_windows_built);
+        assert!(
+            hits >= 58,
+            "{hits} of 60 frames came from {windows} windows"
+        );
+        assert!(windows <= 8, "{windows} windows for 60 frames");
+    });
+}
+
+fn cancelled_while_decoding(id: &'static str, input: Value) -> HostError {
+    let mut request: Value = serde_json::from_str(&extract(id, 0)).expect("request");
+    request["project"]["timeline"]["tracks"][0]["clips"][0] = json!({
+        "id": "c", "source_id": "v",
+        "timeline_range": { "start": 0, "end": 40_000 },
+        "source_range": { "start": 560_000, "end": 600_000 }
+    });
+    request["assets"]["v"] = json!(corpus("h264-4k-long-gop.mp4"));
+    request["request"]["input"] = input;
+    let mut host = Host::new_cpu(
+        alpha2_render::CpuRenderer::new(1),
+        std::collections::HashSet::new(),
+        "test".to_owned(),
+    );
+    extract_through_ack_routes(&mut host, &request, move |step, _| {
+        if step["step"] == "pass" {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                crate::termination::terminations().cancel_request(id);
+            });
+        }
+    })
+    .expect_err("a cancelled extraction")
+}
+
+#[test]
+fn a_cancel_while_a_source_decodes_is_answered_as_a_cancel() {
+    in_own_process(|| {
+        let error = cancelled_while_decoding(
+            "cancelled-source",
+            json!({ "from": "source", "source_id": "v", "size": 64,
+                "range": { "start": 560_000, "end": 600_000 } }),
+        );
+        assert_eq!(error.code, "CANCELLED", "{}", error.message);
+    });
+}
+
+#[test]
+fn a_cancel_while_a_timeline_decodes_is_answered_as_a_cancel() {
+    in_own_process(|| {
+        let error = cancelled_while_decoding(
+            "cancelled-timeline",
+            json!({ "from": "timeline", "size": 64, "range": { "start": 0, "end": 40_000 } }),
+        );
+        assert_eq!(error.code, "CANCELLED", "{}", error.message);
+    });
+}
+
+#[test]
 fn a_client_extractor_gives_the_data_the_rust_one_does() {
     let _gpu = gpu_test_lock();
     let mut serving = ServeChild::start(SERVE_CHILD, &[]);
-    serving.write(&extract("x", 40_000));
-    let (answer, steps) = run_client(&mut serving, "x", |_, _| None);
+    let params = json!({ "level": 0.5 });
+    let mut request: Value = serde_json::from_str(&extract("x", 40_000)).expect("request");
+    request["request"]["params"] = params.clone();
+    serving.write(&request.to_string());
+    let mut told = Value::Null;
+    let (answer, steps) = run_client(&mut serving, "x", |_, message| {
+        if message["step"] == "begin" {
+            told = message["context"]["params"].clone();
+        }
+        None
+    });
     assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(told, params);
     let sets: Vec<alpha2_model::DataSet> =
         serde_json::from_value(answer["result"]["dataSets"].clone()).expect("data sets");
     let mut expected = in_process(40_000);
+    let made_by = expected[0].made_by.as_mut().expect("made by");
+    made_by.params = params.as_object().expect("object").clone();
     // The host records the conformed original; the in-process run was given none.
     expected[0].made_from.clone_from(&sets[0].made_from);
     assert_eq!(sets, expected);
@@ -1016,6 +1111,7 @@ fn a_source_extraction_reads_frames_with_the_declared_color() {
         decoder,
         SourceId::new("v").expect("id"),
         slack,
+        (&extract_request.input).into(),
         alpha2_media::CancelToken::default(),
     );
     let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
@@ -1056,13 +1152,23 @@ fn a_source_extraction_reads_frames_with_the_declared_color() {
 }
 
 #[test]
-fn the_source_video_reader_gives_frames_the_declared_color_else_the_file_tags() {
-    let first_color = |project: &Value| {
+fn the_source_video_reader_draws_frames_with_the_declared_color_else_the_file_tags() {
+    let input: alpha2_engine::extract::RequestInput = serde_json::from_value(
+        json!({ "from": "source", "source_id": "v", "range": { "start": 0, "end": 120_000 } }),
+    )
+    .expect("input");
+    let first_picture = |declared: Option<alpha2_media::ColorMetadata>| {
+        let mut project = project();
+        if let Some(declared) = declared {
+            project["sources"][0]["color_metadata"] =
+                serde_json::to_value(declared).expect("color");
+        }
         let parsed = alpha2_model::Project::from_json(&project.to_string()).expect("project");
         let mut reader = crate::extract_request::source_video_reader(
             &parsed,
             &SourceId::new("v").expect("id"),
             corpus(VIDEO),
+            &input,
             &alpha2_media::CancelToken::default(),
         )
         .expect("reader");
@@ -1070,15 +1176,19 @@ fn the_source_video_reader_gives_frames_the_declared_color_else_the_file_tags() 
             .frame(
                 alpha2_engine::extract::FrameFrom::Start(alpha2_time::MediaTime(0)),
                 alpha2_engine::extract::Direction::Forward,
+                64,
+                &alpha2_render::CpuRenderer::new(1),
+                None,
             )
             .expect("decode")
             .expect("a frame")
-            .color
     };
-    let declared = full_range_declared();
-    let mut project = project();
-    let tagged = first_color(&project).expect("tagged color");
-    assert_eq!(tagged.range, alpha2_media::ColorRange::Limited);
-    project["sources"][0]["color_metadata"] = serde_json::to_value(declared).expect("color");
-    assert_eq!(first_color(&project), Some(declared));
+    let full = full_range_declared();
+    let limited = alpha2_media::ColorMetadata {
+        range: alpha2_media::ColorRange::Limited,
+        ..full
+    };
+    let tagged = first_picture(None);
+    assert_eq!(first_picture(Some(limited)), tagged);
+    assert_ne!(first_picture(Some(full)), tagged);
 }

@@ -914,6 +914,23 @@ fn a_wav_written_reads_back_sample_for_sample() {
 }
 
 #[test]
+fn derived_sound_with_speakers_a_mask_cannot_say_names_no_positions() {
+    let twice = SpeakerLayout::new(&[Speaker::FrontRight, Speaker::FrontRight, Speaker::FrontLeft])
+        .expect("layout");
+    assert!(crate::wave_channel_layout(&twice).is_err());
+    assert_eq!(crate::derived_wave_layout(&twice), (Some(0), vec![0, 1, 2]));
+    let swapped = SpeakerLayout::new(&[Speaker::FrontRight, Speaker::FrontLeft]).expect("layout");
+    assert_eq!(
+        crate::derived_wave_layout(&swapped),
+        crate::wave_channel_layout(&swapped).expect("a mask")
+    );
+    assert_eq!(
+        crate::derived_wave_layout(&SpeakerLayout::STEREO),
+        (None, vec![0, 1])
+    );
+}
+
+#[test]
 fn a_wav_writer_refuses_what_a_wave_file_cannot_hold() {
     use crate::ContainerWriter;
 

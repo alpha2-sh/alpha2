@@ -81,16 +81,18 @@ __all__ = [
 ]
 
 VideoDecodeMode = Literal["software", "auto", "hardware-required"]
-AudioCodec = Literal["aac", "opus", "pcm-f32", "pcm-s24", "pcm-s16"]
 """The video decode path asked of the host. Unset, the host uses its default, "auto"."""
+AudioCodec = Literal["aac", "opus", "pcm-f32", "pcm-s24", "pcm-s16"]
+"""The audio codec of an export or a stem. The ``pcm-*`` codecs go into WAVE files only, which
+take no other."""
 
 _VIDEO_DECODE_MODES = ("software", "auto", "hardware-required")
 
 RendererMode = Literal["auto", "gpu", "cpu"]
 """The renderer asked of the host. Unset, the host uses ``ALPHA2_RENDERER``, else "auto": a
-hardware GPU if present, otherwise the CPU renderer (never a software GPU adapter). "gpu" uses any
-adapter, software included, and fails with ``GPU_INIT_FAILED`` without one; "cpu" opens no graphics
-driver."""
+hardware GPU if present, otherwise the CPU renderer (never a software GPU adapter). "gpu" takes a
+hardware adapter, or a software one only when ``ALPHA2_GPU_ADAPTER`` pins it, and fails with
+``GPU_INIT_FAILED`` without one; "cpu" opens no graphics driver."""
 
 RemoteContentHash = Literal["skip", "verify"]
 """Whether a remote original whose project records ``content_sha256`` is read whole and hashed."""
@@ -204,6 +206,21 @@ class RemoteMediaPolicy(TypedDict, total=False):
     private, link-local and the like); ``allow`` connects to any."""
 
 
+class ReaderHostPolicy(TypedDict, total=False):
+    """Where a :class:`HostClient`'s hosts read documents (SVG, PDF, Lottie, LaTeX) and font files,
+    passed to each as ``serve`` flags."""
+
+    isolation: Literal["process", "in-process"]
+    """``process`` (the host's default) reads them in processes of their own, so a crash or a hang
+    fails the request and not the host; ``in-process``, inside the host."""
+    memory_limit_bytes: int
+    """Most bytes one reader may use before its request fails with ``RESOURCE_LIMIT``, from 64 MiB.
+    Unset uses the host's default, 2 GiB or half of the machine's memory when that is less."""
+    call_timeout: float
+    """Seconds one call into a reader may take before its request fails with ``RESOURCE_LIMIT``;
+    above zero, rounded up to whole milliseconds. Unset uses the host's default, 30."""
+
+
 class LoudnessTarget(TypedDict):
     """Normalizes an export's audio to an integrated loudness under a true-peak ceiling."""
 
@@ -258,14 +275,17 @@ class ExportProgress:
     """One progress report of an export."""
 
     phase: Literal["frames", "samples", "loudness", "finalizing"]
-    """``frames`` while encoding (``samples`` for an export without video), ``loudness`` while an
-    export with a loudness target measures its mix, ``finalizing`` while the output is flushed.
-    The export is complete only when the call returns."""
+    """``frames`` while encoding, ``finalizing`` while the output is flushed and closed. An export
+    without video reports ``samples`` instead of ``frames``; one with video and ``stems`` reports
+    ``samples`` while the stems are mixed, then ``frames`` from 0. An export with a loudness target
+    reports ``loudness`` while it measures the mix. The export is complete only when the call
+    returns."""
     completed: int
-    """Frames encoded so far (samples per channel written, without video, or measured), at most
-    ``total``; back to 0 only in a report marked ``restarted`` or where the phase changes."""
+    """Frames encoded so far (samples per channel written in a ``samples`` report, or measured in a
+    ``loudness`` report), at most ``total``; back to 0 only in a report marked ``restarted`` or
+    where the phase changes."""
     total: int
-    """Frames in the export, or samples per channel without video."""
+    """Frames in the export, or samples per channel in a ``samples`` or ``loudness`` report."""
     restarted: bool = False
     """The export started over: the host moved it to the readback path after the GPU-resident
     encoder refused a frame, or the client reran it with software decode after a hardware decoder
@@ -344,6 +364,37 @@ def _remote_media_flags(policy: object) -> list[str]:
         if private not in ("refuse", "allow"):
             raise _invalid("remote_media.private_addresses must be refuse or allow")
         flags += ["--media-private-addresses", private]
+    return flags
+
+
+def _reader_flags(policy: object) -> list[str]:
+    if policy is None:
+        return []
+    if not isinstance(policy, Mapping):
+        raise _invalid("readers must be a mapping")
+    unknown = set(policy) - {"isolation", "memory_limit_bytes", "call_timeout"}
+    if unknown:
+        raise _invalid(f"readers has unknown keys: {', '.join(sorted(map(str, unknown)))}")
+    flags: list[str] = []
+    isolation = policy.get("isolation")
+    if isolation is not None:
+        if isolation not in ("process", "in-process"):
+            raise _invalid("readers.isolation must be process or in-process")
+        flags += ["--reader-isolation", isolation]
+    memory_limit = policy.get("memory_limit_bytes")
+    if memory_limit is not None:
+        if not _safe_integer(memory_limit) or memory_limit < _LEAST_READER_MEMORY_BYTES:
+            raise _invalid(
+                f"readers.memory_limit_bytes must be a whole number of bytes from "
+                f"{_LEAST_READER_MEMORY_BYTES}"
+            )
+        flags += ["--reader-memory-limit", str(memory_limit)]
+    call_timeout = policy.get("call_timeout")
+    if call_timeout is not None:
+        millis = _milliseconds(call_timeout)
+        if millis is None:
+            raise _invalid("readers.call_timeout must be a finite number of seconds above zero")
+        flags += ["--reader-call-timeout", str(millis)]
     return flags
 
 
@@ -433,6 +484,7 @@ def _plugin_flags(policy: object) -> list[str]:
 
 
 _MAX_PLUGIN_MEMORY_BYTES = 2**31
+_LEAST_READER_MEMORY_BYTES = 2**26
 _MAX_HOST_MILLISECONDS = 2**64 - 1
 
 
@@ -934,6 +986,8 @@ class HostClient:
     - ``plugins`` (:class:`PluginHostPolicy`): by default the host reads no manifest, so running a
       plugin takes ``root`` or ``origins``.
     - ``remote_media`` (:class:`RemoteMediaPolicy`): defaults to no remote ``https:`` media.
+    - ``readers`` (:class:`ReaderHostPolicy`): by default the host reads documents and font files
+      in processes of their own.
     - ``host_start_timeout``: startup deadline in seconds (``None`` waits forever; timeout raises
       ``HOST_START_TIMEOUT``).
     - ``extract_step_timeout``: seconds an ``extract`` waits for a client step before it fails with
@@ -954,6 +1008,7 @@ class HostClient:
         host_start_timeout: float | None = _host_start.DEFAULT_HOST_START_TIMEOUT,
         plugins: PluginHostPolicy | None = None,
         remote_media: RemoteMediaPolicy | None = None,
+        readers: ReaderHostPolicy | None = None,
         extract_step_timeout: float | None = None,
     ) -> None:
         if not _safe_integer(concurrency) or concurrency < 1:
@@ -970,6 +1025,7 @@ class HostClient:
             _extract_step_timeout_flags(extract_step_timeout)
             + _plugin_flags(plugins)
             + _remote_media_flags(remote_media)
+            + _reader_flags(readers)
         )
         self.host_path: Path = resolve_host_binary(host_path, cache_directory=cache_directory)
         # Hosts get it as ALPHA2_HOST_CACHE_DIR, so they find an OpenH264 installed there.
@@ -1156,7 +1212,8 @@ class HostClient:
           ``.mov``, ``.mkv``, ``.webm``) selects container; ``alpha`` uses VP9 or ProRes 4444;
           ``bit_depth=10`` supports HEVC, AV1, VP9, and ProRes.
         - ``stems``: up to 32 per-track/bus audio files (requires ``include_audio``), moved into
-          place atomically with ``output``.
+          place in the order listed once ``output`` is. When a later move fails, the files already
+          moved stay and the error lists them in ``details["outputsInPlace"]``.
         - ``strategy``: ``prefer-copy`` copies the source's packets where they are the rendered
           frames and else renders, ``require-copy`` fails with ``COPY_INELIGIBLE``; a source that
           cannot be read fails with its own code (``MEDIA_*``) under both.
@@ -1335,7 +1392,8 @@ class HostClient:
         - ``output`` extension selects container: ``.wav`` (``pcm-f32`` default, ``pcm-s24``,
           ``pcm-s16``) or ``.mp4``/``.m4a``/``.mov``/``.mkv``/``.webm`` (AAC or Opus).
         - ``start_ticks``, ``end_ticks``, ``frame_rate``, ``stems``, ``overwrite``, ``cancel``,
-          and ``on_progress`` (phase ``samples``) match :meth:`export`, without video decode retry.
+          and ``on_progress`` (phase ``samples``) match :meth:`export`, without video decode retry;
+          here the stems are moved into place first and ``output`` last.
         """
         from .compose import Compiled
 
@@ -1571,7 +1629,8 @@ class HostClient:
     ) -> dict[str, Any]:
         """Run a client-side ``extractor`` (:class:`alpha2.extract.Extractor`) or host ``plugin``.
 
-        - Returns ``{"dataSets", "timings"}`` with validated data sets and provenance.
+        - Returns ``{"dataSets", "timings"}`` with validated data sets and provenance, sorted by
+          output name; pick a set by its ``id``.
         - Render inputs (``frames``, ``resources``, ``effect_assets``, ``fonts``, ``effects``)
           match :meth:`stills` and apply to timeline inputs only.
         - Raises :class:`~alpha2.Alpha2HostError` (``INVALID_EMIT``, ``EXTRACTOR_FAILED``,

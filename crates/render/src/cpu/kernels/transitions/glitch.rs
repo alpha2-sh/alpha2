@@ -9,14 +9,20 @@ use super::{
 use crate::cpu::kernels::{builtin_cell, builtin_hash, builtin_hash3, builtin_unit, builtin_valid};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
-    ("strip-datamosh-glitch", Transition(strip_datamosh_glitch)),
-    ("drop-zone-flicker", Transition(drop_zone_flicker)),
-    ("glitch-displace", Transition(glitch_displace)),
-    ("old-tv-lost-signal", Transition(old_tv_lost_signal)),
-    ("static-fade", Transition(static_fade)),
-    ("tv-static", Transition(tv_static)),
-    ("parametric-glitch", Transition(parametric_glitch)),
-    ("glitch", Transition(glitch)),
+    (
+        "strip-datamosh-glitch",
+        Transition::anywhere(strip_datamosh_glitch),
+    ),
+    ("drop-zone-flicker", Transition::anywhere(drop_zone_flicker)),
+    ("glitch-displace", Transition::anywhere(glitch_displace)),
+    (
+        "old-tv-lost-signal",
+        Transition::anywhere(old_tv_lost_signal),
+    ),
+    ("static-fade", Transition::anywhere(static_fade)),
+    ("tv-static", Transition::anywhere(tv_static)),
+    ("parametric-glitch", Transition::anywhere(parametric_glitch)),
+    ("glitch", Transition::anywhere(glitch)),
 ];
 
 /// A value in `[0, 1)` for two integer-valued seeds (`strip_hash`,
@@ -362,10 +368,10 @@ fn glitch_displace(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba
     let ease = glitch_displace_ease2(progress);
     let from_amount = builtin_smoothstep(0.0, 0.5, progress);
     let to_amount = builtin_smoothstep(1.0, 0.5, progress);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let color1 = gl_from_color(context, uv);
-        let color2 = gl_to_color(context, uv);
+        let color1 = context.from_here(x, y);
+        let color2 = context.to_here(x, y);
         let disp = glitch_displace_offset(color1, uv, 0.33, 0.7, 1.0 - val);
         let disp2 = glitch_displace_offset(color2, uv, 0.33, 0.5, ease);
         let displaced1 = gl_to_color(context, disp);
@@ -385,9 +391,9 @@ fn glitch_displace(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba
 fn old_tv_lost_signal(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let p = context.progress();
     let strength = sinf(p * PI);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let mut color = mix4(gl_from_color(context, uv), gl_to_color(context, uv), p);
+        let mut color = mix4(context.from_here(x, y), context.to_here(x, y), p);
         let line_y = (uv[1] * 120.0).floor();
         let noise = builtin_unit(builtin_hash3(builtin_cell(line_y), p.to_bits(), 0));
         let line = step(0.92, noise);
@@ -418,7 +424,7 @@ fn static_fade(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let frame = builtin_hash(progress.to_bits());
     let transition_progress = (2.0 * (progress - 0.5)).abs();
     let intensity = (1.2 * (1.0 - transition_progress) - 0.1).min(1.0);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let cell_x = builtin_cell((uv[0] * cells).floor());
         let cell_y = builtin_cell((uv[1] * cells).floor());
@@ -429,9 +435,9 @@ fn static_fade(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             return [channel(1), channel(2), channel(3), 1.0];
         }
         if progress >= 0.5 {
-            gl_to_color(context, uv)
+            context.to_here(x, y)
         } else {
-            gl_from_color(context, uv)
+            context.from_here(x, y)
         }
     });
 }
@@ -441,13 +447,13 @@ fn tv_static(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let offset = context.float("offset");
     let resolution = context.resolution();
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let p = gl_uv(uv);
         if progress < offset {
-            return gl_from_color(context, p);
+            return context.from_here(x, y);
         }
         if progress > 1.0 - offset {
-            return gl_to_color(context, p);
+            return context.to_here(x, y);
         }
         let pixel = [
             (p[0] * resolution[0]).floor(),
@@ -467,10 +473,10 @@ fn parametric_glitch(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rg
     let progress = context.progress();
     let amp_x = context.float("amp_x");
     let amp_y = context.float("amp_y");
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let rgb = builtin_straight(gl_from_color(context, uv));
-        let incoming = gl_to_color(context, uv);
+        let rgb = builtin_straight(context.from_here(x, y));
+        let incoming = context.to_here(x, y);
         let sphere = rgb[0] * rgb[0] + rgb[1] * rgb[1] + rgb[2] * rgb[2] - 1.0;
         let spiral_x = cosf(sphere - uv[0] / (progress + 0.01));
         let spiral_y = sinf(sphere - uv[1] / (progress + 0.01));

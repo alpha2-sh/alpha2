@@ -259,6 +259,18 @@ const presentationControl = async (capture, width, height, kind = "webgpu") => {
     skip("presentation-capture", "the positive control (a " + kind + " canvas cleared without the engine, through the same capture) captured blank", { control: pixel });
   return pixel;
 };
+const presentsWebgpu = () =>
+  presentationControl(async (canvas) => {
+    const context = new OffscreenCanvas(1, 1).getContext("2d");
+    context.drawImage(await createImageBitmap(canvas), 0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data;
+  }, 16, 16).then(
+    () => true,
+    (error) => {
+      if (error instanceof CaseSkip) return false;
+      throw error;
+    },
+  );
 const gpuEngine = async (Registry) => {
   if (!(await navigator.gpu?.requestAdapter())) skip("webgpu", "no WebGPU adapter");
   return Registry.create();
@@ -271,7 +283,7 @@ const webgpuAdapter = (engine) => {
 };
 ${TRIAL_DECODES}
 ${DECODE_REFUSAL_SKIP}
-// Safari's H.264 decoder converts every stream to 8-bit full range.
+// Safari's H.264 decoder converts every stream to 8-bit full range, Firefox's hands out BGRX.
 const skipConvertedPlanes = async () => {
   const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } = await import("mediabunny");
   const source = new BlobSource(await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
@@ -281,10 +293,10 @@ const skipConvertedPlanes = async () => {
     const frame = sample.toVideoFrame();
     sample.close();
     const { format } = frame;
-    const converted = /^(I4|NV12)/.test(format ?? "") && frame.colorSpace.fullRange === true;
+    const planes = /^(I4|NV12)/.test(format ?? "") && frame.colorSpace.fullRange !== true;
     frame.close();
-    if (converted)
-      skip("stream-planes", "the decoder converts a limited-range H.264 stream to full range", { format });
+    if (!planes)
+      skip("stream-planes", "the decoder converts a limited-range H.264 stream to full range or to RGB", { format });
   } finally {
     input.dispose();
   }

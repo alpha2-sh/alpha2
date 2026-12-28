@@ -15,11 +15,14 @@ use core::f32::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use libm::{atan2f, cosf, powf, sinf};
 
+use crate::cpu::image::{CpuImage, PixelBox};
+
 use super::{
-    CpuKernel, KernelContext, builtin_aa_pulse, builtin_aa_ramp, builtin_aa_smoothstep,
-    builtin_aa_step, builtin_angle_width, builtin_interval_coverage, builtin_premultiply,
-    builtin_smoothstep, builtin_smoothstep4, builtin_straight, fract, fwidth_fine, gl_from_color,
-    gl_to_color, gl_uv, mix, mix4, pcg, smoothstep, step, transition_row,
+    CpuKernel, KernelContext, KernelScratch, QuadValue, builtin_aa_pulse, builtin_aa_ramp,
+    builtin_aa_smoothstep, builtin_aa_step, builtin_angle_width, builtin_interval_coverage,
+    builtin_premultiply, builtin_smoothstep, builtin_smoothstep4, builtin_straight, fract,
+    fwidth_fine, gl_from_color, gl_to_color, gl_uv, mix, mix4, pcg, quad, smoothstep, step,
+    transition_row,
 };
 
 mod classic;
@@ -34,12 +37,49 @@ type Vec2 = [f32; 2];
 type Rgba = [f32; 4];
 type Row = fn(&KernelContext<'_>, u32, u32, &mut [Rgba]);
 
-/// A transition kernel: its row function.
-struct Transition(Row);
+#[derive(Copy, Clone)]
+enum Extent {
+    Canvas,
+    Inputs,
+}
+
+struct Transition {
+    row: Row,
+    extent: Extent,
+}
+
+impl Transition {
+    const fn anywhere(row: Row) -> Self {
+        let extent = Extent::Canvas;
+        Self { row, extent }
+    }
+
+    const fn within_inputs(row: Row) -> Self {
+        let extent = Extent::Inputs;
+        Self { row, extent }
+    }
+}
 
 impl CpuKernel for Transition {
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
-        (self.0)(context, y, x0, out);
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let [from, to] = [context.source_a, context.source_b].map(CpuImage::bounds);
+        match self.extent {
+            _ if context.progress() <= 0.0 => from,
+            _ if context.progress() >= 1.0 => to,
+            Extent::Canvas => PixelBox::whole(context.size),
+            Extent::Inputs => from.union(to),
+        }
+    }
+
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [Rgba],
+    ) {
+        (self.row)(context, y, x0, out);
     }
 }
 
@@ -62,6 +102,48 @@ pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
         .flat_map(|kernels| kernels.iter())
         .find(|(kernel, _)| *kernel == name)
         .map(|(_, kernel)| kernel as &dyn CpuKernel)
+}
+
+/// [`quad`] over gl-transitions coordinates.
+#[inline]
+fn gl_quad<T: QuadValue>(
+    context: &KernelContext<'_>,
+    x: u32,
+    y: u32,
+    field: impl Fn(Vec2) -> T,
+) -> (T, T) {
+    quad(context.size, x, y, |uv| field(gl_uv(uv)))
+}
+
+/// `builtin_aa_step(edge, value)` at `(x, y)`, with `field` giving both from gl-transitions uv.
+#[inline]
+fn gl_aa_step(
+    context: &KernelContext<'_>,
+    x: u32,
+    y: u32,
+    field: impl Fn(Vec2) -> (f32, f32),
+) -> f32 {
+    let ([edge, value, _], [_, _, width]) = gl_quad(context, x, y, |uv| {
+        let (edge, value) = field(uv);
+        [edge, value, value - edge]
+    });
+    builtin_aa_step(edge, value, width)
+}
+
+/// `value` at `(x, y)` and its `builtin_aa_step` past each of `edges`.
+#[inline]
+fn gl_aa_steps<const N: usize>(
+    context: &KernelContext<'_>,
+    x: u32,
+    y: u32,
+    edges: [f32; N],
+    value: impl Fn(Vec2) -> f32,
+) -> [f32; N] {
+    let ((value, _), (_, widths)) = gl_quad(context, x, y, |uv| {
+        let value = value(uv);
+        (value, edges.map(|edge| value - edge))
+    });
+    std::array::from_fn(|index| builtin_aa_step(edges[index], value, widths[index]))
 }
 
 #[inline]

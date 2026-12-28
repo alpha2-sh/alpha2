@@ -72,6 +72,31 @@ export interface Alpha2NodeOptions extends ResolveHostBinaryOptions {
    * Unset passes no flag: no URL is read.
    */
   readonly remoteMedia?: RemoteMediaPolicy;
+  /**
+   * Where this client's hosts read documents (SVG, PDF, Lottie, LaTeX) and font files, passed to
+   * each as `serve` flags. Unset passes no flag: the host reads them in reader processes.
+   */
+  readonly readers?: ReaderHostPolicy;
+}
+
+/** The reader policy of a client's hosts, as the host protocol's Readers section describes. */
+export interface ReaderHostPolicy {
+  /**
+   * `process` (the host's default) reads documents and fonts in processes of their own, so a crash
+   * or a hang fails the request and not the host; `in-process`, inside the host.
+   */
+  readonly isolation?: "process" | "in-process";
+  /**
+   * Most bytes one reader may use before its request fails with `RESOURCE_LIMIT`, a safe integer
+   * from 64 MiB. Unset uses the host's default, 2 GiB or half of the machine's memory when that is
+   * less.
+   */
+  readonly memoryLimitBytes?: number;
+  /**
+   * Milliseconds one call into a reader may take before its request fails with `RESOURCE_LIMIT`, a
+   * positive safe integer. Unset uses the host's default, 30000.
+   */
+  readonly callTimeoutMs?: number;
 }
 
 /** The remote media policy of a client's hosts, as the host protocol's Remote media describes. */
@@ -301,7 +326,7 @@ export interface ResolvedAudioRateControl {
  * Successful metadata of an export without video (`includeVideo: false`). No renderer, GPU device
  * or video encoder was opened for it.
  */
-export interface NativeAudioExportResult {
+export interface NativeAudioExportResult extends HostRuntimeReport {
   readonly container: ExportContainer;
   readonly renderMs: number;
   readonly frames: 0;
@@ -343,13 +368,68 @@ export interface NativeAudioExportResult {
     readonly peakAudioWindowBytes: number;
     /** Seconds of sound written per second the export took. */
     readonly realTimeFactor: number;
+    /** Bytes, requests, retries and waiting for `https:` media; absent without any. */
+    readonly remoteBytes?: number;
+    readonly remoteRequests?: number;
+    readonly remoteRetries?: number;
+    readonly remoteReadWaitMs?: number;
   };
   readonly media: Readonly<Record<string, Selection>>;
+  readonly memoryPolicy: MemoryPolicyReport;
   readonly decodeDiagnostics: NativeExportResult["decodeDiagnostics"];
 }
 
+/** One byte budget an export ran within, and what set it. */
+export interface MemoryBudgetReport {
+  readonly bytes: number;
+  /**
+   * The request, the host's environment, the default, or the default lowered to what the machine
+   * (`machine`) or the GPU adapter (`gpu`) has.
+   */
+  readonly source: "request" | "env" | "default" | "machine" | "gpu";
+}
+
+/** The budgets an export ran within; see {@link ExportMemoryBudget}. */
+export interface MemoryPolicyReport {
+  readonly inFlightBytes: MemoryBudgetReport;
+  readonly decodeQueueBytes: MemoryBudgetReport;
+  readonly reverseCacheBytes: MemoryBudgetReport;
+  readonly audioWindowBytes: MemoryBudgetReport;
+  readonly providerSourceBytes: MemoryBudgetReport;
+  readonly decoderSessionBytes: MemoryBudgetReport;
+  readonly remoteCacheBytes: MemoryBudgetReport;
+  /** The request's `scale`, already applied to every budget. */
+  readonly scale: number;
+  /** The memory the host may use and has free, in bytes; `null` where it cannot be read. */
+  readonly machine: {
+    readonly effective: number | null;
+    /** What `effective` was read from: `cgroup-v2`, `cgroup-v1`, `job` or `physical`. */
+    readonly source: string;
+    readonly available: number | null;
+  };
+  /** What the budgets cover, as a sentence. */
+  readonly scope: string;
+}
+
+/** The system and the FFmpeg runtime the host runs with. */
+export interface HostRuntimeReport {
+  /**
+   * Product version and build on macOS, distribution and kernel on Linux,
+   * `major.minor.build.revision` on Windows.
+   */
+  readonly osVersion: string;
+  /** The version the loaded FFmpeg reports. */
+  readonly ffmpegVersion: string;
+  /** The configure flags of the loaded libavcodec. */
+  readonly ffmpegConfiguration: string;
+  /** The FFmpeg SDK release alpha2's own builds use. */
+  readonly ffmpegPinnedSdkRelease: string;
+  /** Why the loaded FFmpeg is not that release's, or null when it is. */
+  readonly ffmpegPinnedSdkMismatch: string | null;
+}
+
 /** Successful metadata returned by the native host after an export. */
-export interface NativeExportResult {
+export interface NativeExportResult extends HostRuntimeReport {
   /** The container the file was written in. */
   readonly container: ExportContainer;
   /** The GPU adapter that rendered, or the CPU renderer's name. */
@@ -475,6 +555,7 @@ export interface NativeExportResult {
     readonly hdrPeakNits: number;
     readonly output: "bt709_sdr";
   };
+  readonly memoryPolicy: MemoryPolicyReport;
   /** What the export's render cache did; `null` when it asked for none. */
   readonly renderCache: RenderCacheReport | null;
   /** What extension providers could not draw as asked, once per source and kind, in order seen. */
@@ -651,9 +732,9 @@ export interface GpuEncodeBudget {
 }
 
 /**
- * One extension provider report. `kind` is `missing_font`, `missing_image`, `unreadable_image`,
- * `unsupported_feature`, `unreadable_item`, `normalized_delay`, `non_finite_samples`,
- * `out_of_half_range` or `reduced_precision`; other fields depend on the kind.
+ * One extension provider report. `kind` is `missing_font`, `substituted_font`, `missing_image`,
+ * `unreadable_image`, `unsupported_feature`, `unreadable_item`, `normalized_delay`,
+ * `non_finite_samples`, `out_of_half_range` or `reduced_precision`; other fields depend on the kind.
  */
 export interface ProviderDiagnostic {
   readonly source: string;
@@ -804,7 +885,8 @@ export interface ExportProjectRequest {
    * At most 32 audio files written beside the output, each the signal of one track or bus over
    * the export's range. A stem is read before the master: it carries no master effects, master
    * gain, loudness normalization or limiter. Needs `includeAudio`. The result's `stems` reports
-   * them; they are moved into place once the output is, and a failed export leaves none.
+   * them. They are moved into place in the order listed once the output is; when a later move
+   * fails, the files already moved stay and the error lists them in `details.outputsInPlace`.
    */
   readonly stems?: readonly ExportStem[];
   /**
@@ -944,6 +1026,7 @@ export interface AudioExportProjectRequest extends Omit<
   /**
    * As {@link ExportProjectRequest.stems}, written from the blocks the mix is. Every file is
    * completed first; the stems are then moved into place in the order listed and the output last.
+   * When a later move fails, the error lists the files already moved in `details.outputsInPlace`.
    */
   readonly stems?: readonly ExportStem[];
   readonly onResult?: (result: NativeAudioExportResult) => void | Promise<void>;
@@ -1037,6 +1120,12 @@ export interface OpenH264Capability {
   readonly remedy: string | null;
 }
 
+/** The native API a GPU-resident export encodes through, one per operating system. */
+export type GpuOutputBackend = "vulkan" | "videotoolbox" | "d3d12va";
+
+/** A rate-control mode a GPU encoder reports; `disabled` is a constant quantizer. */
+export type RateControlMode = "cbr" | "vbr" | "qvbr" | "disabled";
+
 /**
  * The GPU-resident output path. Its encoder may be absent from `capabilities.encode.video`
  * (`h264_vulkan` on Linux and `h264_d3d12va` on Windows take hardware frames only). An export
@@ -1048,8 +1137,8 @@ export interface GpuOutputPathCapability {
   readonly available: boolean;
   /** Why the path is unavailable, or null when it is available. */
   readonly reason: string | null;
-  /** The native API the encoder runs on: `vulkan` or `videotoolbox`. */
-  readonly backend: string | null;
+  /** The native API the encoder runs on. */
+  readonly backend: GpuOutputBackend | null;
   readonly encoder: string | null;
   readonly videoCodec: string | null;
   /** The surface layout the encoder takes: `nv12`. */
@@ -1078,8 +1167,8 @@ export interface GpuOutputPathCapability {
   readonly maxPPictureL0References?: number | null;
   readonly maxBPictureL0References?: number | null;
   readonly maxL1References?: number | null;
-  /** Rate-control modes the device reports: `cbr`, `vbr`, `disabled` (constant QP). */
-  readonly rateControlModes?: readonly ("cbr" | "vbr" | "disabled")[];
+  /** Rate-control modes the device reports. */
+  readonly rateControlModes?: readonly RateControlMode[];
   /** Extra plane-texture pairs besides the encoder's surfaces; 0 for `direct-target`. */
   readonly planeRingSlots: number | null;
   /** Surfaces the encoder may still hold after release; counted in the in-flight budget. */
@@ -1105,7 +1194,7 @@ export interface GpuOutputCodec {
   readonly maxPPictureL0References: number | null;
   readonly maxBPictureL0References: number | null;
   readonly maxL1References: number | null;
-  readonly rateControlModes: readonly string[];
+  readonly rateControlModes: readonly RateControlMode[];
 }
 
 /** One codec's hardware decode registration in the linked FFmpeg build. */
@@ -1155,6 +1244,11 @@ export interface HostEncodeCapabilities {
   /** Encoders the host's software sinks can feed. */
   readonly video: readonly EncodeCapability[];
   readonly audio: readonly EncodeCapability[];
+  /** The codecs an encoder of this runtime writes with alpha, and with 10 bits per sample. */
+  readonly output: {
+    readonly alpha: readonly string[];
+    readonly tenBit: readonly string[];
+  };
   readonly gpuOutputPath: GpuOutputPathCapability;
   /** Whether H.264, the default codec of MP4, MOV and MKV, can be exported, and how to fix it. */
   readonly h264: H264EncodeStatus;
@@ -1192,7 +1286,7 @@ export interface HostDecodeCapabilities {
 }
 
 /** What {@link Alpha2NodeClient.getCapabilities} reports about the host. */
-export interface HostCapabilities {
+export interface HostCapabilities extends HostRuntimeReport {
   readonly status: "ready";
   /**
    * The renderer the host started with. `capabilities.features` also reports whether runtime WGSL
@@ -1204,11 +1298,6 @@ export interface HostCapabilities {
   readonly rendererReason: string | null;
   /** The CPU renderer's threads; absent on a GPU host. */
   readonly rendererThreads?: number;
-  /**
-   * Product version and build on macOS, distribution and kernel on Linux,
-   * `major.minor.build.revision` on Windows.
-   */
-  readonly osVersion: string;
   /** What the host can do, in the report every alpha2 runtime gives. */
   readonly capabilities: CapabilityReport<
     HostDecodeCapabilities,
@@ -1241,6 +1330,15 @@ export interface HostCapabilities {
   readonly remoteMedia: {
     readonly origins: "none" | "listed";
     readonly privateAddresses: "refuse" | "allow";
+  };
+  /**
+   * Where the host reads documents and fonts (the client's `readers` option) and the limits of one
+   * reader, `null` when it reads them itself.
+   */
+  readonly readers: {
+    readonly isolation: "process" | "in-process";
+    readonly memoryLimitBytes: number | null;
+    readonly callTimeoutMs: number | null;
   };
   readonly [diagnostic: string]: unknown;
 }
@@ -1364,7 +1462,12 @@ export interface StillResult {
     readonly writeMs: number;
   };
   readonly media: Readonly<Record<string, Selection>>;
-  readonly decodeDiagnostics: readonly unknown[];
+  /** As {@link NativeExportResult.providerDiagnostics}. */
+  readonly providerDiagnostics: readonly ProviderDiagnostic[];
+  /** As {@link NativeExportResult.providerDiagnosticsOmitted}. */
+  readonly providerDiagnosticsOmitted: number;
+  /** As {@link NativeExportResult.decodeDiagnostics}. */
+  readonly decodeDiagnostics: NativeExportResult["decodeDiagnostics"];
   /** As {@link NativeExportResult.unmatchedFontFamilies}. */
   readonly unmatchedFontFamilies: readonly string[];
   readonly [metadata: string]: unknown;

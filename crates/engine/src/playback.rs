@@ -17,7 +17,10 @@ const PACING_SLACK_MS: f64 = 0.5;
 #[serde(rename_all = "snake_case")]
 pub enum PlaybackPolicy {
     /// Sound leads at 1x; the picture follows the audio clock, dropping late frames and holding
-    /// the last one while inputs are missing. Other rates follow the wall clock silently.
+    /// the last one while inputs are missing. When the sound is late the picture waits for it;
+    /// when the output stops or goes away the picture continues on the wall clock from the time
+    /// shown; when the output runs again the picture waits until the sound has reached it, so it
+    /// never goes back. Other rates follow the wall clock silently.
     #[default]
     DropVideoKeepAudio,
     /// Every frame in order once its inputs are ready, paced no faster than the rate. Slows
@@ -72,6 +75,20 @@ pub struct ClockStep {
     pub wait_for_frame: bool,
 }
 
+/// Where the audio output is at one moment.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Heard {
+    /// No output is playing.
+    None,
+    /// The output plays.
+    At {
+        /// The position heard, in ticks, before the start as long as the start is not heard yet.
+        tick: i64,
+        /// Whether the output runs and has no samples left to play.
+        waiting: bool,
+    },
+}
+
 /// Milliseconds the audio clock may stall before the picture continues on the wall clock.
 const AUDIO_STALL_MS: f64 = 250.0;
 
@@ -107,6 +124,7 @@ pub struct PlaybackClock {
     following_audio: bool,
     last_audio: Option<i64>,
     last_audio_ms: f64,
+    still_since_ms: f64,
     /// The smoothed heard time runs on the wall clock from this tick at `heard_anchor_ms`.
     heard_anchor_tick: f64,
     heard_anchor_ms: f64,
@@ -116,7 +134,7 @@ pub struct PlaybackClock {
     /// set when the line moves so that refresh falls mid-frame; at a display rate equal to the
     /// frame rate every refresh then stays clear of frame boundaries.
     heard_bias: f64,
-    /// The latest time shown while following audio; the smoothed time never goes back past it.
+    /// The latest time shown by either clock; the picture never goes back past it.
     heard_shown: i64,
     /// For frame-by-frame policies: the next frame and when the current one began showing.
     frame: i64,
@@ -143,6 +161,7 @@ impl PlaybackClock {
             following_audio: true,
             last_audio: None,
             last_audio_ms: now_ms,
+            still_since_ms: now_ms,
             heard_anchor_tick: 0.0,
             heard_anchor_ms: now_ms,
             heard_error: 0.0,
@@ -159,10 +178,9 @@ impl PlaybackClock {
         self.policy
     }
 
-    /// The time to show at wall time `now_ms`. `heard` is the audio output position in ticks
-    /// while it runs, before the start as long as the start is not heard yet; `presented` says
-    /// whether the last requested frame has been shown.
-    pub fn step(&mut self, now_ms: f64, heard: Option<i64>, presented: bool) -> ClockStep {
+    /// The time to show at wall time `now_ms`. `heard` is where the audio output is; `presented`
+    /// says whether the last requested frame has been shown.
+    pub fn step(&mut self, now_ms: f64, heard: Heard, presented: bool) -> ClockStep {
         let audible = self.policy.audible(self.rate);
         match self.policy {
             PlaybackPolicy::DropVideoKeepAudio | PlaybackPolicy::SilentScrub => {
@@ -204,32 +222,39 @@ impl PlaybackClock {
     /// Outputs report the heard position in callback bursts, so it is smoothed. It runs on the
     /// wall clock and moves only when the reports' averaged error leaves a dead band, so it cannot
     /// drift from the device either.
-    fn follow_audio(&mut self, now_ms: f64, heard: Option<i64>) -> i64 {
+    fn follow_audio(&mut self, now_ms: f64, heard: Heard) -> i64 {
         match heard {
-            Some(position) if Some(position) != self.last_audio => {
-                self.heard_report(now_ms, position);
-                self.last_audio = Some(position);
+            Heard::At { tick, .. } if Some(tick) != self.last_audio => {
+                self.heard_report(now_ms, tick);
+                self.last_audio = Some(tick);
                 self.last_audio_ms = now_ms;
+                self.still_since_ms = now_ms;
                 self.following_audio = true;
             }
-            Some(position)
-                if self.following_audio && now_ms - self.last_audio_ms > AUDIO_STALL_MS =>
-            {
-                self.following_audio = false;
-                self.origin_ms = now_ms;
-                self.origin_tick = position.max(self.heard_shown);
+            Heard::At { waiting: true, .. } => self.still_since_ms = now_ms,
+            Heard::At { .. } if now_ms - self.still_since_ms > AUDIO_STALL_MS => {
+                self.hand_over(now_ms);
             }
+            Heard::None if self.last_audio.is_some() => self.hand_over(now_ms),
             _ => {}
         }
-        match heard {
-            Some(_) if self.following_audio => {
-                // Within any timeline length.
-                #[allow(clippy::cast_possible_truncation)]
-                let estimate = (self.heard_estimate(now_ms) + self.heard_bias).floor() as i64;
-                self.heard_shown = self.heard_shown.max(estimate);
-                self.heard_shown
-            }
-            _ => self.wall_tick(now_ms),
+        let time = if self.following_audio && heard != Heard::None {
+            // Within any timeline length.
+            #[allow(clippy::cast_possible_truncation)]
+            let estimate = (self.heard_estimate(now_ms) + self.heard_bias).floor() as i64;
+            estimate
+        } else {
+            self.wall_tick(now_ms)
+        };
+        self.heard_shown = self.heard_shown.max(time);
+        self.heard_shown
+    }
+
+    fn hand_over(&mut self, now_ms: f64) {
+        if self.following_audio {
+            self.following_audio = false;
+            self.origin_ms = now_ms;
+            self.origin_tick = self.heard_shown;
         }
     }
 
@@ -310,6 +335,13 @@ impl PlaybackClock {
 mod tests {
     use super::*;
 
+    fn at(tick: i64) -> Heard {
+        Heard::At {
+            tick,
+            waiting: false,
+        }
+    }
+
     fn rate() -> FrameRate {
         FrameRate::new(25, 1).expect("rate")
     }
@@ -318,23 +350,96 @@ mod tests {
     fn keeping_audio_follows_it_and_falls_back_to_the_wall_clock_when_it_stalls() {
         let mut clock = PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 1.0, 0, 0.0);
         // One frame at 25 fps is 4,800 ticks: the clock asks for the frame the audio is in.
-        let step = clock.step(10.0, Some(1_200), false);
+        let step = clock.step(10.0, at(1_200), false);
         assert_eq!(
             (step.tick, step.audible, step.wait_for_frame),
             (0, true, false)
         );
         // Between reports the heard time runs on for at most 80 ms (9,600 ticks), then holds.
-        assert_eq!(clock.step(100.0, Some(1_200), true).tick, 2 * 4_800);
-        let stalled = clock.step(400.0, Some(1_200), true);
+        assert_eq!(clock.step(100.0, at(1_200), true).tick, 2 * 4_800);
+        let stalled = clock.step(400.0, at(1_200), true);
         assert_eq!(stalled.tick, 2 * 4_800);
         // Picked mid-frame (1,200 ticks later), the held time is 12,000; the wall clock continues
         // from it, and 100 ms later is frame 5.
-        let later = clock.step(500.0, Some(1_200), true);
+        let later = clock.step(500.0, at(1_200), true);
         assert_eq!(later.tick, 5 * 4_800);
-        assert_eq!(clock.step(510.0, Some(50_000), true).tick, 10 * 4_800);
+        assert_eq!(clock.step(510.0, at(50_000), true).tick, 10 * 4_800);
         let mut fast = PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 2.0, 0, 0.0);
-        let step = fast.step(1_000.0, Some(7), true);
+        let step = fast.step(1_000.0, at(7), true);
         assert_eq!((step.tick, step.audible), (240_000, false));
+    }
+
+    #[test]
+    fn late_sound_holds_the_picture_and_is_followed_again() {
+        for gap in [200, 400, 1_000, 3_000, 10_000] {
+            let mut clock =
+                PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 1.0, 0, 0.0);
+            let mut shown = 0;
+            for now in (0..gap + 3_000).step_by(10) {
+                let late = (now - 1_000).clamp(0, gap);
+                let heard = Heard::At {
+                    tick: (now - late) * 120,
+                    waiting: (1..gap).contains(&late),
+                };
+                #[allow(clippy::cast_precision_loss)]
+                let tick = clock.step(now as f64, heard, true).tick;
+                assert!(tick >= shown, "back at {now} ms of a {gap} ms gap");
+                let ahead = tick - (now - late) * 120;
+                assert!(ahead.abs() <= 14_400, "{ahead} ticks ahead at {now} ms");
+                shown = tick;
+            }
+        }
+    }
+
+    #[test]
+    fn a_stopped_output_hands_over_and_the_picture_never_goes_back() {
+        for gap in [100, 260, 500, 1_000, 3_000, 10_000] {
+            let mut clock =
+                PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 1.0, 0, 0.0);
+            let mut shown = 0;
+            let end = 2 * gap + 3_000;
+            for now in (0..end).step_by(10) {
+                let late = (now - 1_000).clamp(0, gap);
+                let heard = (now - late) * 120;
+                #[allow(clippy::cast_precision_loss)]
+                let tick = clock.step(now as f64, at(heard), true).tick;
+                assert!(tick >= shown, "back at {now} ms of a {gap} ms gap");
+                if gap > 260 && now == 1_000 + gap {
+                    assert!(tick - shown <= 4_800);
+                    assert!((tick - (now - 250) * 120).abs() <= 14_400);
+                }
+                shown = tick;
+                if now + 10 >= end {
+                    assert!((tick - heard).abs() <= 4_800, "sound is followed again");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sound_that_goes_away_hands_over_from_the_time_shown() {
+        let mut clock = PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 1.0, 0, 0.0);
+        clock.step(0.0, at(0), true);
+        let waiting = Heard::At {
+            tick: 60_000,
+            waiting: true,
+        };
+        clock.step(500.0, waiting, true);
+        clock.step(5_000.0, waiting, true);
+        let held = clock.step(5_010.0, at(61_200), true).tick;
+        assert!(held < 80_000);
+        assert_eq!(clock.step(5_020.0, Heard::None, true).tick, held);
+        assert_eq!(
+            clock.step(5_420.0, Heard::None, true).tick,
+            held + 10 * 4_800
+        );
+    }
+
+    #[test]
+    fn sound_that_starts_late_does_not_take_the_picture_back() {
+        let mut clock = PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 1.0, 0, 0.0);
+        assert_eq!(clock.step(400.0, Heard::None, true).tick, 48_000);
+        assert_eq!(clock.step(410.0, at(1_200), true).tick, 48_000);
     }
 
     #[test]
@@ -344,15 +449,15 @@ mod tests {
         let ntsc = FrameRate::new(30_000, 1_001).expect("rate");
         let mut clock =
             PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, ntsc, 1.0, 8_008, 0.0);
-        assert_eq!(clock.step(5.0, Some(8_007), false).tick, 8_008);
-        assert_eq!(clock.step(10.0, Some(8_007), true).tick, 8_008);
-        assert_eq!(clock.step(20.0, Some(9_000), true).tick, 8_008);
+        assert_eq!(clock.step(5.0, at(8_007), false).tick, 8_008);
+        assert_eq!(clock.step(10.0, at(8_007), true).tick, 8_008);
+        assert_eq!(clock.step(20.0, at(9_000), true).tick, 8_008);
         let mut stalled =
             PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, ntsc, 1.0, 8_008, 0.0);
-        stalled.step(1.0, Some(8_007), false);
-        assert_eq!(stalled.step(300.0, Some(8_007), true).tick, 8_008);
+        stalled.step(1.0, at(8_007), false);
+        assert_eq!(stalled.step(300.0, at(8_007), true).tick, 8_008);
         // 12,000 ticks after the start is inside frame 4.
-        assert_eq!(stalled.step(400.0, Some(8_007), true).tick, 16_016);
+        assert_eq!(stalled.step(400.0, at(8_007), true).tick, 16_016);
     }
 
     #[test]
@@ -362,12 +467,12 @@ mod tests {
             PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 1.0, start, 0.0);
         for now in (0..400).step_by(10) {
             let heard = start - (400 - i64::from(now)) * 120;
-            let tick = clock.step(f64::from(now), Some(heard), true).tick;
+            let tick = clock.step(f64::from(now), at(heard), true).tick;
             assert_eq!(tick, start, "at {now} ms");
         }
         for now in (400..1_000).step_by(10) {
             let heard = start + (i64::from(now) - 400) * 120;
-            let tick = clock.step(f64::from(now), Some(heard), true).tick;
+            let tick = clock.step(f64::from(now), at(heard), true).tick;
             assert!(
                 (tick - heard).abs() <= 4_800,
                 "{tick} for {heard} at {now} ms"
@@ -380,16 +485,16 @@ mod tests {
         let mut clock =
             PlaybackClock::new(PlaybackPolicy::PreserveEveryVideoFrame, rate(), 1.0, 0, 0.0);
         let frame = 4_800; // one frame at 25 fps
-        assert_eq!(clock.step(0.0, None, false).tick, 0);
+        assert_eq!(clock.step(0.0, Heard::None, false).tick, 0);
         // Shown, but its 40 ms are not up.
-        assert_eq!(clock.step(20.0, None, true).tick, 0);
-        let next = clock.step(41.0, None, true);
+        assert_eq!(clock.step(20.0, Heard::None, true).tick, 0);
+        let next = clock.step(41.0, Heard::None, true);
         assert_eq!(
             (next.tick, next.audible, next.wait_for_frame),
             (frame, false, true)
         );
-        assert_eq!(clock.step(500.0, None, false).tick, frame);
-        assert_eq!(clock.step(501.0, None, true).tick, 2 * frame);
+        assert_eq!(clock.step(500.0, Heard::None, false).tick, frame);
+        assert_eq!(clock.step(501.0, Heard::None, true).tick, 2 * frame);
     }
 
     #[test]
@@ -429,7 +534,7 @@ mod tests {
                         } else {
                             exact
                         };
-                        tick = clock.step(now, None, true).tick;
+                        tick = clock.step(now, Heard::None, true).tick;
                     }
                     let shown = clock.frame;
                     let expected = seconds * fps;
@@ -447,8 +552,8 @@ mod tests {
     #[test]
     fn offline_exact_moves_as_soon_as_each_frame_is_shown() {
         let mut clock = PlaybackClock::new(PlaybackPolicy::OfflineExact, rate(), 1.0, 9_600, 0.0);
-        assert_eq!(clock.step(0.0, None, false).tick, 9_600);
-        assert_eq!(clock.step(0.0, None, true).tick, 14_400);
+        assert_eq!(clock.step(0.0, Heard::None, false).tick, 9_600);
+        assert_eq!(clock.step(0.0, Heard::None, true).tick, 14_400);
         assert_eq!(
             PlaybackPolicy::OfflineExact.missing_frames(),
             MissingFramePolicy::Wait
@@ -462,9 +567,9 @@ mod tests {
     #[test]
     fn the_wall_clock_holds_at_its_start_until_its_start_time() {
         let mut clock = PlaybackClock::new(PlaybackPolicy::SilentScrub, rate(), 1.0, 0, 1_000.0);
-        assert_eq!(clock.step(992.0, None, false).tick, 0);
+        assert_eq!(clock.step(992.0, Heard::None, false).tick, 0);
         // 60,000 ticks is inside frame 12.
-        assert_eq!(clock.step(1_500.0, None, true).tick, 12 * 4_800);
+        assert_eq!(clock.step(1_500.0, Heard::None, true).tick, 12 * 4_800);
         let mut silent = PlaybackClock::new(
             PlaybackPolicy::DropVideoKeepAudio,
             rate(),
@@ -472,13 +577,13 @@ mod tests {
             9_600,
             1_000.0,
         );
-        assert_eq!(silent.step(990.0, None, false).tick, 9_600);
+        assert_eq!(silent.step(990.0, Heard::None, false).tick, 9_600);
     }
 
     #[test]
     fn scrubbing_is_silent_and_follows_the_wall_clock_backwards_too() {
         let mut clock = PlaybackClock::new(PlaybackPolicy::SilentScrub, rate(), -1.0, 120_000, 0.0);
-        let step = clock.step(500.0, Some(0), true);
+        let step = clock.step(500.0, at(0), true);
         assert_eq!((step.tick, step.audible), (12 * 4_800, false));
     }
 
@@ -503,7 +608,7 @@ mod tests {
             let device = now * drift;
             let callback = ((device - 5.3) / burst_ms).floor() * burst_ms + 5.3;
             let heard = (callback.max(0.0) * TICKS_PER_MS) as i64;
-            let frame = clock.step(now, Some(heard), true).tick / frame_ticks;
+            let frame = clock.step(now, at(heard), true).tick / frame_ticks;
             if now >= 1_000.0
                 && let Some(previous) = previous
             {
@@ -546,23 +651,23 @@ mod tests {
     #[test]
     fn a_heard_position_far_from_the_estimate_is_jumped_to_but_never_backwards() {
         let mut clock = PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 1.0, 0, 0.0);
-        clock.step(0.0, Some(0), false);
+        clock.step(0.0, at(0), false);
         // 2 s ahead: snapped, not slewed.
-        assert_eq!(clock.step(20.0, Some(240_000), true).tick, 240_000);
+        assert_eq!(clock.step(20.0, at(240_000), true).tick, 240_000);
         // 150 ms behind what was shown: the picture holds instead of going back.
-        assert_eq!(clock.step(40.0, Some(240_000 - 18_000), true).tick, 240_000);
+        assert_eq!(clock.step(40.0, at(240_000 - 18_000), true).tick, 240_000);
     }
 
     #[test]
     fn the_wall_clock_after_an_audio_stall_is_quantized_too() {
         let mut clock = PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 1.0, 0, 0.0);
-        clock.step(0.0, Some(100), false);
+        clock.step(0.0, at(100), false);
         // Stalled past `AUDIO_STALL_MS`: the wall clock continues from the 2,400 ticks shown
         // (100 picked mid-frame).
-        assert_eq!(clock.step(300.0, Some(100), true).tick, 0);
+        assert_eq!(clock.step(300.0, at(100), true).tick, 0);
         // 10 ms later is 3,600 ticks, still frame 0; 30 ms later is 6,000, frame 1.
-        assert_eq!(clock.step(310.0, Some(100), true).tick, 0);
-        assert_eq!(clock.step(330.0, Some(100), true).tick, 4_800);
+        assert_eq!(clock.step(310.0, at(100), true).tick, 0);
+        assert_eq!(clock.step(330.0, at(100), true).tick, 4_800);
     }
 
     #[test]
@@ -570,9 +675,9 @@ mod tests {
         // From inside frame 25 (120,000..124,800) backwards: 10 ms back is 121,000, then 30 ms
         // more is frame 24.
         let mut clock = PlaybackClock::new(PlaybackPolicy::SilentScrub, rate(), -1.0, 122_200, 0.0);
-        assert_eq!(clock.step(10.0, None, true).tick, 120_000);
-        assert_eq!(clock.step(40.0, None, true).tick, 115_200);
+        assert_eq!(clock.step(10.0, Heard::None, true).tick, 120_000);
+        assert_eq!(clock.step(40.0, Heard::None, true).tick, 115_200);
         // Past the start it holds frame 0.
-        assert_eq!(clock.step(10_000.0, None, true).tick, 0);
+        assert_eq!(clock.step(10_000.0, Heard::None, true).tick, 0);
     }
 }

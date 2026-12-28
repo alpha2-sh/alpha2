@@ -36,6 +36,7 @@ mod compositing;
 mod content_region;
 mod coverage;
 mod cpu_bands;
+mod cpu_bounds;
 mod cpu_composite;
 mod cpu_determinism;
 mod cpu_effects;

@@ -3,7 +3,7 @@
 //! The engine ([`alpha2_engine::PlaybackPolicy`]) decides which frame real-time playback shows
 //! and whether sound plays; the page asks the clock on each display refresh.
 
-use alpha2_engine::{PlaybackClock, PlaybackPolicy};
+use alpha2_engine::{Heard, PlaybackClock, PlaybackPolicy};
 use alpha2_time::FrameRate;
 use wasm_bindgen::prelude::*;
 
@@ -84,8 +84,8 @@ impl WebPlaybackClock {
     }
 
     /// The time to show at wall time `now_ms`. `heard` is the audio output's position in ticks
-    /// while it runs, else `undefined` (positions before the clock's start clamp to it);
-    /// `presented` says whether the frame last asked for has been shown.
+    /// while it plays, else `undefined`; `waiting` says that it runs and has no samples left to
+    /// play; `presented` says whether the frame last asked for has been shown.
     ///
     /// # Errors
     /// Rejects a `heard` that is not an integer tick.
@@ -93,9 +93,13 @@ impl WebPlaybackClock {
         &mut self,
         now_ms: f64,
         heard: Option<f64>,
+        waiting: bool,
         presented: bool,
     ) -> Result<WebClockStep, JsValue> {
-        let heard = heard.map(ticks).transpose()?;
+        let heard = match heard.map(ticks).transpose()? {
+            Some(tick) => Heard::At { tick, waiting },
+            None => Heard::None,
+        };
         let step = self.clock.step(now_ms, heard, presented);
         // Ticks stay within a timeline's length, far inside f64's integers.
         #[allow(clippy::cast_precision_loss)]

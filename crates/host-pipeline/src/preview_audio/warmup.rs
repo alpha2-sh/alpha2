@@ -231,7 +231,7 @@ fn run<S: ProjectAudioSources>(
 
 fn settle_loop_start<S: ProjectAudioSources>(order: LoopStartJob<S>) -> Option<AudioCheckpoint> {
     let LoopStartJob { start, job, .. } = order;
-    let mut mixer = Mixer::over(job.snapshot, job.sources).ok()?;
+    let mut mixer = Mixer::new(job.snapshot, job.sources).ok()?;
     mixer.settle(start, &job.cancel).ok()?;
     mixer.renderer.checkpoint()
 }
@@ -249,7 +249,7 @@ fn warm<S: ProjectAudioSources>(
     if cancel.is_cancelled() {
         return Ok(());
     }
-    let mut mixer = Mixer::over(snapshot, sources)?;
+    let mut mixer = Mixer::new(snapshot, sources)?;
     let mut at = lock(control).place(ring);
     let mut pace = Pace::default();
     loop {

@@ -3,13 +3,12 @@
 use std::f32::consts::PI;
 
 /// Grains whose offsets one chain decides.
-pub const STRETCH_SEGMENT_GRAINS: i64 = 32;
+pub const STRETCH_SEGMENT_GRAINS: i64 = 64;
 
 /// Grains a segment's chain runs before its first, from offset zero.
 pub const STRETCH_WARMUP_GRAINS: i64 = 8;
 
-/// Grains over which a segment moves from the phase of the segment before it to its own chain.
-pub const STRETCH_JOIN_GRAINS: i64 = 16;
+const REALIGN_GRAINS: i64 = 4;
 
 const JOIN_SCORE_SHARE: f64 = 0.99;
 
@@ -61,10 +60,14 @@ impl Stretch {
     }
 
     /// How far, in samples, the search moves a grain from its position. Where segments join a grain
-    /// may move twice as far.
+    /// may move half as far again.
     #[must_use]
     pub const fn tolerance(&self) -> i64 {
         self.tolerance
+    }
+
+    const fn farthest(&self) -> i64 {
+        self.tolerance + self.tolerance / 2
     }
 
     /// Samples one grain spans.
@@ -89,13 +92,13 @@ impl Stretch {
     }
 
     /// The inclusive range of grains the offsets of grains `low..=high` depend on: the chains of
-    /// their segments, and the one before when `low` still joins it.
+    /// their segments and of the one before, which the first joins.
     #[must_use]
     pub const fn chains(low: i64, high: i64) -> (i64, i64) {
-        let segment = Self::segment(low);
-        let joins = low - segment * STRETCH_SEGMENT_GRAINS < STRETCH_JOIN_GRAINS;
-        let first = if joins { segment - 1 } else { segment };
-        (Self::chain(first).0, Self::chain(Self::segment(high)).1)
+        (
+            Self::chain(Self::segment(low) - 1).0,
+            Self::chain(Self::segment(high)).1,
+        )
     }
 
     /// The inclusive grain range `segment`'s chain runs over, warm-up included.
@@ -108,48 +111,50 @@ impl Stretch {
         )
     }
 
-    /// Calls `each` with the signal samples `[from, to)` each grain can touch when output samples
-    /// `[first, end)` are read, over all [`Self::chains`], with grain `k` at `position(k)`. Windows
-    /// that [`StretchReader::render`] asks for lie in one of them.
+    /// Calls `each` with the signal samples `[from, to)` each of the grains `first..=last` can
+    /// touch, with grain `k` at `position(k)`. Windows that [`StretchReader::render`] asks for lie
+    /// in one of them for the grains of [`StretchReader::reads`], and those that
+    /// [`StretchReader::search_segment`] asks for in one of its [`Self::chain`]'s.
     pub fn reach_grains(
         &self,
-        first: i64,
-        end: i64,
+        (first, last): (i64, i64),
         position: impl Fn(i64) -> i64,
         mut each: impl FnMut(i64, i64),
     ) {
-        let (low, high) = self.grains(first, end);
-        let (first, last) = Self::chains(low, high);
         for grain in first..=last {
             let at = position(grain);
             let continued = if grain < last { self.hop } else { 0 };
-            let reach = self.tolerance + self.tolerance.max(continued);
-            each(at - 2 * self.tolerance, at + self.window() + reach);
+            let reach = self.farthest();
+            each(at - reach, at + self.window() + reach + continued);
         }
     }
 
-    fn chain_offsets(
+    fn extend_chain(
         &self,
-        segment: i64,
+        segment: &mut Segment,
+        to: usize,
         position: impl Fn(i64) -> i64,
         mut mono: impl FnMut(i64, &mut [f32]),
-    ) -> Vec<i64> {
-        let (first, last) = Self::chain(segment);
-        let own = segment * STRETCH_SEGMENT_GRAINS;
-        let mut search = Search::new(self);
-        let mut offsets = Vec::with_capacity(usize::try_from(STRETCH_SEGMENT_GRAINS).unwrap_or(0));
-        let mut read = position(first);
-        for grain in first + 1..=last {
-            let at = position(grain);
-            mono(read + self.hop, &mut search.reference);
-            mono(at - self.tolerance, &mut search.candidates);
-            let offset = search.best_offset();
-            read = at + offset;
-            if grain >= own {
-                offsets.push(offset);
-            }
+    ) {
+        if segment.offsets.len() >= to {
+            return;
         }
-        offsets
+        let own = segment.index * STRETCH_SEGMENT_GRAINS;
+        let (mut before, mut offset) = match segment.offsets.last() {
+            Some(&offset) => (own + whole(segment.offsets.len()) - 1, offset),
+            None => (Self::chain(segment.index).0, 0),
+        };
+        let mut search = Search::new(self);
+        while segment.offsets.len() < to {
+            let grain = before + 1;
+            mono(position(before) + offset + self.hop, &mut search.reference);
+            mono(position(grain) - self.tolerance, &mut search.candidates);
+            offset = search.best_offset();
+            if grain >= own {
+                segment.offsets.push(offset);
+            }
+            before = grain;
+        }
     }
 
     fn louder(
@@ -178,21 +183,37 @@ impl Stretch {
         }
     }
 
-    fn join_shift(
+    fn extend_joined(
         &self,
-        segment: i64,
-        (before, own): (i64, i64),
+        segment: &mut Segment,
+        before: i64,
         position: impl Fn(i64) -> i64,
         mut mono: impl FnMut(i64, &mut [f32]),
-    ) -> i64 {
-        let grain = segment * STRETCH_SEGMENT_GRAINS;
-        let mut search = Search::new(self);
-        mono(
-            position(grain - 1) + before + self.hop,
-            &mut search.reference,
-        );
-        mono(position(grain) - self.tolerance, &mut search.candidates);
-        search.offset_near(own) - own
+    ) {
+        let first = segment.index * STRETCH_SEGMENT_GRAINS;
+        let mut search = None;
+        for at in segment.joined.len()..segment.offsets.len() {
+            let grain = first + whole(at);
+            let own = segment.offsets[at];
+            let mut shift = segment.way.at(grain);
+            let has_to = at == 0 || (own + shift).abs() > self.farthest();
+            if has_to || (shift != 0 && whole(at) % REALIGN_GRAINS == 0) {
+                let search = search.get_or_insert_with(|| Search::new(self));
+                let last = segment.joined.last().copied().unwrap_or(before);
+                mono(position(grain - 1) + last + self.hop, &mut search.reference);
+                mono(position(grain) - self.tolerance, &mut search.candidates);
+                let near = search.offset_near(own) - own;
+                if has_to || 2 * near.abs() <= shift.abs() {
+                    shift = near;
+                    segment.way = WayBack {
+                        shift,
+                        from: grain,
+                        to: first + STRETCH_SEGMENT_GRAINS - 1,
+                    };
+                }
+            }
+            segment.joined.push(own + shift);
+        }
     }
 }
 
@@ -201,7 +222,22 @@ struct Segment {
     index: i64,
     signal: SearchSignal,
     offsets: Vec<i64>,
-    shift: Option<i64>,
+    joined: Vec<i64>,
+    way: WayBack,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct WayBack {
+    shift: i64,
+    from: i64,
+    to: i64,
+}
+
+impl WayBack {
+    fn at(self, grain: i64) -> i64 {
+        let length = (self.to - self.from).max(1);
+        (2 * self.shift * (self.to - grain) + length).div_euclid(2 * length)
+    }
 }
 
 /// A [`Stretch`] that caches the last segments' offsets, so sequential reads search each once.
@@ -227,6 +263,68 @@ impl StretchReader {
     #[must_use]
     pub const fn stretch(&self) -> &Stretch {
         &self.stretch
+    }
+
+    /// The inclusive range of grains [`Self::render`] reads for output samples `[first, end)`: from
+    /// the first it plays or has still to search to the end of the last one's [`Stretch::chain`].
+    /// The warm-up of the next segment stays in it, so sequential reads never go back. An empty
+    /// reader has all of [`Stretch::chains`] to read.
+    #[must_use]
+    pub fn reads(&self, first: i64, end: i64) -> (i64, i64) {
+        let (low, high) = self.stretch.grains(first, end);
+        let last_read = Stretch::segment(high);
+        let mut from = low.min(Stretch::chain(last_read + 1).0);
+        for index in Stretch::segment(low)..=last_read {
+            let own = index * STRETCH_SEGMENT_GRAINS;
+            let to = (high + 1 - own).min(STRETCH_SEGMENT_GRAINS);
+            let joined = self.kept(index).map_or(0, |kept| whole(kept.joined.len()));
+            if joined >= to {
+                continue;
+            }
+            from = from.min(match self.kept(index) {
+                Some(_) => own + joined - 1,
+                None => Stretch::chain(index).0,
+            });
+            if !self.searched_whole(index - 1) {
+                from = from.min(match self.kept(index - 1) {
+                    Some(before) => own - STRETCH_SEGMENT_GRAINS + whole(before.offsets.len()) - 1,
+                    None => Stretch::chain(index - 1).0,
+                });
+            }
+        }
+        (from, Stretch::chain(last_read).1)
+    }
+
+    /// The first segment that a [`Self::render`] of output samples `[first, end)` uses and that is
+    /// not searched whole. After a [`Self::search_segment`] of each, one at a time, that render
+    /// [reads](Self::reads) no more than one chain, where an empty reader reads up to three.
+    #[must_use]
+    pub fn segment_to_search(&self, first: i64, end: i64) -> Option<i64> {
+        let (low, high) = self.stretch.grains(first, end);
+        let (first_read, last_read) = (Stretch::segment(low), Stretch::segment(high));
+        let to = (high + 1).min((first_read + 1) * STRETCH_SEGMENT_GRAINS);
+        let joined = self.kept(first_read).is_some_and(|kept| {
+            first_read * STRETCH_SEGMENT_GRAINS + whole(kept.joined.len()) >= to
+        });
+        let from = if joined { first_read } else { first_read - 1 };
+        (from..=last_read).find(|&index| !self.searched_whole(index))
+    }
+
+    /// Searches the offsets of `segment` ahead of a [`Self::render`] that uses them, with the
+    /// `position` and `search` of that render, reading its [`Stretch::chain`] only.
+    pub fn search_segment(
+        &mut self,
+        segment: i64,
+        position: impl Fn(i64) -> i64,
+        mut search: impl FnMut(SearchSignal, i64, &mut [f32]),
+    ) {
+        self.segments
+            .retain(|kept| (segment - 1..=segment + 1).contains(&kept.index));
+        let all = place(STRETCH_SEGMENT_GRAINS);
+        let own = self.searched(segment, all, &position, &mut search);
+        if self.searched_whole(segment - 1) {
+            self.join(own, &position, &mut search);
+        }
     }
 
     /// Adds output samples from `first` into each of `outputs`, which should start silent.
@@ -256,20 +354,15 @@ impl StretchReader {
         self.segments
             .retain(|kept| (first_read - 1..=last_read).contains(&kept.index));
         for index in first_read..=last_read {
-            let first_grain = low.max(index * STRETCH_SEGMENT_GRAINS);
-            let own = self.searched(index, &position, &mut search);
-            if self.segments[own].shift.is_none() && joining(first_grain) > 0 {
-                let before = self.searched(index - 1, &position, &mut search);
-                let last = self.segments[before].offsets.last().copied().unwrap_or(0);
-                let first = self.segments[own].offsets.first().copied().unwrap_or(0);
-                let signal = self.segments[own].signal;
-                let shift =
-                    self.stretch
-                        .join_shift(index, (last, first), &position, |from, samples| {
-                            search(signal, from, samples);
-                        });
-                self.segments[own].shift = Some(shift);
+            let to = high.min((index + 1) * STRETCH_SEGMENT_GRAINS - 1) + 1;
+            let to = place(to - index * STRETCH_SEGMENT_GRAINS);
+            let own = self.searched(index, to, &position, &mut search);
+            if self.segments[own].joined.len() >= to {
+                continue;
             }
+            let all = place(STRETCH_SEGMENT_GRAINS);
+            self.searched(index - 1, all, &position, &mut search);
+            self.join(own, &position, &mut search);
         }
         let mut samples = vec![0.0; self.stretch.window.len()];
         for grain in low..=high {
@@ -293,49 +386,72 @@ impl StretchReader {
         }
     }
 
+    fn kept(&self, index: i64) -> Option<&Segment> {
+        self.segments.iter().find(|kept| kept.index == index)
+    }
+
+    fn searched_whole(&self, index: i64) -> bool {
+        self.kept(index)
+            .is_some_and(|kept| whole(kept.offsets.len()) >= STRETCH_SEGMENT_GRAINS)
+    }
+
+    fn join(
+        &mut self,
+        own: usize,
+        position: impl Fn(i64) -> i64,
+        mut search: impl FnMut(SearchSignal, i64, &mut [f32]),
+    ) {
+        let last = self
+            .kept(self.segments[own].index - 1)
+            .and_then(|before| before.offsets.last().copied())
+            .unwrap_or(0);
+        let segment = &mut self.segments[own];
+        let signal = segment.signal;
+        self.stretch
+            .extend_joined(segment, last, position, |from, samples| {
+                search(signal, from, samples);
+            });
+    }
+
     fn searched(
         &mut self,
         index: i64,
+        to: usize,
         position: impl Fn(i64) -> i64,
         mut search: impl FnMut(SearchSignal, i64, &mut [f32]),
     ) -> usize {
-        if let Some(at) = self.segments.iter().position(|kept| kept.index == index) {
-            return at;
-        }
-        let signal = if self.channels > 1 {
-            self.stretch.louder(index, &position, &mut search)
-        } else {
-            SearchSignal::Mean
-        };
-        let offsets = self
-            .stretch
-            .chain_offsets(index, position, |from, samples| {
+        let kept = self.segments.iter().position(|kept| kept.index == index);
+        let at = kept.unwrap_or_else(|| {
+            let signal = if self.channels > 1 {
+                self.stretch.louder(index, &position, &mut search)
+            } else {
+                SearchSignal::Mean
+            };
+            self.segments.push(Segment {
+                index,
+                signal,
+                offsets: Vec::new(),
+                joined: Vec::new(),
+                way: WayBack::default(),
+            });
+            self.segments.len() - 1
+        });
+        let segment = &mut self.segments[at];
+        let signal = segment.signal;
+        self.stretch
+            .extend_chain(segment, to, position, |from, samples| {
                 search(signal, from, samples);
             });
-        self.segments.push(Segment {
-            index,
-            signal,
-            offsets,
-            shift: None,
-        });
-        self.segments.len() - 1
+        at
     }
 
     fn offset(&self, grain: i64) -> i64 {
         let index = Stretch::segment(grain);
-        let Some(segment) = self.segments.iter().find(|kept| kept.index == index) else {
-            return 0;
-        };
-        let own = segment.offsets[place(grain - index * STRETCH_SEGMENT_GRAINS)];
-        let shift = segment.shift.unwrap_or(0) * joining(grain);
-        let joined = own + (2 * shift + STRETCH_JOIN_GRAINS).div_euclid(2 * STRETCH_JOIN_GRAINS);
-        joined.clamp(-2 * self.stretch.tolerance, 2 * self.stretch.tolerance)
+        let at = place(grain - index * STRETCH_SEGMENT_GRAINS);
+        self.kept(index)
+            .and_then(|segment| segment.joined.get(at).copied())
+            .unwrap_or(0)
     }
-}
-
-const fn joining(grain: i64) -> i64 {
-    let left = STRETCH_JOIN_GRAINS - grain.rem_euclid(STRETCH_SEGMENT_GRAINS);
-    if left > 0 { left } else { 0 }
 }
 
 struct Search {
