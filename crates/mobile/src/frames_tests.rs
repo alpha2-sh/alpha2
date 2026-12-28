@@ -507,7 +507,7 @@ fn a_source_is_one_clip_filling_a_canvas_of_its_displayed_shape() {
         project_problems(&clip.to_json().expect("json")),
         Vec::<String>::new()
     );
-    let duration = wide.duration_ticks.expect("duration");
+    let duration = wide.end_ticks.expect("end");
     assert_eq!(clip_time(MediaKind::Video, wide, 4_000), 4_000);
     assert_eq!(
         clip_time(MediaKind::Video, wide, duration + 9),
@@ -648,4 +648,21 @@ fn two_stills_at_two_times_to_two_files_render() {
         .expect("stills");
     assert!(directory.join("first.png").is_file());
     assert!(directory.join("second.png").is_file());
+}
+
+#[test]
+fn a_time_before_the_last_picture_of_a_late_track_is_not_clamped() {
+    let late = shown(
+        &tests_file("corpus/late-video.mp4"),
+        &CancelToken::default(),
+    )
+    .expect("probe");
+    for (asked, read) in [
+        (239_999, 239_999),
+        (288_000, 288_000),
+        (299_999, 299_999),
+        (300_000, 299_999),
+    ] {
+        assert_eq!(clip_time(MediaKind::Video, late, asked), read);
+    }
 }
