@@ -20,6 +20,8 @@ const DF_LOOKAHEAD: usize = 2;
 const ENC_HIDDEN: usize = 512;
 const CONV_CH: usize = 64;
 const MAX_EMIT_FRAMES: usize = 4_096;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_THREADS: usize = 4;
 
 type Model = Arc<TypedRunnableModel>;
 
@@ -155,7 +157,7 @@ impl ChannelState {
     }
 }
 
-pub struct HighDenoiser {
+struct Enhancer {
     models: DfModels,
     plan: StftPlan,
     widths: [usize; NB_ERB],
@@ -163,6 +165,10 @@ pub struct HighDenoiser {
     xfade_weights: [f32; HOP_SIZE],
     strength: f32,
     atten_lim: Option<f32>,
+}
+
+pub struct HighDenoiser {
+    enhancer: Enhancer,
     channels: Vec<ChannelState>,
     rate: u32,
     first_start_sample: Option<i64>,
@@ -183,13 +189,15 @@ impl HighDenoiser {
             Some(libm::powf(10.0, -attenuation_limit_db / 20.0))
         };
         Ok(Self {
-            models,
-            plan,
-            widths,
-            bin_erb,
-            xfade_weights,
-            strength,
-            atten_lim,
+            enhancer: Enhancer {
+                models,
+                plan,
+                widths,
+                bin_erb,
+                xfade_weights,
+                strength,
+                atten_lim,
+            },
             channels: Vec::new(),
             rate: 48_000,
             first_start_sample: None,
@@ -232,7 +240,7 @@ impl HighDenoiser {
             .total_input_frames
             .saturating_add(u64::from(block.frames));
 
-        if self.strength == 0.0 {
+        if self.enhancer.strength == 0.0 {
             self.emit_passthrough(
                 block.start_sample,
                 block.rate,
@@ -246,7 +254,7 @@ impl HighDenoiser {
 
         if self.channels.is_empty() {
             self.channels = (0..ch_count)
-                .map(|_| ChannelState::new(&self.plan))
+                .map(|_| ChannelState::new(&self.enhancer.plan))
                 .collect();
         } else if self.channels.len() != ch_count {
             return Err(Error("audio channel count changed mid-stream".to_owned()));
@@ -260,7 +268,7 @@ impl HighDenoiser {
             while state.in_buf.len() - offset >= HOP_SIZE {
                 let mut hop = [0.0_f32; HOP_SIZE];
                 hop.copy_from_slice(&state.in_buf[offset..offset + HOP_SIZE]);
-                state.push_hop(&self.plan, &self.widths, &hop);
+                state.push_hop(&self.enhancer.plan, &self.enhancer.widths, &hop);
                 offset += HOP_SIZE;
             }
             if offset > 0 {
@@ -273,9 +281,7 @@ impl HighDenoiser {
             .first()
             .is_some_and(|ch| ch.frames.len() >= CHUNK_FRAMES)
         {
-            for ch in 0..self.channels.len() {
-                self.process_channel_chunk(ch, false)?;
-            }
+            self.enhancer.enhance(&mut self.channels, false)?;
             self.flush_ready(out);
         }
 
@@ -283,7 +289,7 @@ impl HighDenoiser {
     }
 
     pub fn finish(&mut self, out: &mut Emitter) -> Result<(), Error> {
-        if self.total_input_frames == 0 || self.strength == 0.0 {
+        if self.total_input_frames == 0 || self.enhancer.strength == 0.0 {
             return Ok(());
         }
 
@@ -293,9 +299,13 @@ impl HighDenoiser {
                 let take = state.in_buf.len().min(HOP_SIZE);
                 hop[..take].copy_from_slice(&state.in_buf[..take]);
                 state.in_buf.clear();
-                state.push_hop(&self.plan, &self.widths, &hop);
+                state.push_hop(&self.enhancer.plan, &self.enhancer.widths, &hop);
             }
-            state.push_hop(&self.plan, &self.widths, &[0.0_f32; HOP_SIZE]);
+            state.push_hop(
+                &self.enhancer.plan,
+                &self.enhancer.widths,
+                &[0.0_f32; HOP_SIZE],
+            );
         }
 
         while self
@@ -303,149 +313,13 @@ impl HighDenoiser {
             .first()
             .is_some_and(|ch| ch.frames.len() > CHUNK_FRAMES)
         {
-            for ch in 0..self.channels.len() {
-                self.process_channel_chunk(ch, false)?;
-            }
+            self.enhancer.enhance(&mut self.channels, false)?;
             self.flush_ready(out);
         }
 
-        for ch in 0..self.channels.len() {
-            self.process_channel_chunk(ch, true)?;
-        }
+        self.enhancer.enhance(&mut self.channels, true)?;
         self.flush_ready(out);
         debug_assert_eq!(self.emitted_frames, self.total_input_frames);
-        Ok(())
-    }
-
-    fn run_chunk_models(
-        &self,
-        frames: &VecDeque<AnalyzedFrame>,
-        valid_len: usize,
-    ) -> Result<(TValue, TValue), Error> {
-        let (feat_erb_tensor, feat_spec_tensor) = build_feature_tensors(frames, valid_len)?;
-
-        let enc_out = self
-            .models
-            .enc
-            .run(tvec!(
-                feat_erb_tensor.into_tvalue(),
-                feat_spec_tensor.into_tvalue()
-            ))
-            .map_err(|error| Error(format!("enc.onnx failed: {error}")))?;
-        if enc_out.len() < 6 {
-            return Err(Error("enc.onnx returned fewer than 6 outputs".to_owned()));
-        }
-        let e0 = enc_out[0].clone();
-        let e1 = enc_out[1].clone();
-        let e2 = enc_out[2].clone();
-        let e3 = enc_out[3].clone();
-        let emb = enc_out[4].clone();
-        let c0 = enc_out[5].clone();
-
-        let erb_out = self
-            .models
-            .erb_dec
-            .run(tvec!(emb.clone(), e3, e2, e1, e0))
-            .map_err(|error| Error(format!("erb_dec.onnx failed: {error}")))?;
-        let mask_tv = erb_out
-            .into_iter()
-            .next()
-            .ok_or("erb_dec.onnx gave no output")?;
-
-        let df_out = self
-            .models
-            .df_dec
-            .run(tvec!(emb, c0))
-            .map_err(|error| Error(format!("df_dec.onnx failed: {error}")))?;
-        let coefs_tv = df_out
-            .into_iter()
-            .next()
-            .ok_or("df_dec.onnx gave no output")?;
-
-        Ok((mask_tv, coefs_tv))
-    }
-
-    fn process_channel_chunk(&mut self, ch_index: usize, is_final: bool) -> Result<(), Error> {
-        let valid_len = self.channels[ch_index].frames.len().min(CHUNK_FRAMES);
-        if valid_len == 0 {
-            return Ok(());
-        }
-
-        let (mask_tv, coefs_tv) =
-            self.run_chunk_models(&self.channels[ch_index].frames, valid_len)?;
-        let mask = mask_tv
-            .to_plain_array_view::<f32>()
-            .map_err(|error| Error(format!("erb_dec.onnx output is not f32: {error}")))?;
-        let mask_slice = mask
-            .as_slice()
-            .ok_or("erb_dec.onnx output is not contiguous")?;
-        let coefs = coefs_tv
-            .to_plain_array_view::<f32>()
-            .map_err(|error| Error(format!("df_dec.onnx output is not f32: {error}")))?;
-        let coefs_slice = coefs
-            .as_slice()
-            .ok_or("df_dec.onnx output is not contiguous")?;
-
-        let state = &mut self.channels[ch_index];
-        let mut synth = StftSynthesizer::new(&self.plan);
-        let mut hop_out = [0.0_f32; HOP_SIZE];
-        let mut enhanced_spec = [Complex::new(0.0, 0.0); N_FREQS];
-        let emit_end = if is_final {
-            valid_len
-        } else {
-            CHUNK_FRAMES - WARMUP_FRAMES
-        };
-
-        let mut synthesize_frame =
-            |frames: &VecDeque<AnalyzedFrame>, t: usize, out_hop: &mut [f32; HOP_SIZE]| {
-                enhance_frame(
-                    frames,
-                    valid_len,
-                    t,
-                    mask_slice,
-                    coefs_slice,
-                    &self.bin_erb,
-                    self.atten_lim,
-                    &mut enhanced_spec,
-                );
-                synth.synthesize(&self.plan, &enhanced_spec, out_hop);
-            };
-
-        if let Some(prev_tail) = state.seam_tail.take() {
-            synthesize_frame(&state.frames, WARMUP_FRAMES - 1, &mut hop_out);
-            synthesize_frame(&state.frames, WARMUP_FRAMES, &mut hop_out);
-            let mut blended_seam = [0.0_f32; HOP_SIZE];
-            for (dst, ((&prev, &curr), &a)) in blended_seam.iter_mut().zip(
-                prev_tail
-                    .iter()
-                    .zip(hop_out.iter())
-                    .zip(self.xfade_weights.iter()),
-            ) {
-                *dst = prev * (1.0 - a) + curr * a;
-            }
-            state.push_wet_hop(&blended_seam, self.strength);
-
-            for t in (WARMUP_FRAMES + 1)..emit_end {
-                synthesize_frame(&state.frames, t, &mut hop_out);
-                state.push_wet_hop(&hop_out, self.strength);
-            }
-        } else {
-            synthesize_frame(&state.frames, 0, &mut hop_out);
-            for t in 1..emit_end {
-                synthesize_frame(&state.frames, t, &mut hop_out);
-                state.push_wet_hop(&hop_out, self.strength);
-            }
-        }
-
-        if is_final {
-            state.frames.clear();
-            state.seam_tail = None;
-        } else {
-            synthesize_frame(&state.frames, emit_end, &mut hop_out);
-            state.seam_tail = Some(hop_out);
-            state.frames.drain(..STRIDE_FRAMES);
-        }
-
         Ok(())
     }
 
@@ -512,6 +386,177 @@ impl HighDenoiser {
         for state in &mut self.channels {
             state.out_buf.drain(..available);
         }
+    }
+}
+
+impl Enhancer {
+    #[cfg(target_arch = "wasm32")]
+    fn enhance(&self, channels: &mut [ChannelState], is_final: bool) -> Result<(), Error> {
+        self.enhance_in_turn(channels, is_final)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn enhance(&self, channels: &mut [ChannelState], is_final: bool) -> Result<(), Error> {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let share = channels.len().div_ceil(threads.min(MAX_THREADS)).max(1);
+        let (own, others) = channels.split_at_mut(share.min(channels.len()));
+        std::thread::scope(|scope| {
+            let others: Vec<_> = others
+                .chunks_mut(share)
+                .map(|channels| {
+                    std::thread::Builder::new()
+                        .name("alpha2-denoise".to_owned())
+                        .spawn_scoped(scope, move || self.enhance_in_turn(channels, is_final))
+                })
+                .collect();
+            let first = self.enhance_in_turn(own, is_final);
+            others.into_iter().fold(first, |before, thread| {
+                let done = thread
+                    .map_err(|error| Error(format!("no thread for a channel: {error}")))
+                    .and_then(|thread| {
+                        thread
+                            .join()
+                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    });
+                before.and(done)
+            })
+        })
+    }
+
+    fn enhance_in_turn(&self, channels: &mut [ChannelState], is_final: bool) -> Result<(), Error> {
+        channels
+            .iter_mut()
+            .try_for_each(|state| self.enhance_chunk(state, is_final))
+    }
+
+    fn run_chunk_models(
+        &self,
+        frames: &VecDeque<AnalyzedFrame>,
+        valid_len: usize,
+    ) -> Result<(TValue, TValue), Error> {
+        let (feat_erb_tensor, feat_spec_tensor) = build_feature_tensors(frames, valid_len)?;
+
+        let enc_out = self
+            .models
+            .enc
+            .run(tvec!(
+                feat_erb_tensor.into_tvalue(),
+                feat_spec_tensor.into_tvalue()
+            ))
+            .map_err(|error| Error(format!("enc.onnx failed: {error}")))?;
+        if enc_out.len() < 6 {
+            return Err(Error("enc.onnx returned fewer than 6 outputs".to_owned()));
+        }
+        let e0 = enc_out[0].clone();
+        let e1 = enc_out[1].clone();
+        let e2 = enc_out[2].clone();
+        let e3 = enc_out[3].clone();
+        let emb = enc_out[4].clone();
+        let c0 = enc_out[5].clone();
+
+        let erb_out = self
+            .models
+            .erb_dec
+            .run(tvec!(emb.clone(), e3, e2, e1, e0))
+            .map_err(|error| Error(format!("erb_dec.onnx failed: {error}")))?;
+        let mask_tv = erb_out
+            .into_iter()
+            .next()
+            .ok_or("erb_dec.onnx gave no output")?;
+
+        let df_out = self
+            .models
+            .df_dec
+            .run(tvec!(emb, c0))
+            .map_err(|error| Error(format!("df_dec.onnx failed: {error}")))?;
+        let coefs_tv = df_out
+            .into_iter()
+            .next()
+            .ok_or("df_dec.onnx gave no output")?;
+
+        Ok((mask_tv, coefs_tv))
+    }
+
+    fn enhance_chunk(&self, state: &mut ChannelState, is_final: bool) -> Result<(), Error> {
+        let valid_len = state.frames.len().min(CHUNK_FRAMES);
+        if valid_len == 0 {
+            return Ok(());
+        }
+
+        let (mask_tv, coefs_tv) = self.run_chunk_models(&state.frames, valid_len)?;
+        let mask = mask_tv
+            .to_plain_array_view::<f32>()
+            .map_err(|error| Error(format!("erb_dec.onnx output is not f32: {error}")))?;
+        let mask_slice = mask
+            .as_slice()
+            .ok_or("erb_dec.onnx output is not contiguous")?;
+        let coefs = coefs_tv
+            .to_plain_array_view::<f32>()
+            .map_err(|error| Error(format!("df_dec.onnx output is not f32: {error}")))?;
+        let coefs_slice = coefs
+            .as_slice()
+            .ok_or("df_dec.onnx output is not contiguous")?;
+
+        let mut synth = StftSynthesizer::new(&self.plan);
+        let mut hop_out = [0.0_f32; HOP_SIZE];
+        let mut enhanced_spec = [Complex::new(0.0, 0.0); N_FREQS];
+        let emit_end = if is_final {
+            valid_len
+        } else {
+            CHUNK_FRAMES - WARMUP_FRAMES
+        };
+
+        let mut synthesize_frame =
+            |frames: &VecDeque<AnalyzedFrame>, t: usize, out_hop: &mut [f32; HOP_SIZE]| {
+                enhance_frame(
+                    frames,
+                    valid_len,
+                    t,
+                    mask_slice,
+                    coefs_slice,
+                    &self.bin_erb,
+                    self.atten_lim,
+                    &mut enhanced_spec,
+                );
+                synth.synthesize(&self.plan, &enhanced_spec, out_hop);
+            };
+
+        if let Some(prev_tail) = state.seam_tail.take() {
+            synthesize_frame(&state.frames, WARMUP_FRAMES - 1, &mut hop_out);
+            synthesize_frame(&state.frames, WARMUP_FRAMES, &mut hop_out);
+            let mut blended_seam = [0.0_f32; HOP_SIZE];
+            for (dst, ((&prev, &curr), &a)) in blended_seam.iter_mut().zip(
+                prev_tail
+                    .iter()
+                    .zip(hop_out.iter())
+                    .zip(self.xfade_weights.iter()),
+            ) {
+                *dst = prev * (1.0 - a) + curr * a;
+            }
+            state.push_wet_hop(&blended_seam, self.strength);
+
+            for t in (WARMUP_FRAMES + 1)..emit_end {
+                synthesize_frame(&state.frames, t, &mut hop_out);
+                state.push_wet_hop(&hop_out, self.strength);
+            }
+        } else {
+            synthesize_frame(&state.frames, 0, &mut hop_out);
+            for t in 1..emit_end {
+                synthesize_frame(&state.frames, t, &mut hop_out);
+                state.push_wet_hop(&hop_out, self.strength);
+            }
+        }
+
+        if is_final {
+            state.frames.clear();
+            state.seam_tail = None;
+        } else {
+            synthesize_frame(&state.frames, emit_end, &mut hop_out);
+            state.seam_tail = Some(hop_out);
+            state.frames.drain(..STRIDE_FRAMES);
+        }
+
+        Ok(())
     }
 }
 
