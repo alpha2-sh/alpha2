@@ -144,6 +144,11 @@ impl From<DecodeError> for Alpha2Error {
             DecodeError::Cancelled => Self::Aborted,
             DecodeError::Unsupported(reason) => Self::Unsupported { reason },
             DecodeError::OutOfRange => Self::invalid(DecodeError::OutOfRange.to_string()),
+            DecodeError::Damaged(reason) => Self::Failed {
+                details: None,
+                code: "MEDIA_DAMAGED".into(),
+                reason,
+            },
             DecodeError::Source(failure) => Self::Failed {
                 details: None,
                 code: failure.code.into(),
@@ -324,6 +329,10 @@ mod tests {
             (
                 Alpha2Error::from(DecodeError::Adapter("corrupt".into())),
                 "ALPHA2_ERROR",
+            ),
+            (
+                Alpha2Error::from(DecodeError::Damaged("corrupt".into())),
+                "MEDIA_DAMAGED",
             ),
             (
                 Alpha2Error::from(DecodeError::Gpu {

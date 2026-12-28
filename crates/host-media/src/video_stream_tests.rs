@@ -782,7 +782,7 @@ fn a_damaged_packet_fails_a_strict_decode_and_is_skipped_by_a_tolerant_one() {
     while let Ok(Some(())) = result {
         result = strict.next(&cancel).map(|frame| frame.map(|_| ()));
     }
-    assert!(matches!(result, Err(DecodeError::Adapter(_))), "{result:?}");
+    assert!(matches!(result, Err(DecodeError::Damaged(_))), "{result:?}");
 
     let backends = Arc::new(FakeBackends {
         behavior,

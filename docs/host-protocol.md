@@ -573,12 +573,13 @@ Additional control and signal rules:
 | `MEDIA_RANGE_UNSUPPORTED` | Media server did not honor single-part `206` byte ranges with numeric total and strong `ETag`/`Last-Modified`. |
 | `MEDIA_REJECTED` | Media server returned `401`, `403` (e.g., expired signed URL), or another `4xx`. |
 | `MEDIA_CHANGED` | Remote source changed mid-request (`412`/`404`/`410`/`416`/`200` or changed length/validator). |
+| `MEDIA_DAMAGED` | A source is damaged and the decode policy does not skip the damage: any damage under `strict`, or more than `tolerant` recovers from. Another attempt fails the same way. |
 | `HOST_RETIRING` | Host is `draining` and did not start the request, or stopped it before it published any output; resend to another host. |
 | `HOST_STALLED` | Host retired because a request thread stalled past three stall limits (`threads-abandoned`), and stopped this request. |
 | `INTERNAL` | Host or engine defect; a request panic drains the host with `defect`. |
 | `ALPHA2_ERROR` | Uncategorized failure. |
 
-- Core engine codes (`INVALID_INPUT`, `MISSING_INPUT`, `INCOMPLETE_COMPOSITION`, `EFFECT_ERROR`, `ENCODE_ERROR`, `GPU_DEVICE_LOST`, `GPU_DEVICE_HUNG`, `GPU_TIMEOUT`, `INTERNAL`, `ALPHA2_ERROR`) are shared with the browser engine.
+- Core engine codes (`INVALID_INPUT`, `MISSING_INPUT`, `INCOMPLETE_COMPOSITION`, `EFFECT_ERROR`, `ENCODE_ERROR`, `MEDIA_DAMAGED`, `GPU_DEVICE_LOST`, `GPU_DEVICE_HUNG`, `GPU_TIMEOUT`, `INTERNAL`, `ALPHA2_ERROR`) are shared with the browser engine.
 - Failed `export` responses also carry `error.failure` (`ExportFailure` in `alpha2/export-failure`, consumed by `alpha2/export-retry`): failure class `code` (`OUT_OF_MEMORY`, `DEVICE_LOST`, `INVALID_INPUT`, `CANCELLED`, `RESOURCE_BUSY`, `DEFECT`, etc.), `phase`, `stage`, `frameIndex`, `hostCode`, and `diagnostics` for the first failure. `RESOURCE_BUSY` (`ENCODER_BUSY`, `MEDIA_BUSY`) includes `retryAfterMs`; `DEFECT` (`INTERNAL`) retries once immediately on a fresh host.
 
 ## Security

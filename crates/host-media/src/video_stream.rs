@@ -65,6 +65,7 @@ impl From<BackendError> for DecodeError {
     fn from(error: BackendError) -> Self {
         match error {
             BackendError::Unsupported(reason) => Self::Unsupported(reason),
+            BackendError::Corrupt(reason) => Self::Damaged(reason),
             error => Self::Adapter(error.to_string()),
         }
     }
@@ -1109,9 +1110,15 @@ fn open_backend(
         Ok(backend) => Ok((backend, false)),
         Err(hardware) if preference == DecodePreference::Auto => {
             let software = backends.open(track, BackendKind::Software).map_err(|software| {
-                DecodeError::Unsupported(format!(
+                let reason = format!(
                     "no decoder here reads this stream (hardware: {hardware}; software: {software})"
-                ))
+                );
+                match (&hardware, &software) {
+                    (BackendError::Unsupported(_), BackendError::Unsupported(_)) => {
+                        DecodeError::Unsupported(reason)
+                    }
+                    _ => DecodeError::Adapter(reason),
+                }
             })?;
             Ok((software, true))
         }
