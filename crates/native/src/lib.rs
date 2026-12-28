@@ -78,15 +78,15 @@ pub use audio_encode::{
     AudioFileCodec, AudioFileConfig, NativeAudioEncodeSink, NativeAudioFileSink,
 };
 pub use capabilities::{
-    AvEncodeConfig, EncoderInventory, NativeAudioCodec, NativeAudioEncoderCapability,
+    AvEncodeConfig, EncoderInventory, EncoderProof, NativeAudioCodec, NativeAudioEncoderCapability,
     NativeCodecCapabilities, NativeEncoderClass, NativeEncoderHardwareConfig, NativeEncoderLibrary,
     NativeEncoderRejection, NativeHardwareDecodeCapabilities, NativeHardwareDecodeCapability,
     NativeRateControlProbe, NativeVideoCodec, NativeVideoEncoderCapability,
     NativeVideoEncoderFallback, NativeVideoEncoderProbe, NativeVideoEncoderSelection,
     audio_encoder_capabilities, codec_capabilities, encoder_minimum_dimensions, encodes_pixels,
-    h264_encoder_remedy, hardware_decode_backend, hardware_decode_capabilities,
-    hybrid_encoders_use_hardware, no_video_encoder_message, probe_video_encoders,
-    video_encoder_inventory, video_encoders_without_probing,
+    first_video_encoder, h264_encoder_remedy, hardware_decode_backend,
+    hardware_decode_capabilities, hybrid_encoders_use_hardware, no_video_encoder_message,
+    probe_video_encoders, video_encoder_inventory, video_encoders_without_probing,
 };
 pub use convert::{
     CodecThreadAllocation, CodecThreadRequest, HARDWARE_DECODER_THREADS, codec_thread_allocation,
@@ -106,9 +106,8 @@ pub use hwdecode::{VulkanDecodeProbe, probe_vulkan_decode};
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 pub use hwencode::{
     D3D12EncodeProbe, D3D12RateControlOpen, D3D12RateControlRunner, D3D12TestEncodeRunner,
-    D3D12VA_TEST_ENCODE_SIZE, d3d12va_busy, d3d12va_encoder, d3d12va_timeouts,
-    open_d3d12va_rate_control, probe_d3d12va_encode, set_d3d12va_rate_control_runner,
-    set_d3d12va_test_encode_runner,
+    D3D12VA_TEST_ENCODE_SIZE, d3d12va_busy, d3d12va_encoder, open_d3d12va_rate_control,
+    probe_d3d12va_encode, set_d3d12va_rate_control_runner, set_d3d12va_test_encode_runner,
 };
 #[cfg(feature = "hwencode")]
 pub use hwencode::{

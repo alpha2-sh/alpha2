@@ -1005,3 +1005,27 @@ test("a lock does not refuse a change of a clip on another track that the locked
     assert.equal(other.ok, true, `${name}: ${other.error?.message}`);
   }
 });
+
+test("a data set whose parameters hold half a character is refused", () => {
+  const e = createEditor();
+  const put = (prompt) =>
+    e.dispatch({
+      type: "data.put",
+      dataSet: {
+        id: "said",
+        kind: "words",
+        anchor: { type: "timeline" },
+        words: [],
+        made_by: {
+          extractor: "example.words",
+          version: 1,
+          params: { prompt },
+        },
+      },
+    });
+  const refused = put("cut \ud83d");
+  assert.equal(refused.ok, false);
+  assert.match(refused.error.message, /params\.prompt must be well-formed/);
+  const whole = put("cut \ud83d\ude00");
+  assert.equal(whole.ok, true, whole.error?.message);
+});

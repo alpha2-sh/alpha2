@@ -58,6 +58,7 @@ impl ContainerReader for Frames {
             data: Bytes::new(),
             discard: (0, 0),
             hidden: false,
+            description: 0,
         }))
     }
 }
@@ -229,6 +230,7 @@ fn frames(timescale: u32, first: i64, end: i64) -> Frames {
                 frame_rate: None,
                 alpha: false,
                 reorder_depth: None,
+                largest_packet: None,
             }),
             audio: None,
         }],
@@ -2288,6 +2290,7 @@ impl ContainerReader for Gops {
             data: Bytes::new(),
             discard: (0, 0),
             hidden: false,
+            description: 0,
         }))
     }
 }

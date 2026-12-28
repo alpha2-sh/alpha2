@@ -319,7 +319,7 @@ impl PluginPolicy {
         let origin = Origin::of_url(url).ok_or_else(|| {
             refused(format!(
                 "{}: not an https: URL with a host",
-                crate::plugin_fetch::shown_url(url)
+                alpha2_media::shown_url(url)
             ))
         })?;
         match &self.origins {

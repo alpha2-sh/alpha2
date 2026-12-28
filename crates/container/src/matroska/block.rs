@@ -24,16 +24,27 @@ fn invalid(reason: &str) -> DemuxError {
     DemuxError::Invalid(format!("a Matroska block {reason}"))
 }
 
-/// The track number and frame count of a block from its first bytes.
-pub(crate) fn head(data: &[u8]) -> Option<(u64, usize)> {
-    let (number, len) = read_number(data)?;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Head {
+    pub track: u64,
+    pub relative: i16,
+    pub laces: usize,
+}
+
+pub(crate) fn head(data: &[u8]) -> Option<Head> {
+    let (track, len) = read_number(data)?;
+    let relative = i16::from_be_bytes([*data.get(len)?, *data.get(len + 1)?]);
     let flags = *data.get(len + 2)?;
     let laces = if flags & 0x06 == 0 {
         1
     } else {
         usize::from(*data.get(len + 3)?) + 1
     };
-    Some((number, laces))
+    Some(Head {
+        track,
+        relative,
+        laces,
+    })
 }
 
 /// Reads a `SimpleBlock` payload, or a `BlockGroup` payload with `group`.

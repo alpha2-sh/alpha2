@@ -1,15 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import {
-  createWriteStream,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   rename,
@@ -20,14 +15,13 @@ import {
 import type { IncomingMessage } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { extractArchive } from "./archive.js";
 import { bunzip2 } from "./bzip2.js";
 import { get } from "./http.js";
+import { shownUrl } from "./shown-url.js";
 
 /** The `alpha2-host` file name on `platform` (`.exe` on Windows). */
 export function hostExecutableName(
@@ -214,6 +208,7 @@ export function cachedHostBinary(cacheDirectory: string): string | undefined {
 /** Why {@link installHost} failed. */
 export type HostInstallErrorCode =
   | "UNSUPPORTED_PLATFORM"
+  | "CACHE_NOT_WRITABLE"
   | "DOWNLOAD_FAILED"
   | "CHECKSUM_MISMATCH"
   | "EXTRACT_FAILED"
@@ -362,24 +357,25 @@ export async function installHost(
     (fromEnvironment?.trim() ? fromEnvironment : HOST_DOWNLOAD_URL)
   ).replace(/\/+$/, "");
   const releaseUrl = `${downloadUrl}/v${version}`;
+  const source: DownloadSource = {
+    kind: "host",
+    unshownName: addressName(options.downloadUrl, "ALPHA2_HOST_DOWNLOAD_URL"),
+  };
 
-  await mkdir(cacheDirectory, { recursive: true });
-  await removeStale(cacheDirectory, base);
-  // Staged in the cache itself, so the finished directory moves into place with one rename.
-  const staging = await mkdtemp(join(cacheDirectory, ".install-"));
+  const staging = await stagingDirectory(cacheDirectory, base);
   try {
     let expected = pinned;
     if (expected === undefined) {
       const checksums = await downloadText(
         `${releaseUrl}/checksums.sha256`,
-        "host",
+        source,
         options.signal,
       );
       expected = checksumOf(checksums, archive);
       if (expected === undefined)
         throw new Alpha2HostInstallError(
           "DOWNLOAD_FAILED",
-          `${releaseUrl}/checksums.sha256 lists no ${archive}`,
+          `${shownUrl(`${releaseUrl}/checksums.sha256`, source.unshownName)} lists no ${archive}`,
         );
     }
 
@@ -387,7 +383,8 @@ export async function installHost(
     const actual = await downloadFile(
       `${releaseUrl}/${archive}`,
       archivePath,
-      "host",
+      cacheDirectory,
+      source,
       options,
     );
     if (actual !== expected)
@@ -400,7 +397,7 @@ export async function installHost(
       );
 
     const unpacked = join(staging, "unpacked");
-    await mkdir(unpacked);
+    await inCache(cacheDirectory, () => mkdir(unpacked));
     try {
       await extractArchive(archivePath, unpacked, options.signal);
     } catch (error) {
@@ -433,7 +430,7 @@ export async function installHost(
       verifiedBy: pinned === undefined ? "checksums" : "release-pin",
     };
   } finally {
-    await rm(staging, { recursive: true, force: true });
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -627,17 +624,22 @@ export async function installOpenH264(
     (fromEnvironment?.trim() ? fromEnvironment : OPENH264_DOWNLOAD_URL)
   ).replace(/\/+$/, "");
   const url = `${downloadUrl}/${entry.archive}`;
+  const source: DownloadSource = {
+    kind: "openh264",
+    unshownName: addressName(
+      options.downloadUrl,
+      "ALPHA2_OPENH264_DOWNLOAD_URL",
+    ),
+  };
 
-  await mkdir(cacheDirectory, { recursive: true });
-  await removeStale(cacheDirectory, base);
-  // Staged in the cache itself, so the finished directory moves into place with one rename.
-  const staging = await mkdtemp(join(cacheDirectory, ".install-"));
+  const staging = await stagingDirectory(cacheDirectory, base);
   try {
     const archivePath = join(staging, entry.archive);
     const actual = await downloadFile(
       url,
       archivePath,
-      "openh264",
+      cacheDirectory,
+      source,
       options,
       `; ${entry.archive} is not there`,
     );
@@ -666,8 +668,10 @@ export async function installOpenH264(
         `${entry.library} has SHA-256 ${libraryHash}; OpenH264 ${OPENH264_VERSION} has ${entry.librarySha256}`,
       );
     const staged = join(staging, base);
-    await mkdir(staged);
-    await writeFile(join(staged, entry.library), library);
+    await inCache(cacheDirectory, async () => {
+      await mkdir(staged);
+      await writeFile(join(staged, entry.library), library);
+    });
 
     const downloaded = await replaceDirectory(staged, directory, {
       force: options.force === true,
@@ -676,7 +680,7 @@ export async function installOpenH264(
     if (downloaded) openH264Installs += 1;
     return result(downloaded);
   } finally {
-    await rm(staging, { recursive: true, force: true });
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -696,6 +700,33 @@ function checksumOf(listing: string, file: string): string | undefined {
     if (match?.[2] === file) return match[1].toLowerCase();
   }
   return undefined;
+}
+
+async function inCache<T>(
+  cacheDirectory: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw new Alpha2HostInstallError(
+      "CACHE_NOT_WRITABLE",
+      `cannot write to the cache directory ${cacheDirectory}: ${(error as Error).message}; ` +
+        "set ALPHA2_HOST_CACHE_DIR to a directory with room that can be written to",
+      { cause: error },
+    );
+  }
+}
+
+function stagingDirectory(
+  cacheDirectory: string,
+  base: string,
+): Promise<string> {
+  return inCache(cacheDirectory, async () => {
+    await mkdir(cacheDirectory, { recursive: true });
+    await removeStale(cacheDirectory, base);
+    return mkdtemp(join(cacheDirectory, ".install-"));
+  });
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -804,9 +835,20 @@ async function replaceDirectory(
 const RELEASE_NOT_FOUND =
   "; the release may not be published yet, or not for this platform";
 
-function downloadRemedy(kind: "host" | "openh264"): string {
+interface DownloadSource {
+  readonly kind: "host" | "openh264";
+  readonly unshownName: string;
+}
+
+function addressName(option: string | undefined, variable: string): string {
+  return option === undefined
+    ? `a file from the address in ${variable}`
+    : "a file from the download address given";
+}
+
+function downloadRemedy(source: DownloadSource): string {
   const [base, variable] =
-    kind === "host"
+    source.kind === "host"
       ? [HOST_DOWNLOAD_URL, "ALPHA2_HOST_DOWNLOAD_URL"]
       : [OPENH264_DOWNLOAD_URL, "ALPHA2_OPENH264_DOWNLOAD_URL"];
   return (
@@ -818,7 +860,7 @@ function downloadRemedy(kind: "host" | "openh264"): string {
 
 async function download(
   url: string,
-  kind: "host" | "openh264",
+  source: DownloadSource,
   signal?: AbortSignal,
   notFound = RELEASE_NOT_FOUND,
 ): Promise<IncomingMessage> {
@@ -826,15 +868,15 @@ async function download(
   try {
     response = await get(url, signal);
   } catch (error) {
-    throw downloadError(url, kind, error, signal);
+    throw downloadError(url, source, error, signal);
   }
   const status = response.statusCode ?? 0;
   if (status !== 200) {
     response.resume();
     throw new Alpha2HostInstallError(
       "DOWNLOAD_FAILED",
-      `${url} answered ${status}` +
-        (status === 404 ? notFound : `\n${downloadRemedy(kind)}`),
+      `${shownUrl(url, source.unshownName)} answered ${status}` +
+        (status === 404 ? notFound : `\n${downloadRemedy(source)}`),
     );
   }
   return response;
@@ -842,15 +884,15 @@ async function download(
 
 async function downloadText(
   url: string,
-  kind: "host" | "openh264",
+  source: DownloadSource,
   signal?: AbortSignal,
 ): Promise<string> {
-  const response = await download(url, kind, signal);
+  const response = await download(url, source, signal);
   const chunks: Buffer[] = [];
   try {
     for await (const chunk of response) chunks.push(chunk as Buffer);
   } catch (error) {
-    throw downloadError(url, kind, error, signal);
+    throw downloadError(url, source, error, signal);
   }
   return Buffer.concat(chunks).toString("utf8");
 }
@@ -859,32 +901,33 @@ async function downloadText(
 async function downloadFile(
   url: string,
   path: string,
-  kind: "host" | "openh264",
+  cacheDirectory: string,
+  source: DownloadSource,
   options: Pick<InstallHostOptions, "onProgress" | "signal">,
   notFound?: string,
 ): Promise<string> {
-  const response = await download(url, kind, options.signal, notFound);
+  const response = await download(url, source, options.signal, notFound);
   const length = Number(response.headers["content-length"]);
   const total = Number.isFinite(length) && length > 0 ? length : undefined;
   const hash = createHash("sha256");
   let received = 0;
-  const meter = new Transform({
-    transform(chunk: Buffer, _encoding, callback) {
-      hash.update(chunk);
-      received += chunk.length;
-      options.onProgress?.({ received, total });
-      callback(null, chunk);
-    },
-  });
   try {
-    await pipeline(
-      response,
-      meter,
-      createWriteStream(path),
-      ...(options.signal ? [{ signal: options.signal }] : []),
-    );
+    const file = await inCache(cacheDirectory, () => open(path, "w"));
+    try {
+      for await (const data of response) {
+        const chunk = data as Buffer;
+        await inCache(cacheDirectory, () => file.writeFile(chunk));
+        hash.update(chunk);
+        received += chunk.length;
+        options.onProgress?.({ received, total });
+      }
+      await inCache(cacheDirectory, () => file.close());
+    } finally {
+      await file.close().catch(() => {});
+    }
   } catch (error) {
-    throw downloadError(url, kind, error, options.signal);
+    response.destroy();
+    throw downloadError(url, source, error, options.signal);
   }
   return hash.digest("hex");
 }
@@ -910,7 +953,7 @@ function causeChain(error: unknown): string {
 
 function downloadError(
   url: string,
-  kind: "host" | "openh264",
+  source: DownloadSource,
   error: unknown,
   signal?: AbortSignal,
 ): Alpha2HostInstallError {
@@ -921,7 +964,7 @@ function downloadError(
     });
   return new Alpha2HostInstallError(
     "DOWNLOAD_FAILED",
-    `cannot download ${url}: ${causeChain(error)}\n${downloadRemedy(kind)}`,
+    `cannot download ${shownUrl(url, source.unshownName)}: ${causeChain(error)}\n${downloadRemedy(source)}`,
     { cause: error },
   );
 }

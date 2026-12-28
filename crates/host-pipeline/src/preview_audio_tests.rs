@@ -117,7 +117,7 @@ fn opener(path: &Path, opened: &Arc<AtomicU64>) -> OpenAudio<AudioStream> {
         opened.fetch_add(1, Ordering::Relaxed);
         AudioStream::open_file(
             &path,
-            &WithPcm(NoDecoders),
+            Arc::new(WithPcm(NoDecoders)),
             RATE,
             stream,
             DecodePolicy::default(),
@@ -129,7 +129,7 @@ fn opener(path: &Path, opened: &Arc<AtomicU64>) -> OpenAudio<AudioStream> {
 fn decoded_whole(path: &Path) -> DecodedAudioSources {
     let mut stream = AudioStream::open_file(
         path,
-        &WithPcm(NoDecoders),
+        Arc::new(WithPcm(NoDecoders)),
         RATE,
         None,
         DecodePolicy::default(),

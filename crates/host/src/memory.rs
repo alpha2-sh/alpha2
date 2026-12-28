@@ -379,17 +379,40 @@ impl InFlightBudget {
         .holding(least)
     }
 
+    pub const fn is_asked(self) -> bool {
+        matches!(
+            self.source,
+            BudgetSource::Request | BudgetSource::Environment
+        )
+    }
+
     /// Raises a budget neither the request nor the environment set to at least `least`, so only an
     /// explicit budget refuses an export as too small.
     #[must_use]
     pub fn at_least_unless_asked(mut self, least: u64) -> Self {
-        if !matches!(
-            self.source,
-            BudgetSource::Request | BudgetSource::Environment
-        ) {
+        if !self.is_asked() {
             self.unscaled = self.unscaled.max(least);
         }
         self
+    }
+
+    #[cfg(feature = "hwencode")]
+    #[must_use]
+    pub fn raised_on_gpu(
+        self,
+        least: u64,
+        adapter_budget: Option<u64>,
+        only_the_gpu_path_encodes: impl FnOnce() -> bool,
+    ) -> Self {
+        let fits_adapter = adapter_budget.is_none_or(|bytes| least <= bytes);
+        if self.is_asked()
+            || self.unscaled >= least
+            || !fits_adapter
+            || !only_the_gpu_path_encodes()
+        {
+            return self;
+        }
+        self.at_least_unless_asked(least)
     }
 
     /// Names the setting that applied (`memory.inFlightBytes`, `ALPHA2_EXPORT_IN_FLIGHT_BYTES`, or

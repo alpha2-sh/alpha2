@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   lstat,
   mkdir,
@@ -367,3 +368,48 @@ test(
     }
   },
 );
+
+async function extractWithRoom(bytes, extension, limitKiB, file) {
+  const root = await scratch();
+  const archive = join(root, `archive.${extension}`);
+  await writeFile(archive, bytes);
+  const destination = join(root, "out");
+  await mkdir(destination);
+  const module = new URL("../dist/archive.js", import.meta.url).href;
+  const script =
+    `import { extractArchive } from ${JSON.stringify(module)};\n` +
+    `await extractArchive(${JSON.stringify(archive)}, ${JSON.stringify(destination)})` +
+    `.then(() => console.log("unpacked"), (e) => console.log("refused: " + e.message));`;
+  const said = execFileSync(
+    "bash",
+    [
+      "-c",
+      `ulimit -f ${limitKiB} && exec "$0" --input-type=module -e "$1"`,
+      process.execPath,
+      script,
+    ],
+    { encoding: "utf8" },
+  ).trim();
+  return { said, size: (await stat(join(destination, file))).size };
+}
+
+for (const [extension, make] of [
+  ["tar.gz", (data) => tarGz([{ name: "top/lib/libx.so", data }])],
+  ["zip", (data) => zip([{ name: "top/lib/libx.so", data, deflate: true }])],
+])
+  test(
+    `a file cut by a size limit fails the unpacking of a ${extension}`,
+    { skip: !posix && "needs ulimit" },
+    async () => {
+      const unpack = (bytes) =>
+        extractWithRoom(
+          make("x".repeat(bytes)),
+          extension,
+          4,
+          "top/lib/libx.so",
+        );
+      assert.deepEqual(await unpack(4000), { said: "unpacked", size: 4000 });
+      assert.match((await unpack(5000)).said, /^refused: .*EFBIG/);
+      assert.match((await unpack(3 << 20)).said, /^refused: .*EFBIG/);
+    },
+  );

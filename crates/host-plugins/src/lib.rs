@@ -34,7 +34,7 @@ use alpha2_engine::extract::{
     VideoInput, WASM_TARGET, resolve_lazy_resources,
 };
 use alpha2_engine::process::{ProcessEmitter, Processor};
-use alpha2_media::CancelToken;
+use alpha2_media::{CancelToken, shown_url};
 use alpha2_model::{
     DataInterval, DataKind, DataWord, MAX_DATA_CHANNELS, MAX_DATA_LABEL_BYTES, MadeByPlugin,
     SuppliedFile,
@@ -632,7 +632,10 @@ fn check_pinned(
     if total != size || found != sha256 {
         return Err(PluginError::new(
             codes::HASH_MISMATCH,
-            format!("{url} does not match the length and SHA-256 the manifest pins"),
+            format!(
+                "{} does not match the length and SHA-256 the manifest pins",
+                shown_url(url)
+            ),
         ));
     }
     Ok(resources::PinnedFile {
@@ -672,10 +675,13 @@ fn read_verified(
     if bytes.len() as u64 > size {
         return Err(PluginError::new(
             codes::HASH_MISMATCH,
-            format!("{url} does not match the length and SHA-256 the manifest pins"),
+            format!(
+                "{} does not match the length and SHA-256 the manifest pins",
+                shown_url(url)
+            ),
         ));
     }
-    verify(&bytes, sha256, size, url)?;
+    verify(&bytes, sha256, size, &shown_url(url))?;
     Ok((path, bytes))
 }
 
@@ -1262,7 +1268,7 @@ fn load_kind(
             codes::DESCRIPTOR_MISMATCH,
             format!(
                 "the artifact {} describes another plugin than the manifest",
-                artifact.url
+                shown_url(&artifact.url)
             ),
         ));
     }

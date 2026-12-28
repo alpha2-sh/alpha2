@@ -250,6 +250,15 @@ conformance_tests!(apple());
 alpha2_reader_conformance::reader_conformance_tests!(apple());
 
 #[test]
+fn a_cut_off_file_fails_a_strict_decode() {
+    let backend = apple();
+    alpha2_backend_conformance::video_of_a_cut_off_file_fails_a_strict_decode(&backend)
+        .expect("pictures");
+    alpha2_backend_conformance::audio_of_a_cut_off_file_fails_a_strict_decode(&backend)
+        .expect("sound");
+}
+
+#[test]
 fn every_keyframe_of_a_phone_recording_with_open_gops_starts_a_decode() {
     let Some(path) = std::env::var_os("ALPHA2_OPEN_GOP_RECORDING") else {
         alpha2_test_support::skip!(
@@ -402,7 +411,7 @@ fn decoded_tones_keep_their_timing() {
         }
         let mut stream = AudioStream::open_file(
             &path,
-            &WithPcm(AppleAudio),
+            std::sync::Arc::new(WithPcm(AppleAudio)),
             rate,
             None,
             alpha2_host_media::DecodePolicy::default(),
@@ -442,7 +451,7 @@ fn he_aac_v2_files_decode_to_their_stereo_pair() {
     let decode = |name: &str| {
         AudioStream::open_file(
             &corpus(name),
-            &WithPcm(AppleAudio),
+            std::sync::Arc::new(WithPcm(AppleAudio)),
             48_000,
             None,
             alpha2_host_media::DecodePolicy::default(),

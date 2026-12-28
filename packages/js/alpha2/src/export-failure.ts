@@ -266,6 +266,7 @@ type ProtocolErrorCode =
   | "MEDIA_RANGE_UNSUPPORTED"
   | "MEDIA_REJECTED"
   | "MEDIA_CHANGED"
+  | "MEDIA_DAMAGED"
   | "GPU_INIT_FAILED"
   | "ENCODE_ERROR"
   | "ENCODER_BUSY"
@@ -366,6 +367,7 @@ const CODE_CLASSES: Readonly<Record<ClassifiedCode, FailureClass>> =
     MEDIA_RANGE_UNSUPPORTED: permanent,
     MEDIA_REJECTED: permanent,
     MEDIA_CHANGED: permanent,
+    MEDIA_DAMAGED: permanent,
     GPU_INIT_FAILED: unknown,
     ENCODE_ERROR: unknown,
     ENCODER_BUSY: { code: "RESOURCE_BUSY", resource: "gpu" },

@@ -622,6 +622,15 @@ scale=3840:2160:flags=neighbor,loop=loop=-1:size=1,fps=30,trim=duration=10,\
 drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
     -an -c:v libx264 -profile:v high -pix_fmt yuv420p -g 150 -keyint_min 150 -sc_threshold 0 \
     -bf 2 -crf 32 -x264-params threads=1:sliced-threads=0 -flags:v +bitexact h264-4k-long-gop.mp4
+  "${ENCODE[@]}" -f lavfi -i testsrc2=size=64x48:rate=30:duration=10 \
+    -f lavfi -i sine=frequency=440:sample_rate=8000:duration=10 \
+    -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 26 -g 30 -bf 0 \
+    -x264-params threads=1:sliced-threads=0 -flags:v +bitexact -c:a pcm_s16le \
+    -movflags +faststart h264-pcm-index-first.mov
+  "${ENCODE[@]}" -i h264-pcm-index-first.mov -c copy -fflags +bitexact h264-pcm-index-first.mkv
+  head -c 110970 h264-pcm-index-first.mov >h264-cut-inside-a-picture.mov
+  head -c 112479 h264-pcm-index-first.mov >h264-cut-between-pictures.mov
+  head -c 109916 h264-pcm-index-first.mkv >h264-cut-inside-a-picture.mkv
   # Frame times that various time bases round or hold exactly; luma encodes the frame index.
   ROUND=(-an -c:v libx264 -profile:v high -pix_fmt yuv420p -qp 4 -bf 0 -g 30
     -x264-params threads=1:sliced-threads=0 -fflags +bitexact -flags:v +bitexact)

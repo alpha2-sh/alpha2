@@ -31,7 +31,7 @@ pub const HARDWARE_DECODE_STALL_MARKER: &str = "holding hardware decode sessions
 /// evidence, not from these words.
 pub const HARDWARE_ENCODE_STALL_MARKER: &str = "holding a hardware encode session";
 
-pub const PROTOCOL_CODES: [&str; 49] = [
+pub const PROTOCOL_CODES: [&str; 50] = [
     "UNSUPPORTED_PROTOCOL",
     "INVALID_REQUEST",
     "INVALID_INPUT",
@@ -79,6 +79,7 @@ pub const PROTOCOL_CODES: [&str; 49] = [
     "MEDIA_RANGE_UNSUPPORTED",
     "MEDIA_REJECTED",
     "MEDIA_CHANGED",
+    "MEDIA_DAMAGED",
     "INTERNAL",
     "ALPHA2_ERROR",
 ];

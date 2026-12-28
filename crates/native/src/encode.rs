@@ -487,8 +487,12 @@ impl NativeAvEncodeSink {
         Ok(self.video_packets.pop_front())
     }
 
-    pub(crate) fn write_ready_packets(&mut self, flushing: bool) -> Result<(), EncodeError> {
-        while let Some(mut queued) = self.pop_next_packet(flushing)? {
+    pub(crate) fn write_ready_packets(
+        &mut self,
+        flush: Option<&CancelToken>,
+    ) -> Result<(), EncodeError> {
+        while let Some(mut queued) = self.pop_next_packet(flush.is_some())? {
+            refuse_cancelled(flush)?;
             // The muxer is shared, so charge the write to the packet's stream.
             let video = queued.packet.stream_index == self.video_stream_index;
             let total = if video {
@@ -508,19 +512,25 @@ impl NativeAvEncodeSink {
         Ok(())
     }
 
-    pub(crate) fn drain_video_packets(&mut self, flushing: bool) -> Result<(), EncodeError> {
+    pub(crate) fn drain_video_packets(
+        &mut self,
+        flush: Option<&CancelToken>,
+    ) -> Result<(), EncodeError> {
         loop {
+            refuse_cancelled(flush)?;
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.video_encoder.receive_packet()
             });
             match received {
                 Ok(packet) => self.queue_video_packet(packet),
-                Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError)) if !flushing => {
+                Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError))
+                    if flush.is_none() =>
+                {
                     return Ok(());
                 }
                 Err(VideoReceiveError::Codec(
                     RsmpegError::EncoderFlushedError | RsmpegError::EncoderDrainError,
-                )) if flushing => {
+                )) if flush.is_some() => {
                     return Ok(());
                 }
                 Err(VideoReceiveError::Codec(error)) => {
@@ -572,8 +582,8 @@ impl NativeAvEncodeSink {
             encode_adapter_error_at("video encoder rejected a YUV420P frame", error)
         })?;
         self.last_video_pts = Some(pts);
-        self.drain_video_packets(false)
-            .and_then(|()| self.write_ready_packets(false))
+        self.drain_video_packets(None)
+            .and_then(|()| self.write_ready_packets(None))
             .map_err(|error| self.partial.explain(error))
     }
 
@@ -607,8 +617,8 @@ impl NativeAvEncodeSink {
                 encode_adapter_error_at("video encoder rejected a YUV420P frame", error)
             })?;
             self.last_video_pts = Some(pts);
-            self.drain_video_packets(false)?;
-            return self.write_ready_packets(false);
+            self.drain_video_packets(None)?;
+            return self.write_ready_packets(None);
         }
         if frame.pixel_format != PixelFormat::Rgba8 || frame.planes.len() != 1 {
             return Err(EncodeError::Adapter(
@@ -650,8 +660,8 @@ impl NativeAvEncodeSink {
             encode_adapter_error_at("video encoder rejected a converted YUV420P frame", error)
         })?;
         self.last_video_pts = Some(pts);
-        self.drain_video_packets(false)?;
-        self.write_ready_packets(false)
+        self.drain_video_packets(None)?;
+        self.write_ready_packets(None)
     }
 
     /// Buffers one audio block and hands every whole encoder frame to the thread.
@@ -662,7 +672,7 @@ impl NativeAvEncodeSink {
             self.audio.send(AudioCommand::Block(frame, covered))?;
         }
         // Drain here too: an audio-only stretch has no video packet to trigger it.
-        self.write_ready_packets(false)
+        self.write_ready_packets(None)
     }
 }
 
@@ -786,6 +796,14 @@ fn run_audio_encoder(
     }
 }
 
+pub(crate) fn refuse_cancelled(flush: Option<&CancelToken>) -> Result<(), EncodeError> {
+    if flush.is_some_and(CancelToken::is_cancelled) {
+        Err(EncodeError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
 /// Encodes one audio frame, or with `None` flushes the encoder's delayed tail, and
 /// drains the resulting packets.
 pub(crate) fn encode_audio_block(
@@ -878,8 +896,12 @@ impl EncodeSink for NativeAvEncodeSink {
         if cancel.is_cancelled() {
             return Err(crate::partial::cancelled_after_discard(self.cleanup()));
         }
-        self.close_output()
-            .map_err(|error| self.partial.explain(error))?;
+        match self.close_output(cancel) {
+            Err(EncodeError::Cancelled) => {
+                return Err(crate::partial::cancelled_after_discard(self.cleanup()));
+            }
+            closed => closed.map_err(|error| self.partial.explain(error))?,
+        }
         self.published = Some(self.partial.finish(cancel)?);
         self.complete = true;
         Ok(())
@@ -892,7 +914,7 @@ impl EncodeSink for NativeAvEncodeSink {
 impl NativeAvEncodeSink {
     /// Flushes both encoders, writes the trailer and closes the file,
     /// before [`EncodeSink::finish`] publishes.
-    fn close_output(&mut self) -> Result<(), EncodeError> {
+    fn close_output(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         // Let the thread flush and wait, so every audio packet exists before the final interleave.
         let covered = self.audio_input.received_ticks();
         for frame in self.audio_input.finish() {
@@ -915,8 +937,8 @@ impl NativeAvEncodeSink {
             self.video_encoder.send_frame(None)
         })
         .map_err(encode_adapter_error)?;
-        self.drain_video_packets(true)?;
-        self.write_ready_packets(true)?;
+        self.drain_video_packets(Some(cancel))?;
+        self.write_ready_packets(Some(cancel))?;
         beat_encode_call();
         self.output
             .as_mut()

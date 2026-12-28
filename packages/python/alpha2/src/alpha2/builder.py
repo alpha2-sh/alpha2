@@ -13,6 +13,7 @@ The result is a plain ``dict`` in the shape of :class:`alpha2.types.Project`: ed
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -20,6 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from . import _native
+from ._project import project_text
 from .diagnostics import diagnose_project
 
 if TYPE_CHECKING:
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
         Generator,
         Project,
         Rgb,
+        Shutter,
         SpeakerLabel,
         TextRun,
         TextStyle,
@@ -170,11 +173,7 @@ def _end(at: Time, duration: Time) -> int:
 def validate_project(project: Mapping[str, Any]) -> list[str]:
     """Why the engine refuses ``project``, one ``path: message`` line per error; empty when it is
     valid. :func:`alpha2.diagnose_project` answers the same errors with codes, help and fixes."""
-    try:
-        text = json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    except (TypeError, ValueError) as error:
-        return [f"project cannot be written as JSON: {error}"]
-    return list(_native.validate_project_json(text))
+    return project_text(project).problems
 
 
 def _refusal(project: Mapping[str, Any], problems: list[str]) -> ValueError:
@@ -192,10 +191,9 @@ def lint_project(project: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     Raises ``ValueError`` with the diagnostics' text for a project that does not validate.
     """
-    problems = validate_project(project)
+    text, problems, _ = project_text(project)
     if problems:
         raise _refusal(project, problems)
-    text = json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return cast("list[dict[str, Any]]", json.loads(_native.lint_project_json(text)))
 
 
@@ -302,7 +300,9 @@ class ProjectBuilder:
     """Builds one project document. Nothing is checked until :meth:`build` validates the whole.
 
     ``frame_rate`` is frames per second or an exact rational ``(num, den)``, such as
-    ``(30000, 1001)``. ``ids`` makes generated ids (default :func:`sequential_ids`); explicit and
+    ``(30000, 1001)``. ``shutter`` is the part of each frame over which clips and transform nodes
+    marked ``motion_blur`` are averaged (default: 180 degrees centred on the frame time, 16
+    samples). ``ids`` makes generated ids (default :func:`sequential_ids`); explicit and
     generated ids mix freely.
     """
 
@@ -316,6 +316,7 @@ class ProjectBuilder:
         id: str = "project",
         sample_rate: int = 48_000,
         background: Rgb | None = None,
+        shutter: Shutter | None = None,
         ids: IdGenerator | None = None,
     ) -> None:
         num, den = frame_rate if isinstance(frame_rate, tuple) else (frame_rate, 1)
@@ -327,6 +328,8 @@ class ProjectBuilder:
         }
         if background is not None:
             self._settings["background"] = background
+        if shutter is not None:
+            self._settings["shutter"] = shutter
         self._id = id
         self._name = name
         self._ids = ids or sequential_ids()
@@ -421,7 +424,7 @@ class ProjectBuilder:
         problems = validate_project(project)
         if problems:
             raise _refusal(project, problems)
-        return cast("Project", project)
+        return cast("Project", copy.deepcopy(project))
 
     def _track(
         self, kind: Literal["video", "audio"], id: str | None, name: str | None

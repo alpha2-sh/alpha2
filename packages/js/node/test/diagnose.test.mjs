@@ -8,6 +8,7 @@ import test, { after } from "node:test";
 
 import { documentKind } from "alpha2/diagnostics";
 import { Alpha2NodeClient } from "../dist/index.js";
+import { decodeUserText } from "../dist/user-text.js";
 
 const IO = JSON.stringify(new URL("./fake-host-io.mjs", import.meta.url).href);
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -152,6 +153,110 @@ test("alpha2-node diagnose --fix --output writes the fixed document", async () =
     2,
   );
   assert.equal((await run(["diagnose"], host.directory)).code, 2);
+});
+
+test("alpha2-node diagnose keeps the report and exits 2 with one line when the output cannot be written", async () => {
+  const host = await reportingHost("alpha2-node-diagnose-unwritable-");
+  const file = join(host.directory, "doc.json");
+  await writeFile(file, "{}");
+  const args = ["diagnose", file, "--kind", "template", "--fix", "--output"];
+  const written = await run(
+    [...args, join(host.directory, "fixed.json")],
+    host.directory,
+  );
+  assert.equal(written.code, 0, written.stderr);
+  const refused = await run(
+    [...args, join(host.directory, "missing", "fixed.json")],
+    host.directory,
+  );
+  assert.equal(refused.code, 2, refused.stderr);
+  assert.match(refused.stderr, /^alpha2-node diagnose: IO_ERROR: /);
+  assert.equal(refused.stderr.trimEnd().split("\n").length, 1);
+  assert.equal(refused.stdout, written.stdout);
+});
+
+const utf16be = (text) => Buffer.from(text, "utf16le").swap16();
+
+test("alpha2-node diagnose reads UTF-8 and UTF-16 by their marks and refuses other text", async () => {
+  const host = await reportingHost("alpha2-node-diagnose-encodings-");
+  const file = join(host.directory, "doc.json");
+  const text = '{"schema_version": 1, "name": "\u00e9\ud55c\ud83d\ude80"}';
+  const texts = [
+    Buffer.from(text),
+    Buffer.from(`\ufeff${text}`),
+    Buffer.from(`\ufeff${text}`, "utf16le"),
+    utf16be(`\ufeff${text}`),
+  ];
+  for (const bytes of texts) {
+    await writeFile(file, bytes);
+    const answer = await run(["diagnose", file], host.directory);
+    assert.equal(answer.code, 0, answer.stderr);
+  }
+  const sent = await host.requests();
+  assert.deepEqual(
+    sent.map((request) => [request.document, request.text]),
+    texts.map(() => ["project", text]),
+  );
+  await writeFile(file, Buffer.from(text, "latin1"));
+  const refused = await run(["diagnose", file], host.directory);
+  assert.equal(refused.code, 2);
+  assert.equal(
+    refused.stderr,
+    `alpha2-node diagnose: INVALID_INPUT: document ${file} is not UTF-8 text (invalid byte at offset 31); save it as UTF-8\n`,
+  );
+  assert.equal((await host.requests()).length, texts.length);
+});
+
+test("a text's first bad byte is found in each encoding", () => {
+  for (const [bytes, badByte] of [
+    [Buffer.from('{"a": "\xc7\xd1"}', "latin1"), 7],
+    [Buffer.from("ab\xe2\x82", "latin1"), 2],
+    [Buffer.from("\xef\xbb\xbfab\xff", "latin1"), 5],
+    [Buffer.from('\xff\xfe{\0"', "latin1"), 4],
+    [Buffer.from("\xff\xfe{\0\x00\xd8", "latin1"), 4],
+    [Buffer.from("\xff\xfe{\0\x00\xd8a\0b\0", "latin1"), 4],
+    [Buffer.from("\xfe\xff\0{\xd8\0\0a", "latin1"), 4],
+    [Buffer.concat([Buffer.alloc(100_000, "a"), Buffer.from([0x80])]), 100_000],
+  ])
+    assert.deepEqual(decodeUserText(bytes), { badByte });
+  assert.equal(decodeUserText(new Uint8Array()), "");
+});
+
+test("alpha2-node diagnose takes a limit for every document, and facts and fonts for a spec", async () => {
+  const host = await reportingHost("alpha2-node-diagnose-flags-");
+  const file = join(host.directory, "doc.json");
+  const facts = join(host.directory, "facts.json");
+  await writeFile(file, "{}");
+  await writeFile(facts, '\ufeff{"a.mp4": {"duration": 1}}');
+  const limited = await run(
+    ["diagnose", file, "--json", "--limit", "1"],
+    host.directory,
+  );
+  assert.equal(limited.code, 0, limited.stderr);
+  const spec = ["--facts", facts, "--font", "a.ttf", "--font", "b.ttf"];
+  const args = ["diagnose", file, "--kind"];
+  await run([...args, "spec", ...spec], host.directory);
+  const sent = await host.requests();
+  assert.equal(sent[0].options.limit, 1);
+  assert.deepEqual(sent[1].options.facts, { "a.mp4": { duration: 1 } });
+  assert.deepEqual(
+    sent[1].fonts,
+    ["a.ttf", "b.ttf"].map((font) => join(host.directory, font)),
+  );
+  for (const refused of [
+    ["project", ...spec],
+    ["template", "--facts", facts],
+    ["plugin_manifest", "--font", "a.ttf"],
+    ["project", "--limit", "x"],
+    ["spec", "--facts", join(host.directory, "none.json")],
+    ["spec", "--limit", "-1"],
+  ])
+    assert.equal(
+      (await run([...args, ...refused], host.directory)).code,
+      2,
+      refused.join(" "),
+    );
+  assert.equal((await host.requests()).length, 2);
 });
 
 test("a document's kind is taken from its keys, also when it is not JSON", () => {

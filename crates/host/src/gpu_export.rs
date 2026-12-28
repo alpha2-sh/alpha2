@@ -20,7 +20,7 @@ use crate::gpu_output::GpuOutputRefusal;
 use crate::host::{Host, cancelled_export, effective_range_json, normalize_export_audio};
 use crate::metrics::{
     ExportMetrics, VideoPipeline, export_metrics_json, frames_per_second, gpu_encode_frame_bound,
-    gpu_encode_pipeline_limits,
+    gpu_encode_least_bytes, gpu_encode_pipeline_limits,
 };
 use crate::protocol::{HostError, LoudnessRequest};
 use crate::trace::{AudioBlockTrace, ExportTrace, VideoFrameTrace};
@@ -182,6 +182,9 @@ impl Host {
         pinned: Option<&str>,
     ) -> Result<(HardwareEncodeDevice, HardwareEncodeCapability), GpuOutputRefusal> {
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Output, "encoder probe");
+        if self.input_policy == crate::config::VideoInputPolicy::CpuReadback && pinned.is_none() {
+            return Err(GpuOutputRefusal::unavailable("inputPolicy is cpu-readback"));
+        }
         // macOS has one encoder, whose codec is checked below.
         let asked = cfg!(any(target_os = "windows", target_os = "linux")).then_some(codec);
         let device = self.hardware_encode_device();
@@ -262,7 +265,7 @@ impl Host {
 
     /// On Linux also whatever keeps `FFmpeg` from opening a video session on the shared device.
     #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_self))]
-    fn gpu_encode_gate(&self) -> Result<(), String> {
+    pub(crate) fn gpu_encode_gate(&self) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         let hazard = self
             .shared_vulkan
@@ -271,6 +274,37 @@ impl Host {
         #[cfg(not(target_os = "linux"))]
         let hazard = None;
         crate::config::configured_gpu_encode(hazard)
+    }
+
+    #[cfg_attr(
+        not(target_os = "windows"),
+        expect(
+            clippy::unused_self,
+            reason = "only Windows keeps answers between runs"
+        )
+    )]
+    pub(crate) fn encode_session_refused(&self, codec: alpha2_native::NativeVideoCodec) {
+        #[cfg(target_os = "windows")]
+        if let Some(shared) = &self.shared_d3d12 {
+            crate::d3d12va_probe::session_refused(shared, codec);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = codec;
+    }
+
+    fn only_the_gpu_path_encodes(
+        &self,
+        capability: &HardwareEncodeCapability,
+        pinned: Option<&str>,
+    ) -> bool {
+        self.input_policy == crate::config::VideoInputPolicy::GpuRequired
+            || pinned.is_some() && capability.gpu_input_only
+            || !alpha2_native::first_video_encoder(
+                capability.codec,
+                pinned,
+                alpha2_native::EncoderProof::TestEncode,
+            )
+            .is_ok_and(|encoder| encoder.hardware_accelerated)
     }
 
     /// Renders into the backend's NV12 plane textures, hands them to an encoder surface, and muxes
@@ -295,6 +329,7 @@ impl Host {
         output: &alpha2_native::OutputTarget,
         (started, encoder_probe): (Instant, std::time::Duration),
         (device, capability): (&HardwareEncodeDevice, &HardwareEncodeCapability),
+        requested_video_encoder: Option<&str>,
         transcode: &Result<TranscodePlan, String>,
         pipeline_failure: &PipelineFailure,
         progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
@@ -317,16 +352,21 @@ impl Host {
         let total_frames = exporter.progress().total;
         // The whole in-flight budget buys the plane ring and encoder surfaces. A budget too small
         // refuses before the output exists.
-        let pipeline_limits = gpu_encode_pipeline_limits(
-            capability,
-            size,
-            self.memory.in_flight_budget(),
-            configured_encode_channel_depth(),
-        )
-        .map_err(GpuEncodeOutcome::Unavailable)?;
+        let budget = self.memory.in_flight_budget().raised_on_gpu(
+            gpu_encode_least_bytes(capability, size),
+            self.gpu_renderer().gpu_memory_budget(),
+            || self.only_the_gpu_path_encodes(capability, requested_video_encoder),
+        );
+        let pipeline_limits =
+            gpu_encode_pipeline_limits(capability, size, budget, configured_encode_channel_depth())
+                .map_err(GpuEncodeOutcome::Unavailable)?;
 
         let open_started = Instant::now();
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Output, "encoder open");
+        #[cfg(target_os = "windows")]
+        if let Some(shared) = &self.shared_d3d12 {
+            crate::d3d12va_probe::session_opens(shared, capability.codec);
+        }
         let (session, mut input) = device
             .open(&HardwareEncodeRequest {
                 width: size.width,
@@ -344,6 +384,11 @@ impl Host {
                     bit_rate: audio_rate.bitrate,
                 }),
             })
+            .inspect_err(|error| {
+                if !matches!(error, HardwareEncodeOpenError::Busy(_)) {
+                    self.encode_session_refused(capability.codec);
+                }
+            })
             .map_err(|error| match error {
                 HardwareEncodeOpenError::Refused(reason) => GpuEncodeOutcome::Unavailable(reason),
                 HardwareEncodeOpenError::Busy(reason) => GpuEncodeOutcome::Busy(reason),
@@ -352,6 +397,15 @@ impl Host {
                 }
             })?;
         let encoder_open = open_started.elapsed();
+        #[cfg(target_os = "windows")]
+        let progress = &mut |reported: crate::protocol::Progress| {
+            if let Some(shared) = &self.shared_d3d12
+                && reported.completed > 0
+            {
+                crate::d3d12va_probe::session_encoded(shared, capability.codec);
+            }
+            progress(reported)
+        };
         #[cfg(target_os = "linux")]
         if let Some(shared) = &self.shared_vulkan {
             self.note_vulkan_encoded(crate::smaller_export::LargestEncoded {

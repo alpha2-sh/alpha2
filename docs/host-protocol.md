@@ -258,7 +258,7 @@ Typed as `NativeExportResult` (or `NativeAudioExportResult` when `includeVideo: 
 | `effectiveRange` | Actual timeline range widened to the `frameRate` grid (audio-only exports match the video grid and write silence if nothing sounds). |
 | `videoPipeline` | `readback`, `gpu-resident`, or `packet-copy` (`null` for audio-only). |
 | `videoEncoderFallbacks` | Encoders attempted before selection: `[{ "encoder", "hardwareAccelerated", "kind", "reason", "detail" }]`, where `kind` is `absent`, `busy`, `unsuitable`, or `unknown`. |
-| `gpuOutputPathFallback` | Present when GPU-resident encoding fell back mid-export to readback; names encoder, frame, and reason. |
+| `gpuOutputPathFallback` | Present when the GPU encoder refused a frame or the final flush on a working device (Linux, macOS and Windows) and the export started over on readback, which adds the time already spent; names encoder, last frame sent, and reason. |
 | `audioEncoder` | Audio encoder used (`null` for PCM). |
 | `stems` | Per-stem results in request order: `[{ "node", "tap", "output", "container", "audioCodec", "audioEncoder", "audioRateControl", "publish" }]`. |
 | `unmatchedFontFamilies` | Sorted font families named by project text that matched no supplied font (matching checks all font name table entries after NFC + lowercase; unmatched text uses fallback order). Also present on `still`. |
@@ -305,6 +305,7 @@ The `performance` object splits `renderMs` and reports pipeline timings and reso
 ### Memory budgets and admission
 
 - `inFlightBytes` covers GPU-packed readbacks and queued encoder frames. Explicit values (request or `ALPHA2_EXPORT_IN_FLIGHT_BYTES`) below 1 readback + 2 packed frames fail with `RESOURCE_LIMIT` before opening outputs; defaults raise to that minimum.
+- On the GPU-resident path, `inFlightBytes` covers the renderer's plane ring and the least encoder surfaces (about 500 MB for 8-bit 4:2:0 at 7680x4320). Defaults raise to that minimum when the readback path has no hardware encoder for the export, `inputPolicy` is `gpu-required`, or the pinned encoder takes GPU frames only, and never above `capabilities.gpu.memory.budgetBytes`. Otherwise a smaller budget falls back to the readback path, or fails with `GPU_OUTPUT_UNAVAILABLE` when nothing else may serve the export.
 - A decoded frame set larger than unscaled `decodeQueueBytes` waits for the queue to drain and runs alone (`decodeQueueOversizedSets`).
 - `decoderSessionBytes` caps concurrent video decoder sessions (scaling decoder threads down to 1 or rotating sessions; never fails an export itself; see [`native.md`](native.md#decoder-sessions)).
 - `providerSourceBytes` covers open extension sources. The animated images and image sequences an export shows at the same time each keep an equal share of it in decoded frames, at most 256 MiB; a share too small for a frame decodes more often, with the same output.
@@ -513,7 +514,7 @@ Send a `cancel` request naming the target `requestId` in `target`:
 
 Answered immediately upon receipt (without waiting for running requests) with `{"protocolVersion":2,"requestId":"1:cancel","ok":true,"result":{"target":"1","state":"running"},"hostState":"ready"}`:
 
-- `running`: stops the active export, still, extraction, processor run, or remote-media `conform`, deletes partial files, and answers `CANCELLED` while keeping the host running. Local-only `conform` and `capabilities` finish normally.
+- `running`: stops the active export, still, extraction, processor run, or remote-media `conform`, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. Local-only `conform` and `capabilities` finish normally.
 - `pending`: records the cancel (retaining the latest 1,024 entries); if a matching request arrives or starts later, it is answered `CANCELLED` without running.
 
 Additional control and signal rules:
@@ -572,12 +573,13 @@ Additional control and signal rules:
 | `MEDIA_RANGE_UNSUPPORTED` | Media server did not honor single-part `206` byte ranges with numeric total and strong `ETag`/`Last-Modified`. |
 | `MEDIA_REJECTED` | Media server returned `401`, `403` (e.g., expired signed URL), or another `4xx`. |
 | `MEDIA_CHANGED` | Remote source changed mid-request (`412`/`404`/`410`/`416`/`200` or changed length/validator). |
+| `MEDIA_DAMAGED` | A source is damaged and the decode policy does not skip the damage: any damage under `strict`, or more than `tolerant` recovers from. Another attempt fails the same way. |
 | `HOST_RETIRING` | Host is `draining` and did not start the request, or stopped it before it published any output; resend to another host. |
 | `HOST_STALLED` | Host retired because a request thread stalled past three stall limits (`threads-abandoned`), and stopped this request. |
 | `INTERNAL` | Host or engine defect; a request panic drains the host with `defect`. |
 | `ALPHA2_ERROR` | Uncategorized failure. |
 
-- Core engine codes (`INVALID_INPUT`, `MISSING_INPUT`, `INCOMPLETE_COMPOSITION`, `EFFECT_ERROR`, `ENCODE_ERROR`, `GPU_DEVICE_LOST`, `GPU_DEVICE_HUNG`, `GPU_TIMEOUT`, `INTERNAL`, `ALPHA2_ERROR`) are shared with the browser engine.
+- Core engine codes (`INVALID_INPUT`, `MISSING_INPUT`, `INCOMPLETE_COMPOSITION`, `EFFECT_ERROR`, `ENCODE_ERROR`, `MEDIA_DAMAGED`, `GPU_DEVICE_LOST`, `GPU_DEVICE_HUNG`, `GPU_TIMEOUT`, `INTERNAL`, `ALPHA2_ERROR`) are shared with the browser engine.
 - Failed `export` responses also carry `error.failure` (`ExportFailure` in `alpha2/export-failure`, consumed by `alpha2/export-retry`): failure class `code` (`OUT_OF_MEMORY`, `DEVICE_LOST`, `INVALID_INPUT`, `CANCELLED`, `RESOURCE_BUSY`, `DEFECT`, etc.), `phase`, `stage`, `frameIndex`, `hostCode`, and `diagnostics` for the first failure. `RESOURCE_BUSY` (`ENCODER_BUSY`, `MEDIA_BUSY`) includes `retryAfterMs`; `DEFECT` (`INTERNAL`) retries once immediately on a fresh host.
 
 ## Security

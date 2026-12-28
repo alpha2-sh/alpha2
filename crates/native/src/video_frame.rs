@@ -954,7 +954,9 @@ impl NativeExportDecoder {
                 }
                 Ok(value)
             }
-            Err(DecodeError::Adapter(message)) if self.hardware_frames == 0 => {
+            Err(DecodeError::Adapter(message) | DecodeError::Damaged(message))
+                if self.hardware_frames == 0 =>
+            {
                 self.hardware_failure = Some(HardwareDecodeFallback::DecoderOpenFailed);
                 Err(DecodeError::Unsupported(format!(
                     "the hardware decoder failed before its first frame: {message}"

@@ -106,6 +106,7 @@ impl ContainerReader for Pcm {
             data: Bytes::from(data),
             discard,
             hidden,
+            description: 0,
         }))
     }
 }
@@ -114,7 +115,7 @@ fn open(packets: &[(i64, usize, (u32, u32))], rate: u32) -> AudioStream {
     AudioStream::open(
         pcm(packets),
         0,
-        &WithPcm(PcmOnly),
+        Arc::new(WithPcm(PcmOnly)),
         rate,
         DecodePolicy::Strict,
     )
@@ -176,7 +177,7 @@ fn open_hidden(packets: &[(i64, usize, (u32, u32))], hidden: &[usize]) -> AudioS
     AudioStream::open(
         pcm_with(packets, 0, hidden),
         0,
-        &WithPcm(PcmOnly),
+        Arc::new(WithPcm(PcmOnly)),
         48_000,
         DecodePolicy::Strict,
     )
@@ -364,7 +365,7 @@ fn a_seek_whose_pre_roll_starts_within_the_priming_drops_only_samples_before_zer
         AudioStream::open(
             pcm_primed(&primed, 2_048),
             0,
-            &WithPcm(PcmOnly),
+            Arc::new(WithPcm(PcmOnly)),
             48_000,
             DecodePolicy::Strict,
         )
@@ -456,7 +457,7 @@ fn a_timestamp_beyond_the_audio_range_is_corruption() {
                 (1_024, 1_024, (0, 0)),
             ]),
             0,
-            &WithPcm(PcmOnly),
+            Arc::new(WithPcm(PcmOnly)),
             48_000,
             DecodePolicy::Tolerant,
         )
@@ -473,7 +474,7 @@ fn matroska_audio_timestamps_no_sample_index_holds_are_corruption() {
     for name in ["audio-pts-ahead.mkv", "audio-pts-behind.mkv"] {
         let mut strict = AudioStream::open_file(
             &corpus.join(name),
-            &WithPcm(PcmOnly),
+            Arc::new(WithPcm(PcmOnly)),
             44_100,
             None,
             DecodePolicy::Strict,
@@ -494,7 +495,7 @@ fn matroska_audio_timestamps_no_sample_index_holds_are_corruption() {
     // Tolerant decoding drops the ten blocks 3e17 ms before zero and plays the twenty from zero.
     let mut tolerant = AudioStream::open_file(
         &corpus.join("audio-pts-behind.mkv"),
-        &WithPcm(PcmOnly),
+        Arc::new(WithPcm(PcmOnly)),
         44_100,
         None,
         DecodePolicy::Tolerant,
@@ -628,6 +629,7 @@ impl ContainerReader for MonoCoreAac {
             data: Bytes::from_static(&[0x21, 0x10]),
             discard: (0, 0),
             hidden: false,
+            description: 0,
         }))
     }
 }
@@ -710,7 +712,7 @@ fn parametric_stereo_from_a_mono_core_track_decodes() {
     let mut stream = AudioStream::open(
         Box::new(reader),
         0,
-        &ParametricStereo,
+        Arc::new(ParametricStereo),
         48_000,
         DecodePolicy::Strict,
     )
@@ -827,7 +829,7 @@ fn decode_trial(
     let mut stream = AudioStream::open(
         Box::new(aac_track(config, channels)),
         0,
-        &decoder,
+        Arc::new(decoder),
         48_000,
         DecodePolicy::Strict,
     )
@@ -912,5 +914,245 @@ fn a_stereo_track_decoded_to_six_planes_is_still_refused() {
             .as_ref()
             .is_err_and(|error| error.contains("the decoder gave 6 channels of a 2-channel track")),
         "{outcome:?}"
+    );
+}
+
+const PART: i64 = 9_600;
+
+struct Joined {
+    parts: Vec<(TrackInfo, f32)>,
+    unread: Option<usize>,
+    next: i64,
+}
+
+impl Joined {
+    fn new(parts: &[(u32, u32, f32)]) -> Self {
+        let track = pcm(&[]).tracks()[0].clone();
+        let parts = parts
+            .iter()
+            .map(|&(sample_rate, channels, level)| {
+                let audio = AudioTrack {
+                    sample_rate,
+                    channels,
+                    ..track.audio.clone().expect("audio")
+                };
+                let track = TrackInfo {
+                    audio: Some(audio),
+                    ..track.clone()
+                };
+                (track, level)
+            })
+            .collect();
+        Self {
+            parts,
+            unread: None,
+            next: 0,
+        }
+    }
+
+    fn open(self) -> AudioStream {
+        AudioStream::open(
+            Box::new(self),
+            0,
+            Arc::new(WithPcm(PcmOnly)),
+            48_000,
+            DecodePolicy::Strict,
+        )
+        .expect("open")
+    }
+}
+
+impl ContainerReader for Joined {
+    fn tracks(&self) -> &[TrackInfo] {
+        std::slice::from_ref(&self.parts[0].0)
+    }
+
+    fn description(&self, _track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+        let index = usize::try_from(index).expect("small");
+        if self.unread == Some(index) {
+            return Err(DemuxError::Invalid("a broken description".into()));
+        }
+        Ok(self.parts[index].0.clone())
+    }
+
+    fn seek(&mut self, _track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
+        self.next = pts.max(0) / 960 * 960;
+        Ok(Some(self.next))
+    }
+
+    fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
+        let pts = self.next;
+        let part = usize::try_from(pts / PART).expect("small");
+        let Some((info, level)) = self.parts.get(part) else {
+            return Ok(None);
+        };
+        self.next += 960;
+        let audio = info.audio.as_ref().expect("audio");
+        let samples = 960 * i64::from(audio.sample_rate) / 48_000 * i64::from(audio.channels);
+        #[allow(clippy::cast_possible_truncation)]
+        let value = (level * 32_768.0) as i16;
+        Ok(Some(Packet {
+            track,
+            pts,
+            dts: pts,
+            duration: 960,
+            keyframe: true,
+            data: (0..samples).flat_map(|_| value.to_le_bytes()).collect(),
+            discard: (0, 0),
+            hidden: false,
+            description: u32::try_from(part).expect("small"),
+        }))
+    }
+}
+
+fn levels(samples: &[f32]) -> Vec<f32> {
+    samples
+        .chunks(9_600)
+        .map(|part| part[part.len() / 2])
+        .collect()
+}
+
+#[test]
+fn a_join_of_another_rate_keeps_the_clock() {
+    let parts = [(48_000, 2, 0.5), (24_000, 1, 0.25), (44_100, 2, 0.125)];
+    let mut stream = Joined::new(&parts).open();
+    let (start, samples) = linear(&mut stream);
+    assert_eq!((start, samples.len()), (0, 28_800));
+    let mono = 0.25 * std::f32::consts::FRAC_1_SQRT_2;
+    for (level, expected) in levels(&samples).into_iter().zip([0.5, mono, 0.125]) {
+        assert!(
+            (level - expected).abs() < 1e-3,
+            "{level} against {expected}"
+        );
+    }
+    assert_eq!(stream.recovery().diagnostics.audio_gaps, []);
+    assert_eq!(stream.recovery().diagnostics.audio_overlaps, []);
+
+    let cancel = CancelToken::default();
+    for sample in [14_400_i64, 24_000, 9_700, 2_400] {
+        let time = MediaTime::from_ticks(sample * TICKS_PER_SECOND / 48_000);
+        let block = stream.seek(time, &cancel).expect("seek");
+        assert_eq!(block.start_sample, sample);
+        let from = usize::try_from(sample).expect("small");
+        for (channel, plane) in block.channels.iter().enumerate() {
+            for (at, (given, expected)) in plane.iter().zip(&samples[from..]).enumerate() {
+                assert!(
+                    (given - expected).abs() < 1e-4,
+                    "channel {channel}, {at} samples after {sample}: {given} against {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_part_that_cannot_be_read_fails_after_the_samples_before_it() {
+    for joined in [
+        Joined {
+            unread: Some(1),
+            ..Joined::new(&[(48_000, 2, 0.5), (48_000, 1, 0.5)])
+        },
+        Joined::new(&[(48_000, 2, 0.5), (48_000, 0, 0.5)]),
+    ] {
+        let mut stream = joined.open();
+        let cancel = CancelToken::default();
+        let mut frames = 0;
+        let first = loop {
+            match stream.next_block(&cancel) {
+                Ok(Some(block)) => frames += block.frames(),
+                Ok(None) => panic!("the end hides the failure"),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(frames, 9_600);
+        assert_eq!(
+            stream.next_block(&cancel).expect_err("again").to_string(),
+            first.to_string()
+        );
+        let back = stream.seek(MediaTime::ZERO, &cancel).expect("seek back");
+        assert_eq!(back.start_sample, 0);
+    }
+}
+
+#[test]
+fn descriptions_that_say_the_same_share_a_session() {
+    struct Counted(std::sync::atomic::AtomicUsize);
+    impl AudioBackends for Counted {
+        fn open(&self, track: &TrackInfo) -> Result<Box<dyn AudioDecodeBackend>, BackendError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            WithPcm(PcmOnly).open(track)
+        }
+    }
+    for (channels, sessions) in [(2, 1), (1, 2)] {
+        let backends = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));
+        let mut stream = AudioStream::open(
+            Box::new(Joined::new(&[(48_000, 2, 0.5), (48_000, channels, 0.5)])),
+            0,
+            backends.clone(),
+            48_000,
+            DecodePolicy::Strict,
+        )
+        .expect("open");
+        assert_eq!(linear(&mut stream).1.len(), 19_200);
+        assert_eq!(
+            backends.0.load(std::sync::atomic::Ordering::Relaxed),
+            sessions
+        );
+    }
+}
+
+struct CutOff(Box<dyn ContainerReader>);
+
+impl ContainerReader for CutOff {
+    fn tracks(&self) -> &[TrackInfo] {
+        self.0.tracks()
+    }
+
+    fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
+        self.0.seek(track, pts)
+    }
+
+    fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
+        self.0
+            .next_packet(track)?
+            .map(Some)
+            .ok_or(DemuxError::Truncated {
+                track: track.0,
+                at: Some(2_000),
+            })
+    }
+}
+
+#[test]
+fn a_cut_off_file_fails_a_strict_decode_and_ends_a_tolerant_one() {
+    let open = |policy| {
+        AudioStream::open(
+            Box::new(CutOff(pcm(&[(0, 1_000, (0, 0)), (1_000, 1_000, (0, 0))]))),
+            0,
+            Arc::new(WithPcm(PcmOnly)),
+            48_000,
+            policy,
+        )
+        .expect("open")
+    };
+    let cancel = CancelToken::default();
+    let mut strict = open(DecodePolicy::Strict);
+    let error = loop {
+        match strict.next_block(&cancel) {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("ended as if it were whole"),
+            Err(error) => break error.to_string(),
+        }
+    };
+    assert!(error.contains("end of file"), "{error}");
+
+    let mut tolerant = open(DecodePolicy::Tolerant);
+    let (start, samples) = linear(&mut tolerant);
+    assert_eq!((start, samples.len()), (0, 2_000));
+    let recorded = &tolerant.recovery.diagnostics.corrupt_packets;
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        (recorded[0].stage, recorded[0].pts),
+        ("end of file", Some(2_000))
     );
 }

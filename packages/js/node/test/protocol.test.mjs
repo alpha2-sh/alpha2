@@ -1818,6 +1818,17 @@ serve((request) => respond(request, { ok: true, result: { status: "ready", capab
   assert.deepEqual(await flagsOf({ origins: "none", root: "none" }), [
     ["--plugin-origins", "none", "--plugin-root", "none"],
   ]);
+  assert.deepEqual(await flagsOf({ origins: "manifest" }), [
+    ["--plugin-origins", "manifest"],
+  ]);
+  assert.throws(
+    () =>
+      new Alpha2NodeClient({
+        hostPath: process.execPath,
+        remoteMedia: { origins: "manifest" },
+      }),
+    { code: "INVALID_INPUT" },
+  );
   assert.deepEqual(
     await flagsOf({ isolation: "in-process", resourceRoot: "models" }),
     [
@@ -2610,6 +2621,45 @@ test("a request that cannot be written as JSON is refused before a host starts",
   assert.match(outcome.cause, /BigInt/);
   assert.equal(outcome.hostStarted, false);
   assert.equal(outcome.hostAlive, false);
+});
+
+test("a project's text goes into a message without a project of its own", () => {
+  const message = createRequest("still", "r-1", { stills: [] });
+  const project = { name: "\u00e9\u4e2d\ud83d\ude00", sources: [] };
+  const { data, headerBytes } = encodeMessage(message, JSON.stringify(project));
+  assert.equal(headerBytes, data.length - 8);
+  assert.deepEqual(JSON.parse(data.subarray(8).toString("utf8")), {
+    ...message,
+    project,
+  });
+  assert.throws(() => encodeMessage({ ...message, project }, "{}"), TypeError);
+  assert.throws(() => encodeMessage({}, "{}"), TypeError);
+});
+
+test("a project that cannot be written as JSON is refused as INVALID_INPUT before a host starts", async () => {
+  const root = await scratch("alpha2-node-project-bigint-");
+  const starts = join(root, "starts");
+  const client = new Alpha2NodeClient({
+    hostPath: await fakeHost(root, STARTED_HOST(starts)),
+  });
+  const bigint = exportRequest("out.mp4").project;
+  bigint.settings.width = 16n;
+  const cycle = exportRequest("out.mp4").project;
+  cycle.settings.self = cycle;
+  for (const project of [bigint, cycle])
+    for (const call of [
+      () => client.exportProject(exportRequest("out.mp4", { project })),
+      () => client.still({ project, assets: {}, time: 0 }),
+      () => client.conform({ project, assets: {} }),
+    ])
+      await assert.rejects(call(), (error) => {
+        assert.ok(error instanceof Alpha2ProjectValidationError);
+        assert.equal(error.code, "INVALID_INPUT");
+        assert.equal(error.problems.length, 1);
+        assert.match(error.problems[0], /^project cannot be written as JSON: /);
+        return true;
+      });
+  assert.deepEqual(await startsIn(starts), []);
 });
 
 test("an async onProgress that rejects fails the export as PROGRESS_CALLBACK_FAILED", async () => {
@@ -4878,4 +4928,38 @@ test("an audio-only export needs no effect asset paths", async () => {
       error.code === "MISSING_INPUT" &&
       error.message === "missing effect asset path for resource look",
   );
+});
+
+test("a request writes its project once, as a whole message would", async () => {
+  const root = await scratch("alpha2-node-project-once-");
+  const log = join(root, "log.jsonl");
+  const client = new Alpha2NodeClient({
+    hostPath: await fakeHost(root, PATHS_HOST(log)),
+  });
+  const { project } = exportRequest("out.mp4");
+  project.name = "\u00e9\u4e2d\ud83d\ude00 \u2028";
+  let writes = 0;
+  const { sources } = project;
+  project.sources = Object.defineProperty([...sources], "toJSON", {
+    value: () => {
+      writes += 1;
+      return sources;
+    },
+  });
+  for (const call of [
+    () => client.exportProject(exportRequest("out.mp4", { project })),
+    () => client.stills({ project, assets: {}, stills: [{ time: 0 }] }),
+    () => client.conform({ project, assets: {} }),
+  ]) {
+    writes = 0;
+    await call();
+    assert.equal(writes, 1);
+  }
+  const sent = (await startsIn(log))
+    .map((line) => JSON.parse(line).request)
+    .filter((request) => request !== undefined);
+  assert.equal(sent.length, 3);
+  for (const request of sent)
+    assert.deepEqual(request.project, { ...project, sources });
+  await client.close();
 });

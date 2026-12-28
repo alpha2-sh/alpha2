@@ -44,7 +44,11 @@ fn request(path: &Path, base_bucket: u32, levels: u32) -> WaveformRequest {
 }
 
 fn pcm_summary(request: &WaveformRequest) -> Result<Waveform, Alpha2Error> {
-    summarize(request, &WithPcm(PcmOnly), &CancelToken::default())
+    summarize(
+        request,
+        std::sync::Arc::new(WithPcm(PcmOnly)),
+        &CancelToken::default(),
+    )
 }
 
 fn within<R: Send + 'static>(seconds: u64, body: impl FnOnce() -> R + Send + 'static) -> R {
@@ -181,7 +185,11 @@ fn a_cancel_settles_the_job() {
     let cancelled = CancelToken::default();
     cancelled.cancel();
     assert!(matches!(
-        summarize(&request(&path, 1_000, 2), &WithPcm(PcmOnly), &cancelled),
+        summarize(
+            &request(&path, 1_000, 2),
+            std::sync::Arc::new(WithPcm(PcmOnly)),
+            &cancelled
+        ),
         Err(Alpha2Error::Aborted)
     ));
 }

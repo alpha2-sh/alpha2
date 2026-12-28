@@ -161,6 +161,9 @@ pub struct VideoTrack {
     /// Part 2 1 when B-VOPs may follow. VP8, VP9, AV1 and `ProRes` are 0: each packet yields at
     /// most one shown picture, in packet order.
     pub reorder_depth: Option<usize>,
+    /// Bytes of the track's largest packet, over every sample description, when the container's
+    /// index states them.
+    pub largest_packet: Option<u32>,
 }
 
 /// An audio track's sound facts.
@@ -234,6 +237,9 @@ pub struct Packet {
     pub discard: (u32, u32),
     /// Decoded for the frames that refer to it, not shown (outside every edit).
     pub hidden: bool,
+    /// The sample description it was coded with, for [`ContainerReader::description`]. Always 0
+    /// outside MP4 and MOV.
+    pub description: u32,
 }
 
 /// A demuxer: the tracks of one file and their packets.
@@ -261,6 +267,27 @@ pub trait ContainerReader: Send {
         default_track(self.tracks(), TrackKind::Audio)
     }
 
+    /// `track` as its sample description `index` ([`Packet::description`]) codes it; 0 answers what
+    /// [`Self::tracks`] holds. A file joined without encoding describes each part apart.
+    ///
+    /// # Errors
+    /// An unknown track or index, or a description this layer cannot read.
+    fn description(&self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+        let info = self
+            .tracks()
+            .iter()
+            .find(|info| info.id == track)
+            .ok_or(DemuxError::NoSuchTrack(track.0))?;
+        if index == 0 {
+            Ok(info.clone())
+        } else {
+            Err(DemuxError::Invalid(format!(
+                "track {} has no sample description {index}",
+                track.0
+            )))
+        }
+    }
+
     /// Positions `track` so its next packet is the latest keyframe whose presentation time is at
     /// or before `pts`, or its first packet when none is. Returns that keyframe's `pts`; `None`
     /// for a track without packets.
@@ -272,7 +299,8 @@ pub trait ContainerReader: Send {
     /// The next packet of `track` in decode order; `None` at its end.
     ///
     /// # Errors
-    /// An unknown track, damaged data, or a read failure.
+    /// An unknown track, damaged data, or a read failure. [`DemuxError::Truncated`] where the file
+    /// ends before the track's samples do; every further call answers the same until a seek.
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError>;
 
     /// Where the last shown packet of `track` ends, in its timescale: the latest presentation time
@@ -307,12 +335,14 @@ fn walked_end<R: ContainerReader + ?Sized>(
         .cloned()
         .ok_or(DemuxError::NoSuchTrack(track.0))?;
     let mut latest = None;
-    while let Some(packet) = reader.next_packet(track)? {
-        if !packet.hidden {
-            latest = latest.max(Some(packet_end(&info, &packet)));
+    loop {
+        match reader.next_packet(track) {
+            Ok(Some(packet)) if packet.hidden => {}
+            Ok(Some(packet)) => latest = latest.max(Some(packet_end(&info, &packet))),
+            Ok(None) | Err(DemuxError::Truncated { .. }) => return Ok(latest),
+            Err(error) => return Err(error),
         }
     }
-    Ok(latest)
 }
 
 fn packet_end(track: &TrackInfo, packet: &Packet) -> i64 {

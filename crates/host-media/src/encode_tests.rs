@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use alpha2_container::MuxError;
-use alpha2_media::BitrateMode;
+use alpha2_media::{AudioBlock, AudioBlockSink, BitrateMode};
 
 use super::*;
 
@@ -328,16 +328,25 @@ fn planes() -> Vec<PlaneBuffer> {
         .collect()
 }
 
-fn sink(log: &Log, audio: bool) -> EncodeSink {
-    sink_of(
-        log,
-        Video::default(),
-        audio.then(Audio::default),
-        CancelToken::default(),
-    )
+fn sink(log: &Log) -> EncodeSink {
+    silent(log, Video::default(), CancelToken::default())
 }
 
-fn sink_of(log: &Log, video: Video, audio: Option<Audio>, cancel: CancelToken) -> EncodeSink {
+fn silent(log: &Log, video: Video, cancel: CancelToken) -> EncodeSink {
+    sink_of(log, video, None, cancel).0
+}
+
+fn sink_with(log: &Log, audio: Audio) -> (EncodeSink, SoundLane) {
+    let (sink, sound) = sink_of(log, Video::default(), Some(audio), CancelToken::default());
+    (sink, sound.expect("a sound lane"))
+}
+
+fn sink_of(
+    log: &Log,
+    video: Video,
+    audio: Option<Audio>,
+    cancel: CancelToken,
+) -> (EncodeSink, Option<SoundLane>) {
     let writer = Box::new(Writer {
         log: log.clone(),
         tracks: 0,
@@ -353,6 +362,15 @@ fn sink_of(log: &Log, video: Video, audio: Option<Audio>, cancel: CancelToken) -
     EncodeSink::new(writer, Box::new(video), video_config(), audio, cancel)
 }
 
+fn silence(start_sample: i64, samples: usize) -> AudioBlock {
+    AudioBlock {
+        start_sample,
+        sample_rate: 48_000,
+        speakers: SpeakerLayout::STEREO,
+        channels: vec![vec![0.0; samples]; 2],
+    }
+}
+
 fn write_frames(sink: &mut EncodeSink, count: u64) {
     for index in 0..count {
         sink.write_frame(index, &planes()).expect("frame");
@@ -362,7 +380,7 @@ fn write_frames(sink: &mut EncodeSink, count: u64) {
 #[test]
 fn settling_writes_every_frame_the_video_encoder_holds() {
     let log = Log::default();
-    let mut sink = sink(&log, false);
+    let mut sink = sink(&log);
     write_frames(&mut sink, 1);
     assert!(log.events().is_empty(), "the encoder holds the frame");
     sink.settle().expect("settled");
@@ -378,7 +396,7 @@ fn settling_writes_every_frame_the_video_encoder_holds() {
 #[test]
 fn video_waits_for_its_configuration_and_is_timed_by_frame_index() {
     let log = Log::default();
-    let mut sink = sink(&log, false);
+    let mut sink = sink(&log);
     write_frames(&mut sink, 1);
     assert!(log.events().is_empty(), "no track before the configuration");
     for index in 1..5 {
@@ -410,21 +428,15 @@ fn video_waits_for_its_configuration_and_is_timed_by_frame_index() {
 #[test]
 fn audio_is_cut_into_encoder_frames_and_shifted_back_by_its_priming() {
     let log = Log::default();
-    let mut sink = sink(&log, true);
+    let (mut sink, mut sound) = sink_with(&log, Audio::default());
     let cancel = CancelToken::default();
     write_frames(&mut sink, 3);
     for start in [0_i64, 1_500] {
-        sink.write_audio(
-            &AudioBlock {
-                start_sample: start,
-                sample_rate: 48_000,
-                speakers: SpeakerLayout::STEREO,
-                channels: vec![vec![0.25; 1_500]; 2],
-            },
-            &cancel,
-        )
-        .expect("audio");
+        sound
+            .write_audio(&silence(start, 1_500), &cancel)
+            .expect("audio");
     }
+    sound.finish_audio(&cancel).expect("the end of the sound");
     sink.finish().expect("finish");
     let events = log.events();
     assert_eq!(
@@ -458,19 +470,15 @@ fn audio_is_cut_into_encoder_frames_and_shifted_back_by_its_priming() {
 #[test]
 fn a_cancelled_export_stops_at_the_audio() {
     let log = Log::default();
-    let mut sink = sink(&log, true);
+    let (sink, mut sound) = sink_with(&log, Audio::default());
     let cancel = CancelToken::default();
     cancel.cancel();
-    let block = AudioBlock {
-        start_sample: 0,
-        sample_rate: 48_000,
-        speakers: SpeakerLayout::STEREO,
-        channels: vec![vec![0.0; 16]; 2],
-    };
     assert!(matches!(
-        sink.write_audio(&block, &cancel),
+        sound.write_audio(&silence(0, 16), &cancel),
         Err(EncodeError::Cancelled)
     ));
+    drop(sound);
+    assert!(sink.finish().is_err());
 }
 
 #[test]
@@ -501,7 +509,7 @@ fn feed_thirty_seconds(
         private,
         ..Audio::default()
     };
-    let mut sink = EncodeSink::new(
+    let (mut sink, sound) = EncodeSink::new(
         writer,
         Box::new(Video::default()),
         VideoEncodeConfig {
@@ -512,26 +520,21 @@ fn feed_thirty_seconds(
         CancelToken::default(),
     );
     let cancel = CancelToken::default();
-    let write_audio = |sink: &mut EncodeSink| {
+    let mut sound = sound.expect("a sound lane");
+    let mut write_audio = || {
         for block in 0..(30 * 48_000 / 4_800) {
-            sink.write_audio(
-                &AudioBlock {
-                    start_sample: block * 4_800,
-                    sample_rate: 48_000,
-                    speakers: SpeakerLayout::STEREO,
-                    channels: vec![vec![0.0; 4_800]; 2],
-                },
-                &cancel,
-            )
-            .expect("audio");
+            sound
+                .write_audio(&silence(block * 4_800, 4_800), &cancel)
+                .expect("audio");
         }
+        sound.finish_audio(&cancel).expect("the end of the sound");
     };
     if audio_first {
-        write_audio(&mut sink);
+        write_audio();
         write_frames(&mut sink, 900);
     } else {
         write_frames(&mut sink, 900);
-        write_audio(&mut sink);
+        write_audio();
     }
     sink.finish().expect("finish");
 }
@@ -696,7 +699,7 @@ fn busy() -> Video {
 #[test]
 fn a_video_encoder_that_accepts_no_frame_fails_the_frame_after_the_stall_bound() {
     let result = within_ten_seconds(|| {
-        let mut sink = sink_of(&Log::default(), busy(), None, CancelToken::default())
+        let mut sink = silent(&Log::default(), busy(), CancelToken::default())
             .with_stall_limit(std::time::Duration::from_millis(300));
         sink.write_frame(0, &planes())
     });
@@ -711,7 +714,7 @@ fn a_cancel_stops_the_wait_on_a_busy_encoder() {
     let cancel = CancelToken::default();
     cancel.cancel();
     let result = within_ten_seconds(move || {
-        let mut sink = sink_of(&Log::default(), busy(), None, cancel);
+        let mut sink = silent(&Log::default(), busy(), cancel);
         sink.write_frame(0, &planes())
     });
     assert!(matches!(result, Err(EncodeError::Cancelled)), "{result:?}");
@@ -724,7 +727,7 @@ fn a_drain_that_blocks_once_past_the_stall_bound_still_finishes() {
         blocks_once: Some(std::time::Duration::from_millis(500)),
         ..Video::default()
     };
-    let mut sink = sink_of(&log, video, None, CancelToken::default())
+    let mut sink = silent(&log, video, CancelToken::default())
         .with_stall_limit(std::time::Duration::from_millis(300));
     write_frames(&mut sink, 1);
     sink.finish().expect("finish");
@@ -737,16 +740,16 @@ fn finish_names_the_encoder_that_published_no_configuration() {
         no_record: true,
         ..Audio::default()
     };
-    let mut sink = sink_of(
-        &Log::default(),
-        Video::default(),
-        Some(audio),
-        CancelToken::default(),
-    );
+    let (mut sink, mut sound) = sink_with(&Log::default(), audio);
     write_frames(&mut sink, 2);
-    let result = sink.finish();
+    let result = sound.finish_audio(&CancelToken::default());
     assert!(
         matches!(&result, Err(EncodeError::Adapter(message)) if message.contains("the audio encoder published no configuration")),
+        "{result:?}"
+    );
+    let result = silent(&Log::default(), Video::default(), CancelToken::default()).finish();
+    assert!(
+        matches!(&result, Err(EncodeError::Adapter(message)) if message.contains("the video encoder published no configuration")),
         "{result:?}"
     );
 }
@@ -757,7 +760,7 @@ fn a_failing_video_encoder_is_rejected_and_other_failures_are_not() {
         fails_at: Some(3),
         ..Video::default()
     };
-    let mut sink = sink_of(&Log::default(), video, None, CancelToken::default());
+    let mut sink = silent(&Log::default(), video, CancelToken::default());
     write_frames(&mut sink, 3);
     let result = sink.write_frame(3, &planes());
     assert!(
@@ -766,7 +769,7 @@ fn a_failing_video_encoder_is_rejected_and_other_failures_are_not() {
         "{result:?}"
     );
 
-    let mut sink = EncodeSink::new(
+    let (mut sink, _) = EncodeSink::new(
         Box::new(Writer {
             log: Log::default(),
             tracks: 0,
@@ -794,19 +797,8 @@ fn a_failing_video_encoder_is_rejected_and_other_failures_are_not() {
         fails: true,
         ..Audio::default()
     };
-    let mut sink = sink_of(
-        &Log::default(),
-        Video::default(),
-        Some(audio),
-        CancelToken::default(),
-    );
-    let block = AudioBlock {
-        start_sample: 0,
-        sample_rate: 48_000,
-        speakers: SpeakerLayout::STEREO,
-        channels: vec![vec![0.0; 4_800]; 2],
-    };
-    let result = sink.write_audio(&block, &CancelToken::default());
+    let (_, mut sound) = sink_with(&Log::default(), audio);
+    let result = sound.write_audio(&silence(0, 4_800), &CancelToken::default());
     assert!(
         matches!(&result, Err(EncodeError::Adapter(message)) if message.contains("audio session")),
         "{result:?}"
@@ -824,7 +816,7 @@ fn lend_every_third(count: u64, lending: bool) -> (Vec<Event>, usize) {
         busy_left: 2,
         ..Video::default()
     };
-    let mut sink = sink_of(&log, video, None, CancelToken::default());
+    let mut sink = silent(&log, video, CancelToken::default());
     for index in 0..count {
         if lending && index % 3 == 1 {
             let buffer = sink.lend().expect("a lent buffer");
@@ -855,7 +847,7 @@ fn a_lend_from_a_busy_encoder_that_never_frees_a_slot_fails_as_a_stall() {
         busy: true,
         ..Video::default()
     };
-    let mut sink = sink_of(&log, video, None, CancelToken::default())
+    let mut sink = silent(&log, video, CancelToken::default())
         .with_stall_limit(std::time::Duration::from_millis(50));
     let error = sink.lend().expect_err("stalled");
     assert!(error.to_string().contains("accepted no frame"), "{error}");
@@ -884,13 +876,123 @@ fn a_lent_buffer_dropped_unsubmitted_gives_its_slot_back() {
 #[test]
 fn a_sink_lends_only_when_its_encoder_does() {
     let log = Log::default();
-    let mut plain = sink(&log, false);
+    let mut plain = sink(&log);
     assert!(VideoSink::lender(&mut plain).is_none());
     assert!(plain.lend().is_err());
     let video = Video {
         lends: true,
         ..Video::default()
     };
-    let mut lending = sink_of(&log, video, None, CancelToken::default());
+    let mut lending = silent(&log, video, CancelToken::default());
     assert!(VideoSink::lender(&mut lending).is_some());
+}
+
+fn side_by_side(delays: [Duration; 2], limits: Option<usize>) -> Vec<Event> {
+    let log = Log::default();
+    let (mut sink, mut sound) = sink_with(&log, Audio::default());
+    if let Some(bytes) = limits {
+        sink = sink.with_most_picture_bytes(bytes);
+        sound = sound.with_most_waiting(bytes);
+    }
+    let [pictures, blocks] = delays;
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let cancel = CancelToken::default();
+            for block in 0..30 {
+                std::thread::sleep(blocks);
+                sound
+                    .write_audio(&silence(block * 4_800, 4_800), &cancel)
+                    .expect("audio");
+            }
+            sound.finish_audio(&cancel).expect("the end of the sound");
+        });
+        for index in 0..90 {
+            std::thread::sleep(pictures);
+            while !sink.takes_picture() {
+                sink.wait_for_sound(Duration::from_millis(10))
+                    .expect("sound");
+            }
+            sink.write_frame(index, &planes()).expect("frame");
+        }
+        sink.finish().expect("finish");
+    });
+    log.events()
+}
+
+#[test]
+fn the_file_does_not_depend_on_which_side_is_slow() {
+    let (none, slow) = (Duration::ZERO, Duration::from_millis(1));
+    let even = side_by_side([none, none], None);
+    assert!(even.len() > 230, "{}", even.len());
+    assert_eq!(side_by_side([slow, none], None), even);
+    assert_eq!(side_by_side([none, slow], None), even);
+}
+
+#[test]
+fn limits_of_one_packet_do_not_deadlock() {
+    let limited = within_ten_seconds(|| side_by_side([Duration::ZERO; 2], Some(1)));
+    assert_eq!(limited, side_by_side([Duration::ZERO; 2], None));
+}
+
+#[test]
+fn pictures_wait_at_the_limit_while_no_sound_has_come() {
+    let log = Log::default();
+    let (sink, mut sound) = sink_with(&log, Audio::default());
+    let mut sink = sink.with_most_picture_bytes(3);
+    write_frames(&mut sink, 3);
+    assert!(sink.takes_picture());
+    sink.write_frame(3, &planes()).expect("frame");
+    assert!(!sink.takes_picture());
+    assert_eq!(log.events(), []);
+
+    let cancel = CancelToken::default();
+    sound
+        .write_audio(&silence(0, 60_000), &cancel)
+        .expect("audio");
+    sink.wait_for_sound(Duration::ZERO).expect("sound");
+    assert!(sink.takes_picture());
+    let pictures = log
+        .events()
+        .into_iter()
+        .filter(|event| matches!(event, Event::Packet(TrackId(1), ..)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pictures,
+        [
+            Event::Packet(TrackId(1), 0, 3_000, true),
+            Event::Packet(TrackId(1), 3_000, 3_000, false),
+            Event::Packet(TrackId(1), 6_000, 3_000, true),
+        ]
+    );
+}
+
+#[test]
+fn a_dropped_lane_fails_the_sink() {
+    let (mut sink, mut sound) = sink_with(&Log::default(), Audio::default());
+    sound
+        .write_audio(&silence(0, 4_800), &CancelToken::default())
+        .expect("audio");
+    write_frames(&mut sink, 2);
+    drop(sound);
+    let result = within_ten_seconds(move || sink.finish());
+    assert!(
+        matches!(&result, Err(EncodeError::Adapter(message)) if message.contains("the sound of the export")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_dropped_sink_ends_a_lane_that_waits_at_its_limit() {
+    let (sink, sound) = sink_with(&Log::default(), Audio::default());
+    let mut sound = sound.with_most_waiting(1);
+    let result = within_ten_seconds(move || {
+        std::thread::scope(|scope| {
+            let lane =
+                scope.spawn(move || sound.write_audio(&silence(0, 9_600), &CancelToken::default()));
+            std::thread::sleep(Duration::from_millis(20));
+            drop(sink);
+            lane.join().expect("no panic")
+        })
+    });
+    assert!(matches!(result, Err(EncodeError::Adapter(_))), "{result:?}");
 }

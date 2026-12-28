@@ -286,8 +286,9 @@ impl NativeVideoEncodeSink {
         &self.selection
     }
 
-    pub(crate) fn drain_packets(&mut self, flushing: bool) -> Result<(), EncodeError> {
+    pub(crate) fn drain_packets(&mut self, flush: Option<&CancelToken>) -> Result<(), EncodeError> {
         loop {
+            crate::encode::refuse_cancelled(flush)?;
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.encoder.receive_packet()
             });
@@ -307,12 +308,14 @@ impl NativeVideoEncodeSink {
                     .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
                     self.partial.wrote(bytes)?;
                 }
-                Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError)) if !flushing => {
+                Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError))
+                    if flush.is_none() =>
+                {
                     return Ok(());
                 }
                 Err(VideoReceiveError::Codec(
                     RsmpegError::EncoderFlushedError | RsmpegError::EncoderDrainError,
-                )) if flushing => {
+                )) if flush.is_some() => {
                     return Ok(());
                 }
                 Err(VideoReceiveError::Codec(error)) => {
@@ -364,7 +367,7 @@ impl NativeVideoEncodeSink {
             encode_adapter_error_at("video encoder rejected a YUV420P frame", error)
         })?;
         self.last_pts = Some(pts);
-        self.drain_packets(false)
+        self.drain_packets(None)
             .map_err(|error| self.partial.explain(error))
     }
 
@@ -398,7 +401,7 @@ impl NativeVideoEncodeSink {
                 encode_adapter_error_at("video encoder rejected a YUV420P frame", error)
             })?;
             self.last_pts = Some(pts);
-            return self.drain_packets(false);
+            return self.drain_packets(None);
         }
         if frame.pixel_format != PixelFormat::Rgba8 || frame.planes.len() != 1 {
             return Err(EncodeError::Adapter(
@@ -440,7 +443,7 @@ impl NativeVideoEncodeSink {
             encode_adapter_error_at("video encoder rejected a converted YUV420P frame", error)
         })?;
         self.last_pts = Some(pts);
-        self.drain_packets(false)
+        self.drain_packets(None)
     }
 }
 
@@ -463,8 +466,12 @@ impl EncodeSink for NativeVideoEncodeSink {
         if cancel.is_cancelled() {
             return Err(crate::partial::cancelled_after_discard(self.abort()));
         }
-        self.close_output()
-            .map_err(|error| self.partial.explain(error))?;
+        match self.close_output(cancel) {
+            Err(EncodeError::Cancelled) => {
+                return Err(crate::partial::cancelled_after_discard(self.abort()));
+            }
+            closed => closed.map_err(|error| self.partial.explain(error))?,
+        }
         self.published = Some(self.partial.finish(cancel)?);
         self.complete = true;
         Ok(())
@@ -485,12 +492,12 @@ impl NativeVideoEncodeSink {
 
     /// Flushes the encoder, writes the trailer and closes the file,
     /// before [`EncodeSink::finish`] publishes.
-    fn close_output(&mut self) -> Result<(), EncodeError> {
+    fn close_output(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         timed(&mut self.stages.video_send_frame, || {
             self.encoder.send_frame(None)
         })
         .map_err(encode_adapter_error)?;
-        self.drain_packets(true)?;
+        self.drain_packets(Some(cancel))?;
         crate::encode::beat_encode_call();
         self.output
             .as_mut()

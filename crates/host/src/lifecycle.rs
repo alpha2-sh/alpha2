@@ -498,11 +498,13 @@ fn footprint_bytes() -> Option<u64> {
 
 /// What this process has lost that a new process would have again.
 fn degradations() -> Vec<String> {
-    #[allow(unused_mut)]
-    let mut lost = crate::render_cache::abandoned_directory_reasons();
-    #[cfg(all(target_os = "windows", feature = "hwencode"))]
-    lost.extend(alpha2_native::d3d12va_timeouts());
-    lost
+    let encoders = alpha2_host_media::probe_cache::lost_encoders()
+        .into_iter()
+        .map(|lost| format!("{} on {}: {}", lost.name, lost.on, lost.reason));
+    crate::render_cache::abandoned_directory_reasons()
+        .into_iter()
+        .chain(encoders)
+        .collect()
 }
 
 static ANNOUNCED: OnceLock<(Arc<Lifecycle>, Arc<Responder>)> = OnceLock::new();
@@ -733,6 +735,35 @@ mod tests {
         ] {
             assert!(ServeOptions::from_args(args(refused)).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn an_encoder_turned_off_by_a_probe_timeout_is_named_as_lost() {
+        use alpha2_host_media::probe_cache::{Keep, KeptAnswers, bounded_kept_probe};
+        static ANSWER: Mutex<KeptAnswers<(), Result<(), String>>> = Mutex::new(KeptAnswers::new());
+        let ask = |limit, probe: Box<dyn FnOnce() + Send>| {
+            bounded_kept_probe(&ANSWER, "a_test_encoder", "a GPU", limit, move || {
+                probe();
+                (Ok(()), Keep::Process)
+            })
+        };
+        let (finish, held) = std::sync::mpsc::channel::<()>();
+        let refusal = ask(
+            Duration::from_millis(50),
+            Box::new(move || {
+                let _ = held.recv();
+            }),
+        )
+        .expect_err("a probe held past its limit");
+        finish.send(()).expect("the probe still runs");
+        let again = ask(Duration::from_secs(5), Box::new(|| ()));
+        assert_eq!(again, Err(refusal), "a healthy probe is not asked");
+        assert!(
+            degradations()
+                .iter()
+                .any(|lost| lost.contains("a_test_encoder")),
+            "a new process would have the encoder again"
+        );
     }
 
     #[test]
