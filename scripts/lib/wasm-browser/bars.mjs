@@ -12,8 +12,6 @@ const mediaFile = async (name) => {
 };
 const refused = (error) => ["DECODE_UNAVAILABLE", "PLANAR_DECODE_UNAVAILABLE", "unsupported_media"]
   .some((code) => [error?.code, error?.cause?.code].includes(code));
-// Firefox hands 8-bit video out as BGRX, which has no planes.
-const withoutPlanes = (error) => /^(RGB|BGR)/.test(error?.facts?.frameFormat ?? "");
 const worst = (got, expected) => Math.max(...got.flat().map((value, index) => Math.abs(value - expected.flat()[index])));
 const settings = (width, height) => ({
   width, height, frame_rate: { num: FPS, den: 1 }, sample_rate: 48000,
@@ -41,7 +39,7 @@ const judgeRoutes = async (rows) => {
           if (off > limit) wrong.push(key + " " + part + " off by " + off + ", over " + limit);
         }
       } catch (error) {
-        if ((optional && refused(error)) || withoutPlanes(error)) refusals.push(key + ": " + error.message);
+        if (optional && refused(error)) refusals.push(key + ": " + error.message);
         else wrong.push(key + ": " + described(error));
       }
     }

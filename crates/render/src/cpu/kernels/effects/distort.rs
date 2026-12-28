@@ -887,6 +887,10 @@ fn turbulent_fbm(p: [f32; 2], seed: u32, weights: [f32; 3]) -> f32 {
 }
 
 impl CpuKernel for TurbulentDisplace {
+    fn samples_per_pixel(&self, _: &KernelContext<'_>) -> usize {
+        8
+    }
+
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
         moved_bounds(context, [context.float("amount"); 2])
     }
@@ -1129,6 +1133,10 @@ impl Fracture {
 }
 
 impl CpuKernel for Fracture {
+    fn samples_per_pixel(&self, _: &KernelContext<'_>) -> usize {
+        8
+    }
+
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
         let inked = context.float("edge_width") > 0.0 && context.vec4("edge_color")[3] > 0.0;
         if inked {

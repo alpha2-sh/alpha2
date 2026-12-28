@@ -9,7 +9,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{
+    self, Receiver, RecvError, RecvTimeoutError, Sender, SyncSender, TryRecvError,
+};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,7 +32,7 @@ use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
 use alpha2_host_pipeline::providers::{ProviderMedia, is_drawn_at_its_stored_size};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{Project, ProviderSource};
-use alpha2_render::{RenderedTexture, Renderer, SurfacePresenter};
+use alpha2_render::{EffectId, RenderedTexture, Renderer, SurfacePresenter};
 use alpha2_time::{FrameRate, MediaTime};
 
 use crate::effects::{EffectSet, RuntimeEffects};
@@ -376,6 +378,8 @@ struct Shared {
     exited_cv: Condvar,
     #[cfg(test)]
     test_surface: Mutex<Option<TestSurface>>,
+    #[cfg(test)]
+    effects_prepared: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
@@ -1369,7 +1373,17 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {
                     state.release_finished_surfaces();
-                    let Ok(command) = commands.recv() else {
+                    let prepare = || {
+                        let prepared = !session.paused.is_paused()
+                            && !shared.stop.is_cancelled()
+                            && state.prepare_next_effect();
+                        #[cfg(test)]
+                        if prepared {
+                            shared.effects_prepared.fetch_add(1, Ordering::AcqRel);
+                        }
+                        prepared
+                    };
+                    let Ok(command) = command_after(commands, prepare) else {
                         return;
                     };
                     Some(command)
@@ -1459,6 +1473,41 @@ impl Reopen {
 }
 
 /// The preview thread's state.
+fn command_after(
+    commands: &Receiver<Command>,
+    mut work: impl FnMut() -> bool,
+) -> Result<Command, RecvError> {
+    while work() {
+        match commands.try_recv() {
+            Ok(command) => return Ok(command),
+            Err(TryRecvError::Disconnected) => return Err(RecvError),
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+    commands.recv()
+}
+
+struct EffectsAhead(Vec<EffectId>);
+
+impl EffectsAhead {
+    fn of(snapshot: &EngineProject) -> Self {
+        let effects = snapshot.effects().into_iter();
+        Self(
+            effects
+                .map(|(id, version)| EffectId::new(id.to_owned(), version))
+                .collect(),
+        )
+    }
+
+    fn prepare_next(&mut self, renderer: &Renderer) -> bool {
+        let Some(effect) = self.0.pop() else {
+            return false;
+        };
+        let _ = renderer.warmup(&[effect]);
+        true
+    }
+}
+
 struct State {
     showing: Showing,
     opaque: crate::covers::OpaqueFiles,
@@ -1495,6 +1544,7 @@ struct State {
     dropped_named: HashSet<SourceId>,
     resources: HashMap<String, String>,
     effects: RuntimeEffects,
+    effects_ahead: EffectsAhead,
     #[cfg(test)]
     test_surface: Option<TestSurface>,
 }
@@ -1640,6 +1690,7 @@ impl State {
         let providers = Arc::new(showing.providers());
         Self {
             opaque,
+            effects_ahead: EffectsAhead::of(&showing.snapshot),
             output: None,
             reopen: None,
             frames: FramePlayer::new(preview_quality(&showing.request, None)).unwrap_or_default(),
@@ -1914,6 +1965,7 @@ impl State {
             Arc::clone(&self.providers),
             output.frames.as_ref(),
         );
+        self.effects_ahead = EffectsAhead::of(&self.showing.snapshot);
         self.output = Some(output);
         Ok(())
     }
@@ -1969,6 +2021,15 @@ impl State {
 
     const fn playing(&self) -> bool {
         self.run.is_some()
+    }
+
+    fn prepare_next_effect(&mut self) -> bool {
+        match &self.output {
+            Some(output) if output.surface.is_some() && !output.is_lost() => {
+                self.effects_ahead.prepare_next(&output.renderer)
+            }
+            _ => false,
+        }
     }
 
     fn has_surface(&self) -> bool {
@@ -2558,6 +2619,7 @@ impl State {
             && playing.is_some()
             && sound_changed(&self.showing, &next, &stale);
         self.showing = next;
+        self.effects_ahead = EffectsAhead::of(&self.showing.snapshot);
         let end = self.showing.end;
         let time = now.min(end).max(MediaTime::ZERO);
         self.position = time;
@@ -2654,6 +2716,7 @@ impl State {
             &asset_paths(&self.showing.request),
             Arc::clone(decoders),
             self.rate,
+            None,
         )
         .map_err(|error| error.to_string())?;
         let stale = stale.clone();
@@ -2779,6 +2842,7 @@ fn open_audio(
         &assets,
         Arc::clone(decoders),
         (showing.project().settings.sample_rate, PREVIEW_AUDIO_BYTES),
+        None,
     )
     .map_err(|error| error.to_string())?;
     PreviewAudio::start(
@@ -2857,6 +2921,10 @@ mod cut_tests;
 #[cfg(test)]
 #[path = "player_sound_tests.rs"]
 mod sound_tests;
+
+#[cfg(test)]
+#[path = "player_effects_tests.rs"]
+mod effects_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

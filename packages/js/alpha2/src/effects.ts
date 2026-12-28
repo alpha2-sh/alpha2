@@ -40,15 +40,33 @@ export interface BuiltinEffectCatalogEntry {
   /** What it draws, in a sentence or two; for a direction, angle or centre, which way is which. */
   readonly description: string;
   readonly group: string;
-  readonly params: readonly (EffectParameter & {
-    readonly label: string;
-    readonly description: string;
-    readonly step?: number;
-    /** Whether keyframes interpolate; enum and bool keyframes only hold. */
-    readonly animatable: boolean;
-  })[];
+  readonly params: readonly BuiltinEffectCatalogParameter[];
   readonly resources: readonly EffectResourceSpec[];
+  /**
+   * Transitions only: whether drawing two pictures under one matte or mask through it gives the
+   * same as drawing the matte or mask over their transition.
+   */
+  readonly coverage_commutes?: boolean;
 }
+
+/** One parameter of a built-in effect. Every field is present, whatever its `type`. */
+export type BuiltinEffectCatalogParameter = CatalogParameter<EffectParameter>;
+
+type CatalogParameter<P> = P extends EffectParameter
+  ? Omit<P, "min" | "max" | "step" | "enumValues"> & {
+      readonly label: string;
+      readonly description: string;
+      /** `null` where the parameter has no such limit. */
+      readonly min: number | null;
+      readonly max: number | null;
+      /** The step of an editor's control; `null` where none is suggested. */
+      readonly step: number | null;
+      /** The names of an enum's values; empty for the other types. */
+      readonly enumValues: readonly string[];
+      /** Whether keyframes interpolate; enum and bool keyframes only hold. */
+      readonly animatable: boolean;
+    }
+  : never;
 
 /** Discoverable catalog shared by native and WebAssembly hosts. */
 export interface BuiltinEffectCatalog {
@@ -315,6 +333,11 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     mirror: boolean,
     reduction?: number,
   ): FrameUploadReceipt;
+  /**
+   * Compiles the next built-in effect of the loaded project that has not been drawn yet, for a host
+   * with time to spare, and resolves to whether it found one.
+   */
+  prepareNextEffect(): Promise<boolean>;
   /** Whether the loaded project declares `sourceId` HDR. */
   hdrSource(sourceId: string): boolean;
   /** Project-declared color for `sourceId`, as JSON. */

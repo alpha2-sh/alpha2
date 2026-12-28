@@ -112,7 +112,9 @@ test("auto after a failed gpu device still gets the cpu on the same canvas", asy
     assert.equal(host.rendererChoice.adapter, null);
     assert.match(
       host.rendererChoice.rendererReason,
-      /the browser offers no hardware GPU renderer \(/,
+      gpu === "INVALID_INPUT"
+        ? /^the GPU renderer cannot draw on this canvas \(/
+        : /^the browser offers no hardware GPU renderer \(/,
     );
     assert.deepEqual(fake.made, [
       ["gpu", "canvas", "refuse"],

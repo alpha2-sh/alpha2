@@ -7,12 +7,15 @@ use std::sync::Arc;
 use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavShape, WavWriter};
 use alpha2_engine::{AudioTap, EngineProject, MAX_AUDIO_TAPS, TapPoint};
 use alpha2_host_media::audio_file::{AudioFileEncoding, AudioFileSink};
+use alpha2_host_media::audio_stream::AudioStream;
 use alpha2_host_media::encode::AudioEncodeConfig;
 use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PartialOutput, SeekNeed, output_key,
 };
+use alpha2_host_media::recovery::DecodeReport;
 use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
 use alpha2_host_pipeline::audio_windows::AudioWindowError;
+use alpha2_host_pipeline::export::FrameBudget;
 use alpha2_host_pipeline::{ProjectAudioError, ProjectAudioRequest};
 use alpha2_media::{
     AudioBlock, AudioBlockSink, CancelToken, Container, ContainerError, EncodeError,
@@ -441,22 +444,67 @@ pub(crate) fn already_in_place(error: EncodeError, published: &[PathBuf]) -> Enc
     }
 }
 
+pub(crate) struct MixSources<'a> {
+    measured_first: Option<(LoudnessTarget, ShrinkingWindows<'a, AudioStream>)>,
+    written: ShrinkingWindows<'a, AudioStream>,
+}
+
+impl<'a> MixSources<'a> {
+    pub(crate) fn open(
+        (project, assets): (&Project, &HashMap<String, PathBuf>),
+        media: &MediaBackends,
+        loudness: Option<LoudnessTarget>,
+        budget: &'a FrameBudget,
+        report_of_written: &Arc<DecodeReport>,
+    ) -> Result<Self, Alpha2Error> {
+        let windows = |report| {
+            let windows = audio_windows(
+                project,
+                assets,
+                Arc::clone(&media.audio_decoders),
+                (project.settings.sample_rate, AUDIO_WINDOW_BYTES),
+                report,
+            )?;
+            Ok::<_, Alpha2Error>(ShrinkingWindows::new(windows, budget))
+        };
+        Ok(Self {
+            measured_first: loudness
+                .map(|target| Ok::<_, Alpha2Error>((target, windows(None)?)))
+                .transpose()?,
+            written: windows(Some(Arc::clone(report_of_written)))?,
+        })
+    }
+}
+
 pub(crate) fn mix(
     snapshot: &EngineProject,
     request: &ProjectAudioRequest<'_>,
-    loudness: Option<LoudnessTarget>,
-    sources: &mut dyn alpha2_host_pipeline::ProjectAudioSources,
+    MixSources {
+        measured_first,
+        mut written,
+    }: MixSources<'_>,
     sinks: (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
     cancel: &CancelToken,
     measured: impl FnMut(usize) -> Result<(), ProjectAudioError>,
 ) -> Result<Option<LoudnessOutcome>, ProjectAudioError> {
-    match loudness {
-        Some(target) => alpha2_host_pipeline::render_project_audio_normalized(
-            snapshot, request, target, sources, sinks, cancel, measured,
+    match measured_first {
+        Some((target, metering)) => alpha2_host_pipeline::render_project_audio_normalized(
+            snapshot,
+            request,
+            (target, Box::new(metering)),
+            &mut written,
+            sinks,
+            cancel,
+            measured,
         )
         .map(Some),
         None => alpha2_host_pipeline::render_project_audio_with_taps(
-            snapshot, request, sources, sinks.0, sinks.1, cancel,
+            snapshot,
+            request,
+            &mut written,
+            sinks.0,
+            sinks.1,
+            cancel,
         )
         .map(|()| None),
     }
@@ -563,12 +611,8 @@ pub(crate) fn export_without_video(
         .iter()
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
-    let sources = audio_windows(
-        project,
-        &assets,
-        Arc::clone(&media.audio_decoders),
-        (settings.sample_rate, AUDIO_WINDOW_BYTES),
-    )?;
+    let decoded = Arc::new(DecodeReport::default());
+    let sources = MixSources::open((project, &assets), media, loudness, &job.budget, &decoded)?;
     let existing = if request.overwrite {
         ExistingOutput::Replace
     } else {
@@ -593,8 +637,7 @@ pub(crate) fn export_without_video(
                 block_sizes: &[AUDIO_BLOCK],
                 taps: &taps,
             },
-            loudness,
-            &mut ShrinkingWindows::new(sources, &job.budget),
+            sources,
             (
                 &mut Progressing {
                     sink: &mut sink,
@@ -629,6 +672,7 @@ pub(crate) fn export_without_video(
         .as_ref()
         .map_or(Value::Null, LoudnessOutcome::to_json);
     report["stems"] = stems;
+    report["decodeDiagnostics"] = Value::Array(decoded.entries());
     Ok(ExportOutcome {
         output_path: request.output_path.clone(),
         report_json: report.to_string(),

@@ -156,17 +156,18 @@ async function detectWebgpu(): Promise<{ readonly fallback: boolean } | null> {
 const UNMASKED_RENDERER = 0x9246;
 const RENDERER = 0x1f01;
 
+function webgl2Context(): WebGL2RenderingContext | null {
+  if (globalThis.OffscreenCanvas !== undefined)
+    return new OffscreenCanvas(1, 1).getContext("webgl2");
+  if (typeof document === "undefined") return null;
+  return document.createElement("canvas").getContext("webgl2");
+}
+
 // The probe context is lost at once because browsers cap live WebGL contexts.
 function detectWebgl2(): string | null {
-  let surface: HTMLCanvasElement | OffscreenCanvas;
-  if (globalThis.OffscreenCanvas !== undefined)
-    surface = new OffscreenCanvas(1, 1);
-  else if (typeof document !== "undefined")
-    surface = document.createElement("canvas");
-  else return null;
   let context: WebGL2RenderingContext | null;
   try {
-    context = surface.getContext("webgl2");
+    context = webgl2Context();
   } catch {
     return null;
   }

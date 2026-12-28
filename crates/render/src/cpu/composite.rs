@@ -5,12 +5,14 @@
 //! constant, edge coverage is an x-y product, and bilinear sampling is separable. Rotated
 //! layers run the shader's loop literally.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::blend::composite as blend;
+use super::curves::{linear_to_srgb, srgb_to_linear};
 use super::frames::FramePool;
 use super::half;
-use super::image::{CpuImage, PixelBox, Texels};
+use super::image::{CpuImage, OpaqueRow, PixelBox, Texels};
 use super::workers::Workers;
 use crate::{BlendMode, BlendSpace, Color, LayerTransform, RenderError, RenderSize};
 
@@ -87,13 +89,29 @@ pub(crate) fn composite(
         for (index, line) in band.chunks_mut(width).enumerate() {
             #[allow(clippy::cast_possible_truncation)]
             let y = bounds.y + (first_row + index) as u32;
-            for (layer, cache) in prepared.iter().zip(caches.iter_mut()) {
+            let hidden = topmost_opaque(&prepared, y, bounds).map_or(0, |(index, row)| {
+                row.copy_to(line);
+                index + 1
+            });
+            for (layer, cache) in prepared.iter().zip(caches.iter_mut()).skip(hidden) {
                 layer.draw_row(y, bounds, line, cache, linear_light);
             }
         }
     };
     workers.weighted_bands_with(&mut pixels, width, row_work_pixels, new_caches, draw_band);
     Ok(CpuImage::pooled(size, bounds, pixels, frames))
+}
+
+fn topmost_opaque<'a>(
+    layers: &'a [PreparedLayer<'_>],
+    y: u32,
+    bounds: PixelBox,
+) -> Option<(usize, OpaqueRow<'a>)> {
+    let line = bounds.x..bounds.right();
+    layers.iter().enumerate().rev().find_map(|(index, layer)| {
+        let columns = layer.copied_columns()?;
+        (columns == line).then(|| layer.opaque_row(y).map(|row| (index, row)))?
+    })
 }
 
 pub(super) fn prepared_layers<'a>(
@@ -197,6 +215,15 @@ struct AxisTaps {
     /// Per output position, its range of `taps`; empty where coverage is zero.
     spans: Vec<(u32, u32)>,
     taps: Vec<(u32, f32)>,
+    reach: Option<(u32, u32)>,
+    run: Option<Run>,
+}
+
+#[derive(Copy, Clone)]
+struct Run {
+    position: usize,
+    texel: u32,
+    length: u32,
 }
 
 impl AxisTaps {
@@ -213,10 +240,30 @@ impl AxisTaps {
             .unwrap_or(0)
     }
 
-    fn reach(&self) -> Option<(u32, u32)> {
-        let first = self.taps.iter().map(|(index, _)| *index).min()?;
-        let last = self.taps.iter().map(|(index, _)| *index).max()?;
-        Some((first, last))
+    #[allow(clippy::float_cmp)]
+    fn finished(mut self) -> Self {
+        let texels = || self.taps.iter().map(|(texel, _)| *texel);
+        self.reach = texels().min().zip(texels().max());
+        let length = self.taps.len();
+        let position = self.spans.iter().position(|(start, end)| start != end);
+        self.run = position
+            .zip(self.taps.first())
+            .and_then(|(position, first)| {
+                let spans = self.spans.get(position..position + length)?;
+                let consecutive =
+                    (0..)
+                        .zip(spans.iter().zip(&self.taps))
+                        .all(|(index, (span, tap))| {
+                            *span == (index, index + 1) && *tap == (first.0 + index, 1.0)
+                        });
+                #[allow(clippy::cast_possible_truncation)]
+                consecutive.then_some(Run {
+                    position,
+                    texel: first.0,
+                    length: length as u32,
+                })
+            });
+        self
     }
 }
 
@@ -257,7 +304,7 @@ impl RowCache {
         if self.rows.iter().any(|(held, _)| *held == row) {
             return;
         }
-        let Some((first, last)) = columns.reach() else {
+        let Some((first, last)) = columns.reach else {
             return;
         };
         let (decoded, decoded_from) = if let Some(shared) = shared {
@@ -270,16 +317,23 @@ impl RowCache {
         };
         let mut filtered = self.spare.pop().unwrap_or_default();
         filtered.clear();
-        filtered.extend((0..columns.spans.len()).map(|column| {
-            let mut sum = [0.0_f32; 4];
-            for &(texel, weight) in columns.taps(column) {
-                let value = decoded[(texel - decoded_from) as usize];
-                for channel in 0..4 {
-                    sum[channel] += value[channel] * weight;
+        if let Some(run) = columns.run {
+            let texels = &decoded[(run.texel - decoded_from) as usize..][..run.length as usize];
+            filtered.resize(run.position, [0.0; 4]);
+            filtered.extend_from_slice(texels);
+            filtered.resize(columns.spans.len(), [0.0; 4]);
+        } else {
+            filtered.extend((0..columns.spans.len()).map(|column| {
+                let mut sum = [0.0_f32; 4];
+                for &(texel, weight) in columns.taps(column) {
+                    let value = decoded[(texel - decoded_from) as usize];
+                    for channel in 0..4 {
+                        sum[channel] += value[channel] * weight;
+                    }
                 }
-            }
-            sum
-        }));
+                sum
+            }));
+        }
         self.rows.push((row, filtered));
     }
 
@@ -306,7 +360,7 @@ impl DecodedRows {
         let (first, last) = layers
             .iter()
             .filter_map(|layer| match &layer.sampler {
-                Sampler::Separable { columns, .. } => columns.reach(),
+                Sampler::Separable { columns, .. } => columns.reach,
                 Sampler::General(_) => None,
             })
             .reduce(|(first, last), (other_first, other_last)| {
@@ -394,6 +448,8 @@ pub(super) struct PreparedLayer<'a> {
 }
 
 const EDGE_ROUNDING: f32 = 0.001;
+
+const TEXEL_ROUNDING: f32 = 1.0 / 1024.0;
 
 /// composite.wesl's `rectangle_coverage` on one axis.
 #[inline]
@@ -506,10 +562,42 @@ impl<'a> PreparedLayer<'a> {
         cache: &mut RowCache,
         linear_light: bool,
     ) {
+        if let Some((columns, row)) = self.copied_columns().zip(self.opaque_row(y)) {
+            let columns = (columns.start - bounds.x) as usize..(columns.end - bounds.x) as usize;
+            return row.copy_to(&mut line[columns]);
+        }
         self.sample_row(y, cache, None, |x, color| {
             let out = &mut line[(x - bounds.x) as usize];
             *out = self.composite_source(*out, self.at_opacity(color), linear_light);
         });
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
+    fn copied_columns(&self) -> Option<Range<u32>> {
+        let Sampler::Separable { columns, .. } = &self.sampler else {
+            return None;
+        };
+        let run = columns.run?;
+        let first = self.bounds.x + run.position as u32;
+        (self.blend_mode == BlendMode::Normal && self.opacity == 1.0)
+            .then_some(first..first + run.length)
+    }
+
+    #[allow(clippy::float_cmp)]
+    fn opaque_row(&self, y: u32) -> Option<OpaqueRow<'_>> {
+        let Sampler::Separable { columns, rows } = &self.sampler else {
+            return None;
+        };
+        if y < self.bounds.y || y >= self.bounds.bottom() {
+            return None;
+        }
+        let run = columns.run?;
+        match rows.taps((y - self.bounds.y) as usize) {
+            [(row, 1.0)] => self
+                .image
+                .opaque_row(*row, run.texel..run.texel + run.length),
+            _ => None,
+        }
     }
 
     #[inline]
@@ -620,6 +708,11 @@ impl<'a> PreparedLayer<'a> {
                 half::store_nearest((source[3] + below[3] * rest).min(1.0)),
             ];
         }
+        let opaque_backdrop = backdrop[3] == half::ONE;
+        if self.blend_mode == BlendMode::Normal && (opaque_backdrop || !linear_light) {
+            let below = backdrop.map(|bits| self.halves[usize::from(bits)].max(0.0));
+            return half::store4_nearest(over(below, source, linear_light));
+        }
         self.blend_pixel(backdrop, source, linear_light)
     }
 
@@ -635,6 +728,34 @@ impl<'a> PreparedLayer<'a> {
     }
 }
 
+/// composite.wesl's `composite` for a normal blend whose backdrop needs no straight color: in
+/// encoded space, or in linear light over an opaque backdrop.
+#[inline]
+fn over(below: [f32; 4], source: [f32; 4], linear_light: bool) -> [f32; 4] {
+    let alpha = source[3].min(1.0);
+    let rest = 1.0 - alpha;
+    let unmixed = if linear_light {
+        1.0 / alpha.max(0.000_001)
+    } else {
+        1.0
+    };
+    let mut out = [0.0, 0.0, 0.0, (alpha + below[3] * rest).min(1.0)];
+    if out[3] <= 0.000_001 {
+        return [0.0; 4];
+    }
+    for channel in 0..3 {
+        let color = source[channel].max(0.0);
+        let mixed = if linear_light {
+            let above = srgb_to_linear((color * unmixed).min(1.0));
+            linear_to_srgb(above * alpha + srgb_to_linear(below[channel]) * rest)
+        } else {
+            color.min(alpha) + below[channel].min(below[3]) * rest
+        };
+        out[channel] = mixed.min(1.0);
+    }
+    out
+}
+
 #[expect(clippy::float_cmp, reason = "only an exact half turn is two flips")]
 fn axis_aligned(mut visual: LayerTransform) -> LayerTransform {
     visual.rotation_degrees %= 360.0;
@@ -648,7 +769,7 @@ fn axis_aligned(mut visual: LayerTransform) -> LayerTransform {
 /// Taps of every output position in `range` along one axis of an unrotated layer.
 #[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
 fn axis_taps(
-    range: std::ops::Range<u32>,
+    range: Range<u32>,
     output: f32,
     position: f32,
     scale: f32,
@@ -661,9 +782,27 @@ fn axis_taps(
     let mut taps = AxisTaps::default();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (samples, last) = (grid as u32, dimension as i64 - 1);
+    let texel_per_pixel = ((derivative.abs() * dimension - 1.0).abs() * dimension) < TEXEL_ROUNDING;
     for pixel in range {
         #[allow(clippy::cast_possible_truncation)]
         let start = taps.taps.len() as u32;
+        if texel_per_pixel {
+            let uv = (f64::from(pixel) + 0.5) / f64::from(output);
+            let source = (uv - f64::from(position)) / f64::from(scale) + f64::from(anchor);
+            let texel = source * f64::from(dimension) - 0.5;
+            let nearest = texel.round();
+            if (texel - nearest).abs() < f64::from(TEXEL_ROUNDING) {
+                #[allow(clippy::cast_possible_truncation)]
+                let nearest = nearest as i64;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                if (0..=last).contains(&nearest) {
+                    taps.taps.push((nearest as u32, 1.0));
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                taps.spans.push((start, taps.taps.len() as u32));
+                continue;
+            }
+        }
         let uv = (pixel as f32 + 0.5) / output;
         let source = (uv - position) * output / output / scale + anchor;
         // The shader's coverage gate.
@@ -702,7 +841,7 @@ fn axis_taps(
         #[allow(clippy::cast_possible_truncation)]
         taps.spans.push((start, taps.taps.len() as u32));
     }
-    taps
+    taps.finished()
 }
 
 impl General {
@@ -719,7 +858,7 @@ impl General {
         [dx, dy]: [[f32; 2]; 2],
         grid: [f32; 2],
         footprint: [f32; 2],
-        columns: std::ops::Range<u32>,
+        columns: Range<u32>,
     ) -> Self {
         let turned_columns = columns
             .map(|x| {
@@ -814,8 +953,10 @@ impl General {
 
 #[cfg(test)]
 mod tests {
-    use super::{CompositeSettings, LayerInput, PreparedLayer, RowCache, coverage, filter_grid};
-    use crate::cpu::image::{CpuImage, PixelBox, Texels};
+    use super::{
+        CompositeSettings, LayerInput, PreparedLayer, RowCache, coverage, filter_grid, half,
+    };
+    use crate::cpu::image::{CpuImage, PixelBox, Pixels, Texels};
     use crate::cpu::kernels::builtin_interval_coverage;
     use crate::{BlendMode, BlendSpace, LayerTransform, RenderSize};
 
@@ -963,6 +1104,159 @@ mod tests {
         }
     }
 
+    #[allow(clippy::cast_precision_loss)]
+    fn placed(picture: RenderSize, canvas: RenderSize, at: [f32; 2]) -> LayerTransform {
+        let size = |size: RenderSize| [size.width as f32, size.height as f32];
+        let (picture, canvas) = (size(picture), size(canvas));
+        LayerTransform {
+            position: [at[0] / canvas[0], at[1] / canvas[1]],
+            anchor: [0.0, 0.0],
+            scale: [picture[0] / canvas[0], picture[1] / canvas[1]],
+            rotation_degrees: 0.0,
+            opacity: 1.0,
+        }
+    }
+
+    fn opaque(size: RenderSize, seed: u32) -> CpuImage {
+        let pixels = (0..size.width * size.height)
+            .flat_map(|index| {
+                let [r, g, b, _] = (index ^ seed).wrapping_mul(0x9e37_79b1).to_le_bytes();
+                [r, g, b, 255]
+            })
+            .collect::<Vec<_>>();
+        CpuImage::from_premultiplied_rgba8(size, &pixels).expect("picture")
+    }
+
+    fn nearest_bits(image: &CpuImage) -> Vec<[u16; 4]> {
+        let size = image.size();
+        (0..size.height)
+            .flat_map(|y| (0..size.width).map(move |x| half::store4_nearest(image.texel(x, y))))
+            .collect()
+    }
+
+    fn half_floats(image: &CpuImage) -> CpuImage {
+        let bounds = PixelBox::whole(image.size());
+        CpuImage::new(image.size(), bounds, Pixels::Half(nearest_bits(image)))
+    }
+
+    fn drawn(canvas: RenderSize, layers: &[(&CpuImage, LayerTransform)]) -> Vec<[u16; 4]> {
+        let layers = layers.iter().map(|&(image, visual)| LayerInput {
+            image,
+            visual,
+            blend_mode: BlendMode::Normal,
+        });
+        let settings = CompositeSettings {
+            size: canvas,
+            background: Some(crate::Color::rgba(0.1, 0.9, 0.4, 1.0)),
+            blend_space: BlendSpace::LinearLight,
+            max_filter_samples: 16,
+        };
+        let (workers, frames) = (super::Workers::new(1), std::sync::Arc::default());
+        super::composite(&workers, &frames, &layers.collect::<Vec<_>>(), settings)
+            .expect("draws")
+            .stored_bits()
+    }
+
+    #[test]
+    fn an_unscaled_opaque_layer_is_its_source() {
+        for (width, height) in [(1920, 1080), (1366, 768), (1078, 1918), (8192, 3)] {
+            let size = RenderSize::new(width, height).expect("size");
+            let picture = opaque(size, 1);
+            let whole = LayerTransform {
+                position: [0.5, 0.5],
+                anchor: [0.5, 0.5],
+                ..placed(size, size, [0.0, 0.0])
+            };
+            for picture in [&half_floats(&picture), &picture] {
+                assert!(
+                    drawn(size, &[(picture, whole)]) == nearest_bits(picture),
+                    "{size:?}"
+                );
+            }
+        }
+        let canvas = RenderSize::new(1366, 768).expect("size");
+        let picture = opaque(RenderSize::new(300, 200).expect("size"), 2);
+        let alone = drawn(canvas, &[]);
+        let bits = nearest_bits(&picture);
+        let visual = placed(picture.size(), canvas, [701.0, 33.0]);
+        for (index, pixel) in drawn(canvas, &[(&picture, visual)]).iter().enumerate() {
+            let (x, y) = (index % 1366, index / 1366);
+            let inside = (701..1001).contains(&x) && (33..233).contains(&y);
+            let expected = if inside {
+                bits[(y - 33) * 300 + x - 701]
+            } else {
+                alone[index]
+            };
+            assert_eq!(*pixel, expected, "{x}, {y}");
+        }
+    }
+
+    #[test]
+    fn a_covered_layer_does_not_show_and_is_not_drawn() {
+        let canvas = RenderSize::new(90, 50).expect("size");
+        let below = opaque(canvas, 3);
+        let mut above = opaque(canvas, 4);
+        let whole = placed(canvas, canvas, [0.0, 0.0]);
+        assert_eq!(
+            drawn(canvas, &[(&below, whole), (&above, whole)]),
+            nearest_bits(&above)
+        );
+        let mut bits = nearest_bits(&above);
+        bits[90 * 7 + 5] = [0, 0, 0, 0x3800];
+        above = CpuImage::new(canvas, PixelBox::whole(canvas), Pixels::Half(bits));
+        let layers = [&below, &above].map(|image| LayerInput {
+            image,
+            visual: whole,
+            blend_mode: BlendMode::Normal,
+        });
+        let settings = CompositeSettings {
+            size: canvas,
+            background: None,
+            blend_space: BlendSpace::LinearLight,
+            max_filter_samples: 16,
+        };
+        let prepared = super::prepared_layers(&layers, settings).expect("layers");
+        for y in 0..50 {
+            let topmost = super::topmost_opaque(&prepared, y, PixelBox::whole(canvas));
+            let expected = usize::from(y != 7);
+            assert_eq!(topmost.map(|(index, _)| index), Some(expected), "row {y}");
+        }
+        let mixed = drawn(canvas, &[(&below, whole), (&above, whole)]);
+        for (index, pixel) in mixed.iter().enumerate() {
+            let shows_below = index == 90 * 7 + 5;
+            assert_eq!(
+                *pixel != nearest_bits(&above)[index],
+                shows_below,
+                "{index}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_layer_between_pixels_is_filtered() {
+        let canvas = RenderSize::new(64, 48).expect("size");
+        let picture = opaque(canvas, 5);
+        for (shift, taps) in [(0.0, 1), (1.0 / 256.0, 2), (0.5, 2)] {
+            let layer = LayerInput {
+                image: &picture,
+                visual: placed(canvas, canvas, [shift, 0.0]),
+                blend_mode: BlendMode::Normal,
+            };
+            let settings = CompositeSettings {
+                size: canvas,
+                background: None,
+                blend_space: BlendSpace::LinearLight,
+                max_filter_samples: 16,
+            };
+            let prepared = PreparedLayer::new(&layer, PixelBox::whole(canvas), settings);
+            let super::Sampler::Separable { columns, .. } = &prepared.sampler else {
+                panic!("not turned");
+            };
+            assert_eq!(columns.taps(20).len(), taps, "{shift}");
+            assert_eq!(prepared.copied_columns().is_some(), shift == 0.0);
+        }
+    }
+
     fn clipped_interval(position: f32, footprint: f32) -> f32 {
         let width = footprint.max(0.000_000_1);
         let lower = (position - width * 0.5).max(0.0);
@@ -1086,6 +1380,51 @@ mod tests {
             .iter()
             .map(|&bits| super::half::load4(bits))
             .collect()
+    }
+
+    #[test]
+    fn the_short_blend_agrees_with_the_full_one() {
+        let size = RenderSize::new(1, 1).expect("size");
+        let image = CpuImage::from_premultiplied_rgba8(size, &[255; 4]).expect("picture");
+        let layer = LayerInput {
+            image: &image,
+            visual: placed(size, size, [0.0, 0.0]),
+            blend_mode: BlendMode::Normal,
+        };
+        let settings = CompositeSettings {
+            size,
+            background: None,
+            blend_space: BlendSpace::LinearLight,
+            max_filter_samples: 1,
+        };
+        let prepared = PreparedLayer::new(&layer, PixelBox::whole(size), settings);
+        let mut state = 7_u32;
+        let mut unit = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f32::from(u16::try_from(state >> 16).expect("16 bits")) / 65_535.0
+        };
+        let ends = [0.0, 1.0e-7, 1.0e-4, 0.5, 1.0];
+        let edges = ends.iter().flat_map(|a| ends.map(|b| [*a, b]));
+        let cases = edges.collect::<Vec<_>>();
+        for index in 0..200_000 {
+            let [source_alpha, backdrop_alpha] = match cases.get(index) {
+                Some(case) => *case,
+                None => [unit(), unit()],
+            };
+            for linear_light in [false, true] {
+                let alpha = if linear_light { 1.0 } else { backdrop_alpha };
+                let backdrop = [unit() * alpha, unit() * alpha, unit() * alpha, alpha];
+                let backdrop = half::store4_nearest(backdrop);
+                let source = [unit(), unit(), unit(), 1.0].map(|value| value * source_alpha);
+                let short = prepared.composite_source(backdrop, source, linear_light);
+                let full = prepared.blend_pixel(backdrop, source, linear_light);
+                if source_alpha > 0.0 && source_alpha < super::NEARLY_OPAQUE_ENCODED {
+                    for (short, full) in short.iter().zip(full) {
+                        assert!(short.abs_diff(full) <= 1, "{source:?} over {backdrop:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -123,6 +123,16 @@ pub(super) fn exported_with(
     seconds: (i64, i64),
     reads: Reads,
 ) -> Result<serde_json::Value, String> {
+    exported_at(encoders, decoders, file, seconds, (reads, None))
+}
+
+fn exported_at(
+    encoders: &Arc<Encoders>,
+    decoders: Arc<dyn VideoBackends>,
+    file: &str,
+    seconds: (i64, i64),
+    (reads, loudness): (Reads, Option<export_options::LoudnessTarget>),
+) -> Result<serde_json::Value, String> {
     let second = alpha2_time::TICKS_PER_SECOND;
     let (from, to) = seconds;
     let clips = |id: &str| {
@@ -150,6 +160,7 @@ pub(super) fn exported_with(
         video_codec: Some("vp9".into()),
         audio_codec: Some("aac".into()),
         include_audio: matches!(reads, Reads::Sound),
+        loudness,
         ..crate::ExportRequest::default()
     };
     let answer = run_decoding(encoders, request, crate::RendererMode::Cpu, decoders);
@@ -187,5 +198,32 @@ fn a_cut_off_source_fails_the_export_that_reads_past_the_cut() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn an_export_counts_a_gap_that_became_silence_once() {
+    for loudness in [
+        None,
+        Some(export_options::LoudnessTarget {
+            target_lufs: -16.0,
+            true_peak_ceiling_dbtp: None,
+        }),
+    ] {
+        let report = exported_at(
+            &Arc::new(Encoders::default()),
+            Arc::new(Gray),
+            "audio-gap.mkv",
+            (0, 3),
+            (Reads::Sound, loudness),
+        )
+        .expect("exported");
+        assert_eq!(
+            report["decodeDiagnostics"],
+            json!([{"source": "s", "corruptPackets": 0, "videoGaps": 0,
+                "concealedAudioSamples": 0, "timestampGapSamples": 48_000,
+                "droppedAudioSamples": 0}]),
+            "{loudness:?}"
+        );
     }
 }

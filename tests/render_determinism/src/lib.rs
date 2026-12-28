@@ -29,7 +29,7 @@ use alpha2_render::{
 use alpha2_time::MediaTime;
 
 /// [`graph_hash`] on linux-x64; equals the renderer's own determinism test pin.
-pub const PINNED_GRAPH_HASH: u64 = 2_317_355_044_482_758_383;
+pub const PINNED_GRAPH_HASH: u64 = 6_100_261_425_302_856_951;
 
 /// [`blur_and_stroke_hash`] on linux-x64.
 pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 13_276_313_216_206_182_666;

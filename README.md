@@ -83,7 +83,7 @@ Native export runs `alpha2-host` (GPU or CPU rendering, FFmpeg 8 decode/encode: 
   scripts/build-native-release.sh bundled
   ```
 
-- **Cargo**: `cargo install alpha2-host` builds against a system FFmpeg 8.
+- **Cargo**: `cargo install alpha2-host` builds against a system FFmpeg 8.1 or a later 8.x release.
 
 Then export from the command line:
 

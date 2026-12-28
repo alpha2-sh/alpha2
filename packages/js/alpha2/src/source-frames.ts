@@ -22,9 +22,11 @@ import {
   DecodeUnavailableError,
   decodeRefusalMessage,
   NonPlanarVideoFrameError,
+  needsPlanes,
   PlanarDecodeUnavailableError,
   type PlanarYuvFrame,
   readPlanarYuvFrame,
+  resolveFrameColor,
   shownAs,
   type TrackDecodeFacts,
 } from "./hdr-frames.js";
@@ -43,6 +45,18 @@ import {
 } from "./mediabunny/shared.js";
 import { PictureCursor, type PictureRun } from "./picture-cursor.js";
 
+interface ConvertedPicture {
+  readonly kind: "converted";
+  readonly physicalTimeMicroseconds: number;
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
+  readonly displayWidth: number;
+  readonly displayHeight: number;
+}
+
+type SourcePicture = PlanarYuvFrame | ConvertedPicture;
+
 export class SourceFrames {
   readonly #id: string;
   readonly #input: Input;
@@ -53,7 +67,8 @@ export class SourceFrames {
   readonly #sampleAspect: SampleAspect | undefined;
   readonly #slack: bigint;
   readonly #declared: ColorMetadata | null;
-  readonly #cursor: PictureCursor<VideoSample, PlanarYuvFrame>;
+  readonly #cursor: PictureCursor<VideoSample, SourcePicture>;
+  #canvas: OffscreenCanvasRenderingContext2D | undefined;
   #sink: VideoSampleSink;
   #acceleration: ExtractSourceDecode["hardwareAcceleration"];
   #softwareRefusal: string | undefined;
@@ -220,11 +235,11 @@ export class SourceFrames {
     from: "start" | "after",
     time: bigint,
     forward: boolean,
-  ): Promise<PlanarYuvFrame | null> {
+  ): Promise<SourcePicture | null> {
     return this.#cursor.frame(from, time, forward);
   }
 
-  async #copy(sample: VideoSample): Promise<PlanarYuvFrame> {
+  async #copy(sample: VideoSample): Promise<SourcePicture> {
     const frame = shownAs(sample.toVideoFrame(), this.#sampleAspect);
     sample.close();
     let planes: PlanarYuvFrame;
@@ -239,6 +254,16 @@ export class SourceFrames {
       );
     } catch (error) {
       if (error instanceof NonPlanarVideoFrameError) {
+        const color = resolveFrameColor(
+          frame,
+          this.#streamColor,
+          this.#declared,
+        );
+        if (!needsPlanes(color, this.#streamColor, this.#declared)) {
+          const converted = this.#convert(frame);
+          this.#frameFormat ??= error.format ?? "opaque";
+          return converted;
+        }
         const facts: TrackDecodeFacts = {
           ...(await videoTrackFacts(this.#track)),
           frameFormat: error.format,
@@ -265,9 +290,55 @@ export class SourceFrames {
     return planes;
   }
 
-  supply(session: WasmStepSession, planes: PlanarYuvFrame): void {
+  #convert(frame: VideoFrame): ConvertedPicture {
+    const { width, height } = frame.visibleRect ?? {
+      width: frame.codedWidth,
+      height: frame.codedHeight,
+    };
+    this.#canvas ??=
+      new OffscreenCanvas(width, height).getContext("2d", {
+        willReadFrequently: true,
+      }) ?? undefined;
+    const context = this.#canvas;
+    if (context === undefined)
+      throw coded(
+        "FRAME_UNREADABLE",
+        `the browser gave no canvas to convert the frames of source ${this.#id}`,
+      );
+    if (context.canvas.width !== width || context.canvas.height !== height)
+      Object.assign(context.canvas, { width, height });
+    context.clearRect(0, 0, width, height);
+    context.drawImage(frame, 0, 0, width, height);
+    const { data } = context.getImageData(0, 0, width, height);
+    return {
+      kind: "converted",
+      physicalTimeMicroseconds: frame.timestamp,
+      width,
+      height,
+      data: new Uint8Array(data.buffer),
+      displayWidth: frame.displayWidth,
+      displayHeight: frame.displayHeight,
+    };
+  }
+
+  supply(session: WasmStepSession, planes: SourcePicture): void {
+    const time = microsecondsToTicks(planes.physicalTimeMicroseconds);
+    if (planes.kind === "converted") {
+      session.supplySourceRgbaFrame(
+        time,
+        this.#slack,
+        planes.width,
+        planes.height,
+        planes.data,
+        planes.displayWidth,
+        planes.displayHeight,
+        this.#orientation.rotationDegrees,
+        this.#orientation.mirror,
+      );
+      return;
+    }
     session.supplyYuvFrame(
-      microsecondsToTicks(planes.physicalTimeMicroseconds),
+      time,
       this.#slack,
       planes.format,
       planes.codedWidth,

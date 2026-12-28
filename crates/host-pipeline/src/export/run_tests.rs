@@ -873,6 +873,7 @@ fn held_frame_numbers(
         stream,
         SourceId::new("v").expect("id"),
         slack,
+        (&request.input).into(),
         CancelToken::default(),
     );
     let renderer = alpha2_render::CpuRenderer::new(1);

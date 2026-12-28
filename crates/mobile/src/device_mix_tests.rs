@@ -89,8 +89,9 @@ fn mixer_of(
     let decoders = crate::platform::current()
         .audio_decoders()
         .expect("audio decoders");
-    let sources = crate::export::audio_windows(&project, &assets, decoders, (48_000, 64 << 20))
-        .expect("sources");
+    let sources =
+        crate::export::audio_windows(&project, &assets, decoders, (48_000, 64 << 20), None)
+            .expect("sources");
     let snapshot = alpha2_engine::EngineProject::new(project).expect("snapshot");
     Mixer::new(snapshot, sources).expect("mix")
 }

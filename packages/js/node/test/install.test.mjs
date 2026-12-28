@@ -223,7 +223,7 @@ test(
       ],
       [
         { kind: "glibc", version: older },
-        `needs glibc ${floor} or later; this system has glibc ${older}. Build it from source (cargo install alpha2-host with FFmpeg 8 development files) and set ALPHA2_HOST_PATH`,
+        `needs glibc ${floor} or later; this system has glibc ${older}. Build it from source (cargo install alpha2-host with the development files of FFmpeg 8.1 or a later 8.x release) and set ALPHA2_HOST_PATH`,
       ],
       // Compared as numbers: 2.9 sorts after the floor as text but is older.
       [{ kind: "glibc", version: "2.9" }, "this system has glibc 2.9."],

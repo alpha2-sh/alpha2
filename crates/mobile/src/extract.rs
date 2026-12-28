@@ -386,6 +386,7 @@ impl TimelineAudio {
                         self.project.settings.sample_rate,
                         crate::export::AUDIO_WINDOW_BYTES,
                     ),
+                    None,
                 )?;
                 let snapshot = alpha2_engine::EngineProject::new(self.project.clone())
                     .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
@@ -491,6 +492,13 @@ pub(crate) struct MediaInputs<'a> {
 }
 
 impl MediaInputs<'_> {
+    fn source_path(&self, id: &SourceId) -> Result<std::path::PathBuf, Alpha2Error> {
+        self.assets
+            .get(id.as_str())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| crate::inputs::no_path("source", id.as_str()))
+    }
+
     fn require(&self) -> Result<(), Alpha2Error> {
         if self.input.source_id.is_some() {
             return Ok(());
@@ -526,21 +534,22 @@ pub(crate) fn open_supplier<'a>(
     inputs: &MediaInputs<'_>,
     cancel: &CancelToken,
 ) -> Result<MobileSupplier<'a>, Alpha2Error> {
-    let path = |id: &SourceId| {
-        inputs
-            .assets
-            .get(id.as_str())
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| crate::inputs::no_path("source", id.as_str()))
-    };
     inputs.require()?;
     let source = inputs.input.source_id.clone();
     let video = match (&source, inputs.descriptor_input, session.video_backends()) {
         (Some(id), InputSpec::Video { .. }, Some(backends)) => {
             let color = inputs.project.declared_video_color(id);
-            let stream = VideoStream::open_file(&path(id)?, backends, reading(color))?;
+            let stream =
+                VideoStream::open_file(&inputs.source_path(id)?, backends, reading(color))?;
             let slack = stream.presentation_slack();
-            Some(VideoReader::new(stream, id.clone(), slack, cancel.clone()))
+            let reads = inputs.input.into();
+            Some(VideoReader::new(
+                stream,
+                id.clone(),
+                slack,
+                reads,
+                cancel.clone(),
+            ))
         }
         (Some(_), InputSpec::Video { .. }, None) => {
             return Err(Alpha2Error::Unsupported {
@@ -562,7 +571,7 @@ pub(crate) fn open_supplier<'a>(
                 .or(*sample_rate)
                 .unwrap_or(inputs.project.settings.sample_rate);
             let stream = AudioStream::open_file(
-                &path(id)?,
+                &inputs.source_path(id)?,
                 backends,
                 rate,
                 inputs.input.stream,

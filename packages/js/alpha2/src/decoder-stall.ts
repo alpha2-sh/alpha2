@@ -1,10 +1,10 @@
 // Stall limits shared by the video and audio decoder adapters.
 import { activeTimeout } from "./active-clock.js";
+import { coded } from "./coded-error.js";
 
 /** A `DECODE_STALLED` error, classed as a GPU timeout in the decode phase. */
 export function decoderStalled(message: string, stage: string): Error {
-  return Object.assign(new Error(message), {
-    code: "DECODE_STALLED",
+  return Object.assign(coded("DECODE_STALLED", message), {
     failure: {
       code: "GPU_TIMEOUT",
       phase: "decode",

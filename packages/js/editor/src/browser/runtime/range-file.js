@@ -710,20 +710,21 @@ export function withoutSignal(file) {
   return file instanceof RangeFile ? file.withSignal(undefined) : file;
 }
 
+export function reviveFiles(files) {
+  return new Map(
+    [...files].map(([locator, file]) => [locator, reviveRangeFile(file)]),
+  );
+}
+
 export function reviveAssetFiles(asset) {
-  if (!isRangeFile(asset.file) && !asset.frameFiles) return asset;
+  if (!isRangeFile(asset.file) && !asset.frameFiles && !asset.resourceFiles)
+    return asset;
   return {
     ...asset,
     ...(asset.file ? { file: reviveRangeFile(asset.file) } : {}),
-    ...(asset.frameFiles
-      ? {
-          frameFiles: new Map(
-            [...asset.frameFiles].map(([locator, file]) => [
-              locator,
-              reviveRangeFile(file),
-            ]),
-          ),
-        }
+    ...(asset.frameFiles ? { frameFiles: reviveFiles(asset.frameFiles) } : {}),
+    ...(asset.resourceFiles
+      ? { resourceFiles: reviveFiles(asset.resourceFiles) }
       : {}),
   };
 }

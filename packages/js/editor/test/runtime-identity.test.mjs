@@ -335,6 +335,30 @@ test(
 );
 
 test(
+  "an unknown animation is refused with the names the package has",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    await bridge.importFiles([
+      {
+        name: "pack",
+        kind: "lottie",
+        items: ["intro", "outro"],
+        fingerprint: fingerprint("c"),
+      },
+    ]);
+    assert.deepEqual(bridge.getAsset("pack").report.items, ["intro", "outro"]);
+    assert.throws(() => bridge.selectAnimation("pack", "loop"), {
+      code: "unsupported_media",
+      entityId: "pack",
+      message: "The package has no animation loop; it has intro, outro",
+    });
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "relinking the same file keeps the animation and primaries the project chose",
   { skip },
   async () => {

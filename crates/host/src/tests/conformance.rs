@@ -94,6 +94,7 @@ fn in_process(table: &Value, case: &Value) -> Value {
             &project,
             &SourceId::new(source_id).expect("id"),
             PathBuf::from(path),
+            &request.input,
             &alpha2_media::CancelToken::default(),
         )
         .expect("reader");

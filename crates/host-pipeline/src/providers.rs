@@ -101,7 +101,7 @@ pub struct ProviderMedia {
     budget: u64,
     frame_share: FrameShare,
     open: Mutex<OpenSources>,
-    diagnostics: Mutex<Diagnostics>,
+    notes: Arc<ProviderNotes>,
     remote_failure: RemoteFailure,
 }
 
@@ -121,6 +121,50 @@ pub const MAX_PROVIDER_DIAGNOSTICS: usize = 256;
 struct Diagnostics {
     seen: Vec<(SourceId, Diagnostic)>,
     omitted: u64,
+}
+
+/// What provider sources could not draw as asked. Shared, it outlives the [`ProviderMedia`] that
+/// record into it.
+#[derive(Default)]
+pub struct ProviderNotes {
+    inner: Mutex<Diagnostics>,
+}
+
+impl ProviderNotes {
+    /// `[{source, kind, ...}]` in first-seen order, and how many past
+    /// [`MAX_PROVIDER_DIAGNOSTICS`] were only counted.
+    pub fn to_json(&self) -> (serde_json::Value, u64) {
+        let diagnostics = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = diagnostics
+            .seen
+            .iter()
+            .map(|(source, diagnostic)| diagnostic_json(source, diagnostic))
+            .collect();
+        (serde_json::Value::Array(list), diagnostics.omitted)
+    }
+
+    fn record<'a>(&self, source: &SourceId, reported: impl IntoIterator<Item = &'a Diagnostic>) {
+        let mut diagnostics = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        for diagnostic in reported {
+            if diagnostics
+                .seen
+                .iter()
+                .any(|(seen, known)| seen == source && known == diagnostic)
+            {
+                continue;
+            }
+            if diagnostics.seen.len() >= MAX_PROVIDER_DIAGNOSTICS {
+                diagnostics.omitted += 1;
+                continue;
+            }
+            alpha2_os::diagnostic!(
+                "alpha2: extension source {}: {}",
+                alpha2_os::one_line(source.as_str()),
+                alpha2_os::one_line(&diagnostic_json(source, diagnostic).to_string())
+            );
+            diagnostics.seen.push((source.clone(), diagnostic.clone()));
+        }
+    }
 }
 
 /// A provider source, and for one decoded in order, the reader it is open for.
@@ -203,7 +247,7 @@ impl ProviderMedia {
             budget,
             frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
-            diagnostics: Mutex::default(),
+            notes: Arc::default(),
             remote_failure: RemoteFailure::default(),
         }
     }
@@ -220,7 +264,7 @@ impl ProviderMedia {
             budget: u64::MAX,
             frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
-            diagnostics: Mutex::default(),
+            notes: Arc::default(),
             remote_failure: RemoteFailure::default(),
         })
     }
@@ -270,45 +314,16 @@ impl ProviderMedia {
             .len()
     }
 
-    /// `[{source, kind, ...}]` in first-seen order, and how many past
-    /// [`MAX_PROVIDER_DIAGNOSTICS`] were only counted.
+    /// What the sources could not draw as asked, as [`ProviderNotes::to_json`] gives it.
     pub fn diagnostics_json(&self) -> (serde_json::Value, u64) {
-        let diagnostics = self
-            .diagnostics
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let list = diagnostics
-            .seen
-            .iter()
-            .map(|(source, diagnostic)| diagnostic_json(source, diagnostic))
-            .collect();
-        (serde_json::Value::Array(list), diagnostics.omitted)
+        self.notes.to_json()
     }
 
-    fn record<'a>(&self, source: &SourceId, reported: impl IntoIterator<Item = &'a Diagnostic>) {
-        let mut diagnostics = self
-            .diagnostics
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        for diagnostic in reported {
-            if diagnostics
-                .seen
-                .iter()
-                .any(|(seen, known)| seen == source && known == diagnostic)
-            {
-                continue;
-            }
-            if diagnostics.seen.len() >= MAX_PROVIDER_DIAGNOSTICS {
-                diagnostics.omitted += 1;
-                continue;
-            }
-            alpha2_os::diagnostic!(
-                "alpha2 native export: extension source {}: {}",
-                alpha2_os::one_line(source.as_str()),
-                alpha2_os::one_line(&diagnostic_json(source, diagnostic).to_string())
-            );
-            diagnostics.seen.push((source.clone(), diagnostic.clone()));
-        }
+    /// Records into `notes`, so that what is noted outlives these open sources.
+    #[must_use]
+    pub fn with_notes(mut self, notes: Arc<ProviderNotes>) -> Self {
+        self.notes = notes;
+        self
     }
 
     fn fit_of(&self, source: &SourceId) -> (u32, u32) {
@@ -394,7 +409,7 @@ impl ProviderMedia {
                 }
                 .map_err(|error| self.refused(source, &error))?;
                 // A probe without the resources would report every font and image missing.
-                self.record(source, &opened.report().diagnostics);
+                self.notes.record(source, &opened.report().diagnostics);
                 *visual = Some(opened);
             }
             let visual = visual
@@ -416,7 +431,7 @@ impl ProviderMedia {
             .unwrap_or_else(PoisonError::into_inner)
             .within(self.budget, frame);
         let frame = rendered.map_err(|error| self.refused(source, &error))?;
-        self.record(source, &frame.diagnostics);
+        self.notes.record(source, &frame.diagnostics);
         let (pixel_format, bytes, bytes_per_pixel) = match frame.pixels {
             FramePixels::Rgba8(pixels) => (
                 PixelFormat::Rgba8Premultiplied,

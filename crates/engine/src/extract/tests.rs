@@ -1,5 +1,6 @@
 use super::fixtures::{Digest, Scripted, audio_input, digest_values, fnv1a, video_input};
 use super::*;
+use alpha2_media::SpeakerLayout;
 use alpha2_model::{DataInterpolation, DataInterval, DataKind, DataValues, DataWord, Project};
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
@@ -162,7 +163,8 @@ impl Supplier for Fake {
             }
         }
         Ok(SuppliedAudio {
-            channels: u32::try_from(count).expect("count"),
+            speakers: SpeakerLayout::default_for(usize::try_from(count).expect("count"))
+                .expect("a layout"),
             samples,
         })
     }
@@ -702,6 +704,30 @@ fn session_at_done(outputs: Vec<OutputSpec>, requested: &[&str]) -> ExtractSessi
             Step::Done => return session,
         }
     }
+}
+
+#[test]
+fn data_sets_come_sorted_by_output_name() {
+    let output = |name: &str, kind| {
+        OutputSpec::Data(DataOutputSpec {
+            name: name.into(),
+            kind,
+            channels: vec![],
+            interpolation: None,
+            suggest: None,
+            label: None,
+            description: None,
+        })
+    };
+    let outputs = vec![
+        output("w", DataKind::Words),
+        output("i", DataKind::Intervals),
+    ];
+    let sets = session_at_done(outputs, &["w", "i"])
+        .finish()
+        .expect("data sets");
+    let kinds: Vec<_> = sets.iter().map(|set| set.values.kind()).collect();
+    assert_eq!(kinds, [DataKind::Intervals, DataKind::Words]);
 }
 
 fn refused_at(result: Result<(), SessionError>) -> usize {

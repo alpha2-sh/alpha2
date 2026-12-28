@@ -571,6 +571,7 @@ pub(crate) fn source_video_reader(
     project: &Project,
     id: &alpha2_media::SourceId,
     location: impl Into<alpha2_host_media::remote::SourceLocation>,
+    input: &alpha2_engine::extract::RequestInput,
     cancel: &CancelToken,
 ) -> Result<alpha2_host_pipeline::extract::VideoReader<alpha2_native::NativeDecoder>, HostError> {
     let mut decoder = alpha2_native::NativeDecoder::open(location)
@@ -581,6 +582,7 @@ pub(crate) fn source_video_reader(
         decoder,
         id.clone(),
         slack,
+        input.into(),
         cancel.clone(),
     ))
 }
@@ -664,7 +666,13 @@ fn extract(
             let path = path(id).ok_or_else(|| {
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
-            Some(source_video_reader(&parsed, id, &path, &cancel)?)
+            Some(source_video_reader(
+                &parsed,
+                id,
+                &path,
+                &request.input,
+                &cancel,
+            )?)
         }
         _ => None,
     };

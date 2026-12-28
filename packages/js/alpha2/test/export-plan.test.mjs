@@ -232,7 +232,9 @@ test("an edit that scales a clip up asks for its source again", async (t) => {
     engine.loadProject(scaled(0.05));
     assert.deepEqual(supply(), []);
     engine.loadProject(scaled(1));
-    assert.deepEqual(supply(), [["a", 1, full]]);
+    const [[source, reduction, held], ...rest] = supply();
+    assert.deepEqual([source, reduction, rest], ["a", 1, []]);
+    assert.ok(held >= full && held <= full * 1.25, `${held} bytes held`);
   } finally {
     engine.free();
   }

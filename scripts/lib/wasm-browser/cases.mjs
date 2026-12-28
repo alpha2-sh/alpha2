@@ -2,6 +2,7 @@
 
 import {
   extractDigest,
+  extractSourceLuma,
   extractDigestSoftwareFails,
   extractDigestSoftwareUnlisted,
   extractInvalidEmit,
@@ -44,6 +45,10 @@ import {
   editorPauseShowsPlayhead,
   editorPlayAfterHistory,
   editorRangeCacheAndCancel,
+  editorSvgWithItsImage,
+  effectsPreparedWhileIdle,
+  rendererOversizedProject,
+  editorTitlePictureSize,
   editorTitleThumbnailPerStep,
   editorRemovesShownProxy,
   editorScrubForwardSteps,
@@ -107,6 +112,8 @@ import {
   webgpuDroppedWork,
   webgpuRejectedFrame,
   webgpuUnconfiguredSurface,
+  nativeRasterPlacement,
+  firstEffectFrame,
 } from "./backends.mjs";
 import {
   bindingRefusalCodes,
@@ -205,6 +212,7 @@ if (!inSafari) await simulate(${JSON.stringify(names)}${check ? `, ${check}` : "
 
 export const cases = {
   "extract-digest": extractDigest,
+  "extract-source-luma": extractSourceLuma,
   "extract-digest-software-fails": extractDigestSoftwareFails,
   "extract-digest-software-unlisted": extractDigestSoftwareUnlisted,
   "extract-invalid-emit": extractInvalidEmit,
@@ -249,7 +257,17 @@ export const cases = {
   "editor-edit-while-playing-worker": () => editorEditWhilePlaying(true),
   "editor-expired-url-main-renderer": editorExpiredUrlMainRenderer,
   "editor-failed-reads": editorFailedReads,
+  "editor-title-picture-size": editorTitlePictureSize,
   "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
+  "native-raster-placement": nativeRasterPlacement,
+  "editor-svg-with-its-image": editorSvgWithItsImage,
+  "effects-prepared-while-idle": effectsPreparedWhileIdle,
+  "renderer-oversized-project": () =>
+    rendererOversizedProject({ webgpu: true, webgl2Opens: true }),
+  "renderer-oversized-project-webgl2": () =>
+    rendererOversizedProject({ webgpu: false, webgl2Opens: true }),
+  "renderer-refused-webgl2": () =>
+    rendererOversizedProject({ webgpu: false, webgl2Opens: false }),
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
@@ -501,6 +519,7 @@ export const perfCases = {
     editorPauseShowsPlayhead(true, LONG_GOP_4K),
   "editor-pause-keeps-edit-4k": () => editorPauseKeepsEdit(true, LONG_GOP_4K),
   "export-perf": exportPerf,
+  "first-effect-frame": firstEffectFrame,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
 };
 

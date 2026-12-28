@@ -1,6 +1,8 @@
 // runExtractor drives the engine's session in wasm over frames the browser decodes, in software
 // where it can and by its own choice of decoder otherwise.
 
+import { BARS } from "./bars.mjs";
+
 const prelude = `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
@@ -252,6 +254,66 @@ const { dataSets } = await runExtractor({
 }, mean);
 const set = /** @type {Extract<import("/packages/js/alpha2/dist/project.js").DataSet, { kind: "scalars" }>} */ (dataSets[0]);
 report({ ok: set.times.length === 10 && set.values.every((value) => value === 1), times: set.times, values: set.values });
+`;
+}
+
+export function extractSourceLuma() {
+  return `${BARS}
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { runExtractor } = await import("alpha2/extract");
+const deliver = async (name, size) => {
+  /** @type {any} */
+  let seen;
+  const result = await runExtractor({
+    binding: wasm, media: { s: await mediaFile(name) },
+    project: /** @type {any} */ ({ schema_version: 1, id: "bars", name: "Bars", settings: settings(256, 144),
+      sources: [{ id: "s", locator: "fixture://s", kind: "video" }], timeline: { tracks: [] } }),
+    request: { extractor: "alpha2.test.luma", version: 1,
+      input: { from: "source", source_id: "s", range: { start: 0, end: STEP }, size }, outputs: { one: "frames" } },
+  }, {
+    describe: () => ({ id: "alpha2.test.luma", version: 1,
+      input: { media: "video", from: ["source"], format: "luma8", max_size: 960 }, params_schema: { type: "object" },
+      outputs: [{ name: "one", kind: "scalars", channels: ["one"], interpolation: "hold" }] }),
+    video(frame, out) {
+      seen ??= { width: frame.width, height: frame.height, data: frame.data.slice() };
+      out.sample("one", frame.time, [0]);
+    },
+  });
+  return { ...seen, format: result.sourceDecode?.s.frameFormat };
+};
+const lumaOf = ([red, green, blue]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+const expected = [...GRAY, ...BARS.map(lumaOf)];
+const bands = ({ width, height, data }) => expected.map((_, index) => {
+  const band = width / 8, left = (index % 8) * band + 4, top = index < 8 ? 4 : height / 2 + 4;
+  let sum = 0, count = 0;
+  for (let y = top; y < top + height / 2 - 8; y += 1)
+    for (let x = left; x < left + band - 8; x += 1) { sum += data[y * width + x]; count += 1; }
+  return sum / count;
+});
+const read = async () => {
+  const rows = {};
+  for (const [name, size] of /** @type {[string, number][]} */ ([["h264-bars-bt601.mp4", 256], ["h264-bars-sar.mp4", 512]])) {
+    const seen = await deliver(name, size);
+    const got = bands(seen);
+    rows[name] = { shown: seen.width + "x" + seen.height, format: seen.format,
+      off: Math.max(...got.map((value, band) => Math.abs(value - expected[band]))) };
+  }
+  const { width, height, data } = await deliver("h264-bt709-transverse.mp4", 64);
+  return { rows, turned: { width, height, data } };
+};
+const own = await read();
+Object.defineProperty(VideoFrame.prototype, "format", { get: () => null });
+const converted = await read();
+const turnedOff = own.turned.data.reduce((sum, value, index) => sum + Math.abs(value - converted.turned.data[index]), 0)
+  / own.turned.data.length;
+const right = ({ rows }) => rows["h264-bars-bt601.mp4"].shown === "256x144" && rows["h264-bars-sar.mp4"].shown === "512x144"
+  && Object.values(rows).every(({ off }) => off <= 3);
+report({
+  ok: right(own) && right(converted) && Object.values(converted.rows).every(({ format }) => format === "opaque")
+    && own.turned.width === converted.turned.width && own.turned.height === converted.turned.height && turnedOff <= 3,
+  own: own.rows, converted: converted.rows, turned: [own.turned.width, own.turned.height, turnedOff],
+});
 `;
 }
 

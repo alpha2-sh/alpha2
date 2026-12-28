@@ -358,6 +358,10 @@ test("the JS scripted fixture's lists become the data sets the session builds", 
     ],
   );
   const { dataSets } = await run(extractor, "h264-bt709-copy.mp4", 32, 40_000);
+  assert.deepEqual(
+    dataSets.map((set) => set.id),
+    ["quiet", "words"],
+  );
   const byId = Object.fromEntries(dataSets.map((set) => [set.id, set]));
   assert.deepEqual(byId.words.words, [
     { start: 0, end: 8_000, text: "early" },

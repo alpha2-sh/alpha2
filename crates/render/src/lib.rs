@@ -55,7 +55,9 @@ mod present;
 mod readback;
 mod recent_use;
 mod registry;
-pub use registry::{CheckedEffect, CompiledEffect, MAX_EFFECT_INPUTS, PendingEffect, check_effect};
+pub use registry::{
+    CheckedEffect, CompiledEffect, MAX_EFFECT_INPUTS, PendingEffect, PendingPipelines, check_effect,
+};
 mod renderer;
 mod repack;
 mod result_cache;

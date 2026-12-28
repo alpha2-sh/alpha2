@@ -575,3 +575,26 @@ fn mismatched_and_invalid_params_are_refused() {
         );
     }
 }
+
+#[test]
+fn channels_in_parallel_give_the_same_samples() {
+    let speech = load_librivox_48k();
+    let length = 6 * RATE as usize;
+    let planes: Vec<Vec<f32>> = (0_u8..6)
+        .map(|channel| {
+            speech
+                .iter()
+                .cycle()
+                .skip(usize::from(channel) * 7_919)
+                .take(length)
+                .map(|sample| sample * (1.0 - 0.1 * f32::from(channel)))
+                .collect()
+        })
+        .collect();
+    let params = json!({ "quality": "high" });
+    let (together, _) = run_plugin(&params, high_resources(), 6, &planes, 0);
+    for (channel, plane) in planes.iter().enumerate() {
+        let (alone, _) = run_plugin(&params, high_resources(), 1, std::slice::from_ref(plane), 0);
+        assert!(alone[0] == together[channel], "channel {channel}");
+    }
+}

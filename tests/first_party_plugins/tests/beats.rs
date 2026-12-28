@@ -79,7 +79,7 @@ impl Supplier for Audio<'_> {
             })
             .collect();
         Ok(SuppliedAudio {
-            channels: 1,
+            speakers: alpha2_media::SpeakerLayout::MONO,
             samples,
         })
     }

@@ -153,7 +153,17 @@ impl<'a> Searches<'a> {
             .namespaces_of(id)
             .iter()
             .find(|&&namespace| among != Among::Namespace(namespace));
-        if let Some(other) = elsewhere {
+        if let Among::Nodes(composition) = among
+            && let Some(other) = locator.index().composition_of(id)
+        {
+            help.push(format!(
+                "{} is a node of the composition {}, not of {}; a composition refers only to its \
+                 own nodes",
+                quote(id),
+                quote(other),
+                quote(composition)
+            ));
+        } else if let Some(other) = elsewhere {
             help.push(format!(
                 "{} is the id of a {}, not of a {noun}; ids of different kinds never refer to \
                  each other",

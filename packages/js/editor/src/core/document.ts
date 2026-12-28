@@ -169,6 +169,7 @@ const EDITOR_FAILURE_CODES: Readonly<Record<string, ExportFailureCode>> =
     invalid_projection: "INVALID_INPUT",
     invalid_proxy_long_edge: "INVALID_INPUT",
     invalid_rate: "INVALID_INPUT",
+    invalid_resources: "INVALID_INPUT",
     invalid_result: "UNKNOWN",
     invalid_text: "INVALID_INPUT",
     invalid_thumbnail: "INVALID_INPUT",

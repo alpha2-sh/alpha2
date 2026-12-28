@@ -572,3 +572,54 @@ fn a_small_raster_looks_like_the_full_one() {
         }
     }
 }
+
+#[cfg(feature = "extensions")]
+#[test]
+fn a_still_says_what_its_sources_could_not_draw() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("still-provider-notes");
+    let svg = directory.join("badge.svg");
+    std::fs::write(
+        &svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><image href="art/badge.png" x="0" y="0" width="96" height="64"/></svg>"#,
+    )
+    .expect("svg");
+    let project = json!({
+        "schema_version": 1, "id": "badge", "name": "Badge",
+        "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+        "sources": [{"id": "badge", "locator": "asset://badge", "kind": "image", "provider": {"format": "svg"}}],
+        "timeline": {"tracks": [{"id": "v1", "name": "V1", "kind": "video", "clips": [
+            {"id": "a", "source_id": "badge",
+             "timeline_range": {"start": 0, "end": 120_000},
+             "source_range": {"start": 0, "end": 120_000}}
+        ]}]}
+    });
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    for (name, resources, expected) in [
+        (
+            "without.png",
+            json!({}),
+            json!([{"source": "badge", "kind": "missing_image", "href": "art/badge.png"}]),
+        ),
+        (
+            "with.png",
+            json!({"badge": {"art/badge.png": corpus("parity-image.png")}}),
+            json!([]),
+        ),
+    ] {
+        let output = directory.join(name);
+        let result = host
+            .handle(
+                still_request(
+                    &project,
+                    &[(0, &output)],
+                    &json!({"assets": {"badge": &svg}, "resources": resources}),
+                ),
+                &mut |_| Ok(()),
+            )
+            .expect("still");
+        assert_eq!(result["providerDiagnostics"], expected, "{name}: {result}");
+        assert_eq!(result["providerDiagnosticsOmitted"], json!(0), "{name}");
+    }
+    std::fs::remove_dir_all(&directory).ok();
+}

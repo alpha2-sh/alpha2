@@ -25,7 +25,9 @@ mod wav;
 mod wav_write;
 
 pub use mpeg::{MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges};
-pub use wav_write::{WavShape, WavTooLong, WavWriter, wave_channel_layout};
+pub use wav_write::{
+    WavShape, WavTooLong, WavWriter, derived_wave_layout, float_wave_header, wave_channel_layout,
+};
 
 #[cfg(test)]
 mod layout_tests;

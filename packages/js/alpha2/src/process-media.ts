@@ -2,7 +2,13 @@ import { PluginError } from "./plugin-manifest.js";
 import { Sha256 } from "./sha256.js";
 
 const WAV_HEADER_BYTES = 44;
+const WAV_EXTENSIBLE_HEADER_BYTES = 68;
 const WAVE_FORMAT_IEEE_FLOAT = 3;
+const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
+const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = [
+  0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00,
+  0x38, 0x9b, 0x71,
+];
 const RIFF_MAX_BYTES = 0xffff_ffff;
 
 /** Maximum PCM payload bytes that fit inside a 32-bit RIFF WAVE file. */
@@ -28,6 +34,10 @@ export interface AudioWavWriterOptions {
   readonly maxFrames?: number;
   /** Maximum total WAV size in bytes, at most 4 GiB (`0xffff_ffff`). */
   readonly maxBytes?: number;
+  /** `WAVEFORMATEXTENSIBLE` channel mask, 0 for speakers it cannot name; without one the header is plain. */
+  readonly channelMask?: number;
+  /** The planes of a block in the order a frame holds them; in their own order without it. */
+  readonly planeOrder?: readonly number[];
 }
 
 /** Finalized 32-bit IEEE float RIFF WAVE output. */
@@ -45,26 +55,45 @@ function writeAscii(view: Uint8Array, offset: number, text: string): void {
     view[offset + index] = text.charCodeAt(index);
 }
 
+function wavHeaderBytes(channelMask: number | undefined): number {
+  return channelMask === undefined
+    ? WAV_HEADER_BYTES
+    : WAV_EXTENSIBLE_HEADER_BYTES;
+}
+
 function wavHeader(
   sampleRate: number,
   channels: number,
   dataBytes: number,
+  channelMask: number | undefined,
 ): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(WAV_HEADER_BYTES);
+  const headerBytes = wavHeaderBytes(channelMask);
+  const extensible = channelMask !== undefined;
+  const bytes = new Uint8Array(headerBytes);
   const view = new DataView(bytes.buffer);
   const blockAlign = channels * 4;
   writeAscii(bytes, 0, "RIFF");
-  view.setUint32(4, 36 + dataBytes, true);
+  view.setUint32(4, headerBytes - 8 + dataBytes, true);
   writeAscii(bytes, 8, "WAVEfmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, WAVE_FORMAT_IEEE_FLOAT, true);
+  view.setUint32(16, extensible ? 40 : 16, true);
+  view.setUint16(
+    20,
+    extensible ? WAVE_FORMAT_EXTENSIBLE : WAVE_FORMAT_IEEE_FLOAT,
+    true,
+  );
   view.setUint16(22, channels, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * blockAlign, true);
   view.setUint16(32, blockAlign, true);
   view.setUint16(34, 32, true);
-  writeAscii(bytes, 36, "data");
-  view.setUint32(40, dataBytes, true);
+  if (extensible) {
+    view.setUint16(36, 22, true);
+    view.setUint16(38, 32, true);
+    view.setUint32(40, channelMask, true);
+    bytes.set(KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, 44);
+  }
+  writeAscii(bytes, headerBytes - 8, "data");
+  view.setUint32(headerBytes - 4, dataBytes, true);
   return bytes;
 }
 
@@ -76,6 +105,8 @@ function wavHeader(
 export class AudioWavWriter {
   readonly #maxFrames: number | undefined;
   readonly #maxBytes: number;
+  readonly #channelMask: number | undefined;
+  readonly #planeOrder: readonly number[] | undefined;
   readonly #chunks: Uint8Array<ArrayBuffer>[] = [];
   #sampleRate: number | undefined;
   #channels: number | undefined;
@@ -95,6 +126,8 @@ export class AudioWavWriter {
         `maxBytes must be an integer from ${WAV_HEADER_BYTES} to ${RIFF_MAX_BYTES}`,
       );
     this.#maxBytes = maxBytes;
+    this.#channelMask = options.channelMask;
+    this.#planeOrder = options.planeOrder;
     if (options.originSample !== undefined) {
       if (
         !Number.isSafeInteger(options.originSample) ||
@@ -115,6 +148,8 @@ export class AudioWavWriter {
     if (this.#finished)
       throw new PluginError("INVALID_EMIT", "audio writer is already finished");
     const { startSample, frames, rate, channels, samples } = block;
+    const planeOrder =
+      this.#planeOrder ?? Array.from({ length: channels }, (_, plane) => plane);
     this.#sampleRate ??= rate;
     this.#channels ??= channels;
     this.#nextSample ??= startSample;
@@ -135,7 +170,10 @@ export class AudioWavWriter {
     const gapBytes = gap * channels * 4;
     const blockBytes = frames * channels * 4;
     if (
-      WAV_HEADER_BYTES + this.#dataBytes + gapBytes + blockBytes >
+      wavHeaderBytes(this.#channelMask) +
+        this.#dataBytes +
+        gapBytes +
+        blockBytes >
       this.#maxBytes
     )
       throw new PluginError(
@@ -152,8 +190,8 @@ export class AudioWavWriter {
       const view = new DataView(interleaved.buffer);
       let offset = 0;
       for (let frame = 0; frame < frames; frame += 1) {
-        for (let channel = 0; channel < channels; channel += 1) {
-          view.setFloat32(offset, samples[channel * frames + frame] ?? 0, true);
+        for (const plane of planeOrder) {
+          view.setFloat32(offset, samples[plane * frames + frame] ?? 0, true);
           offset += 4;
         }
       }
@@ -178,7 +216,12 @@ export class AudioWavWriter {
         "audio processor emitted no audio blocks",
       );
     this.#finished = true;
-    const header = wavHeader(this.#sampleRate, this.#channels, this.#dataBytes);
+    const header = wavHeader(
+      this.#sampleRate,
+      this.#channels,
+      this.#dataBytes,
+      this.#channelMask,
+    );
     const digest = new Sha256();
     digest.update(header);
     for (const chunk of this.#chunks) digest.update(chunk);
@@ -186,7 +229,7 @@ export class AudioWavWriter {
     return {
       blob,
       sha256: digest.hex(),
-      bytes: WAV_HEADER_BYTES + this.#dataBytes,
+      bytes: header.byteLength + this.#dataBytes,
       sampleRate: this.#sampleRate,
       channels: this.#channels,
       frames: this.#frames,

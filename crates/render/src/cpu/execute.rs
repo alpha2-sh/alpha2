@@ -330,9 +330,10 @@ impl CpuRenderer {
         }
         let width = bounds.width as usize;
         let mut pixels = self.frame_pool.take(bounds.pixels());
-        self.workers.bands_with(
+        self.workers.weighted_bands_with(
             &mut pixels,
             width,
+            width * kernel.samples_per_pixel(&context),
             || (vec![[0.0_f32; 4]; width], KernelScratch::default()),
             |(row, scratch), first_row, band| {
                 row.fill([0.0; 4]);
