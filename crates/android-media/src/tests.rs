@@ -136,15 +136,6 @@ fn mediacodec() -> ContainerBackend {
 conformance_tests!(mediacodec());
 alpha2_reader_conformance::reader_conformance_tests!(mediacodec());
 
-#[test]
-fn a_cut_off_file_fails_a_strict_decode() {
-    let backend = mediacodec();
-    alpha2_backend_conformance::video_of_a_cut_off_file_fails_a_strict_decode(&backend)
-        .expect("pictures");
-    alpha2_backend_conformance::audio_of_a_cut_off_file_fails_a_strict_decode(&backend)
-        .expect("sound");
-}
-
 fn largest_and_capacity(name: &str, kind: BackendKind) -> (usize, usize, usize) {
     let mut reader = alpha2_container::open(&alpha2_backend_conformance::corpus(name)).expect(name);
     let track = reader

@@ -293,7 +293,7 @@ Cisco's binary license is reproduced in `THIRD_PARTY_NOTICES.md`.
 | `alpha2 export-audio <media> <out.wav>` | Decodes audio resampled to 48 kHz into a WAV file starting at time 0. |
 | `alpha2 waveform <media> [bucket-ms] [levels]` | Prints JSON waveform summaries (min, max, RMS per bucket; default 10 ms and 6 levels, each 4x coarser). |
 
-- Decoding commands accept `--decode-policy strict|tolerant` (default `ALPHA2_DECODE_POLICY`, else `strict`): `strict` fails on first damaged input; `tolerant` skips damaged input and reports counts at the end.
+- Decoding commands accept `--decode-policy strict|tolerant` (default `ALPHA2_DECODE_POLICY`, else `strict`): `strict` fails on first damaged input; `tolerant` skips damaged input and reports counts at the end. A file cut off before the end its container declares counts as damaged input when decoding reaches the cut.
 - Support diagnostics: `alpha2 probe-encoders [width] [height]` (default `1920x1080`), `alpha2 probe-hwdecode <media> [frame-limit]` (Linux Vulkan Video, default 120 frames), and `alpha2 features` (prints enabled build features: `hwdecode`, `hwencode`, `timeline`, `cpal-host`).
 
 ## Installing from crates.io

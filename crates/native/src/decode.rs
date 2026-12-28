@@ -7,6 +7,7 @@ use std::io::{Read, Seek};
 use std::time::{Duration, Instant};
 
 use crate::alpha::{AlphaCompanion, RawFrame};
+use crate::file_end::FileEnd;
 use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
     audio_timestamp_in_range, submit_packet,
@@ -129,6 +130,7 @@ pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeErr
 
 /// Software video decoder with exact timestamp conversion and drain semantics.
 pub struct NativeDecoder {
+    file_end: FileEnd,
     pub(crate) input: DemuxInput,
     pub(crate) streams: Vec<StreamInfo>,
     pub(crate) video_index: usize,
@@ -308,6 +310,7 @@ enum AudioContinuity {
 /// the browser host) brings it to the project rate.
 pub struct NativeAudioDecoder {
     pub(crate) source: SourceLocation,
+    file_end: FileEnd,
     pub(crate) input: DemuxInput,
     input_position: InputPosition,
     pub(crate) streams: Vec<StreamInfo>,
@@ -506,6 +509,7 @@ impl NativeAudioDecoder {
         let channel_count = speakers.channels();
         let output_layout = ffmpeg_layout(&speakers)?;
         Ok(Self {
+            file_end: FileEnd::new(source.clone()),
             source,
             input,
             input_position: InputPosition::Opened,
@@ -850,6 +854,17 @@ impl NativeAudioDecoder {
         self.timeline.place(rate, expected, planes)
     }
 
+    fn end_input(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
+        self.demux_eof = true;
+        if self
+            .file_end
+            .is_cut_off(&self.input, self.audio_index, cancel)?
+        {
+            self.recovery.cut_off(None)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn fill_pending(
         &mut self,
         frames: usize,
@@ -921,7 +936,7 @@ impl NativeAudioDecoder {
             {
                 Ok(Some(packet)) => packet,
                 Ok(None) => {
-                    self.demux_eof = true;
+                    self.end_input(cancel)?;
                     continue;
                 }
                 Err(error) => {
@@ -1340,6 +1355,7 @@ impl NativeDecoder {
             alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
         Ok(Self {
             time_base,
+            file_end: FileEnd::new(source),
             input,
             streams: probed.streams,
             video_index,
@@ -1518,6 +1534,7 @@ impl NativeDecoder {
                 .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         Ok(Self {
             time_base,
+            file_end: FileEnd::new(source),
             input,
             streams: probed.streams,
             video_index,
@@ -1974,6 +1991,17 @@ impl NativeDecoder {
         Ok(())
     }
 
+    fn end_input(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
+        self.demux_eof = true;
+        if self
+            .file_end
+            .is_cut_off(&self.input, self.video_index, cancel)?
+        {
+            self.recovery.cut_off(None)?;
+        }
+        Ok(())
+    }
+
     fn decode_raw_step(&mut self, cancel: &CancelToken) -> Result<Option<RawFrame>, DecodeError> {
         if cancel.is_cancelled() {
             return Err(DecodeError::Cancelled);
@@ -2022,7 +2050,7 @@ impl NativeDecoder {
             let packet = match packet {
                 Ok(Some(packet)) => packet,
                 Ok(None) => {
-                    self.demux_eof = true;
+                    self.end_input(cancel)?;
                     continue;
                 }
                 Err(error) => {

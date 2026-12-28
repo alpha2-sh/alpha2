@@ -628,6 +628,35 @@ impl MatroskaReader {
             .ok_or(DemuxError::NoSuchTrack(track.0))
     }
 
+    /// Whether the file ends before the media its Segment declares, by the rule of
+    /// [`DemuxError::Truncated`]. Reads element headers from the cluster at byte `from` to the end,
+    /// or from the first one when no cluster can start there.
+    ///
+    /// # Errors
+    /// A read failure.
+    pub fn is_cut_off(&mut self, from: Option<u64>) -> Result<bool, DemuxError> {
+        let start = self.segment.first_cluster.unwrap_or(self.segment.end);
+        let inside = start..self.input.len();
+        let from = from.filter(|from| inside.contains(from)).unwrap_or(start);
+        let mut scan = Scan::new(from, None);
+        while let Some(found) = self.next_block(&mut scan)? {
+            self.see(&found, &mut scan)?;
+        }
+        Ok(scan.cut)
+    }
+
+    fn see(&mut self, found: &Found, scan: &mut Scan) -> Result<Option<Head>, DemuxError> {
+        let head = self.block_head(found)?;
+        if let Some(head) = &head {
+            scan.saw(
+                found
+                    .cluster_timestamp
+                    .saturating_add_signed(i64::from(head.relative)),
+            );
+        }
+        Ok(head)
+    }
+
     /// The next block element `scan` reaches, of any track.
     fn next_block(&mut self, scan: &mut Scan) -> Result<Option<Found>, DemuxError> {
         if scan.cut {
@@ -810,14 +839,9 @@ impl MatroskaReader {
     ) -> Result<Option<(Found, Block)>, DemuxError> {
         let number = self.states[index].number;
         while let Some(found) = self.next_block(scan)? {
-            let Some(head) = self.block_head(&found)? else {
+            let Some(head) = self.see(&found, scan)? else {
                 continue;
             };
-            scan.saw(
-                found
-                    .cluster_timestamp
-                    .saturating_add_signed(i64::from(head.relative)),
-            );
             if head.track != number {
                 continue;
             }
