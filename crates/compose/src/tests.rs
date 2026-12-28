@@ -1382,6 +1382,54 @@ fn a_box_leaf_that_ends_before_the_box_keeps_its_fade_out() {
 }
 
 #[test]
+fn a_node_shorter_than_its_two_fades_shows_as_far_as_both_let_it() {
+    let text = |fade: f64| json!({"type": "text", "text": "Hi", "duration": 1, "fade": fade});
+    let alone = |fade: f64| {
+        let compiled = compile(&json!({"body": text(fade)}));
+        tracks(&compiled)[0]["clips"][0]["visual"]["opacity"].clone()
+    };
+    let in_a_box = |fade: f64| {
+        let compiled = compile(&json!({"body": {"type": "box", "children": [text(fade)]}}));
+        layout_roots(&compiled)[0]["children"][0]["children"][0]["opacity"].clone()
+    };
+    let entering = |fade: f64| {
+        let mut text = text(fade);
+        text["enter"] = json!({"type": "fade", "duration": 1, "easing": "linear"});
+        let compiled = compile(&json!({"body": text}));
+        tracks(&compiled)[0]["clips"][0]["visual"]["opacity"].clone()
+    };
+    for fade in [0.4, 0.8, 1.0, 3.0] {
+        for (opacity, entrance) in [
+            (alone(fade), false),
+            (in_a_box(fade), false),
+            (entering(fade), true),
+        ] {
+            for step in 0..=40 {
+                let time = f64::from(step) / 40.0;
+                let entered = if entrance { time } else { 1.0 };
+                let expected = (time / fade).min(1.0) * ((1.0 - time) / fade).min(1.0) * entered;
+                let shown = opacity_at(&opacity, i64::from(step) * SECOND / 40);
+                assert!(
+                    (shown - expected).abs() < 0.01,
+                    "{shown}, not {expected}, at {time} s with a fade of {fade} s: {opacity}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn fades_that_do_not_overlap_keep_a_key_at_each_corner() {
+    let compiled =
+        compile(&json!({"body": {"type": "text", "text": "Hi", "duration": 2, "fade": 0.5}}));
+    let opacity = &tracks(&compiled)[0]["clips"][0]["visual"]["opacity"];
+    assert_eq!(
+        keyframe_times(opacity),
+        [0, SECOND / 2, 3 * SECOND / 2, 2 * SECOND]
+    );
+}
+
+#[test]
 fn a_group_marked_for_motion_blur_lowers_to_a_marked_transform() {
     let spec = |marked: bool| {
         json!({
