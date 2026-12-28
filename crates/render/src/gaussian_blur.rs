@@ -100,7 +100,7 @@ pub(crate) fn expanded_passes(effect: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-impl<'a> RenderGraph<'a> {
+impl RenderGraph<'_> {
     /// Adds `effect` as its internal passes when it is an expanded built-in; `None` otherwise.
     pub(crate) fn add_expanded_effect(
         &mut self,
@@ -235,6 +235,7 @@ impl<'a> RenderGraph<'a> {
                 .with("color", ParamValue::Color(color))
                 .with("opacity", ParamValue::Float(1.0)),
             runtime,
+            self.size,
         )
     }
 
@@ -257,6 +258,7 @@ impl<'a> RenderGraph<'a> {
                 .with("color", color)
                 .with("opacity", ParamValue::Float(opacity)),
             runtime,
+            self.size,
         )?;
         self.add_gaussian_cascade(shadow, sigma_pixels, runtime)
     }
@@ -277,6 +279,7 @@ impl<'a> RenderGraph<'a> {
                 .with("threshold", ParamValue::Float(threshold))
                 .with("knee", ParamValue::Float(knee.min(2.0 * threshold))),
             runtime,
+            self.size,
         )?;
         let bloom = self.add_gaussian(bright, radius * 0.5, runtime)?;
         self.add_transition(
@@ -316,6 +319,7 @@ impl<'a> RenderGraph<'a> {
                 .with("threshold", ParamValue::Float(threshold))
                 .with("knee", ParamValue::Float(knee.min(2.0 * threshold))),
             runtime,
+            self.size,
         )?;
         let pairs = arms + 1;
         let sigma_pixels = length * 0.5 * self.unit_pixels();
@@ -487,25 +491,10 @@ impl<'a> RenderGraph<'a> {
                     .with("step", ParamValue::Vec2(step))
                     .with("sigma", ParamValue::Float(pass / spacing)),
                 runtime,
+                self.size,
             )?;
         }
         Ok(node)
-    }
-
-    pub(crate) fn add_internal_effect(
-        &mut self,
-        id: &'static str,
-        source: RenderNodeId,
-        params: EffectParams<'a>,
-        runtime: EffectRuntime,
-    ) -> Result<RenderNodeId, GraphError> {
-        self.add_effect_with_resources(
-            EffectId::from_static(id, 1),
-            source,
-            params,
-            EffectResources::new(),
-            runtime,
-        )
     }
 }
 

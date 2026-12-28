@@ -396,7 +396,7 @@ fn layer_texture_size(graph: &RenderGraph<'_>, node: RenderNodeId) -> RenderSize
             width: view.texture().width(),
             height: view.texture().height(),
         }),
-        _ => graph.size,
+        _ => graph.extent(node),
     }
 }
 

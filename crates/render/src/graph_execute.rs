@@ -204,10 +204,13 @@ impl Renderer {
         }
         let mut submission_plan = self.plan_submissions(predicted);
         if let Some(submission_plan) = &mut submission_plan {
-            self.pilot_passes(
-                drawn().map(|node| (&graph.nodes[node.index], prepared.registration(*node))),
-                graph.size,
-            );
+            self.pilot_passes(drawn().map(|node| {
+                (
+                    &graph.nodes[node.index],
+                    prepared.registration(*node),
+                    graph.extent(*node),
+                )
+            }));
             self.pilot_kinds(
                 graph.size,
                 &[
@@ -278,6 +281,7 @@ impl Renderer {
                 release_inputs(graph, &plan.last_use, &mut outputs, node_id, position);
                 continue;
             }
+            let extent = graph.extent(node_id);
             let output = match &graph.nodes[node_id.index] {
                 RenderNode::Source(_) => None,
                 RenderNode::Effect {
@@ -301,7 +305,7 @@ impl Renderer {
                         .collect::<Result<_, GraphError>>()?;
                     let target = self.textures.acquire(
                         self.gpu.device(),
-                        graph.size,
+                        extent,
                         format,
                         "alpha2 graph effect target",
                     );
@@ -314,7 +318,7 @@ impl Renderer {
                             source_a: source_view,
                             source_b: None,
                             inputs: &input_views,
-                            size: graph.size,
+                            size: extent,
                             params,
                             resources,
                             runtime: *runtime,
@@ -326,7 +330,7 @@ impl Renderer {
                         pending_timings.push(pending);
                     }
                     encoded_render_passes = encoded_render_passes.saturating_add(1);
-                    Some(RenderedTexture::pooled(graph.size, format, target))
+                    Some(RenderedTexture::pooled(extent, format, target))
                 }
                 RenderNode::Transition {
                     effect,
@@ -346,7 +350,7 @@ impl Renderer {
                     let to_view = graph_view(graph, &outputs, *to)?;
                     let target = self.textures.acquire(
                         self.gpu.device(),
-                        graph.size,
+                        extent,
                         format,
                         "alpha2 graph transition target",
                     );
@@ -359,7 +363,7 @@ impl Renderer {
                             source_a: from_view,
                             source_b: Some(to_view),
                             inputs: &[],
-                            size: graph.size,
+                            size: extent,
                             params,
                             resources,
                             runtime: *runtime,
@@ -371,7 +375,7 @@ impl Renderer {
                         pending_timings.push(pending);
                     }
                     encoded_render_passes = encoded_render_passes.saturating_add(1);
-                    Some(RenderedTexture::pooled(graph.size, format, target))
+                    Some(RenderedTexture::pooled(extent, format, target))
                 }
                 RenderNode::Generator {
                     effect,
@@ -387,7 +391,7 @@ impl Renderer {
                     }
                     let target = self.textures.acquire(
                         self.gpu.device(),
-                        graph.size,
+                        extent,
                         format,
                         "alpha2 graph generator target",
                     );
@@ -401,7 +405,7 @@ impl Renderer {
                             source_a: &self.empty_input,
                             source_b: None,
                             inputs: &[],
-                            size: graph.size,
+                            size: extent,
                             params,
                             resources,
                             runtime: *runtime,
@@ -413,7 +417,7 @@ impl Renderer {
                         pending_timings.push(pending);
                     }
                     encoded_render_passes = encoded_render_passes.saturating_add(1);
-                    Some(RenderedTexture::pooled(graph.size, format, target))
+                    Some(RenderedTexture::pooled(extent, format, target))
                 }
                 RenderNode::Vector { .. } => {
                     let scene = prepared
@@ -630,7 +634,10 @@ fn planned_passes<'a>(
     passes.extend(drawn.filter_map(|node| match prepared.node(*node) {
         PreparedNode::Effect(Some(registered)) => Some((
             crate::FrameCost::of(registered.cost, graph.drawn_pixels(*node)),
-            Some(alpha2_gpu::PassKey::new(registered.pass_id, frame_pixels)),
+            Some(alpha2_gpu::PassKey::new(
+                registered.pass_id,
+                graph.extent(*node).pixels(),
+            )),
         )),
         PreparedNode::Composite(composite) => Some((composite.work(), Some(composite.pass))),
         PreparedNode::Sum(sum) => Some((sum.work, Some(sum.pass))),
@@ -695,7 +702,7 @@ impl Renderer {
             if cached.hits[index].is_some() || cached.needed[index] {
                 let stored = prepared
                     .compact_bounds(graph, *node)
-                    .map_or(frame, |bounds| {
+                    .map_or(graph.extent(*node).pixels() * texel_bytes, |bounds| {
                         crate::prepared_frame::compact_size(bounds).pixels() * texel_bytes
                     });
                 let scratch = match prepared.node(*node) {

@@ -9,15 +9,15 @@ const LINEAR_FILTER_REACH: f64 = 1.0;
 impl RenderGraph<'_> {
     pub(crate) fn drawn_region(&self, node: RenderNodeId) -> Option<PixelRect> {
         Some(self.content_regions[node.index])
-            .filter(|region| *region != PixelRect::whole(self.size))
+            .filter(|region| *region != PixelRect::whole(self.extent(node)))
     }
 
     pub(crate) fn drawn_pixels(&self, node: RenderNodeId) -> u64 {
         self.content_regions[node.index].area()
     }
 
-    pub(crate) fn content_region(&self, node: &RenderNode<'_>) -> PixelRect {
-        let whole = PixelRect::whole(self.size);
+    pub(crate) fn content_region(&self, node: &RenderNode<'_>, extent: RenderSize) -> PixelRect {
+        let whole = PixelRect::whole(extent);
         let region = |node: &RenderNodeId| self.content_regions[node.index];
         match node {
             RenderNode::Composite {
@@ -44,17 +44,13 @@ impl RenderGraph<'_> {
                 source,
                 params,
                 ..
-            } => match effect.as_str() {
+            } if self.extent(*source) == extent => match effect.as_str() {
                 SHADOW_OFFSET_ID => vec2(params, "offset")
-                    .map_or(whole, |offset| moved(region(source), offset, self.size)),
+                    .map_or(whole, |offset| moved(region(source), offset, extent)),
                 GAUSSIAN_BLUR_PASS_ID => match (vec2(params, "step"), float(params, "sigma")) {
                     (Some(step), Some(sigma)) => {
                         let taps = crate::gaussian_blur::pass_reach_taps(sigma);
-                        grown(
-                            region(source),
-                            step.map(|step| step.abs() * taps),
-                            self.size,
-                        )
+                        grown(region(source), step.map(|step| step.abs() * taps), extent)
                     }
                     _ => whole,
                 },
@@ -64,6 +60,7 @@ impl RenderGraph<'_> {
                 effect, from, to, ..
             } if effect.as_str() == SHADOW_COMBINE_ID => joined(region(from), region(to)),
             RenderNode::Source(_)
+            | RenderNode::Effect { .. }
             | RenderNode::Transition { .. }
             | RenderNode::Generator { .. }
             | RenderNode::Composite { .. } => whole,
