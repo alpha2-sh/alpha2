@@ -818,19 +818,6 @@ fn a_dotlottie_package_is_described_by_its_first_animation_that_opens() {
 }
 
 #[cfg(feature = "lottie")]
-fn zip_of(entries: &[(&str, Vec<u8>)]) -> Arc<[u8]> {
-    use std::io::Write as _;
-    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for (name, contents) in entries {
-        writer
-            .start_file(*name, zip::write::SimpleFileOptions::default())
-            .expect("entry");
-        writer.write_all(contents).expect("write");
-    }
-    writer.finish().expect("finish").into_inner().into()
-}
-
-#[cfg(feature = "lottie")]
 #[test]
 fn a_dotlottie_package_of_either_version_draws_its_images() {
     // The image layer of image_animation, its picture a file of the package.
@@ -878,7 +865,7 @@ fn a_dotlottie_package_of_either_version_draws_its_images() {
             ],
         ),
     ] {
-        let package = zip_of(&entries);
+        let package: Arc<[u8]> = super::hostile::zip_of(&entries).into();
         let registry = Registry::with_defaults();
         let (_, report) = registry.probe(&package).expect("claimed").expect("probe");
         assert_eq!(report.items, ["one"], "{version}");
@@ -899,7 +886,7 @@ fn a_dotlottie_package_of_either_version_draws_its_images() {
         assert_eq!(pixel(&frame, 29, 20), [0, 0, 255, 255], "{version}");
     }
     // A picture the package lacks is reported and left out.
-    let package = zip_of(&[
+    let package = super::hostile::zip_of(&[
         (
             "manifest.json",
             br#"{"version":"2","animations":[{"id":"one"}]}"#.to_vec(),
@@ -909,7 +896,7 @@ fn a_dotlottie_package_of_either_version_draws_its_images() {
     let mut source = Registry::with_defaults()
         .open(
             &ProviderSource::Lottie { animation: None },
-            Some(package),
+            Some(package.into()),
             Arc::new(NoResources),
         )
         .expect("open");
@@ -1408,33 +1395,9 @@ fn a_trim_of_an_unmeasurable_path_is_refused() {
 }
 
 #[cfg(feature = "lottie")]
-fn lottie_solid(frames: &serde_json::Value) -> serde_json::Value {
-    let mut layer = serde_json::json!({
-        "ddd": 0, "ty": 1, "nm": "solid", "sr": 1, "sw": 1920, "sh": 1080, "sc": "#ff0000",
-        "ks": super::hostile::lottie_transform(), "st": 0, "bm": 0,
-        "ip": frames[0], "op": frames[1],
-    });
-    if let Some(matte) = frames.get(2) {
-        layer[matte.as_str().expect("key")] = serde_json::json!(1);
-    }
-    layer
-}
-
-#[cfg(feature = "lottie")]
-fn lottie_scenes(scenes: usize, solids: usize) -> Vec<serde_json::Value> {
-    let length = 30 / scenes;
-    (0..scenes)
-        .flat_map(|scene| {
-            let frames = serde_json::json!([scene * length, (scene + 1) * length]);
-            std::iter::repeat_n(lottie_solid(&frames), solids)
-        })
-        .collect()
-}
-
-#[cfg(feature = "lottie")]
 #[test]
 fn layers_that_are_never_shown_together_do_not_add_up() {
-    use super::hostile::{lottie_root, lottie_transform};
+    use super::hostile::{lottie_root, lottie_scenes, lottie_transform};
     let inside = |layers: &[serde_json::Value]| {
         let instance = serde_json::json!({"ddd": 0, "ind": 1, "ty": 0, "refId": "c", "sr": 1,
             "w": 1920, "h": 1080, "ks": lottie_transform(), "ip": 0, "op": 30, "st": 0});
@@ -1455,7 +1418,7 @@ fn layers_that_are_never_shown_together_do_not_add_up() {
 #[cfg(feature = "lottie")]
 #[test]
 fn a_matte_is_charged_while_its_layer_is_shown() {
-    use super::hostile::lottie_root;
+    use super::hostile::{lottie_root, lottie_solid};
     let pairs = |scenes: usize| {
         let length = 30 / scenes;
         let layers: Vec<_> = (0..scenes)
@@ -1476,7 +1439,7 @@ fn a_matte_is_charged_while_its_layer_is_shown() {
 #[cfg(feature = "lottie")]
 #[test]
 fn the_layer_named_as_the_dearest_is_shown_at_the_worst_frame() {
-    use super::hostile::lottie_root;
+    use super::hostile::{lottie_root, lottie_solid};
     let mut layers = vec![lottie_solid(&serde_json::json!([0, 10]))];
     layers.extend(std::iter::repeat_n(
         lottie_solid(&serde_json::json!([10, 30])),
@@ -1495,20 +1458,8 @@ fn the_layer_named_as_the_dearest_is_shown_at_the_worst_frame() {
 fn a_dotlottie_that_lists_too_many_animations_is_refused() {
     let registry = Registry::with_defaults();
     let probed = |listed: usize| {
-        let animations: Vec<_> = (0..listed)
-            .map(|index| serde_json::json!({"id": format!("{index:07}")}))
-            .collect();
-        let manifest = serde_json::json!({"version": "1.0.0", "animations": animations});
-        let animation = super::hostile::lottie_root(&[], &[]);
-        let last = format!("animations/{:07}.json", listed - 1);
         registry
-            .probe(&zip_of(&[
-                (
-                    "manifest.json",
-                    serde_json::to_vec(&manifest).expect("json"),
-                ),
-                (last.as_str(), animation),
-            ]))
+            .probe(&super::hostile::lottie_package_listing(listed))
             .expect("claimed")
     };
     let (_, report) = probed(1_024).expect("opens");

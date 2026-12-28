@@ -444,23 +444,33 @@ fn an_animation_is_sized_and_budgeted_from_its_headers_before_anything_is_decode
     webp[4..8].copy_from_slice(&size.to_le_bytes());
     assert!(matches!(probe(&webp), Err(ExtensionError::Budget(_))));
     assert!(matches!(
-        probe(&declared_gif(65_535, 65_535, 2, (1, 1))),
+        probe(&super::hostile::declared_gif(65_535, 65_535, 2, (1, 1))),
         Err(ExtensionError::Budget(_))
     ));
     // 129 whole frames of a 4096x4096 canvas are more than one pass may decode.
     assert!(matches!(
-        probe(&declared_gif(4_096, 4_096, 129, (4_096, 4_096))),
+        probe(&super::hostile::declared_gif(
+            4_096,
+            4_096,
+            129,
+            (4_096, 4_096)
+        )),
         Err(ExtensionError::Budget(_))
     ));
     assert_eq!(
-        probe(&declared_gif(4_096, 4_096, 128, (4_096, 4_096)))
-            .expect("exactly 2^31 pixels")
-            .timing
-            .frame_count(),
+        probe(&super::hostile::declared_gif(
+            4_096,
+            4_096,
+            128,
+            (4_096, 4_096)
+        ))
+        .expect("exactly 2^31 pixels")
+        .timing
+        .frame_count(),
         128
     );
     assert!(matches!(
-        probe(&declared_gif(
+        probe(&super::hostile::declared_gif(
             16,
             16,
             crate::MAX_ANIMATION_FRAMES + 1,
@@ -471,7 +481,9 @@ fn an_animation_is_sized_and_budgeted_from_its_headers_before_anything_is_decode
 
     // Each frame costs its own pixels, not the canvas.
     let canvas = |width, height| {
-        move |frames: usize| -> Arc<[u8]> { declared_gif(width, height, frames, (1, 1)).into() }
+        move |frames: usize| -> Arc<[u8]> {
+            super::hostile::declared_gif(width, height, frames, (1, 1)).into()
+        }
     };
     let report = probe(&canvas(7_680, 4_320)(crate::MAX_ANIMATION_FRAMES)).expect("probe");
     assert_eq!(report.timing.frame_count(), crate::MAX_ANIMATION_FRAMES);
