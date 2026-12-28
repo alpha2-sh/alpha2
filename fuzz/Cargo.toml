@@ -296,6 +296,13 @@ overflow-checks = false
 [profile.dev.package.exr]
 overflow-checks = false
 
+# rustybuzz is a port of HarfBuzz, whose glyph digests wrap on a crafted coverage range.
+[profile.release.package.rustybuzz]
+overflow-checks = false
+
+[profile.dev.package.rustybuzz]
+overflow-checks = false
+
 [[bin]]
 name = "diagnose_read"
 path = "fuzz_targets/diagnose_read.rs"

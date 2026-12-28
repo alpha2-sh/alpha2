@@ -993,6 +993,35 @@ fn a_glyph_a_font_substitutes_but_does_not_have_draws_as_notdef() {
         .expect("draws");
 }
 
+/// One lookup of a single substitution whose coverage is the range `from..=to`.
+fn gsub_covering(from: u16, to: u16) -> Vec<u8> {
+    let lists = [1, 0, 10, 12, 14, 0, 0, 1, 4];
+    let lookup = [1, 0, 1, 8];
+    let substitution = [1, 6, 0];
+    let coverage = [2, 1, from, to, 0];
+    [&lists[..], &lookup, &substitution, &coverage]
+        .concat()
+        .iter()
+        .flat_map(|value: &u16| value.to_be_bytes())
+        .collect()
+}
+
+#[test]
+fn a_font_covering_a_range_that_ends_before_it_starts_still_draws() {
+    let fixture = std::fs::read("../../tests/fonts/Alpha2Fixture.ttf").expect("fixture");
+    for (from, to) in [(1, 600), (600, 1)] {
+        let mut rasterizer = TextRasterizer::new(vec![TextFont {
+            family: "covering".into(),
+            bytes: with_table(&fixture, *b"GSUB", &gsub_covering(from, to)).into(),
+            face_index: 0,
+        }])
+        .expect("the font loads");
+        rasterizer
+            .rasterize(&caption("Caption A", None, 1))
+            .expect("draws");
+    }
+}
+
 /// One chain with one noncontextual subtable (format 8 lookup) mapping `from` to `to`.
 fn morx_substituting(from: u16, to: u16) -> Vec<u8> {
     let lookup = [8_u16, from, 1, to]

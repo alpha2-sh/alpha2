@@ -184,6 +184,13 @@ overflow-checks = false
 [profile.dev.package.exr]
 overflow-checks = false
 
+# rustybuzz is a port of HarfBuzz, whose glyph digests wrap on a crafted coverage range.
+[profile.release.package.rustybuzz]
+overflow-checks = false
+
+[profile.dev.package.rustybuzz]
+overflow-checks = false
+
 [profile.dev.package.sha2]
 opt-level = 3
 
