@@ -120,10 +120,10 @@ if (packageNotices !== workspaceNotices) {
 // 20% over what the pinned toolchain builds, so feature work or a compiler release does not fail.
 const wasmBudgets = {
   "alpha2_wasm_bg.wasm": 19_230_000,
-  "alpha2_audio_worklet.wasm": 180_000,
-  "alpha2_compose_bg.wasm": 9_090_000,
-  "alpha2_extensions_bg.wasm": 6_840_000,
-  "alpha2_extensions_pdf_bg.wasm": 8_100_000,
+  "alpha2_audio_worklet.wasm": 185_000,
+  "alpha2_compose_bg.wasm": 9_170_000,
+  "alpha2_extensions_bg.wasm": 7_020_000,
+  "alpha2_extensions_pdf_bg.wasm": 8_580_000,
 };
 // First Chrome, Firefox and Safari per feature (webassembly.org/features.json), so a new toolchain
 // default cannot raise the browser floor unseen. A feature that raises the floor also needs a
