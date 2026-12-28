@@ -398,23 +398,34 @@ report({ ok: JSON.stringify(heard) === JSON.stringify(expected), heard });
 export function editorImportFacts() {
   return `${prelude}
 const recorded = {};
+const decodesAac = (await globalThis.AudioDecoder?.isConfigSupported({
+  codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2 }))?.supported === true;
 const expected = {
-  "audio-he-aac-v2.aac": { channels: 2, sample_rate: 48000, ends: 256000 },
+  "audio-he-aac-v2.aac": { ...(decodesAac ? { channels: 2, sample_rate: 48000 } : { channels: 1, sample_rate: 24000 }), ends: 256000 },
   "audio-mp3-lame.mp3": { channels: 1, sample_rate: 44100, ends: 63007 },
   "video-ima4.mov": { ends: 68000 },
   "audio-pts-ahead.mkv": { channels: 1, sample_rate: 44100 },
 };
+let refused;
 for (const name of Object.keys(expected)) {
   const editor = createEditor();
   const bridge = createBrowserBridge({ editor, audio: false, waveforms: false, runtimeAssets });
   const file = new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
-  const { assetIds: [id] } = await bridge.importFiles([file], { thumbnail: false });
-  const { streams, duration_ticks } = editor.document.assets[id].fingerprint;
-  recorded[name] = { ...streams.audio, ends: duration_ticks };
+  try {
+    const { assetIds: [id] } = await bridge.importFiles([file], { thumbnail: false });
+    const { streams, duration_ticks } = editor.document.assets[id].fingerprint;
+    recorded[name] = { ...streams.audio, ends: duration_ticks };
+  } catch (error) {
+    if (name !== "video-ima4.mov" || error?.cause?.code !== "DECODE_UNAVAILABLE") throw error;
+    refused = error;
+    recorded[name] = expected[name];
+  }
   await bridge.dispose();
   editor.dispose();
 }
-report({ ok: JSON.stringify(recorded) === JSON.stringify(expected), recorded });
+const ok = JSON.stringify(recorded) === JSON.stringify(expected);
+if (ok && refused !== undefined) throw refused;
+report({ ok, recorded });
 `;
 }
 
@@ -504,6 +515,7 @@ const refusal = (/** @type {any} */ error) =>
   ({ code: error.code, cause: error.cause?.code, facts: error.cause?.facts ?? error.facts, message: error.message });
 /** @type {Record<string, any>} */
 const seen = {};
+let refused;
 for (const name of ["h264-joined-profiles.mp4", "h264-bt709-two-stsd.mp4"]) {
   const file = await load(name);
   seen[name] = {
@@ -513,16 +525,21 @@ for (const name of ["h264-joined-profiles.mp4", "h264-bt709-two-stsd.mp4"]) {
       frame.close();
       decoder.close();
       return "ok";
-    }, refusal),
+    }, (error) => {
+      refused = error;
+      return refusal(error);
+    }),
   };
 }
 await bridge.dispose();
 const joined = seen["h264-joined-profiles.mp4"];
+const joinedRefused = joined.imported.code === "unsupported_media" && joined.imported.cause === "DECODE_UNAVAILABLE" &&
+  joined.imported.facts.changesSettings === true && joined.imported.message.includes("settings change partway") &&
+  joined.opened.code === "DECODE_UNAVAILABLE" && joined.opened.facts.changesSettings === true;
+if (joinedRefused && seen["h264-bt709-two-stsd.mp4"].imported.cause === "DECODE_UNAVAILABLE"
+  && seen["h264-bt709-two-stsd.mp4"].opened.code === "DECODE_UNAVAILABLE") throw refused;
 report({
-  ok: joined.imported.code === "unsupported_media" && joined.imported.cause === "DECODE_UNAVAILABLE" &&
-    joined.imported.facts.changesSettings === true && joined.imported.message.includes("settings change partway") &&
-    joined.opened.code === "DECODE_UNAVAILABLE" && joined.opened.facts.changesSettings === true &&
-    seen["h264-bt709-two-stsd.mp4"].imported === "ok" && seen["h264-bt709-two-stsd.mp4"].opened === "ok",
+  ok: joinedRefused && seen["h264-bt709-two-stsd.mp4"].imported === "ok" && seen["h264-bt709-two-stsd.mp4"].opened === "ok",
   seen,
 });
 `;
@@ -2791,6 +2808,7 @@ await bridge.dispose();
 
 export function editorGeneratorResource() {
   return `${prelude}
+await skipWithoutGpu();
 const { CanvasSink } = await import("mediabunny");
 const invertingCube = "LUT_3D_SIZE 2\\n1 1 1\\n0 1 1\\n1 0 1\\n0 0 1\\n1 1 0\\n0 1 0\\n1 0 0\\n0 0 0\\n";
 const drawn = async (/** @type {boolean} */ named) => {

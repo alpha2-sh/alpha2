@@ -18,6 +18,7 @@ const useWorker = q.get("worker") === "1";
 const steps = (q.get("steps") ?? String(n)).split(",").map(Number);
 const previewScale = number("scale", 0.25);
 const wantsExport = q.get("export") !== "0";
+if (renderer === "gpu") await skipWithoutGpu();
 
 const uploads = { count: 0, bytes: 0, exportCount: 0 };
 let exporting = false;

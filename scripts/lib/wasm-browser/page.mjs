@@ -19,7 +19,8 @@ export const LUMA_AT = `async function lumaAt(frame, x, y) {
 // WebCodecs decode. The sample rate is not in the facts and rarely decides support. Kept as source
 // for a Node test.
 export const DECODE_REFUSAL_SKIP = `async function decodeRefusalSkip(error) {
-  const facts = error?.code === "DECODE_UNAVAILABLE" ? error.facts : undefined;
+  const refusal = [error, error?.cause].find((each) => each?.code === "DECODE_UNAVAILABLE");
+  const facts = refusal?.facts;
   if (!facts?.kind || !facts.codec) return null;
   const probe = facts.kind === "audio"
     ? globalThis.AudioDecoder?.isConfigSupported({ codec: facts.codec, sampleRate: 48000, numberOfChannels: facts.channels ?? 2 })
@@ -27,7 +28,7 @@ export const DECODE_REFUSAL_SKIP = `async function decodeRefusalSkip(error) {
   const supported = probe
     ? await probe.then(({ supported }) => supported === true, () => false)
     : false;
-  if (supported && (error.cause === undefined || (await globalThis.trialDecodes?.(facts)) !== false))
+  if (supported && (refusal.cause === undefined || (await globalThis.trialDecodes?.(facts)) !== false))
     return null;
   return {
     skipped: "this browser does not decode the case's source (WebCodecs refuses " + facts.codec + "): "
@@ -289,7 +290,9 @@ const skipConvertedPlanes = async () => {
   const source = new BlobSource(await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
   const input = new Input({ source, formats: ALL_FORMATS });
   try {
-    const sample = await new VideoSampleSink(await input.getPrimaryVideoTrack()).getSample(0);
+    const track = await input.getPrimaryVideoTrack();
+    if (!(await track.canDecode())) return;
+    const sample = await new VideoSampleSink(track).getSample(0);
     const frame = sample.toVideoFrame();
     sample.close();
     const { format } = frame;
@@ -304,16 +307,21 @@ const skipConvertedPlanes = async () => {
 const offersGpu = async () =>
   Boolean(await navigator.gpu?.requestAdapter().catch(() => null)) ||
   Boolean(new OffscreenCanvas(1, 1).getContext("webgl2"));
+const NO_GPU = "this browser offers no WebGPU adapter and no WebGL2 context";
+const skipWithoutGpu = async () => {
+  if (!(await offersGpu())) skip("webgl2", NO_GPU);
+};
+const missingCapability = async (error) =>
+  error?.code === "GPU_INIT_FAILED" && !(await offersGpu())
+    ? { skipped: NO_GPU, capability: "webgl2" }
+    : decodeRefusalSkip(error);
 try {
 ${body}
 } catch (error) {
-  const message = String(error?.message ?? error);
   let refusal;
   if (error instanceof CaseSkip)
     report({ skipped: error.message, capability: error.capability, ...error.details });
-  else if (/the canvas takes no GPU surface/.test(message) && !(await offersGpu()))
-    report({ skipped: "this browser offers no WebGPU adapter and no WebGL2 context", capability: "webgl2" });
-  else if ((refusal = await decodeRefusalSkip(error)) !== null) report(refusal);
+  else if ((refusal = await missingCapability(error)) !== null) report(refusal);
   else if ((refusal = importLossSkip(VIDEO_IMPORT, error)) !== null)
     report(refusal);
   else report({ error: described(error), code: error?.code ?? null, stage: error?.failure?.stage ?? null });

@@ -1405,7 +1405,7 @@ const drawn = async (host, index, supply) => {
 };
 const found = {};
 const wrong = [];
-for (const renderer of /** @type {any[]} */ (["gpu", "cpu"]))
+for (const renderer of /** @type {any[]} */ ((await offersGpu()) ? ["gpu", "cpu"] : ["cpu"]))
   for (const [format, make] of Object.entries(MAKERS)) {
     const name = renderer + " " + format;
     const moving = await open([["square", 0, FRAMES]], renderer);
@@ -1428,6 +1428,7 @@ for (const renderer of /** @type {any[]} */ (["gpu", "cpu"]))
     if (trails > 0) wrong.push(name + ": " + trails + " old places still show");
     if (Math.abs(after - alone) > 2) wrong.push(name + ": " + after + " after an opaque source, " + alone + " alone");
   }
+if (wrong.length === 0) await skipWithoutGpu();
 report({ ok: wrong.length === 0, wrong, found });
 `;
 }
