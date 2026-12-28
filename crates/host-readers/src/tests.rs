@@ -738,6 +738,32 @@ mod faults {
     }
 
     #[test]
+    fn a_reader_that_dies_while_it_draws_leaves_no_picture() {
+        let text = String::from_utf8(corpus("moving.json").to_vec()).expect("text");
+        let bytes = text
+            .replacen("moving box", "A2FAULT draw1 abort ", 1)
+            .into_bytes();
+        let policy = policy();
+        let client = ReaderClient::new(policy.clone());
+        let source = ProviderSource::Lottie { animation: None };
+        let mut here = Registry::with_defaults()
+            .open(&source, Some(bytes.clone().into()), fonts())
+            .expect("open");
+        let mut there = open(&client, &source, Some(bytes.into()), fonts()).expect("open");
+        let second = MediaTime::from_ticks(alpha2_time::TICKS_PER_SECOND / 10);
+        let good = there.render(MediaTime::ZERO, (64, 48)).expect("the first");
+        let (end, _) = end_of(there.render(second, (64, 48)).expect_err("the fault"));
+        assert!(matches!(end, ReaderEnd::Crashed { .. }), "{end:?}");
+        assert!(there.render(second, (64, 48)).is_err());
+        assert_eq!(here.render(MediaTime::ZERO, (64, 48)), Ok(good.clone()));
+        assert_ne!(
+            here.render(second, (64, 48)).expect("the second").pixels,
+            good.pixels
+        );
+        assert_eq!(processes(&policy), BTreeSet::new());
+    }
+
+    #[test]
     fn a_failed_source_fails_again_without_a_reader() {
         let policy = policy();
         let client = ReaderClient::new(policy.clone());
@@ -808,5 +834,84 @@ mod faults {
         assert_eq!(processes(&policy), BTreeSet::new());
         draw(&mut *open_svg(&client, &square("red")).expect("open")).expect("draw");
         assert!(processes(&policy).is_disjoint(&first));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn private_bytes(process: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{process}/status")).expect("a status");
+    let kibibytes = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"))
+        .and_then(|value| value.trim().trim_end_matches(" kB").parse::<u64>().ok())
+        .expect("a size");
+    kibibytes << 10
+}
+
+const TIMED_HOST: &str = "ALPHA2_TIMED_HOST";
+
+fn timed_policy() -> ReaderPolicy {
+    let mut policy = policy();
+    if let Some(program) = std::env::var_os(TIMED_HOST) {
+        policy.command.program = program.into();
+        policy.command.args = vec!["source-reader".into()];
+    }
+    policy
+}
+
+fn median(mut times: Vec<Duration>) -> Duration {
+    times.sort_unstable();
+    times[times.len() / 2]
+}
+
+#[test]
+#[ignore = "a measurement; ALPHA2_TIMED_HOST names the host whose reader starts"]
+fn time_reader_starts() {
+    let mut fresh = timed_policy();
+    fresh.max_idle = 0;
+    let document = square("red");
+    let opened = |client: &ReaderClient| {
+        let started = std::time::Instant::now();
+        drop(open_svg(client, &document).expect("open"));
+        started.elapsed()
+    };
+    let fresh = ReaderClient::new(fresh);
+    let starts = (0..21).map(|_| opened(&fresh)).collect();
+    println!("open in a new reader: {:?}", median(starts));
+    let kept = timed_policy();
+    let client = ReaderClient::new(kept.clone());
+    opened(&client);
+    let reuses = (0..21).map(|_| opened(&client)).collect();
+    println!("open in a kept reader: {:?}", median(reuses));
+    #[cfg(target_os = "linux")]
+    for process in processes(&kept) {
+        println!("a kept reader holds {} bytes", private_bytes(process));
+    }
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn time_animation_frames() {
+    const PICTURES: i64 = 10;
+    let client = ReaderClient::new(timed_policy());
+    let source = ProviderSource::Lottie { animation: None };
+    let bytes = corpus("moving.json");
+    let mut here = Registry::with_defaults()
+        .open(&source, Some(Arc::clone(&bytes)), fonts())
+        .expect("open");
+    let mut there = open(&client, &source, Some(bytes), fonts()).expect("open");
+    let length = here.report().timing.duration().expect("a length").ticks();
+    for size in [(1920, 1080), (3840, 2160)] {
+        let mut taken = [Vec::new(), Vec::new()];
+        for picture in (0..PICTURES).cycle().take(120) {
+            let time = MediaTime::from_ticks(length * picture / PICTURES);
+            for (source, taken) in [&mut here, &mut there].into_iter().zip(&mut taken) {
+                let started = std::time::Instant::now();
+                source.render(time, size).expect("a frame");
+                taken.push(started.elapsed());
+            }
+        }
+        let [here, there] = taken.map(median);
+        println!("{size:?}: {here:?} here, {there:?} through a reader");
     }
 }

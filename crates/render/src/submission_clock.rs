@@ -30,7 +30,7 @@ pub struct FrameMark {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubmissionReport {
     /// GPU time in milliseconds of all `submissions` together; for one still running, the time so
-    /// far.
+    /// far. Time after the device was lost does not count.
     pub gpu_ms: f64,
     /// Whether `gpu_ms` is measured: its start and its last completion were each seen as they
     /// happened. Otherwise a completion was seen late and `gpu_ms` is an upper bound.
@@ -128,9 +128,19 @@ struct ClockState {
     watched: Vec<(u64, PreviousCompletion)>,
     entries: VecDeque<Entry>,
     frame: Option<FrameMark>,
+    device: alpha2_gpu::LossFlag,
+    reports: crate::GpuErrorReports,
 }
 
 impl ClockState {
+    fn lost_at(&self) -> Option<Instant> {
+        self.device
+            .lost_at()
+            .into_iter()
+            .chain(self.reports.lost_at())
+            .min()
+    }
+
     fn group_at(&self, first: usize) -> Option<(usize, Stamp)> {
         let mut last = first;
         let mut end = self.entries.get(first)?.done?;
@@ -144,13 +154,16 @@ impl ClockState {
     }
 
     fn groups(&self, now: Instant) -> Vec<Group> {
+        let lost_at = self.lost_at();
+        let before_loss = |at: Instant| lost_at.map_or(at, |lost| at.min(lost));
+        let now = before_loss(now);
         let mut groups = Vec::new();
         let mut before = self.forgotten;
         let mut first = 0;
         while let Some(entry) = self.entries.get(first) {
             let (start, start_seen) = before.start_of(entry);
             let seen_running_ms = entry.seen_open.map_or(0.0, |seen| {
-                milliseconds(seen.saturating_duration_since(start))
+                milliseconds(before_loss(seen).saturating_duration_since(start))
             });
             let Some((last, end)) = self.group_at(first) else {
                 groups.push(Group {
@@ -162,7 +175,7 @@ impl ClockState {
                 });
                 break;
             };
-            let gpu_ms = milliseconds(end.at.saturating_duration_since(start));
+            let gpu_ms = milliseconds(before_loss(end.at).saturating_duration_since(start));
             groups.push(Group {
                 first,
                 len: last - first + 1,
@@ -249,6 +262,20 @@ pub(crate) struct SubmissionClock {
 }
 
 impl SubmissionClock {
+    pub(crate) fn new(device: alpha2_gpu::LossFlag, reports: crate::GpuErrorReports) -> Self {
+        Self {
+            state: Mutex::new(ClockState {
+                device,
+                reports,
+                ..ClockState::default()
+            }),
+        }
+    }
+
+    pub(crate) fn follow_reports(&self, reports: crate::GpuErrorReports) {
+        self.state().reports = reports;
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, ClockState> {
         self.state
             .lock()
@@ -952,6 +979,53 @@ mod tests {
         let hung = clock.hung_at(at(1_001), 1_000.0).expect("hung");
         assert_eq!(hung.submissions, 1, "{hung:?}");
         assert_eq!(clock.hung_at(at(1_001), 1_001.0), None);
+    }
+
+    #[test]
+    fn a_submission_is_not_charged_for_the_time_after_the_loss() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        for loss_reported_first in [true, false] {
+            let reports = crate::GpuErrorReports::default();
+            let clock = SubmissionClock::new(alpha2_gpu::LossFlag::default(), reports.clone());
+            let submitted = [0, 1].map(|_| clock.record(at(0), None, Vec::new(), false).sequence);
+            clock.still_open(at(150));
+            if loss_reported_first {
+                reports.report_loss_at(at(165));
+            }
+            for tick in 4..80 {
+                clock.still_open(at(50 * tick));
+            }
+            for sequence in submitted {
+                clock.complete(sequence, at(4_165), false);
+            }
+            if !loss_reported_first {
+                reports.report_loss_at(at(165));
+            }
+            assert_eq!(clock.hung_at(at(4_200), 1_000.0), None);
+            let longest = clock.longest_at(at(4_200)).expect("kept");
+            assert!((longest.gpu_ms - 165.0).abs() < 0.5, "{longest:?}");
+        }
+    }
+
+    #[test]
+    fn a_submission_that_ran_past_the_threshold_before_the_loss_is_hung() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        for (completed_at, as_it_happens) in
+            [(None, false), (Some(4_000), false), (Some(2_101), true)]
+        {
+            let reports = crate::GpuErrorReports::default();
+            let clock = SubmissionClock::new(alpha2_gpu::LossFlag::default(), reports.clone());
+            let long = clock.record(at(0), None, Vec::new(), false).sequence;
+            clock.still_open(at(2_050));
+            reports.report_loss_at(at(2_100));
+            if let Some(completed_at) = completed_at {
+                clock.complete(long, at(completed_at), as_it_happens);
+            }
+            let hung = clock.hung_at(at(5_000), 1_000.0).expect("hung");
+            assert!((hung.gpu_ms - 2_100.0).abs() < 0.5, "{hung:?}");
+        }
     }
 
     #[test]

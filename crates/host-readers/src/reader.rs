@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use alpha2_extensions::{
-    ExtensionError, FramePixels, FrameShare, Registry, ResourceResolver, SharedResolver,
-    VisualFrame, VisualSource,
+    ExtensionError, FramePixels, FrameShape, FrameShare, Registry, ResourceResolver,
+    SharedResolver, VisualFrame, VisualSource,
 };
 use alpha2_host_worker::{
     BROKEN_WIRE_EXIT, Frame, Input, WireError, descriptors_pending, enter, read_frame, take_region,
@@ -185,9 +185,15 @@ impl ResourceResolver for Host {
 struct OpenDocument {
     source: Box<dyn VisualSource>,
     share: FrameShare,
-    shown: Option<FramePixels>,
+    shown: Option<Shown>,
     #[cfg(feature = "fault-files")]
     fault: Option<Arc<[u8]>>,
+}
+
+#[derive(PartialEq)]
+enum Shown {
+    Rendered(FramePixels),
+    Drawn(FrameShape),
 }
 
 struct Reader {
@@ -358,6 +364,14 @@ impl Reader {
         document
             .share
             .set(usize::try_from(share).unwrap_or(usize::MAX));
+        match document.source.shape(time, fit) {
+            Some(Ok(next)) => {
+                let drawn = self.draw(sequence, next);
+                return drawn.unwrap_or_else(|error| self.answer(sequence, Err(error)));
+            }
+            Some(Err(error)) => return self.answer(sequence, Err(error)),
+            None => {}
+        }
         let frame = match document.source.render(time, fit) {
             Ok(frame) => frame,
             Err(error) => return self.answer(sequence, Err(error)),
@@ -375,7 +389,7 @@ impl Reader {
             .shown
             .as_ref()
             .is_some_and(|shown| is_same(shown, &frame.pixels));
-        document.shown = Some(frame.pixels.clone());
+        document.shown = Some(Shown::Rendered(frame.pixels.clone()));
         let length = frame.pixels.byte_len();
         let place = if same {
             Place::Same
@@ -412,6 +426,63 @@ impl Reader {
         }
     }
 
+    fn draw(&mut self, sequence: u32, shape: FrameShape) -> Result<(), ExtensionError> {
+        let length = shape.byte_len();
+        let same = self
+            .open
+            .as_ref()
+            .is_some_and(|document| document.shown == Some(Shown::Drawn(shape)));
+        let in_region = !same && self.region(length).is_some();
+        let Some(document) = &mut self.open else {
+            end();
+        };
+        let mut streamed = Vec::new();
+        let place = if same {
+            Place::Same
+        } else {
+            let stated = length as u64;
+            let region = self.region.as_mut().filter(|_| in_region);
+            let (memory, place) = if let Some(region) = region {
+                let memory = &mut region.as_mut_slice()[..length];
+                memory.fill(0);
+                let place = Place::Region {
+                    offset: 0,
+                    length: stated,
+                };
+                (memory, place)
+            } else {
+                streamed.resize(length, 0);
+                (streamed.as_mut_slice(), Place::Stream { length: stated })
+            };
+            #[cfg(feature = "fault-files")]
+            if let Some(fault) = &document.fault {
+                crate::faults::run(fault, &format!("draw{}", shape.index));
+            }
+            document.source.draw(&shape, memory)?;
+            document.shown = Some(Shown::Drawn(shape));
+            place
+        };
+        let drawn = ReaderMessage::Drawn {
+            sequence,
+            picture: Picture {
+                width: shape.width,
+                height: shape.height,
+                format: PixelLayout::Rgba8,
+                index: shape.index,
+                start: shape.start.ticks(),
+                end: shape.end.map(MediaTime::ticks),
+                diagnostics: Vec::new(),
+            },
+            place,
+            resident: document.source.resident_bytes() as u64,
+        };
+        self.answer(sequence, Ok(drawn));
+        if !streamed.is_empty() {
+            self.host.wire().write_bytes(&streamed);
+        }
+        Ok(())
+    }
+
     fn region(&mut self, length: usize) -> Option<&mut [u8]> {
         if self
             .region
@@ -445,10 +516,12 @@ impl Reader {
     }
 }
 
-fn is_same(shown: &FramePixels, pixels: &FramePixels) -> bool {
+fn is_same(shown: &Shown, pixels: &FramePixels) -> bool {
     match (shown, pixels) {
-        (FramePixels::Rgba8(shown), FramePixels::Rgba8(pixels)) => Arc::ptr_eq(shown, pixels),
-        (FramePixels::LinearF16(shown), FramePixels::LinearF16(pixels)) => {
+        (Shown::Rendered(FramePixels::Rgba8(shown)), FramePixels::Rgba8(pixels)) => {
+            Arc::ptr_eq(shown, pixels)
+        }
+        (Shown::Rendered(FramePixels::LinearF16(shown)), FramePixels::LinearF16(pixels)) => {
             Arc::ptr_eq(shown, pixels)
         }
         _ => false,

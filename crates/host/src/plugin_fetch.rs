@@ -1959,7 +1959,12 @@ mod tests {
         let copy = fetcher
             .prepare_native(&source, &genuine, &pinned)
             .expect("prepared");
-        assert!(usable_native_copy(&copy, &pinned, genuine.len() as u64));
+        let cancel = CancelToken::default();
+        let transfer = Transfer { cancel: &cancel };
+        let usable = |copy: &Path| {
+            usable_native_copy(copy, &pinned, genuine.len() as u64, &transfer).expect("checked")
+        };
+        assert!(usable(&copy));
 
         std::fs::write(&copy, &impostor).expect("replace");
         let status = std::process::Command::new("/usr/bin/codesign")
@@ -1968,11 +1973,11 @@ mod tests {
             .status()
             .expect("codesign");
         assert!(status.success());
-        assert!(!usable_native_copy(&copy, &pinned, genuine.len() as u64));
+        assert!(!usable(&copy));
 
         let restored = fetcher
             .prepare_native(&source, &genuine, &pinned)
             .expect("restored");
-        assert!(usable_native_copy(&restored, &pinned, genuine.len() as u64));
+        assert!(usable(&restored));
     }
 }

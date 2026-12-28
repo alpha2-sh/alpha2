@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use alpha2_audio::TransportState;
-use alpha2_engine::{AudioRenderer, AudioTap, EngineProject, ExportAudioWindow};
+use alpha2_engine::{AudioRenderer, AudioSettling, AudioTap, EngineProject, ExportAudioWindow};
 use alpha2_host_media::{DecodedAudioSources, LoudnessOutcome, LoudnessTarget};
 use alpha2_media::{AudioBlockProvider, AudioBlockSink, CancelToken, EncodeError, SourceId};
 
@@ -100,7 +100,7 @@ pub struct SettledAudio {
 }
 
 /// Resets `renderer` and replays the settling history before project sample `at` block by block,
-/// so the sources never hold more than one block of it. A render at `at` then continues with the
+/// so the sources never hold more than one step of it. A render at `at` then continues with the
 /// samples it would mix after a replay of its own. `step` runs before every block.
 ///
 /// # Errors
@@ -112,12 +112,41 @@ pub fn settle_project_audio<E: From<ProjectAudioError>>(
     sources: &mut dyn ProjectAudioSources,
     at: i64,
     cancel: &CancelToken,
+    step: impl FnMut() -> Result<(), E>,
+) -> Result<SettledAudio, E> {
+    let settling = renderer
+        .begin_settling(snapshot, at)
+        .map_err(ProjectAudioError::Engine)?;
+    finish_settling(settling, renderer, snapshot, sources, cancel, step)
+}
+
+/// Searches, in the same steps, the clips that `renderer` reads at project sample `at` and has not
+/// searched, when it goes on there with an edited project ([`AudioRenderer::begin_searching`]).
+///
+/// # Errors
+/// As [`settle_project_audio`].
+pub fn search_project_audio(
+    renderer: &mut AudioRenderer,
+    snapshot: &EngineProject,
+    sources: &mut dyn ProjectAudioSources,
+    at: i64,
+    cancel: &CancelToken,
+) -> Result<SettledAudio, ProjectAudioError> {
+    let settling = renderer
+        .begin_searching(snapshot, at)
+        .map_err(ProjectAudioError::Engine)?;
+    finish_settling(settling, renderer, snapshot, sources, cancel, || Ok(()))
+}
+
+fn finish_settling<E: From<ProjectAudioError>>(
+    mut settling: AudioSettling,
+    renderer: &mut AudioRenderer,
+    snapshot: &EngineProject,
+    sources: &mut dyn ProjectAudioSources,
+    cancel: &CancelToken,
     mut step: impl FnMut() -> Result<(), E>,
 ) -> Result<SettledAudio, E> {
     let mut settled = SettledAudio::default();
-    let mut settling = renderer
-        .begin_settling(at)
-        .map_err(ProjectAudioError::Engine)?;
     while !settling.is_done() {
         step()?;
         if cancel.is_cancelled() {

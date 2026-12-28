@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// Taps one blur pass reads on either side of its centre.
-const PASS_REACH: f32 = 12.0;
+pub(crate) const PASS_REACH: f32 = 12.0;
 
 /// Widest standard deviation of one pass, in taps; the reach covers three.
 pub(crate) const MAX_PASS_SIGMA_TAPS: f32 = PASS_REACH / 3.0;

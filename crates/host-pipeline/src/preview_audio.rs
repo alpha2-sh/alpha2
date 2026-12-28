@@ -16,7 +16,9 @@ use alpha2_audio::{ProcessCtx, SettlingHorizon, TransportState};
 use alpha2_engine::{AudioCheckpoint, AudioRenderer, EngineProject, NodeLevels};
 use alpha2_media::{AudioBlock, CancelToken};
 
-use crate::project_audio::{ProjectAudioError, ProjectAudioSources, settle_project_audio};
+use crate::project_audio::{
+    ProjectAudioError, ProjectAudioSources, search_project_audio, settle_project_audio,
+};
 use alpha2_host_media::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 
 mod run;
@@ -140,6 +142,7 @@ pub struct Mixer<S> {
     loops_from: Option<i64>,
     loop_start: Option<AudioCheckpoint>,
     loop_start_is_of_an_older_project: bool,
+    followed: bool,
 }
 
 fn live_renderer(snapshot: &EngineProject) -> Result<AudioRenderer, String> {
@@ -166,6 +169,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
             loops_from: None,
             loop_start: None,
             loop_start_is_of_an_older_project: false,
+            followed: false,
         })
     }
 
@@ -194,6 +198,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
         let snapshot = snapshot.into();
         if self.renderer.follow(&snapshot) {
             self.loop_start_is_of_an_older_project = true;
+            self.followed = true;
         } else {
             let mut renderer = live_renderer(&snapshot)?;
             renderer.set_levels(self.levels);
@@ -210,6 +215,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
         let follows = self.renderer.follow(&replacement.snapshot);
         if follows {
             self.loop_start_is_of_an_older_project = true;
+            self.followed = true;
             self.snapshot = Arc::clone(&replacement.snapshot);
             replacement.rebind(&mut self.sources);
         }
@@ -226,20 +232,35 @@ impl<S: ProjectAudioSources> Mixer<S> {
             || Ok::<_, ProjectAudioError>(()),
         )
         .map(drop)
-        .map_err(|error| match error {
-            ProjectAudioError::Engine(error) => error.to_string(),
-            ProjectAudioError::Sources(error) => error.to_string(),
-            error => error.to_string(),
-        })
+        .map_err(message_of)
+    }
+
+    fn search(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
+        search_project_audio(
+            &mut self.renderer,
+            &self.snapshot,
+            &mut self.sources,
+            at,
+            cancel,
+        )
+        .map(drop)
+        .map_err(message_of)
     }
 
     fn settle_unless_mixed_to(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
+        let followed = std::mem::take(&mut self.followed);
         if self.mixed_to == Some(at) {
-            return Ok(());
+            return if followed {
+                self.search(at, cancel)
+            } else {
+                Ok(())
+            };
         }
         self.mixed_to = None;
         let kept = self.loop_start.as_ref().filter(|kept| kept.sample() == at);
-        if !kept.is_some_and(|kept| self.renderer.restore(kept)) {
+        if kept.is_some_and(|kept| self.renderer.restore(kept)) {
+            self.search(at, cancel)?;
+        } else {
             self.settle(at, cancel)?;
             if self.loops_from == Some(at) {
                 let settled = self.renderer.checkpoint();
@@ -305,6 +326,14 @@ impl<S: ProjectAudioSources> Mixer<S> {
             .map_err(|error| error.to_string())?;
         self.mixed_to = i64::try_from(frames).ok().map(|frames| at + frames);
         Ok(self.renderer.block(&status))
+    }
+}
+
+fn message_of(error: ProjectAudioError) -> String {
+    match error {
+        ProjectAudioError::Engine(error) => error.to_string(),
+        ProjectAudioError::Sources(error) => error.to_string(),
+        error => error.to_string(),
     }
 }
 

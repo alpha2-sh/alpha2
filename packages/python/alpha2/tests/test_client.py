@@ -200,6 +200,55 @@ def test_the_plugins_option_becomes_the_serve_flags_and_a_malformed_one_starts_n
     assert lines_in(starts) == []
 
 
+def test_the_readers_option_becomes_the_serve_flags_and_a_malformed_one_starts_no_host(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    starts = tmp_path / "starts"
+    host_path = fake_host(
+        tmp_path,
+        f"""
+    record({str(starts)!r}, json.dumps(sys.argv[1:]))
+    request, _ = read_request()
+    send(request, ok=True, result={{"status": "ready", "capabilities": {{}}, "effectCatalog": {{}}}})
+    """,
+    )
+
+    def flags(readers: Any) -> list[list[str]]:
+        starts.unlink(missing_ok=True)
+        with HostClient(host_path=host_path, readers=readers) as client:
+            client.capabilities()
+        return [json.loads(line) for line in lines_in(starts)]
+
+    assert flags(None) == [[]]
+    assert flags({"isolation": "process", "memory_limit_bytes": 2**26, "call_timeout": 1.5}) == [
+        [
+            "--reader-isolation",
+            "process",
+            "--reader-memory-limit",
+            str(2**26),
+            "--reader-call-timeout",
+            "1500",
+        ]
+    ]
+    assert flags({"isolation": "in-process"}) == [["--reader-isolation", "in-process"]]
+    starts.unlink(missing_ok=True)
+    for refused in [
+        {"isolation": "worker"},
+        {"memory_limit_bytes": 2**26 - 1},
+        {"memory_limit_bytes": 2.0**27},
+        {"memory_limit_bytes": True},
+        {"call_timeout": 0},
+        {"call_timeout": math.inf},
+        {"allow": True},
+        "process",
+    ]:
+        with pytest.raises(Alpha2HostError) as caught:
+            HostClient(host_path=host_path, readers=refused)  # type: ignore[arg-type]
+        assert caught.value.code == "INVALID_INPUT"
+        assert caught.value.message.startswith("readers"), caught.value.message
+    assert lines_in(starts) == []
+
+
 def test_the_remote_media_option_becomes_the_serve_flags_and_a_malformed_one_starts_no_host(
     tmp_path: Path, fake_host: FakeHost
 ) -> None:

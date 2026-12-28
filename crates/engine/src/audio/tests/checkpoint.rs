@@ -172,7 +172,7 @@ fn a_restored_renderer_goes_on_as_the_settled_one() {
             let snapshot = with_effect(on, effect);
             let renderer = || AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
             let mut settled = renderer();
-            let mut settling = settled.begin_settling(start).expect("in range");
+            let mut settling = settled.begin_settling(&snapshot, start).expect("in range");
             while !settling.is_done() {
                 settled
                     .step_settling(&snapshot, &mut settling, &sources, TransportState::Playing)

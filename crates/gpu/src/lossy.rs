@@ -367,6 +367,8 @@ mod tests {
         let poll = wgpu::PollType::wait_indefinitely;
         assert!(gpu.poll(poll()).is_ok());
         assert!(!gpu.is_lost());
+        assert_eq!(gpu.loss_flag().lost_at(), None);
+        let started = web_time::Instant::now();
         switch.lose_now();
         for _ in 0..3 {
             assert_eq!(gpu.poll(poll()), Err(GpuPollError::DeviceLost));
@@ -376,8 +378,11 @@ mod tests {
             );
         }
         assert!(gpu.is_lost() && gpu.loss_flag().is_lost());
+        let lost_at = gpu.loss_flag().lost_at();
+        assert!(lost_at.is_some_and(|at| at >= started));
         submit(&gpu);
         assert_eq!(gpu.poll(poll()), Err(GpuPollError::DeviceLost));
+        assert_eq!(gpu.loss_flag().lost_at(), lost_at);
         submit(&healthy);
         assert!(healthy.poll(poll()).is_ok());
         assert!(!healthy.is_lost());

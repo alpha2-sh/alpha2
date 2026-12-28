@@ -19,7 +19,6 @@ use crate::decode_memory::{DecoderDemand, DecoderShape};
 use crate::error::HostPipelineError;
 use crate::frames::NativeGpuFrames;
 use crate::host::Host;
-use crate::surface_plan::PastBudget;
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
@@ -28,9 +27,12 @@ use crate::surface_plan::{HardwareSource, SurfaceLimits};
 use alpha2_engine::EngineProject;
 use alpha2_media::SourceId;
 use alpha2_model::{MediaKind, Project};
-use alpha2_native::{
-    CodecThreadAllocation, CodecThreadRequest, HardwareDecodeFallback, codec_thread_allocation,
-};
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+use alpha2_native::HardwareDecodeFallback;
+use alpha2_native::{CodecThreadAllocation, CodecThreadRequest, codec_thread_allocation};
 use alpha2_render::RenderSize;
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -230,19 +232,11 @@ impl Host {
             });
         // The synchronous comparison path decodes in software on the coordinator.
         let hardware_decode = pipeline_enabled && self.hardware_decode_ready();
-        let past_budget = if hardware_decode {
+        let (software_only, hardware_fallbacks) = if hardware_decode {
             self.past_surface_budget(snapshot, &source_reads, &frames, times)?
         } else {
-            Vec::new()
+            Default::default()
         };
-        let mut hardware_fallbacks = HardwareFallbackCounts::default();
-        for past in &past_budget {
-            hardware_fallbacks.record(HardwareDecodeFallback::SurfaceBudget, &past.to_string());
-        }
-        let software_only = past_budget
-            .into_iter()
-            .map(|past| past.source)
-            .collect::<HashSet<_>>();
         let software_reads = crate::decode_memory::peak_reads(&source_reads, |source| {
             !hardware_decode
                 || software_only.contains(source)
@@ -319,7 +313,7 @@ impl Host {
         reads: &[alpha2_eval::SourceRead],
         frames: &HashMap<SourceId, VideoFrameSize>,
         times: impl Iterator<Item = MediaTime>,
-    ) -> Result<Vec<PastBudget>, HostPipelineError> {
+    ) -> Result<(HashSet<SourceId>, HardwareFallbackCounts), HostPipelineError> {
         let (surfaces, bytes) = crate::config::configured_decode_surface_limits();
         let limits = SurfaceLimits {
             surfaces: u64::from(surfaces),
@@ -344,7 +338,16 @@ impl Host {
                 .with_code("RESOURCE_LIMIT")
                 .with_detail("stage", serde_json::json!("decoder-surfaces")))
             }
-            _ => Ok(past),
+            _ => {
+                let mut fallbacks = HardwareFallbackCounts::default();
+                for past in &past {
+                    fallbacks.record(HardwareDecodeFallback::SurfaceBudget, &past.to_string());
+                }
+                Ok((
+                    past.into_iter().map(|past| past.source).collect(),
+                    fallbacks,
+                ))
+            }
         }
     }
 
@@ -363,8 +366,8 @@ impl Host {
         _reads: &[alpha2_eval::SourceRead],
         _frames: &HashMap<SourceId, VideoFrameSize>,
         _times: impl Iterator<Item = MediaTime>,
-    ) -> Result<Vec<PastBudget>, HostPipelineError> {
-        Ok(Vec::new())
+    ) -> Result<(HashSet<SourceId>, HardwareFallbackCounts), HostPipelineError> {
+        Ok(Default::default())
     }
 
     /// `encoder_fixed_threads` is the software encoder's own worker count when the picture fixes

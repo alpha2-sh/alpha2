@@ -198,7 +198,8 @@ fn scaling_context(
     (options.src_w, options.src_h) = (width, height);
     (options.dst_w, options.dst_h) = (width, height);
     (options.src_format, options.dst_format) = (source, target);
-    options.flags = flags;
+    // `bindgen` types the enum `u32`, on MSVC `i32`.
+    options.flags = u32::from_ne_bytes(flags.to_ne_bytes());
     (options.src_h_chr_pos, options.src_v_chr_pos) = (source_x, source_y);
     (options.dst_h_chr_pos, options.dst_v_chr_pos) = (target_x, target_y);
     let mut same = [0.0, 1.0, 0.0];
