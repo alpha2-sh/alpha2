@@ -2652,7 +2652,7 @@ fn long_animation() -> PathBuf {
     let mut pixels = vec![255_u8; (width * height * 4) as usize];
     for frame in 0..600_u32 {
         let level = frame.to_le_bytes()[0];
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel[0] = level;
         }
         writer.write_image_data(&pixels).expect("frame");
