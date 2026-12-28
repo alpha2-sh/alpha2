@@ -255,6 +255,7 @@ fn check(request: &FramesRequest) -> Result<Pictured, Alpha2Error> {
             _ => {}
         }
     }
+    request.inputs().refuse_outputs(paths)?;
     crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;

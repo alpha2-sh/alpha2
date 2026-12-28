@@ -1447,75 +1447,6 @@ fn validate_outputs(
     Ok(resolved)
 }
 
-fn sorted_entries(map: &HashMap<String, String>) -> Vec<(&String, &String)> {
-    let mut entries: Vec<_> = map.iter().collect();
-    entries.sort_by(|a, b| a.0.cmp(b.0));
-    entries
-}
-
-fn refuse_input_outputs(
-    outputs: &BTreeMap<String, PathBuf>,
-    request: &ProcessRequest,
-    supplied: &BTreeMap<String, PathBuf>,
-) -> Result<(), Alpha2Error> {
-    let mut inputs: Vec<(String, &Path)> = Vec::new();
-    for (id, path) in sorted_entries(&request.assets) {
-        inputs.push((format!("the asset {id:?}"), Path::new(path)));
-    }
-    let mut frames = request.frames.iter().collect::<Vec<_>>();
-    frames.sort_by(|a, b| a.0.cmp(b.0));
-    for (id, files) in frames {
-        for file in files.iter().filter(|file| !file.is_empty()) {
-            inputs.push((format!("a frame of {id:?}"), Path::new(file)));
-        }
-    }
-    let mut resources = request.resources.iter().collect::<Vec<_>>();
-    resources.sort_by(|a, b| a.0.cmp(b.0));
-    for (id, files) in resources {
-        for (locator, path) in sorted_entries(files) {
-            inputs.push((
-                format!("the resource {locator:?} of {id:?}"),
-                Path::new(path),
-            ));
-        }
-    }
-    for (id, path) in sorted_entries(&request.effect_assets) {
-        inputs.push((format!("the effect asset {id:?}"), Path::new(path)));
-    }
-    for (slot, path) in supplied {
-        inputs.push((format!("the supplied resource {slot:?}"), path.as_path()));
-    }
-    for output in outputs.values() {
-        if std::fs::symlink_metadata(output).is_err() {
-            continue;
-        }
-        let output_canonical = std::fs::canonicalize(output).ok();
-        for (name, input) in &inputs {
-            if alpha2_os::same_file_at(output, input).map_err(|error| Alpha2Error::Failed {
-                details: None,
-                code: "IO_ERROR".into(),
-                reason: error.to_string(),
-            })? {
-                return Err(Alpha2Error::invalid(format!(
-                    "the output {} is {name}: write it elsewhere",
-                    output.display()
-                )));
-            }
-            if input.is_dir()
-                && let (Some(out_path), Ok(dir_path)) =
-                    (output_canonical.as_ref(), std::fs::canonicalize(input))
-                && out_path.starts_with(&dir_path)
-            {
-                return Err(Alpha2Error::invalid(format!(
-                    "the output {} lies inside {name}: write it elsewhere",
-                    output.display()
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
 fn emit_into(
     session: &mut ProcessSession,
     emits: &[ProcessEmit],
@@ -1851,7 +1782,9 @@ impl Alpha2 {
             return Err(Alpha2Error::InvalidInput { problems });
         }
         let outputs = validate_outputs(&request.outputs)?;
-        refuse_input_outputs(&outputs, &request, plugin.supplied())?;
+        request
+            .inputs()
+            .refuse_outputs_with(outputs.values(), plugin.supplied())?;
         let run = ProcessRunJson::parse(&request.request_json)?;
         let made_from: Option<MediaFingerprint> = request
             .made_from_json
@@ -2737,7 +2670,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn refuse_input_outputs_blocks_every_input_and_supplied_path() {
+    fn an_output_over_any_input_or_supplied_path_is_refused() {
         let dir = scratch_dir("input-collision");
         let asset_file = dir.join("source.wav");
         let effect_file = dir.join("lut.cube");
@@ -2781,15 +2714,18 @@ pub(crate) mod tests {
             (&supplied_file, "the supplied resource \"weights\""),
             (&inside_supplied, "the supplied resource \"dir\""),
         ] {
-            let outputs = BTreeMap::from([("audio".to_owned(), colliding.clone())]);
-            let err = refuse_input_outputs(&outputs, &request, &supplied)
+            let err = request
+                .inputs()
+                .refuse_outputs_with([colliding], &supplied)
                 .expect_err("colliding output must be refused");
             assert_eq!(err.code(), "INVALID_INPUT", "{err:?}");
             assert!(err.to_string().contains(named), "{err}");
         }
 
         let clean_out = dir.join("derived.wav");
-        let outputs = BTreeMap::from([("audio".to_owned(), clean_out)]);
-        refuse_input_outputs(&outputs, &request, &supplied).expect("distinct output accepted");
+        request
+            .inputs()
+            .refuse_outputs_with([&clean_out], &supplied)
+            .expect("distinct output accepted");
     }
 }

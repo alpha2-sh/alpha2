@@ -466,6 +466,7 @@ impl MediaInputs<'_> {
         let files = RequestInputs {
             assets: self.assets,
             frames: self.frames,
+            resources: self.resources,
             effect_assets: self.effect_assets,
         };
         files.require(

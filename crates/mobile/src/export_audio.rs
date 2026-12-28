@@ -95,7 +95,10 @@ pub(crate) fn check(request: &ExportRequest) -> Result<(), Alpha2Error> {
             "bitDepth describes the export's video, and includeVideo is false",
         ));
     }
-    Ok(())
+    let stems = request.stems.iter().map(|stem| &stem.output_path);
+    request
+        .inputs()
+        .refuse_outputs(std::iter::once(&request.output_path).chain(stems))
 }
 
 #[derive(Clone, Debug)]
