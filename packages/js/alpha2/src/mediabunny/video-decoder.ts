@@ -5,7 +5,6 @@ import {
   type InputVideoTrack,
   type Source,
   type VideoSample,
-  VideoSampleSink,
 } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
 import type { ChromaSiting, SampleAspect } from "../chroma-siting.js";
@@ -35,6 +34,7 @@ import {
   type VideoOrientation,
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
+import { PictureSink } from "./picture-sink.js";
 import {
   streamChromaSiting,
   streamSampleAspect,
@@ -222,7 +222,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   readonly #sourceId: string;
   readonly #releaseInput: () => void;
   readonly #track: InputVideoTrack;
-  #sink: VideoSampleSink;
+  #sink: PictureSink;
   readonly #openedAcceleration: HardwareAcceleration;
   #hardwareAcceleration: HardwareAcceleration;
   #softwareFallback?: string;
@@ -279,7 +279,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#track = track;
     this.#openedAcceleration = hardwareAcceleration;
     this.#hardwareAcceleration = hardwareAcceleration;
-    this.#sink = new VideoSampleSink(track, { hardwareAcceleration });
+    this.#sink = new PictureSink(track, { hardwareAcceleration });
     this.#packets = packets;
     this.#chromaSiting = chromaSiting;
     this.#streamColor = streamColor;
@@ -471,7 +471,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#hardwareAcceleration = acceleration;
     if (acceleration === this.#openedAcceleration)
       this.#softwareFallback = undefined;
-    this.#sink = new VideoSampleSink(this.#track, {
+    this.#sink = new PictureSink(this.#track, {
       hardwareAcceleration: acceleration,
     });
   }

@@ -202,6 +202,7 @@ import { slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 import {
+  decoderReadsOpenGops,
   extractReadsAudio,
   extractReadsBackward,
   extractReadsGridded,
@@ -224,6 +225,7 @@ export const cases = {
   "extract-reads-backward": extractReadsBackward,
   "extract-reads-gridded": extractReadsGridded,
   "extract-reads-audio": extractReadsAudio,
+  "decoder-reads-open-gops": decoderReadsOpenGops,
   "plugin-digest": pluginDigest,
   "plugin-conformance": pluginConformance,
   "plugin-process": pluginProcess,
