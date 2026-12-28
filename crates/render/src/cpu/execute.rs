@@ -63,6 +63,7 @@ impl CpuRenderer {
                 release_inputs(graph, &plan.last_use, &mut outputs, node, position);
                 continue;
             }
+            graph.check_stop()?;
             let node_started = Instant::now();
             let image = match &graph.nodes[node.index] {
                 RenderNode::Source(view) => {
@@ -137,6 +138,7 @@ impl CpuRenderer {
                     scene,
                     graph.size,
                     blend_space,
+                    &|| graph.is_stopped(),
                 )?),
                 RenderNode::Composite { layers, background } => {
                     let inputs = layers

@@ -1218,10 +1218,17 @@ impl Host {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(time) = exporter.pending_time() {
                         texts
-                            .prepare_at(self.renderer.text_upload(), &snapshot, time, size)
+                            .prepare_at_until(
+                                self.renderer.text_upload(),
+                                &snapshot,
+                                time,
+                                size,
+                                &cancel,
+                            )
                             .map_err(HostPipelineError::from_error)?;
                     }
-                    let frame_provider = FramesWithText::new(frame_provider, &texts);
+                    let frame_provider =
+                        FramesWithText::new(frame_provider, &texts).with_stop(&cancel);
                     let render_started = Instant::now();
                     let mut step_timings = ExportStepTimings::default();
                     if let RendererBackend::Cpu(renderer) = &self.renderer {

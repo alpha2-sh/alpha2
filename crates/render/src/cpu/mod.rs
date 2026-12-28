@@ -29,7 +29,7 @@ mod workers;
 #[cfg(test)]
 pub(crate) use image::{PixelBox, Pixels};
 #[cfg(test)]
-pub(crate) use vector::over as premultiplied_over;
+pub(crate) use vector::{draw as draw_vector, over as premultiplied_over};
 
 pub use image::CpuImage;
 pub use renderer::{CpuRenderStats, CpuRenderer};

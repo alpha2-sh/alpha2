@@ -5,7 +5,8 @@ use super::unit_of;
 use alpha2_eval::{EvaluatedImage, EvaluatedLayout, EvaluatedNode, NodeContent, ShapesPlan};
 use alpha2_geometry::kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use alpha2_geometry::{
-    CanvasSize, DashBudget, IRect, VectorOp, VectorScene, build_scene_in, place_ops, scene_paint,
+    CanvasSize, DashBudget, IRect, Stopped, VectorOp, VectorScene, build_scene_in, place_ops,
+    scene_paint,
 };
 use alpha2_layout::{NodeRects, ResolvedLayout};
 use alpha2_model::{FillRule, ObjectFit, Paint, Rgba};
@@ -151,6 +152,7 @@ struct Builder<'a> {
     text: usize,
     time: alpha2_time::MediaTime,
     dashes: DashBudget,
+    stop: &'a dyn Fn() -> bool,
 }
 
 /// The paint list of `layout` on a picture of `size`. `texts` gives each text node's texture in
@@ -160,7 +162,8 @@ pub(crate) fn paint_list(
     resolved: &ResolvedLayout,
     size: RenderSize,
     texts: &[Option<TextBox>],
-) -> Vec<PaintItem> {
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<PaintItem>, Stopped> {
     let mut builder = Builder {
         unit: f64::from(unit_of(size)),
         rects: &resolved.nodes,
@@ -169,23 +172,24 @@ pub(crate) fn paint_list(
         text: 0,
         time: layout.time,
         dashes: DashBudget::default(),
+        stop,
     };
     let mut items = Vec::new();
-    builder.node(&layout.root, &mut items);
+    builder.node(&layout.root, &mut items)?;
     let picture = Picture {
         canvas: size,
         view: View::Window(Placement::IDENTITY),
     };
-    items
+    Ok(items
         .into_iter()
         .filter_map(|item| picture.finish(item))
-        .collect()
+        .collect())
 }
 
 impl Builder<'_> {
-    fn node(&mut self, node: &EvaluatedNode, out: &mut Vec<Building>) {
+    fn node(&mut self, node: &EvaluatedNode, out: &mut Vec<Building>) -> Result<(), Stopped> {
         let Some(&rects) = self.rects.get(self.node) else {
-            return;
+            return Ok(());
         };
         self.node += 1;
         let border = rects.border;
@@ -212,7 +216,8 @@ impl Builder<'_> {
         let clip_path = node
             .clip_path
             .as_ref()
-            .map(|plan| self.clip_path(plan, rects.padding));
+            .map(|plan| self.clip_path(plan, rects.padding))
+            .transpose()?;
         let grouped = placed.is_some() || blend_mode.is_some() || clip_path.is_some();
         let mut own = Vec::new();
         let target = if grouped { &mut own } else { &mut *out };
@@ -238,7 +243,7 @@ impl Builder<'_> {
         } else {
             &mut *target
         };
-        self.content(node, rects, content_target);
+        self.content(node, rects, content_target)?;
         if let Some(clip) = clip {
             target.push(Building::Group {
                 items: content,
@@ -255,14 +260,20 @@ impl Builder<'_> {
                 blend_mode: blend_mode.unwrap_or_default(),
             });
         }
+        Ok(())
     }
 
-    fn content(&mut self, node: &EvaluatedNode, rects: NodeRects, out: &mut Vec<Building>) {
+    fn content(
+        &mut self,
+        node: &EvaluatedNode,
+        rects: NodeRects,
+        out: &mut Vec<Building>,
+    ) -> Result<(), Stopped> {
         match &node.content {
             NodeContent::Empty => {}
             NodeContent::Children(children) => {
                 for child in children {
-                    self.node(child, out);
+                    self.node(child, out)?;
                 }
             }
             NodeContent::Text(content) => {
@@ -298,7 +309,7 @@ impl Builder<'_> {
                 let [left, top, right, bottom] = rects.content;
                 let (width, height) = (right - left, bottom - top);
                 if width < 1.0 || height < 1.0 {
-                    return;
+                    return Ok(());
                 }
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let space = CanvasSize::new(width as u32, height as u32);
@@ -309,7 +320,8 @@ impl Builder<'_> {
                     Vec2::new(f64::from(left), f64::from(top)),
                     None,
                     &mut self.dashes,
-                );
+                    self.stop,
+                )?;
                 let bounds = ops
                     .iter()
                     .filter_map(|op| match op {
@@ -325,13 +337,18 @@ impl Builder<'_> {
                 }
             }
         }
+        Ok(())
     }
 
-    fn clip_path(&mut self, plan: &ShapesPlan, padding: [f32; 4]) -> Vec<VectorOp> {
+    fn clip_path(
+        &mut self,
+        plan: &ShapesPlan,
+        padding: [f32; 4],
+    ) -> Result<Vec<VectorOp>, Stopped> {
         let [left, top, right, bottom] = padding;
         let (width, height) = (right - left, bottom - top);
         if width < 1.0 || height < 1.0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         #[expect(
             clippy::cast_possible_truncation,
@@ -346,6 +363,7 @@ impl Builder<'_> {
             Vec2::new(f64::from(left), f64::from(top)),
             None,
             &mut self.dashes,
+            self.stop,
         )
     }
 }
