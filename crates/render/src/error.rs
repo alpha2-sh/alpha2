@@ -1,7 +1,8 @@
 use std::fmt;
+use std::sync::Arc;
 
 /// Render input or output failure.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum RenderError {
     /// Render targets must have non-zero dimensions.
@@ -50,6 +51,16 @@ pub enum RenderError {
         /// The class of error the GPU reported.
         kind: alpha2_gpu::GpuErrorKind,
     },
+    /// The GPU refused to create a pipeline the frame draws with. After the same failure twice in
+    /// a row the renderer answers with it again without asking the driver.
+    PipelineCreation {
+        /// The effect with its version, or the renderer's own pass.
+        pipeline: Arc<str>,
+        /// The class of error the GPU reported.
+        kind: alpha2_gpu::GpuErrorKind,
+        /// The driver's description.
+        message: Arc<str>,
+    },
     /// The device can no longer create the resources a frame needs; the renderer refuses further
     /// work.
     GpuDeviceLost,
@@ -92,6 +103,13 @@ pub enum RenderError {
         /// The adapter's memory budget, in bytes.
         budget: u64,
     },
+}
+
+const fn article(kind: alpha2_gpu::GpuErrorKind) -> &'static str {
+    match kind {
+        alpha2_gpu::GpuErrorKind::Validation => "a",
+        _ => "an",
+    }
 }
 
 impl fmt::Display for RenderError {
@@ -145,7 +163,19 @@ impl fmt::Display for RenderError {
             Self::GpuWorkDropped => formatter.write_str(GPU_WORK_DROPPED_MESSAGE),
             Self::Gpu { kind } => write!(
                 formatter,
-                "the GPU rejected this frame's work with a {} error",
+                "the GPU rejected this frame's work with {} {} error",
+                article(*kind),
+                kind.as_str()
+            ),
+            Self::PipelineCreation {
+                pipeline,
+                kind,
+                message,
+            } => write!(
+                formatter,
+                "the GPU refused to create the pipeline of {pipeline} with {} {} error: \
+                 {message}",
+                article(*kind),
                 kind.as_str()
             ),
             Self::GpuDeviceLost => formatter.write_str(GPU_DEVICE_LOST_MESSAGE),

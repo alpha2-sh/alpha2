@@ -247,6 +247,7 @@ impl ExternalTextureLease for TestExternalLease {
     fn flush_submission(&self) -> Result<crate::SubmissionHold, RenderError> {
         self.calls.flushed.fetch_add(1, Ordering::AcqRel);
         self.flush_failure
+            .clone()
             .map_or_else(|| Ok(crate::SubmissionHold::default()), Err)
     }
 

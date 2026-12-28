@@ -86,70 +86,74 @@ impl Renderer {
     }
 
     fn quad_pipeline(&self) -> Result<&CachedPipeline, RenderError> {
-        crate::gpu_errors::checked_cell(&self.pipelines.quad, self.gpu.device(), || {
-            let bind_group_layout =
-                self.gpu
+        self.pipelines.quad.get_or_create("the test quad", || {
+            crate::gpu_errors::create_checked(self.gpu.device(), || {
+                let bind_group_layout =
+                    self.gpu
+                        .device()
+                        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                            label: Some("alpha2 quad layout"),
+                            entries: &[wgpu::BindGroupLayoutEntry {
+                                binding: 0,
+                                visibility: wgpu::ShaderStages::FRAGMENT,
+                                ty: wgpu::BindingType::Texture {
+                                    sample_type: wgpu::TextureSampleType::Float {
+                                        filterable: false,
+                                    },
+                                    view_dimension: wgpu::TextureViewDimension::D2,
+                                    multisampled: false,
+                                },
+                                count: None,
+                            }],
+                        });
+                let shader = self
+                    .gpu
                     .device()
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("alpha2 quad layout"),
-                        entries: &[wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                multisampled: false,
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("alpha2 quad shader"),
+                        source: wgpu::ShaderSource::Wgsl(FULLSCREEN_TEXTURE_QUAD_WGSL.into()),
+                    });
+                let pipeline_layout =
+                    self.gpu
+                        .device()
+                        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            label: Some("alpha2 quad pipeline layout"),
+                            bind_group_layouts: &[Some(&bind_group_layout)],
+                            immediate_size: 0,
+                        });
+                let pipeline =
+                    self.gpu
+                        .device()
+                        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                            label: Some("alpha2 quad pipeline"),
+                            layout: Some(&pipeline_layout),
+                            vertex: wgpu::VertexState {
+                                module: &shader,
+                                entry_point: Some("vs"),
+                                buffers: &[],
+                                compilation_options: wgpu::PipelineCompilationOptions::default(),
                             },
-                            count: None,
-                        }],
-                    });
-            let shader = self
-                .gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("alpha2 quad shader"),
-                    source: wgpu::ShaderSource::Wgsl(FULLSCREEN_TEXTURE_QUAD_WGSL.into()),
-                });
-            let pipeline_layout =
-                self.gpu
-                    .device()
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("alpha2 quad pipeline layout"),
-                        bind_group_layouts: &[Some(&bind_group_layout)],
-                        immediate_size: 0,
-                    });
-            let pipeline =
-                self.gpu
-                    .device()
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("alpha2 quad pipeline"),
-                        layout: Some(&pipeline_layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs"),
-                            buffers: &[],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some("fs"),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format: self.intermediate_format(),
-                                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    });
-            CachedPipeline {
-                bind_group_layout,
-                pipeline,
-            }
+                            fragment: Some(wgpu::FragmentState {
+                                module: &shader,
+                                entry_point: Some("fs"),
+                                targets: &[Some(wgpu::ColorTargetState {
+                                    format: self.intermediate_format(),
+                                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                                    write_mask: wgpu::ColorWrites::ALL,
+                                })],
+                                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                            }),
+                            primitive: wgpu::PrimitiveState::default(),
+                            depth_stencil: None,
+                            multisample: wgpu::MultisampleState::default(),
+                            multiview_mask: None,
+                            cache: None,
+                        });
+                CachedPipeline {
+                    bind_group_layout,
+                    pipeline,
+                }
+            })
         })
     }
 }

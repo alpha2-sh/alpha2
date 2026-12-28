@@ -1,12 +1,12 @@
 //! Per-frame GPU error scopes and uncaptured-error reporting.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use alpha2_gpu::GpuErrorKind;
 
-use crate::Shared;
 use crate::retire::Retirement;
+use crate::{RenderError, Shared};
 
 /// Internal, out-of-memory and validation scopes of one renderer encoder, open until submission.
 ///
@@ -184,16 +184,17 @@ pub(crate) type Answer<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T
 
 pub(crate) type ScopeErrors = Answer<Vec<wgpu::Error>>;
 
-/// Runs `create` under scopes of every creation error class and returns the first error caught:
-/// out-of-memory, then internal, then validation.
-///
-/// Lazily created pipelines keep only a success, so a failed creation fails its frame and the
-/// next frame tries again. In a browser scopes answer only on the event loop, so this is `Ok`.
+#[derive(Debug)]
+pub(crate) struct CreationFailure {
+    pub(crate) kind: GpuErrorKind,
+    pub(crate) message: Arc<str>,
+}
+
 #[cfg_attr(target_arch = "wasm32", allow(clippy::unnecessary_wraps))]
 pub(crate) fn create_checked<T>(
     #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] device: &wgpu::Device,
     create: impl FnOnce() -> T,
-) -> Result<T, GpuErrorKind> {
+) -> Result<T, CreationFailure> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let CreationErrorScopes([internal, out_of_memory, validation]) =
@@ -203,7 +204,10 @@ pub(crate) fn create_checked<T>(
         let out_of_memory = resolved(out_of_memory.pop());
         let internal = resolved(internal.pop());
         match out_of_memory.or(internal).or(validation) {
-            Some(error) => Err(GpuErrorKind::of(&error)),
+            Some(error) => Err(CreationFailure {
+                kind: GpuErrorKind::of(&error),
+                message: error.to_string().trim().into(),
+            }),
             None => Ok(created),
         }
     }
@@ -213,18 +217,72 @@ pub(crate) fn create_checked<T>(
     }
 }
 
-/// `cell`'s value, created under [`create_checked`] when empty; a failed creation stores nothing.
-pub(crate) fn checked_cell<'a, T>(
-    cell: &'a std::sync::OnceLock<T>,
-    device: &wgpu::Device,
-    create: impl FnOnce() -> T,
-) -> Result<&'a T, crate::RenderError> {
-    if let Some(value) = cell.get() {
-        return Ok(value);
+#[derive(Debug)]
+pub(crate) struct PipelineSlot<T> {
+    ready: OnceLock<T>,
+    refusal: Mutex<Option<Refusal>>,
+}
+
+#[derive(Debug)]
+struct Refusal {
+    error: RenderError,
+    repeated: bool,
+}
+
+impl<T> Default for PipelineSlot<T> {
+    fn default() -> Self {
+        Self {
+            ready: OnceLock::new(),
+            refusal: Mutex::default(),
+        }
     }
-    let created =
-        create_checked(device, create).map_err(|kind| crate::RenderError::Gpu { kind })?;
-    Ok(cell.get_or_init(|| created))
+}
+
+impl<T> From<T> for PipelineSlot<T> {
+    fn from(value: T) -> Self {
+        Self {
+            ready: OnceLock::from(value),
+            refusal: Mutex::default(),
+        }
+    }
+}
+
+impl<T> PipelineSlot<T> {
+    pub(crate) fn get(&self) -> Option<&T> {
+        self.ready.get()
+    }
+
+    pub(crate) fn get_or_create(
+        &self,
+        pipeline: &str,
+        create: impl FnOnce() -> Result<T, CreationFailure>,
+    ) -> Result<&T, RenderError> {
+        if let Some(value) = self.ready.get() {
+            return Ok(value);
+        }
+        if let Some(refusal) = self.refusal().as_ref().filter(|last| last.repeated) {
+            return Err(refusal.error.clone());
+        }
+        let CreationFailure { kind, message } = match create() {
+            Ok(value) => return Ok(self.ready.get_or_init(|| value)),
+            Err(failure) => failure,
+        };
+        let error = RenderError::PipelineCreation {
+            pipeline: pipeline.into(),
+            kind,
+            message,
+        };
+        let mut refusal = self.refusal();
+        *refusal = (kind != GpuErrorKind::OutOfMemory).then(|| Refusal {
+            error: error.clone(),
+            repeated: refusal.as_ref().is_some_and(|last| last.error == error),
+        });
+        Err(error)
+    }
+
+    fn refusal(&self) -> MutexGuard<'_, Option<Refusal>> {
+        self.refusal.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// A native scope's result, ready when popped on `wgpu-core`.
@@ -313,5 +371,43 @@ mod tests {
         handler.report(GpuErrorKind::Internal);
         assert_eq!(reports.last_kind(), Some(GpuErrorKind::Internal));
         assert!(reports.take_unhandled());
+    }
+
+    fn failing(
+        slot: &PipelineSlot<u8>,
+        kind: GpuErrorKind,
+        message: &str,
+        tries: &mut u32,
+    ) -> RenderError {
+        slot.get_or_create("a pass", || {
+            *tries += 1;
+            Err(CreationFailure {
+                kind,
+                message: message.into(),
+            })
+        })
+        .expect_err("refused")
+    }
+
+    #[test]
+    fn a_refusal_is_kept_after_the_same_failure_twice_in_a_row() {
+        let slot = PipelineSlot::default();
+        let mut tries = 0;
+        for message in ["one", "another", "one", "one", "one", "one"] {
+            failing(&slot, GpuErrorKind::Internal, message, &mut tries);
+        }
+        assert_eq!(tries, 4);
+        assert!(slot.get_or_create("a pass", || Ok(1)).is_err());
+    }
+
+    #[test]
+    fn a_pipeline_that_ran_out_of_memory_is_tried_every_time() {
+        let slot = PipelineSlot::default();
+        let mut tries = 0;
+        for _ in 0..5 {
+            failing(&slot, GpuErrorKind::OutOfMemory, "full", &mut tries);
+        }
+        assert_eq!(tries, 5);
+        assert_eq!(slot.get_or_create("a pass", || Ok(1)), Ok(&1));
     }
 }

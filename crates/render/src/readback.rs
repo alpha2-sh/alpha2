@@ -947,124 +947,134 @@ impl Renderer {
     }
 
     fn yuv_readback_pipeline(&self) -> Result<&CachedYuvReadbackPipeline, RenderError> {
-        crate::gpu_errors::checked_cell(&self.pipelines.yuv_readback, self.gpu.device(), || {
-            let bind_group_layout =
-                self.gpu
-                    .device()
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("alpha2 RGB to YUV layout"),
-                        entries: &[
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 0,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Texture {
-                                    sample_type: wgpu::TextureSampleType::Float {
-                                        filterable: false,
+        self.pipelines
+            .yuv_readback
+            .get_or_create("the YUV readback", || {
+                crate::gpu_errors::create_checked(self.gpu.device(), || {
+                    let bind_group_layout = self.gpu.device().create_bind_group_layout(
+                        &wgpu::BindGroupLayoutDescriptor {
+                            label: Some("alpha2 RGB to YUV layout"),
+                            entries: &[
+                                wgpu::BindGroupLayoutEntry {
+                                    binding: 0,
+                                    visibility: wgpu::ShaderStages::FRAGMENT,
+                                    ty: wgpu::BindingType::Texture {
+                                        sample_type: wgpu::TextureSampleType::Float {
+                                            filterable: false,
+                                        },
+                                        view_dimension: wgpu::TextureViewDimension::D2,
+                                        multisampled: false,
                                     },
-                                    view_dimension: wgpu::TextureViewDimension::D2,
-                                    multisampled: false,
+                                    count: None,
                                 },
-                                count: None,
-                            },
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 1,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Buffer {
-                                    ty: wgpu::BufferBindingType::Uniform,
-                                    has_dynamic_offset: true,
-                                    min_binding_size: None,
+                                wgpu::BindGroupLayoutEntry {
+                                    binding: 1,
+                                    visibility: wgpu::ShaderStages::FRAGMENT,
+                                    ty: wgpu::BindingType::Buffer {
+                                        ty: wgpu::BufferBindingType::Uniform,
+                                        has_dynamic_offset: true,
+                                        min_binding_size: None,
+                                    },
+                                    count: None,
                                 },
-                                count: None,
-                            },
-                        ],
-                    });
-            let shader = self
-                .gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("alpha2 RGB to YUV shader"),
-                    source: wgpu::ShaderSource::Wgsl(RGB_TO_YUV420_WGSL.into()),
-                });
-            let layout =
-                self.gpu
-                    .device()
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("alpha2 RGB to YUV pipeline layout"),
-                        bind_group_layouts: &[Some(&bind_group_layout)],
-                        immediate_size: 0,
-                    });
-            CachedYuvReadbackPipeline {
-                y_pipeline: yuv_render_pipeline(
-                    self.gpu.device(),
-                    &layout,
-                    &shader,
-                    "y_fs",
-                    &[wgpu::TextureFormat::R8Unorm],
-                ),
-                uv_pipeline: yuv_render_pipeline(
-                    self.gpu.device(),
-                    &layout,
-                    &shader,
-                    "uv_fs",
-                    &[wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::R8Unorm],
-                ),
-                uv_nv12_pipeline: yuv_render_pipeline(
-                    self.gpu.device(),
-                    &layout,
-                    &shader,
-                    "uv_nv12_fs",
-                    &[wgpu::TextureFormat::Rg8Unorm],
-                ),
-                bind_group_layout,
-            }
-        })
+                            ],
+                        },
+                    );
+                    let shader =
+                        self.gpu
+                            .device()
+                            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                                label: Some("alpha2 RGB to YUV shader"),
+                                source: wgpu::ShaderSource::Wgsl(RGB_TO_YUV420_WGSL.into()),
+                            });
+                    let layout =
+                        self.gpu
+                            .device()
+                            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                                label: Some("alpha2 RGB to YUV pipeline layout"),
+                                bind_group_layouts: &[Some(&bind_group_layout)],
+                                immediate_size: 0,
+                            });
+                    CachedYuvReadbackPipeline {
+                        y_pipeline: yuv_render_pipeline(
+                            self.gpu.device(),
+                            &layout,
+                            &shader,
+                            "y_fs",
+                            &[wgpu::TextureFormat::R8Unorm],
+                        ),
+                        uv_pipeline: yuv_render_pipeline(
+                            self.gpu.device(),
+                            &layout,
+                            &shader,
+                            "uv_fs",
+                            &[wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::R8Unorm],
+                        ),
+                        uv_nv12_pipeline: yuv_render_pipeline(
+                            self.gpu.device(),
+                            &layout,
+                            &shader,
+                            "uv_nv12_fs",
+                            &[wgpu::TextureFormat::Rg8Unorm],
+                        ),
+                        bind_group_layout,
+                    }
+                })
+            })
     }
 
     fn layout_pack_pipeline(&self) -> Result<&CachedLayoutPackPipeline, RenderError> {
-        crate::gpu_errors::checked_cell(&self.pipelines.layout_pack, self.gpu.device(), || {
-            let device = self.gpu.device();
-            let bind_group_layout =
-                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some("alpha2 layout pack layout"),
-                    entries: &[
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                multisampled: false,
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 1,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: true,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                    ],
-                });
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("alpha2 layout pack shader"),
-                source: wgpu::ShaderSource::Wgsl(LAYOUT_PACK_WGSL.into()),
-            });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("alpha2 layout pack pipeline layout"),
-                bind_group_layouts: &[Some(&bind_group_layout)],
-                immediate_size: 0,
-            });
-            CachedLayoutPackPipeline {
-                bind_group_layout,
-                pipeline_layout,
-                shader,
-                programs: Default::default(),
-            }
-        })
+        self.pipelines
+            .layout_pack
+            .get_or_create("the output layout pack", || {
+                crate::gpu_errors::create_checked(self.gpu.device(), || {
+                    let device = self.gpu.device();
+                    let bind_group_layout =
+                        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                            label: Some("alpha2 layout pack layout"),
+                            entries: &[
+                                wgpu::BindGroupLayoutEntry {
+                                    binding: 0,
+                                    visibility: wgpu::ShaderStages::FRAGMENT,
+                                    ty: wgpu::BindingType::Texture {
+                                        sample_type: wgpu::TextureSampleType::Float {
+                                            filterable: false,
+                                        },
+                                        view_dimension: wgpu::TextureViewDimension::D2,
+                                        multisampled: false,
+                                    },
+                                    count: None,
+                                },
+                                wgpu::BindGroupLayoutEntry {
+                                    binding: 1,
+                                    visibility: wgpu::ShaderStages::FRAGMENT,
+                                    ty: wgpu::BindingType::Buffer {
+                                        ty: wgpu::BufferBindingType::Uniform,
+                                        has_dynamic_offset: true,
+                                        min_binding_size: None,
+                                    },
+                                    count: None,
+                                },
+                            ],
+                        });
+                    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("alpha2 layout pack shader"),
+                        source: wgpu::ShaderSource::Wgsl(LAYOUT_PACK_WGSL.into()),
+                    });
+                    let pipeline_layout =
+                        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            label: Some("alpha2 layout pack pipeline layout"),
+                            bind_group_layouts: &[Some(&bind_group_layout)],
+                            immediate_size: 0,
+                        });
+                    CachedLayoutPackPipeline {
+                        bind_group_layout,
+                        pipeline_layout,
+                        shader,
+                        programs: Default::default(),
+                    }
+                })
+            })
     }
 
     fn layout_pack_planes(&self, pass: LayoutPackPass, size: RenderSize) -> Vec<TextureLease> {
@@ -1086,14 +1096,16 @@ impl Renderer {
         cached: &'a CachedLayoutPackPipeline,
         pass: LayoutPackPass,
     ) -> Result<&'a wgpu::RenderPipeline, RenderError> {
-        crate::gpu_errors::checked_cell(&cached.programs[pass.index()], self.gpu.device(), || {
-            yuv_render_pipeline(
-                self.gpu.device(),
-                &cached.pipeline_layout,
-                &cached.shader,
-                pass.entry_point(),
-                &pass.target_formats(),
-            )
+        cached.programs[pass.index()].get_or_create("the output layout pack", || {
+            crate::gpu_errors::create_checked(self.gpu.device(), || {
+                yuv_render_pipeline(
+                    self.gpu.device(),
+                    &cached.pipeline_layout,
+                    &cached.shader,
+                    pass.entry_point(),
+                    &pass.target_formats(),
+                )
+            })
         })
     }
 
@@ -1145,67 +1157,74 @@ impl Renderer {
     }
 
     fn readback_pack_pipeline(&self) -> Result<&CachedPipeline, RenderError> {
-        crate::gpu_errors::checked_cell(&self.pipelines.readback_pack, self.gpu.device(), || {
-            let bind_group_layout =
-                self.gpu
-                    .device()
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("alpha2 readback pack layout"),
-                        entries: &[wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                multisampled: false,
-                            },
-                            count: None,
-                        }],
-                    });
-            let shader = self
-                .gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("alpha2 readback pack shader"),
-                    source: wgpu::ShaderSource::Wgsl(READBACK_PACK_WGSL.into()),
-                });
-            let layout =
-                self.gpu
-                    .device()
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("alpha2 readback pack pipeline layout"),
-                        bind_group_layouts: &[Some(&bind_group_layout)],
-                        immediate_size: 0,
-                    });
-            let pipeline =
-                self.gpu
-                    .device()
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("alpha2 readback pack pipeline"),
-                        layout: Some(&layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs"),
-                            buffers: &[],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        self.pipelines
+            .readback_pack
+            .get_or_create("the RGBA readback", || {
+                crate::gpu_errors::create_checked(self.gpu.device(), || {
+                    let bind_group_layout = self.gpu.device().create_bind_group_layout(
+                        &wgpu::BindGroupLayoutDescriptor {
+                            label: Some("alpha2 readback pack layout"),
+                            entries: &[wgpu::BindGroupLayoutEntry {
+                                binding: 0,
+                                visibility: wgpu::ShaderStages::FRAGMENT,
+                                ty: wgpu::BindingType::Texture {
+                                    sample_type: wgpu::TextureSampleType::Float {
+                                        filterable: false,
+                                    },
+                                    view_dimension: wgpu::TextureViewDimension::D2,
+                                    multisampled: false,
+                                },
+                                count: None,
+                            }],
                         },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some("fs"),
-                            targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    });
-            CachedPipeline {
-                bind_group_layout,
-                pipeline,
-            }
-        })
+                    );
+                    let shader =
+                        self.gpu
+                            .device()
+                            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                                label: Some("alpha2 readback pack shader"),
+                                source: wgpu::ShaderSource::Wgsl(READBACK_PACK_WGSL.into()),
+                            });
+                    let layout =
+                        self.gpu
+                            .device()
+                            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                                label: Some("alpha2 readback pack pipeline layout"),
+                                bind_group_layouts: &[Some(&bind_group_layout)],
+                                immediate_size: 0,
+                            });
+                    let pipeline =
+                        self.gpu
+                            .device()
+                            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                                label: Some("alpha2 readback pack pipeline"),
+                                layout: Some(&layout),
+                                vertex: wgpu::VertexState {
+                                    module: &shader,
+                                    entry_point: Some("vs"),
+                                    buffers: &[],
+                                    compilation_options: wgpu::PipelineCompilationOptions::default(
+                                    ),
+                                },
+                                fragment: Some(wgpu::FragmentState {
+                                    module: &shader,
+                                    entry_point: Some("fs"),
+                                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                                    compilation_options: wgpu::PipelineCompilationOptions::default(
+                                    ),
+                                }),
+                                primitive: wgpu::PrimitiveState::default(),
+                                depth_stencil: None,
+                                multisample: wgpu::MultisampleState::default(),
+                                multiview_mask: None,
+                                cache: None,
+                            });
+                    CachedPipeline {
+                        bind_group_layout,
+                        pipeline,
+                    }
+                })
+            })
     }
 }
 

@@ -200,7 +200,7 @@ impl RenderCacheKey {
 }
 
 /// Structural or execution failure in a render graph.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum GraphError {
     /// A node references an ID not already present in the graph.
@@ -256,7 +256,7 @@ impl From<RenderError> for GraphError {
 impl GraphError {
     /// Converts to [`RenderError`], reporting structural faults as [`RenderError::InvalidGraph`].
     #[must_use]
-    pub const fn into_render_error(self) -> RenderError {
+    pub fn into_render_error(self) -> RenderError {
         match self {
             Self::Render(error) => error,
             Self::InvalidDependency

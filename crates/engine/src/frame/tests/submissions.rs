@@ -54,6 +54,7 @@ impl ExternalTextureLease for TestExternalLease {
     fn flush_submission(&self) -> Result<alpha2_render::SubmissionHold, RenderError> {
         self.calls.flushed.fetch_add(1, Ordering::AcqRel);
         self.flush_failure
+            .clone()
             .map_or_else(|| Ok(alpha2_render::SubmissionHold::default()), Err)
     }
 
