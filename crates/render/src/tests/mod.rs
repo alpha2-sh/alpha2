@@ -316,8 +316,21 @@ fn nv12_test_planes(
     (y, uv)
 }
 
+/// Mesa's llvmpipe over OpenGL copies a texture without waiting for its draws once it was sampled.
+fn finish_draws(renderer: &Renderer) {
+    renderer
+        .gpu
+        .device()
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .expect("poll");
+}
+
 /// The intermediate texels exactly as stored, without row padding.
 fn read_stored(renderer: &Renderer, target: &RenderedTexture) -> Vec<u8> {
+    finish_draws(renderer);
     let texel = match target.format {
         wgpu::TextureFormat::Rgba16Float => 8,
         wgpu::TextureFormat::Rgba8Unorm => 4,
@@ -374,6 +387,7 @@ fn read_stored(renderer: &Renderer, target: &RenderedTexture) -> Vec<u8> {
 
 fn read_rgba16f(renderer: &Renderer, target: &RenderedTexture) -> Vec<f32> {
     assert_eq!(target.format, wgpu::TextureFormat::Rgba16Float);
+    finish_draws(renderer);
     let device = renderer.gpu.device();
     let row = target.size.width * 8;
     let padded =
