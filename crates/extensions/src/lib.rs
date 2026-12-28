@@ -54,7 +54,8 @@ pub use lottie::LottieProvider;
 #[cfg(feature = "pdf")]
 pub use pdf::PdfProvider;
 pub use progress::{
-    CancelCheck, CancelWatch, ProgressWatch, cancel_watch, progressed, watch_cancel, watch_progress,
+    BoundedWait, BoundedWaitWatch, CancelCheck, CancelWatch, ProgressWatch, bounded_wait,
+    cancel_watch, progressed, watch_bounded_waits, watch_cancel, watch_progress,
 };
 pub use registry::{OpenSource, Registry, SourceOpener};
 #[cfg(feature = "image-sequence")]

@@ -45,7 +45,7 @@ The host answers each request with one response carrying its `requestId` and `ho
 - **Progress frames**: during `export`, the host emits `{"protocolVersion":2,"type":"progress","requestId":"...","phase":"frames","completed":12,"total":30}`. `phase` is `frames` while encoding video, `finalizing` during drain/mux/publish, or `samples` (samples per channel) when `includeVideo: false`. A video export with `stems` reports `samples` while the stems are mixed, then `frames` from 0. An export with a `loudness` target reports `loudness` (samples per channel) while it measures the mix, before the phases that write. A frame with `"restarted": true` and `completed: 0` indicates fallback from GPU-resident encode to readback (`gpuOutputPathFallback` in the result). An export finishes only when its response arrives.
 - **Fatal startup errors**: if the host cannot initialize its GPU device (or hardware decode device under `hardware-required`) on the first request needing it, or receives an invalid setting (`ALPHA2_VIDEO_DECODE` after `ready`, `ALPHA2_RENDERER`, or an unmatched `ALPHA2_GPU_ADAPTER` at first GPU request), it emits `{"protocolVersion":2,"type":"fatal","error":{...}}` and exits without answering pending requests. Making the device is bounded by the single-step stall limit: a device not made within it is `fatal` `GPU_INIT_FAILED`. `conform`, `compose`, `edit`, `diagnose`, and audio-only `export` (`includeVideo: false`) do not need a GPU, and neither does refusing a request the host cannot read (`INVALID_REQUEST`).
 - **Device loss and stuck threads**: on `device-lost` or `threads-abandoned`, the host enters `draining`, answers queued unstarted requests with `HOST_RETIRING`, stops running requests (`details.hostRetiring`, see [Stopped requests](#stopped-requests)), and exits once every request is answered, at the latest after the stall limit + 5 seconds.
-- **Single-step stalls**: if a request thread stays in one step for 3x the stall limit, `3 * (10 s + ALPHA2_GPU_TIMEOUT_MS)` (120 seconds by default), the host answers with the step's code (`DECODE_STALLED` for media/conform/audio/loudness reads, `GPU_TIMEOUT` for render/readback, `ENCODE_STALLED` for encoder probe/open/encode/publish, `PLUGIN_LIMIT` for in-process native plugins, `INTERNAL` otherwise), includes a `failure` report for exports, and retires as `threads-abandoned`. Client waits (`extract`, or a client that does not read), bounded plugin calls (wasm or worker-isolated native) and calls into a [reader](#readers), which has its own limit, do not count.
+- **Single-step stalls**: if a request thread stays in one step for 3x the stall limit, `3 * (10 s + ALPHA2_GPU_TIMEOUT_MS)` (120 seconds by default), the host answers with the step's code (`DECODE_STALLED` for media/conform/audio/loudness reads, `GPU_TIMEOUT` for render/readback, `ENCODE_STALLED` for encoder probe/open/encode/publish, `PLUGIN_LIMIT` for in-process native plugins, `INTERNAL` otherwise), includes a `failure` report for exports, and retires as `threads-abandoned`. Client waits (`extract`, or a client that does not read), bounded plugin calls (wasm or worker-isolated native) and calls into a [reader](#readers), which has its own limit, do not count; the files the host reads for a reader do.
 - **Standard input close/error**: stdin EOF finishes all read requests and exits cleanly. A stdin read error emits `fatal` (`IO_ERROR`) once running requests finish; requests written after the error receive no response. Clients that may cancel keep stdin open until the response arrives.
 
 | Exit code | Meaning |
@@ -102,14 +102,14 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 
 ### Stopped requests
 
-On `device-lost` or `threads-abandoned`, the host stops every running request. Each answer carries `details.hostRetiring` (the drain reason) beside its other `details`, and its code depends on what the caller already holds:
+On `device-lost` or `threads-abandoned`, the host stops every running request. Each answer to a request it stopped carries `details.hostRetiring` (the drain reason) beside its other `details`, and its code depends on what the caller already holds:
 
 | Request | Code |
 | --- | --- |
 | Not started, or stopped before it published any output | `HOST_RETIRING`; the message says it left no output |
-| `extract` | `GPU_DEVICE_LOST` (`device-lost`) or `HOST_STALLED` (`threads-abandoned`) |
-| `export` cancelled by the retirement | `GPU_DEVICE_LOST` or `HOST_STALLED`; `failure.hostCode` is that code, `failure.code` and `failure.resource` are `DEVICE_LOST`/`gpu` or `HOST_EXITED`/`unknown` |
-| `export` that failed for its own reason | Its own code |
+| `extract` stopped by the retirement | `GPU_DEVICE_LOST` (`device-lost`) or `HOST_STALLED` (`threads-abandoned`) |
+| `export` stopped by the retirement | `GPU_DEVICE_LOST` or `HOST_STALLED`; `failure.hostCode` is that code, `failure.code` and `failure.resource` are `DEVICE_LOST`/`gpu` or `HOST_EXITED`/`unknown` |
+| `export` or `extract` that failed for its own reason | Its own code, without `details.hostRetiring` |
 | `still` or `processPlugin` that published outputs before it stopped | `GPU_DEVICE_LOST` or `HOST_STALLED`; the message and `details.outputsInPlace` list the outputs already in place |
 
 Clients resend only `HOST_RETIRING`.

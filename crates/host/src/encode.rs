@@ -36,6 +36,10 @@ pub(crate) fn encode_error(message: impl Into<String>) -> HostPipelineError {
     HostPipelineError::coded("ENCODE_ERROR", message)
 }
 
+fn encode_cancelled() -> HostPipelineError {
+    HostPipelineError::new("native encode was cancelled")
+}
+
 /// One encoder frame on loan from [`FramePool`].
 pub struct PooledFrame {
     frame: Option<Yuv420pFrameBuffer>,
@@ -196,7 +200,7 @@ impl GpuFrameBound {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         while *live >= self.limit {
             if cancel.is_cancelled() {
-                return Err(encode_error("native encode was cancelled"));
+                return Err(encode_cancelled());
             }
             stalled()?;
             let (guard, _) = self
@@ -323,7 +327,7 @@ impl NativeExportSink {
         #[cfg(feature = "hwencode")]
         if let Self::GpuVideo(session) = self {
             if cancel.is_cancelled() {
-                return Err(encode_error("native encode was cancelled"));
+                return Err(encode_cancelled());
             }
             let EncodeEvent::Audio(block) = &event else {
                 return Err(encode_error(
@@ -358,7 +362,7 @@ impl NativeExportSink {
         };
         if cancel.is_cancelled() {
             session.abort();
-            return Err(encode_error("native encode was cancelled"));
+            return Err(encode_cancelled());
         }
         #[cfg(test)]
         if let Some(error) = rejected_for_tests(false) {
@@ -377,7 +381,7 @@ impl NativeExportSink {
     ) -> Result<(), HostPipelineError> {
         if cancel.is_cancelled() {
             self.abort();
-            return Err(encode_error("native encode was cancelled"));
+            return Err(encode_cancelled());
         }
         match self {
             Self::AudioVideo(sink) => sink.write_prepared_video(frame, pts),
@@ -411,7 +415,7 @@ impl NativeExportSink {
         if let Self::GpuVideo(session) = self {
             if cancel.is_cancelled() {
                 session.abort();
-                return Err(encode_error("native encode was cancelled"));
+                return Err(encode_cancelled());
             }
             #[cfg(test)]
             if let Some(error) = rejected_for_tests(true) {
@@ -1031,9 +1035,7 @@ impl EncodeWorker {
                 Ok(()) => return Ok(waited),
                 Err(TrySendError::Full(command)) => pending = command,
                 Err(TrySendError::Disconnected(_)) => {
-                    return Err(self
-                        .failure
-                        .cause_or(encode_error("encode worker stopped before accepting media")));
+                    return Err(self.stopped("encode worker stopped before accepting media"));
                 }
             }
             waited = true;
@@ -1051,14 +1053,20 @@ impl EncodeWorker {
                 if self.progress.current() != seen {
                     break;
                 }
-                return Err(self
-                    .failure
-                    .cause_or(encode_error("encode worker stopped before accepting media")));
+                return Err(self.stopped("encode worker stopped before accepting media"));
             }
             self.progress.wait_past(seen, self.poll);
             self.check_stall()?;
         }
         Ok(())
+    }
+
+    fn stopped(&self, message: &str) -> HostPipelineError {
+        self.failure.cause_or(if self.cancel.is_cancelled() {
+            HostPipelineError::new(message)
+        } else {
+            encode_error(message)
+        })
     }
 
     /// A failure it sent is reported as the export's first failure, which may be another part's.
@@ -1067,9 +1075,9 @@ impl EncodeWorker {
             Ok(EncodeWorkerEvent::Failed(error)) => Err(self.failure.cause_or(error)),
             Ok(event) => Ok(Some(event)),
             Err(TryRecvError::Empty) => self.check_stall().map(|()| None),
-            Err(TryRecvError::Disconnected) => Err(self.failure.cause_or(encode_error(
-                "encode worker stopped without a terminal result",
-            ))),
+            Err(TryRecvError::Disconnected) => {
+                Err(self.stopped("encode worker stopped without a terminal result"))
+            }
         }
     }
 
@@ -1081,9 +1089,7 @@ impl EncodeWorker {
                 Ok(event) => return Ok(event),
                 Err(RecvTimeoutError::Timeout) => self.check_stall()?,
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(self.failure.cause_or(encode_error(
-                        "encode worker stopped without a terminal result",
-                    )));
+                    return Err(self.stopped("encode worker stopped without a terminal result"));
                 }
             }
         }

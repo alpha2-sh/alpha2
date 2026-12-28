@@ -2037,6 +2037,22 @@ fn serve_standard_input() {
             std::sync::atomic::Ordering::Relaxed,
         );
     }
+    #[cfg(feature = "extensions")]
+    if let Some(name) = std::env::var_os("ALPHA2_TEST_READ_HANGS") {
+        let thread = std::env::var("ALPHA2_TEST_READ_HANGS_ON").unwrap_or_default();
+        *alpha2_host_pipeline::providers::hooks::BEFORE_READ
+            .lock()
+            .expect("hook") = Some(Arc::new(move |path: &Path| {
+            let current = std::thread::current();
+            if path.file_name() == Some(&name)
+                && current.name().unwrap_or_default().starts_with(&thread)
+            {
+                loop {
+                    std::thread::park();
+                }
+            }
+        }));
+    }
     if let Some(root) = std::env::var_os("ALPHA2_TEST_TRUST_ROOT") {
         crate::media_fetch::trust_test_root(&std::fs::read(root).expect("the test root"));
     }
@@ -2722,7 +2738,37 @@ fn a_command_runs_on_a_thread_with_room_for_deep_recursion() {
         }
     }
     // 1 + 2 + ... + 48 = 1176, which is 152 modulo 256.
-    assert_eq!(on_command_thread(|| deep(48)).expect("no overflow"), 152);
+    assert_eq!(
+        on_command_thread(crate::COMMAND_STACK_BYTES, || deep(48)).expect("no overflow"),
+        152
+    );
+}
+
+#[test]
+#[ignore = "run by a_command_without_a_thread_says_why"]
+fn command_without_a_thread() {
+    assert!(on_command_thread(crate::NO_SUCH_STACK_BYTES, || ()).is_err());
+}
+
+#[test]
+fn a_command_without_a_thread_says_why() {
+    let child = "command_without_a_thread";
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            &format!("tests::requests::{child}"),
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    alpha2_test_support::assert_child_ran(&output, child);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("alpha2-host: the command thread did not start: "),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -3560,6 +3606,67 @@ fn a_still_stopped_by_a_retiring_host_is_answered_host_retiring() {
     );
 }
 
+#[cfg(unix)]
+fn assert_a_refused_font_outlasts_the_retirement(mut request: Value, stall: &str) {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("retire-own-failure");
+    let font = directory.join("held.ttf");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&font)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    request["fonts"] = json!([font]);
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (stall, "1"),
+            (
+                "ALPHA2_TEST_SERVE_ARGS",
+                "--max-running 2 --reader-isolation in-process",
+            ),
+        ],
+    );
+    serving.write(&request.to_string());
+    let mut held = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&font)
+        .expect("the request reads its font");
+    serving.write(&slow_export("stalls", &directory.join("stalls.mp4"), 1));
+    let (stalled, _) = answer_and_states(&serving, "stalls");
+    assert_eq!(stalled["hostState"], "draining", "{stalled}");
+    std::thread::sleep(crate::DISPATCH_POLL * 4);
+    held.write_all(b"no font").expect("write");
+    drop(held);
+    let (own, _) = answer_and_states(&serving, "own");
+    let error = &own["error"];
+    assert_eq!(error["code"], "INVALID_INPUT", "{own}");
+    assert_eq!(error["details"]["hostRetiring"], Value::Null, "{own}");
+    assert_eq!(own["hostState"], "draining", "{own}");
+    assert_eq!(serving.finish(), Some(1));
+}
+
+#[test]
+#[cfg(unix)]
+fn an_export_that_fails_for_its_own_reason_while_the_host_retires_keeps_it() {
+    let output = scratch_directory("retire-own-export").join("own.mp4");
+    let export = slow_export("own", &output, 1);
+    assert_a_refused_font_outlasts_the_retirement(
+        serde_json::from_str(&export).expect("a request"),
+        "ALPHA2_TEST_SECOND_EXPORT_STALLS",
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn an_extraction_that_fails_for_its_own_reason_while_the_host_retires_keeps_it() {
+    let mut extract: Value =
+        serde_json::from_str(&super::extract::extract("own", 40_000)).expect("a request");
+    extract["request"]["input"] =
+        json!({"from": "timeline", "size": 64, "range": {"start": 0, "end": 40_000}});
+    assert_a_refused_font_outlasts_the_retirement(extract, "ALPHA2_TEST_TEARDOWN_STALL");
+}
+
 #[test]
 fn an_extraction_stopped_by_a_retiring_host_answers_the_cause() {
     for (reason, code) in [
@@ -3603,15 +3710,17 @@ fn a_cancelled_export_stopped_by_a_retiring_host_reports_the_cause() {
 }
 
 #[test]
-fn an_export_that_failed_for_its_own_reason_keeps_it_when_the_host_retires() {
-    let stopped = stopped_by_retiring(
-        HostError::new("ENCODE_ERROR", "the encoder refused frame 3"),
-        "device-lost",
-        StoppedRequest::Export,
-    );
-    assert_eq!(stopped.code, "ENCODE_ERROR", "{}", stopped.message);
-    assert_eq!(stopped.message, "the encoder refused frame 3");
-    assert_eq!(stopped.details, None);
+fn a_request_that_failed_for_its_own_reason_keeps_it_when_the_host_retires() {
+    for request in [StoppedRequest::Export, StoppedRequest::Extract] {
+        let stopped = stopped_by_retiring(
+            HostError::new("ENCODE_ERROR", "the encoder refused frame 3"),
+            "device-lost",
+            request,
+        );
+        assert_eq!(stopped.code, "ENCODE_ERROR", "{}", stopped.message);
+        assert_eq!(stopped.message, "the encoder refused frame 3");
+        assert_eq!(stopped.details, None);
+    }
 }
 
 #[test]

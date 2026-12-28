@@ -644,6 +644,7 @@ fn a_reader_keeps_the_provider_contract() {
 
 #[cfg(feature = "fault-files")]
 mod faults {
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
 
@@ -821,6 +822,59 @@ mod faults {
             Arc::new(Slow),
         );
         assert!(opened.is_ok(), "{:?}", opened.err());
+    }
+
+    #[test]
+    fn a_call_waits_for_its_reader_and_not_for_the_hosts_own_reads() {
+        struct Held(Arc<AtomicUsize>);
+
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+
+        struct Reads {
+            waiting: Arc<AtomicUsize>,
+            seen: Mutex<Vec<usize>>,
+        }
+
+        impl ResourceResolver for Reads {
+            fn bytes(&self, _locator: &str) -> Result<Arc<[u8]>, ExtensionError> {
+                let waiting = self.waiting.load(Ordering::Relaxed);
+                self.seen.lock().expect("seen").push(waiting);
+                Ok(corpus("sequence_0007.png"))
+            }
+        }
+
+        let (waiting, waits) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (held, counted) = (Arc::clone(&waiting), Arc::clone(&waits));
+        let _watch = alpha2_extensions::watch_bounded_waits(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+            held.fetch_add(1, Ordering::Relaxed);
+            Held(Arc::clone(&held))
+        });
+        let client = ReaderClient::new(policy());
+        let linked = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><image href="a" width="30" height="20"/></svg>"#;
+        let reads = Arc::new(Reads {
+            waiting: Arc::clone(&waiting),
+            seen: Mutex::default(),
+        });
+        let mut source = open(
+            &client,
+            &ProviderSource::Svg,
+            Some(linked.as_slice().into()),
+            Arc::clone(&reads) as SharedResolver,
+        )
+        .expect("opens");
+        draw(&mut *source).expect("draws");
+        let seen = reads.seen.lock().expect("seen");
+        assert!(
+            !seen.is_empty() && seen.iter().all(|waiting| *waiting == 0),
+            "{seen:?}"
+        );
+        assert!(waits.load(Ordering::Relaxed) > seen.len());
+        assert_eq!(waiting.load(Ordering::Relaxed), 0);
     }
 
     #[test]

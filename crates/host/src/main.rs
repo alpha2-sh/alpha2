@@ -165,34 +165,40 @@ const WORKER_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 /// What Linux and macOS give the main thread; Windows gives it an eighth of this.
 const COMMAND_STACK_BYTES: usize = 8 << 20;
 
+#[cfg(test)]
+const NO_SUCH_STACK_BYTES: usize = 1 << (usize::BITS - 2);
+
 #[global_allocator]
 static ALLOCATOR: alpha2_os::LimitedAllocator = alpha2_os::LimitedAllocator;
 
 fn main() -> ExitCode {
     alpha2_os::stop_std_handle_inheritance();
-    match on_command_thread(|| {
+    match on_command_thread(COMMAND_STACK_BYTES, || {
         let mut host = None;
         let result = run(&mut host);
         conclude(result, host)
     }) {
         Ok(code) => ExitCode::from(code),
-        // The panic hook has printed the panic.
         Err(_) => ExitCode::from(101),
     }
 }
 
-/// Runs `command` on the `alpha2-main` thread with [`COMMAND_STACK_BYTES`] of stack on every OS.
+/// Runs `command` on the `alpha2-main` thread with `stack_bytes` of stack on every OS.
 ///
 /// # Errors
-/// The thread's panic, or the error of a thread that could not be started.
+/// The thread's panic, or the error of a thread that could not be started; both are printed.
 fn on_command_thread<T: Send + 'static>(
+    stack_bytes: usize,
     command: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Box<dyn std::any::Any + Send>> {
     std::thread::Builder::new()
         .name("alpha2-main".to_owned())
-        .stack_size(COMMAND_STACK_BYTES)
+        .stack_size(stack_bytes)
         .spawn(command)
-        .map_err(|error| Box::new(error) as Box<dyn std::any::Any + Send>)?
+        .map_err(|error| {
+            alpha2_os::diagnostic!("alpha2-host: the command thread did not start: {error}");
+            Box::new(error) as Box<dyn std::any::Any + Send>
+        })?
         .join()
 }
 
@@ -2388,7 +2394,7 @@ fn retirement_code(reason: &str) -> &'static str {
 }
 
 fn stopped_by_retiring(mut error: HostError, reason: &str, request: StoppedRequest) -> HostError {
-    if request == StoppedRequest::Export && error.code != "CANCELLED" {
+    if request != StoppedRequest::Other && !termination::caused_by_retiring(error.code, reason) {
         return error;
     }
     let mut error = if request != StoppedRequest::Other {

@@ -146,6 +146,77 @@ fn whole_files_are_not_cut_off() {
     }
 }
 
+fn with_an_empty_last_picture(path: &Path) {
+    use alpha2_container::{ContainerWriter as _, Mp4Flavor, Mp4Writer};
+
+    let mut reader = alpha2_container::open(&corpus("h264-frame-count-30.mp4")).expect("opens");
+    let track = reader
+        .tracks()
+        .iter()
+        .find(|track| track.video.is_some())
+        .expect("pictures")
+        .clone();
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .expect("file");
+    let mut writer = Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4));
+    let written = writer.add_track(&track).expect("track");
+    let mut last = None;
+    while let Some(mut packet) = reader.next_packet(track.id).expect("packet") {
+        packet.track = written;
+        last = Some(packet.clone());
+        writer.write(packet).expect("write");
+    }
+    let mut empty = last.expect("a packet");
+    empty.pts += empty.duration;
+    empty.dts += empty.duration;
+    empty.keyframe = false;
+    empty.data = bytes::Bytes::new();
+    writer.write(empty).expect("write");
+    writer.finish().expect("finish");
+}
+
+#[test]
+fn a_whole_file_whose_last_sample_is_empty_is_not_cut_off() {
+    let directory = alpha2_test_support::scratch_dir("empty-last-sample");
+    let path = directory.join("whole.mp4");
+    with_an_empty_last_picture(&path);
+    let length = std::fs::metadata(&path).expect("file").len();
+    let input = alpha2_ffmpeg_bridge::open_input(
+        alpha2_ffmpeg_bridge::InputLocation::File(&path),
+        c"mov",
+        None,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let last = input
+        .index_entry(0, input.index_len(0) - 1)
+        .expect("the empty sample's entry");
+    assert_eq!((u64::try_from(last.position), last.size), (Ok(length), 0));
+
+    assert!(!reader_says_cut(&path));
+    for policy in [DecodePolicy::Strict, DecodePolicy::Tolerant] {
+        let ending = pictures(path.as_path(), policy);
+        assert!(!ending.failed && ending.given > 0, "{policy:?}");
+        assert_eq!(ending.records, 0, "{policy:?}");
+    }
+}
+
+#[test]
+fn a_file_cut_inside_its_last_sample_reports_the_sample_and_the_cut() {
+    let directory = alpha2_test_support::scratch_dir("cut-last-sample");
+    let whole = std::fs::read(corpus("h264-pcm-index-first.mov")).expect("file");
+    let path = cut_to(&directory, "cut.mov", &whole[..whole.len() - 1]);
+    assert!(reader_says_cut(&path));
+    assert!(sound(path.as_path(), DecodePolicy::Strict).failed);
+    let tolerant = sound(path.as_path(), DecodePolicy::Tolerant);
+    assert!(!tolerant.failed && tolerant.given > 0);
+    assert_eq!(tolerant.records, 2);
+}
+
 #[test]
 fn a_fragmented_file_is_cut_off_inside_its_media_data() {
     let directory = alpha2_test_support::scratch_dir("cut-fragments");
