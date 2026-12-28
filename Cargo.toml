@@ -184,7 +184,6 @@ overflow-checks = false
 [profile.dev.package.exr]
 overflow-checks = false
 
-# The render cache hashes the host's binary; unoptimized, that takes seconds.
 [profile.dev.package.sha2]
 opt-level = 3
 

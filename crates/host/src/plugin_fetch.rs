@@ -22,8 +22,6 @@ use crate::plugin_policy::{Origin, PluginPolicy};
 
 /// How long one download may take, connecting included.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
-/// How long connecting and waiting for the response head may each take, and each read of a body: a
-/// cancel is seen only between them.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The cache size past which least recently used files are removed, when
 /// `ALPHA2_PLUGIN_CACHE_QUOTA` names none.
@@ -450,8 +448,6 @@ fn hex(digest: &[u8]) -> String {
 
 const LAST_USE_STEP: Duration = Duration::from_mins(30);
 
-/// Marks `file` as used now, which eviction reads, unless it was so lately: a changed time makes
-/// the file count as not hashed. A failure only makes it older.
 fn touch(file: &Path) {
     let now = SystemTime::now();
     let lately = std::fs::metadata(file)
@@ -470,9 +466,6 @@ pub fn compiled_modules(directory: &Path) -> PathBuf {
     directory.join("compiled")
 }
 
-/// Removes the partial files nobody writes any more, then the least recently used files of
-/// `directory` and its compiled modules until they hold at most `quota` bytes, keeping files used
-/// within [`EVICTION_GRACE`] of `now`.
 fn evict(directory: &Path, quota: u64, now: SystemTime) {
     let compiled = compiled_modules(directory);
     PartialFile::sweep(directory, EVICTION_GRACE, now);
@@ -608,8 +601,6 @@ impl Fetcher {
         Ok(file)
     }
 
-    /// Streams `url` into `partial`, which holds the pinned bytes when this returns `Ok`. Stops
-    /// once more than `size` bytes arrive, or at the cancel.
     fn download_into(
         &self,
         url: &str,

@@ -141,12 +141,6 @@ impl Responder {
         self.send_with(header, Vec::new())
     }
 
-    /// Lists `attachments` in the header and writes the frame whole, so another thread's frame
-    /// never lands inside it.
-    ///
-    /// # Errors
-    /// When the output refuses the frame, or the attachments exceed a frame. `RESOURCE_LIMIT`,
-    /// with nothing written, when the header is longer than a response header may be.
     pub(crate) fn send_with(
         &self,
         header: &Value,
@@ -165,8 +159,6 @@ impl Responder {
         self.write(framed(&header, attachments)?)
     }
 
-    /// [`Self::send`], or `None` when the client did not take the frame, and those on their way
-    /// before it, within `limit`.
     pub(crate) fn send_within(
         &self,
         header: &Value,

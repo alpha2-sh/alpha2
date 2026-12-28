@@ -95,7 +95,6 @@ fn write_still(
     still: &StillPixels,
     written: &[PathBuf],
 ) -> Result<alpha2_native::PublishReport, HostPipelineError> {
-    // A link or a second name of a folder can still name a file an earlier still wrote.
     if let Some(earlier) = written
         .iter()
         .find(|earlier| alpha2_os::same_file_at(output, earlier).unwrap_or(false))

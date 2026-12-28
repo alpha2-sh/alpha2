@@ -230,7 +230,6 @@ impl Host {
                 bytes: largest.bytes.max(frame.bytes),
                 surfaces: largest.surfaces || frame.surfaces,
             });
-        // The synchronous comparison path decodes in software on the coordinator.
         let hardware_decode = pipeline_enabled && self.hardware_decode_ready();
         let (software_only, hardware_fallbacks) = if hardware_decode {
             self.past_surface_budget(snapshot, &source_reads, &frames, times)?
@@ -571,10 +570,6 @@ fn video_source_frames(
         .collect()
 }
 
-/// Lowers decoder threads until a software session for each of `reads`, or one hardware session,
-/// fits the decoder session `budget` ([`decoder_session_bytes`]), down to one. A read without a
-/// session opens its file for every frame. One session at one thread is held whatever
-/// `memory.scale` asked for, up to the unscaled budget.
 pub(crate) fn fit_session_threads(
     threads: &mut alpha2_native::CodecThreadAllocation,
     hardware_decode: bool,

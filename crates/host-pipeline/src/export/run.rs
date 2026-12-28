@@ -1884,8 +1884,6 @@ impl<F> StreamSources<F> {
         read.count() + self.spares.len() + usize::from(self.opening.is_some())
     }
 
-    /// Closes a spare video stream, else a parked one, else the least recently read one other than
-    /// those output frame `index` read, while `limit` or more are open.
     fn make_room(&mut self, limit: usize, index: u64) {
         while self.open_streams() >= limit {
             if self.close_idle_spare() {

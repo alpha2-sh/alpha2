@@ -644,8 +644,8 @@ pub fn decoder_session_bytes(frame_bytes: u64, threads: i64) -> u64 {
     frame_bytes.saturating_mul(threads.saturating_mul(2).saturating_add(4))
 }
 
-/// What a hardware session takes of system memory. A discrete GPU keeps the pictures, and a session
-/// took 2.3 to 2.5 pictures' worth there for the bitstream and the driver.
+/// What a hardware session takes of system memory. A discrete GPU keeps the pictures, which leaves
+/// the bitstream and what the driver holds.
 pub fn hardware_session_bytes(frame_bytes: u64, threads: i64, shares_memory: bool) -> u64 {
     if shares_memory {
         decoder_session_bytes(frame_bytes, threads)

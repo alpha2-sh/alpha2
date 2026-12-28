@@ -136,8 +136,7 @@ fn checked(bytes: &[u8]) -> Option<&[u8]> {
     reason = "wasmtime runs the bytes as machine code; only this user can write the directory they come from"
 )]
 fn deserialize(engine: &Engine, payload: &[u8]) -> wasmtime::Result<Module> {
-    // SAFETY: `store` wrote the payload from `Module::serialize` into a directory that only this
-    // user can write, and its digest matches.
+    // SAFETY: `Module::serialize` made the payload, in a directory only this user can write.
     unsafe { Module::deserialize(engine, payload) }
 }
 

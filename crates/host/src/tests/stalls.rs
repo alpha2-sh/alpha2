@@ -345,8 +345,6 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
     );
 }
 
-/// How long a pool with `stall_timeout` takes to end when it is cancelled early in the open of an
-/// animation, whose 60 frames each hold the open for 50 ms.
 #[cfg(feature = "extensions")]
 fn end_during_a_provider_open(stall_timeout: Duration) -> Duration {
     let scratch = scratch_directory("cancelled-open");
@@ -415,7 +413,6 @@ fn end_during_a_provider_open(stall_timeout: Duration) -> Duration {
     cancelled.elapsed()
 }
 
-/// A pool that waited for the open, or left its thread behind at the stall limit, takes 2 s.
 #[cfg(feature = "extensions")]
 #[test]
 fn a_cancelled_export_does_not_wait_for_the_rest_of_a_provider_open() {

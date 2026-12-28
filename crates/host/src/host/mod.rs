@@ -469,7 +469,6 @@ impl Host {
         0
     }
 
-    /// Sorted; the first [`MAX_REPORTED_FONT_FAMILIES`] are named on stderr, once per process.
     pub(crate) fn unmatched_font_families(&self) -> Vec<String> {
         static REPORTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
             std::sync::Mutex::new(std::collections::BTreeSet::new());

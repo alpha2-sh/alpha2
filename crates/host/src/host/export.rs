@@ -73,8 +73,6 @@ fn fallback_summary(metrics: &ExportMetrics) -> String {
 }
 
 impl Host {
-    /// Refuses a render whose least working set exceeds what the machine can give now
-    /// ([`crate::memory::admit`]).
     pub(crate) fn admit_render(
         &self,
         sources: &mut DecodeSourcePlan,
@@ -1885,8 +1883,6 @@ pub(crate) fn cancelled_export(renderer: Option<&Renderer>, completed: u64) -> H
     HostPipelineError::cancelled(format!("native export was cancelled at frame {completed}"))
 }
 
-/// The first pass of a normalized export ([`alpha2_host_pipeline::measure_loudness`]), whose
-/// report [`finish_loudness`] completes. Sources are decoded by a pass of their own.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn normalize_export_audio(
     renderer: &mut AudioRenderer,

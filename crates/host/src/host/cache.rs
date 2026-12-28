@@ -345,13 +345,6 @@ pub(crate) fn hold_host_binary() -> Result<(), String> {
     host_binary().map(|_| ())
 }
 
-/// A rebuilt host may render differently, so its frames never meet another build's.
-///
-/// Hashed at the first call. An unreadable binary leaves the render cache unused, since a digest
-/// of nothing would be every unreadable build's.
-///
-/// # Errors
-/// Why the running executable cannot be read.
 fn host_binary_digest() -> Result<[u8; 32], String> {
     #[cfg(test)]
     if INJECT_UNREADABLE_BINARY.with(std::cell::Cell::get) {

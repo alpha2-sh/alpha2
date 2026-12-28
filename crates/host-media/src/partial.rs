@@ -762,8 +762,6 @@ impl PartialOutput {
         }
     }
 
-    /// An uncopyable staging file is itself the kept file, renamed in the temporary directory; the
-    /// half-copied partial is removed.
     fn keep_staging(&mut self, error: &str) -> EncodeError {
         let staging = self.staging.take();
         self.state = PartialState::Writing;

@@ -73,13 +73,11 @@ fn copy_worker_watch(stage: &str) -> (Arc<WorkerHeartbeat>, Duration) {
     (Arc::new(WorkerHeartbeat::default()), limit)
 }
 
-/// # Errors
-/// The outer error is a failure no fallback to rendering can get past (a source that cannot be read
-/// or a stalled read of it, a worker that panicked or could not start); the inner error is the
-/// plan's reason not to copy.
+type CopyRefusal = String;
+
 pub(crate) fn watched_packet_copy_plan(
     request: CopyRequest,
-) -> Result<Result<CopyPlan, String>, HostPipelineError> {
+) -> Result<Result<CopyPlan, CopyRefusal>, HostPipelineError> {
     let (heartbeat, limit) = copy_worker_watch("plan");
     let cancel = request.cancel.clone();
     let beat = Arc::clone(&heartbeat);
@@ -128,12 +126,9 @@ impl CopyPlan {
     }
 }
 
-/// # Errors
-/// As [`watched_packet_copy_plan`]; the inner error is the first reason, from the request, the
-/// project, or the file.
 pub(crate) fn packet_copy_plan(
     request: &CopyRequest,
-) -> Result<Result<CopyPlan, String>, HostPipelineError> {
+) -> Result<Result<CopyPlan, CopyRefusal>, HostPipelineError> {
     match plan_runs(request) {
         Ok(plan) => Ok(Ok(plan)),
         Err(PlanError::Read(error)) => {
