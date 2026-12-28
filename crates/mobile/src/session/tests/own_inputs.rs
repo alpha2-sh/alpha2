@@ -219,8 +219,17 @@ fn an_output_that_links_to_its_own_input_is_refused() {
         refused(source_picture(&logo, link), "the asset \"pic\"");
     };
     let hard = dir.join("hard.png");
-    std::fs::hard_link(&logo, &hard).expect("hard link");
-    refuses(&hard);
+    match std::fs::hard_link(&logo, &hard) {
+        Ok(()) => refuses(&hard),
+        // Android's SELinux policy denies hard links to the shell and to apps.
+        Err(error)
+            if cfg!(target_os = "android")
+                && error.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            eprintln!("no hard link here: {error}");
+        }
+        Err(error) => panic!("hard link: {error}"),
+    }
     #[cfg(unix)]
     {
         let symbolic = dir.join("symbolic.png");
