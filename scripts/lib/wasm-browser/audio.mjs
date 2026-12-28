@@ -26,11 +26,20 @@ if (typeof AudioDecoder === "undefined") {
     ["audio-he-aac-v2.m4a", [0.05, 1.5], 0.7771, 1e-2],
   ])) {
     const bytes = new Uint8Array(await (await fetch("/tests/corpus/" + name)).arrayBuffer());
-    const decoder = await MediabunnyAudioDecoder.open("a", bytes, wasm);
-    const request = (start, end) => decoder.refill({ sourceId: "a", startMediaTimeTicks: ticks(start), endMediaTimeTicks: ticks(end), generation: 1 }, 48000);
-    const straight = await request(whole[0], whole[1]);
-    const windowed = await request(later, whole[1]);
-    decoder.close();
+    const refill = (decoder, start, end) => decoder.refill({ sourceId: "a", startMediaTimeTicks: ticks(start), endMediaTimeTicks: ticks(end), generation: 1 }, 48000);
+    const first = await MediabunnyAudioDecoder.open("a", bytes, wasm);
+    const straight = await refill(first, whole[0], whole[1]);
+    first.close();
+    const second = await MediabunnyAudioDecoder.open("a", bytes, wasm);
+    const windowed = await refill(second, later, whole[1]);
+    let seam = 0;
+    for (let at = whole[0]; at < whole[1] - 0.05; at += 0.05) {
+      const next = await refill(second, at, at + 0.07);
+      const offset = Number(next.startSample - straight.startSample);
+      for (let sample = 4; sample < 0.05 * 48000 && offset + sample < straight.channels[0].length - 4; sample += 1)
+        seam = Math.max(seam, Math.abs(next.channels[0][sample] - straight.channels[0][offset + sample]));
+    }
+    second.close();
     const from = Math.ceil(later * 48000);
     const to = Math.floor(whole[1] * 48000);
     let error = 0;
@@ -41,9 +50,9 @@ if (typeof AudioDecoder === "undefined") {
       error = Math.max(error, Math.abs(got - expected));
       peak = Math.max(peak, Math.abs(expected));
     }
-    results[name] = { error, peak, tolerance };
+    results[name] = { error, peak, tolerance, seam };
   }
-  const ok = Object.values(results).every(({ error, peak, tolerance }) => peak > 0.1 && error <= tolerance);
+  const ok = Object.values(results).every(({ error, peak, tolerance, seam }) => peak > 0.1 && error <= tolerance && seam < 1e-6);
   report({ ok, ...results });
 }
 `;
