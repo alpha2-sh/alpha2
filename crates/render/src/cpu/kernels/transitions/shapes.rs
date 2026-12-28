@@ -2,8 +2,8 @@
 
 use super::{
     KernelContext, PI, Rgba, Transition, Vec2, atan2f, builtin_aa_ramp, builtin_aa_step,
-    builtin_premultiply, cosf, dot, fract, fwidth_fine, gl_uv, length, mix, mix4, select, sinf,
-    sub, transition_row,
+    builtin_premultiply, cosf, dot, fract, fwidth_fine, gl_uv, length, mix, mix4, quad, select,
+    sinf, sub, transition_row,
 };
 use crate::RenderSize;
 use crate::cpu::kernels::{builtin_floor_mod, pixel_uv};
@@ -358,14 +358,14 @@ fn shape_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let softness = context.float("softness");
     let closing = context.boolean("closing");
     let resolution = context.resolution();
+    let angle = rotation * PI / 180.0;
+    let c = cosf(angle);
+    let s = sinf(angle);
     let point = |uv: Vec2| {
         let p = [
             (uv[0] - center[0]) * (resolution[0] / resolution[1]),
             (uv[1] - center[1]) * 1.0,
         ];
-        let angle = rotation * PI / 180.0;
-        let c = cosf(angle);
-        let s = sinf(angle);
         [c * p[0] - s * p[1], s * p[0] + c * p[1]]
     };
     let corners = [
@@ -387,11 +387,10 @@ fn shape_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     };
     let amount = select(progress, 1.0 - progress, closing);
     let edge = amount * (reach + softness);
-    transition_row(context, y, x0, out, |x, uv| {
-        let footprint = fwidth_fine(context.size, x, y, |uv| {
+    transition_row(context, y, x0, out, |x, _| {
+        let (m, footprint) = quad(context.size, x, y, |uv| {
             shape_metric(point(uv), shape, aspect)
         });
-        let m = shape_metric(point(uv), shape, aspect);
         let outside = builtin_aa_ramp(edge - softness, edge, m, footprint);
         mix4(
             context.from_here(x, y),

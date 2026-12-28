@@ -1,7 +1,7 @@
 //! CPU ports of the public built-in effects from `crates/shaders/shaders/runtime/effects`,
 //! one module per catalog group, plus the shared effect helpers (`helpers.wgsl`).
 
-use super::{CpuKernel, KernelContext, fwidth_fine, pixel_uv};
+use super::{CpuKernel, KernelContext, pixel_uv, quad};
 use crate::RenderSize;
 use crate::builtins::{
     DIRECTIONAL_BLUR_ID, DROP_SHADOW_ID, GAUSSIAN_BLUR_ID, GLINT_ID, GLOW_ID, TILT_SHIFT_ID,
@@ -212,12 +212,34 @@ pub(super) fn aspect(context: &KernelContext<'_>) -> [f32; 2] {
     [resolution[0] / resolution[1], 1.0]
 }
 
+#[derive(Copy, Clone)]
+pub(super) struct Rotation {
+    cosine: f32,
+    sine: f32,
+}
+
+impl Rotation {
+    #[inline]
+    pub(super) fn new(radians: f32) -> Self {
+        Self {
+            cosine: libm::cosf(radians),
+            sine: libm::sinf(radians),
+        }
+    }
+
+    #[inline]
+    pub(super) fn of(self, v: [f32; 2]) -> [f32; 2] {
+        [
+            self.cosine * v[0] - self.sine * v[1],
+            self.sine * v[0] + self.cosine * v[1],
+        ]
+    }
+}
+
 /// `builtin_rotate(v, radians)`.
 #[inline]
 pub(super) fn rotate(v: [f32; 2], radians: f32) -> [f32; 2] {
-    let c = libm::cosf(radians);
-    let s = libm::sinf(radians);
-    [c * v[0] - s * v[1], s * v[0] + c * v[1]]
+    Rotation::new(radians).of(v)
 }
 
 /// `builtin_wrap(uv, mode)`: 0 transparent, 1 clamp, 2 repeat, 3 mirror.
@@ -230,7 +252,7 @@ pub(super) fn wrap(uv: [f32; 2], mode: u32) -> [f32; 2] {
     }
 }
 
-/// `builtin_edge_coverage(uv, width, mode)`; `width` is `uv`'s `fwidthFine` ([`uv_width`]).
+/// `builtin_edge_coverage(uv, width, mode)`; `width` is `uv`'s `fwidthFine` ([`quad`]).
 #[inline]
 pub(super) fn edge_coverage(uv: [f32; 2], width: [f32; 2], mode: u32) -> f32 {
     if mode != 0 {
@@ -238,20 +260,6 @@ pub(super) fn edge_coverage(uv: [f32; 2], width: [f32; 2], mode: u32) -> f32 {
     }
     super::builtin_interval_coverage(uv[0], width[0])
         * super::builtin_interval_coverage(uv[1], width[1])
-}
-
-/// `fwidthFine(source)` at `(x, y)` for a source position derived from `uv`.
-#[inline]
-pub(super) fn uv_width(
-    size: RenderSize,
-    x: u32,
-    y: u32,
-    source: impl Fn([f32; 2]) -> [f32; 2],
-) -> [f32; 2] {
-    [
-        fwidth_fine(size, x, y, |uv| source(uv)[0]),
-        fwidth_fine(size, x, y, |uv| source(uv)[1]),
-    ]
 }
 
 /// `builtin_sample_edge(uv, width, mode)`.
@@ -266,6 +274,23 @@ pub(super) fn sample_edge(
     context
         .sample_src(wrap(uv, mode))
         .map(|value| value * coverage)
+}
+
+/// `builtin_sample_edge` at `source`'s position for pixel `(x, y)`.
+#[inline]
+pub(super) fn sample_moved(
+    context: &KernelContext<'_>,
+    x: u32,
+    y: u32,
+    mode: u32,
+    source: impl Fn([f32; 2]) -> [f32; 2],
+) -> [f32; 4] {
+    if mode != 0 {
+        let position = source(pixel_uv(context.size, x, y));
+        return context.sample_src(wrap(position, mode));
+    }
+    let (position, width) = quad(context.size, x, y, source);
+    sample_edge(context, position, width, mode)
 }
 
 /// Effects drawn as internal passes (blurs, glow, drop shadow). Their own body is never drawn;

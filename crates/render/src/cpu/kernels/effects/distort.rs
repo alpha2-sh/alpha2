@@ -1,14 +1,14 @@
 //! The "Distort" group's kernels.
 
 use super::{
-    CpuKernel, KernelContext, aspect, centre, effect_row, grow, luminance, margin, rotate,
-    sample_edge, saturate, seed, straight, uv_width, wrap,
+    CpuKernel, KernelContext, Rotation, aspect, centre, effect_row, grow, luminance, margin,
+    rotate, sample_edge, sample_moved, saturate, seed, straight, wrap,
 };
 use crate::RenderSize;
 use crate::cpu::image::{CpuImage, PixelBox};
 use crate::cpu::kernels::{
     builtin_cell, builtin_hash, builtin_hash3, builtin_premultiply, builtin_unit,
-    builtin_value_noise, fract, mix, shade_row, smoothstep,
+    builtin_value_noise, fract, mix, quad, shade_row, smoothstep,
 };
 use libm::{atan2f, cosf, expf, sinf};
 use std::f32::consts::{PI, TAU};
@@ -242,9 +242,8 @@ fn warp_row(
     mode: u32,
     map: impl Fn([f32; 2]) -> [f32; 2],
 ) {
-    shade_row(context, y, x0, out, |x, uv| {
-        let width = uv_width(context.size, x, y, &map);
-        sample_edge(context, map(uv), width, mode)
+    shade_row(context, y, x0, out, |x, _| {
+        sample_moved(context, x, y, mode, &map)
     });
 }
 
@@ -526,23 +525,28 @@ struct PolarCoordinates;
 
 impl PolarCoordinates {
     /// The source position, and the same with the angle cut at the top.
-    fn positions(uv: [f32; 2], unrolled: bool, amount: f32) -> ([f32; 2], [f32; 2]) {
+    fn rolled(uv: [f32; 2], amount: f32) -> ([f32; 2], [f32; 2]) {
         let c = [uv[0] - 0.5, uv[1] - 0.5];
         let radius = length(c) * 2.0;
         let around = [fract(atan2f(c[0], -c[1]) / TAU + 0.5), radius];
         let turned = [atan2f(-c[0], c[1]) / TAU, radius];
+        (
+            Self::toward(uv, around, amount),
+            Self::toward(uv, turned, amount),
+        )
+    }
+
+    fn unrolled(uv: [f32; 2], amount: f32) -> [f32; 2] {
         let angle = (uv[0] - 0.5) * TAU;
         let unwrapped = [
             0.5 + sinf(angle) * uv[1] * 0.5,
             0.5 + -cosf(angle) * uv[1] * 0.5,
         ];
-        let blend =
-            |target: [f32; 2]| [mix(uv[0], target[0], amount), mix(uv[1], target[1], amount)];
-        if unrolled {
-            (blend(unwrapped), blend(unwrapped))
-        } else {
-            (blend(around), blend(turned))
-        }
+        Self::toward(uv, unwrapped, amount)
+    }
+
+    fn toward(uv: [f32; 2], target: [f32; 2], amount: f32) -> [f32; 2] {
+        [mix(uv[0], target[0], amount), mix(uv[1], target[1], amount)]
     }
 }
 
@@ -552,10 +556,17 @@ impl CpuKernel for PolarCoordinates {
         let amount = context.float("amount");
         let mode = context.choice("edge");
         let size = context.size;
-        shade_row(context, y, x0, out, |x, uv| {
-            let width = uv_width(size, x, y, |uv| Self::positions(uv, unrolled, amount).0);
-            let other = uv_width(size, x, y, |uv| Self::positions(uv, unrolled, amount).1);
-            let source = Self::positions(uv, unrolled, amount).0;
+        if mode != 0 || unrolled {
+            return warp_row(context, y, x0, out, mode, |uv| {
+                if unrolled {
+                    Self::unrolled(uv, amount)
+                } else {
+                    Self::rolled(uv, amount).0
+                }
+            });
+        }
+        shade_row(context, y, x0, out, |x, _| {
+            let ((source, _), (width, other)) = quad(size, x, y, |uv| Self::rolled(uv, amount));
             sample_edge(context, source, [width[0].min(other[0]), width[1]], mode)
         });
     }
@@ -720,7 +731,7 @@ impl CpuKernel for CornerPin {
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let projection = Projection::new(context);
         shade_row(context, y, x0, out, |x, uv| {
-            let width = uv_width(context.size, x, y, |uv| projection.source(uv).0);
+            let width = quad(context.size, x, y, |uv| projection.source(uv).0).1;
             let (source, front) = projection.source(uv);
             if front {
                 sample_edge(context, source, width, 0)
@@ -753,17 +764,15 @@ impl CpuKernel for Shake {
         ];
         let turn = (builtin_value_noise([t, 6.5], seed) * 2.0 - 1.0)
             * context.float("rotation").to_radians();
+        let rotation = Rotation::new(-turn);
         let aspect = aspect(context);
         let zoom = context.float("zoom");
         let amplitude = context.float("amplitude");
         warp_row(context, y, x0, out, context.choice("edge"), |uv| {
-            let turned = rotate(
-                [
-                    (uv[0] - 0.5) * aspect[0] / zoom,
-                    (uv[1] - 0.5) * aspect[1] / zoom,
-                ],
-                -turn,
-            );
+            let turned = rotation.of([
+                (uv[0] - 0.5) * aspect[0] / zoom,
+                (uv[1] - 0.5) * aspect[1] / zoom,
+            ]);
             let p = [
                 turned[0] - shift[0] * amplitude,
                 turned[1] - shift[1] * amplitude,
@@ -778,13 +787,18 @@ struct TurbulentDisplace;
 
 /// `turbulent_fbm`, given the octave weights past the first.
 fn turbulent_fbm(p: [f32; 2], seed: u32, weights: [f32; 3]) -> f32 {
-    let octave = |scale: f32, shift: [f32; 2]| {
-        builtin_value_noise([p[0] * scale + shift[0], p[1] * scale + shift[1]], seed)
-    };
+    let octaves = [
+        (2.03, [17.0, 3.0]),
+        (4.01, [5.0, 29.0]),
+        (7.97, [41.0, 11.0]),
+    ];
     let mut sum = builtin_value_noise(p, seed);
-    sum += weights[0] * octave(2.03, [17.0, 3.0]);
-    sum += weights[1] * octave(4.01, [5.0, 29.0]);
-    sum += weights[2] * octave(7.97, [41.0, 11.0]);
+    for (weight, (scale, shift)) in weights.into_iter().zip(octaves) {
+        if weight > 0.0 {
+            let at: [f32; 2] = [p[0] * scale + shift[0], p[1] * scale + shift[1]];
+            sum += weight * builtin_value_noise(at, seed);
+        }
+    }
     sum / (1.0 + weights[0] + weights[1] + weights[2])
 }
 
@@ -884,10 +898,7 @@ impl CpuKernel for DisplacementMap {
             ]
         };
         let mode = context.choice("edge");
-        shade_row(context, y, x0, out, |x, uv| {
-            let width = uv_width(size, x, y, source);
-            sample_edge(context, source(uv), width, mode)
-        });
+        warp_row(context, y, x0, out, mode, source);
     }
 }
 
@@ -913,6 +924,7 @@ impl CpuKernel for Kaleidoscope {
         // WGSL `round` takes ties to even.
         let segment = TAU / context.float("segments").round_ties_even().max(2.0);
         let turn = context.float("angle").to_radians();
+        let rotation = Rotation::new(turn);
         warp_row(context, y, x0, out, context.choice("edge"), |uv| {
             let p = [
                 (uv[0] - center[0]) * aspect[0],
@@ -922,7 +934,7 @@ impl CpuKernel for Kaleidoscope {
             a -= segment * (a / segment).floor();
             a = a.min(segment - a);
             let r = length(p);
-            let q = rotate([cosf(a) * r, sinf(a) * r], turn);
+            let q = rotation.of([cosf(a) * r, sinf(a) * r]);
             [center[0] + q[0] / aspect[0], center[1] + q[1] / aspect[1]]
         });
     }
@@ -1093,9 +1105,9 @@ mod tests {
         let mut smaller = 0;
         for index in 0..3_000 {
             let spread = 0.4 + 1.2 * unit();
-            let quad = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
+            let corners = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
                 .map(|corner| corner.map(|value: f32| value + spread * (unit() - 0.5)));
-            let projection = Projection::onto(quad);
+            let projection = Projection::onto(corners);
             let content = if index % 2 == 0 { whole } else { card };
             let Some(drawn) = projection.drawn(content, size) else {
                 continue;
@@ -1103,7 +1115,7 @@ mod tests {
             smaller += u32::from(drawn != whole);
             for (x, y) in (0..size.height).flat_map(|y| (0..size.width).map(move |x| (x, y))) {
                 let (source, front) = projection.source(pixel_uv(size, x, y));
-                let width = uv_width(size, x, y, |uv| projection.source(uv).0);
+                let width = quad(size, x, y, |uv| projection.source(uv).0).1;
                 if drawn.contains(x, y) || !front || edge_coverage(source, width, 0) == 0.0 {
                     continue;
                 }
@@ -1114,7 +1126,7 @@ mod tests {
                 assert!(
                     !(reads(0, content.x, content.right())
                         && reads(1, content.y, content.bottom())),
-                    "({x}, {y}) reads {source:?} of {content:?} outside {drawn:?} for {quad:?}"
+                    "({x}, {y}) reads {source:?} of {content:?} outside {drawn:?} for {corners:?}"
                 );
             }
         }

@@ -4,8 +4,8 @@ use super::shapes::gl_aa_step;
 use super::{
     KernelContext, PI, Rgba, Transition, Vec2, atan2f, builtin_aa_pulse, builtin_aa_smoothstep,
     builtin_aa_step, builtin_angle_width, builtin_smoothstep, cosf, dot, fract, fwidth_fine,
-    gl_from_color, gl_uv, l1_direction, length, mix, mix4, pcg, select, sinf, smoothstep, step,
-    sub, transition_row,
+    gl_from_color, gl_uv, l1_direction, length, mix, mix4, pcg, quad, select, sinf, smoothstep,
+    step, sub, transition_row,
 };
 use crate::cpu::kernels::{
     builtin_cell, builtin_hash, builtin_hash3, builtin_unit, builtin_value_noise,
@@ -354,12 +354,15 @@ fn zoom_right_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba
 }
 
 /// `wipe_value`: the gradient at `p`, in height units about the center.
-fn gradient_value(p: Vec2, pattern: u32, angle: f32, noise_scale: f32, seed: u32) -> f32 {
+fn gradient_value(
+    p: Vec2,
+    pattern: u32,
+    (angle, along): (f32, Vec2),
+    noise_scale: f32,
+    seed: u32,
+) -> f32 {
     match pattern {
-        0 => {
-            let radians = angle * PI / 180.0;
-            dot(p, [cosf(radians), -sinf(radians)])
-        }
+        0 => dot(p, along),
         2 => fract(atan2f(-p[1], p[0]) / core::f32::consts::TAU - angle / 360.0),
         3 => p[0].abs() + p[1].abs(),
         4 => {
@@ -384,12 +387,14 @@ fn gradient_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba])
         .clamp(0.0, 16_777_215.0) as u32;
     let reversed = context.boolean("reversed");
     let resolution = context.resolution();
+    let radians = angle * PI / 180.0;
+    let direction = (angle, [cosf(radians), -sinf(radians)]);
     let value_at = |uv: Vec2| {
         let p = [
             (uv[0] - center[0]) * (resolution[0] / resolution[1]),
             (uv[1] - center[1]) * 1.0,
         ];
-        gradient_value(p, pattern, angle, noise_scale, seed)
+        gradient_value(p, pattern, direction, noise_scale, seed)
     };
     let c = [
         value_at([0.0, 0.0]),
@@ -411,14 +416,16 @@ fn gradient_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba])
     };
     let t = progress * (1.0 + softness);
     transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| t - gradient(uv));
-        let value = gradient(uv);
-        let hard = builtin_aa_step(value, t, width);
-        let soft = builtin_smoothstep(value, value + softness, t);
-        mix4(
-            context.from_here(x, y),
-            context.to_here(x, y),
-            select(soft, hard, softness == 0.0),
-        )
+        let wiped = if softness == 0.0 {
+            let ([value, _], [_, width]) = quad(context.size, x, y, |uv| {
+                let value = gradient(uv);
+                [value, t - value]
+            });
+            builtin_aa_step(value, t, width)
+        } else {
+            let value = gradient(uv);
+            builtin_smoothstep(value, value + softness, t)
+        };
+        mix4(context.from_here(x, y), context.to_here(x, y), wiped)
     });
 }

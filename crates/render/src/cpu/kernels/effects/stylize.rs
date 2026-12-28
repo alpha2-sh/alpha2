@@ -4,13 +4,13 @@ use std::f32::consts::TAU;
 
 use super::{
     CpuKernel, KernelContext, aspect, effect_row, gray, grow, luminance, margin, output,
-    premultiplied, sample_edge, saturate, scaled_about, seed, straight, uv_width,
+    premultiplied, sample_edge, saturate, scaled_about, seed, straight,
 };
 use crate::cpu::image::PixelBox;
 use crate::cpu::kernels::{
     builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_premultiply,
     builtin_smoothstep, builtin_unit, builtin_value_noise, fract, fwidth_fine, mix, mix4, pcg,
-    smoothstep,
+    quad, smoothstep,
 };
 
 /// The kernel for the built-in `id` (version 1), if this module has it.
@@ -279,8 +279,7 @@ impl CpuKernel for Crt {
         effect_row(context, y, x0, out, |x, uv, _| {
             let centered = [uv[0] * 2.0 - 1.0, uv[1] * 2.0 - 1.0];
             let r2 = centered[0] * centered[0] + centered[1] * centered[1];
-            let p = crt_bend(uv, curvature);
-            let width = uv_width(size, x, y, |uv| crt_bend(uv, curvature));
+            let (p, width) = quad(size, x, y, |uv| crt_bend(uv, curvature));
             let picture = sample_edge(context, p, width, 0);
             let scan = 1.0 - scanlines * (0.5 - 0.5 * libm::cosf(p[1] * lines * TAU));
             let column = (uv[0] * resolution[0]).floor() as u32 % 3;
@@ -650,9 +649,8 @@ impl CpuKernel for Letterbox {
         ];
         let size = context.size;
         let place = |uv: [f32; 2]| [(uv[0] - low[0]) / window[0], (uv[1] - low[1]) / window[1]];
-        effect_row(context, y, x0, out, |x, uv, src| {
-            let p = place(uv);
-            let width = uv_width(size, x, y, place);
+        effect_row(context, y, x0, out, |x, _, src| {
+            let (p, width) = quad(size, x, y, place);
             let inside = builtin_interval_coverage(p[0], width[0])
                 * builtin_interval_coverage(p[1], width[1]);
             mix4(bar, src, inside)

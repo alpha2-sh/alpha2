@@ -835,14 +835,17 @@ fn kaleidoscope(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
     let angle = context.float("angle");
     let power = context.float("power");
     let amount = 1.0 - 2.0 * (progress - 0.5).abs();
+    let mut turn = powf(progress, power) * speed;
+    let turns = [(); 7].map(|()| {
+        let sine_and_cosine = (sinf(turn), cosf(turn));
+        turn += angle;
+        sine_and_cosine
+    });
     transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let mut p = sub(uv, [0.5, 0.5]);
-        let mut t = powf(progress, power) * speed;
-        for _ in 0..7 {
-            let (sine, cosine) = (sinf(t), cosf(t));
+        for (sine, cosine) in turns {
             p = [sine * p[0] + cosine * p[1], sine * p[1] - cosine * p[0]];
-            t += angle;
             p = p.map(|v| (builtin_floor_mod(v, 2.0) - 1.0).abs());
         }
         mix4(

@@ -21,7 +21,7 @@ use super::{
     CpuKernel, KernelContext, builtin_aa_pulse, builtin_aa_ramp, builtin_aa_smoothstep,
     builtin_aa_step, builtin_angle_width, builtin_interval_coverage, builtin_premultiply,
     builtin_smoothstep, builtin_smoothstep4, builtin_straight, fract, fwidth_fine, gl_from_color,
-    gl_to_color, gl_uv, mix, mix4, pcg, smoothstep, step, transition_row,
+    gl_to_color, gl_uv, mix, mix4, pcg, quad, smoothstep, step, transition_row,
 };
 
 mod classic;
