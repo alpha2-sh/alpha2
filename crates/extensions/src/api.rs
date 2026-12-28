@@ -337,6 +337,47 @@ impl VisualFrame {
     }
 }
 
+/// A frame a source draws anew each time, before it is drawn.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrameShape {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Which of the source's frames this is.
+    pub index: usize,
+    /// The first source time it is shown at (`i64::MIN` ticks for the first frame).
+    pub start: MediaTime,
+    /// The first source time it is no longer shown at, or `None` for the last frame.
+    pub end: Option<MediaTime>,
+}
+
+impl FrameShape {
+    /// The bytes its RGBA8 pixels take.
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+
+    /// The frame with its `pixels`.
+    #[must_use]
+    pub const fn with_pixels(
+        self,
+        pixels: FramePixels,
+        diagnostics: Vec<Diagnostic>,
+    ) -> VisualFrame {
+        VisualFrame::new(
+            (self.width, self.height),
+            pixels,
+            self.index,
+            self.start,
+            self.end,
+            diagnostics,
+        )
+    }
+}
+
 /// Why a provider could not answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -441,6 +482,30 @@ pub trait VisualSource: Send {
     /// # Errors
     /// If the frame cannot be produced.
     fn render(&mut self, time: MediaTime, fit: (u32, u32)) -> Result<VisualFrame, ExtensionError>;
+
+    /// The frame [`Self::render`] answers with, for a source that can [`Self::draw`] it into the
+    /// caller's memory. `None` for one that only renders.
+    ///
+    /// # Errors
+    /// If [`Self::render`] refuses the frame before it draws.
+    fn shape(
+        &self,
+        _time: MediaTime,
+        _fit: (u32, u32),
+    ) -> Option<Result<FrameShape, ExtensionError>> {
+        None
+    }
+
+    /// Draws the frame of [`Self::shape`] into `memory`, [`FrameShape::byte_len`] bytes the caller
+    /// set to zero. The pixels are those of [`Self::render`]: premultiplied, sRGB-encoded RGBA8.
+    ///
+    /// # Errors
+    /// If the frame cannot be drawn. The bytes then mean nothing.
+    fn draw(&mut self, _shape: &FrameShape, _memory: &mut [u8]) -> Result<(), ExtensionError> {
+        Err(ExtensionError::Unsupported(
+            "the source only renders frames of its own".into(),
+        ))
+    }
 
     /// Locators rendering at `time` will read that the source does not already hold.
     fn needs(&self, _time: MediaTime) -> Vec<String> {

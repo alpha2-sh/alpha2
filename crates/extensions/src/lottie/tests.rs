@@ -28,7 +28,8 @@ fn rasterize(
     )
     .expect("open");
     let (width, height) = fitted(source.report.width, source.report.height, fit);
-    let mut sink = SkiaSink::new(width, height, &source.images).expect("sink");
+    let mut pixels = vec![0; width as usize * height as usize * 4];
+    let mut sink = SkiaSink::new(&mut pixels, width, height, &source.images).expect("sink");
     sink.whole = whole;
     #[allow(clippy::cast_precision_loss)]
     let frame = source.composition.frames.start + index as f64;
@@ -40,7 +41,8 @@ fn rasterize(
         .renderer
         .append(&source.composition, frame, transform, 1.0, &mut sink);
     let (composited, allocated) = (sink.composited, sink.allocated);
-    (sink.finish(), composited, allocated)
+    sink.finish();
+    (pixels, composited, allocated)
 }
 
 fn fading(copies: u32) -> Value {
