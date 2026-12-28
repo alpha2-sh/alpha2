@@ -205,3 +205,27 @@ impl Integers {
         bit
     }
 }
+
+/// The IAID decoding procedure of ITU-T T.88 Annex A.3.
+pub(super) struct SymbolIds {
+    bits: u32,
+    states: Vec<State>,
+}
+
+impl SymbolIds {
+    pub(super) fn new(symbols: usize) -> Self {
+        let bits = symbols.saturating_sub(1).bit_width();
+        Self {
+            bits,
+            states: vec![State::default(); 1 << bits],
+        }
+    }
+
+    pub(super) fn next(&mut self, decoder: &mut Decoder<'_>) -> usize {
+        let mut before = 1;
+        for _ in 0..self.bits {
+            before = before << 1 | decoder.bit(&mut self.states[before]) as usize;
+        }
+        before - (1 << self.bits)
+    }
+}

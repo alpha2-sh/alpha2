@@ -208,6 +208,7 @@ fn pdf_seeds() -> Seeds {
         ("pages-doubling.pdf", pdf_doubling_pages(60)),
         ("glyphs-filled.pdf", pdf_embedded_glyphs(0, 100)),
         ("glyphs-stroked.pdf", pdf_embedded_glyphs(1, 100_000)),
+        ("jbig2-references.pdf", pdf_jbig2_references(100_000)),
         (
             "jpx-palette.pdf",
             pdf_coded_image(
@@ -1623,6 +1624,147 @@ fn pdf_embedded_glyphs(mode: u8, shown: usize) -> Vec<u8> {
         )
         .as_bytes(),
         &font,
+    )
+}
+
+/// ITU-T T.88 7.2.
+#[cfg(feature = "pdf")]
+pub(crate) fn jbig2_numbered_segment(
+    number: u8,
+    kind: u8,
+    refers_to: &[u8],
+    data: &[u8],
+) -> Vec<u8> {
+    let count = u32::try_from(refers_to.len()).expect("small");
+    let mut segment = vec![0, 0, 0, number, kind];
+    segment.extend((0xe000_0000 | count).to_be_bytes());
+    segment.extend(vec![0; (refers_to.len() + 1).div_ceil(8)]);
+    segment.extend(refers_to);
+    segment.push(1);
+    segment.extend(u32::try_from(data.len()).expect("small").to_be_bytes());
+    segment.extend(data);
+    segment
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn jbig2_dictionary(flags: u16, exported: u32, new: u32, coded: &[u8]) -> Vec<u8> {
+    let mut data = flags.to_be_bytes().to_vec();
+    if flags & 1 == 0 {
+        data.extend([3, 0xff, 0xfd, 0xff, 2, 0xfe, 0xfe, 0xfe]);
+    }
+    data.extend(exported.to_be_bytes());
+    data.extend(new.to_be_bytes());
+    data.extend(coded);
+    data
+}
+
+/// The Huffman codes of ITU-T T.88 Annex B, written as text.
+#[cfg(feature = "pdf")]
+#[derive(Default)]
+struct HuffmanBits(String);
+
+#[cfg(feature = "pdf")]
+impl HuffmanBits {
+    fn put(&mut self, code: &str, value: u32, bits: usize) {
+        self.0.push_str(code);
+        if bits > 0 {
+            use std::fmt::Write as _;
+            write!(self.0, "{value:0bits$b}").expect("write");
+        }
+    }
+
+    /// Table B.1.
+    fn put_length(&mut self, value: u32) {
+        match value {
+            0..16 => self.put("0", value, 4),
+            16..272 => self.put("10", value - 16, 8),
+            272..65_808 => self.put("110", value - 272, 16),
+            _ => self.put("111", value - 65_808, 32),
+        }
+    }
+
+    fn put_bytes(&mut self, bytes: &[u8]) {
+        self.align();
+        for byte in bytes {
+            self.put("", (*byte).into(), 8);
+        }
+    }
+
+    fn align(&mut self) {
+        while !self.0.len().is_multiple_of(8) {
+            self.0.push('0');
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.align();
+        let bytes = self.0.as_bytes().chunks(8);
+        bytes
+            .map(|bits| bits.iter().fold(0, |byte, bit| byte << 1 | (bit - b'0')))
+            .collect()
+    }
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn jbig2_huffman_dictionary(width: u32, height: u32) -> Vec<u8> {
+    let mut bits = HuffmanBits::default();
+    // Table B.4.
+    if height < 76 {
+        bits.put("11110", height - 12, 6);
+    } else {
+        bits.put("11111", height - 76, 32);
+    }
+    // Table B.2.
+    if width < 75 {
+        bits.put("11110", width - 11, 6);
+    } else {
+        bits.put("111110", width - 75, 32);
+    }
+    bits.put("111111", 0, 0);
+    // ITU-T T.6 codes a row like the one above it with a one.
+    let rows = vec![0xff; height.div_ceil(8) as usize];
+    bits.put_length(u32::try_from(rows.len()).expect("small"));
+    bits.put_bytes(&rows);
+    bits.put_length(0);
+    bits.put_length(1);
+    jbig2_dictionary(1, 1, 1, &bits.finish())
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_jbig2_references(segments: usize) -> Vec<u8> {
+    const SYMBOL_DICTIONARY: u8 = 0;
+    const DOUBLINGS: u8 = 19;
+    let every_symbol = |count: u32| {
+        let mut runs = HuffmanBits::default();
+        runs.put_length(0);
+        runs.put_length(count);
+        jbig2_dictionary(1, count, 0, &runs.finish())
+    };
+    let one = jbig2_huffman_dictionary(11, 12);
+    let mut data = jbig2_page(48);
+    data.extend(jbig2_numbered_segment(1, SYMBOL_DICTIONARY, &[], &one));
+    for number in 2..=DOUBLINGS + 1 {
+        let from = [number - 1; 2];
+        let every = every_symbol(1 << (number - 1));
+        data.extend(jbig2_numbered_segment(
+            number,
+            SYMBOL_DICTIONARY,
+            &from,
+            &every,
+        ));
+    }
+    let refers = [DOUBLINGS + 1; 3];
+    let last = jbig2_numbered_segment(DOUBLINGS + 2, SYMBOL_DICTIONARY, &refers, &one);
+    data.extend(last.repeat(segments));
+    let image = pdf_stream(
+        "/Type /XObject /Subtype /Image /Width 48 /Height 48 /BitsPerComponent 1 \
+         /ColorSpace /DeviceGray /Filter [/FlateDecode /JBIG2Decode]",
+        &pdf_flate(&data),
+    );
+    pdf_one_page(
+        "<< /XObject << /Im 5 0 R >> >>",
+        b"q 60 0 0 30 0 0 cm /Im Do Q",
+        &[image],
     )
 }
 

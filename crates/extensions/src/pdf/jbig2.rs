@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use super::arithmetic::{Decoder, Integers, State};
+use super::arithmetic::{Decoder, Integers, State, SymbolIds};
 use super::scan::{too_many_pixels, too_much_decoded};
 use crate::api::ExtensionError;
 
@@ -20,6 +20,8 @@ const WORDS_A_PIXEL: u64 = 16;
 const WORDS_A_ROW: u32 = 4;
 
 const PIXELS_A_HEIGHT_CLASS: u64 = 16;
+
+const PIXELS_AN_INSTANCE: u64 = 16;
 
 const PIXELS_A_TABLE_BYTE: u64 = 64;
 
@@ -190,14 +192,16 @@ impl Counting<'_> {
     fn referred_symbols(&mut self, segment: &Segment<'_>) -> Read<Vec<Size>> {
         let mut symbols = Vec::new();
         for number in &segment.refers_to {
+            let exported = |dictionary: &Symbols| dictionary.exported.len();
+            let count = self.symbols_of(*number).map_or(0, exported);
+            self.add(count as u64, 0)?;
+            if symbols.len() + count > MAX_SYMBOLS {
+                return Ok(None);
+            }
             if let Some(dictionary) = self.symbols_of(*number) {
-                if symbols.len() + dictionary.exported.len() > MAX_SYMBOLS {
-                    return Ok(None);
-                }
                 symbols.extend_from_slice(&dictionary.exported);
             }
         }
-        self.add(symbols.len() as u64, 0)?;
         Ok(Some(symbols))
     }
 
@@ -219,18 +223,58 @@ impl Counting<'_> {
             return Err(sizes_unknown());
         }
         self.add_bitmap(region)?;
-        let count = FLAGS + if flags & HUFFMAN == 0 { 2 } else { 4 };
+        let is_huffman = flags & HUFFMAN != 0;
+        let count = FLAGS + if is_huffman { 4 } else { 2 };
         let instances = u32_at(segment.data, count).map_or(0, u64::from);
-        let decoded = instances.min(segment.data.len() as u64 * MOST_INSTANCES_A_BYTE);
-        let widest = symbols
+        if instances > segment.data.len() as u64 * MOST_INSTANCES_A_BYTE {
+            return Ok(());
+        }
+        let combined: Vec<u64> = symbols
             .iter()
-            .map(|symbol| symbol.words_combined_with(region))
-            .max()
-            .unwrap_or(0);
-        self.add(
-            decoded.saturating_mul(1 + widest.div_ceil(WORDS_A_PIXEL)),
-            0,
-        )
+            .map(|symbol| {
+                let words = symbol.words_combined_with(region);
+                PIXELS_AN_INSTANCE + words.div_ceil(WORDS_A_PIXEL)
+            })
+            .collect();
+        if is_huffman {
+            let widest = combined.iter().max().unwrap_or(&PIXELS_AN_INSTANCE);
+            return self.add(instances.saturating_mul(*widest), 0);
+        }
+        let coded = segment.data.get(count + 4..).unwrap_or_default();
+        self.arithmetic_instances(coded, instances, flags, &combined)?;
+        Ok(())
+    }
+
+    /// ITU-T T.88 6.4.5 with SBHUFF = 0 and SBREFINE = 0.
+    fn arithmetic_instances(
+        &mut self,
+        coded: &[u8],
+        instances: u64,
+        flags: u16,
+        combined: &[u64],
+    ) -> Read<()> {
+        let strip_rows = 1 << (flags >> 2 & 3);
+        let mut decoder = Decoder::new(coded);
+        let [mut strips, mut firsts, mut gaps, mut rows] = [(); 4].map(|()| Integers::new());
+        let mut ids = SymbolIds::new(combined.len());
+        some!(strips.next(&mut decoder));
+        let mut placed = 0;
+        while placed < instances {
+            some!(strips.next(&mut decoder));
+            some!(firsts.next(&mut decoder));
+            loop {
+                if strip_rows > 1 {
+                    some!(rows.next(&mut decoder));
+                }
+                let id = ids.next(&mut decoder);
+                self.add(combined.get(id).map_or(PIXELS_AN_INSTANCE, |cost| *cost), 0)?;
+                placed += 1;
+                if gaps.next(&mut decoder).is_none() || placed == instances {
+                    break;
+                }
+            }
+        }
+        Ok(Some(()))
     }
 
     /// ITU-T T.88 7.4.5.
