@@ -29,6 +29,7 @@ import type { ProviderSource } from "alpha2/project";
 import type { BrowserTextTexture } from "alpha2/text";
 import {
   containRect,
+  elementFrameError,
   loadedOrFailed,
   seekVideoFrame,
   unloadVideo,
@@ -305,6 +306,7 @@ interface DecodedVideoFrame {
   readonly chromaSiting?: ChromaSiting;
   readonly streamColor?: VideoColorSpaceInit;
   readonly following?: { readonly frame: VideoFrame } | null;
+  readonly shownSeconds?: number;
 }
 
 type VideoFrameDimensions = VideoFrame & {
@@ -941,17 +943,14 @@ export class SourcePixels {
           );
         }),
     );
-    const fallback = decoded
-      ? null
-      : await this.#seekFallback(asset, seconds, consumerId, sourceId);
-    const imported: DecodedVideoFrame = decoded ?? {
-      frame: new VideoFrame(fallback as HTMLVideoElement),
-      rotation: 0,
-    };
+    const imported: DecodedVideoFrame =
+      decoded ??
+      (await this.#seekFallback(asset, seconds, consumerId, sourceId, signal));
     const after = decoded?.following ?? null;
-    const timestamp = decoded
-      ? imported.frame.timestamp
-      : Math.round((fallback as HTMLVideoElement).currentTime * 1_000_000);
+    const timestamp =
+      imported.shownSeconds === undefined
+        ? imported.frame.timestamp
+        : Math.round(imported.shownSeconds * 1_000_000);
     if (preferVideoFrame) {
       let shown: SourceVideoFrameResult;
       try {
@@ -1703,7 +1702,8 @@ export class SourcePixels {
     seconds: number,
     consumerId: string,
     sourceId: string,
-  ): Promise<HTMLVideoElement> {
+    signal: AbortSignal | undefined,
+  ): Promise<DecodedVideoFrame> {
     const refused = this.#refusedElements.get(asset);
     if (!asset.video || refused)
       throw Object.assign(
@@ -1734,26 +1734,25 @@ export class SourcePixels {
       fallback = { sourceId, asset, consumerId, video };
       this.#seekVideos.set(cursor, fallback);
       try {
-        await loadedOrFailed(video);
+        await loadedOrFailed(video, { signal });
       } catch (error) {
         // A broken element would cost every later frame the seek timeout; the next one tries anew.
         if (this.#seekVideos.get(cursor) === fallback)
           this.#seekVideos.delete(cursor);
         unloadVideo(video);
-        if (asset.video.preload !== "none") throw error;
+        if (signal?.aborted) throw signal.reason;
+        if (asset.video.preload !== "none")
+          throw elementFrameError(asset.id, seconds, "did not load", error);
         this.#refusedElements.set(asset, { error });
-        return this.#seekFallback(asset, seconds, consumerId, sourceId);
+        return this.#seekFallback(asset, seconds, consumerId, sourceId, signal);
       }
     }
     const { video } = fallback;
-    const duration = Number.isFinite(video.duration)
-      ? video.duration
-      : asset.duration || 1;
-    await seekVideoFrame(
-      video,
-      Math.min(Math.max(0, seconds), Math.max(0, duration - 1e-3)),
-    );
-    return video;
+    const shownSeconds = await seekVideoFrame(video, seconds, {
+      source: asset.id,
+      signal,
+    });
+    return { frame: new VideoFrame(video), rotation: 0, shownSeconds };
   }
 
   /** Keeps decoder sessions to the consumers the current frame needs, and a few idle ones. */

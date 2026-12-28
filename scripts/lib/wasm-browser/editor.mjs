@@ -1,5 +1,7 @@
 // The editor's browser runtime running engine edits and extractions on the page.
 
+import { BARS, EDITOR_HOST, FRAME_COUNT } from "./bars.mjs";
+
 const prelude = `
 const { createDocument, createEditor } = await import("/packages/js/editor/dist/index.js");
 const { createBrowserBridge } = await import("/packages/js/editor/dist/browser/index.js");
@@ -1832,5 +1834,70 @@ const exported = async (/** @type {any} */ z) => {
 const control = await exported({});
 const matte = await exported({ matte: { source: "c", mode: "alpha" } });
 report({ ok: control.frames === 30 && matte.frames === 30, control, matte });
+`;
+}
+
+export function editorElementSeekFrames() {
+  return `
+const supported = VideoDecoder.isConfigSupported.bind(VideoDecoder);
+const refusing = async (/** @type {VideoDecoderConfig} */ config) => ({ supported: false, config });
+VideoDecoder.isConfigSupported = refusing;
+${BARS}${EDITOR_HOST}${FRAME_COUNT}
+const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+const misses = (/** @type {number[][]} */ shown) => shown.filter(([frame, got]) => got !== frame).map(([frame, got]) => frame + ">" + got);
+const exportedFrames = async (/** @type {Blob} */ file, /** @type {number} */ step) => {
+  VideoDecoder.isConfigSupported = supported;
+  try {
+    const decoder = await MediabunnyVideoDecoder.open("export", file);
+    const shown = [];
+    for (let index = 0; index < 30; index += 1) {
+      const { frame } = await decoder.refill({ sourceId: "export", mediaTimeTicks: BigInt(index * step), reason: "seek", generation: 0 });
+      shown.push([index, numberShown(frame)]);
+      frame.close();
+    }
+    decoder.close();
+    return shown;
+  } finally {
+    VideoDecoder.isConfigSupported = refusing;
+  }
+};
+/** @type {any} */
+const found = {};
+const wrong = [];
+for (const [name, num, den] of [["h264-frame-count-30.mp4", 30, 1], ["h264-frame-count-2398.mp4", 24000, 1001], ["prores4444-frame-count.mov", 30, 1]]) {
+  const element = Object.assign(document.createElement("video"), { muted: true, preload: "auto", src: "/tests/corpus/" + name });
+  const plays = await new Promise((resolve) => {
+    element.onloadeddata = () => resolve(true);
+    element.onerror = () => resolve(false);
+    element.load();
+  });
+  element.removeAttribute("src");
+  if (!plays) {
+    found[name] = "no media element plays it";
+    continue;
+  }
+  const opened = await openEditor(await mediaFile(name), name, { size: [160, 96], frames: 30, rate: { num, den } });
+  try {
+    const shown = [];
+    const started = performance.now();
+    for (let index = 0; index < 30; index += 1) {
+      const frame = (index * 7) % 30;
+      await opened.seek(frame);
+      shown.push([frame, numberShown(opened.canvas)]);
+    }
+    const msPerFrame = (performance.now() - started) / 30;
+    const artifact = await opened.bridge.startExport({ includeAudio: false, output: { kind: "memory" } }).result;
+    const exported = await exportedFrames(artifact.blob ?? artifact.file, (T * den) / num);
+    const read = (artifact.report.decodeFallbacks ?? []).find(({ kind }) => kind === "element-seek")?.frames ?? 0;
+    found[name] = { msPerFrame, preview: misses(shown), exported: misses(exported), elementFrames: read, errors: opened.errors };
+    if (misses(shown).length + misses(exported).length + opened.errors.length > 0) wrong.push(name);
+    if (read < 30) wrong.push(name + ": " + read + " exported frames came from the element");
+    await artifact.release?.();
+  } finally {
+    await opened.close();
+  }
+}
+if (Object.values(found).every((entry) => typeof entry === "string")) skip("webcodecs-video", "no media element plays the files", { found });
+report({ ok: wrong.length === 0, wrong, found });
 `;
 }

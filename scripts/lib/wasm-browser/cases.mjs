@@ -25,6 +25,7 @@ import {
   editorOpenAfterFailedRead,
   editorPausedPreviewFrames,
   editorDragTitleLookups,
+  editorElementSeekFrames,
   editorExportAudioOnly,
   editorExportLoudnessTarget,
   editorExportPerf,
@@ -222,6 +223,7 @@ export const cases = {
   "editor-drag-title-lookups": editorDragTitleLookups,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
+  "editor-element-seek-frames": editorElementSeekFrames,
   "editor-preview-captures-finished-work": () =>
     editorPreviewCapturesFinishedWork(),
   "webgpu-smoke": () => smoke(false),
