@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use alpha2_test_support::scratch_dir;
 use serde_json::json;
@@ -214,16 +214,18 @@ fn an_output_that_links_to_its_own_input_is_refused() {
     let logo = dir.join("logo.png");
     picture(&logo);
     let before = std::fs::read(&logo).expect("read");
-    let mut links: Vec<PathBuf> = vec![dir.join("hard.png")];
-    std::fs::hard_link(&logo, &links[0]).expect("hard link");
-    #[cfg(unix)]
-    {
-        links.push(dir.join("symbolic.png"));
-        std::os::unix::fs::symlink(&logo, &links[1]).expect("symbolic link");
-    }
-    for link in &links {
+    let refuses = |link: &Path| {
         refused(still(&logo, &[link]), "the asset \"pic\"");
         refused(source_picture(&logo, link), "the asset \"pic\"");
+    };
+    let hard = dir.join("hard.png");
+    std::fs::hard_link(&logo, &hard).expect("hard link");
+    refuses(&hard);
+    #[cfg(unix)]
+    {
+        let symbolic = dir.join("symbolic.png");
+        std::os::unix::fs::symlink(&logo, &symbolic).expect("symbolic link");
+        refuses(&symbolic);
     }
     assert_eq!(std::fs::read(&logo).expect("read"), before);
 }
