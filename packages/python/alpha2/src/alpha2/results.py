@@ -147,7 +147,8 @@ class AudioExportResult(TypedDict):
     performance: dict[str, Any]
     """``setupMs``, ``loudnessMs``, ``audioDecodeMs``, ``audioMixMs``, ``audioWriteMs``,
     ``finishMs``, ``peakAudioWindowBytes`` and ``realTimeFactor`` (seconds of sound written per
-    second the export took)."""
+    second the export took); with ``https:`` media also ``remoteBytes``, ``remoteRequests``,
+    ``remoteRetries`` and ``remoteReadWaitMs``."""
     decodeDiagnostics: list[Any]
 
 
