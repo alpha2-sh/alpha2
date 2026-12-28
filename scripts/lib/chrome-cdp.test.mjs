@@ -556,7 +556,8 @@ test(
       (chrome === null && "no Chrome on this machine"),
   },
   async () => {
-    const directory = await mkdtemp(join(tmpdir(), "alpha2-chrome-temp-"));
+    const shortEnoughForChromesSocket = "/tmp/alpha2-chrome-temp-";
+    const directory = await mkdtemp(shortEnoughForChromesSocket);
     const { TMPDIR } = process.env;
     process.env.TMPDIR = directory;
     try {
