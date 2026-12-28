@@ -767,6 +767,7 @@ fn capabilities_json(config: &EngineConfig, platform: &dyn Platform) -> Value {
 #[cfg(test)]
 mod tests {
     mod missing_inputs;
+    mod notes;
     mod own_inputs;
 
     use std::path::PathBuf;

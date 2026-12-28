@@ -466,8 +466,8 @@ function installTarget(version: string | undefined): string {
         "UNSUPPORTED_PLATFORM",
         `alpha2-host${version === undefined ? "" : ` ${version}`} needs glibc ` +
           `${LINUX_GLIBC_FLOOR} or later; this system has ` +
-          `glibc ${libc.version}. Build it from source (cargo install alpha2-host with FFmpeg 8 ` +
-          "development files) and set ALPHA2_HOST_PATH",
+          `glibc ${libc.version}. Build it from source (cargo install alpha2-host with the ` +
+          "development files of FFmpeg 8.1 or a later 8.x release) and set ALPHA2_HOST_PATH",
       );
   }
   return found.target;

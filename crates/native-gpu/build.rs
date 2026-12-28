@@ -4,8 +4,8 @@
 use std::env;
 
 use alpha2_build_support::{
-    FFMPEG_SDK_HINT, compile_c_shim, docs_rs, emit_ffmpeg_dev_rpath, ffmpeg_include_dirs,
-    generate_interop_bindings, shared_include_dir,
+    FFMPEG_HARDWARE_HINT, FFMPEG_SDK_HINT, compile_c_shim, docs_rs, emit_ffmpeg_dev_rpath,
+    ffmpeg_include_dirs, generate_interop_bindings, shared_include_dir,
 };
 
 fn main() {
@@ -70,7 +70,9 @@ fn main() {
                 &[shared, "include".into()],
                 &ffmpeg_include_dirs(&["libavutil"]),
                 &[],
-                &format!("failed to compile native Vulkan helper. {FFMPEG_SDK_HINT}"),
+                &format!(
+                    "failed to compile native Vulkan helper. {FFMPEG_SDK_HINT} {FFMPEG_HARDWARE_HINT}"
+                ),
             );
             // The Vulkan loader is opened at run time, not linked, so hosts without Vulkan still
             // start.

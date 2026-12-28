@@ -239,8 +239,9 @@ pub fn render_project_audio_with_taps(
 
 /// [`render_project_audio_with_taps`] normalized to `target` by a first pass that writes nothing.
 ///
-/// Taps are read before the master, so the gain does not reach them. `measured` is the `step` of
-/// [`measure_loudness`].
+/// The first pass reads `metering`, which it drops before the second reads `sources`, so what
+/// `sources` decode is what the files hold. Taps are read before the master, so the gain does not
+/// reach them. `measured` is the `step` of [`measure_loudness`].
 ///
 /// # Errors
 /// As [`render_project_audio_with_taps`]; the first pass meets a missing source before anything
@@ -248,7 +249,7 @@ pub fn render_project_audio_with_taps(
 pub fn render_project_audio_normalized(
     snapshot: &EngineProject,
     request: &ProjectAudioRequest<'_>,
-    target: LoudnessTarget,
+    (target, mut metering): (LoudnessTarget, Box<dyn ProjectAudioSources + '_>),
     sources: &mut dyn ProjectAudioSources,
     (sink, tap_sinks): (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
     cancel: &CancelToken,
@@ -264,7 +265,7 @@ pub fn render_project_audio_normalized(
         snapshot,
         window,
         target,
-        sources,
+        &mut *metering,
         cancel,
         measured,
     ) {
@@ -274,6 +275,7 @@ pub fn render_project_audio_normalized(
             return Err(error);
         }
     };
+    drop(metering);
     write_project_audio(
         &mut renderer,
         snapshot,

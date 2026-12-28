@@ -706,6 +706,30 @@ fn session_at_done(outputs: Vec<OutputSpec>, requested: &[&str]) -> ExtractSessi
     }
 }
 
+#[test]
+fn data_sets_come_sorted_by_output_name() {
+    let output = |name: &str, kind| {
+        OutputSpec::Data(DataOutputSpec {
+            name: name.into(),
+            kind,
+            channels: vec![],
+            interpolation: None,
+            suggest: None,
+            label: None,
+            description: None,
+        })
+    };
+    let outputs = vec![
+        output("w", DataKind::Words),
+        output("i", DataKind::Intervals),
+    ];
+    let sets = session_at_done(outputs, &["w", "i"])
+        .finish()
+        .expect("data sets");
+    let kinds: Vec<_> = sets.iter().map(|set| set.values.kind()).collect();
+    assert_eq!(kinds, [DataKind::Intervals, DataKind::Words]);
+}
+
 fn refused_at(result: Result<(), SessionError>) -> usize {
     match result {
         Err(SessionError::InvalidEmit { index, reason }) => {

@@ -1,6 +1,11 @@
 //! Bounded recovery shared by software and hardware-backed native decoders.
-use alpha2_media::{CancelToken, DecodeError};
-use std::time::Duration;
+use alpha2_media::{CancelToken, DecodeError, SourceId};
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 
 /// Damaged input handling. Initialization and resource errors are always fatal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,6 +95,74 @@ impl DecodeDiagnosticCounts {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+#[derive(Debug)]
+struct LayerDropped {
+    code: &'static str,
+    reason: String,
+}
+
+/// What the decoders of a job reported, per source.
+#[derive(Debug, Default)]
+pub struct DecodeReport {
+    counts: Mutex<BTreeMap<String, DecodeDiagnosticCounts>>,
+    dropped_layers: Mutex<BTreeMap<String, LayerDropped>>,
+}
+
+impl DecodeReport {
+    /// Counts one report of a decoder of `source`.
+    pub fn record(&self, source: &SourceId, diagnostic: &DecodeDiagnostic) {
+        self.counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(source.as_str().to_owned())
+            .or_default()
+            .record(diagnostic);
+    }
+
+    /// Notes a layer the decoder of `source` leaves out, by its code and why. The first note of a
+    /// source stays.
+    pub fn note_dropped_layer(&self, source: &SourceId, code: &'static str, reason: &str) {
+        self.dropped_layers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(source.as_str().to_owned())
+            .or_insert_with(|| LayerDropped {
+                code,
+                reason: reason.to_owned(),
+            });
+    }
+
+    /// The counts of each source that reported something, then a `layerDropped` entry for each
+    /// source with a layer left out.
+    #[must_use]
+    pub fn entries(&self) -> Vec<serde_json::Value> {
+        let counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let dropped_layers = self
+            .dropped_layers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let counts = counts.iter().map(|(source, counts)| {
+            json!({
+                "source": source,
+                "corruptPackets": counts.corrupt_packets,
+                "videoGaps": counts.video_gaps,
+                "concealedAudioSamples": counts.concealed_audio_samples,
+                "timestampGapSamples": counts.timestamp_gap_samples,
+                "droppedAudioSamples": counts.dropped_audio_samples,
+            })
+        });
+        let dropped_layers = dropped_layers.iter().map(|(source, dropped)| {
+            json!({
+                "type": "layerDropped",
+                "code": dropped.code,
+                "source": source,
+                "reason": dropped.reason,
+            })
+        });
+        counts.chain(dropped_layers).collect()
     }
 }
 

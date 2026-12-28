@@ -457,3 +457,28 @@ fn a_refusal_for_an_unknown_value_moves_to_the_value_and_gets_a_replacement() {
         Some("column")
     );
 }
+
+#[test]
+fn a_refusal_that_quotes_a_value_moves_to_the_one_place_that_holds_it() {
+    let place = |text: &str, message: &str| {
+        let tree = read::json(text, &Path::root("spec")).tree.unwrap();
+        let refusal = Diagnostic::new(&crate::codes::SHAPE_NO_FORM, Path::root("spec"), message);
+        quoted_refusal(refusal, &tree).path.to_string()
+    };
+    let line = "invalid grid line \"up\": write a line number, \"span <n>\", or \"auto\"";
+    assert_eq!(
+        place(r#"{"box": {"row": " up ", "width": "auto"}}"#, line),
+        "spec.box.row"
+    );
+    assert_eq!(
+        place(r#"{"a": "up", "b": "up", "width": "auto"}"#, line),
+        "spec"
+    );
+    assert_eq!(
+        place(
+            r#"{"row": {}, "column": "1 / 3"}"#,
+            "invalid type: map, expected a grid line: a line number, \"1 / 3\", or \"auto\""
+        ),
+        "spec"
+    );
+}

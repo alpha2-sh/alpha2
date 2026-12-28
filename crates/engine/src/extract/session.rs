@@ -1862,8 +1862,8 @@ impl ExtractSession {
         Ok(())
     }
 
-    /// The recorded outputs as data sets: merged across passes, sorted, with `made_by` set and
-    /// `made_from` left for the surface helper.
+    /// The recorded outputs as data sets, sorted by output name: merged across passes, their
+    /// items in time order, with `made_by` set and `made_from` left for the surface helper.
     ///
     /// # Errors
     /// [`SessionError::InvalidResult`] before [`Step::Done`], for a time emitted twice, or for a

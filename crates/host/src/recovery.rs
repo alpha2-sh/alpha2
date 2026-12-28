@@ -1,8 +1,8 @@
 //! Decode corruption policy and source-attributed recovery reports.
+use alpha2_host_media::recovery::DecodeReport;
 use alpha2_media::SourceId;
-use alpha2_native::{DecodeDiagnostic, DecodeDiagnosticCounts, DecodePolicy};
+use alpha2_native::{DecodeDiagnostic, DecodePolicy};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
@@ -15,11 +15,9 @@ thread_local! {
 #[derive(Debug, Default)]
 pub struct ExportDecoding {
     policy: DecodePolicy,
-    sources: Mutex<BTreeMap<String, DecodeDiagnosticCounts>>,
+    report: DecodeReport,
     /// Reported after the sources.
     short_of_sessions: Mutex<Option<Value>>,
-    /// What a source's decoder leaves out (alpha, extra HEVC layers), reported after the sources.
-    dropped_layers: Mutex<BTreeMap<String, alpha2_native::DroppedLayer>>,
 }
 
 impl ExportDecoding {
@@ -38,18 +36,14 @@ impl ExportDecoding {
     pub fn new(policy: DecodePolicy) -> Self {
         Self {
             policy,
-            sources: Mutex::default(),
+            report: DecodeReport::default(),
             short_of_sessions: Mutex::default(),
-            dropped_layers: Mutex::default(),
         }
     }
 
     pub fn note_dropped_layer(&self, source: &SourceId, dropped: &alpha2_native::DroppedLayer) {
-        if let Ok(mut noted) = self.dropped_layers.lock() {
-            noted
-                .entry(source.as_str().to_owned())
-                .or_insert_with(|| dropped.clone());
-        }
+        self.report
+            .note_dropped_layer(source, dropped.code, &dropped.reason);
     }
 
     /// Videos past the session count reopen a decoder (and decode from a keyframe) as they come
@@ -82,56 +76,16 @@ impl ExportDecoding {
         Self::new(self.policy)
     }
 
-    fn record(&self, source: &str, diagnostic: &DecodeDiagnostic) {
-        if let Ok(mut sources) = self.sources.lock() {
-            sources
-                .entry(source.to_owned())
-                .or_default()
-                .record(diagnostic);
-        }
-    }
-
     /// `[]` when none reported anything.
     pub fn diagnostics_json(&self) -> Value {
-        let sources = self
-            .sources
-            .lock()
-            .map(|sources| sources.clone())
-            .unwrap_or_default();
         let short_of_sessions = self
             .short_of_sessions
             .lock()
             .ok()
             .and_then(|noted| noted.clone());
-        let dropped_layers = self
-            .dropped_layers
-            .lock()
-            .map(|noted| noted.clone())
-            .unwrap_or_default();
-        Value::Array(
-            sources
-                .into_iter()
-                .map(|(source, counts)| {
-                    json!({
-                        "source": source,
-                        "corruptPackets": counts.corrupt_packets,
-                        "videoGaps": counts.video_gaps,
-                        "concealedAudioSamples": counts.concealed_audio_samples,
-                        "timestampGapSamples": counts.timestamp_gap_samples,
-                        "droppedAudioSamples": counts.dropped_audio_samples,
-                    })
-                })
-                .chain(dropped_layers.into_iter().map(|(source, dropped)| {
-                    json!({
-                        "type": "layerDropped",
-                        "code": dropped.code,
-                        "source": source,
-                        "reason": dropped.reason,
-                    })
-                }))
-                .chain(short_of_sessions)
-                .collect(),
-        )
+        let mut entries = self.report.entries();
+        entries.extend(short_of_sessions);
+        Value::Array(entries)
     }
 }
 
@@ -147,10 +101,10 @@ macro_rules! configure {
         ) -> $ty {
             decoder.set_decode_policy(decoding.policy);
             let path = path.shown();
-            let source = source.as_str().to_owned();
+            let source = source.clone();
             let decoding = Arc::clone(decoding);
             decoder.set_decode_reporter(move |diagnostic| {
-                decoding.record(&source, &diagnostic);
+                decoding.report.record(&source, &diagnostic);
                 let mut report = match diagnostic {
                     DecodeDiagnostic::Corruption(packet) => serde_json::json!({
                         "type": "decodeCorruption", "corruptPackets": 1,
@@ -174,7 +128,7 @@ macro_rules! configure {
                     }),
                 };
                 report["source"] = serde_json::json!(path);
-                report["sourceId"] = serde_json::json!(source);
+                report["sourceId"] = serde_json::json!(source.as_str());
                 alpha2_os::diagnostic!("{report}");
             });
             decoder

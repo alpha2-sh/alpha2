@@ -16,7 +16,8 @@ import type {
   WasmMissingFrame,
 } from "./effects.js";
 import type { ExportBackend, ExportTicket } from "./exporter.js";
-import type { BrowserErrorCode } from "./export-failure.js";
+import { coded } from "./coded-error.js";
+import type { KnownErrorCode } from "./export-failure.js";
 import {
   lossReportFromJson,
   type GpuLossReport,
@@ -1023,12 +1024,10 @@ function redecodeRequest(
       { cause },
     );
   }
-  return Object.assign(
-    new Error(
-      `the browser could not read back the frame of ${frame.sourceId} at ${frame.requestedTimeTicks}, decoded again in software`,
-      { cause },
-    ),
-    { code: "FRAME_SUPPLY_FAILED" },
+  return coded(
+    "FRAME_SUPPLY_FAILED",
+    `the browser could not read back the frame of ${frame.sourceId} at ${frame.requestedTimeTicks}, decoded again in software`,
+    cause,
   );
 }
 
@@ -1356,7 +1355,7 @@ export class WorkerRenderBackend implements RenderBackend {
   /** Fails every pending and later call with one fatal `RENDER_WORKER_FAILED`. */
   #fail(reason: string): Alpha2WasmError {
     this.#failure ??= new Alpha2WasmError({
-      code: "RENDER_WORKER_FAILED" satisfies BrowserErrorCode,
+      code: "RENDER_WORKER_FAILED" satisfies KnownErrorCode,
       message: `${reason}; the render worker must be replaced`,
       fatal: true,
     });
@@ -1420,7 +1419,7 @@ export class WorkerRenderBackend implements RenderBackend {
 
 function lostRenderer(): Alpha2WasmError {
   return new Alpha2WasmError({
-    code: "GPU_DEVICE_LOST",
+    code: "GPU_DEVICE_LOST" satisfies KnownErrorCode,
     message:
       "the GPU device was lost and no renderer has been made again yet; recover(step) makes one",
     fatal: true,

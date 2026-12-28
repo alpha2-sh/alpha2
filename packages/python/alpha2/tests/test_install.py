@@ -6,6 +6,7 @@ import base64
 import bz2
 import dataclasses
 import errno
+import functools
 import hashlib
 import http.server
 import io
@@ -104,13 +105,17 @@ TLS_FIXTURES = Path(__file__).resolve().parents[4] / "packages/js/node/test/fixt
 
 
 def _serve(
-    files: dict[str, bytes], requests: list[str], tls: bool = False
+    files: dict[str, bytes], requests: list[str], tls: bool = False, moved_to: str | None = None
 ) -> http.server.ThreadingHTTPServer:
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             requests.append(self.path)
             body = files.get(self.path)
-            self.send_response(200 if body is not None else 404)
+            if moved_to is not None:
+                self.send_response(302)
+                self.send_header("Location", f"{moved_to}{self.path}?sig=S3cretToken")
+            else:
+                self.send_response(200 if body is not None else 404)
             self.send_header("Content-Length", str(len(body or b"")))
             self.end_headers()
             self.wfile.write(body or b"")
@@ -232,7 +237,8 @@ def test_musl_and_old_glibc_are_refused_before_any_download_naming_the_floor(
         (
             ("glibc", older),
             f"needs glibc {floor} or later; this system has glibc {older}. Build it from source "
-            "(cargo install alpha2-host with FFmpeg 8 development files) and set ALPHA2_HOST_PATH",
+            "(cargo install alpha2-host with the development files of FFmpeg 8.1 or a later 8.x "
+            "release) and set ALPHA2_HOST_PATH",
         ),
         # 2.9 sorts after the floor as text but is older.
         (("glibc", "2.9"), "this system has glibc 2.9."),
@@ -789,6 +795,32 @@ def test_a_mirror_gets_the_login_of_its_address_and_the_target_of_a_redirect_doe
     login = b"Authorization: Basic " + base64.b64encode(b"ci:p@ss")
     assert [login in request for request in asked] == [True, True]
     assert [b"Authorization" in request for request in redirected] == [False]
+
+
+@supported
+@pytest.mark.parametrize("install", [install_host, install_openh264])
+def test_a_redirect_to_http_from_https_is_refused(
+    install: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_proxy_environment: None
+) -> None:
+    trusted = ssl.create_default_context(cafile=str(TLS_FIXTURES / "ca.pem"))
+    monkeypatch.setattr(install_module, "_ssl_context", functools.cache(lambda: trusted))
+    reached: list[str] = []
+    plain = _serve({}, reached)
+    insecure = f"http://127.0.0.1:{plain.server_address[1]}"
+    server = _serve({}, [], tls=True, moved_to=insecure)
+    try:
+        with pytest.raises(Alpha2HostInstallError) as failure:
+            install(
+                download_url=f"https://127.0.0.1:{server.server_address[1]}",
+                cache_directory=tmp_path,
+            )
+    finally:
+        server.shutdown()
+        plain.shutdown()
+    assert failure.value.code == "DOWNLOAD_FAILED"
+    assert f"redirected to an insecure URL {insecure}/" in failure.value.message
+    assert "S3cretToken" not in "".join(traceback.format_exception(failure.value))
+    assert reached == []
 
 
 @pytest.mark.parametrize("install", [install_host, install_openh264])

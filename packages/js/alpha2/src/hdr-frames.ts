@@ -3,6 +3,7 @@
 
 import type { ChromaSiting, SampleAspect } from "./chroma-siting.js";
 import type { FrameUploadReceipt } from "./effects.js";
+import type { KnownErrorCode } from "./export-failure.js";
 import type { ColorMetadata } from "./generated/project-schema.js";
 
 /** WebCodecs pixel formats the engine converts from planar YUV. */
@@ -241,7 +242,7 @@ export type VideoConversion = "engine" | "browser";
  * Retrying the read cannot help.
  */
 export class NonPlanarVideoFrameError extends Error {
-  readonly code = "NON_PLANAR_FRAME";
+  readonly code = "NON_PLANAR_FRAME" satisfies KnownErrorCode;
   readonly format: VideoPixelFormat | null;
   constructor(format: VideoPixelFormat | null) {
     super(
@@ -282,7 +283,7 @@ export interface DecodeRefusalFailure {
 
 /** This browser cannot decode the track at all. */
 export class DecodeUnavailableError extends Error {
-  readonly code = "DECODE_UNAVAILABLE";
+  readonly code = "DECODE_UNAVAILABLE" satisfies KnownErrorCode;
   readonly facts: TrackDecodeFacts;
   readonly failure: DecodeRefusalFailure = {
     code: "INVALID_INPUT",
@@ -305,7 +306,7 @@ export class DecodeUnavailableError extends Error {
  * but the source needs planes ({@link needsPlanes}).
  */
 export class PlanarDecodeUnavailableError extends Error {
-  readonly code = "PLANAR_DECODE_UNAVAILABLE";
+  readonly code = "PLANAR_DECODE_UNAVAILABLE" satisfies KnownErrorCode;
   readonly facts: TrackDecodeFacts;
   readonly failure: DecodeRefusalFailure = {
     code: "INVALID_INPUT",

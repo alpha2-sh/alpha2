@@ -7,6 +7,7 @@ import {
 } from "mediabunny";
 import { raceAbort, throwIfAborted } from "../abort.js";
 import { readAudioSpeakers } from "../audio-layout.js";
+import { coded } from "../coded-error.js";
 import { decodeFailureOf } from "../decoder-fallback.js";
 import { decoderOrderKey, decoderPlaneOrder } from "../decoder-order.js";
 import type { TrackDecodeFacts } from "../hdr-frames.js";
@@ -142,13 +143,11 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
         ? await defaultAudioTrack(input)
         : ((await input.getAudioTracks())[stream] ?? null);
     if (track === null) {
-      throw Object.assign(
-        new Error(
-          stream === undefined
-            ? "mediabunny input has no audio track"
-            : `mediabunny input has no audio stream ${stream}`,
-        ),
-        { code: "AUDIO_STREAM_MISSING" },
+      throw coded(
+        "AUDIO_STREAM_MISSING",
+        stream === undefined
+          ? "mediabunny input has no audio track"
+          : `mediabunny input has no audio stream ${stream}`,
       );
     }
     if (

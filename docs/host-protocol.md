@@ -192,7 +192,7 @@ Values in `assets` (`conform`, `export`, `still`, `extract`, `processPlugin`) or
 - **Network policy and TLS**: follows up to 5 redirects (each `https:` on a listed origin; `301`/`308` cached for the request; violations return `MEDIA_REFUSED` with `details.policy: "redirect"`). Private addresses are refused under `--media-private-addresses refuse` (`details.policy: "address"`); see [Security: SSRF and private-address rules](security.md#ssrf-and-private-address-rules). Certificates use the platform verifier (`MEDIA_TLS_FAILED`).
 - **Timeouts and retries**: 10 s connect, 15 s response head, 15 s between body bytes. Connection errors, resets, truncated bodies, timeouts, and `408`/`429`/`500`/`502`/`503`/`504` are retried from the next unread byte (backoff 250 ms, 500 ms, 1 s, 2 s, or `Retry-After` on `429`/`503` if within remaining wait; otherwise `MEDIA_BUSY` with `details.retryAfterMs` <= 60000). A range fails with `MEDIA_UNREACHABLE` after 5 attempts in a row that each bring less than 256 KiB, a read after 30 s with no bytes. Network waits never trigger `DECODE_STALLED`; `cancel` aborts waiting reads within 10 ms (`CANCELLED`).
 - **Per-request cache**: stores 256 KiB LRU blocks up to `memory.remoteCacheBytes` (default 64 MiB, min 4 MiB, scaled on small machines), never shared across requests. Sequential reads prefetch 1 MiB growing to 8 MiB; a prefetch that fails fails no read. The readers of one source share the ranges in flight. Provider sources (SVG, Lottie, PDF, etc.) and remote resources are read whole bypassing this cache.
-- **Fingerprinting and `remoteContentHash`**: remote originals compare `byte_length`, `modified_ms` (from `Last-Modified`), and stream facts ([Media facts](media-facts.md) says how they are measured). `remoteContentHash: "verify"` reads and hashes the full object when `content_sha256` is recorded; `skip` compares as `consistent` rather than `identical` (provider sources are always hashed when recorded). `@alpha2-sh/node` (`remoteContentHash`) and Python (`remote_content_hash`) expose `"skip"`/`"verify"` on `conform`, `export`, `export_audio`, `still`/`stills`, and `extract`, omitting when unset and rejecting invalid values with `INVALID_INPUT` before starting a host.
+- **Fingerprinting and `remoteContentHash`**: remote originals compare `byte_length`, stream facts, duration and color ([Media facts](media-facts.md) says how they are measured). `modified_ms` (from `Last-Modified`) is recorded and never compared, so an object replaced by one of the same length and facts is noticed only with a recorded `content_sha256` and `"verify"`. `remoteContentHash: "verify"` reads and hashes the full object when `content_sha256` is recorded; `skip` compares as `consistent` rather than `identical` (provider sources are always hashed when recorded). `@alpha2-sh/node` (`remoteContentHash`) and Python (`remote_content_hash`) expose `"skip"`/`"verify"` on `conform`, `export`, `export_audio`, `still`/`stills`, and `extract`, omitting when unset and rejecting invalid values with `INVALID_INPUT` before starting a host.
 - **Render cache and telemetry**: render cache keys remote sources by origin + path (excluding query), validator, and length. Export `performance` reports `remoteBytes`, `remoteRequests`, `remoteRetries`, and `remoteReadWaitMs`.
 - **Redaction and errors**: logs, conform `path`, `failure.diagnostics`, and errors show only scheme, host, port, and path. `MEDIA_*` errors include `details.source`, `details.url` (redacted), and `details.status` if received. Expired signed URLs fail with `MEDIA_REJECTED`.
 
@@ -269,12 +269,29 @@ Typed as `NativeExportResult` (or `NativeAudioExportResult` when `includeVideo: 
 | `stems` | Per-stem results in request order: `[{ "node", "tap", "output", "container", "audioCodec", "audioEncoder", "audioRateControl", "publish" }]`. |
 | `unmatchedFontFamilies` | Sorted font families named by project text that matched no supplied font (matching checks all font name table entries after NFC + lowercase; unmatched text uses fallback order). Also present on `still`. |
 | `media` | Media sources read during export. |
+| `providerDiagnostics` | What a source drawn by a provider (SVG, Lottie, PDF, LaTeX, image sequence, HDR image and others) could not draw as asked, once per source and distinct note, in the order seen: `[{ "source", "kind", ... }]`. The kinds are listed under [Provider diagnostics](#provider-diagnostics). Also present on `still`. |
+| `providerDiagnosticsOmitted` | How many notes past the first 256 `providerDiagnostics` leaves out. Also present on `still`. |
 | `decodeDiagnostics` | Per-source damaged-input counts, `decoderSessionsShort`, and `{ "type": "layerDropped", "code": "alpha-dropped" \| "extra-layers-dropped", "source", "reason" }` for sources decoded opaque. |
 | `memoryPolicy` | Budget source per field (`request`, `env`, `default`, `machine`, or `gpu`) and `machine: { "effective", "source", "available" }`. |
 | `renderMs`, `fps` | Total export duration and overall frame rate. |
 | `encoderTeardownFailure` | Teardown stall or panic after the output was published (`null` otherwise; stuck threads drain the host with `threads-abandoned`). |
 
 For audio-only exports (`includeVideo: false`), `videoPipeline`, `videoCodec`, `videoEncoder`, `videoRateControl`, `renderer`, and `adapter` are `null`, and failure reports omit `adapter`.
+
+### Provider diagnostics
+
+| `kind` | Other fields | Meaning |
+| --- | --- | --- |
+| `missing_font` | `families` | Text names a font that was not given; it is not drawn. |
+| `substituted_font` | `families` | Fonts the document names but does not embed; the nearest standard font is drawn. |
+| `missing_image` | `href` | A referenced image was not given in `resources` or is too large; it is not drawn. |
+| `unreadable_image` | `href`, `reason` | A referenced image cannot be decoded; it is not drawn. |
+| `unreadable_item` | `item`, `reason` | A page or item of the file that does not open. |
+| `unsupported_feature` | `feature`, `path`, `count` | A feature that is left out, the JSON pointer of its first use, and how many places use it. |
+| `normalized_delay` | `first_frame`, `frames`, `declared_ms` | Frames whose declared delay is too short to keep are shown longer. |
+| `non_finite_samples` | `count` | Samples that were NaN or infinite, drawn as `0`. |
+| `out_of_half_range` | `count` | Samples outside the half-float range, clamped to it. |
+| `reduced_precision` | | 32-bit float channels drawn at half-float precision. |
 
 ### Performance counters
 
@@ -350,7 +367,7 @@ Renders 1 to 256 project frames to 8-bit sRGB RGBA PNGs (straight alpha, SDR BT.
 | `proxies`, `frames`, `media`, `resources`, `effectAssets`, `fonts`, `effects`, `remoteContentHash` | as for `export` | | Shared with `export`. |
 
 - File outputs use the same partial-file, atomic-publish, and `OUTPUT_PUBLISH_FAILED` rules as `export`. Each still is published as it is rendered; a request that fails or is cancelled after publishing some leaves them in place and names them in its error message (`; already in place: <paths>`) and in `details.outputsInPlace` (absolute paths). An output matching any input fails with `INVALID_REQUEST`. Empty lists, > 256 entries, negative times, or out-of-range sizes fail with `INVALID_INPUT` before rendering.
-- Result: `{ "stills": [{ "output", "frameTime", "width", "height", "publish" }], "renderer", "renderMs", "timings": { "decodeMs", "renderMs", "writeMs" }, "media", "decodeDiagnostics", "unmatchedFontFamilies" }` in request order.
+- Result: `{ "stills": [{ "output", "frameTime", "width", "height", "publish" }], "renderer", "renderMs", "timings": { "decodeMs", "renderMs", "writeMs" }, "media", "providerDiagnostics", "providerDiagnosticsOmitted", "decodeDiagnostics", "unmatchedFontFamilies" }` in request order.
 - Stills without `output` have `"output": null`, no `publish`, and `"attachment": <index>` pointing to an `image/png` attachment. Total attachment PNG bytes are capped at 4 GiB (`RESOURCE_LIMIT`). Attached PNGs stay in the host's memory until the answer is written, so give a large batch an `output`. Stills emit no progress frames.
 
 ## `compose`
@@ -486,7 +503,7 @@ The host sends one `extract.step` at a time and waits for `extract.ack`:
 | Similarity rotation / scale | `alpha2_model::MAX_DATA_ROTATION_DEGREES`, `MAX_DATA_SCALE` | 36000 degrees / 1000 |
 | `--extract-step-timeout` default | `alpha2-host` `DEFAULT_STEP_TIMEOUT` | 60 s |
 
-Result: `{ "dataSets": [...], "timings": { "totalMs", "clientMs" } }` (in `outputs` order; `clientMs` is `0` for plugins). Each data set anchors to the source (`made_from` = original fingerprint) or timeline, with `made_by` recording extractor, version, params, and for plugins `made_by.plugin` (`version`, `artifact_sha256`, lowercase `manifest_sha256`, and `supplied` recorded by resource name, SHA-256, and length, never path).
+Result: `{ "dataSets": [...], "timings": { "totalMs", "clientMs" } }` (sorted by output name; pick a set by its `id`; `clientMs` is `0` for plugins). Each data set anchors to the source (`made_from` = original fingerprint) or timeline, with `made_by` recording extractor, version, params, and for plugins `made_by.plugin` (`version`, `artifact_sha256`, lowercase `manifest_sha256`, and `supplied` recorded by resource name, SHA-256, and length, never path).
 
 ### Plugins
 

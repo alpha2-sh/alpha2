@@ -1,6 +1,7 @@
 // Frame keys come only from the engine's project snapshot; hosts must not derive them (for example
 // by rounding `timelineSeconds - clip.start`).
 
+import { coded } from "./coded-error.js";
 import type { FrameUploadReceipt } from "./effects.js";
 import type { ColorMetadata } from "./generated/project-schema.js";
 import {
@@ -1530,9 +1531,7 @@ export class FrameSupply {
           } the engine must convert from planes (HDR, or color the project declares)`
         : `the browser could not read back the frame of ${need.sourceId} at ${need.mediaTimeTicks}`;
     const unrecovered = (reason: string, error: unknown = cause) =>
-      Object.assign(new Error(`${what}, and ${reason}`, { cause: error }), {
-        code: "FRAME_SUPPLY_FAILED",
-      });
+      coded("FRAME_SUPPLY_FAILED", `${what}, and ${reason}`, error);
     const refuse = (
       softwareDecoder: "none" | "opaque",
       error: unknown,
@@ -2031,13 +2030,11 @@ export class FrameSupply {
         const missing = needs.filter((need) =>
           playback.missingSources.includes(need.sourceId),
         );
-        throw Object.assign(
-          new Error(
-            `missing frames at timeline ${timeTicks}: ${missing
-              .map((need) => `${need.sourceId}@${need.mediaTimeTicks}`)
-              .join(", ")}`,
-          ),
-          { code: "MISSING_INPUT" },
+        throw coded(
+          "MISSING_INPUT",
+          `missing frames at timeline ${timeTicks}: ${missing
+            .map((need) => `${need.sourceId}@${need.mediaTimeTicks}`)
+            .join(", ")}`,
         );
       }
       return playback;

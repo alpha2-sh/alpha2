@@ -312,6 +312,7 @@ export interface ExtractSourceDecode {
 
 /** What an extraction returns: the data sets, ready to put in the project. */
 export interface ExtractResult {
+  /** Sorted by output name; pick a set by its `id`. */
   readonly dataSets: readonly DataSet[];
   readonly timings: Readonly<Record<string, number>>;
   /** In the browser: how each source whose frames were read was decoded, by source id. */
