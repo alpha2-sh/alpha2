@@ -36,6 +36,10 @@ use alpha2_time::{MediaTime, TimeRange};
 use serde_json::{Value, json};
 
 /// A refusal as the host answers it.
+fn engine_project(project: &Project) -> alpha2_engine::EngineProject {
+    alpha2_engine::EngineProject::new(project.clone()).expect("a valid project")
+}
+
 fn parse_request(line: &str) -> Result<Request, HostError> {
     crate::protocol::parse_request(line).map_err(HostError::from)
 }
@@ -704,6 +708,7 @@ fn decode_worker_config(
         hardware_decoder_threads: 1,
         max_sessions: concurrency,
         reads: Arc::default(),
+        software_only: Arc::default(),
         reverse_cache_bytes: 0,
         reverse_hardware_surfaces: 0,
         stall_timeout: Duration::from_secs(20),

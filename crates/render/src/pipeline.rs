@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use crate::gpu_errors::PipelineSlot;
 
 /// Current pipeline-cache occupancy.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -20,19 +20,19 @@ pub struct WarmupReport {
 
 #[derive(Debug, Default)]
 pub(crate) struct PipelineCache {
-    pub(crate) composite: OnceLock<CachedCompositePipeline>,
-    pub(crate) sum: OnceLock<CachedPipeline>,
-    pub(crate) layout_pack: OnceLock<CachedLayoutPackPipeline>,
+    pub(crate) composite: PipelineSlot<CachedCompositePipeline>,
+    pub(crate) sum: PipelineSlot<CachedPipeline>,
+    pub(crate) layout_pack: PipelineSlot<CachedLayoutPackPipeline>,
     /// Test-only: the full-screen quad.
     #[cfg(test)]
-    pub(crate) quad: OnceLock<CachedPipeline>,
-    pub(crate) readback_pack: OnceLock<CachedPipeline>,
-    pub(crate) rgba_present: OnceLock<CachedSampledPipeline>,
-    pub(crate) yuv_readback: OnceLock<CachedYuvReadbackPipeline>,
-    pub(crate) yuv: OnceLock<CachedYuvPipeline>,
-    pub(crate) yuv16: OnceLock<CachedYuvPipeline>,
-    pub(crate) yuv_repack: OnceLock<CachedYuvRepackPipeline>,
-    pub(crate) vector: OnceLock<crate::vector::CachedVectorPipeline>,
+    pub(crate) quad: PipelineSlot<CachedPipeline>,
+    pub(crate) readback_pack: PipelineSlot<CachedPipeline>,
+    pub(crate) rgba_present: PipelineSlot<CachedSampledPipeline>,
+    pub(crate) yuv_readback: PipelineSlot<CachedYuvReadbackPipeline>,
+    pub(crate) yuv: PipelineSlot<CachedYuvPipeline>,
+    pub(crate) yuv16: PipelineSlot<CachedYuvPipeline>,
+    pub(crate) yuv_repack: PipelineSlot<CachedYuvRepackPipeline>,
+    pub(crate) vector: PipelineSlot<crate::vector::CachedVectorPipeline>,
 }
 
 #[derive(Debug)]
@@ -58,7 +58,7 @@ pub(crate) struct CachedCompositePipeline {
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) shader: wgpu::ShaderModule,
     /// One pipeline per composite program (loop, then one-layer), built on first use.
-    pub(crate) programs: [std::sync::OnceLock<wgpu::RenderPipeline>; 2],
+    pub(crate) programs: [PipelineSlot<wgpu::RenderPipeline>; 2],
 }
 
 #[derive(Debug)]
@@ -77,7 +77,7 @@ pub(crate) struct CachedLayoutPackPipeline {
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) pipeline_layout: wgpu::PipelineLayout,
     pub(crate) shader: wgpu::ShaderModule,
-    pub(crate) programs: [OnceLock<wgpu::RenderPipeline>; LayoutPackPass::COUNT],
+    pub(crate) programs: [PipelineSlot<wgpu::RenderPipeline>; LayoutPackPass::COUNT],
 }
 
 impl CachedLayoutPackPipeline {

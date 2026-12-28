@@ -511,6 +511,19 @@ pub enum ParametricStereo {
     Absent,
 }
 
+/// Whether an AAC track's upper band comes from spectral band replication (HE-AAC), which decodes
+/// it to twice its core rate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpectralBandReplication {
+    /// The config signals it explicitly.
+    Signalled,
+    /// The config leaves it open; only the raw frames tell.
+    Possible,
+    /// The config rules it out, or its core rate is above 24 kHz, where nothing signals it
+    /// implicitly.
+    Absent,
+}
+
 /// An `AudioSpecificConfig` as `FFmpeg`'s `avpriv_mpeg4audio_get_config2` reads it.
 pub(crate) struct AacConfig {
     pub(crate) core_rate: u32,
@@ -519,6 +532,7 @@ pub(crate) struct AacConfig {
     pub(crate) channels: u32,
     elements: Option<Vec<AacElement>>,
     pub(crate) ps: ParametricStereo,
+    sbr: SpectralBandReplication,
     configuration: u8,
     decoder_ps: bool,
     decoder_accepts: bool,
@@ -629,6 +643,11 @@ pub(crate) fn aac_config(config: &[u8]) -> Option<AacConfig> {
         channels: core_channels + u32::from(ps == ParametricStereo::Signalled),
         elements,
         ps,
+        sbr: match sbr {
+            1 => SpectralBandReplication::Signalled,
+            -1 if core_rate <= 24_000 => SpectralBandReplication::Possible,
+            _ => SpectralBandReplication::Absent,
+        },
         configuration,
         decoder_ps,
         decoder_accepts,
@@ -642,6 +661,15 @@ pub fn aac_parametric_stereo(config: Option<&[u8]>) -> ParametricStereo {
     config.map_or(ParametricStereo::Possible, |config| {
         aac_config(config).map_or(ParametricStereo::Absent, |config| config.ps)
     })
+}
+
+/// Whether an AAC track may be HE-AAC. `None` stands for a track without an `AudioSpecificConfig`
+/// (ADTS), whose frames alone tell, as do those of a track with a config that cannot be read.
+#[must_use]
+pub fn aac_spectral_band_replication(config: Option<&[u8]>) -> SpectralBandReplication {
+    config
+        .and_then(aac_config)
+        .map_or(SpectralBandReplication::Possible, |config| config.sbr)
 }
 
 fn decoder_elements(config: &[u8]) -> Option<(u8, Vec<AacElement>, bool)> {

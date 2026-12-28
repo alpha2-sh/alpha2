@@ -43,6 +43,7 @@ import {
   editorPauseKeepsEdit,
   editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
+  editorRemovesShownProxy,
   editorScrubForwardSteps,
   editorScrubNearestFirst,
   pluginEditorExtract,
@@ -243,6 +244,7 @@ export const cases = {
   "editor-expired-url-main-renderer": editorExpiredUrlMainRenderer,
   "editor-failed-reads": editorFailedReads,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
+  "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
   "editor-element-seek-frames": editorElementSeekFrames,
   "editor-preview-captures-finished-work": () =>

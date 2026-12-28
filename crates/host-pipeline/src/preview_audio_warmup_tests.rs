@@ -122,6 +122,16 @@ struct Preview {
 
 impl Preview {
     fn start(name: &str, at: i64, looped: Option<(i64, i64)>, ms_per_second: u64) -> Self {
+        Self::of(hour_project(), name, at, looped, ms_per_second)
+    }
+
+    fn of(
+        project: EngineProject,
+        name: &str,
+        at: i64,
+        looped: Option<(i64, i64)>,
+        ms_per_second: u64,
+    ) -> Self {
         let wav = scratch_tone(name, 14, 220.0);
         let ring = Arc::new(Ring::new());
         let probe = Arc::default();
@@ -130,7 +140,7 @@ impl Preview {
             LESS_THAN_THE_SETTLING_HISTORY,
             slow_opener(&wav, ms_per_second, &probe),
         );
-        let mixer = Mixer::new(hour_project(), sources).expect("mix");
+        let mixer = Mixer::new(project, sources).expect("mix");
         let mix = MixThread::spawn(Arc::clone(&ring), mixer, at, looped).expect("mix thread");
         wait_for("the ring fills", || {
             assert_eq!(*lock(&mix.failure), None);
@@ -230,8 +240,9 @@ impl Listener {
             };
             let mut heard = Vec::new();
             let mut block = vec![0.0; RATE as usize / 100];
+            let mut right = block.clone();
             while !stopped.load(Ordering::Acquire) {
-                source.render(&context, &mut [&mut block]);
+                source.render(&context, [&mut block, &mut right]);
                 heard.extend_from_slice(&block);
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -513,20 +524,25 @@ fn a_mix_slower_than_it_plays_is_taken_over_at_the_start_of_a_loop() {
 
 #[test]
 fn a_new_mix_past_the_end_of_its_source_plays_the_tail() {
-    let rate = i64::from(RATE);
-    let start = 14 * rate - rate / 4;
-    let preview = Preview::start("source-end", start, None, 10);
-    let listener = Listener::start(&preview.ring);
-    preview.plays_on(RATE as usize / 2);
-    preview.replace(reverberant(0.5), 10);
+    let source_end = 14 * i64::from(RATE);
+    let start = source_end - frames(4 * MIX_BLOCK);
+    let preview = Preview::start("source-end", start, None, 0);
+    preview.replace(reverberant(0.5), 0);
+    wait_for("the new mix waits for its place", || {
+        matches!(lock(&preview.mix.control.0).second, SecondMix::Ready(_))
+    });
+    let taken_over = preview.ring.written.load(Ordering::Acquire);
+    preview.ring.read.store(taken_over, Ordering::Release);
     preview.old_mix_closes();
-    preview.plays_on(RING_FRAMES + 6 * MIX_BLOCK);
-    let heard = listener.stop();
-    assert_eq!((preview.short(), preview.failure()), (0, None));
-    let new = preview.reference(reverberant(0.5), start, heard.len());
-    let tail = heard.len() - 4 * MIX_BLOCK..heard.len();
-    assert!(new[tail.clone()].iter().any(|sample| sample.abs() > 1e-4));
-    let gap = widest_gap(&heard[tail.clone()], &new[tail]);
+    let tail = taken_over + 2 * MIX_BLOCK as u64;
+    mixed(&preview.ring, tail, 4);
+    let heard = ring_left(&preview.ring, tail..tail + 4 * MIX_BLOCK as u64);
+    assert_eq!(preview.failure(), None);
+    let before = usize::try_from(tail).expect("small");
+    assert!(start + frames(before) > source_end);
+    let new = preview.reference(reverberant(0.5), start, before + heard.len());
+    assert!(new[before..].iter().any(|sample| sample.abs() > 1e-4));
+    let gap = widest_gap(&heard, &new[before..]);
     assert!(gap < 1e-5, "{gap}");
     preview.end();
 }
@@ -759,4 +775,216 @@ fn an_update_the_playing_mix_can_follow_is_heard_after_a_replacement_failed() {
     assert_eq!(probe.opened.load(Ordering::SeqCst), 1);
     preview.end();
     let _ = std::fs::remove_file(relinked);
+}
+
+fn plays_or_fails(preview: &Preview, blocks: u64) -> Option<MixFailure> {
+    let until = preview.ring.written.load(Ordering::Acquire) + blocks * MIX_BLOCK as u64;
+    wait_for("the mix goes on or stops", || {
+        preview.failure().is_some_and(|failure| failure.stopped)
+            || preview.ring.written.load(Ordering::Acquire) >= until
+    });
+    preview.failure()
+}
+
+#[test]
+fn a_seek_mixes_whatever_a_replacement_could_settle() {
+    let rate = i64::from(RATE);
+    let preview = Preview::start("settle-then-seek", 8 * rate, None, 0);
+    let listener = Listener::start(&preview.ring);
+    preview.replace(reverberant(0.5), 0);
+    preview.old_mix_closes();
+    preview.plays_on(RING_FRAMES);
+    assert_eq!(preview.failure(), None);
+    preview.mix.reposition(10 * rate);
+    let failure = plays_or_fails(&preview, 4);
+    listener.stop();
+    preview.end();
+    assert_eq!(failure, None);
+}
+
+fn stereo_layers(count: usize) -> EngineProject {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let source = |index: usize| serde_json::json!({"id": format!("s{index}"), "locator": "s.wav", "kind": "audio"});
+    let track = |index: usize| {
+        serde_json::json!({"id": format!("t{index}"), "name": "t", "kind": "audio", "clips": [{
+            "id": format!("c{index}"), "source_id": format!("s{index}"),
+            "timeline_range": {"start": 0, "end": 60 * second},
+            "source_range": {"start": 0, "end": 60 * second}}]})
+    };
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "layers", "name": "layers",
+        "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": RATE},
+        "sources": (0..count).map(source).collect::<Vec<_>>(),
+        "timeline": {"tracks": (0..count).map(track).collect::<Vec<_>>()}
+    });
+    let mut project = Project::from_json(&project.to_string()).expect("loads");
+    project.audio.effects = vec![AudioEffect::Compressor {
+        threshold_db: (-20.0).into(),
+        ratio: 3.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
+        attack_ms: 5.0,
+        release_ms: 1_000.0,
+        lookahead_ms: 5.0,
+        detector: Detector::Peak,
+        detector_filter: None,
+        sidechain: None,
+    }];
+    EngineProject::new(project).expect("snapshot")
+}
+
+fn write_stereo(path: &Path) {
+    let frames = RATE * 60;
+    let mut wav = Vec::with_capacity(44 + frames as usize * 4);
+    wav.extend(b"RIFF");
+    wav.extend((36 + frames * 4).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend([1, 0, 2, 0]);
+    wav.extend(RATE.to_le_bytes());
+    wav.extend((RATE * 4).to_le_bytes());
+    wav.extend([4, 0, 16, 0]);
+    wav.extend(b"data");
+    wav.extend((frames * 4).to_le_bytes());
+    for index in 0..frames {
+        let value = i16::try_from(index % 2_000).expect("small") - 1_000;
+        wav.extend(value.to_le_bytes());
+        wav.extend(value.to_le_bytes());
+    }
+    std::fs::write(path, wav).expect("wav");
+}
+
+fn start_of_layers(count: usize, at: i64) -> Option<String> {
+    let wav =
+        std::env::temp_dir().join(format!("alpha2-layers-{count}-{}.wav", std::process::id()));
+    write_stereo(&wav);
+    let sources = windowed(&wav, 64 << 20);
+    let mut mixer = Mixer::new(stereo_layers(count), sources).expect("mix");
+    let error = mixer.block(at, MIX_BLOCK, &CancelToken::default()).err();
+    let _ = std::fs::remove_file(wav);
+    error
+}
+
+#[test]
+fn six_stereo_tracks_play_from_40_seconds_within_the_budget() {
+    let at = 40 * i64::from(RATE);
+    assert_eq!(start_of_layers(1, at), None);
+    assert_eq!(start_of_layers(6, at), None);
+}
+
+#[test]
+fn a_reposition_during_the_replay_stops_it() {
+    let far = 12 * u64::from(RATE);
+    let preview = Preview::of(reverberant(0.5), "replay", 0, None, 200);
+    let before = preview.probe.decoded();
+    preview.mix.reposition(i64::try_from(far).expect("small"));
+    wait_for("the replay decodes", || {
+        preview.probe.decoded() > before + u64::from(RATE)
+    });
+    let target = i64::from(RATE) / 10;
+    let origin = preview.mix.reposition(target);
+    mixed(&preview.ring, origin, 2);
+    assert!(preview.probe.decoded() - before < far, "the replay went on");
+    assert_eq!(
+        ring_left(&preview.ring, origin..origin + 2 * MIX_BLOCK as u64),
+        preview.reference(reverberant(0.5), target, 2 * MIX_BLOCK)
+    );
+    assert_eq!(preview.failure(), None);
+    preview.end();
+}
+
+const ROUND: usize = 2 * RATE as usize;
+
+const LITTLE_MORE_THAN_A_ROUND: u64 = ROUND as u64 * 5 / 4;
+
+fn frames_decoded_in_the_next_round(preview: &Preview) -> u64 {
+    let before = preview.probe.decoded();
+    let ring = &preview.ring;
+    let until = ring.written.load(Ordering::Acquire) + ROUND as u64;
+    while ring.written.load(Ordering::Acquire) < until {
+        ring.read
+            .store(ring.written.load(Ordering::Acquire), Ordering::Release);
+        mixed(ring, ring.written.load(Ordering::Acquire), 1);
+    }
+    assert_eq!(preview.failure(), None);
+    preview.probe.decoded() - before
+}
+
+fn loop_later_in_the_timeline(name: &str, project: EngineProject, entered: i64) -> Preview {
+    let start = 10 * i64::from(RATE);
+    let looped = Some((start, start + frames(ROUND)));
+    Preview::of(project, name, start + entered, looped, 0)
+}
+
+#[test]
+fn a_loop_with_only_the_default_limiter_decodes_its_range_once_a_round() {
+    let preview = loop_later_in_the_timeline("loop-limiter", hour_project(), 0);
+    let decoded = [(); 3].map(|()| frames_decoded_in_the_next_round(&preview));
+    preview.end();
+    assert!(
+        decoded
+            .iter()
+            .all(|&frames| frames < LITTLE_MORE_THAN_A_ROUND),
+        "{decoded:?}"
+    );
+}
+
+#[test]
+fn a_loop_with_a_long_reverb_decodes_its_range_once_a_round() {
+    let preview = loop_later_in_the_timeline("loop-reverb", reverberant(0.5), 0);
+    let decoded = [(); 3].map(|()| frames_decoded_in_the_next_round(&preview));
+    preview.end();
+    assert!(
+        decoded
+            .iter()
+            .all(|&frames| frames < LITTLE_MORE_THAN_A_ROUND),
+        "{decoded:?}"
+    );
+}
+
+#[test]
+fn a_loop_entered_in_its_middle_gets_its_settled_start_from_the_second_thread() {
+    let entered = frames(ROUND / 2);
+    let preview = loop_later_in_the_timeline("loop-middle", reverberant(0.5), entered);
+    wait_for("the start of the loop is settled", || {
+        lock(&preview.mix.control.0).loop_start.is_some()
+    });
+    let decoded = [(); 3].map(|()| frames_decoded_in_the_next_round(&preview));
+    preview.end();
+    assert!(
+        decoded
+            .iter()
+            .all(|&frames| frames < LITTLE_MORE_THAN_A_ROUND),
+        "{decoded:?}"
+    );
+}
+
+#[test]
+fn an_update_during_a_loop_wraps_with_the_start_kept_before_it() {
+    let start = 10 * i64::from(RATE);
+    let end = start + frames(4 * MIX_BLOCK);
+    let wav = scratch_tone("loop-update", 14, 220.0);
+    let probe = Arc::default();
+    let sources = WindowedAudioSources::new(RATE, 4 << 20, slow_opener(&wav, 0, &probe));
+    let mut mixer = Mixer::new(reverberant(0.5), sources).expect("mix");
+    mixer.set_loop_start(Some(start));
+    let whole = mix_span(&mut mixer, start, end);
+    assert_eq!(mixer.loop_start_to_settle(), None);
+    assert!(
+        mix_span(&mut mixer, start, end) == whole,
+        "the second round"
+    );
+    let update = Replacement {
+        snapshot: Arc::new(quieter(&reverberant(0.5), 1)),
+        rebinds: Vec::new(),
+    };
+    assert!(mixer.follow(&update));
+    assert_eq!(mixer.loop_start_to_settle(), Some(start));
+    let before = probe.decoded();
+    let updated = mix_span(&mut mixer, start, end);
+    let decoded = probe.decoded() - before;
+    let _ = std::fs::remove_file(wav);
+    assert!(updated != whole, "the update is heard");
+    assert!(decoded < 3 * u64::from(RATE) / 2, "{decoded}");
 }

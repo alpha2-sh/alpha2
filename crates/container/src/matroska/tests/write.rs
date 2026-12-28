@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::sync::atomic::Ordering;
 
 use alpha2_media::{
     ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, Orientation, Rotation,
@@ -7,6 +8,7 @@ use alpha2_media::{
 use bytes::Bytes;
 
 use crate::mp4::tests::{Shared, packets};
+use crate::tests::CountedReads;
 use crate::{
     AudioCodec, AudioTrack, ContainerReader, ContainerWriter, FourCc, MatroskaFlavor,
     MatroskaReader, MatroskaWriter, MuxError, Packet, PcmFormat, TrackId, TrackInfo, TrackKind,
@@ -418,4 +420,53 @@ fn seeks_land_on_their_track_when_the_other_track_runs_on_after_it() {
     assert_eq!(reader.seek(audio, target).expect("seek"), Some(target));
     let next = reader.next_packet(audio).expect("packet").expect("some");
     assert_eq!(next.pts, target);
+}
+
+fn long_video(seconds: i64, gop: i64) -> Vec<u8> {
+    let buffer = Shared::default();
+    let mut writer = MatroskaWriter::new(buffer.clone(), MatroskaFlavor::Matroska);
+    let track = writer
+        .add_track(&video_info(VideoCodec::H264))
+        .expect("track");
+    let data = Bytes::from(vec![0x11_u8; 10_900]);
+    for index in 0..seconds * 30 {
+        let mut packet = frame(track, index * 3000, index * 3000, index % gop == 0);
+        packet.data = data.clone();
+        writer.write(packet).expect("write");
+    }
+    Box::new(writer).finish().expect("finish");
+    buffer.contents()
+}
+
+fn first_seek(file: Vec<u8>, second: i64) -> (u64, i64) {
+    let (source, read) = CountedReads::of(file);
+    let mut reader = MatroskaReader::new(source).expect("opens");
+    let (track, scale) = (reader.tracks()[0].id, reader.tracks()[0].timescale);
+    read.store(0, Ordering::Relaxed);
+    let landed = reader
+        .seek(track, second * i64::from(scale))
+        .expect("seek")
+        .expect("a frame");
+    (
+        read.load(Ordering::Relaxed),
+        landed * 1_000 / i64::from(scale),
+    )
+}
+
+#[test]
+fn a_late_seek_reads_from_its_cue() {
+    for seconds in [50, 200] {
+        let (read, landed) = first_seek(long_video(seconds, 30), seconds - 1);
+        assert_eq!(landed, (seconds - 1) * 1_000);
+        assert!(read < 4 << 20, "{read} bytes read of {seconds} s");
+    }
+}
+
+#[test]
+fn a_seek_stops_at_its_target() {
+    for seconds in [50, 200] {
+        let (read, landed) = first_seek(long_video(seconds, i64::MAX), 1);
+        assert_eq!(landed, 0);
+        assert!(read < 8 << 20, "{read} bytes read of {seconds} s");
+    }
 }

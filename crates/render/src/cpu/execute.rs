@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use alpha2_media::YuvEncoding;
+use alpha2_media::{CancelToken, YuvEncoding};
 use web_time::Instant;
 
 use super::CpuRenderer;
@@ -131,15 +131,18 @@ impl CpuRenderer {
                         runtime: *runtime,
                     },
                 )?),
-                RenderNode::Vector { scene } => Arc::new(super::vector::draw(
-                    &self.workers,
-                    &self.frame_pool,
-                    &self.coverage,
-                    scene,
-                    graph.size,
-                    blend_space,
-                    &|| graph.is_stopped(),
-                )?),
+                RenderNode::Vector { scene } => {
+                    let stop = graph.stop.as_ref();
+                    Arc::new(super::vector::draw(
+                        &self.workers,
+                        &self.frame_pool,
+                        &self.coverage,
+                        scene,
+                        graph.size,
+                        blend_space,
+                        &|| stop.is_some_and(CancelToken::is_cancelled),
+                    )?)
+                }
                 RenderNode::Composite { layers, background } => {
                     let inputs = layers
                         .iter()
@@ -312,13 +315,11 @@ impl CpuRenderer {
             resources: &resources,
         };
         let kernel = entry.kernel;
-        // Kernel bounds are in input pixels, which match the output only at output size. A source
-        // presented at another size is sampled in uv and can reach every pixel.
-        let matching = [source_a, source_b]
+        let same_pixels = [source_a, source_b]
             .into_iter()
             .chain(inputs.iter().map(|(_, image)| *image))
             .all(|image| image.size() == extent);
-        let bounds = if matching {
+        let bounds = if same_pixels || kernel.bounds_resample() {
             kernel.bounds(&context)
         } else {
             PixelBox::whole(extent)

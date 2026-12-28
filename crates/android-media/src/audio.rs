@@ -149,9 +149,20 @@ pub struct MediaCodecAudio {
     times: VecDeque<(i64, i64)>,
     /// The codec time of the last packet queued since the last flush.
     last_us: Option<i64>,
+    decoder_delay: DecoderDelay,
     eos_pending: bool,
     drained: bool,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DecoderDelay {
+    Given,
+    CutFromNextOutput,
+    PutBack,
+}
+
+/// Samples the platform's MP3 decoder cuts from its first output after a start or a flush.
+const MP3_DELAY: u32 = 529;
 
 impl std::fmt::Debug for MediaCodecAudio {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -220,6 +231,11 @@ impl MediaCodecAudio {
             codec.start(&format, false)?;
             codec
         };
+        let decoder_delay = if codec.name() == "c2.android.mp3.decoder" {
+            DecoderDelay::CutFromNextOutput
+        } else {
+            DecoderDelay::Given
+        };
         Ok(Self {
             codec,
             timescale: i64::from(track.timescale.max(1)),
@@ -230,6 +246,7 @@ impl MediaCodecAudio {
             order: plane_order(audio),
             times: VecDeque::new(),
             last_us: None,
+            decoder_delay,
             eos_pending: false,
             drained: false,
         })
@@ -269,6 +286,37 @@ impl MediaCodecAudio {
             self.eos_pending = false;
         }
         Ok(())
+    }
+
+    /// The time of the packet an output answers, or `None` when it answers none.
+    ///
+    /// The platform's MP3 decoder cuts its delay from its first output, times the others by the
+    /// samples it gave out, and gives as many samples more at the end. They are put back as silence,
+    /// since the container's skip-samples cover them.
+    fn answer(&mut self, planes: &mut [Vec<f32>], pts_us: i64) -> Option<i64> {
+        if self.decoder_delay == DecoderDelay::Given {
+            // An output answers the queued packet with its time, and every one before.
+            let Some(at) = self.times.iter().position(|(us, _)| *us == pts_us) else {
+                return Some(from_codec_us(pts_us, self.timescale));
+            };
+            return self.times.drain(..=at).next_back().map(|(_, pts)| pts);
+        }
+        let time_us = if self.decoder_delay == DecoderDelay::CutFromNextOutput {
+            self.decoder_delay = DecoderDelay::PutBack;
+            for plane in planes {
+                plane.splice(0..0, std::iter::repeat_n(0.0, MP3_DELAY as usize));
+            }
+            pts_us
+        } else {
+            pts_us + i64::from(MP3_DELAY) * 1_000_000 / i64::from(self.rate.max(1))
+        };
+        // Codec times are whole microseconds; a packet lasts at least 12 ms.
+        let begun = self
+            .times
+            .iter()
+            .take_while(|(us, _)| *us <= time_us + 1_000)
+            .count();
+        self.times.drain(..begun).next_back().map(|(_, pts)| pts)
     }
 
     fn planes(&self, bytes: &[u8]) -> Vec<Vec<f32>> {
@@ -331,16 +379,13 @@ impl AudioDecodeBackend for MediaCodecAudio {
                         .flatten();
                     self.codec.release_output(index)?;
                     self.drained = end;
-                    if let Some(planes) = planes {
-                        // An output answers the queued packet with its time, and every one before.
-                        let pts =
-                            if let Some(at) = self.times.iter().position(|(us, _)| *us == pts_us) {
-                                let pts = self.times[at].1;
-                                self.times.drain(..=at);
-                                pts
-                            } else {
-                                from_codec_us(pts_us, self.timescale)
-                            };
+                    if let Some(mut planes) = planes {
+                        let Some(pts) = self.answer(&mut planes, pts_us) else {
+                            if end {
+                                return Ok(AudioPoll::Drained);
+                            }
+                            continue;
+                        };
                         return Ok(AudioPoll::Chunk(PcmChunk {
                             pts,
                             sample_rate: self.rate,
@@ -365,6 +410,9 @@ impl AudioDecodeBackend for MediaCodecAudio {
         self.codec.flush()?;
         self.times.clear();
         self.last_us = None;
+        if self.decoder_delay == DecoderDelay::PutBack {
+            self.decoder_delay = DecoderDelay::CutFromNextOutput;
+        }
         self.eos_pending = false;
         self.drained = false;
         Ok(())

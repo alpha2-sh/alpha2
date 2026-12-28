@@ -18,16 +18,25 @@ use alpha2_host_media::{StillInfo, still_format};
 
 use crate::convert::{
     adapter_error, check_frame_size, codec_thread_budget, color_metadata, convert_video_frame,
-    declared_sar, frame_color_metadata, guess_sar, orientation_from_display,
-    reject_unused_decode_options, stream_rotation, tick_base, timestamp, video_decoder_options,
+    declared_sar, frame_color_metadata, guess_sar, orientation_from_display, stream_rotation,
+    tick_base, timestamp,
 };
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
 ))]
+use crate::open_recipe::HardwareRecipe;
+use crate::open_recipe::{OpenRecipe, refused_entry};
+use crate::video_frame::HardwareDecodeFallback;
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
 use crate::video_frame::{HardwareDecoderSpec, HardwareOpenError};
+use alpha2_container::{AudioCodec, FourCc};
 use alpha2_ffmpeg_bridge::{
     CustomInput, DecodedFrame, DemuxInput, InputLocation, InputReader, OpenInputError,
+    codec_parameters_extradata, packet_bytes,
 };
 use alpha2_media::{
     AudioBlock, CancelToken, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest, DecodeResult,
@@ -35,7 +44,7 @@ use alpha2_media::{
     Speaker, SpeakerLayout, StreamInfo, StreamKind,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
-use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecRef, AVPacket};
+use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVCodecRef, AVPacket};
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
@@ -127,6 +136,12 @@ pub struct NativeDecoder {
     pub(crate) video_index: usize,
     pub(crate) time_base: AVRational,
     pub(crate) decoder: AVCodecContext,
+    recipe: OpenRecipe,
+    /// `FFmpeg`'s MP4 demuxer announces a record only with a packet whose sample description is not
+    /// the previous packet's.
+    next_record: Option<Vec<u8>>,
+    draining: bool,
+    pub(crate) entry_refusal: Option<HardwareDecodeFallback>,
     pub(crate) orientation: Orientation,
     /// The probed pixel aspect ratio: the container's declaration, else the codec parameters'.
     pub(crate) sample_aspect_ratio: SampleAspectRatio,
@@ -367,17 +382,34 @@ struct MadeUpTimestamps {
     rate_changed: bool,
 }
 
-/// How far before a seek target decoding restarts.
-///
-/// A decoder resuming mid-stream lacks history (AAC's first frame misses the previous overlap), so
-/// decoding from 100 ms early and discarding up to the target matches a straight decode.
-const AUDIO_SEEK_PREROLL_TICKS: i64 = TICKS_PER_SECOND / 10;
+fn audio_codec(id: ffi::AVCodecID) -> AudioCodec {
+    match id {
+        ffi::AV_CODEC_ID_AAC | ffi::AV_CODEC_ID_AAC_LATM => AudioCodec::Aac,
+        ffi::AV_CODEC_ID_MP3 => AudioCodec::Mp3,
+        ffi::AV_CODEC_ID_OPUS => AudioCodec::Opus,
+        ffi::AV_CODEC_ID_VORBIS => AudioCodec::Vorbis,
+        ffi::AV_CODEC_ID_AC3 => AudioCodec::Ac3,
+        ffi::AV_CODEC_ID_EAC3 => AudioCodec::Eac3,
+        ffi::AV_CODEC_ID_DTS => AudioCodec::Dts,
+        _ => AudioCodec::Other(FourCc([0; 4])),
+    }
+}
 
-/// How far before a seek target decoding restarts in Opus (400 ms).
+/// How far before a seek target decoding of a stream restarts, in ticks.
 ///
-/// RFC 7845 asks for at least 80 ms, but the decoder converges slowly: the target's samples are
-/// still 2e-2 off from 100 ms, 1e-4 from 250 ms and under 1e-6 from 400 ms.
-const OPUS_SEEK_PREROLL_TICKS: i64 = TICKS_PER_SECOND * 2 / 5;
+/// `FFmpeg` gives the doubled rate of an HE-AAC stream, so an ADTS stream's core rate comes from the
+/// header of its `first` packet.
+fn stream_seek_preroll(parameters: &AVCodecParameters, first: Option<&[u8]>) -> i64 {
+    let codec = audio_codec(parameters.codec_id);
+    let extradata = codec_parameters_extradata(parameters);
+    let config = Some(&*extradata).filter(|bytes| !bytes.is_empty());
+    let rate = first
+        .filter(|_| codec == AudioCodec::Aac)
+        .and_then(alpha2_container::adts_sample_rate)
+        .or_else(|| u32::try_from(parameters.sample_rate).ok())
+        .unwrap_or(0);
+    alpha2_container::audio_seek_preroll(&codec, config, rate).ticks()
+}
 
 impl NativeAudioDecoder {
     /// Selects strict failure (default) or bounded, reported recovery.
@@ -447,11 +479,12 @@ impl NativeAudioDecoder {
             .get(selected)
             .ok_or(DecodeError::OutOfRange)?;
         let time_base = stream.time_base;
-        let seek_preroll = if stream.codecpar().codec_id == ffi::AV_CODEC_ID_OPUS {
-            OPUS_SEEK_PREROLL_TICKS
-        } else {
-            AUDIO_SEEK_PREROLL_TICKS
-        };
+        let first = prefetched
+            .iter()
+            .filter_map(|packet| packet.as_ref().ok()?.as_ref())
+            .find(|packet| usize::try_from(packet.stream_index).ok() == Some(selected))
+            .map(packet_bytes);
+        let seek_preroll = stream_seek_preroll(&stream.codecpar(), first.as_deref());
         // ADTS has no timestamps: the `aac` demuxer counts each packet as `frame_size` samples at
         // the starting rate, whatever rate a later header names.
         let made_up = (input.iformat().name() == c"aac")
@@ -553,6 +586,23 @@ impl NativeAudioDecoder {
         self.speakers_assumed
     }
 
+    /// Where the container says the selected stream ends on the source's timeline, if it says so. A
+    /// length guessed from the bit rate does not count.
+    #[must_use]
+    pub fn stated_end(&self) -> Option<MediaTime> {
+        let stream = self
+            .streams
+            .iter()
+            .find(|stream| stream.index == self.audio_index)?;
+        if self.input.duration_estimation_method == ffi::AVFMT_DURATION_FROM_BITRATE {
+            return None;
+        }
+        let start = av_rescale_q(self.stream_start(), self.time_base, tick_base());
+        Some(MediaTime::from_ticks(
+            start.saturating_add(stream.duration?.ticks()),
+        ))
+    }
+
     /// The selected stream's first timestamp in its time base, or zero when unknown.
     fn stream_start(&self) -> i64 {
         self.input
@@ -631,7 +681,7 @@ impl NativeAudioDecoder {
     /// Forgets everything decoded; the next output is no earlier than `first`.
     fn restart(&mut self, first: Option<i64>) {
         self.converter = None;
-        self.timeline = SourceTimeline::new(self.sample_rate, self.channel_count, first);
+        self.timeline.restart(self.channel_count, first);
         self.pending.iter_mut().for_each(VecDeque::clear);
         self.next_sample = None;
         self.demux_eof = false;
@@ -1303,22 +1353,25 @@ impl NativeDecoder {
         // HDR decodes like any 10-bit stream; the renderer tone-maps it or the project refuses it.
         let color = selected.color;
         let alpha = selected.alpha;
-        let (time_base, decoder, dropped_layer) = {
+        let (recipe, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
-            let codec = software_video_decoder(parameters.codec_id)?;
-            let dropped_layer = session_dropped_layer(&parameters, alpha);
-            let mut decoder = AVCodecContext::new(&codec);
-            decoder.apply_codecpar(&parameters).map_err(adapter_error)?;
-            decoder.set_pkt_timebase(stream.time_base);
-            let unused = alpha2_ffmpeg_bridge::open_codec_context(
-                &mut decoder,
-                video_decoder_options(threads),
-            )
-            .map_err(adapter_error)?;
-            reject_unused_decode_options(unused)?;
-            (stream.time_base, decoder, dropped_layer)
+            let recipe = OpenRecipe {
+                codec: software_video_decoder(parameters.codec_id)?,
+                parameters: parameters.clone(),
+                time_base: stream.time_base,
+                threads,
+                has_later_entry: false,
+                #[cfg(all(
+                    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+                    feature = "hwdecode"
+                ))]
+                hardware: None,
+            };
+            (recipe, session_dropped_layer(&parameters, alpha))
         };
+        let time_base = recipe.time_base;
+        let decoder = recipe.open()?;
         let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
         let (alpha, alpha_dropped) =
             alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
@@ -1328,6 +1381,10 @@ impl NativeDecoder {
             streams: probed.streams,
             video_index,
             decoder,
+            recipe,
+            next_record: None,
+            draining: false,
+            entry_refusal: None,
             orientation,
             sample_aspect_ratio,
             color,
@@ -1394,7 +1451,7 @@ impl NativeDecoder {
                 DecodeError::Unsupported("hardware export currently supports SDR only".into()),
             ));
         }
-        let (time_base, decoder, dropped_layer) = {
+        let (recipe, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
             let dropped_layer = session_dropped_layer(&parameters, selected.alpha);
@@ -1470,26 +1527,28 @@ impl NativeDecoder {
                 ));
             }
             check_hardware_sample_profile(parameters.format, spec)?;
-            check_hardware_crop(&parameters, spec)?;
-            let open_failed = |error| HardwareOpenError::new(DecoderOpenFailed, error);
-            let mut decoder = AVCodecContext::new(&codec);
-            decoder
-                .apply_codecpar(&parameters)
-                .map_err(adapter_error)
-                .map_err(open_failed)?;
-            decoder.set_pkt_timebase(stream.time_base);
-            decoder.set_get_format(Some(spec.get_format));
-            decoder.set_hw_device_ctx(device);
-            // Hardware decoders failing to open is expected here, so the open must fail cleanly.
-            let unused = alpha2_ffmpeg_bridge::open_codec_context(
-                &mut decoder,
-                video_decoder_options(threads),
-            )
-            .map_err(adapter_error)
-            .map_err(open_failed)?;
-            reject_unused_decode_options(unused).map_err(open_failed)?;
-            (stream.time_base, decoder, dropped_layer)
+            let recipe = OpenRecipe {
+                codec,
+                parameters: parameters.clone(),
+                time_base: stream.time_base,
+                threads,
+                has_later_entry: false,
+                hardware: Some(HardwareRecipe {
+                    device,
+                    pixel_format: spec.pixel_format,
+                    backend: spec.backend,
+                    keeps_leading_crop: spec.keeps_leading_crop,
+                    get_format: spec.get_format,
+                }),
+            };
+            recipe.check_leading_crop()?;
+            (recipe, dropped_layer)
         };
+        let time_base = recipe.time_base;
+        // Hardware decoders failing to open is expected here, so the open must fail cleanly.
+        let decoder = recipe
+            .open()
+            .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
         let (alpha, alpha_dropped) =
             alpha_companion(selected.alpha, &prefetched, video_index, threads, time_base)
@@ -1500,6 +1559,10 @@ impl NativeDecoder {
             streams: probed.streams,
             video_index,
             decoder,
+            recipe,
+            next_record: None,
+            draining: false,
+            entry_refusal: None,
             orientation,
             sample_aspect_ratio,
             color,
@@ -1593,7 +1656,7 @@ impl NativeDecoder {
                     return Ok(None);
                 }
                 Err(error) => {
-                    self.recovery.error(error, "video receive", None)?;
+                    self.decoder_error(error, "video receive", None)?;
                 }
             }
         }
@@ -1656,7 +1719,12 @@ impl NativeDecoder {
         }
         self.stages.seek = self.stages.seek.saturating_add(started.elapsed());
         self.pending.clear();
-        self.prefetched.clear();
+        self.draining = false;
+        for packet in std::mem::take(&mut self.prefetched) {
+            if let Ok(Some(packet)) = packet {
+                self.note_record(&packet);
+            }
+        }
         self.demux_eof = false;
         self.decoder_flushed = false;
     }
@@ -1874,6 +1942,75 @@ impl NativeDecoder {
         }
     }
 
+    fn note_record(&mut self, packet: &AVPacket) {
+        if usize::try_from(packet.stream_index).ok() != Some(self.video_index) {
+            return;
+        }
+        let announced =
+            alpha2_ffmpeg_bridge::packet_side_data(packet, ffi::AV_PKT_DATA_NEW_EXTRADATA);
+        if let Some(record) = announced {
+            self.next_record = (record != self.recipe.record()).then(|| record.to_vec());
+        }
+    }
+
+    fn drain_before_reopening(&mut self) -> Result<(), DecodeError> {
+        match self.decoder.send_packet(None) {
+            Ok(()) | Err(RsmpegError::DecoderFlushedError) => {}
+            Err(RsmpegError::DecoderFullError) => return Ok(()),
+            Err(error) => self.decoder_error(error, "flush", None)?,
+        }
+        self.draining = true;
+        Ok(())
+    }
+
+    fn reopen(&mut self) -> Result<(), DecodeError> {
+        self.draining = false;
+        let Some(record) = &self.next_record else {
+            return Ok(());
+        };
+        match self.recipe.open_with(record) {
+            Ok(decoder) => {
+                self.decoder = decoder;
+                self.next_record = None;
+                Ok(())
+            }
+            Err((reason, error)) => {
+                self.entry_refusal = Some(reason);
+                Err(error)
+            }
+        }
+    }
+
+    fn decoder_error(
+        &mut self,
+        error: RsmpegError,
+        stage: &'static str,
+        pts: Option<i64>,
+    ) -> Result<(), DecodeError> {
+        if self
+            .recipe
+            .later_entry_awaits_hardware_format(&self.decoder)
+        {
+            self.entry_refusal = Some(HardwareDecodeFallback::DecoderOpenFailed);
+            return Err(refused_entry(&error));
+        }
+        self.recovery
+            .video_decoder_error(self.decoder.codec_id, error, stage, pts)
+    }
+
+    fn send_end(&mut self) -> Result<(), DecodeError> {
+        match self.decoder.send_packet(None) {
+            Ok(()) | Err(RsmpegError::DecoderFlushedError) => {}
+            Err(RsmpegError::DecoderFullError) => return Ok(()),
+            Err(error) => return self.decoder_error(error, "flush", None),
+        }
+        if let Some(companion) = &mut self.alpha {
+            companion.send_end(&mut self.recovery)?;
+        }
+        self.decoder_flushed = true;
+        Ok(())
+    }
+
     fn decode_raw_step(&mut self, cancel: &CancelToken) -> Result<Option<RawFrame>, DecodeError> {
         if cancel.is_cancelled() {
             return Err(DecodeError::Cancelled);
@@ -1899,20 +2036,13 @@ impl NativeDecoder {
             if let Some(frame) = self.receive_available_raw(cancel)? {
                 return Ok(Some(frame));
             }
+            if self.draining {
+                self.reopen()?;
+                continue;
+            }
             if self.demux_eof {
                 if !self.decoder_flushed {
-                    match self.decoder.send_packet(None) {
-                        Ok(()) | Err(RsmpegError::DecoderFlushedError) => {}
-                        Err(RsmpegError::DecoderFullError) => continue,
-                        Err(error) => {
-                            self.recovery.error(error, "flush", None)?;
-                            continue;
-                        }
-                    }
-                    if let Some(companion) = &mut self.alpha {
-                        companion.send_end(&mut self.recovery)?;
-                    }
-                    self.decoder_flushed = true;
+                    self.send_end()?;
                     continue;
                 }
                 self.recovery.video_eof()?;
@@ -1943,9 +2073,15 @@ impl NativeDecoder {
                 continue;
             }
             budget.advanced();
+            self.note_record(&packet);
             if packet.flags & i32::try_from(ffi::AV_PKT_FLAG_CORRUPT).expect("flag fits i32") != 0 {
                 self.recovery
                     .corrupt("video packet", crate::recovery::pts(packet.pts))?;
+                continue;
+            }
+            if self.next_record.is_some() {
+                self.prefetched.push_front(Ok(Some(packet)));
+                self.drain_before_reopening()?;
                 continue;
             }
             submit_packet(
@@ -1960,7 +2096,7 @@ impl NativeDecoder {
                         Ok(()) => Ok(true),
                         Err(RsmpegError::DecoderFullError) => Ok(false),
                         Err(error) => {
-                            self.recovery.error(error, "video send", Some(packet.pts))?;
+                            self.decoder_error(error, "video send", Some(packet.pts))?;
                             Ok(true)
                         }
                     }
@@ -2235,38 +2371,6 @@ const fn hardware_codec_name(codec_id: ffi::AVCodecID) -> Option<&'static str> {
         ffi::AV_CODEC_ID_VP9 => Some("vp9"),
         ffi::AV_CODEC_ID_AV1 => Some("av1"),
         _ => None,
-    }
-}
-
-/// Refuses a stream whose SPS crops its left or top edge on a backend whose surfaces lose that crop
-/// ([`HardwareDecoderSpec::keeps_leading_crop`]). An unreadable SPS is not refused.
-#[cfg(all(
-    any(target_os = "linux", target_os = "macos", target_os = "windows"),
-    feature = "hwdecode"
-))]
-fn check_hardware_crop(
-    parameters: &rsmpeg::avcodec::AVCodecParameters,
-    spec: &HardwareDecoderSpec<'_>,
-) -> Result<(), HardwareOpenError> {
-    if spec.keeps_leading_crop {
-        return Ok(());
-    }
-    let extradata = alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters);
-    let codec = match parameters.codec_id {
-        ffi::AV_CODEC_ID_H264 => Some(alpha2_host_media::parameter_sets::ParameterSetCodec::H264),
-        ffi::AV_CODEC_ID_HEVC => Some(alpha2_host_media::parameter_sets::ParameterSetCodec::Hevc),
-        _ => None,
-    };
-    match codec.and_then(|codec| alpha2_host_media::parameter_sets::leading_crop(codec, &extradata))
-    {
-        Some((left, top)) if left > 0 || top > 0 => Err(HardwareOpenError::new(
-            crate::video_frame::HardwareDecodeFallback::UnsupportedCrop,
-            DecodeError::Unsupported(format!(
-                "{} decode does not show a picture cropped {left} columns from the left and {top} rows from the top",
-                spec.backend
-            )),
-        )),
-        _ => Ok(()),
     }
 }
 

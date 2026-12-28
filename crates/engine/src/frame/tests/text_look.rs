@@ -548,16 +548,15 @@ fn splitting_a_highlighted_word_redraws_the_text() {
 
 #[test]
 fn the_kept_frames_of_a_moving_text_are_bounded_in_bytes() {
-    let held = |moving: bool| {
-        let end = if moving { "100" } else { "0" };
+    let held = |opacity: f32| {
         let style = format!(
             r##"{{ "font_size": 0.11, "position": {{ "x": 0.5, "y": 0.5 }}, "anchor": {{ "x": 0.5, "y": 0.5 }},
                 "background": {{ "color": "#2040a0ff", "padding": 0.1 }},
                 "shadows": [ {{ "color": "#000000c0", "offset": {{ "x": 0, "y": 0.2 }}, "blur": 0.3 }} ],
                 "animators": [ {{ "selector": {{ "type": "range",
                     "start": {{ "mode": "constant", "value": 0 }}, "end": {end} }},
-                    "properties": {{ "opacity": {{ "mode": "constant", "value": 0.2 }} }} }} ] }}"##,
-            end = keyed_to("0", end, 240_000),
+                    "properties": {{ "opacity": {{ "mode": "constant", "value": {opacity} }} }} }} ] }}"##,
+            end = keyed_to("0", "100", 240_000),
         );
         let paragraph = "every line of this caption moves ".repeat(12);
         let project = text_project("", "", &caption_track(&style, paragraph.trim()));
@@ -576,12 +575,12 @@ fn the_kept_frames_of_a_moving_text_are_bounded_in_bytes() {
         }
         (texts.held_text_bytes(), texts.held_texts())
     };
-    let ((still_bytes, still_texts), (moving_bytes, moving_texts)) = (held(false), held(true));
+    let ((shared_bytes, shared_texts), (moving_bytes, moving_texts)) = (held(1.0), held(0.2));
     assert_eq!(
-        still_texts, 16,
+        shared_texts, 16,
         "moments that share their pixels are all kept"
     );
-    assert!(still_bytes < 64 << 20, "{still_bytes} bytes held");
+    assert!(shared_bytes < 64 << 20, "{shared_bytes} bytes held");
     assert!((1..16).contains(&moving_texts), "{moving_texts} texts held");
     assert!(moving_bytes <= 64 << 20, "{moving_bytes} bytes held");
 }

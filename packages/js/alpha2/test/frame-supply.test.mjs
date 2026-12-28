@@ -787,6 +787,7 @@ test("stills of one frame are uploaded once each", async () => {
 test("a picture is uploaded again when its source is drawn larger", async () => {
   let reduction = 4;
   const uploads = [];
+  const asked = [];
   const engine = frameStoreEngine({
     needsAt: () => [
       reduction === 1 ? need("photo") : { ...need("photo"), reduction },
@@ -809,7 +810,10 @@ test("a picture is uploaded again when its source is drawn larger", async () => 
     height: 16,
     liveSourceIds: new Set(["photo"]),
     getLayer: (id) => ({ id, kind: "image" }),
-    pixelsFor: async () => photo,
+    pixelsFor: async (_layer, _seconds, options) => {
+      asked.push(options.reduction);
+      return photo;
+    },
     isCurrent: () => true,
   };
   await supply.render(0n, options);
@@ -817,6 +821,7 @@ test("a picture is uploaded again when its source is drawn larger", async () => 
   reduction = 1;
   await supply.render(0n, options);
   assert.deepEqual(uploads, [4, 1]);
+  assert.deepEqual([...new Set(asked)], [4, undefined]);
 });
 
 test("a still decoded into another realm's typed array is uploaded as RGBA", async () => {

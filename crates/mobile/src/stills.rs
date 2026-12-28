@@ -161,7 +161,7 @@ pub(crate) fn render_each(
             let mut texts = crate::export::text_textures(fonts)?;
             let providers = Arc::new(ProviderMedia::new(
                 std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
-                &project,
+                &snapshot,
                 files_of(&request.assets, &request.frames, &request.resources, fonts),
                 (size.width, size.height),
                 PROVIDER_SOURCE_BYTES,

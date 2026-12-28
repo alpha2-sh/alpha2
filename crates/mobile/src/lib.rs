@@ -40,6 +40,8 @@ mod job;
 mod kept;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod lossy;
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod own_process;
 mod platform;
 mod player;
 mod player_events;
@@ -65,6 +67,8 @@ pub mod android;
 #[cfg(all(test, target_vendor = "apple"))]
 mod apple_frames_tests;
 #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+mod device_mix_tests;
+#[cfg(all(test, any(target_os = "android", target_os = "ios")))]
 mod device_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod lost_device_tests;
@@ -85,7 +89,9 @@ pub use frames::{
     FrameEntry, FrameResult, FramesFrom, FramesHandle, FramesListener, FramesRequest, FramesSummary,
 };
 pub use player::{PlayOptions, Player, PlayerRequest};
-pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListener};
+pub use player_events::{
+    AudioLevels, AudioNodeLevels, PlayerEvent, PlayerEventReader, PlayerListener,
+};
 #[cfg(feature = "linked-plugins")]
 pub use plugin::LinkedPluginEntry;
 #[cfg(feature = "plugins")]

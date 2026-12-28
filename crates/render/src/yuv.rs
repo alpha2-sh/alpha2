@@ -844,85 +844,90 @@ impl Renderer {
     }
 
     fn rgba_presentation_pipeline(&self) -> Result<&CachedSampledPipeline, RenderError> {
-        crate::gpu_errors::checked_cell(&self.pipelines.rgba_present, self.gpu.device(), || {
-            let output_format = self.intermediate_format();
-            let bind_group_layout =
-                self.gpu
-                    .device()
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("alpha2 RGBA presentation layout"),
-                        entries: &[
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 0,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Texture {
-                                    sample_type: wgpu::TextureSampleType::Float {
-                                        filterable: true,
+        self.pipelines
+            .rgba_present
+            .get_or_create("the RGBA presentation", || {
+                crate::gpu_errors::create_checked(self.gpu.device(), || {
+                    let output_format = self.intermediate_format();
+                    let bind_group_layout = self.gpu.device().create_bind_group_layout(
+                        &wgpu::BindGroupLayoutDescriptor {
+                            label: Some("alpha2 RGBA presentation layout"),
+                            entries: &[
+                                wgpu::BindGroupLayoutEntry {
+                                    binding: 0,
+                                    visibility: wgpu::ShaderStages::FRAGMENT,
+                                    ty: wgpu::BindingType::Texture {
+                                        sample_type: wgpu::TextureSampleType::Float {
+                                            filterable: true,
+                                        },
+                                        view_dimension: wgpu::TextureViewDimension::D2,
+                                        multisampled: false,
                                     },
-                                    view_dimension: wgpu::TextureViewDimension::D2,
-                                    multisampled: false,
+                                    count: None,
                                 },
-                                count: None,
-                            },
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 1,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Buffer {
-                                    ty: wgpu::BufferBindingType::Uniform,
-                                    has_dynamic_offset: true,
-                                    min_binding_size: None,
+                                wgpu::BindGroupLayoutEntry {
+                                    binding: 1,
+                                    visibility: wgpu::ShaderStages::FRAGMENT,
+                                    ty: wgpu::BindingType::Buffer {
+                                        ty: wgpu::BufferBindingType::Uniform,
+                                        has_dynamic_offset: true,
+                                        min_binding_size: None,
+                                    },
+                                    count: None,
                                 },
-                                count: None,
-                            },
-                        ],
-                    });
-            let shader = self
-                .gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("alpha2 RGBA presentation shader"),
-                    source: wgpu::ShaderSource::Wgsl(RGBA_PRESENT_WGSL.into()),
-                });
-            let layout =
-                self.gpu
-                    .device()
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("alpha2 RGBA presentation pipeline layout"),
-                        bind_group_layouts: &[
-                            Some(&bind_group_layout),
-                            Some(&self.linear_sampler.layout),
-                        ],
-                        immediate_size: 0,
-                    });
-            let pipeline =
-                self.gpu
-                    .device()
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("alpha2 RGBA presentation pipeline"),
-                        layout: Some(&layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs"),
-                            buffers: &[],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
+                            ],
                         },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some("fs"),
-                            targets: &[Some(output_format.into())],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    });
-            CachedSampledPipeline {
-                bind_group_layout,
-                pipeline,
-            }
-        })
+                    );
+                    let shader =
+                        self.gpu
+                            .device()
+                            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                                label: Some("alpha2 RGBA presentation shader"),
+                                source: wgpu::ShaderSource::Wgsl(RGBA_PRESENT_WGSL.into()),
+                            });
+                    let layout =
+                        self.gpu
+                            .device()
+                            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                                label: Some("alpha2 RGBA presentation pipeline layout"),
+                                bind_group_layouts: &[
+                                    Some(&bind_group_layout),
+                                    Some(&self.linear_sampler.layout),
+                                ],
+                                immediate_size: 0,
+                            });
+                    let pipeline =
+                        self.gpu
+                            .device()
+                            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                                label: Some("alpha2 RGBA presentation pipeline"),
+                                layout: Some(&layout),
+                                vertex: wgpu::VertexState {
+                                    module: &shader,
+                                    entry_point: Some("vs"),
+                                    buffers: &[],
+                                    compilation_options: wgpu::PipelineCompilationOptions::default(
+                                    ),
+                                },
+                                fragment: Some(wgpu::FragmentState {
+                                    module: &shader,
+                                    entry_point: Some("fs"),
+                                    targets: &[Some(output_format.into())],
+                                    compilation_options: wgpu::PipelineCompilationOptions::default(
+                                    ),
+                                }),
+                                primitive: wgpu::PrimitiveState::default(),
+                                depth_stencil: None,
+                                multisample: wgpu::MultisampleState::default(),
+                                multiview_mask: None,
+                                cache: None,
+                            });
+                    CachedSampledPipeline {
+                        bind_group_layout,
+                        pipeline,
+                    }
+                })
+            })
     }
 
     /// Uploads and converts YUV420P with crop, sample aspect, rotation, scaling (bilinear,
@@ -1380,58 +1385,60 @@ impl Renderer {
         } else {
             (&self.pipelines.yuv, YUV_TO_LINEAR_WGSL)
         };
-        crate::gpu_errors::checked_cell(cache, self.gpu.device(), || {
-            let bind_group_layout = self.yuv_bind_group_layout(if integer_planes {
-                wgpu::TextureSampleType::Uint
-            } else {
-                wgpu::TextureSampleType::Float { filterable: true }
-            });
-            let shader = self
-                .gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("alpha2 YUV conversion shader"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
+        cache.get_or_create("the YUV conversion", || {
+            crate::gpu_errors::create_checked(self.gpu.device(), || {
+                let bind_group_layout = self.yuv_bind_group_layout(if integer_planes {
+                    wgpu::TextureSampleType::Uint
+                } else {
+                    wgpu::TextureSampleType::Float { filterable: true }
                 });
-            let pipeline_layout =
-                self.gpu
+                let shader = self
+                    .gpu
                     .device()
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("alpha2 YUV pipeline layout"),
-                        bind_group_layouts: &[
-                            Some(&bind_group_layout),
-                            Some(&self.linear_sampler.layout),
-                        ],
-                        immediate_size: 0,
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("alpha2 YUV conversion shader"),
+                        source: wgpu::ShaderSource::Wgsl(source.into()),
                     });
-            let pipeline =
-                self.gpu
-                    .device()
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("alpha2 YUV pipeline"),
-                        layout: Some(&pipeline_layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs"),
-                            buffers: &[],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some("fs_srgb"),
-                            targets: &[Some(self.intermediate_format().into())],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    });
-            CachedYuvPipeline {
-                bind_group_layout,
-                pipeline,
-            }
+                let pipeline_layout =
+                    self.gpu
+                        .device()
+                        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            label: Some("alpha2 YUV pipeline layout"),
+                            bind_group_layouts: &[
+                                Some(&bind_group_layout),
+                                Some(&self.linear_sampler.layout),
+                            ],
+                            immediate_size: 0,
+                        });
+                let pipeline =
+                    self.gpu
+                        .device()
+                        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                            label: Some("alpha2 YUV pipeline"),
+                            layout: Some(&pipeline_layout),
+                            vertex: wgpu::VertexState {
+                                module: &shader,
+                                entry_point: Some("vs"),
+                                buffers: &[],
+                                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                            },
+                            fragment: Some(wgpu::FragmentState {
+                                module: &shader,
+                                entry_point: Some("fs_srgb"),
+                                targets: &[Some(self.intermediate_format().into())],
+                                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                            }),
+                            primitive: wgpu::PrimitiveState::default(),
+                            depth_stencil: None,
+                            multisample: wgpu::MultisampleState::default(),
+                            multiview_mask: None,
+                            cache: None,
+                        });
+                CachedYuvPipeline {
+                    bind_group_layout,
+                    pipeline,
+                }
+            })
         })
     }
 }

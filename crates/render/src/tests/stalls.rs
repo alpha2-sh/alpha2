@@ -406,6 +406,7 @@ fn an_rgba8_readback_the_gpu_did_not_run_fails_and_stops_the_renderer() {
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn every_wait_ends_at_once_on_a_lost_device() {
+    const LOST: RenderError = RenderError::GpuDeviceLost;
     let _lock = gpu_test_lock();
     let adapters = pollster::block_on(GpuContext::adapters_by_preference_on(
         wgpu::Backends::VULKAN,
@@ -441,21 +442,20 @@ fn every_wait_ends_at_once_on_a_lost_device() {
     assert_eq!(renderer.gpu_lost(), None);
 
     switch.lose_now();
-    let lost = RenderError::GpuDeviceLost;
     let started = std::time::Instant::now();
-    assert_eq!(rgba_wait.wait(), Err(lost));
-    assert_eq!(rgba_ready.wait_ready(), Err(lost));
-    assert_eq!(rgba_poll.poll(), Err(lost));
-    assert_eq!(yuv_wait.wait().err(), Some(lost));
-    assert_eq!(yuv_ready.wait_ready(), Err(lost));
-    assert_eq!(yuv_submission.wait_for_submission(), Err(lost));
-    assert_eq!(yuv_submission.wait_for_mapped(&nothing), Err(lost));
-    assert_eq!(yuv_poll.poll(), Err(lost));
-    assert_eq!(renderer.confirm_gpu_work(), Err(lost));
-    assert_eq!(renderer.reclaim_external_leases(), Err(lost));
-    assert_eq!(renderer.gpu_lost(), Some(lost));
-    assert_eq!(renderer.begin_rgba8_readback(&target).err(), Some(lost));
-    assert_eq!(renderer.read_rgba8(&target), Err(lost));
+    assert_eq!(rgba_wait.wait(), Err(LOST));
+    assert_eq!(rgba_ready.wait_ready(), Err(LOST));
+    assert_eq!(rgba_poll.poll(), Err(LOST));
+    assert_eq!(yuv_wait.wait().err(), Some(LOST));
+    assert_eq!(yuv_ready.wait_ready(), Err(LOST));
+    assert_eq!(yuv_submission.wait_for_submission(), Err(LOST));
+    assert_eq!(yuv_submission.wait_for_mapped(&nothing), Err(LOST));
+    assert_eq!(yuv_poll.poll(), Err(LOST));
+    assert_eq!(renderer.confirm_gpu_work(), Err(LOST));
+    assert_eq!(renderer.reclaim_external_leases(), Err(LOST));
+    assert_eq!(renderer.gpu_lost(), Some(LOST));
+    assert_eq!(renderer.begin_rgba8_readback(&target).err(), Some(LOST));
+    assert_eq!(renderer.read_rgba8(&target), Err(LOST));
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 
     drop((rgba_ready, rgba_poll, yuv_ready, yuv_submission, yuv_poll));

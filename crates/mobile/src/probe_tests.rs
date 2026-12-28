@@ -62,6 +62,7 @@ fn a_cancelled_probe_settles_as_aborted() {
     ));
 }
 
+#[cfg(feature = "compose")]
 fn compiled_whole(path: &std::path::Path) -> Result<String, Alpha2Error> {
     let path = path.display().to_string();
     let request = ProbeRequest {
@@ -81,6 +82,7 @@ fn compiled_whole(path: &std::path::Path) -> Result<String, Alpha2Error> {
     crate::compose::compose_compile(spec.to_string(), facts.to_string(), Vec::new())
 }
 
+#[cfg(feature = "compose")]
 #[test]
 fn a_recording_without_a_length_composes() {
     let stated = corpus("vp9.webm");

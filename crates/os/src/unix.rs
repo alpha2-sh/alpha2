@@ -841,6 +841,18 @@ pub(crate) fn process_cpu_time() -> Option<std::time::Duration> {
     Some(time(usage.ru_utime)? + time(usage.ru_stime)?)
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn monotonic_time() -> std::time::Duration {
+    // SAFETY: an all-zero `timespec` is valid; the call fills it.
+    let mut now: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: `now` outlives the call, which writes only it.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+    std::time::Duration::new(
+        u64::try_from(now.tv_sec).unwrap_or(0),
+        u32::try_from(now.tv_nsec).unwrap_or(0),
+    )
+}
+
 pub(crate) fn thread_cpu_work() -> Option<u64> {
     // SAFETY: an all-zero `timespec` is valid; the call fills it.
     let mut now: libc::timespec = unsafe { std::mem::zeroed() };

@@ -3797,7 +3797,7 @@ fn a_picture_of_an_animated_image_is_prepared_once_while_it_is_held() {
     .expect("a project");
     let providers = crate::providers::ProviderMedia::new(
         std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
-        &project,
+        &EngineProject::new(project.clone()).expect("a valid project"),
         crate::providers::ProviderFiles {
             originals: HashMap::from([(
                 "v".to_owned(),

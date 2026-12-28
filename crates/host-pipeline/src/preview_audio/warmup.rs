@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
-use alpha2_engine::EngineProject;
+use alpha2_engine::{AudioCheckpoint, EngineProject};
 use alpha2_media::CancelToken;
 
 use super::{Control, MIX_BLOCK, Mixer, Replacement, Ring, lock};
@@ -103,14 +103,27 @@ pub(super) struct WarmupJob<S> {
     pub(super) cancel: CancelToken,
 }
 
+pub(super) struct LoopStart {
+    pub(super) mix: u64,
+    pub(super) settled: AudioCheckpoint,
+}
+
+pub(super) struct LoopStartJob<S> {
+    pub(super) mix: u64,
+    pub(super) start: i64,
+    pub(super) job: WarmupJob<S>,
+}
+
 enum Order<S> {
     Warm(WarmupJob<S>),
+    LoopStart(LoopStartJob<S>),
     Close(Box<Mixer<S>>),
 }
 
 pub(super) struct Warmer<S> {
     orders: Option<Sender<Order<S>>>,
     current: CancelToken,
+    loop_start: CancelToken,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -127,13 +140,21 @@ impl<S: ProjectAudioSources + Send + 'static> Warmer<S> {
         Ok(Self {
             orders: Some(orders),
             current: CancelToken::default(),
+            loop_start: CancelToken::default(),
             thread: Some(thread),
         })
     }
 
     pub(super) fn warm(&mut self, job: WarmupJob<S>) {
+        self.loop_start.cancel();
         self.current = job.cancel.clone();
         self.send(Order::Warm(job));
+    }
+
+    pub(super) fn settle_loop_start(&mut self, order: LoopStartJob<S>) {
+        self.loop_start.cancel();
+        self.loop_start = order.job.cancel.clone();
+        self.send(Order::LoopStart(order));
     }
 
     pub(super) fn close(&self, mixer: Mixer<S>) {
@@ -150,6 +171,7 @@ impl<S: ProjectAudioSources + Send + 'static> Warmer<S> {
 impl<S> Drop for Warmer<S> {
     fn drop(&mut self) {
         self.current.cancel();
+        self.loop_start.cancel();
         self.orders = None;
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -165,6 +187,16 @@ fn run<S: ProjectAudioSources>(
     for order in orders {
         let job = match order {
             Order::Warm(job) => job,
+            Order::LoopStart(order) => {
+                let mix = order.mix;
+                let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    settle_loop_start(order)
+                }));
+                if let Ok(Some(settled)) = settled {
+                    lock(control).loop_start = Some(LoopStart { mix, settled });
+                }
+                continue;
+            }
             Order::Close(mixer) => {
                 drop(mixer);
                 continue;
@@ -197,6 +229,13 @@ fn run<S: ProjectAudioSources>(
     }
 }
 
+fn settle_loop_start<S: ProjectAudioSources>(order: LoopStartJob<S>) -> Option<AudioCheckpoint> {
+    let LoopStartJob { start, job, .. } = order;
+    let mut mixer = Mixer::over(job.snapshot, job.sources).ok()?;
+    mixer.settle(start, &job.cancel).ok()?;
+    mixer.renderer.checkpoint()
+}
+
 fn warm<S: ProjectAudioSources>(
     job: WarmupJob<S>,
     ring: &Ring,
@@ -213,12 +252,9 @@ fn warm<S: ProjectAudioSources>(
     let mut mixer = Mixer::over(snapshot, sources)?;
     let mut at = lock(control).place(ring);
     let mut pace = Pace::default();
-    let mut continues_at = None;
     loop {
-        if continues_at != Some(at.sample) {
-            mixer.settle(at.sample, &cancel)?;
-            continues_at = Some(at.sample);
-        }
+        mixer.set_loop_start(at.looped.map(|(start, _)| start));
+        mixer.settle_unless_mixed_to(at.sample, &cancel)?;
         let behind = {
             let mut state = lock(control);
             if cancel.is_cancelled() {
@@ -260,7 +296,6 @@ fn warm<S: ProjectAudioSources>(
         }
         let frames = at.block_frames();
         mixer.block(at.sample, frames, &cancel)?;
-        continues_at = Some(at.sample + i64::try_from(frames).unwrap_or(0));
         let (next, wrapped) = at.after(frames);
         at = next;
         pace.rounds += u32::from(wrapped);

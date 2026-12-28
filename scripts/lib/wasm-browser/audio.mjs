@@ -21,6 +21,9 @@ if (typeof AudioDecoder === "undefined") {
     ["audio-seek-aac-remux.mp4", [0.05, 1.5], 0.7771, 1e-4],
     ["audio-seek-opus.webm", [0.05, 1.5], 0.7771, 1e-3],
     ["audio-seek-libopus.webm", [0.05, 1.5], 0.7771, 1e-3],
+    ["audio-mp3-lame.mp3", [0.05, 0.42], 0.2003, 1e-4],
+    ["audio-mp3-mpeg25-info.mp3", [0.05, 0.42], 0.2003, 1e-4],
+    ["audio-he-aac-v2.m4a", [0.05, 1.5], 0.7771, 1e-2],
   ])) {
     const bytes = new Uint8Array(await (await fetch("/tests/corpus/" + name)).arrayBuffer());
     const decoder = await MediabunnyAudioDecoder.open("a", bytes, wasm);

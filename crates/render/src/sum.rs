@@ -191,54 +191,51 @@ impl Renderer {
 
     pub(crate) fn sum_pipeline(&self) -> Result<&CachedPipeline, RenderError> {
         const LABEL: &str = "alpha2 sum pipeline";
-        if let Some(cached) = self.pipelines.sum.get() {
-            return Ok(cached);
-        }
         let device = self.gpu.device();
-        let created = crate::diagnostics::timed_pipeline_creation(
-            &self.diagnostics,
-            || LABEL.to_owned(),
-            || {
-                crate::gpu_errors::create_checked(device, || {
-                    let bind_group_layout =
-                        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                            label: Some("alpha2 sum bind group layout"),
-                            entries: &[
-                                texture_entry(SOURCE_BINDING, true),
-                                wgpu::BindGroupLayoutEntry {
-                                    binding: UNIFORM_BINDING,
-                                    visibility: wgpu::ShaderStages::FRAGMENT,
-                                    ty: wgpu::BindingType::Buffer {
-                                        ty: wgpu::BufferBindingType::Uniform,
-                                        has_dynamic_offset: true,
-                                        min_binding_size: std::num::NonZeroU64::new(
-                                            float_uniform_bytes(SUM_UNIFORM_FLOATS),
-                                        ),
+        self.pipelines.sum.get_or_create("the sum", || {
+            crate::diagnostics::timed_pipeline_creation(
+                &self.diagnostics,
+                || LABEL.to_owned(),
+                || {
+                    crate::gpu_errors::create_checked(device, || {
+                        let bind_group_layout =
+                            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                                label: Some("alpha2 sum bind group layout"),
+                                entries: &[
+                                    texture_entry(SOURCE_BINDING, true),
+                                    wgpu::BindGroupLayoutEntry {
+                                        binding: UNIFORM_BINDING,
+                                        visibility: wgpu::ShaderStages::FRAGMENT,
+                                        ty: wgpu::BindingType::Buffer {
+                                            ty: wgpu::BufferBindingType::Uniform,
+                                            has_dynamic_offset: true,
+                                            min_binding_size: std::num::NonZeroU64::new(
+                                                float_uniform_bytes(SUM_UNIFORM_FLOATS),
+                                            ),
+                                        },
+                                        count: None,
                                     },
-                                    count: None,
-                                },
-                            ],
+                                ],
+                            });
+                        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                            label: Some("alpha2 sum shader"),
+                            source: wgpu::ShaderSource::Wgsl(COMPOSITE_SUM_WGSL.into()),
                         });
-                    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some("alpha2 sum shader"),
-                        source: wgpu::ShaderSource::Wgsl(COMPOSITE_SUM_WGSL.into()),
-                    });
-                    let pipeline = stored_format_pipeline(
-                        device,
-                        [&bind_group_layout, &self.linear_sampler.layout],
-                        &shader,
-                        self.intermediate_format(),
-                        "fs_sum",
-                        LABEL,
-                    );
-                    CachedPipeline {
-                        bind_group_layout,
-                        pipeline,
-                    }
-                })
-            },
-        )
-        .map_err(|kind| RenderError::Gpu { kind })?;
-        Ok(self.pipelines.sum.get_or_init(|| created))
+                        let pipeline = stored_format_pipeline(
+                            device,
+                            [&bind_group_layout, &self.linear_sampler.layout],
+                            &shader,
+                            self.intermediate_format(),
+                            "fs_sum",
+                            LABEL,
+                        );
+                        CachedPipeline {
+                            bind_group_layout,
+                            pipeline,
+                        }
+                    })
+                },
+            )
+        })
     }
 }

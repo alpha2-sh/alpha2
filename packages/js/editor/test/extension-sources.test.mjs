@@ -769,3 +769,40 @@ test(
     await pixels.dispose();
   },
 );
+
+test(
+  "an animation stored smaller than the output is drawn at that size, and a drawing is not",
+  { skip },
+  async () => {
+    const glue = await import("alpha2/extensions-wasm");
+    glue.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_extensions_bg.wasm")),
+    });
+    const corpus = join(
+      resolve(import.meta.dirname, "..", "..", "..", ".."),
+      "tests/corpus/extensions",
+    );
+    const sticker = {
+      id: "sticker",
+      kind: "video",
+      provider: { format: "lottie" },
+      file: file(new Uint8Array(readFileSync(join(corpus, "moving.json")))),
+    };
+    const logo = {
+      id: "logo",
+      kind: "image",
+      provider: { format: "svg" },
+      file: file(svg("#f00")),
+    };
+    const pixels = new SourcePixels(null);
+    pixels.setOutputSize(1080, 1920);
+    const width = async (asset, options) =>
+      (await pixels.pixelsFor(asset, 0, options)).width;
+    assert.equal(await width(sticker, { reduction: 4 }), 270);
+    assert.equal(await width(sticker), 1080);
+    assert.equal(await width(logo, { reduction: 4 }), 1080);
+    pixels.setOutputSize(1082, 1922);
+    assert.equal(await width(sticker, { reduction: 4 }), 271);
+    await pixels.dispose();
+  },
+);

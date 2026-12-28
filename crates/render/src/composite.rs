@@ -363,18 +363,22 @@ impl Renderer {
     /// Shader and layout shared by both composite pipelines, created on first use.
     pub(crate) fn composite_pipeline(&self) -> Result<&CachedCompositePipeline, RenderError> {
         let device = self.gpu.device();
-        crate::gpu_errors::checked_cell(&self.pipelines.composite, device, || {
-            let bind_group_layout = batch_layout(device);
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("alpha2 layer composite shader"),
-                source: wgpu::ShaderSource::Wgsl(COMPOSITE_WGSL.into()),
-            });
-            CachedCompositePipeline {
-                bind_group_layout,
-                shader,
-                programs: Default::default(),
-            }
-        })
+        self.pipelines
+            .composite
+            .get_or_create("the layer composite", || {
+                crate::gpu_errors::create_checked(device, || {
+                    let bind_group_layout = batch_layout(device);
+                    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("alpha2 layer composite shader"),
+                        source: wgpu::ShaderSource::Wgsl(COMPOSITE_WGSL.into()),
+                    });
+                    CachedCompositePipeline {
+                        bind_group_layout,
+                        shader,
+                        programs: Default::default(),
+                    }
+                })
+            })
     }
 
     pub(crate) fn composite_program_pipeline<'a>(
@@ -386,44 +390,42 @@ impl Renderer {
             CompositeProgram::Loop => (0, "fs", "alpha2 small layer composite pipeline"),
             CompositeProgram::OneLayer => (1, "fs_layer", "alpha2 large layer composite pipeline"),
         };
-        if let Some(pipeline) = cached.programs[slot].get() {
-            return Ok(pipeline);
-        }
-        #[cfg(test)]
-        let entry = if self
-            .fail_next_pipeline
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
-            "an_entry_point_the_shader_lacks"
-        } else {
-            entry
-        };
-        let created = crate::diagnostics::timed_pipeline_creation(
-            &self.diagnostics,
-            || label.to_owned(),
-            || {
-                crate::gpu_errors::create_checked(self.gpu.device(), || {
-                    stored_format_pipeline(
-                        self.gpu.device(),
-                        [&cached.bind_group_layout, &self.linear_sampler.layout],
-                        &cached.shader,
-                        self.intermediate_format(),
-                        entry,
-                        label,
-                    )
-                })
-            },
-        )
-        .map_err(|kind| RenderError::Gpu { kind })?;
-        #[cfg(test)]
-        {
-            self.composite_pipelines
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .created
-                .push(program);
-        }
-        Ok(cached.programs[slot].get_or_init(|| created))
+        cached.programs[slot].get_or_create("the layer composite", || {
+            #[cfg(test)]
+            let entry = if self
+                .fail_next_pipeline
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                "an_entry_point_the_shader_lacks"
+            } else {
+                entry
+            };
+            let created = crate::diagnostics::timed_pipeline_creation(
+                &self.diagnostics,
+                || label.to_owned(),
+                || {
+                    crate::gpu_errors::create_checked(self.gpu.device(), || {
+                        stored_format_pipeline(
+                            self.gpu.device(),
+                            [&cached.bind_group_layout, &self.linear_sampler.layout],
+                            &cached.shader,
+                            self.intermediate_format(),
+                            entry,
+                            label,
+                        )
+                    })
+                },
+            )?;
+            #[cfg(test)]
+            {
+                self.composite_pipelines
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .created
+                    .push(program);
+            }
+            Ok(created)
+        })
     }
 
     /// Drawn layers by index with their reachable target pixels and tier; skips layers that miss

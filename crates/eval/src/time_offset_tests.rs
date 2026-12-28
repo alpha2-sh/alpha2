@@ -367,6 +367,7 @@ fn a_shifted_clip_step_needs_the_clips_source_through_the_time_map() {
         clip_id: alpha2_model::ClipId::new("clip").expect("non-empty"),
         reader: reader.map(|reader| NodeId::new(reader).expect("non-empty")),
         span: clip_range,
+        pictures: 1,
     };
     assert_eq!(
         index.source_reads(whole, |_| true),

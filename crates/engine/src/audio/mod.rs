@@ -25,6 +25,7 @@ use alpha2_time::{MediaTime, TimeRange};
 use crate::{AudioMisfit, EngineError, EngineProject};
 
 mod chain;
+mod checkpoint;
 mod control;
 mod curve_read;
 mod edge;
@@ -40,6 +41,7 @@ pub(in crate::audio) use chain::{
     ChainLayout, Settling, Stages, assign_leads, buffers, clip_slots, master_chain_of,
     push_effects, slots_by_clip, stage_leads,
 };
+pub use checkpoint::AudioCheckpoint;
 pub(in crate::audio) use control::ChainControl;
 use edge::{AfterFader, DelayedTap, ENVELOPE_PLANES, Edge, Input, KeyInput};
 #[cfg(test)]
@@ -52,7 +54,7 @@ use graph_key::GraphKey;
 #[cfg(test)]
 pub(in crate::audio) use resample::tick_cursor;
 pub(in crate::audio) use resample::{
-    SourceMap, checked_ticks_at, filtered, filtered_sample, merge_need, mixed_sample,
+    SourceMap, SourcePlanes, checked_ticks_at, filtered, filtered_sample, merge_need, mixed_sample,
     sample_at_or_after, source_requests, ticks_at, ticks_at_or_after, wrap_fade,
 };
 pub use settling::AudioSettling;
@@ -804,17 +806,8 @@ impl AudioRenderer {
                 clip.next_input = None;
             }
         }
-        for bus in &mut self.nodes {
-            bus.chain.reset();
-        }
-        for &node in &self.nodes_with_delayed_taps {
-            for tap in &mut self.nodes[node].delayed_taps {
-                tap.reset();
-            }
-        }
-        self.master_chain.reset();
-        if let Some(limiter) = self.limiter.as_mut() {
-            limiter.reset();
+        for stage in self.stages() {
+            stage.clear();
         }
     }
 

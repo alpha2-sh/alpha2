@@ -83,7 +83,7 @@ player.end()
 ```
 
 - `attach(layer:width:height:)` replaces any previously attached layer and retains it until detached or replaced; `detachWindow()` waits up to 4 s for the preview thread to release the native surface (emitting a diagnostic and setting `lastError()` on timeout), and `resize(width:height:)` updates the size.
-- Observe events with `for await event in player.events()` or `setListener(listener:)` (`PlayerListener`).
+- Observe events with `for await event in player.events()` (a slow loop gets the latest frame) or `setListener(listener:)` (`PlayerListener`).
 - See [Mobile API reference](https://github.com/alpha2-sh/alpha2/blob/main/docs/mobile.md) for `update`, `playWith`, `previewScale`, `shutterSamples`, `setAudioLevels`, and `layersAt`.
 
 ## App lifecycle

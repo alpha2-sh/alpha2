@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use alpha2_engine::EngineProject;
 use alpha2_extensions::{
     DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, FrameShare, MAX_RESOURCE_BYTES,
     OpenSource as SourceToOpen, ReaderEnd, Registry, ResourceResolver, SharedResolver,
@@ -14,7 +15,7 @@ use alpha2_media::{
     CancelToken, ChromaLocation, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect,
     SampleAspectRatio, SourceId,
 };
-use alpha2_model::{ClipId, NodeId, Project, ProviderSource};
+use alpha2_model::{ClipId, NodeId, ProviderSource};
 use alpha2_time::MediaTime;
 
 use crate::cursor::DecodeCursorKey;
@@ -96,12 +97,19 @@ pub struct ProviderMedia {
     specs: HashMap<SourceId, ProviderSource>,
     files: ProviderFiles,
     fit: (u32, u32),
-    raster_scales: HashMap<SourceId, f32>,
+    reductions: HashMap<SourceId, u32>,
     budget: u64,
     frame_share: FrameShare,
     open: Mutex<OpenSources>,
     diagnostics: Mutex<Diagnostics>,
     remote_failure: RemoteFailure,
+}
+
+/// Whether [`ProviderMedia`] rasterizes a source of `provider` at the size its pictures are stored
+/// at, so that a change of that size draws it anew. Only Lottie is: the others are drawn once.
+#[must_use]
+pub const fn is_drawn_at_its_stored_size(provider: &ProviderSource) -> bool {
+    matches!(provider, ProviderSource::Lottie { .. })
 }
 
 type RemoteFailure = Arc<Mutex<Option<RemoteError>>>;
@@ -159,18 +167,19 @@ struct Slot {
 }
 
 impl ProviderMedia {
-    /// The provider sources `project` uses, reading `files` through `opener`, with `budget` bytes
-    /// for the open sources. Vector ones are rasterized to fit `fit`, or the share of it that
-    /// [`alpha2_eval::raster_scales`] gives.
+    /// The provider sources the project of `snapshot` uses, reading `files` through `opener`, with
+    /// `budget` bytes for the open sources. Vector ones are rasterized to fit `fit`, and moving ones
+    /// to fit the size their pictures are stored at ([`EngineProject::source_reductions`]).
     #[must_use]
     pub fn new(
         opener: Arc<dyn SourceOpener>,
-        project: &Project,
+        snapshot: &EngineProject,
         files: ProviderFiles,
         fit: (u32, u32),
         budget: u64,
     ) -> Self {
-        let specs = project
+        let specs = snapshot
+            .project()
             .used_sources()
             .into_iter()
             .filter_map(|source| {
@@ -179,16 +188,18 @@ impl ProviderMedia {
                     .clone()
                     .map(|provider| (source.id.clone(), provider))
             })
+            .collect::<HashMap<_, _>>();
+        let reductions = specs
+            .iter()
+            .filter(|(_, provider)| is_drawn_at_its_stored_size(provider))
+            .map(|(source, _)| (source.clone(), snapshot.source_reductions().of(source)))
             .collect();
         Self {
             opener,
             specs,
             files,
             fit,
-            raster_scales: alpha2_eval::raster_scales(project)
-                .into_iter()
-                .map(|(source, scale)| (source.clone(), scale))
-                .collect(),
+            reductions,
             budget,
             frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
@@ -205,7 +216,7 @@ impl ProviderMedia {
             specs: HashMap::new(),
             files: ProviderFiles::default(),
             fit: (0, 0),
-            raster_scales: HashMap::new(),
+            reductions: HashMap::new(),
             budget: u64::MAX,
             frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
@@ -300,15 +311,12 @@ impl ProviderMedia {
         }
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a share of at most 1 of a u32"
-    )]
     fn fit_of(&self, source: &SourceId) -> (u32, u32) {
-        let scale = f64::from(self.raster_scales.get(source).copied().unwrap_or(1.0));
-        let share = |extent: u32| (f64::from(extent) * scale).round().max(1.0) as u32;
-        (share(self.fit.0), share(self.fit.1))
+        let reduction = self.reductions.get(source).copied().unwrap_or(1);
+        (
+            self.fit.0.div_ceil(reduction),
+            self.fit.1.div_ceil(reduction),
+        )
     }
 
     /// Whether `source` is a provider source.
