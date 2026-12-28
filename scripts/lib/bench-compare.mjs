@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const token = /^[A-Za-z0-9_]+=\S+$/;
-const derived = new Set(["ratio", "realtime_pct"]);
+const derived = new Set(["ratio", "realtime_pct", "realtime_x"]);
 
 export function isTime(key) {
   return key.split("_").some((word) => ["ns", "us", "ms"].includes(word));
