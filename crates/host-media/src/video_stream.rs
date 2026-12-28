@@ -154,6 +154,11 @@ pub trait VideoDecodeBackend: Send {
     /// Whether it runs on hardware.
     fn kind(&self) -> BackendKind;
 
+    /// The decoder's name, for reports; the default has none.
+    fn name(&self) -> Option<&str> {
+        None
+    }
+
     /// Queues a packet for decoding.
     ///
     /// # Errors
@@ -514,9 +519,41 @@ impl Coding {
     }
 }
 
-struct Refusal {
-    kind: BackendKind,
-    reason: String,
+/// A decoder that refused a stream or failed on it, so another kind took over.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecoderFallback {
+    /// Whether it ran on hardware.
+    pub kind: BackendKind,
+    /// Its name, when a session was open and has one.
+    pub component: Option<String>,
+    /// Why it was given up, for people.
+    pub reason: String,
+}
+
+impl DecoderFallback {
+    fn told(kind: BackendKind, component: Option<&str>, error: &BackendError) -> Self {
+        alpha2_os::diagnostic!(
+            "alpha2 decode: the {} decoder{} is given up: {error}",
+            kind.name(),
+            component.map_or_else(String::new, |name| format!(" {name}")),
+        );
+        Self {
+            kind,
+            component: component.map(str::to_owned),
+            reason: error.to_string(),
+        }
+    }
+}
+
+/// What decodes a stream, for reports.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecoderReport {
+    /// Whether the decoder in use runs on hardware.
+    pub kind: BackendKind,
+    /// Its name, when it has one.
+    pub component: Option<String>,
+    /// The decoders given up before it, in order.
+    pub fallbacks: Vec<DecoderFallback>,
 }
 
 struct NoSession(BackendKind);
@@ -559,7 +596,7 @@ pub struct VideoStream {
     backend: Box<dyn VideoDecodeBackend>,
     options: StreamOptions,
     kind_index: usize,
-    refusals: Vec<Refusal>,
+    refusals: Vec<DecoderFallback>,
     memory_only: bool,
     reopens: u32,
     recovery: Recovery,
@@ -776,6 +813,16 @@ impl VideoStream {
     #[must_use]
     pub fn on_hardware(&self) -> bool {
         self.backend.kind() == BackendKind::Hardware
+    }
+
+    /// The decoder in use and those given up before it.
+    #[must_use]
+    pub fn decoder_report(&self) -> DecoderReport {
+        DecoderReport {
+            kind: self.backend.kind(),
+            component: self.backend.name().map(str::to_owned),
+            fallbacks: self.refusals.clone(),
+        }
     }
 
     /// Damage recorded so far.
@@ -1156,10 +1203,11 @@ impl VideoStream {
             let Some(next) = self.options.preference.kinds().get(self.kind_index + 1) else {
                 return Err(self.last_refused(error));
             };
-            self.refusals.push(Refusal {
-                kind: self.backend.kind(),
-                reason: error.to_string(),
-            });
+            self.refusals.push(DecoderFallback::told(
+                self.backend.kind(),
+                self.backend.name(),
+                &error,
+            ));
             self.kind_index += 1;
             match self.open_session(*next) {
                 Ok(()) => return Ok(()),
@@ -1308,16 +1356,15 @@ fn open_first(
     backends: &dyn VideoBackends,
     track: &TrackInfo,
     options: StreamOptions,
-) -> Result<(Box<dyn VideoDecodeBackend>, Vec<Refusal>), DecodeError> {
+) -> Result<(Box<dyn VideoDecodeBackend>, Vec<DecoderFallback>), DecodeError> {
     let mut refusals = Vec::new();
     let kinds = options.preference.kinds();
     for (index, kind) in kinds.iter().enumerate() {
         match open_kind(backends, track, *kind, options.in_memory) {
             Ok(backend) => return Ok((backend, refusals)),
-            Err(error) if index + 1 < kinds.len() => refusals.push(Refusal {
-                kind: *kind,
-                reason: error.to_string(),
-            }),
+            Err(error) if index + 1 < kinds.len() => {
+                refusals.push(DecoderFallback::told(*kind, None, &error));
+            }
             Err(error) if refusals.is_empty() => return Err(error.into()),
             Err(error) => {
                 return Err(DecodeError::Unsupported(refused_by_all(
@@ -1332,7 +1379,7 @@ fn open_first(
     ))
 }
 
-fn refused_by_all(refusals: &[Refusal], last: (BackendKind, &BackendError)) -> String {
+fn refused_by_all(refusals: &[DecoderFallback], last: (BackendKind, &BackendError)) -> String {
     let reasons = refusals
         .iter()
         .map(|refusal| format!("{}: {}", refusal.kind.name(), refusal.reason))

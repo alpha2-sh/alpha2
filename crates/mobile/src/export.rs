@@ -1,7 +1,7 @@
 //! Rendering a project into a file with a platform's decoders and encoders: the container layer
 //! reads sources and writes the output, and the platform's codecs do the rest.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ use alpha2_host_media::encode::{
 use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
 use alpha2_host_media::stills::{decode_still, read_still};
 use alpha2_host_media::video_stream::{
-    DecodePreference, StreamOptions, VideoBackends, VideoStream,
+    BackendKind, DecodePreference, DecoderReport, StreamOptions, VideoBackends, VideoStream,
 };
 use alpha2_host_pipeline::ProjectAudioRequest;
 use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio, WindowedAudioSources};
@@ -26,8 +26,8 @@ use alpha2_host_pipeline::export::{
 };
 use alpha2_host_pipeline::providers::{ProviderFiles, ProviderMedia};
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, Container, DecodeError, EncodeError, SourceId,
-    SpeakerLayout,
+    AudioBlock, AudioBlockSink, CancelToken, Container, DecodeError, EncodeError, EncoderRefusal,
+    OpenFailureKind, SourceId, SpeakerLayout,
 };
 use alpha2_model::{MediaKind, MediaSource, Project};
 use alpha2_render::{CpuRenderer, Renderer};
@@ -60,12 +60,18 @@ const PROVIDER_SOURCE_BYTES: u64 = 512 << 20;
 
 /// Exports `job`, again on the software video encoder when the hardware video encoder failed.
 pub(crate) fn export(job: &ExportJob, media: &MediaBackends) -> Result<ExportOutcome, Alpha2Error> {
-    match attempt(job, media, false) {
-        Err(Failure::HardwareEncoder(error)) if !job.cancel.is_cancelled() => {
+    match attempt(job, media, None) {
+        Err(Failure::HardwareEncoder { encoder, error }) if !job.cancel.is_cancelled() => {
             alpha2_os::diagnostic!(
                 "alpha2 mobile export: the hardware video encoder failed ({error}); exporting again in software"
             );
-            attempt(job, media, true).map_err(Failure::into_error)
+            let broken = EncoderRefusal {
+                encoder,
+                hardware_accelerated: true,
+                kind: OpenFailureKind::Unknown,
+                reason: error.to_string(),
+            };
+            attempt(job, media, Some(broken)).map_err(Failure::into_error)
         }
         outcome => outcome.map_err(Failure::into_error),
     }
@@ -74,7 +80,7 @@ pub(crate) fn export(job: &ExportJob, media: &MediaBackends) -> Result<ExportOut
 /// Why an attempt stopped.
 enum Failure {
     /// The hardware video encoder failed; the software one may succeed.
-    HardwareEncoder(EncodeError),
+    HardwareEncoder { encoder: String, error: EncodeError },
     /// Anything else.
     Other(Alpha2Error),
 }
@@ -82,7 +88,7 @@ enum Failure {
 impl Failure {
     fn into_error(self) -> Alpha2Error {
         match self {
-            Self::HardwareEncoder(error) => error.into(),
+            Self::HardwareEncoder { error, .. } => error.into(),
             Self::Other(error) => error,
         }
     }
@@ -293,7 +299,7 @@ impl Drawing {
 fn attempt(
     job: &ExportJob,
     media: &MediaBackends,
-    software: bool,
+    broken: Option<EncoderRefusal>,
 ) -> Result<ExportOutcome, Failure> {
     let request = &job.request;
     export_audio::check(request)?;
@@ -441,13 +447,26 @@ fn attempt(
         color: exporter.encoding().color,
         keyframe_interval: u32::try_from(alpha2_host_media::encode_policy::keyframe_interval(rate))
             .unwrap_or(1),
-        software,
+        software: broken.is_some(),
     };
     let video_encoder = media.video_encoders.open(&video_config).map_err(encode)?;
     let hardware = video_encoder.hardware();
     let video_encoder_name = video_encoder.name().to_owned();
+    let encoder_fallbacks = broken
+        .iter()
+        .map(|broken| encoder_fallback(broken, "encode-failed"))
+        .chain(
+            video_encoder
+                .refused()
+                .iter()
+                .map(|refused| encoder_fallback(refused, "open-failed")),
+        )
+        .collect::<Vec<_>>();
     let encode = |error: EncodeError| match error {
-        EncodeError::EncoderRejected { .. } if hardware => Failure::HardwareEncoder(error),
+        EncodeError::EncoderRejected { .. } if hardware => Failure::HardwareEncoder {
+            encoder: video_encoder_name.clone(),
+            error,
+        },
         error => Failure::Other(error.into()),
     };
     let audio_rate = has_audio
@@ -566,6 +585,7 @@ fn attempt(
     })?;
     let decode_diagnostics = layer_diagnostics(sources.dropped_layers());
     let decoder_handovers = sources.handovers();
+    let decoders = decoders_json(&sources.decoders());
     drop(sources);
     let surface_frames = drawing.gpu_frames().map_or(0, GpuFrames::imported);
     let surface_fallbacks = drawing.gpu_frames().map_or(0, GpuFrames::fallbacks);
@@ -581,8 +601,9 @@ fn attempt(
         "container": container.as_str(),
         "videoCodec": video_codec.as_str(),
         "videoEncoder": video_encoder_name,
+        "videoEncoderFallbacks": encoder_fallbacks,
         "hardwareEncoder": hardware,
-        "softwareRetry": software,
+        "softwareRetry": broken.is_some(),
         "audioCodec": audio_encoder_name.as_ref().map(|_| audio_codec.as_str()),
         "audioEncoder": audio_encoder_name,
         "audioBitrate": audio_bitrate,
@@ -596,6 +617,7 @@ fn attempt(
         "framesRenderedInPlace": in_place,
         "decodeDiagnostics": decode_diagnostics,
         "decoderHandovers": decoder_handovers,
+        "decoders": decoders,
         "frames": pictures.encoded,
         "width": size.width,
         "height": size.height,
@@ -735,7 +757,7 @@ impl AudioBlockSink for Held<'_> {
 
 /// The desktop export report's `layerDropped` entries for `dropped`.
 fn layer_diagnostics(
-    dropped: &std::collections::BTreeMap<SourceId, alpha2_host_media::video_stream::DroppedLayer>,
+    dropped: &BTreeMap<SourceId, alpha2_host_media::video_stream::DroppedLayer>,
 ) -> serde_json::Value {
     dropped
         .iter()
@@ -748,6 +770,42 @@ fn layer_diagnostics(
             })
         })
         .collect()
+}
+
+fn decoders_json(decoders: &BTreeMap<SourceId, Vec<DecoderReport>>) -> serde_json::Value {
+    decoders
+        .iter()
+        .flat_map(|(source, reports)| reports.iter().map(move |report| (source, report)))
+        .map(|(source, report)| {
+            let fallbacks = report
+                .fallbacks
+                .iter()
+                .map(|fallback| {
+                    json!({
+                        "component": fallback.component,
+                        "kind": fallback.kind.name(),
+                        "reason": fallback.reason,
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "source": source.as_str(),
+                "component": report.component,
+                "hardware": report.kind == BackendKind::Hardware,
+                "fallbacks": fallbacks,
+            })
+        })
+        .collect()
+}
+
+fn encoder_fallback(refusal: &EncoderRefusal, reason: &str) -> serde_json::Value {
+    json!({
+        "encoder": refusal.encoder,
+        "hardwareAccelerated": refusal.hardware_accelerated,
+        "kind": refusal.kind.as_str(),
+        "reason": reason,
+        "detail": refusal.reason,
+    })
 }
 
 /// The files the request names for the extension sources.
@@ -1004,6 +1062,7 @@ pub(crate) fn audio_opener(
 #[cfg(test)]
 mod tests {
     mod cut_off;
+    mod named_codecs;
 
     use alpha2_host_media::encode::{AudioEncodeBackend, EncodePoll, VideoEncodeBackend};
 
@@ -1158,6 +1217,7 @@ mod tests {
         /// The audio encoder fails every frame.
         audio_fails: bool,
         audio_finish_fails: bool,
+        refused: Vec<EncoderRefusal>,
         /// Whether each video encoder opened was asked for software.
         video_opened: std::sync::Mutex<Vec<bool>>,
         audio_opened: std::sync::atomic::AtomicUsize,
@@ -1167,6 +1227,7 @@ mod tests {
 
     struct FakeVideo {
         hardware: bool,
+        refused: Vec<EncoderRefusal>,
         fails_at: Option<u64>,
         submitted: u64,
         queued: std::collections::VecDeque<i64>,
@@ -1181,6 +1242,10 @@ mod tests {
 
         fn hardware(&self) -> bool {
             self.hardware
+        }
+
+        fn refused(&self) -> &[EncoderRefusal] {
+            &self.refused
         }
 
         fn timescale(&self) -> u32 {
@@ -1311,6 +1376,7 @@ mod tests {
             self.video_configs.lock().expect("lock").push(*config);
             Ok(Box::new(FakeVideo {
                 hardware: !config.software,
+                refused: self.refused.clone(),
                 fails_at: self.hardware_fails_at,
                 submitted: 0,
                 queued: std::collections::VecDeque::new(),

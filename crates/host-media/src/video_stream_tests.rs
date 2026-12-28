@@ -1664,3 +1664,80 @@ fn a_silent_decoder_without_a_replacement_ends_the_decode() {
     assert!(error.contains("decode progress budget exceeded"), "{error}");
     assert_eq!(opened, [BackendKind::Hardware]);
 }
+
+struct NoHardware(FakeBackends);
+
+impl VideoBackends for NoHardware {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        if kind == BackendKind::Hardware {
+            return Err(BackendError::Unsupported("profile 110".into()));
+        }
+        self.0.open(track, kind)
+    }
+}
+
+#[test]
+fn the_refusal_of_the_hardware_reaches_the_user() {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&lines);
+    alpha2_os::set_diagnostic_sink(Some(Arc::new(move |line: &str| {
+        kept.lock().expect("lines").push(line.to_owned());
+    })));
+    let refused = NoHardware(FakeBackends::default());
+    let mut stream = VideoStream::open(
+        FakeReader::boxed(&intra(5), false),
+        0,
+        Arc::new(refused),
+        StreamOptions::default(),
+    )
+    .expect("software opens");
+    let at_the_opening = stream.decoder_report();
+    assert_eq!(frames(&mut stream), [0, 1, 2, 3, 4]);
+    let (mut stream, _) = open(
+        &intra(9),
+        false,
+        Behavior {
+            fail_after: Some((4, BackendError::Failed("fault at packet 4".into()))),
+            ..Behavior::default()
+        },
+    );
+    let whole = stream.decoder_report();
+    assert_eq!(frames(&mut stream).len(), 9);
+    let midway = stream.decoder_report();
+    alpha2_os::set_diagnostic_sink(None);
+
+    let fallback = |error: BackendError| DecoderFallback {
+        kind: BackendKind::Hardware,
+        component: None,
+        reason: error.to_string(),
+    };
+    let report = |kind, fallbacks| DecoderReport {
+        kind,
+        component: None,
+        fallbacks,
+    };
+    assert_eq!(
+        at_the_opening,
+        report(
+            BackendKind::Software,
+            vec![fallback(BackendError::Unsupported("profile 110".into()))]
+        )
+    );
+    assert_eq!(whole, report(BackendKind::Hardware, vec![]));
+    assert_eq!(
+        midway,
+        report(
+            BackendKind::Software,
+            vec![fallback(BackendError::Failed("fault at packet 4".into()))]
+        )
+    );
+    let lines = lines.lock().expect("lines");
+    for reason in ["profile 110", "fault at packet 4"] {
+        let told = lines.iter().filter(|line| line.contains(reason)).count();
+        assert_eq!(told, 1, "{reason}: {lines:?}");
+    }
+}

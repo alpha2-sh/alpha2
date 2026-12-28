@@ -1120,6 +1120,10 @@ impl VideoDecodeBackend for MediaCodecVideo {
         self.kind
     }
 
+    fn name(&self) -> Option<&str> {
+        Some(self.codec.name())
+    }
+
     fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
         if self.depth == Depth::FirstFrame {
             self.depth = Depth::Eight;

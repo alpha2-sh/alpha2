@@ -1436,6 +1436,56 @@ fn an_opaque_track_drops_nothing() {
     assert_eq!(stream.dropped_layer(), None);
 }
 
+#[test]
+fn the_decoders_of_closed_streams_are_reported_once_per_source() {
+    let mut sources = StreamSources::new(|_: &SourceId| {
+        VideoStream::open(
+            reader(),
+            0,
+            Arc::new(Sessions(false)),
+            StreamOptions::default(),
+        )
+        .map(|stream| SourceStream::Video(Box::new(stream)))
+        .map_err(SourceError::from)
+    })
+    .with_session_limit(1);
+    let source = SourceId::new("v").expect("id");
+    let expected = BTreeMap::from([(
+        source.clone(),
+        vec![DecoderReport {
+            kind: BackendKind::Software,
+            component: None,
+            fallbacks: vec![alpha2_host_media::video_stream::DecoderFallback {
+                kind: BackendKind::Hardware,
+                component: None,
+                reason: BackendError::Unsupported("software only".into()).to_string(),
+            }],
+        }],
+    )]);
+    assert_eq!(sources.decoders(), BTreeMap::new());
+    for (index, clip) in ["a", "b", "c"].into_iter().enumerate() {
+        let need = FrameNeed {
+            reader: None,
+            clip_id: ClipId::new(clip).expect("id"),
+            source_id: source.clone(),
+            media_time: MediaTime::ZERO,
+            following: false,
+        };
+        let index = u64::try_from(index).expect("small");
+        sources
+            .frame(&need, index, &CancelToken::default())
+            .expect("frame");
+        assert_eq!(
+            (sources.open_streams(), sources.decoders()),
+            (1, expected.clone())
+        );
+    }
+    sources.retain_cursors(|_| false);
+    assert_eq!((sources.open_streams(), sources.decoders()), (0, expected));
+    sources.forget(&HashSet::from([source]));
+    assert_eq!(sources.decoders(), BTreeMap::new());
+}
+
 struct LendingSink {
     frames: Collect,
     next: usize,

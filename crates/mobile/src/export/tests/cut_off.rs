@@ -9,7 +9,7 @@ use alpha2_test_support::corpus;
 
 use super::*;
 
-struct Gray;
+pub(super) struct Gray;
 
 struct Session {
     kind: BackendKind,
@@ -46,6 +46,10 @@ fn plane(width: u32, height: u32) -> Plane {
 impl VideoDecodeBackend for Session {
     fn kind(&self) -> BackendKind {
         self.kind
+    }
+
+    fn name(&self) -> Option<&str> {
+        Some("gray")
     }
 
     fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
@@ -97,12 +101,28 @@ impl VideoDecodeBackend for Session {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Reads {
+pub(super) enum Reads {
     Pictures,
     Sound,
 }
 
 fn exported(file: &str, seconds: (i64, i64), reads: Reads) -> Result<serde_json::Value, String> {
+    exported_with(
+        &Arc::new(Encoders::default()),
+        Arc::new(Gray),
+        file,
+        seconds,
+        reads,
+    )
+}
+
+pub(super) fn exported_with(
+    encoders: &Arc<Encoders>,
+    decoders: Arc<dyn VideoBackends>,
+    file: &str,
+    seconds: (i64, i64),
+    reads: Reads,
+) -> Result<serde_json::Value, String> {
     let second = alpha2_time::TICKS_PER_SECOND;
     let (from, to) = seconds;
     let clips = |id: &str| {
@@ -121,7 +141,8 @@ fn exported(file: &str, seconds: (i64, i64), reads: Reads) -> Result<serde_json:
         "sources": [{"id": "s", "locator": "s", "kind": kind}],
         "timeline": {"tracks": [{"id": "t", "name": "T", "kind": kind, "clips": clips}]}
     });
-    let output = temp_output(&format!("{file}-{from}-{reads:?}.mkv"));
+    let thread = std::thread::current().id();
+    let output = temp_output(&format!("{file}-{from}-{reads:?}-{thread:?}.mkv"));
     let request = crate::ExportRequest {
         project_json: project.to_string(),
         assets: HashMap::from([("s".to_owned(), corpus(file).to_string_lossy().into_owned())]),
@@ -131,12 +152,7 @@ fn exported(file: &str, seconds: (i64, i64), reads: Reads) -> Result<serde_json:
         include_audio: matches!(reads, Reads::Sound),
         ..crate::ExportRequest::default()
     };
-    let answer = run_decoding(
-        &Arc::new(Encoders::default()),
-        request,
-        crate::RendererMode::Cpu,
-        Arc::new(Gray),
-    );
+    let answer = run_decoding(encoders, request, crate::RendererMode::Cpu, decoders);
     let _ = std::fs::remove_file(&output);
     answer
         .map(|outcome| serde_json::from_str(&outcome.report_json).expect("report"))
