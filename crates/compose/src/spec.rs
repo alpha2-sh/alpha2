@@ -336,7 +336,7 @@ pub enum WhenLong {
     Error,
 }
 
-/// One part of a video.
+/// One part of a video. Nodes nest at most 64 deep, those of expanded templates included.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

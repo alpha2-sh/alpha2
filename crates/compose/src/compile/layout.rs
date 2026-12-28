@@ -123,6 +123,7 @@ impl Context<'_> {
 
     /// Draws a box as layout segments in paint order, each placed child in its measured place
     /// between the segment under it and the one over it.
+    #[inline(never)]
     pub(super) fn emit_box(
         &mut self,
         node: &BoxPrim,

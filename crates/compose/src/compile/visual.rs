@@ -579,6 +579,7 @@ impl Context<'_> {
         }])
     }
 
+    #[inline(never)]
     pub(super) fn emit_captions(
         &mut self,
         captions: &CaptionsPrim,
@@ -658,6 +659,7 @@ impl Context<'_> {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn emit_audio(&mut self, audio: &AudioPrim, slot: &Slot, out: &mut Lanes) {
         let source = self.media_source(&audio.file, ModelKind::Audio, true);
         let natural = audio.trim_end - audio.trim_start;

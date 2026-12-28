@@ -226,6 +226,7 @@ impl Context<'_> {
     }
 
     #[allow(clippy::too_many_lines)]
+    #[inline(never)]
     fn emit_sequence(
         &mut self,
         sequence: &SequencePrim,

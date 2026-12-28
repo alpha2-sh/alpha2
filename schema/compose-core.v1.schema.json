@@ -9584,7 +9584,7 @@
       ]
     },
     "Node": {
-      "description": "One part of a video.",
+      "description": "One part of a video. Nodes nest at most 64 deep, those of expanded templates included.",
       "oneOf": [
         {
           "additionalProperties": false,

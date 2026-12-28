@@ -221,3 +221,55 @@ fn directives_in_nested_templates_count_as_levels() {
         }
     });
 }
+
+const CONTAINERS: [(&str, &str); 9] = [
+    (r#"{"type":"sequence","children":["#, "]}"),
+    (r#"{"type":"stack","children":["#, "]}"),
+    (r#"{"type":"grid","columns":1,"children":["#, "]}"),
+    (r#"{"type":"group","children":["#, "]}"),
+    (
+        r#"{"type":"mask","shapes":[{"shape":"rect"}],"content":"#,
+        "}",
+    ),
+    (
+        r#"{"type":"matte","by":{"type":"text","text":"x"},"content":"#,
+        "}",
+    ),
+    (
+        r#"{"type":"matte","content":{"type":"text","text":"x"},"by":"#,
+        "}",
+    ),
+    (r#"{"type":"box","children":["#, "]}"),
+    (
+        r#"{"type":"group","children":[{"type":"text","text":"x"}],"effects":[{"effect":"displacement-map","map":"#,
+        "}]}",
+    ),
+];
+
+#[test]
+fn every_container_compiles_or_is_refused_at_any_depth_a_reader_takes() {
+    on_a_small_stack(|| {
+        for container in CONTAINERS {
+            let deepest_text = (MAX_LEVELS - 5) / container.0.matches(['{', '[']).count().min(2);
+            for count in (0..=deepest_text).step_by(13).chain([64, 65, deepest_text]) {
+                let node = wrapped(count, container, RED);
+                accepted_by_all(&node, &[], &format!("{count} times {}", container.0));
+            }
+        }
+    });
+}
+
+#[test]
+fn nodes_nest_at_most_64_deep() {
+    on_a_small_stack(|| {
+        let mask = CONTAINERS[4];
+        let compile = |count| {
+            let node = wrapped(count, mask, r##"{"type":"color","color":"#ff0000"}"##);
+            compile_json(&format!(r#"{{"duration":1,"body":{node}}}"#), "{}", &[])
+        };
+        assert!(compile(64).is_ok());
+        let refused = compile(65).expect_err("a node in 65 others");
+        assert_eq!(refused.message, "nodes nest at most 64 deep");
+        assert_eq!(refused.path, format!("spec.body{}", ".content".repeat(65)));
+    });
+}

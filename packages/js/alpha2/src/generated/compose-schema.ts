@@ -2313,7 +2313,7 @@ export interface Motion {
 export type MotionKind = "fade" | "rise" | "slide" | "scale";
 
 /**
- * One part of a video.
+ * One part of a video. Nodes nest at most 64 deep, those of expanded templates included.
  */
 export type Node =
   | {

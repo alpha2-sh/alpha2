@@ -310,6 +310,7 @@ pub(crate) struct Context<'a> {
     next_clip: u32,
     next_composition: u32,
     warnings: Vec<crate::Warning>,
+    pub(crate) open_nodes: usize,
     /// The paths of the nodes being emitted, innermost last.
     here: Vec<String>,
     /// The path of the node that made each generated or raw id.
@@ -482,6 +483,7 @@ impl<'a> Context<'a> {
             next_clip: 0,
             next_composition: 0,
             warnings: Vec::new(),
+            open_nodes: 0,
             here: Vec::new(),
             made_by: HashMap::new(),
             made: Vec::new(),
