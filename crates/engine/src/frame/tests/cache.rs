@@ -433,7 +433,7 @@ impl KeepsResults for CpuRenderer {
     }
 }
 
-fn builtin_gpu_renderer() -> Renderer {
+pub(super) fn builtin_gpu_renderer() -> Renderer {
     let mut renderer = Renderer::new(gpu());
     renderer.register_builtins().expect("the built-ins compile");
     renderer
@@ -492,7 +492,7 @@ fn work_with_a_cache<R: KeepsResults>(
     work
 }
 
-fn over_a_moving_picture(clip: &str, tracks: &str) -> crate::EngineProject {
+pub(super) fn over_a_moving_picture(clip: &str, tracks: &str) -> crate::EngineProject {
     let document = r##"{
           "schema_version": 1, "id": "p", "name": "P",
           "settings": { "width": 160, "height": 90, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },

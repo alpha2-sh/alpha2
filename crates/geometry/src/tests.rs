@@ -1,7 +1,7 @@
 use crate::query::{hit_test, nearest_point, path_lengths, resample_path, shape_bounds, trim_path};
 use crate::trim::{Measured, TrimSpan, subpaths, trim_together};
 use crate::{
-    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath,
+    CanvasSize, DashBudget, EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath,
     EvaluatedTransform, EvaluatedVertex, VectorOp, affine, arclen, build_scene, shapes, spatial,
 };
 use alpha2_model::{FillRule, LineCap, LineJoin, Paint, PolystarKind, Rgba, TrimMode};
@@ -57,6 +57,16 @@ fn points(path: &BezPath) -> Vec<Point> {
             PathEl::ClosePath => None,
         })
         .collect()
+}
+
+fn scene_in(
+    items: &[EvaluatedItem],
+    space: CanvasSize,
+    origin: kurbo::Vec2,
+    canvas: Option<CanvasSize>,
+    dashes: &mut DashBudget,
+) -> Vec<VectorOp> {
+    crate::build_scene_in(items, space, origin, canvas, dashes, &|| false).expect("never stopped")
 }
 
 #[test]
@@ -594,7 +604,7 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
     let space = CanvasSize::new(40, 30);
     let alone = build_scene(&items, space);
     let canvas = CanvasSize::new(200, 100);
-    let moved = crate::build_scene_in(
+    let moved = scene_in(
         &items,
         space,
         Vec2::new(70.0, 20.0),
@@ -636,7 +646,7 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
         );
     }
     // Clipped to the canvas, not the box: a scene past the canvas edge covers no more of it.
-    let past = crate::build_scene_in(
+    let past = scene_in(
         &items,
         space,
         Vec2::new(190.0, 90.0),
@@ -663,7 +673,7 @@ fn whole_ops_placed_on_a_canvas_are_the_scene_built_there() {
     let space = CanvasSize::new(64, 32);
     let canvas = CanvasSize::new(200, 100);
     let build = |origin: Vec2, canvas: Option<CanvasSize>| {
-        crate::build_scene_in(
+        scene_in(
             &items,
             space,
             origin,
@@ -755,7 +765,7 @@ fn a_far_shape_in_a_box_covers_the_canvas_it_covers() {
     };
     for origin in [Vec2::new(70.0, 20.0), Vec2::ZERO] {
         for scale in [4_000.0, 10_000.0] {
-            let ops = crate::build_scene_in(
+            let ops = scene_in(
                 &zoomed(scale),
                 space,
                 origin,
@@ -1147,4 +1157,17 @@ fn resampling_finds_the_points_a_search_from_the_start_finds() {
             }
         }
     }
+}
+
+#[test]
+fn a_scene_stops_between_its_items() {
+    let mut items = vec![rectangle(0.5, 0.5, 0.5, 0.5)];
+    items.resize(1_000, stroke(0.01));
+    let looks = std::cell::Cell::new(0);
+    let built = crate::build_scene_until(&items, SQUARE, &|| {
+        looks.set(looks.get() + 1);
+        looks.get() == 10
+    });
+    assert_eq!(built, Err(crate::Stopped));
+    assert_eq!(looks.get(), 10);
 }

@@ -818,10 +818,11 @@ impl Host {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(time) = exporter.pending_time() {
                         texts
-                            .prepare_at(self.gpu_renderer(), snapshot, time, size)
+                            .prepare_at_until(self.gpu_renderer(), snapshot, time, size, &cancel)
                             .map_err(HostPipelineError::from_error)?;
                     }
-                    let frame_provider = FramesWithText::new(&gpu_frames, &texts);
+                    let frame_provider =
+                        FramesWithText::new(&gpu_frames, &texts).with_stop(&cancel);
                     self.failure.enter(ExportPhase::Render, Some(frame_index));
                     exporter
                         .render_next_nv12_timed(

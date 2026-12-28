@@ -271,7 +271,7 @@ fn frame_at(
         snapshot,
         texts,
         cache,
-        (frame_time, size),
+        (frame_time, size, cancel),
     )?;
     Ok((frame_time, size, pixels))
 }
@@ -283,16 +283,14 @@ fn draw(
     snapshot: &EngineProject,
     texts: &mut alpha2_engine::TextTextures,
     cache: &SourceFrameCache,
-    (time, size): (MediaTime, alpha2_render::RenderSize),
+    (time, size, cancel): (MediaTime, alpha2_render::RenderSize, &CancelToken),
 ) -> Result<Vec<u8>, Alpha2Error> {
-    let text_failed =
-        |error: alpha2_engine::EngineError| failed(error.code().as_str(), error.to_string());
     match drawing {
         Drawing::Gpu(renderer, _) => {
             texts
-                .prepare_at(&**renderer, snapshot, time, size)
-                .map_err(text_failed)?;
-            let frames = FramesWithText::new(cache.provider(), texts);
+                .prepare_at_until(&**renderer, snapshot, time, size, cancel)
+                .map_err(drawing_failed)?;
+            let frames = FramesWithText::new(cache.provider(), texts).with_stop(cancel);
             let texture = rendered(exporter.render_next_texture(snapshot, &**renderer, &frames))?;
             renderer.read_rgba8(&texture).map_err(|error| {
                 failed(
@@ -303,9 +301,9 @@ fn draw(
         }
         Drawing::Cpu(renderer, _) => {
             texts
-                .prepare_at(&**renderer, snapshot, time, size)
-                .map_err(text_failed)?;
-            let frames = FramesWithText::new(cache.provider(), texts);
+                .prepare_at_until(&**renderer, snapshot, time, size, cancel)
+                .map_err(drawing_failed)?;
+            let frames = FramesWithText::new(cache.provider(), texts).with_stop(cancel);
             Ok(
                 rendered(exporter.render_next_texture(snapshot, &**renderer, &frames))?
                     .read_rgba8(),
@@ -314,10 +312,17 @@ fn draw(
     }
 }
 
+fn drawing_failed(error: alpha2_engine::EngineError) -> Alpha2Error {
+    match error.code() {
+        ErrorCode::Cancelled => Alpha2Error::Aborted,
+        code => failed(code.as_str(), error.to_string()),
+    }
+}
+
 fn rendered<I>(
     step: Result<ExportTextureStep<I>, alpha2_engine::EngineError>,
 ) -> Result<I, Alpha2Error> {
-    match step.map_err(|error| failed(error.code().as_str(), error.to_string()))? {
+    match step.map_err(drawing_failed)? {
         ExportTextureStep::Rendered { texture, .. } => Ok(texture),
         ExportTextureStep::Waiting {
             missing_sources, ..

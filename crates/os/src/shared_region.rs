@@ -22,8 +22,8 @@ impl Drop for Mapping {
     }
 }
 
-/// The host's side of a region the host writes, mapped read-write: a sealed `memfd` on Linux, a POSIX shared
-/// memory object unlinked at once on macOS, an unnamed section on Windows.
+/// The host's side of a region the host writes, mapped read-write: a sealed `memfd` on Linux, a
+/// POSIX shared memory object unlinked at once on macOS, an unnamed section on Windows.
 #[derive(Debug)]
 pub struct SharedRegion {
     mapping: Mapping,

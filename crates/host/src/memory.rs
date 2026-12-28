@@ -603,10 +603,14 @@ fn watchdogs() -> std::sync::MutexGuard<'static, Vec<u64>> {
 impl MemoryWatchdog {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     const LIMIT_PERCENT: u64 = 95;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const NEAR_PERCENT: u64 = 85;
     /// A working set can grow about 100 MiB per 50 ms at startup, which a slower look misses
     /// between 90 % and the kill. A look reads two small files, and `memory.stat` near the limit.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     const INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const NEAR_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "android")),
@@ -653,11 +657,19 @@ impl MemoryWatchdog {
             .name("alpha2 memory watchdog".to_owned())
             .spawn(move || {
                 let mut recorded = false;
+                let mut interval = Self::INTERVAL;
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                    receiver.recv_timeout(Self::INTERVAL)
+                    receiver.recv_timeout(interval)
                 {
-                    let newest = watchdogs().last() == Some(&watched);
-                    if newest && let Some(reached) = Self::reached(usage()) {
+                    interval = Self::INTERVAL;
+                    if watchdogs().last() != Some(&watched) {
+                        continue;
+                    }
+                    let usage = usage();
+                    if Self::is_past(usage, Self::NEAR_PERCENT) {
+                        interval = Self::NEAR_INTERVAL;
+                    }
+                    if let Some(reached) = Self::reached(usage) {
                         if !recorded {
                             failure.record(reached);
                             recorded = true;
@@ -681,9 +693,14 @@ impl MemoryWatchdog {
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn is_past(usage: Option<(u64, u64)>, percent: u64) -> bool {
+        usage.is_some_and(|(used, limit)| used.saturating_mul(100) >= limit.saturating_mul(percent))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn reached(usage: Option<(u64, u64)>) -> Option<HostPipelineError> {
         let (used, limit) = usage?;
-        (used.saturating_mul(100) >= limit.saturating_mul(Self::LIMIT_PERCENT)).then(|| {
+        Self::is_past(Some((used, limit)), Self::LIMIT_PERCENT).then(|| {
             memory_limit_reached(format!(
                 "the host's cgroup holds {used} bytes of its {limit}-byte memory limit; the \
                  export stopped before the kernel would kill the process"
@@ -723,6 +740,27 @@ impl RefusalStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_watchdog_looks_more_often_near_the_limit() {
+        const LOOKS: u32 = 40;
+        let _exports = crate::tests::gpu_test_lock();
+        let (look, looks) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let _watchdog =
+            MemoryWatchdog::start_with(crate::encode::PipelineFailure::default(), move || {
+                look.send(()).ok();
+                Some((90, 100))
+            });
+        for _ in 0..LOOKS {
+            looks
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("a look");
+        }
+        let took = started.elapsed();
+        assert!(took < MemoryWatchdog::INTERVAL * (LOOKS / 2), "{took:?}");
+    }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
