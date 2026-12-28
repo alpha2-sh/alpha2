@@ -1778,6 +1778,86 @@ report({
 `;
 }
 
+export function editorSvgWithItsImage() {
+  return `
+${prelude}${workerPreview}
+const inWorker = await presentsWebgpu();
+const SECOND = 120000;
+const png = async (/** @type {string} */ color) => {
+  const canvas = new OffscreenCanvas(8, 8);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (canvas.getContext("2d"));
+  context.fillStyle = color;
+  context.fillRect(0, 0, 8, 8);
+  return new File([await canvas.convertToBlob({ type: "image/png" })], "a.png", { type: "image/png" });
+};
+const logo = (/** @type {string} */ name) => new File([
+  '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="36"><rect width="64" height="36" fill="#00ff00"/>'
+  + '<image href="a.png" width="32" height="36" preserveAspectRatio="none"/>'
+  + '<text x="40" y="20" font-family="DejaVu Sans" font-size="12">Ag</text></svg>'], name, { type: "image/svg+xml" });
+const editor = createEditor({ document: createDocument({ schema_version: 1, id: "p", name: "P",
+  settings: { width: 64, height: 36, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 }, sources: [], timeline: { tracks: [] } }) });
+/** @type {string[]} */
+const errors = [];
+const bridge = createBrowserBridge({ editor, audio: false, waveforms: false,
+  runtimeAssets: { ...runtimeAssets, ...(inWorker ? { workerFactory: recordedWorker } : {}),
+    extensionsWorkerFactory: () => new Worker("/worker-modules/packages/js/editor/dist/browser/extensions-worker-entry.js", { type: "module" }) },
+  onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+const ids = [];
+for (const [name, resources] of /** @type {const} */ ([
+  ["red.svg", { "a.png": await png("#ff0000") }], ["blue.svg", { "a.png": await png("#0000ff") }], ["alone.svg", undefined],
+])) ids.push((await bridge.importFiles([logo(name)], { resources })).assetIds[0]);
+const placed = editor.dispatch({ type: "track.add", track: { id: "t", kind: "video", name: "T", clips: ids.map((id, index) => ({
+  id: "c" + index, source_id: id, timeline_range: { start: index * SECOND / 4, end: (index + 1) * SECOND / 4 },
+  source_range: { start: 0, end: SECOND / 4 } })) } });
+if (placed.ok === false) throw placed.error;
+const canvas = document.createElement("canvas");
+document.body.replaceChildren(canvas);
+await bridge.bindPreview(canvas);
+const colorsOf = (/** @type {CanvasImageSource & { width: number, height: number }} */ picture) => {
+  const copy = new OffscreenCanvas(64, 36);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
+  context.drawImage(picture, 0, 0, 64, 36);
+  return [8, 34].map((x) => [...context.getImageData(x, 4, 1, 1).data]
+    .slice(0, 3).map((value) => (value > 200 ? "f" : value < 60 ? "0" : "?")).join(""));
+};
+const shown = async () => {
+  const seen = [];
+  for (const index of ids.keys()) {
+    await bridge.seek(index * SECOND / 4 + 4000);
+    seen.push(colorsOf(canvas).join(" "));
+  }
+  return seen;
+};
+const missing = () => ids.map((id) => (bridge.getAsset(id)?.report?.diagnostics ?? []).map(({ kind }) => kind).sort().join(","));
+const before = { shown: await shown(), missing: missing(),
+  thumbnails: ids.map((id) => bridge.getAsset(id)?.thumbnail?.dataUrl) };
+const fontBytes = await (await fetch("/tests/fonts/Alpha2Fixture.ttf")).arrayBuffer();
+await bridge.importFiles([new File([fontBytes], "Lettering.ttf")]);
+for (let waits = 0; waits < 100 && missing().some((kinds) => kinds.includes("missing_font")); waits += 1)
+  await new Promise((resolve) => setTimeout(resolve, 100));
+const after = { shown: await shown(), missing: missing() };
+const native = (await bridge.nativeAssets()).filter(({ kind }) => kind === "resources")
+  .map(({ id, name, locator }) => [ids.indexOf(id), name, locator].join(" "));
+const artifact = await bridge.startExport({ container: "webm", videoCodec: "vp9", videoQuality: "high", output: { kind: "memory" } }).result;
+const { CanvasSink } = await import("mediabunny");
+const track = await new Input({ source: new BlobSource(/** @type {Blob} */ (/** @type {any} */ (artifact).blob)), formats: ALL_FORMATS }).getPrimaryVideoTrack();
+const exported = [];
+for (const index of ids.keys())
+  exported.push(colorsOf(/** @type {any} */ (await new CanvasSink(/** @type {any} */ (track)).getCanvas(index / 4 + 0.05)).canvas).join(" "));
+const backend = bridge.previewBackend;
+await bridge.dispose();
+editor.dispose();
+const pictures = ["f00 0f0", "00f 0f0", "0f0 0f0"].join();
+report({
+  ok: [before.shown, after.shown, exported].every((seen) => seen.join() === pictures)
+    && before.missing.join(" ") === "missing_font missing_font missing_font,missing_image" && after.missing.join(" ").trim() === "missing_image"
+    && new Set(before.thumbnails).size === 3 && native.join() === "0 a.png a.png,1 a.png a.png"
+    && (backend === "worker") === inWorker && errors.length === 0,
+  backend, before: { ...before, thumbnails: new Set(before.thumbnails).size }, after, native, exported, errors,
+});
+`;
+}
+
 export function rendererOversizedProject({ webgpu, webgl2Opens }) {
   return `
 const LIMIT = 8192;

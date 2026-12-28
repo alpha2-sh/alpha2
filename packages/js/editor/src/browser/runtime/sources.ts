@@ -87,6 +87,7 @@ export interface SourceAssetLike {
   readonly raster?: BrowserTextTexture | null;
   readonly provider?: ProviderSource;
   readonly frameFiles?: ReadonlyMap<string, MediaFile>;
+  readonly resourceFiles?: ReadonlyMap<string, MediaFile>;
 }
 
 export type SourceLayerInput =
@@ -2011,8 +2012,9 @@ async function openProvider(
     return failure;
   };
   const read: ResourceReader = async (locator) => {
-    const file = asset.frameFiles?.get(locator);
-    if (!file) throw new Error(`${asset.id} has no file for frame ${locator}`);
+    const file =
+      asset.frameFiles?.get(locator) ?? asset.resourceFiles?.get(locator);
+    if (!file) throw new Error(`${asset.id} has no file for ${locator}`);
     try {
       return new Uint8Array(
         await readingFile(file, (own) => own.arrayBuffer()),
@@ -2038,7 +2040,10 @@ async function openProvider(
   }
   const source = await extensions.withResources(
     read,
-    () => extensions.openNeeds(provider),
+    () => [
+      ...extensions.openNeeds(provider),
+      ...(asset.resourceFiles?.keys() ?? []),
+    ],
     () => {
       // One module serves preview and export sources whose fonts may differ, so set them in the
       // same task as the open.

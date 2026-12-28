@@ -43,6 +43,7 @@ import {
   editorPauseKeepsEdit,
   editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
+  editorSvgWithItsImage,
   effectsPreparedWhileIdle,
   rendererOversizedProject,
   editorTitlePictureSize,
@@ -253,6 +254,7 @@ export const cases = {
   "editor-title-picture-size": editorTitlePictureSize,
   "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
   "native-raster-placement": nativeRasterPlacement,
+  "editor-svg-with-its-image": editorSvgWithItsImage,
   "effects-prepared-while-idle": effectsPreparedWhileIdle,
   "renderer-oversized-project": () =>
     rendererOversizedProject({ webgpu: true, webgl2Opens: true }),

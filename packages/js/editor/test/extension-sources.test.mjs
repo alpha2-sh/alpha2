@@ -806,3 +806,200 @@ test(
     await pixels.dispose();
   },
 );
+
+function solidPng([red, green, blue], size = 8) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const framed = Buffer.alloc(8);
+    framed.writeUInt32BE(data.length, 0);
+    framed.writeUInt32BE(crc32(body), 4);
+    return Buffer.concat([framed.subarray(0, 4), body, framed.subarray(4)]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2], 8);
+  const row = [0, ...Array.from({ length: size }, () => [red, green, blue])];
+  const rows = Buffer.from(Array.from({ length: size }, () => row).flat(2));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+const RED = [255, 0, 0];
+const BLUE = [0, 0, 255];
+const pngFile = (color, name = "a.png") =>
+  new File([solidPng(color)], name, { type: "image/png" });
+const svgNaming = (href, name = "logo.svg") =>
+  new File(
+    [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image href="${href}" width="8" height="8"/></svg>`,
+    ],
+    name,
+    { type: "image/svg+xml" },
+  );
+const lottieNaming = (folder, picture) =>
+  new File(
+    [
+      JSON.stringify({
+        v: "5.7.0",
+        fr: 30,
+        ip: 0,
+        op: 30,
+        w: 8,
+        h: 8,
+        assets: [{ id: "i", w: 8, h: 8, u: folder, p: picture, e: 0 }],
+        layers: [
+          {
+            ty: 2,
+            refId: "i",
+            ind: 1,
+            ip: 0,
+            op: 30,
+            st: 0,
+            ks: {
+              o: { a: 0, k: 100 },
+              r: { a: 0, k: 0 },
+              p: { a: 0, k: [0, 0, 0] },
+              a: { a: 0, k: [0, 0, 0] },
+              s: { a: 0, k: [100, 100, 100] },
+            },
+          },
+        ],
+      }),
+    ],
+    "badge.json",
+  );
+
+async function importing() {
+  const glue = await import("alpha2/extensions-wasm");
+  glue.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_extensions_bg.wasm")),
+  });
+  const wasm = await import("alpha2/wasm");
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+  const { createEditor } = await import("../dist/index.js");
+  const { createBrowserBridge } = await import("../dist/browser/index.js");
+  const editor = createEditor();
+  const bridge = createBrowserBridge({
+    editor,
+    audio: false,
+    waveforms: false,
+    assetDecisions: wasm,
+  });
+  const pixels = new SourcePixels(null);
+  pixels.setOutputSize(8, 8);
+  return {
+    editor,
+    bridge,
+    async drawn(id) {
+      const asset = bridge.getAsset(id);
+      const frame = await pixels.pixelsFor(asset, 0);
+      return [...frame.pixels.slice(0, 4)];
+    },
+    async end() {
+      await pixels.dispose();
+      await bridge.dispose();
+      editor.dispose();
+    },
+  };
+}
+
+const imported = async (bridge, files, resources) =>
+  (await bridge.importFiles(files, { thumbnail: false, resources })).assetIds;
+
+test(
+  "an SVG draws the files it was given, and its report names the ones it was not",
+  { skip },
+  async () => {
+    const { bridge, drawn, end } = await importing();
+    const [without] = await imported(bridge, [svgNaming("a.png")]);
+    assert.deepEqual(await drawn(without), [0, 0, 0, 0]);
+    assert.deepEqual(bridge.getAsset(without).report.diagnostics, [
+      { kind: "missing_image", href: "a.png" },
+    ]);
+    const [red] = await imported(bridge, [svgNaming("a.png")], {
+      "a.png": pngFile(RED),
+    });
+    const [blue] = await imported(bridge, [svgNaming("a.png")], {
+      "a.png": pngFile(BLUE),
+    });
+    assert.deepEqual(await drawn(red), [...RED, 255]);
+    assert.deepEqual(await drawn(blue), [...BLUE, 255]);
+    assert.deepEqual(bridge.getAsset(red).report.diagnostics, []);
+    const { loadExtensions } = await import("alpha2/extensions");
+    assert.equal((await loadExtensions()).resourceBytes, 0);
+    await end();
+  },
+);
+
+test(
+  "a Lottie document's image folder is found by its locators",
+  { skip },
+  async () => {
+    const { bridge, drawn, end } = await importing();
+    const [id] = await imported(bridge, [lottieNaming("images/", "i.png")], {
+      "images/i.png": pngFile(BLUE, "i.png"),
+    });
+    assert.deepEqual(await drawn(id), [...BLUE, 255]);
+    assert.deepEqual(bridge.getAsset(id).report.diagnostics, []);
+    await end();
+  },
+);
+
+test(
+  "resources without a document that takes them are refused",
+  { skip },
+  async () => {
+    const { editor, bridge, end } = await importing();
+    const cube = new File(
+      ["LUT_3D_SIZE 2\n" + "0 0 0\n".repeat(8)],
+      "grade.cube",
+    );
+    await assert.rejects(
+      imported(bridge, [cube], { "a.png": pngFile(RED) }),
+      ({ code, message }) =>
+        code === "invalid_resources" && message.includes("a.png"),
+    );
+    assert.deepEqual(editor.document.assets, {});
+    const huge = {
+      name: "a.png",
+      size: 2 ** 28 + 1,
+      slice: () => new Blob([]),
+      arrayBuffer() {
+        throw new Error("read");
+      },
+    };
+    await assert.rejects(
+      imported(bridge, [svgNaming("a.png")], { "a.png": huge }),
+      { code: "too_large" },
+    );
+    await end();
+  },
+);
+
+test(
+  "a relink with resources draws them, and undo and redo keep each document's own",
+  { skip },
+  async () => {
+    const { editor, bridge, drawn, end } = await importing();
+    const [id] = await imported(bridge, [svgNaming("a.png")], {
+      "a.png": pngFile(RED),
+    });
+    await bridge.relink(id, svgNaming("a.png"), {
+      thumbnail: false,
+      resources: { "a.png": pngFile(BLUE) },
+    });
+    assert.deepEqual(await drawn(id), [...BLUE, 255]);
+    editor.undo();
+    assert.deepEqual(await drawn(id), [...RED, 255]);
+    editor.redo();
+    assert.deepEqual(await drawn(id), [...BLUE, 255]);
+    await end();
+  },
+);

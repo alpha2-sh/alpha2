@@ -136,9 +136,15 @@ export type NativeAsset = {
    * - `caption-fonts`: a font file, in fallback order.
    * - `proxies`: a proxy for source `id`, made from `madeFrom`.
    * - `frames`: one image sequence frame, the file at `locator`.
+   * - `resources`: a file that source `id`, an SVG or a Lottie document, refers to as `locator`.
    */
   readonly kind:
-    "assets" | "effect-assets" | "caption-fonts" | "proxies" | "frames";
+    | "assets"
+    | "effect-assets"
+    | "caption-fonts"
+    | "proxies"
+    | "frames"
+    | "resources";
   /** The original file name. */
   readonly name: string;
   readonly madeFrom?: MediaFingerprint;
@@ -158,6 +164,8 @@ export interface RuntimeAsset {
    * picture is kept with the asset.
    */
   readonly file?: File | RangeFile;
+  /** The files an SVG or a Lottie document refers to, by the name it gives them. */
+  readonly resourceFiles?: ReadonlyMap<string, File | RangeFile>;
   /** Small preview canvas; `dataUrl` is a ready-to-use image URL. */
   readonly thumbnail?: {
     readonly dataUrl?: string;
@@ -221,6 +229,11 @@ export interface StagedAsset {
  * enlarged. Another value is refused with `EditorError` `invalid_thumbnail`.
  */
 export type ThumbnailOption = boolean | { readonly width: number };
+/**
+ * Files an SVG or a Lottie document refers to, by the name the document gives them: an SVG image's
+ * `href`, or a Lottie image's folder and file name as one path (`images/img_0.png`).
+ */
+export type ResourceFiles = Readonly<Record<string, File | MediaReference>>;
 /** Decodes and probes files for import. `createMediaAdapter` makes the default one. */
 export interface BrowserMediaAdapter {
   /**
@@ -242,6 +255,11 @@ export interface BrowserMediaAdapter {
       readonly contentHash?: boolean;
       /** Default `true`. With `false` none of a video's pictures is decoded. */
       readonly thumbnail?: ThumbnailOption;
+      /**
+       * Files an SVG or a Lottie document may refer to. The runtime of one keeps them as
+       * {@link RuntimeAsset.resourceFiles}; other files ignore them.
+       */
+      readonly resources?: ReadonlyMap<string, File | RangeFile>;
     },
   ): Promise<StagedAsset>;
   /** Stages numbered PNGs or OpenEXR images as one image sequence. */
@@ -756,8 +774,12 @@ export interface BrowserBridge {
    *   `generateProxy` refuses the asset with `missing_asset`.
    * - `thumbnail` (default `true`): the size of each picture's thumbnail. With `false` it is
    *   `null` and none of a video's pictures is decoded.
-   * - Rejects on staging failure, `signal` abort, `invalid_thumbnail`, `stale_import`,
-   *   `missing_asset`, or `relink_conflict`.
+   * - `resources`: the files the SVG and Lottie documents among `files` refer to. A document draws
+   *   without a file that is not given, and its {@link RuntimeAsset.report} names it as
+   *   `missing_image`. Refused as `invalid_resources` when no file is such a document. A relink
+   *   replaces them too, so it gives them again.
+   * - Rejects on staging failure, `signal` abort, `invalid_thumbnail`, `invalid_resources`,
+   *   `stale_import`, `missing_asset`, or `relink_conflict`.
    */
   importFiles(
     files: readonly (File | MediaReference)[],
@@ -766,13 +788,18 @@ export interface BrowserBridge {
       relinkId?: string;
       contentHash?: boolean;
       thumbnail?: ThumbnailOption;
+      resources?: ResourceFiles;
     },
   ): Promise<{ assetIds: string[] }>;
   /** `importFiles([file], { relinkId: id })`. */
   relink(
     id: string,
     file: File | MediaReference,
-    options?: { signal?: AbortSignal; thumbnail?: ThumbnailOption },
+    options?: {
+      signal?: AbortSignal;
+      thumbnail?: ThumbnailOption;
+      resources?: ResourceFiles;
+    },
   ): Promise<{ assetIds: string[] }>;
   /**
    * Imports numbered PNGs as one image sequence at `frameRate` (the project's by default). A gap in

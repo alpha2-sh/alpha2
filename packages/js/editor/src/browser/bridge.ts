@@ -108,6 +108,7 @@ import { hashInWorker } from "./hash-worker.js";
 import { extractInWorker } from "./extract-worker.js";
 import { callExtensions } from "./extensions-worker.js";
 import {
+  MAX_RESOURCE_BYTES,
   keepProviderChoices,
   mayBeExtension,
   providerDocumentLimit,
@@ -153,6 +154,7 @@ import type {
   NativeAsset,
   PreviewRenderer,
   RangeFile,
+  ResourceFiles,
   RuntimeAsset,
   RuntimeFont,
   StagedAsset,
@@ -212,6 +214,7 @@ interface BridgeRuntime {
   provider?: ProviderSource;
   report?: ExtensionReport;
   frameFiles?: ReadonlyMap<string, MediaFile>;
+  resourceFiles?: ReadonlyMap<string, MediaFile>;
   described?: ProviderSource;
   describing?: ProviderSource;
 }
@@ -451,6 +454,17 @@ const DEGRADED_PREVIEW_ISSUE =
 const AUDIO_START_TIMEOUT_MS = 3000;
 const MAX_RECOVERIES_PER_FRAME = 2;
 
+function withoutSignals(
+  files: ReadonlyMap<string, MediaFile>,
+): ReadonlyMap<string, MediaFile> {
+  return new Map(
+    [...files].map(([locator, file]) => [
+      locator,
+      withoutSignal(file) as MediaFile,
+    ]),
+  );
+}
+
 /**
  * The default media adapter. Each file stages in its own `AssetLibrary`, apart from the bridge's
  * live one, so a failed or cancelled import leaves nothing behind. Extension provider files (SVG,
@@ -497,11 +511,17 @@ export function createMediaAdapter({
     file: MediaFile,
     signal: AbortSignal,
     thumbnail?: ThumbnailOption,
+    resources?: ReadonlyMap<string, MediaFile>,
   ): Promise<unknown> => {
     try {
       return await callExtensions(
         module,
-        { call, file: file as Blob & { name?: string }, thumbnail },
+        {
+          call,
+          file: file as Blob & { name?: string },
+          thumbnail,
+          ...(resources?.size ? { resources } : {}),
+        },
         { signal },
       );
     } catch (error) {
@@ -531,7 +551,12 @@ export function createMediaAdapter({
     async stage(
       file,
       signal,
-      { fingerprint: wanted = true, contentHash = true, thumbnail = true } = {},
+      {
+        fingerprint: wanted = true,
+        contentHash = true,
+        thumbnail = true,
+        resources,
+      } = {},
     ) {
       signal.throwIfAborted();
       resolveThumbnailWidth(thumbnail);
@@ -556,7 +581,13 @@ export function createMediaAdapter({
             })
           : undefined;
       try {
-        return await stageFile(file, signal, fingerprintOf, thumbnail);
+        return await stageFile(
+          file,
+          signal,
+          fingerprintOf,
+          thumbnail,
+          resources,
+        );
       } catch (error) {
         hashing.abort(error);
         throw error;
@@ -574,6 +605,7 @@ export function createMediaAdapter({
       options?: MeasuredMedia,
     ) => Promise<MediaFingerprint> | undefined,
     thumbnail: ThumbnailOption,
+    resources: ReadonlyMap<string, MediaFile> | undefined,
   ): Promise<StagedAsset> {
     // Sniff the bytes first; the provider module loads only for bytes that could match.
     const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
@@ -586,7 +618,13 @@ export function createMediaAdapter({
           `${file.name} is ${file.size} bytes; a ${document.what} is read up to ${document.limit}`,
           "import",
         );
-      const found = (await read("read", file, signal, thumbnail)) as {
+      const found = (await read(
+        "read",
+        file,
+        signal,
+        thumbnail,
+        resources,
+      )) as {
         readonly report: ExtensionReport;
         readonly provider: ProviderSource;
         readonly thumbnail: RuntimeAsset["thumbnail"];
@@ -597,6 +635,7 @@ export function createMediaAdapter({
           file,
           found,
           await fingerprintOf("image"),
+          resources,
         ) as StagedAsset;
     }
     if (/\.(ttf|otf|ttc|otc)$/i.test(file.name)) {
@@ -1806,6 +1845,7 @@ export function createBrowserBridge(
               "fit",
               "provider",
               "frameFiles",
+              "resourceFiles",
             ])
               if (record[field] !== undefined) data[field] = record[field];
             return data as unknown as RuntimeAsset;
@@ -1935,6 +1975,7 @@ export function createBrowserBridge(
             call: "svg-diagnostics",
             file: runtime.file as Blob & { name?: string },
             provider: runtime.provider,
+            resources: runtime.resourceFiles,
             fonts: fonts.map((font) => font.bytes),
           },
           { signal: lifetime.signal, operation: "report" },
@@ -3054,6 +3095,20 @@ export function createBrowserBridge(
       ? (file as File)
       : openMediaReference(file, signal);
   }
+  async function openResource(
+    name: string,
+    given: File | MediaReference,
+    signal: AbortSignal,
+  ): Promise<MediaFile> {
+    const file = await openMedia(given, signal);
+    if (file.size > MAX_RESOURCE_BYTES)
+      throw new EditorError(
+        "too_large",
+        `${name} is ${file.size} bytes; a file a document refers to is read up to ${MAX_RESOURCE_BYTES}`,
+        "import",
+      );
+    return file;
+  }
   async function nativeBytes(
     file: MediaFile,
   ): Promise<{ readonly blob: Blob } | { readonly path: string }> {
@@ -3068,15 +3123,26 @@ export function createBrowserBridge(
     {
       contentHash = true,
       thumbnail = true,
+      resources = {},
       ...options
     }: {
       signal?: AbortSignal;
       relinkId?: string;
       contentHash?: boolean;
       thumbnail?: ThumbnailOption;
+      resources?: ResourceFiles;
     } = {},
   ): Promise<{ assetIds: string[] }> {
     resolveThumbnailWidth(thumbnail);
+    const given = Object.entries(resources);
+    let opening: Promise<ReadonlyMap<string, MediaFile>> | undefined;
+    const openResources = (signal: AbortSignal) =>
+      (opening ??= Promise.all(
+        given.map(
+          async ([name, file]) =>
+            [name, await openResource(name, file, signal)] as const,
+        ),
+      ).then((files) => new Map(files)));
     return importUnits(
       files.map((file) => ({
         name: file.name,
@@ -3087,9 +3153,13 @@ export function createBrowserBridge(
             staged = await mediaAdapter.stage(opened, signal, {
               contentHash,
               thumbnail,
+              ...(given.length > 0
+                ? { resources: await openResources(signal) }
+                : {}),
             });
           } catch (error) {
             if (isRangeFile(opened)) dropRangeBlocks(opened);
+            void opening?.then(dropFileBlocks, () => {});
             throw error;
           }
           if ((staged.runtime as BridgeRuntime).kind === "video")
@@ -3097,8 +3167,29 @@ export function createBrowserBridge(
           return staged;
         },
       })),
-      options,
+      {
+        ...options,
+        accept: (items) => {
+          if (
+            given.length === 0 ||
+            items.some(
+              ({ runtime }) => (runtime as BridgeRuntime).resourceFiles,
+            )
+          )
+            return;
+          void opening?.then(dropFileBlocks, () => {});
+          throw new EditorError(
+            "invalid_resources",
+            `resources gives ${given.map(([name]) => name).join(", ")}, but no imported file is an SVG or a Lottie document: only those refer to other files`,
+            "import",
+          );
+        },
+      },
     );
+  }
+  function dropFileBlocks(files: ReadonlyMap<string, MediaFile>): void {
+    for (const file of files.values())
+      if (isRangeFile(file)) dropRangeBlocks(file);
   }
   function dropFile(file: RangeFile): void {
     dropRangeBlocks(file);
@@ -3231,7 +3322,15 @@ export function createBrowserBridge(
    */
   async function importUnits(
     units: readonly StageUnit[],
-    { signal, relinkId }: { signal?: AbortSignal; relinkId?: string } = {},
+    {
+      signal,
+      relinkId,
+      accept,
+    }: {
+      signal?: AbortSignal;
+      relinkId?: string;
+      accept?: (items: readonly StagedAsset[]) => void;
+    } = {},
   ): Promise<{ assetIds: string[] }> {
     if (disposed)
       throw new EditorError("disposed", "Bridge is disposed", "import");
@@ -3293,6 +3392,7 @@ export function createBrowserBridge(
         Array.from({ length: Math.min(limit, units.length) }, stageNext),
       );
       if (failed.set) throw failed.error;
+      accept?.(staged.filter((item) => item !== undefined));
       // Loaded before the commit loop, which must not await.
       const binding =
         relinkId && staged[0]?.fingerprint ? await decisions() : null;
@@ -3358,14 +3458,10 @@ export function createBrowserBridge(
             ? { file: withoutSignal(itemRuntime.file) as MediaFile }
             : {}),
           ...(itemRuntime.frameFiles
-            ? {
-                frameFiles: new Map(
-                  [...itemRuntime.frameFiles].map(([locator, file]) => [
-                    locator,
-                    withoutSignal(file) as MediaFile,
-                  ]),
-                ),
-              }
+            ? { frameFiles: withoutSignals(itemRuntime.frameFiles) }
+            : {}),
+          ...(itemRuntime.resourceFiles
+            ? { resourceFiles: withoutSignals(itemRuntime.resourceFiles) }
             : {}),
           id,
           ...(provider ? { provider } : {}),
@@ -3389,7 +3485,11 @@ export function createBrowserBridge(
         try {
           // Call as a method, since a staged asset may be a class instance.
           lease = registry.put(id, contentRevision, runtime, () => {
-            if (isRangeFile(runtime.file)) dropFile(runtime.file);
+            for (const file of [
+              runtime.file,
+              ...(runtime.resourceFiles?.values() ?? []),
+            ])
+              if (isRangeFile(file)) dropFile(file);
             item.dispose();
           });
         } catch (error) {
@@ -4875,6 +4975,14 @@ export function createBrowserBridge(
             });
             continue;
           }
+          for (const [locator, file] of runtime.resourceFiles ?? [])
+            result.push({
+              id: asset.id,
+              kind: "resources",
+              ...(await nativeBytes(file)),
+              name: file.name,
+              locator,
+            });
           const kind =
             asset.kind === "font"
               ? ("caption-fonts" as const)
