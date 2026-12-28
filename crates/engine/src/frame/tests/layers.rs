@@ -1017,7 +1017,7 @@ fn the_picture_is_the_same_with_and_without_the_facts() {
         )]
         .into(),
     );
-    assert_ne!(told.generation(), covering.generation());
+    assert_eq!(told.generation(), covering.generation());
 
     let size = RenderSize::new(160, 90).expect("size");
     let pixels = (0..160 * 90)

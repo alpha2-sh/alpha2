@@ -113,7 +113,7 @@ pub(crate) fn render_each(
         project.settings.width = size.width;
         project.settings.height = size.height;
     }
-    let snapshot = EngineProject::new(project.clone())
+    let mut snapshot = EngineProject::new(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let settings = &project.settings;
     let size = QualityProfile::export()
@@ -129,6 +129,7 @@ pub(crate) fn render_each(
     let mut retry = None;
     let mut step = 0u64;
     let mut opened_in = None;
+    let mut opaque = crate::covers::OpaqueFiles::default();
     let mut replaced_device = false;
     loop {
         let drawn = kept.with((gate, cancel), config, |kept| {
@@ -170,6 +171,7 @@ pub(crate) fn render_each(
                     retry = Some((key, time));
                     return Ok(None);
                 }
+                opaque.state_at(time, &mut snapshot, &assets, cancel);
                 let frame = frame_at(
                     (&snapshot, request.alpha),
                     drawing,

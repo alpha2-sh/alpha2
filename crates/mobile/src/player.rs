@@ -811,6 +811,20 @@ struct Showing {
 }
 
 impl Showing {
+    fn state_opaque_sources(
+        &mut self,
+        opaque: &mut crate::covers::OpaqueFiles,
+        cancel: &CancelToken,
+    ) {
+        let Some(range) = self.snapshot.timeline_range() else {
+            return;
+        };
+        let sources = opaque.of(&self.snapshot, range, &asset_paths(&self.request), cancel);
+        if !sources.is_empty() {
+            Arc::make_mut(&mut self.snapshot).set_opaque_sources(sources);
+        }
+    }
+
     fn new(
         request: PlayerRequest,
         fonts: Vec<LoadedFont>,
@@ -1249,6 +1263,7 @@ type OpenSource = Box<dyn FnMut(&SourceId) -> Result<SourceStream, SourceError> 
 /// The preview thread's state.
 struct State {
     showing: Showing,
+    opaque: crate::covers::OpaqueFiles,
     output: Option<Output>,
     frames: FramePlayer<RenderedTexture>,
     quality: QualityProfile,
@@ -1410,9 +1425,12 @@ impl Drop for State {
 }
 
 impl State {
-    fn new(session: &Session, showing: Showing, shared: &Shared) -> Self {
+    fn new(session: &Session, mut showing: Showing, shared: &Shared) -> Self {
+        let mut opaque = crate::covers::OpaqueFiles::default();
+        showing.state_opaque_sources(&mut opaque, &shared.stop);
         let providers = Arc::new(showing.providers());
         Self {
+            opaque,
             output: None,
             frames: FramePlayer::new(preview_quality(&showing.request, None)).unwrap_or_default(),
             quality: preview_quality(&showing.request, None),
@@ -2080,11 +2098,12 @@ impl State {
 
     fn update(
         &mut self,
-        next: Showing,
+        mut next: Showing,
         session: &Session,
         shared: &Arc<Shared>,
         token: &CancelToken,
     ) {
+        next.state_opaque_sources(&mut self.opaque, &shared.stop);
         let mut stale = stale_sources(&self.showing, &next);
         let all_frames = matches!(
             alpha2_engine::stale_presentations(&self.showing.project, &next.project),

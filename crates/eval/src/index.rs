@@ -5,7 +5,7 @@
 
 use crate::{EvalError, IndexedCaptions, IndexedClip, IndexedTransition, IntervalNode, build_tree};
 use alpha2_media::SourceId;
-use alpha2_model::{Animated, ClipId, CompositionId, Project, ProjectId, TimeMap};
+use alpha2_model::{Animated, ClipId, CompositionId, Project, ProjectId, TimeMap, TrackKind, Vec2};
 use alpha2_time::TimeRange;
 
 /// A precomputed interval index for a validated project snapshot.
@@ -44,6 +44,14 @@ impl ActiveIndex {
         self.opaque_sources = sources;
     }
 
+    /// What [`Self::set_opaque_sources`] was told.
+    #[must_use]
+    pub const fn opaque_sources(
+        &self,
+    ) -> &std::collections::HashMap<SourceId, crate::OpaqueSource> {
+        &self.opaque_sources
+    }
+
     /// The data index for sampling `project`'s timeline-time values; `project` must be the one
     /// this index was built from.
     #[must_use]
@@ -52,6 +60,37 @@ impl ActiveIndex {
         project: &'a alpha2_model::Project,
     ) -> crate::SampleContext<'a> {
         crate::SampleContext::timeline(project, &self.data)
+    }
+
+    /// The host-supplied sources of clips in `range` that would hide what lies under them if their
+    /// pictures were opaque and of the canvas's shape. No other file is worth opening for
+    /// [`Self::set_opaque_sources`].
+    #[must_use]
+    pub fn possible_covers(&self, range: TimeRange) -> std::collections::BTreeSet<&SourceId> {
+        let entries = || {
+            self.nodes
+                .iter()
+                .map(IntervalNode::entry)
+                .filter(|entry| entry.track_kind == TrackKind::Video)
+        };
+        let Some(lowest) = entries()
+            .filter(|entry| {
+                !entry.never_drawn && entry.timeline_range.intersection(range).is_some()
+            })
+            .map(|entry| entry.track_order)
+            .chain(self.captions.iter().map(|track| track.track_order))
+            .min()
+        else {
+            return std::collections::BTreeSet::new();
+        };
+        entries()
+            .filter(|entry| {
+                entry.track_order > lowest
+                    && entry.timeline_range.intersection(range).is_some()
+                    && may_cover(entry)
+            })
+            .map(|entry| &entry.source_id)
+            .collect()
     }
 
     /// The project's data sets and clips by id.
@@ -505,6 +544,25 @@ fn is_never_visible(visual: &alpha2_model::VisualProperties) -> bool {
     matches!(visual.opacity, Animated::Constant { value } if value <= 0.0)
         || matches!(visual.scale, Animated::Constant { value }
             if axis_is_zero(value.x) || axis_is_zero(value.y))
+}
+
+fn may_cover(entry: &IndexedClip) -> bool {
+    let visual = &entry.visual;
+    let whole = matches!(visual.scale, Animated::Constant { value } if value == Vec2::new(1.0, 1.0))
+        || !matches!(visual.scale, Animated::Constant { .. });
+    let opaque = matches!(visual.opacity, Animated::Constant { value } if value >= 1.0)
+        || !matches!(visual.opacity, Animated::Constant { .. });
+    whole
+        && opaque
+        && has_host_picture(entry)
+        && !entry.is_matte
+        && !entry.motion_blur
+        && visual.correction.is_none()
+        && entry.composition.is_none()
+        && entry.matte.is_none()
+        && entry.masks.is_empty()
+        && entry.blend_mode == alpha2_model::ClipBlendMode::Normal
+        && entry.frame_interpolation.is_hold()
 }
 
 fn draws_own_source(entry: &IndexedClip) -> bool {

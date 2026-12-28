@@ -299,7 +299,7 @@ fn attempt(
     let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-    let snapshot = EngineProject::new(project.clone())
+    let mut snapshot = EngineProject::new(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let output = PathBuf::from(&request.output_path);
     let format = alpha2_media::resolve_export_format(&alpha2_media::ExportFormatRequest {
@@ -351,6 +351,17 @@ fn attempt(
         project.sources.iter().any(MediaSource::is_audible),
     )?;
     let range = export_range(&snapshot, request.start_ticks, request.end_ticks)?;
+    let assets = request
+        .assets
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect::<HashMap<_, _>>();
+    snapshot.set_opaque_sources(crate::covers::OpaqueFiles::default().of(
+        &snapshot,
+        range,
+        &assets,
+        &job.cancel,
+    ));
     let mut exporter = Exporter::new(
         &snapshot,
         range,
@@ -373,11 +384,6 @@ fn attempt(
         (size.width, size.height),
         rate,
     )?;
-    let assets = request
-        .assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect::<HashMap<_, _>>();
     let effect_assets = request
         .effect_assets
         .iter()
@@ -1649,6 +1655,57 @@ mod tests {
             return;
         };
         assert!(ten <= one + 9, "{one} passes for one frame, {ten} for ten");
+    }
+
+    #[test]
+    fn an_export_does_not_read_what_a_cover_hides() {
+        let directory =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-covered", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let broken = directory.join("broken.jpg");
+        std::fs::write(&broken, b"not a picture").expect("a file");
+        let asset = |path: &Path| path.to_string_lossy().into_owned();
+        let export = |width: u32| {
+            let track = |id: &str| {
+                json!({"id": id, "name": id, "kind": "video", "clips": [{
+                    "id": id, "source_id": id,
+                    "timeline_range": {"start": 0, "end": 12_000},
+                    "source_range": {"start": 0, "end": 12_000}}]})
+            };
+            let source = |id: &str| json!({"id": id, "kind": "image", "locator": id});
+            let output = directory.join("covered.mp4");
+            run_on(
+                &Arc::new(Encoders::default()),
+                crate::ExportRequest {
+                    project_json: json!({
+                        "schema_version": 1, "id": "p", "name": "P",
+                        "settings": {"width": width, "height": 48,
+                                     "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                        "sources": [source("under"), source("cover")],
+                        "timeline": {"tracks": [track("under"), track("cover")]}
+                    })
+                    .to_string(),
+                    assets: HashMap::from([
+                        ("under".to_owned(), asset(&broken)),
+                        (
+                            "cover".to_owned(),
+                            asset(&alpha2_test_support::corpus("icc-display-p3.jpg")),
+                        ),
+                    ]),
+                    output_path: asset(&output),
+                    video_codec: Some("h264".into()),
+                    include_audio: false,
+                    overwrite: true,
+                    ..crate::ExportRequest::default()
+                },
+                crate::RendererMode::Cpu,
+            )
+        };
+        let covered = export(64);
+        let bordered = export(66);
+        let _ = std::fs::remove_dir_all(&directory);
+        covered.expect("the broken file is hidden");
+        assert!(bordered.is_err(), "control: it shows beside the picture");
     }
 
     #[test]

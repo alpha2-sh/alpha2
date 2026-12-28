@@ -2435,3 +2435,23 @@ fn a_side_of_a_transition_covers_nothing() {
         ["under", "cover", "next"]
     );
 }
+
+#[test]
+fn a_host_looks_only_at_files_that_might_cover_something() {
+    let covers = |project: &Project, span: TimeRange| {
+        ActiveIndex::build(project)
+            .expect("valid project")
+            .possible_covers(span)
+            .into_iter()
+            .map(|source| source.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let all = range(0, 1_000);
+    let mut project = stacked_project(&["low", "middle", "high"]);
+    assert_eq!(covers(&project, all), ["high", "middle"]);
+    assert_eq!(covers(&stacked_project(&["alone"]), all), [] as [&str; 0]);
+    project.timeline.tracks[1].clips[0].visual.scale = constant(Vec2::new(0.5, 0.5));
+    project.timeline.tracks[2].clips[0].timeline_range = range(500, 1_500);
+    assert_eq!(covers(&project, all), ["high"]);
+    assert_eq!(covers(&project, range(0, 100)), [] as [&str; 0]);
+}
