@@ -771,14 +771,25 @@ def _failure(url: str, source: _Source, error: object) -> Alpha2HostInstallError
     )
 
 
+class _SecureRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(  # type: ignore[no-untyped-def]
+        self, req: urllib.request.Request, fp, code, msg, headers, newurl: str
+    ) -> urllib.request.Request | None:
+        if req.type == "https" and not newurl.lower().startswith("https:"):
+            shown = _shown_url(newurl, f"{urllib.parse.urlsplit(newurl).scheme}:")
+            raise urllib.error.URLError(f"redirected to an insecure URL {shown}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _open(  # type: ignore[no-untyped-def]
     url: str, source: _Source, cancel: threading.Event | None, not_found: str = _RELEASE_NOT_FOUND
 ):
     _check_cancel(cancel)
     try:
-        return urllib.request.urlopen(
-            _request(url), timeout=_TIMEOUT_SECONDS, context=_ssl_context()
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=_ssl_context()), _SecureRedirects()
         )
+        return opener.open(_request(url), timeout=_TIMEOUT_SECONDS)
     except urllib.error.HTTPError as error:
         hint = not_found if error.code == 404 else f"\n{_remedy(source.kind)}"
         raise Alpha2HostInstallError(
