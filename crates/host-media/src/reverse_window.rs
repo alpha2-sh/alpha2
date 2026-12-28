@@ -62,18 +62,17 @@ impl<F> ReverseWindow<F> {
         self.frames.last_key_value().map(|(time, _)| *time)
     }
 
-    /// Removes and returns the latest frame keyed before `time`, dropping every key from it on.
-    pub fn take_before(&mut self, time: MediaTime, bytes: impl Fn(&F) -> u64) -> Option<Arc<F>> {
-        let (&key, _) = self.frames.range(..time).next_back()?;
-        let later = self.frames.split_off(&key);
-        let mut previous: Option<&Arc<F>> = self.frames.last_key_value().map(|(_, frame)| frame);
+    /// The latest frame keyed before `time`, dropping every key from `time` on.
+    pub fn last_before(&mut self, time: MediaTime, bytes: impl Fn(&F) -> u64) -> Option<&Arc<F>> {
+        let later = self.frames.split_off(&time);
+        let mut previous = self.frames.last_key_value().map(|(_, frame)| frame);
         for frame in later.values() {
             if !previous.is_some_and(|before| Arc::ptr_eq(before, frame)) {
                 self.bytes = self.bytes.saturating_sub(bytes(frame));
             }
             previous = Some(frame);
         }
-        later.into_values().next()
+        self.frames.last_key_value().map(|(_, frame)| frame)
     }
 
     /// Bytes of the distinct frames held.
@@ -125,20 +124,26 @@ mod tests {
     }
 
     #[test]
-    fn taking_before_a_time_answers_the_latest_earlier_frame_and_drops_the_rest() {
+    fn asking_before_a_time_drops_every_later_key_and_keeps_the_answer() {
         let mut window = ReverseWindow::new(100);
         for time in 0..4 {
             window.push(MediaTime(time * 10), Arc::new(5), size);
         }
-        assert_eq!(window.take_before(MediaTime(25), size).map(|f| *f), Some(5));
-        assert_eq!(window.last_time(), Some(MediaTime(10)));
-        assert_eq!(window.bytes(), 10);
-        assert!(window.take_before(MediaTime(0), size).is_none());
+        for asked in [25, 21] {
+            assert_eq!(
+                window.last_before(MediaTime(asked), size).map(|f| **f),
+                Some(5)
+            );
+            assert_eq!(window.last_time(), Some(MediaTime(20)));
+            assert_eq!(window.bytes(), 15);
+        }
+        assert!(window.last_before(MediaTime(0), size).is_none());
+        assert_eq!(window.bytes(), 0);
         let a = Arc::new(7);
         let mut shared = ReverseWindow::new(100);
         shared.push(MediaTime(0), Arc::clone(&a), size);
         shared.push(MediaTime(1), a, size);
-        assert!(shared.take_before(MediaTime(5), size).is_some());
+        assert!(shared.last_before(MediaTime(1), size).is_some());
         assert_eq!(shared.bytes(), 7);
     }
 }

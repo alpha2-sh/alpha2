@@ -73,7 +73,7 @@ val request = ExportRequest(
 )
 val progress = object : ExportProgress {
     override fun onProgress(event: ExportProgressEvent) {
-        Log.i("export", "${event.framesDone} of ${event.framesTotal}")
+        Log.i("export", "${event.framesDone} of ${event.framesTotal} frames, ${event.soundDone} of ${event.soundTotal} samples")
     }
 }
 val outcome = engine.export(request, progress).use { handle -> handle.outcome() }

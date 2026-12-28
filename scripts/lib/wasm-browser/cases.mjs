@@ -25,16 +25,23 @@ import {
   editorOpenAfterFailedRead,
   editorPausedPreviewFrames,
   editorDragTitleLookups,
+  editorElementSeekFrames,
   editorExportAudioOnly,
+  editorExportCancelWhileServerHangs,
   editorExportLoudnessTarget,
   editorExportPerf,
   editorExportUndecodableAudio,
+  editorEditWhilePlaying,
+  editorExpiredUrlMainRenderer,
+  editorFailedReads,
   editorImportJoinedVideo,
   editorHiddenTrackLength,
   editorGeneratorResource,
   editorImportReference,
   editorImportUndecodable,
   editorLiveAudioEdit,
+  editorPauseKeepsEdit,
+  editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
   editorScrubForwardSteps,
   editorScrubNearestFirst,
@@ -149,6 +156,7 @@ import {
   wasmMemoryBound,
 } from "./memory.mjs";
 import {
+  editorPreviewCapturesFinishedWork,
   playerCutToAnotherFile,
   previewEveryAnimationFrame,
   previewFullResolution,
@@ -167,6 +175,7 @@ import {
   presentationCacheResize,
   reverseWindowPixels,
   sdrChromaSiting,
+  transparentFramesKeepNoTrail,
   videoColorContract,
   videoDisplayAspect,
   videoStreamColor,
@@ -178,6 +187,11 @@ import { shiftedClipRead } from "./time-offset.mjs";
 import { slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
+import {
+  extractReadsAudio,
+  extractReadsBackward,
+  extractReadsGridded,
+} from "./source-reads.mjs";
 
 // \`check\` (function source) can require that the result shows the simulated branch ran.
 const underSimulation = (names, body, check) =>
@@ -192,6 +206,9 @@ export const cases = {
   "extract-unsendable-emit": extractUnsendableEmit,
   "extract-timeline": extractTimeline,
   "extract-timeline-quality": extractTimelineQuality,
+  "extract-reads-backward": extractReadsBackward,
+  "extract-reads-gridded": extractReadsGridded,
+  "extract-reads-audio": extractReadsAudio,
   "plugin-digest": pluginDigest,
   "plugin-conformance": pluginConformance,
   "plugin-process": pluginProcess,
@@ -220,8 +237,21 @@ export const cases = {
   "editor-open-after-failed-read": editorOpenAfterFailedRead,
   "editor-paused-preview-frames": editorPausedPreviewFrames,
   "editor-drag-title-lookups": editorDragTitleLookups,
+  "editor-export-cancel-while-server-hangs": editorExportCancelWhileServerHangs,
+  "editor-edit-while-playing": () => editorEditWhilePlaying(false),
+  "editor-edit-while-playing-worker": () => editorEditWhilePlaying(true),
+  "editor-expired-url-main-renderer": editorExpiredUrlMainRenderer,
+  "editor-failed-reads": editorFailedReads,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
+  "editor-element-seek-frames": editorElementSeekFrames,
+  "editor-preview-captures-finished-work": () =>
+    editorPreviewCapturesFinishedWork(),
+  "editor-pause-shows-playhead": () => editorPauseShowsPlayhead(true),
+  "editor-pause-shows-playhead-main-thread": () =>
+    editorPauseShowsPlayhead(false),
+  "editor-pause-keeps-edit": () => editorPauseKeepsEdit(true),
+  "editor-pause-keeps-edit-main-thread": () => editorPauseKeepsEdit(false),
   "webgpu-smoke": () => smoke(false),
   "webgl2-smoke": () => smoke(true),
   "webgl-context-loss": webglContextLoss,
@@ -240,6 +270,7 @@ export const cases = {
   "decoded-frame-color": decodedFrameColor,
   "video-stream-color": () => videoStreamColor(),
   "video-display-aspect": () => videoDisplayAspect(),
+  "transparent-frames-keep-no-trail": transparentFramesKeepNoTrail,
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
@@ -398,6 +429,18 @@ export const cases = {
       videoDisplayAspect(["display-aspect-ignored"]),
       `(result) => globalThis.squaredFrames > 0 ? { ...result, squaredFrames: globalThis.squaredFrames } : { ...result, ok: false, simulation: "no frame lost its display size" }`,
     ),
+  "safari-sim-preview-capture": () =>
+    underSimulation(
+      ["capture-before-gpu"],
+      editorPreviewCapturesFinishedWork(["capture-before-gpu"]),
+      `(result) => globalThis.finishedCaptures > 0 ? { ...result, finishedCaptures: globalThis.finishedCaptures } : { ...result, ok: false, simulation: "no capture went through the simulation" }`,
+    ),
+  "safari-sim-transparent-frames": () =>
+    underSimulation(
+      ["alpha-draws-over"],
+      transparentFramesKeepNoTrail(),
+      `(result) => globalThis.framesDrawnOver > 0 ? { ...result, framesDrawnOver: globalThis.framesDrawnOver } : { ...result, ok: false, simulation: "no frame was drawn source-over" }`,
+    ),
 };
 
 export const pageDrivers = {
@@ -428,6 +471,7 @@ export const caseLaunch = {
   "cpu-worker-host-1080p": { timeoutMs: 180_000 },
   "cpu-grid-1080p": { timeoutMs: 180_000 },
   "many-pictures": { timeoutMs: 180_000 },
+  "editor-split-decodes-on": { timeoutMs: 180_000 },
   "cpu-working-set": { timeoutMs: 180_000 },
   "cpu-working-set-editor": { timeoutMs: 180_000 },
   "editor-export-perf": { timeoutMs: 600_000 },
@@ -435,9 +479,17 @@ export const caseLaunch = {
 };
 
 // Need inputs the default run does not make.
+const LONG_GOP_4K = {
+  url: "/tests/corpus/h264-4k-long-gop.mp4",
+  frames: 300,
+};
+
 export const perfCases = {
   "editor-scrub-forward-steps": editorScrubForwardSteps,
   "editor-export-perf": editorExportPerf,
+  "editor-pause-shows-playhead-4k": () =>
+    editorPauseShowsPlayhead(true, LONG_GOP_4K),
+  "editor-pause-keeps-edit-4k": () => editorPauseKeepsEdit(true, LONG_GOP_4K),
   "export-perf": exportPerf,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
 };
@@ -508,6 +560,8 @@ export const fastTierExcluded = new Set([
   "safari-sim-decode-order",
   "safari-sim-stream-color",
   "safari-sim-display-aspect",
+  "safari-sim-preview-capture",
+  "safari-sim-transparent-frames",
 ]);
 
 export const fastTierShortAudioCases = new Set([

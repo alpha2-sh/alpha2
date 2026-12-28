@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use crate::bind_group::OffsetBindGroup;
 use crate::canary::{CANARY_BYTES, Canary};
 use crate::composite::PixelRect;
+use crate::prepared_frame::FramePack;
 use crate::renderer::PassEncoder;
 use crate::submission_planner::Piece;
 use crate::{
@@ -514,56 +515,24 @@ impl Renderer {
             self.readback_buffers
                 .acquire(self.gpu.device(), buffer_size, "alpha2 layout readback");
         let [luma, chroma] = LayoutPackPass::of_layout(layout);
-        let chroma_size = layout_chroma_size(target.size, layout);
         let mut luma_planes = self.layout_pack_planes(luma, target.size);
-        let chroma_planes = self.layout_pack_planes(chroma, chroma_size);
-        let uniform = uniforms.write(bytemuck::cast_slice(&crate::layout_pack::gpu_params(
-            encoding, layout,
-        )))?;
-        let cached = self.layout_pack_pipeline()?;
-        let bind_group = OffsetBindGroup {
-            group: self.bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("alpha2 layout pack bind group"),
-                layout: &cached.bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(target.view()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: uniforms.dynamic_binding(uniform.size()),
-                    },
-                ],
-            }),
-            offsets: [uniform.dynamic_offset()],
-        };
-        let key = crate::submission_pilot::PassKind::Pack.key(target.size.pixels());
-        for (pass, label, planes, size, work) in [
-            (
-                luma,
-                "alpha2 GPU layout luma pack pass",
-                &luma_planes,
-                target.size,
-                layout_luma_work(target.size),
-            ),
-            (
-                chroma,
-                "alpha2 GPU layout chroma pack pass",
-                &chroma_planes,
-                chroma_size,
-                layout_chroma_work(target.size, layout),
-            ),
-        ] {
-            let pipeline = self.layout_pack_program(cached, pass)?;
-            let views = planes
+        let chroma_planes =
+            self.layout_pack_planes(chroma, layout_chroma_size(target.size, layout));
+        let views = [&luma_planes, &chroma_planes].map(|planes| {
+            planes
                 .iter()
                 .map(TextureLease::view)
-                .collect::<arrayvec::ArrayVec<_, 2>>();
-            encoder.placed_pass(work, PixelRect::whole(size), key, |encoder, piece| {
-                encode_yuv_render_pass(encoder, label, pipeline, &bind_group, &views, piece);
-            });
-        }
+                .collect::<arrayvec::ArrayVec<_, 2>>()
+        });
+        self.encode_layout_pack(
+            target,
+            [&views[0], &views[1]],
+            encoding,
+            layout,
+            encoder,
+            uniforms,
+        )?;
+        drop(views);
         let alpha_plane = layout.alpha.then(|| luma_planes.pop()).flatten();
         let planes = luma_planes
             .into_iter()
@@ -596,6 +565,63 @@ impl Renderer {
             canary,
             planes,
         })
+    }
+
+    fn encode_layout_pack(
+        &self,
+        target: &RenderedTexture,
+        [luma_views, chroma_views]: [&[&wgpu::TextureView]; 2],
+        encoding: YuvEncoding,
+        layout: PixelLayout,
+        encoder: &mut impl PassEncoder,
+        uniforms: &mut UniformArenaLease,
+    ) -> Result<(), RenderError> {
+        let [luma, chroma] = LayoutPackPass::of_layout(layout);
+        let chroma_size = layout_chroma_size(target.size, layout);
+        let uniform = uniforms.write(bytemuck::cast_slice(&crate::layout_pack::gpu_params(
+            encoding, layout,
+        )))?;
+        let cached = self.layout_pack_pipeline()?;
+        let bind_group = OffsetBindGroup {
+            group: self.bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("alpha2 layout pack bind group"),
+                layout: &cached.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(target.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: uniforms.dynamic_binding(uniform.size()),
+                    },
+                ],
+            }),
+            offsets: [uniform.dynamic_offset()],
+        };
+        let key = crate::submission_pilot::PassKind::Pack.key(target.size.pixels());
+        for (pass, label, views, size, work) in [
+            (
+                luma,
+                "alpha2 GPU layout luma pack pass",
+                luma_views,
+                target.size,
+                layout_luma_work(target.size),
+            ),
+            (
+                chroma,
+                "alpha2 GPU layout chroma pack pass",
+                chroma_views,
+                chroma_size,
+                layout_chroma_work(target.size, layout),
+            ),
+        ] {
+            let pipeline = self.layout_pack_program(cached, pass)?;
+            encoder.placed_pass(work, PixelRect::whole(size), key, |encoder, piece| {
+                encode_yuv_render_pass(encoder, label, pipeline, &bind_group, views, piece);
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn complete_layout_readback(
@@ -769,9 +795,10 @@ impl Renderer {
 
     /// Packs one rendered frame into caller-owned NV12 plane textures.
     ///
-    /// Same conversion as [`Self::begin_yuv420p_readback`] without the readback. wgpu allows only
-    /// `TEXTURE_BINDING` on `TextureFormat::NV12`, so the native layer copies these `R8Unorm` and
-    /// `Rg8Unorm` targets into the encoder's image afterwards.
+    /// Same conversion as [`Self::begin_yuv420p_readback`] without the readback, or into P010
+    /// targets as [`Self::begin_layout_readback`]. wgpu allows only `TEXTURE_BINDING` on
+    /// `TextureFormat::NV12`, so the native layer copies these targets into the encoder's image
+    /// afterwards.
     ///
     /// # Errors
     /// [`RenderError::TextureReadback`] for an unaccepted target format or size,
@@ -789,7 +816,7 @@ impl Renderer {
         let encode = self.open_encode();
         let mut uniforms = self
             .uniform_buffers
-            .acquire(self.gpu.device(), YUV_PACK_UNIFORM_BYTES);
+            .acquire(self.gpu.device(), planes.uniform_bytes());
         self.encode_nv12_pack_into(target, planes, encoding, encoder, &mut uniforms)?;
         uniforms.flush(self.gpu.queue());
         Ok(EncodedNv12Pack {
@@ -810,6 +837,18 @@ impl Renderer {
         self.ensure_gpu_runs_work()?;
         self.validate_size(target.size)?;
         crate::color::check_packable(encoding)?;
+        if let FramePack::Layout(layout) = planes.pack() {
+            check_layout_target(target, layout)?;
+            planes.check(target.size)?;
+            return self.encode_layout_pack(
+                target,
+                [&[planes.luma], &[planes.chroma]],
+                encoding,
+                layout,
+                encoder,
+                uniforms,
+            );
+        }
         if !matches!(
             target.format,
             wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba16Float
@@ -1321,10 +1360,11 @@ impl Drop for EncodedNv12Pack {
     }
 }
 
-/// Default views of caller-owned NV12 plane textures for a readback-free pack.
+/// Default views of caller-owned NV12 or P010 plane textures for a readback-free pack.
 ///
-/// `luma` views an `R8Unorm` texture at the output size; `chroma` an `Rg8Unorm` texture at half
-/// size with U in red and V in green. Keep the views with their textures: a pack creates none.
+/// `luma` views a texture at the output size; `chroma` one at half size with U in red and V in
+/// green. NV12 planes are `R8Unorm` and `Rg8Unorm`, P010 planes `R16Uint` and `Rg16Uint`. Keep
+/// the views with their textures: a pack creates none.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
 pub struct Nv12PlaneTargets<'a> {
@@ -1335,6 +1375,27 @@ pub struct Nv12PlaneTargets<'a> {
 }
 
 impl Nv12PlaneTargets<'_> {
+    pub(crate) fn pack(self) -> FramePack {
+        const P010: PixelLayout = PixelLayout {
+            bit_depth: alpha2_media::BitDepth::Ten,
+            planes: alpha2_media::PlaneLayout::P010,
+            ..PixelLayout::YUV420P
+        };
+
+        if self.luma.texture().format() == wgpu::TextureFormat::R16Uint {
+            FramePack::Layout(P010)
+        } else {
+            FramePack::Nv12
+        }
+    }
+
+    fn uniform_bytes(self) -> u64 {
+        match self.pack() {
+            FramePack::Layout(_) => LAYOUT_PACK_UNIFORM_BYTES,
+            _ => YUV_PACK_UNIFORM_BYTES,
+        }
+    }
+
     pub(crate) fn check(self, size: RenderSize) -> Result<(), RenderError> {
         let attachment = |texture: &wgpu::Texture| {
             texture
@@ -1345,9 +1406,11 @@ impl Nv12PlaneTargets<'_> {
                 && texture.depth_or_array_layers() == 1
         };
         let (luma, chroma) = (self.luma.texture(), self.chroma.texture());
-        if luma.format() != wgpu::TextureFormat::R8Unorm
-            || chroma.format() != wgpu::TextureFormat::Rg8Unorm
-            || luma.width() != size.width
+        if !matches!(
+            (luma.format(), chroma.format()),
+            (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
+                | (wgpu::TextureFormat::R16Uint, wgpu::TextureFormat::Rg16Uint)
+        ) || luma.width() != size.width
             || luma.height() != size.height
             || chroma.width() != size.width / 2
             || chroma.height() != size.height / 2

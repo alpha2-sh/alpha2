@@ -535,7 +535,13 @@ export class AssetLibrary {
     if (thumbnailWidth !== null)
       asset.thumbnail = decodable
         ? await decodedOrElementThumbnail(asset, video, thumbnailWidth, signal)
-        : await videoThumbnail(video, read.width, read.height, thumbnailWidth);
+        : await videoThumbnail(
+            file.name,
+            video,
+            read.width,
+            read.height,
+            thumbnailWidth,
+          );
     this.#assets.set(asset.id, asset);
     return asset;
   }
@@ -966,6 +972,7 @@ function thumbnailFrom(
 }
 
 async function videoThumbnail(
+  name: string,
   video: HTMLVideoElement,
   width: number,
   height: number,
@@ -975,7 +982,9 @@ async function videoThumbnail(
   clone.muted = true;
   try {
     await loadedOrFailed(clone);
-    await seekVideoFrame(clone, Math.min(0.25 * (clone.duration || 1), 1));
+    await seekVideoFrame(clone, Math.min(0.25 * (clone.duration || 1), 1), {
+      source: name,
+    });
     return thumbnailFrom(clone, width, height, maxWidth);
   } catch {
     return null;
@@ -1004,7 +1013,7 @@ async function decodedOrElementThumbnail(
         { cause: error },
       );
     }
-    return videoThumbnail(video, asset.width, asset.height, maxWidth);
+    return videoThumbnail(asset.id, video, asset.width, asset.height, maxWidth);
   }
 }
 

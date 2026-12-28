@@ -347,7 +347,7 @@ pub trait GpuFrameRenderer: FrameRenderer<Image = RenderedTexture> {
         timings: Option<&mut FrameSubmitTimings>,
     ) -> Result<FrameYuv420pRender, RenderError>;
 
-    /// Renders one frame and packs it straight into caller-owned NV12 plane
+    /// Renders one frame and packs it straight into caller-owned NV12 or P010 plane
     /// textures, with no readback.
     ///
     /// [`GpuFrameRenderer::render_frame_yuv420p_timed`] ending in two textures for a hardware

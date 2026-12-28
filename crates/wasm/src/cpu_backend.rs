@@ -61,6 +61,8 @@ export function alpha2ImagePixels(image, width, height) {
     if (reader === null) throw new Error("the frame import could not create a 2D canvas");
     reader.globalCompositeOperation = "copy";
   }
+  // Safari draws a frame with alpha source-over in a "copy" context.
+  reader.clearRect(0, 0, width, height);
   reader.drawImage(image, 0, 0, width, height);
   return new Uint8Array(reader.getImageData(0, 0, width, height).data.buffer);
 }

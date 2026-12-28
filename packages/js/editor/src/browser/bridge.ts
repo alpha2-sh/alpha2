@@ -29,7 +29,11 @@ import type { PlaybackPolicy } from "alpha2";
 import { containerPolicy } from "alpha2/containers";
 import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
 import type { ApplyEditBinding } from "alpha2/apply-edit";
-import { engineTimelineAudio, runExtractor } from "alpha2/extract";
+import {
+  engineTimelineAudio,
+  runExtractor,
+  schemaProblem,
+} from "alpha2/extract";
 import type { TimelineAudio } from "alpha2/extract";
 import { raceAbort } from "alpha2/abort";
 import { loadPlugin } from "alpha2/plugins";
@@ -87,6 +91,7 @@ import {
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
 import type { SoundShape } from "./runtime/fingerprint.js";
+import { classifyDrawError, isGpuLoss } from "./runtime/draw-errors.js";
 import { engineLoader } from "./runtime/media-end.js";
 import {
   DEFAULT_RANGE_CACHE_BYTES,
@@ -321,7 +326,8 @@ interface PreviewEngine {
     options: {
       readonly generation: number;
       readonly context: PreviewRenderContext;
-      readonly onProvisional?: () => void;
+      readonly onProvisional?: () => void | Promise<void>;
+      readonly capture?: boolean;
     },
   ): Promise<{
     readonly rendered: boolean;
@@ -330,7 +336,10 @@ interface PreviewEngine {
   }>;
   supply(
     seconds: number,
-    options: { readonly context: PreviewRenderContext },
+    options: {
+      readonly context: PreviewRenderContext;
+      readonly signal?: AbortSignal;
+    },
   ): Promise<unknown>;
   beginExportFrame(): ExportRenderTicket;
   readRgbaAt(
@@ -1257,7 +1266,9 @@ export function createBrowserBridge(
     }
     return descriptor?.missing ? null : original;
   }
-  const library = { get: (id: string) => previewMedia(editor.draft, id) };
+  const library = {
+    get: (id: string) => loadedAssets.get(id) ?? previewMedia(editor.draft, id),
+  };
   const key = (id: string, revision: number): string =>
     JSON.stringify([id, revision]);
   /** Font families a text style draws with: imported fonts by their registered family. */
@@ -1715,15 +1726,21 @@ export function createBrowserBridge(
           ),
       );
       await sources?.release(unchanged);
+      const shownAssets = loadedAssets;
       loadedAssets = reads;
-      loadedSelection = selectionKey;
-      if (!sameList(loadedFonts, allFonts)) {
-        const refused = engine.setCaptionFonts(allFonts);
-        loadedFonts = allFonts;
-        // Reported only when the list changes.
-        reportRefusedFonts(refused, "preview");
+      try {
+        loadedSelection = selectionKey;
+        if (!sameList(loadedFonts, allFonts)) {
+          const refused = engine.setCaptionFonts(allFonts);
+          loadedFonts = allFonts;
+          // Reported only when the list changes.
+          reportRefusedFonts(refused, "preview");
+        }
+        engine.loadProject(compiled.project);
+      } catch (error) {
+        loadedAssets = shownAssets;
+        throw error;
       }
-      engine.loadProject(compiled.project);
       audioKey =
         live &&
         supplier &&
@@ -1835,6 +1852,7 @@ export function createBrowserBridge(
         );
       stopPreview();
       renderKey = null;
+      shownTick = null;
       workerSent = new Map();
       workerFonts = null;
       loadedAssets = new Map();
@@ -2041,7 +2059,7 @@ export function createBrowserBridge(
     try {
       project = await loaded();
     } catch (error) {
-      if (generation === playGeneration) pause();
+      if (generation === playGeneration) abandonPlayback();
       throw error;
     }
     playbackRequestedTick = null;
@@ -2079,23 +2097,19 @@ export function createBrowserBridge(
       setPreviewIssue(degradedShown.length > 0 ? DEGRADED_PREVIEW_ISSUE : null);
       return rendered;
     } catch (error) {
-      if (errorCodeOf(error) === "INCOMPLETE_COMPOSITION") {
+      const deviceLost = engine?.deviceLost === true;
+      const failed = classifyDrawError(error, { worker: false, deviceLost });
+      if (failed === "composition") {
         setPreviewIssue(errorMessageOf(error));
         return false;
       }
-      // A source the preview cannot draw fails every frame it is in; report it once with its own
-      // code and keep the frame up.
-      if (isSourceError(error)) {
+      if (failed === "source") {
         const issue = errorMessageOf(error);
         if (issue === previewIssue) return false;
         setPreviewIssue(issue);
         throw error;
       }
-      const code = errorCodeOf(error);
-      const lost =
-        code === "GPU_DEVICE_LOST" ||
-        code === "GPU_DEVICE_HUNG" ||
-        engine?.deviceLost === true;
+      const lost = failed === "gpu" && (deviceLost || isGpuLoss(error));
       if (recovered || !lost || !boundCanvas || disposed) throw error;
       // The worker's report travels with its error; the main renderer reads its own.
       const report =
@@ -2112,7 +2126,8 @@ export function createBrowserBridge(
     }
   }
   let seekInFlight: SeekInFlight | null = null;
-  let seekUnfinished = false;
+  let unfinished = false;
+  let shownTick: number | null = null;
   function supersedeSeek(): void {
     if (!seekInFlight?.showsNearest || seekInFlight.at === tick) return;
     const { stop } = seekInFlight;
@@ -2123,6 +2138,15 @@ export function createBrowserBridge(
     seekInFlight = null;
     engine?.invalidate();
     if (workerPreview) void workerPreview.cancel().catch(onError);
+  }
+  async function renderAsked<T>(render: () => Promise<T>): Promise<T> {
+    unfinished = true;
+    try {
+      return await render();
+    } catch (error) {
+      unfinished = false;
+      throw error;
+    }
   }
   function showBitmap(bitmap: ImageBitmap | undefined): void {
     if (!bitmap || !boundCanvas) return;
@@ -2136,14 +2160,14 @@ export function createBrowserBridge(
   ): Promise<T> {
     const seeking: SeekInFlight = { at, stop, showsNearest: false };
     seekInFlight = seeking;
-    seekUnfinished = true;
+    unfinished = true;
     try {
       return await render(() => {
         seeking.showsNearest = true;
         if (seekInFlight === seeking) supersedeSeek();
       });
     } catch (error) {
-      if (seekInFlight === seeking) seekUnfinished = false;
+      if (seekInFlight === seeking) unfinished = false;
       throw error;
     } finally {
       if (seekInFlight === seeking) seekInFlight = null;
@@ -2154,7 +2178,7 @@ export function createBrowserBridge(
     at: number,
     sought: boolean,
   ): ReturnType<WorkerPreview["seek"]> {
-    if (!sought) return preview.seek(at);
+    if (!sought) return renderAsked(() => preview.seek(at));
     const stop = (): void => void preview.cancel().catch(onError);
     return renderSought(at, stop, (nearestShown) =>
       preview.seek(at, {
@@ -2180,38 +2204,34 @@ export function createBrowserBridge(
         if (result.engineDiagnostics)
           workerDiagnostics = result.engineDiagnostics;
         if (result.rendered) {
-          seekUnfinished = false;
+          unfinished = false;
+          shownTick = at;
           degradedShown = result.degradedSources ?? [];
         }
         // Unchanged frames come without a bitmap; the canvas still shows them.
         showBitmap(result.bitmap);
         return result.rendered;
       } catch (error) {
-        // Give up the worker only for its own faults; source errors would hit the main renderer
-        // too. GPU loss goes to the recovery ladder, and a worker that loses it again on the
-        // recovered frame is let go.
-        if (!isWorkerFault(error) || (isGpuLoss(error) && !recovered))
-          throw error;
+        const failed = classifyDrawError(error, { worker: true });
+        const givenUp =
+          failed === "worker" ||
+          failed === "engine" ||
+          (recovered && isGpuLoss(error));
+        if (!givenUp) throw error;
         // The main renderer has the same project loaded and draws this frame instead.
         await abandonWorker(error);
       }
     }
     if (!engine) return false;
     const renderer = engine;
-    let exact = false;
-    let nearestCopied: Promise<void> | undefined;
-    const copyNearest = (): void => {
-      if (!copySurface) return;
-      nearestCopied = createImageBitmap(renderer.canvas)
-        .then((bitmap) => (exact ? bitmap.close() : showBitmap(bitmap)))
-        .catch(onError);
-    };
+    const capture = copySurface;
     const draw = (
-      onProvisional?: () => void,
+      onProvisional?: () => Promise<void>,
     ): ReturnType<PreviewEngine["render"]> =>
       renderer.render(at / 120000, {
         generation: renderer.generation,
         context: context(project, library),
+        capture,
         ...(onProvisional ? { onProvisional } : {}),
       });
     const {
@@ -2223,21 +2243,21 @@ export function createBrowserBridge(
           at,
           () => renderer.invalidate(),
           (nearestShown) =>
-            draw(() => {
-              copyNearest();
+            draw(async () => {
+              if (capture) showBitmap(await createImageBitmap(renderer.canvas));
               nearestShown();
             }),
         )
-      : draw());
-    exact = rendered;
+      : renderAsked(draw));
     if (rendered) {
-      seekUnfinished = false;
+      unfinished = false;
+      shownTick = at;
       degradedShown = degradedSources;
-    } else await nearestCopied;
+    }
     // Unchanged frames were not presented. Copy the frame instead of transferring the canvas:
     // Chrome on macOS crashes the page when an engine WebGL2 canvas gives up its buffer with
     // `transferToImageBitmap`.
-    if (rendered && !unchanged && copySurface && boundCanvas)
+    if (rendered && !unchanged && capture && boundCanvas)
       showBitmap(await createImageBitmap(engine.canvas));
     return rendered;
   }
@@ -2255,36 +2275,6 @@ export function createBrowserBridge(
     void workerPreview
       ?.setTracing({ passTiming, traceUploads })
       .catch(() => {});
-  }
-  /**
-   * Whether a preview worker draw `error` is the worker's fault: fatal (wasm trap, lost or hung
-   * GPU), a codec its decoder refused (falls back to the main thread's media elements), or uncoded.
-   * A source's own coded error is not.
-   */
-  function isWorkerFault(error: unknown): boolean {
-    const code = errorCodeOf(error);
-    return (
-      errorFatalOf(error) === true ||
-      typeof code !== "string" ||
-      code === "worker_error" ||
-      code === "unsupported_codec" ||
-      code === "GPU_DEVICE_LOST" ||
-      code === "GPU_DEVICE_HUNG"
-    );
-  }
-  /** Whether `error` says the GPU was lost or hung on its work. */
-  function isGpuLoss(error: unknown): boolean {
-    const code = errorCodeOf(error);
-    return code === "GPU_DEVICE_LOST" || code === "GPU_DEVICE_HUNG";
-  }
-  /** Whether `error` is a source's coded error, which a redraw would hit again. */
-  function isSourceError(error: unknown): boolean {
-    const code = errorCodeOf(error);
-    return (
-      !isWorkerFault(error) &&
-      code !== "INCOMPLETE_COMPOSITION" &&
-      !String(code).startsWith("GPU_")
-    );
   }
   /**
    * Gives up the preview worker after `error` (failed start, load or draw). Until the next binding
@@ -2346,15 +2336,20 @@ export function createBrowserBridge(
     });
   }
   function pause(): void {
+    const behind = playing && shownTick !== tick;
     haltPlayback();
     if (seekInFlight?.at === tick) return;
     stopRendering();
-    if (seekUnfinished) refreshPreview();
+    if (unfinished || behind) refreshPreview();
+  }
+  function abandonPlayback(): void {
+    haltPlayback();
+    stopRendering();
   }
   function stopPreview(): void {
     haltPlayback();
     stopRendering();
-    seekUnfinished = false;
+    unfinished = false;
   }
   function haltPlayback(): void {
     playing = false;
@@ -2532,7 +2527,7 @@ export function createBrowserBridge(
             if (playbackRequestedTick === at) presented = true;
           })
           .catch((error: unknown) => {
-            pause();
+            abandonPlayback();
             onError(error);
           })
           .finally(() => {
@@ -2662,6 +2657,7 @@ export function createBrowserBridge(
         return false;
       }
       renderKey = null;
+      shownTick = null;
       workerSent = new Map();
       workerFonts = null;
       loadedAssets = new Map();
@@ -2980,6 +2976,7 @@ export function createBrowserBridge(
           recoveryPending = false;
           pendingStep = null;
           renderKey = null;
+          shownTick = null;
           workerSent = new Map();
           workerFonts = null;
           loadedAssets = new Map();
@@ -3953,7 +3950,10 @@ export function createBrowserBridge(
                     ...estimate,
                   }),
                 supplyFrame: (seconds) =>
-                  renderer.supply(seconds, { context: context(project, lib) }),
+                  renderer.supply(seconds, {
+                    context: context(project, lib),
+                    signal,
+                  }),
                 renderFrame: () => renderer.beginExportFrame(),
                 sourceTransfer: () => renderer.sourceTransfer,
                 videoEncoder: attempt.videoEncoder,
@@ -4311,7 +4311,7 @@ export function createBrowserBridge(
       for (const font of [
         ...Object.values(editor.document.assets)
           .filter((a) => a.kind === "font")
-          .map((a) => library.get(a.id))
+          .map((a) => previewMedia(editor.draft, a.id))
           .filter((item): item is BridgeRuntime & { bytes: Uint8Array } =>
             Boolean(item?.bytes),
           ),
@@ -4438,6 +4438,15 @@ export function createBrowserBridge(
                       signal: aborted,
                     },
                   );
+          const params = run.params ?? {};
+          if (
+            loaded &&
+            schemaProblem(loaded.descriptor.params_schema, params) === undefined
+          )
+            await loaded.prefetch(params, {
+              ...(onProgress ? { onProgress } : {}),
+              signal: aborted,
+            });
           const factory = runtimeAssets.extractWorkerFactory;
           const inWorker =
             loaded && typeof factory === "function"
@@ -4947,7 +4956,7 @@ export function createBrowserBridge(
     getAsset: (id) =>
       (preferredPreviewMedia === "proxies" &&
         sourceView(editor.draft, id, originalOf(editor.draft, id))) ||
-      library.get(id),
+      previewMedia(editor.draft, id),
   };
 }
 
@@ -4994,12 +5003,6 @@ function errorNameOf(error: unknown): string | undefined {
     return undefined;
   const name = (error as { name?: unknown }).name;
   return typeof name === "string" ? name : undefined;
-}
-
-function errorFatalOf(error: unknown): boolean {
-  if (typeof error !== "object" || error === null || !("fatal" in error))
-    return false;
-  return (error as { fatal?: unknown }).fatal === true;
 }
 
 function lossReportOf(error: unknown): GpuLossReport | undefined {

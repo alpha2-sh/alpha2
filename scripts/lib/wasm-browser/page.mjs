@@ -149,6 +149,7 @@ export const IMPORTS = {
   "alpha2/worker-error": "/packages/js/alpha2/dist/worker-error.js",
   "alpha2/abort": "/packages/js/alpha2/dist/abort.js",
   "alpha2/active-clock": "/packages/js/alpha2/dist/active-clock.js",
+  "alpha2/media": "/packages/js/alpha2/dist/media.js",
   "alpha2/wasm": "/packages/js/alpha2/wasm/alpha2_wasm.js",
   alpha2: "/packages/js/alpha2/dist/index.js",
   "alpha2/audio-timeline": "/packages/js/alpha2/dist/audio-timeline.js",

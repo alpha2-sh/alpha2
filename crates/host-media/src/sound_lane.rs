@@ -18,6 +18,8 @@ use crate::video_stream::Submit;
 
 const CANCEL_LOOK: Duration = Duration::from_millis(100);
 
+const HELD_SOUND: usize = 16 << 20;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SoundEnd {
     Finished,
@@ -184,7 +186,7 @@ impl SoundLane {
             published: false,
             finishing: false,
             queue,
-            most_waiting: usize::MAX,
+            most_waiting: HELD_SOUND,
             stall_limit: DRAIN_STALL,
         }
     }

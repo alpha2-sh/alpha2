@@ -12,6 +12,7 @@ use alpha2_shaders::YUV_REPACK_WGSL;
 
 use crate::graph_submit::{FrameSubmitTimings, begin_source_work, stage_source_submissions};
 use crate::pipeline::CachedYuvRepackPipeline;
+use crate::prepared_frame::FramePack;
 use crate::yuv::{
     ExternalTextureLease, GpuVideoPlanes, PendingSourceWork, SourceWork, YuvFrame, upload_plane,
     validate_plane,
@@ -94,6 +95,9 @@ impl Renderer {
             return Err(RenderError::InvalidImageData);
         }
         targets.check(output)?;
+        if targets.pack() != FramePack::Nv12 {
+            return Err(RenderError::InvalidPlaneTarget);
+        }
         self.check_submitted_work()?;
         let passes = self.repack_passes(source, visible, targets)?;
         self.submit_repack(&passes, started, timings)

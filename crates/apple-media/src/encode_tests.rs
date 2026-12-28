@@ -723,7 +723,7 @@ fn a_dropped_lent_buffer_gives_back_its_place_in_flight() {
 }
 
 #[test]
-fn only_eight_bit_video_range_encoders_lend() {
+fn video_range_encoders_lend() {
     let full = VideoEncodeConfig {
         color: ColorMetadata {
             range: alpha2_media::ColorRange::Full,
@@ -743,7 +743,7 @@ fn only_eight_bit_video_range_encoders_lend() {
     for (name, config, lends) in [
         ("8-bit video range", h264_config(WIDTH, HEIGHT, false), true),
         ("full range", full, false),
-        ("P010", ten_bit, false),
+        ("P010", ten_bit, true),
     ] {
         let mut encoder = VideoToolboxEncoder::open(&config).expect(name);
         assert_eq!(encoder.lender().is_some(), lends, "{name}");

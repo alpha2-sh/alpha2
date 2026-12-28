@@ -710,7 +710,8 @@ export interface BrowserBridge {
   subscribeAudioLevels(listener: (levels: AudioLevels) => void): () => void;
   /**
    * Why the viewer holds its last frame, or `null` when it is current (a composition at the
-   * playhead cannot draw its output yet). Also set while an HDR source shows through the browser's
+   * playhead cannot draw its output yet, or its media could not be read, `unreadable_media`; the
+   * next draw reads again). Also set while an HDR source shows through the browser's
    * own tone mapping (see `BrowserBridgeOptions.hdrWithoutPlanes`), which cannot export here.
    */
   readonly previewIssue: string | null;

@@ -133,7 +133,7 @@ impl SharedMetalContext {
     ///
     /// # Errors
     /// Returns an error for a frame that is not a `VideoToolbox` hardware frame, or whose buffer
-    /// is not `IOSurface`-backed 8-bit video-range NV12 that `Metal` can alias.
+    /// is not `IOSurface`-backed video-range NV12 or P010 that `Metal` can alias.
     pub fn encoder_planes(
         &self,
         frame: &rsmpeg::avutil::AVFrame,

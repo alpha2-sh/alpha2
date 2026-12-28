@@ -113,10 +113,13 @@ const drawFile = async (file, color, [width, height], renderer = /** @type {any}
 export const EDITOR_HOST = `
 const { createEditor } = await import("/packages/js/editor/dist/index.js");
 const { createBrowserBridge } = await import("/packages/js/editor/dist/browser/index.js");
-const openEditor = async (blob, name, { size: [width, height], frames, simulated, clip = {} }) => {
+/** @param {any} options */
+const openEditor = async (blob, name, options) => {
+  const { size: [width, height], frames, rate = { num: FPS, den: 1 }, simulated, renderer = "auto", clip = {} } = options;
+  const step = (T * rate.den) / rate.num;
   const errors = [];
   const editor = createEditor();
-  const bridge = createBrowserBridge({ editor, audio: false, previewScale: 1, onError: (error) => errors.push(described(error)),
+  const bridge = createBrowserBridge({ editor, audio: false, previewScale: 1, renderer, onError: (error) => errors.push(described(error)),
     runtimeAssets: { wasmUrl: "/packages/js/alpha2/wasm/alpha2_wasm_bg.wasm",
       ...(simulated === undefined ? {} : { workerFactory: () => simulatedWorker(simulated) }) } });
   const type = { webm: "video/webm", mov: "video/quicktime", mp4: "video/mp4" }[name.split(".").pop()];
@@ -125,15 +128,15 @@ const openEditor = async (blob, name, { size: [width, height], frames, simulated
   const close = async () => { await bridge.dispose(); canvas.remove(); };
   try {
     const { assetIds: [id] } = await bridge.importFiles([new File([blob], name, { type })]);
-    const span = { start: 0, end: frames * STEP };
+    const span = { start: 0, end: frames * step };
     const placed = editor.dispatch({ type: "transaction", commands: [
-      { type: "project.update", patch: { settings: { ...editor.document.project.settings, width, height, frame_rate: { num: FPS, den: 1 } } } },
+      { type: "project.update", patch: { settings: { ...editor.document.project.settings, width, height, frame_rate: rate } } },
       { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: [
         { id: "c", source_id: id, timeline_range: span, source_range: span, ...clip }] } },
     ] });
     if (placed.ok === false) throw placed.error;
     await bridge.bindPreview(canvas);
-    return { bridge, editor, canvas, errors, close, seek: (frame) => bridge.seek(frame * STEP) };
+    return { bridge, editor, canvas, errors, close, seek: (frame) => bridge.seek(frame * step) };
   } catch (error) {
     await close().catch(() => {});
     throw error;
@@ -164,5 +167,13 @@ const extractFrame = async (file, color, [width, height]) => {
   if (seen.width !== width || seen.height !== height)
     throw new Error("the extracted frame is " + seen.width + "x" + seen.height);
   return (x, y) => Array.from(seen.data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3));
+};
+`;
+
+export const FRAME_COUNT = `
+const numberShown = (picture) => {
+  const at = pixelsOf(picture, 160, 96);
+  const blocks = [0, 1, 2, 3, 4].map((block) => at(block * 32 + 16, 48)[1]);
+  return blocks.reduce((sum, value, bit) => sum + (value > 128 ? 1 << bit : 0), 0);
 };
 `;
