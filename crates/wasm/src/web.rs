@@ -382,6 +382,76 @@ impl WebCanvas {
             Self::Html(canvas) => canvas.clone().into(),
         }
     }
+
+    fn throwaway(&self) -> Result<Self, String> {
+        let refused = |error: JsValue| format!("no canvas to try WebGL2 on: {error:?}");
+        match self {
+            Self::Offscreen(_) => web_sys::OffscreenCanvas::new(1, 1)
+                .map(Self::Offscreen)
+                .map_err(refused),
+            Self::Html(canvas) => canvas
+                .clone_node()
+                .map(|node| {
+                    let canvas: web_sys::HtmlCanvasElement = node.unchecked_into();
+                    canvas.set_width(1);
+                    canvas.set_height(1);
+                    Self::Html(canvas)
+                })
+                .map_err(refused),
+        }
+    }
+}
+
+thread_local! {
+    static WEBGL2_TEXTURE_LIMIT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+async fn webgl2_texture_limit(canvas: &WebCanvas) -> Result<u32, String> {
+    if let Some(known) = WEBGL2_TEXTURE_LIMIT.get() {
+        return Ok(known);
+    }
+    let throwaway = canvas.throwaway()?;
+    let instance = alpha2_gpu::new_instance(wgpu::Backends::GL);
+    let surface = instance
+        .create_surface(throwaway.target())
+        .map_err(|error| format!("the browser gives no WebGL2 context: {error}"))?;
+    let target = throwaway.event_target();
+    if webgl_context_lost(target.as_ref()) {
+        return Err("the browser gives only a lost WebGL2 context".to_owned());
+    }
+    let opened = GpuContext::request_compatible(&instance, Some(&surface)).await;
+    lose_webgl_context(target.as_ref());
+    let gpu = opened.map_err(|error| error.to_string())?;
+    let limit = largest_texture(&gpu);
+    WEBGL2_TEXTURE_LIMIT.set(Some(limit));
+    Ok(limit)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "read before the renderer that caches the limits exists"
+)]
+fn largest_texture(gpu: &GpuContext) -> u32 {
+    gpu.device().limits().max_texture_dimension_2d
+}
+
+fn lose_webgl_context(canvas: &JsValue) {
+    use wasm_bindgen::JsCast;
+    let call = |target: &JsValue, name: &str, arguments: &web_sys::js_sys::Array| {
+        web_sys::js_sys::Reflect::get(target, &JsValue::from_str(name))
+            .ok()?
+            .dyn_into::<web_sys::js_sys::Function>()
+            .ok()?
+            .apply(target, arguments)
+            .ok()
+            .filter(JsValue::is_object)
+    };
+    let named = |name: &str| web_sys::js_sys::Array::of1(&JsValue::from_str(name));
+    if let Some(context) = call(canvas, "getContext", &named("webgl2"))
+        && let Some(extension) = call(&context, "getExtension", &named("WEBGL_lose_context"))
+    {
+        call(&extension, "loseContext", &web_sys::js_sys::Array::new());
+    }
 }
 
 /// Whether a canvas renderer may draw on a software adapter.
@@ -716,7 +786,8 @@ impl WebEffectRegistry {
     /// - `GPU_INIT_FAILED`: no device opened or only a refused software adapter was offered; after
     ///   a failed WebGPU device, any WebGL2 failure, naming both.
     /// - `GPU_DEVICE_LOST`: WebGL context was lost and not restored.
-    /// - `INVALID_INPUT`: canvas cannot take a GPU surface or options are invalid.
+    /// - `INVALID_INPUT`: canvas cannot take a GPU surface or options are invalid, or the canvas is
+    ///   larger than the GPU's largest texture; it is then still free for another context.
     #[wasm_bindgen(js_name = createForCanvas)]
     pub async fn create_for_canvas(
         canvas: web_sys::OffscreenCanvas,
@@ -768,6 +839,13 @@ impl WebEffectRegistry {
                         refused = Some(adapter_info.name(&gpu.capabilities().adapter_name));
                         gpu.device().destroy();
                     } else {
+                        let limit = largest_texture(&gpu);
+                        if let Err(error) =
+                            validate_texture_extent(limit, width.max(1), height.max(1))
+                        {
+                            gpu.device().destroy();
+                            return Err(error);
+                        }
                         let surface =
                             instance.create_surface(canvas.target()).map_err(|error| {
                                 invalid_input(format!("the canvas takes no GPU surface: {error}"))
@@ -803,8 +881,10 @@ impl WebEffectRegistry {
                 ),
             ));
         }
-        // WebGL2 needs the surface during adapter selection; a `getContext("webgl2")` that fails
-        // binds nothing.
+        let limit = webgl2_texture_limit(&canvas)
+            .await
+            .map_err(|reason| refusal(Code::GpuInitFailed, reason))?;
+        validate_texture_extent(limit, width.max(1), height.max(1))?;
         let instance = alpha2_gpu::new_instance(wgpu::Backends::GL);
         let surface = instance.create_surface(canvas.target()).map_err(|error| {
             refusal(
@@ -857,9 +937,7 @@ impl WebEffectRegistry {
                     "the GPU device cannot present to this canvas",
                 )
             })?;
-        // The renderer that caches the limits does not exist yet.
-        #[allow(clippy::disallowed_methods)]
-        let maximum = gpu.device().limits().max_texture_dimension_2d;
+        let maximum = largest_texture(&gpu);
         validate_texture_extent(maximum, width.max(1), height.max(1))?;
         surface.configure(gpu.device(), &config);
         let device = gpu.device().clone();

@@ -1719,6 +1719,102 @@ report({ ok: Object.values(seen).every(({ walksPerRefresh, assets, errors }) => 
 `;
 }
 
+export function rendererOversizedProject({ webgpu, webgl2Opens }) {
+  return `
+const LIMIT = 8192;
+const [WIDTH, HEIGHT] = [11520, 1080];
+const { MAX_TEXTURE_SIZE, MAX_VERTEX_ATTRIBS } = WebGL2RenderingContext;
+const UNMASKED_RENDERER = 0x9246;
+const getParameter = WebGL2RenderingContext.prototype.getParameter;
+WebGL2RenderingContext.prototype.getParameter = function (name) {
+  if (name === MAX_TEXTURE_SIZE) return LIMIT;
+  if (name === MAX_VERTEX_ATTRIBS && !${webgl2Opens}) return 8;
+  if (name === UNMASKED_RENDERER) return "ANGLE (ARM, Mali-G57, OpenGL ES 3.2)";
+  return getParameter.call(this, name);
+};
+if (${webgpu}) {
+  if (!(await navigator.gpu?.requestAdapter())) skip("webgpu", "no WebGPU adapter");
+  Object.defineProperty(GPUSupportedLimits.prototype, "maxTextureDimension2D", { get: () => LIMIT });
+  Object.defineProperty(GPUAdapter.prototype, "info", { get: () => ({
+    vendor: "arm", architecture: "valhall", device: "", description: "", isFallbackAdapter: false }) });
+} else {
+  if (!new OffscreenCanvas(1, 1).getContext("webgl2")) skip("webgl2", "no WebGL2 context");
+  Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
+}
+${prelude}
+const { WebEffectRegistry, default: init } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const { createRenderer } = await import("/packages/js/alpha2/dist/renderer-choice.js");
+const failureOf = (/** @type {any} */ error) => ({ code: error?.code ?? null, message: String(error?.message ?? error) });
+const made = async (/** @type {any} */ surface, /** @type {any} */ mode) => {
+  try {
+    const { wasm, choice } = await createRenderer(/** @type {any} */ (WebEffectRegistry), surface, mode);
+    /** @type {any} */ (wasm).free();
+    return choice;
+  } catch (error) {
+    return failureOf(error);
+  }
+};
+const htmlCanvas = (/** @type {number} */ width, /** @type {number} */ height) =>
+  Object.assign(document.createElement("canvas"), { width, height });
+/** @type {Record<string, any>} */
+const choices = {
+  large: await made(new OffscreenCanvas(WIDTH, HEIGHT), "auto"),
+  largeOnPage: await made(htmlCanvas(WIDTH, HEIGHT), "auto"),
+  largeOnGpu: await made(new OffscreenCanvas(WIDTH, HEIGHT), "gpu"),
+  largeOnCpu: await made(new OffscreenCanvas(WIDTH, HEIGHT), "cpu"),
+  small: await made(new OffscreenCanvas(1920, 1080), "auto"),
+  smallOnPage: await made(htmlCanvas(1920, 1080), "auto"),
+};
+const span = { start: 0, end: 8000 };
+/** @type {string[]} */
+const reported = [];
+const editor = createEditor({ document: createDocument({
+  schema_version: 1, id: "wide", name: "Wide",
+  settings: { width: WIDTH, height: HEIGHT, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "red", kind: "generated", generator: { type: "fill",
+    paint: { type: "solid", color: { red: 1, green: 0, blue: 0, alpha: 1 } } } }],
+  timeline: { tracks: [{ id: "t", name: "T", kind: "video", clips: [
+    { id: "c", source_id: "red", timeline_range: span, source_range: span }] }] },
+}) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false, renderer: "auto",
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message) });
+/** @type {any} */
+let preview;
+/** @type {any} */
+let exported;
+try {
+  const canvas = document.createElement("canvas");
+  await bridge.bindPreview(canvas);
+  const drawn = await bridge.seek(4000);
+  const copy = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(1, 1).getContext("2d"));
+  copy.drawImage(canvas, canvas.width >> 1, canvas.height >> 1, 1, 1, 0, 0, 1, 1);
+  preview = { drawn, size: [canvas.width, canvas.height], pixel: [...copy.getImageData(0, 0, 1, 1).data],
+    renderer: bridge.capabilities.renderer?.renderer ?? null };
+} catch (error) {
+  preview = failureOf(error);
+}
+try {
+  await bridge.conform("export_original");
+  const artifact = await bridge.startExport({ container: "webm", videoCodec: "vp9", videoQuality: "very-low", output: { kind: "memory" } }).result;
+  exported = { frames: artifact.report.frames, renderer: /** @type {any} */ (artifact.report.renderer)?.renderer ?? null };
+} catch (error) {
+  exported = failureOf(error);
+}
+await bridge.dispose();
+editor.dispose();
+const small = ${webgl2Opens} ? "gpu" : "cpu";
+report({
+  ok: choices.large.renderer === "cpu" && choices.largeOnPage.renderer === "cpu" && choices.largeOnCpu.renderer === "cpu"
+    && choices.largeOnGpu.code === (${webgl2Opens} ? "INVALID_INPUT" : "GPU_INIT_FAILED")
+    && choices.small.renderer === small && choices.smallOnPage.renderer === small
+    && preview.drawn === true && preview.renderer === "cpu" && String(preview.pixel) === "255,0,0,255"
+    && exported.frames === 2 && exported.renderer === "cpu",
+  choices, preview, exported, reported,
+});
+`;
+}
+
 export function editorTitlePictureSize() {
   return `${prelude}${workerPreview}
 const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");

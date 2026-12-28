@@ -43,6 +43,7 @@ import {
   editorPauseKeepsEdit,
   editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
+  rendererOversizedProject,
   editorTitlePictureSize,
   editorTitleThumbnailPerStep,
   editorRemovesShownProxy,
@@ -250,6 +251,12 @@ export const cases = {
   "editor-title-picture-size": editorTitlePictureSize,
   "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
   "native-raster-placement": nativeRasterPlacement,
+  "renderer-oversized-project": () =>
+    rendererOversizedProject({ webgpu: true, webgl2Opens: true }),
+  "renderer-oversized-project-webgl2": () =>
+    rendererOversizedProject({ webgpu: false, webgl2Opens: true }),
+  "renderer-refused-webgl2": () =>
+    rendererOversizedProject({ webgpu: false, webgl2Opens: false }),
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
