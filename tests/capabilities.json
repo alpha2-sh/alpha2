@@ -237,7 +237,7 @@
   },
   "stream-planes": {
     "description": "A WebCodecs decoder that hands out the stream's own planes.",
-    "probe": "a limited-range H.264 stream does not decode to planes labelled full range"
+    "probe": "a limited-range H.264 stream decodes to planes that are not labelled full range"
   },
   "ahb-import": {
     "description": "Android hardware decoder buffers imported into the renderer's Vulkan device.",

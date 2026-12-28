@@ -1256,6 +1256,66 @@ test("a source whose color the project declares reaches the engine planar with t
   assert.ok(frame.closed, "the copied frame is closed");
 });
 
+test("a frame without planes is shown as the browser converts it when the project declares only what its track states", async () => {
+  const streamColor = {
+    primaries: "bt709",
+    transfer: "bt709",
+    matrix: "bt709",
+    fullRange: false,
+  };
+  const presented = [];
+  const decodes = [];
+  const engine = {
+    deviceLost: false,
+    supportsExternalVideoFrame: true,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
+    frameNeeds: () =>
+      JSON.stringify([
+        { clipId: "a", sourceId: "declared", mediaTimeTicks: "0" },
+      ]),
+    uploadPresentedVideoFrame(sourceId) {
+      presented.push(sourceId);
+      return { generation: 1n, retainedBytes: 32 };
+    },
+    uploadYuvFrame() {
+      throw new Error("the frame has no planes");
+    },
+    hdrSource: () => false,
+    sourceColorMetadata: () =>
+      JSON.stringify({
+        dynamic_range: "sdr",
+        matrix: "bt709",
+        primaries: "bt709",
+        range: "limited",
+        transfer: "bt709",
+      }),
+    aliasVideoFrame: () => false,
+  };
+  await new FrameSupply(engine).supply(0n, {
+    width: 4,
+    height: 2,
+    liveSourceIds: new Set(["declared"]),
+    getLayer: () => ({ id: "declared", kind: "video" }),
+    pixelsFor: async (_layer, _seconds, { decode }) => {
+      decodes.push(decode);
+      const frame = fakeHdrFrame({ transfer: "bt709", timestamp: 0 });
+      frame.format = "BGRX";
+      frame.colorSpace = {
+        primaries: "bt709",
+        transfer: "iec61966-2-1",
+        matrix: "rgb",
+        fullRange: true,
+      };
+      return { kind: "video-frame", frame, streamColor };
+    },
+    isCurrent: () => true,
+  });
+  assert.deepEqual(presented, ["declared"]);
+  assert.deepEqual(decodes, [undefined]);
+});
+
 test("a declared HDR source that decodes to RGBA is refused", async () => {
   const engine = {
     deviceLost: false,

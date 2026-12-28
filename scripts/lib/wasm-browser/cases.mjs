@@ -2,6 +2,7 @@
 
 import {
   extractDigest,
+  extractSourceLuma,
   extractDigestSoftwareFails,
   extractDigestSoftwareUnlisted,
   extractInvalidEmit,
@@ -211,6 +212,7 @@ if (!inSafari) await simulate(${JSON.stringify(names)}${check ? `, ${check}` : "
 
 export const cases = {
   "extract-digest": extractDigest,
+  "extract-source-luma": extractSourceLuma,
   "extract-digest-software-fails": extractDigestSoftwareFails,
   "extract-digest-software-unlisted": extractDigestSoftwareUnlisted,
   "extract-invalid-emit": extractInvalidEmit,

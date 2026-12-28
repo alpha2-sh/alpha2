@@ -197,13 +197,42 @@ export function resolveFrameColor(
 }
 
 /**
+ * Whether only the engine converts a frame of this resolved `color` right, so that it needs the
+ * frame's planes: it is HDR, or the project declares a color that its track does not state itself
+ * and the browser would ignore.
+ */
+export function needsPlanes(
+  color: ColorMetadata,
+  stream: VideoColorSpaceInit | null | undefined,
+  declared: ColorMetadata | null,
+): boolean {
+  if (color.dynamic_range === "hdr") return true;
+  if (declared === null) return false;
+  if (
+    stream?.transfer == null ||
+    stream.primaries == null ||
+    stream.matrix == null ||
+    stream.fullRange == null
+  )
+    return true;
+  const stated = colorMetadataFromVideoColorSpace(stream);
+  return (
+    declared.dynamic_range !== stated.dynamic_range ||
+    declared.transfer !== stated.transfer ||
+    declared.primaries !== stated.primaries ||
+    declared.matrix !== stated.matrix ||
+    declared.range !== stated.range
+  );
+}
+
+/**
  * How a host converts decoded SDR `VideoFrame`s.
  *
  * `"engine"` (default) copies planar frames with `copyTo` and converts them in the engine's shader,
  * matching a native export; opaque hardware frames still go through the browser. `"browser"`
  * imports SDR frames as textures, saving the copy (roughly 1 ms per 1080p frame, 4 to 5 ms per 4K
  * frame on a desktop GPU) but ignoring chroma siting, so chroma edges differ from a native export.
- * HDR frames and sources with project-declared color always use the engine.
+ * Frames that {@link needsPlanes} always use the engine.
  */
 export type VideoConversion = "engine" | "browser";
 
@@ -273,7 +302,7 @@ export class DecodeUnavailableError extends Error {
 
 /**
  * The browser decodes the track only to opaque or RGB frames and has no planar software decoder,
- * but the source needs planes (HDR or project-declared color).
+ * but the source needs planes ({@link needsPlanes}).
  */
 export class PlanarDecodeUnavailableError extends Error {
   readonly code = "PLANAR_DECODE_UNAVAILABLE";
@@ -322,6 +351,22 @@ export function pictureDetails(facts: TrackDecodeFacts): string[] {
   ];
 }
 
+function conversionTargets(facts: TrackDecodeFacts, hdr: boolean): string[] {
+  const codec = codecName(facts.codec);
+  if (facts.softwareDecoder !== undefined || facts.frameFormat !== undefined) {
+    if (!hdr || facts.softwareDecoder === "opaque" || codec === "AV1")
+      return [];
+  }
+  const reduced =
+    (facts.bitDepth ?? 8) > 8 ||
+    (facts.chroma !== undefined && facts.chroma !== "420");
+  const h264 = hdr ? "H.264 High 10" : reduced ? "8-bit 4:2:0 H.264" : "H.264";
+  return [
+    ...(codec === "H.264" && (hdr || !reduced) ? [] : [h264]),
+    ...(codec === "AV1" ? [] : [hdr ? "AV1 10-bit" : "AV1"]),
+  ];
+}
+
 /** User-facing refusal message built from `facts` alone, with a suggested workaround. */
 export function decodeRefusalMessage(
   name: string,
@@ -352,9 +397,16 @@ export function decodeRefusalMessage(
   const what = `${name} is ${hdr ? "HDR " : ""}video (${details})`;
   if (facts.changesSettings)
     return `${what}: its coding settings change partway, which browsers' decoders cannot follow. Convert it, or export with the native host.`;
-  if (facts.softwareDecoder !== undefined || facts.frameFormat !== undefined)
-    return `${what}: this browser decodes it only to frames the engine cannot read and has no software decoder that gives planes. Convert it to H.264 High 10 or AV1 10-bit, or export with the native host.`;
-  return `${what}: this browser cannot decode it. Convert it to H.264 or AV1, use another browser, or export with the native host.`;
+  const refused =
+    facts.softwareDecoder !== undefined || facts.frameFormat !== undefined
+      ? "this browser decodes it only to frames the engine cannot read and has no software decoder that gives planes"
+      : "this browser cannot decode it";
+  const targets = conversionTargets(facts, hdr);
+  return `${what}: ${refused}. ${
+    targets.length === 0
+      ? "Use another browser"
+      : `Convert it to ${targets.join(" or ")}, use another browser,`
+  } or export with the native host.`;
 }
 
 /** Whether `copyPlanarYuvFrame` can copy `frame`. */

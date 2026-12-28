@@ -187,6 +187,42 @@ impl WebProcessSession {
         )
     }
 
+    /// Answers a source-frame need with straight-alpha sRGB RGBA8 pixels the browser converted, for
+    /// an SDR frame that has no planes to copy. The arguments mean what they do in
+    /// [`Self::supply_yuv_frame`], and the engine presents the frame the same way.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for pixels that do not match their size, or an unasked supply.
+    #[wasm_bindgen(js_name = supplySourceRgbaFrame)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the drawn frame's metadata from wasm boundary"
+    )]
+    pub fn supply_source_rgba_frame(
+        &mut self,
+        pts_ticks: i64,
+        slack_ticks: i64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        display_width: u32,
+        display_height: u32,
+        rotation_degrees: u32,
+        mirror: bool,
+    ) -> Result<(), JsValue> {
+        self.driver.supply_source_rgba_frame(
+            pts_ticks,
+            slack_ticks,
+            width,
+            height,
+            rgba,
+            display_width,
+            display_height,
+            rotation_degrees,
+            mirror,
+        )
+    }
+
     /// Answers a frame need with straight-alpha sRGB RGBA8 pixels already at the delivered size.
     ///
     /// # Errors

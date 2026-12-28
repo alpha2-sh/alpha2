@@ -25,9 +25,11 @@ import {
 } from "../chroma-siting.js";
 import type { ColorMetadata } from "../generated/project-schema.js";
 import {
+  colorMetadataFromVideoColorSpace,
   DecodeUnavailableError,
   decodeRefusalMessage,
   isPlanarVideoFrame,
+  needsPlanes,
   PlanarDecodeUnavailableError,
   type TrackDecodeFacts,
 } from "../hdr-frames.js";
@@ -245,7 +247,16 @@ export async function probePlanarDecode(
     }
     const facts = await videoTrackFacts(track);
     const hdr = facts.transfer === "pq" || facts.transfer === "hlg";
-    if (!hdr && options.declared === null) return { planes: "not-required" };
+    const space = await track.getColorSpace().catch(() => undefined);
+    if (
+      !hdr &&
+      !needsPlanes(
+        options.declared ?? colorMetadataFromVideoColorSpace(space),
+        space,
+        options.declared,
+      )
+    )
+      return { planes: "not-required" };
     const undecodable = await videoDecodeRefusal(resource, track);
     if (undecodable !== undefined)
       throw new PlanarDecodeUnavailableError(

@@ -302,7 +302,11 @@ export interface ExtractSourceDecode {
   readonly hardwareAcceleration: "prefer-software" | "no-preference";
   /** Why software decoding was not used, when it was not. */
   readonly softwareRefusal?: string;
-  /** The first decoded frame's pixel format, once a frame was read. */
+  /**
+   * The first decoded frame's pixel format, `opaque` for one that states none, once a frame was
+   * read. An SDR frame without planes is converted by the browser, so its values may differ by a
+   * few codes from those of another browser or a native run.
+   */
   readonly frameFormat?: string;
 }
 
