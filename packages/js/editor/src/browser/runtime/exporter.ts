@@ -64,6 +64,7 @@ import {
   exportLoudnessTarget,
   finishExportLoudness,
   startExportLoudness,
+  longestExportSeconds,
 } from "./export-audio.js";
 import { storageSupport } from "./output.js";
 import { estimatedStagingBytes, minimumExportWorkingSet } from "./staging.js";
@@ -469,6 +470,7 @@ export async function exportTimeline({
   const fps = rate.num / rate.den;
   const start = range.start;
   const end = Math.max(start + 1 / fps, range.end);
+  const longestSeconds = longestExportSeconds(start, end, fps);
   let frameCount = Math.max(1, Math.round((end - start) * fps));
   const audio = project ? audibleSources(project, library) : [];
   const hostAudio = exportHostAudio(options, settings.sampleRate);
@@ -539,6 +541,7 @@ export async function exportTimeline({
   });
   const sink = createSink({
     container,
+    durationSeconds: longestSeconds,
     videoCodec,
     audioCodec,
     videoRateControl,
@@ -615,7 +618,7 @@ export async function exportTimeline({
       stems: options.stems,
       sampleRate: settings.sampleRate,
       audioQuality,
-      durationSeconds: end - start,
+      durationSeconds: longestSeconds,
       openStemOutput,
       ...(createStemSink === undefined ? {} : { createSink: createStemSink }),
     });
