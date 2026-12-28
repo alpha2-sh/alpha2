@@ -2,7 +2,7 @@ use rustybuzz::ttf_parser::{Face, GlyphId};
 
 use super::super::*;
 use super::built_fonts::{
-    Charstrings, Format, composite, contour, glyf_font, long, number, registered,
+    Charstrings, Format, composite, contour, glyf_font, long, number, registered, words,
 };
 use crate::charstring::{MAX_GLYPH_STEPS, Version, glyph_steps};
 
@@ -285,6 +285,27 @@ fn a_composite_chain_over_an_empty_glyph_is_refused() {
     glyphs.extend((0..levels).map(|level| composite(&[level + 2; 2])));
     glyphs.push(Vec::new());
     assert!(refusal(&glyf_font(&glyphs, 800, Vec::new())).contains("131072 points"));
+}
+
+#[test]
+fn components_in_the_place_of_matched_points_are_counted() {
+    let chain = |levels: u16| {
+        let mut glyphs = vec![Vec::new()];
+        glyphs.extend((0..levels).map(|level| {
+            let (more_with_word_points, last_with_offsets) = (0x0021, 0x0002);
+            let mut glyph = words(&[u16::MAX, 0, 0, 1000, 1000]);
+            glyph.extend(words(&[more_with_word_points, level + 2]));
+            glyph.extend(words(&[last_with_offsets, level + 2, 0]));
+            glyph
+        }));
+        glyphs.push(contour(&[(0, 0), (10, 0), (10, 10)]));
+        glyf_font(&glyphs, 800, Vec::new())
+    };
+    let font = chain(3);
+    let face = Face::parse(&font, 0).expect("parses");
+    assert_eq!(callbacks(&face, 1), 8 * callbacks(&face, 4));
+    check_font(&font, 0).expect("8 simple glyphs");
+    assert!(refusal(&chain(30)).contains("1024 simple glyphs"));
 }
 
 #[test]

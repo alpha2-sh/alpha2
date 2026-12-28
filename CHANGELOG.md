@@ -175,7 +175,8 @@ All notable changes to this project are documented in this file.
 - Fonts: a CFF or CFF2 font whose glyphs run more than 65,536 charstring steps each or 134,217,728
   together, and a composite glyph past 131,072 points, is refused as invalid, by the mobile
   `setFonts` too. A font whose table directory is unsorted or repeats a tag no longer passes with
-  its glyphs unchecked.
+  its glyphs unchecked, nor does a small font whose composite glyphs match points instead of giving
+  offsets.
 - Text: a text that takes more than 536,870,912 drawing steps is refused as too large. This replaces
   the limit on outlines and also counts letters, color glyphs, bitmaps and reveals: a 4K frame
   nearly full of small, detailed emoji can now be refused, while most wide outlines that were

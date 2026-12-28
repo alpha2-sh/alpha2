@@ -219,7 +219,11 @@ fn check_composites(glyf: &[u8], loca: &[u8], long: bool, glyphs: u16) -> Result
         let mut at = 10;
         while let (Some(flags), Some(component)) = (u16_at(data, at), u16_at(data, at + 2)) {
             found.push(component);
-            at += 4 + if flags & 0x0001 != 0 { 4 } else { 2 };
+            at += match flags & 0x0003 {
+                0x0003 => 8,
+                0x0002 => 6,
+                _without_offsets_the_parser_reads_no_arguments => 4,
+            };
             at += if flags & 0x0008 != 0 {
                 2
             } else if flags & 0x0040 != 0 {

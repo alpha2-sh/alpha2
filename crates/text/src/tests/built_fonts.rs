@@ -90,7 +90,8 @@ pub(super) fn composite(components: &[u16]) -> Vec<u8> {
     let mut data = words(&[u16::MAX, 0, 0, 1000, 1000]);
     for (index, component) in components.iter().enumerate() {
         let more = u16::from(index + 1 < components.len()) << 5;
-        data.extend(words(&[more, *component, 0]));
+        let offsets = 0x0002;
+        data.extend(words(&[more | offsets, *component, 0]));
     }
     data.resize(data.len().next_multiple_of(4), 0);
     data
