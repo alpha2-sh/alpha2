@@ -286,10 +286,8 @@ fn paint_visits(colr: &[u8]) -> Result<(), String> {
             return Err("the color glyph list of the font is not sorted by glyph".into());
         }
         previous = Some(glyph);
-        bases.insert(
-            glyph,
-            base_list + usize::try_from(paint).unwrap_or(usize::MAX),
-        );
+        let paint = usize::try_from(paint).unwrap_or(usize::MAX);
+        bases.insert(glyph, base_list.saturating_add(paint));
     }
     let child = |paint: usize, at: usize| -> Option<usize> {
         let relative = u24_at(colr, paint + at).filter(|offset| *offset != 0)?;
@@ -306,7 +304,8 @@ fn paint_visits(colr: &[u8]) -> Result<(), String> {
                 (0..u32::from(*count))
                     .filter_map(|layer| {
                         let index = usize::try_from(first.checked_add(layer)?).ok()?;
-                        let relative = u32_at(colr, list + 4 + 4 * index)?;
+                        let at = index.checked_mul(4)?.checked_add(4)?.checked_add(list)?;
+                        let relative = u32_at(colr, at)?;
                         list.checked_add(usize::try_from(relative).ok()?)
                     })
                     .collect()

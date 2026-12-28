@@ -303,6 +303,13 @@ overflow-checks = false
 [profile.dev.package.rustybuzz]
 overflow-checks = false
 
+# ttf-parser multiplies the counts of crafted tables in usize, which 32-bit targets wrap.
+[profile.release.package.ttf-parser]
+overflow-checks = false
+
+[profile.dev.package.ttf-parser]
+overflow-checks = false
+
 [[bin]]
 name = "diagnose_read"
 path = "fuzz_targets/diagnose_read.rs"
