@@ -33,6 +33,17 @@ const SPOKEN: [&str; 6] = [
 ];
 const NEAR_SECONDS: f64 = 0.15;
 
+fn japanese() -> (Vec<f32>, String) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("japanese.json")).expect("json"))
+            .expect("json");
+    (
+        wav(&dir.join("japanese.wav")),
+        meta["text"].as_str().expect("text").to_owned(),
+    )
+}
+
 /// Held by every transcription, so one model runs at a time.
 static ONE_MODEL_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -52,18 +63,21 @@ fn model() -> Option<PathBuf> {
     model_from("ALPHA2_TEST_WHISPER_MODEL")
 }
 
-fn fixture() -> (Vec<f32>, Vec<(f64, f64)>) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../silence/tests/fixtures");
-    let wav = std::fs::read(dir.join("speech.wav")).expect("speech.wav");
-    let meta: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("speech.json")).expect("json"))
-            .expect("json");
-    let speech: Vec<f32> = wav[44..]
+fn wav(path: &Path) -> Vec<f32> {
+    std::fs::read(path).expect("wav")[44..]
         .as_chunks::<2>()
         .0
         .iter()
         .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0)
-        .collect();
+        .collect()
+}
+
+fn fixture() -> (Vec<f32>, Vec<(f64, f64)>) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../silence/tests/fixtures");
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("speech.json")).expect("json"))
+            .expect("json");
+    let speech = wav(&dir.join("speech.wav"));
     let phrases = meta["phrases"].as_array().expect("phrases");
     let mut samples = Vec::new();
     let mut spans = Vec::new();
@@ -105,8 +119,12 @@ fn normalized(text: &str) -> String {
 fn accuracy(heard: &[&str], spoken: &[&str]) -> f64 {
     let heard: Vec<String> = heard.iter().map(|word| normalized(word)).collect();
     let spoken: Vec<String> = spoken.iter().map(|word| normalized(word)).collect();
+    similarity(&heard, &spoken)
+}
+
+fn similarity<T: PartialEq>(heard: &[T], spoken: &[T]) -> f64 {
     let mut row: Vec<usize> = (0..=spoken.len()).collect();
-    for word in &heard {
+    for word in heard {
         let mut diagonal = row[0];
         row[0] += 1;
         for (at, expected) in spoken.iter().enumerate() {
@@ -392,6 +410,42 @@ fn a_multilingual_model_detects_english_and_keeps_it() {
         eprintln!("{params}: word accuracy {accuracy:.3}");
         assert!(accuracy >= 0.85, "{params}: {accuracy} {:?}", run.texts());
     }
+}
+
+#[test]
+fn unspaced_speech_is_given_in_timed_pieces() {
+    let Some(model) = model_from("ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL") else {
+        return;
+    };
+    let (speech, spoken) = japanese();
+    let said = |run: &Run| -> Vec<char> { normalized(&run.texts().concat()).chars().collect() };
+    let single = run(&model, &speech, &json!({}), &forward(&speech));
+    let spoken: Vec<char> = normalized(&spoken).chars().collect();
+    let alike = similarity(&said(&single), &spoken);
+    eprintln!("{alike:.3} of the characters: {:?}", single.words);
+    assert!(single.words.len() > 10, "{:?}", single.words);
+    for word in &single.words {
+        assert!(
+            word.text.len() <= 30 || word.text.contains(|c: char| c.is_ascii_alphabetic()),
+            "{word:?}"
+        );
+    }
+    assert!(alike >= 0.6, "{alike}");
+
+    let copies = 6;
+    let mut samples = Vec::new();
+    for _ in 0..copies {
+        samples.extend_from_slice(&speech);
+        samples.resize(samples.len() + RATE as usize, 0.0);
+    }
+    let many = run(&model, &samples, &json!({}), &forward(&samples));
+    let (once, all) = (said(&single).len(), said(&many).len());
+    eprintln!("{once} characters once, {all} in {copies} copies");
+    assert!(
+        (all as f64 / (copies * once) as f64 - 1.0).abs() <= 0.1,
+        "{once} characters once, {all} in {copies} copies: {:?}",
+        many.texts()
+    );
 }
 
 fn ggml(vocabulary: i32, audio_context: i32, tensor_bytes: usize) -> Vec<u8> {

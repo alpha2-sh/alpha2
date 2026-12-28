@@ -4,6 +4,7 @@
 //! resource slot. Params: `language` (`auto` or ISO 639-1), `device` (`auto` or `cpu`).
 
 mod model;
+mod pieces;
 mod seam;
 
 use std::collections::BTreeMap;
@@ -12,9 +13,10 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use alpha2_plugin_sdk::{
-    Audio, Context, Direction, Emitter, Error, Extractor, Host, MAX_DATA_LABEL_BYTES,
-    MAX_DATA_WORDS, SlotShape, TICKS_PER_SECOND,
+    Audio, Context, Direction, Emitter, Error, Extractor, Host, MAX_DATA_WORDS, SlotShape,
+    TICKS_PER_SECOND,
 };
+use pieces::{Token, pieces};
 use seam::Word;
 use whisper_rs::whisper_rs_sys::{
     ggml_log_level, ggml_log_level_GGML_LOG_LEVEL_CONT, ggml_log_level_GGML_LOG_LEVEL_ERROR,
@@ -338,14 +340,6 @@ fn trimmed(start: i64, end: i64, window_start: i64, voiced: &[bool]) -> (i64, i6
     (start, end.min(sample(off + 1)).max(start))
 }
 
-fn truncated(text: &str) -> &str {
-    let mut end = text.len().min(MAX_DATA_LABEL_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 impl Transcribe {
     fn transcribe(&mut self, index: usize) -> Result<(), Error> {
         let (start, end) = self.grid.bounds(index);
@@ -375,35 +369,30 @@ impl Transcribe {
         let mut words = Vec::new();
         let mut spoken_until = start;
         for segment in self.state.as_iter() {
-            let tokens: Vec<(bool, i64)> = (0..segment.n_tokens())
-                .filter_map(|index| segment.get_token(index))
-                .filter(|token| token.token_id() < self.end_of_text)
-                .map(|token| {
-                    let data = token.token_data();
-                    let spoken = token
-                        .to_str_lossy()
-                        .is_ok_and(|text| text.chars().any(char::is_alphanumeric));
-                    (
-                        spoken,
-                        at(if data.t_dtw >= 0 { data.t_dtw } else { data.t1 }),
-                    )
-                })
-                .collect();
-            let Some(&(_, spoken_end)) = tokens.iter().rev().find(|(spoken, _)| *spoken) else {
-                continue;
-            };
-            let text = segment
-                .to_str_lossy()
-                .map_err(|error| Error(format!("whisper.cpp gave no text: {error}")))?;
-            let text = truncated(text.trim());
-            let word_start = spoken_until;
-            spoken_until = spoken_until.max(spoken_end);
-            let (word_start, word_end) = trimmed(word_start, spoken_until, start, &voiced);
-            words.push(Word {
-                start: word_start,
-                end: word_end,
-                text: text.to_owned(),
-            });
+            let mut tokens = Vec::new();
+            for token in (0..segment.n_tokens()).filter_map(|index| segment.get_token(index)) {
+                if token.token_id() >= self.end_of_text {
+                    continue;
+                }
+                let data = token.token_data();
+                tokens.push(Token {
+                    text: token
+                        .to_bytes()
+                        .map_err(|error| Error(format!("whisper.cpp gave no text: {error}")))?
+                        .to_vec(),
+                    end: at(if data.t_dtw >= 0 { data.t_dtw } else { data.t1 }),
+                });
+            }
+            for piece in pieces(&tokens, spoken_until) {
+                let word_start = spoken_until;
+                spoken_until = spoken_until.max(piece.end);
+                let (word_start, word_end) = trimmed(word_start, spoken_until, start, &voiced);
+                words.push(Word {
+                    start: word_start,
+                    end: word_end,
+                    text: piece.text,
+                });
+            }
         }
         if self.detect_language && self.language.is_none() && !words.is_empty() {
             self.language = whisper_rs::get_lang_str(self.state.full_lang_id_from_state());
@@ -740,14 +729,6 @@ mod tests {
             refused.ends_with("needs a CPU with AVX, AVX2, FMA; this one lacks AVX2, FMA"),
             "{refused}"
         );
-    }
-
-    #[test]
-    fn a_long_text_is_cut_at_a_character_boundary() {
-        let text = "\u{e9}".repeat(200);
-        assert_eq!(truncated(&text).len(), MAX_DATA_LABEL_BYTES);
-        let text = format!("a{}", "\u{e9}".repeat(200));
-        assert_eq!(truncated(&text).len(), MAX_DATA_LABEL_BYTES - 1);
     }
 
     #[test]
