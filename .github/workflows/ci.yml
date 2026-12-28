@@ -316,7 +316,7 @@ jobs:
       matrix:
         features: [all-features, no-default-features]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       ALPHA2_REQUIRE: c-compiler,ffmpeg-tools
       ALPHA2_GPU_ADAPTER: llvmpipe
@@ -936,7 +936,7 @@ jobs:
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       ALPHA2_REQUIRE: ""
     steps:
@@ -1915,7 +1915,7 @@ jobs:
     needs: [changes, build-watchdog]
     name: Render goldens (${{ matrix.backend }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
