@@ -17,7 +17,7 @@ mod vulkan;
 
 pub use audio::{
     audio_f32_interleaved, audio_frame, channel_layout_channels, channel_layout_of,
-    codec_supports_channel_layout,
+    codec_supports_channel_layout, set_frame_layout,
 };
 pub use buffer::{
     DisplayRotation, Yuv420pFrameBuffer, Yuv420pFramePlanes, display_rotation,

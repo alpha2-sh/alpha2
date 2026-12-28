@@ -180,10 +180,11 @@ impl NativeAudioEncodeSink {
             crate::encode::refuse_cancelled(flush)?;
             let bytes = u64::try_from(queued.packet.size).unwrap_or(0);
             timed(&mut self.stages.audio_mux_write, || {
-                output.interleaved_write_frame(&mut queued.packet)
-            })
-            .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-            self.partial.wrote(bytes)?;
+                output
+                    .interleaved_write_frame(&mut queued.packet)
+                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
+                self.partial.wrote(bytes)
+            })?;
         }
         Ok(())
     }

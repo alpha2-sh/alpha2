@@ -7,7 +7,7 @@ globalThis.stubEngine = { engines: [], mixers: [], start: null };
 
 /** Resets this realm's `pageGpuLosses` so a test's recovery ladder starts as a fresh page's. */
 export function resetPageGpuLosses() {
-  delete globalThis[Symbol.for("alpha2.pageGpuLosses")];
+  delete globalThis[Symbol.for("alpha2.pageGpuLossTimes")];
 }
 
 export class FakeCanvas {

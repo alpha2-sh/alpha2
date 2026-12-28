@@ -6,7 +6,7 @@
 use crate::animation::{Keyed, Placed, visit_keyed, visit_keyed_point};
 use crate::{
     Animated, AnimatedPoint, ClipId, CompositionId, Extrapolation, Generator, MediaKind, NodeId,
-    Paint, Project, ShapeGeometry, ShapeItem, TrackId, TrackKind,
+    Project, ShapeGeometry, ShapeItem, TrackId, TrackKind,
 };
 use alpha2_media::SourceId;
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -762,23 +762,16 @@ impl<'a> ManyReads<'a> {
 /// Whether a clip draws an opaque fill over the whole frame: a generated fill of opaque
 /// paint with no transform, blend, mask or composition.
 fn is_opaque_full_frame(source: &crate::MediaSource, clip: &crate::Clip) -> bool {
-    let opaque = source.kind == MediaKind::Generated
-        && matches!(&source.generator, Some(Generator::Fill { paint }) if paint_is_opaque(paint));
-    opaque
+    source.kind == MediaKind::Generated
+        && source
+            .generator
+            .as_ref()
+            .is_some_and(Generator::is_opaque_fill)
         && clip.visual == crate::VisualProperties::default()
         && clip.blend_mode == crate::ClipBlendMode::Normal
         && clip.composition.is_none()
         && clip.masks.is_empty()
         && clip.matte.is_none()
-}
-
-fn paint_is_opaque(paint: &Paint) -> bool {
-    match paint {
-        Paint::Solid { color } => color.alpha >= 1.0,
-        Paint::LinearGradient { stops, .. }
-        | Paint::RadialGradient { stops, .. }
-        | Paint::ConicGradient { stops, .. } => stops.iter().all(|stop| stop.color.alpha >= 1.0),
-    }
 }
 
 /// The project's frames as the engine renders them: frame `k` at

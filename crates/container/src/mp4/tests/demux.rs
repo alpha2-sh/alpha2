@@ -576,3 +576,102 @@ fn the_largest_packet_covers_every_entry() {
     assert!(largest.is_some());
     assert_eq!(largest, read);
 }
+
+fn sowt_mov(constant_size: u32, per_chunk: u32) -> Vec<u8> {
+    fn boxed(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+        let body = parts.concat();
+        let mut out = u32::try_from(body.len() + 8)
+            .expect("size")
+            .to_be_bytes()
+            .to_vec();
+        out.extend(kind);
+        out.extend(body);
+        out
+    }
+    fn words(values: &[u32]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_be_bytes())
+            .collect()
+    }
+    let matrix = words(&[0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000]);
+    let movie_header = boxed(
+        *b"mvhd",
+        &[
+            &words(&[0, 0, 0, 48_000, 2, 0x10000]),
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &matrix,
+            &[0; 24],
+            &words(&[2]),
+        ],
+    );
+    let tkhd = boxed(
+        *b"tkhd",
+        &[
+            &words(&[7, 0, 0, 1, 0, 2, 0, 0]),
+            &[0, 0, 0, 0, 1, 0, 0, 0],
+            &matrix,
+            &words(&[0, 0]),
+        ],
+    );
+    let media_header = boxed(
+        *b"mdhd",
+        &[&words(&[0, 0, 0, 48_000, 2]), &[0x55, 0xc4, 0, 0]],
+    );
+    let hdlr = boxed(*b"hdlr", &[&words(&[0]), b"mhlrsoun", &[0; 13]]);
+    let sowt = boxed(
+        *b"sowt",
+        &[
+            &[0, 0, 0, 0, 0, 0, 0, 1],
+            &[0; 8],
+            &[0, 2, 0, 16, 0, 0, 0, 0],
+            &words(&[48_000 << 16]),
+        ],
+    );
+    let stbl = boxed(
+        *b"stbl",
+        &[
+            &boxed(*b"stsd", &[&words(&[0, 1]), &sowt]),
+            &boxed(*b"stts", &[&words(&[0, 1, 1, 2])]),
+            &boxed(*b"stsc", &[&words(&[0, 1, 1, per_chunk, 1])]),
+            &boxed(*b"stsz", &[&words(&[0, constant_size, 1])]),
+            &boxed(*b"stco", &[&words(&[0, 1, 40])]),
+        ],
+    );
+    let minf = boxed(*b"minf", &[&boxed(*b"smhd", &[&words(&[0, 0])]), &stbl]);
+    let trak = boxed(
+        *b"trak",
+        &[&tkhd, &boxed(*b"mdia", &[&media_header, &hdlr, &minf])],
+    );
+    [
+        boxed(*b"ftyp", &[b"qt  ", &words(&[0x200]), b"qt  "]),
+        boxed(*b"mdat", &[&[0; 64]]),
+        boxed(*b"moov", &[&movie_header, &trak]),
+    ]
+    .concat()
+}
+
+#[test]
+fn a_pcm_track_with_extreme_sample_table_values_opens_or_is_refused() {
+    for (constant_size, per_chunk) in [
+        (4, 1),
+        (u32::MAX, 1),
+        (4, u32::MAX),
+        (0x7fff_ffff, u32::MAX),
+        (u32::MAX, 0x8000_0000),
+        (u32::MAX, u32::MAX),
+    ] {
+        let opened = std::panic::catch_unwind(|| {
+            Mp4Reader::new(Box::new(std::io::Cursor::new(sowt_mov(
+                constant_size,
+                per_chunk,
+            ))))
+            .map(|reader| reader.tracks().len())
+            .map_err(|error| error.to_string())
+        });
+        assert!(
+            opened.is_ok(),
+            "constant size {constant_size:#x}, {per_chunk:#x} samples per chunk: a panic"
+        );
+    }
+}

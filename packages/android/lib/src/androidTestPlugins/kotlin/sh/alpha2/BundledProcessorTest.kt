@@ -105,8 +105,8 @@ class BundledProcessorTest {
             val output = File(instrumentation.targetContext.cacheDir, "bundled-denoise.wav")
             output.delete()
             val stages = Collections.synchronizedList(mutableListOf<String>())
-            val progress = object : ProcessProgress {
-                override fun onProgress(event: ProcessProgressEvent) {
+            val progress = object : RunProgress {
+                override fun onProgress(event: RunProgressEvent) {
                     stages.add(event.stage)
                 }
             }
@@ -194,8 +194,8 @@ class BundledProcessorTest {
             val output = File(instrumentation.targetContext.cacheDir, "bundled-matte.mp4")
             output.delete()
             val stages = Collections.synchronizedList(mutableListOf<String>())
-            val progress = object : ProcessProgress {
-                override fun onProgress(event: ProcessProgressEvent) {
+            val progress = object : RunProgress {
+                override fun onProgress(event: RunProgressEvent) {
                     stages.add(event.stage)
                 }
             }

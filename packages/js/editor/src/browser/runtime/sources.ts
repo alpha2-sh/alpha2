@@ -6,8 +6,12 @@
 // uses of one source cannot seek each other. An `HTMLVideoElement` seek is the fallback for codecs
 // WebCodecs cannot open or frames that keep failing.
 
+import { ActiveStopwatch, type ActiveClock } from "alpha2/active-clock";
 import { decoderCursorKey } from "alpha2/frame-supply";
-import type { FrameSupplyRasterFrame } from "alpha2/frame-supply";
+import type {
+  FrameSupplyRasterFrame,
+  OpaquePicture,
+} from "alpha2/frame-supply";
 import type { ChromaSiting } from "alpha2/hdr-frames";
 import type {
   Extensions,
@@ -23,17 +27,22 @@ import type { MediabunnyVideoDecoderOptions } from "alpha2/mediabunny";
 import type { BrowserDecodedFrame } from "alpha2/media";
 import type { ProviderSource } from "alpha2/project";
 import type { BrowserTextTexture } from "alpha2/text";
+import { EditorError } from "../../core/document.js";
 import {
   containRect,
+  elementFrameError,
   loadedOrFailed,
   seekVideoFrame,
   unloadVideo,
 } from "./preview-utils.js";
 import {
+  awaitsRange,
   isRangeFile,
+  localReadFailure,
   type PlaybackReader,
   type RangeFile,
   rangeKeyOf,
+  readingFile,
   reviveRangeFile,
 } from "./range-file.js";
 import { decodeStill, stillRaster } from "./still.js";
@@ -42,11 +51,17 @@ import type { MediaFile } from "./assets.js";
 const TICKS_PER_SECOND = 120_000;
 /** Failed frames in a row, each retried with a reopened decoder, before element seeks take over. */
 const MAX_DECODE_FAILURES = 3;
+const DECODER_REFUSALS: ReadonlySet<unknown> = new Set([
+  "DECODE_UNAVAILABLE",
+  "software_decode_unavailable",
+]);
 const DEFAULT_MAX_IDLE_CURSORS = 4;
 const MAX_IDLE_CURSORS_PER_SOURCE = 2;
 const PREPARED_CURSORS = 4;
 const PREPARED_FRAMES = 240;
 const WARM_FILES = 4;
+const IDLE_FLUSH_MS = 2_000;
+const IDLE_CLOSE_MS = 10_000;
 /** Default byte budget of still and text rasters, matching the frame supply's image cache. */
 export const DEFAULT_RASTER_BUDGET_BYTES = 256 * 1024 * 1024;
 /**
@@ -90,6 +105,8 @@ export interface SourcePixelsOptions {
   readonly maxIdleCursors?: number;
   /** Whether files read by HTTP ranges are read ahead of the frames asked for; true by default. */
   readonly readAhead?: boolean;
+  /** Times how long decoders stay unread; the page's active time by default. */
+  readonly clock?: ActiveClock;
 }
 
 export interface PixelsForOptions {
@@ -112,6 +129,7 @@ export interface SourceVideoFrameResult {
   readonly rotation: RotationDegrees;
   readonly mirror: boolean;
   readonly chromaSiting?: ChromaSiting;
+  readonly streamColor?: VideoColorSpaceInit;
   readonly physicalTimeMicroseconds: number;
   readonly following?: SourceVideoFrameResult | null;
 }
@@ -221,6 +239,10 @@ interface DecoderCursor {
   seconds?: number;
   preparing?: Promise<void>;
   preparedFrame?: number;
+  reads?: number;
+  readAt?: number;
+  flushed?: boolean;
+  flushing?: Promise<void>;
   closed?: boolean;
   failed?: boolean;
   failures?: number;
@@ -282,7 +304,9 @@ interface DecodedVideoFrame {
   readonly rotation: RotationDegrees;
   readonly mirror?: boolean;
   readonly chromaSiting?: ChromaSiting;
+  readonly streamColor?: VideoColorSpaceInit;
   readonly following?: { readonly frame: VideoFrame } | null;
+  readonly shownSeconds?: number;
 }
 
 type VideoFrameDimensions = VideoFrame & {
@@ -300,6 +324,8 @@ export class SourcePixels {
   #idle = new Set<DecoderCursor>();
   #prepared = new Map<string, DecoderCursor>();
   #prepareTurn: Promise<void> = Promise.resolve();
+  readonly #clock: ActiveClock | undefined;
+  #idleWatch: ActiveStopwatch | undefined;
   #inputs = new Map<string, SharedVideoInput>();
   #refusedElements = new WeakMap<
     SourceAssetLike,
@@ -337,6 +363,8 @@ export class SourcePixels {
     { readonly asset: SourceAssetLike; readonly fonts: readonly SourceFont[] }
   >();
 
+  readonly #opaque = new WeakMap<SourceAssetLike, OpaquePicture | null>();
+
   readonly decoderLimit: number;
   readonly rasterBudgetBytes: number;
   readonly providerSourceBytes: number;
@@ -361,6 +389,7 @@ export class SourcePixels {
       videoDecode = "auto",
       maxIdleCursors = DEFAULT_MAX_IDLE_CURSORS,
       readAhead = true,
+      clock,
     }: SourcePixelsOptions = {},
   ) {
     if (videoDecode !== "auto" && videoDecode !== "software")
@@ -379,6 +408,7 @@ export class SourcePixels {
     this.videoDecode = videoDecode;
     this.maxIdleCursors = maxIdleCursors;
     this.readAhead = readAhead;
+    this.#clock = clock;
   }
 
   get diagnostics(): SourcePixelsDiagnostics {
@@ -448,6 +478,10 @@ export class SourcePixels {
     const content = { asset, fonts: this.#fonts };
     this.#fontContents.set(asset, content);
     return content;
+  }
+
+  opaqueOf(asset: SourceAssetLike): OpaquePicture | null {
+    return this.#opaque.get(asset) ?? null;
   }
 
   invalidate(assetId: string): void {
@@ -894,12 +928,13 @@ export class SourcePixels {
       signal,
       onNearest &&
         ((nearest) => {
-          const { frame, rotationDegrees, mirror, chromaSiting } = nearest;
+          const { frame, rotationDegrees, mirror } = nearest;
           const imported = {
             frame,
             rotation: rotationDegrees ?? 0,
             mirror: mirror ?? false,
-            chromaSiting,
+            chromaSiting: nearest.chromaSiting,
+            streamColor: nearest.streamColor,
           };
           onNearest(
             preferVideoFrame
@@ -908,17 +943,14 @@ export class SourcePixels {
           );
         }),
     );
-    const fallback = decoded
-      ? null
-      : await this.#seekFallback(asset, seconds, consumerId, sourceId);
-    const imported: DecodedVideoFrame = decoded ?? {
-      frame: new VideoFrame(fallback as HTMLVideoElement),
-      rotation: 0,
-    };
+    const imported: DecodedVideoFrame =
+      decoded ??
+      (await this.#seekFallback(asset, seconds, consumerId, sourceId, signal));
     const after = decoded?.following ?? null;
-    const timestamp = decoded
-      ? imported.frame.timestamp
-      : Math.round((fallback as HTMLVideoElement).currentTime * 1_000_000);
+    const timestamp =
+      imported.shownSeconds === undefined
+        ? imported.frame.timestamp
+        : Math.round(imported.shownSeconds * 1_000_000);
     if (preferVideoFrame) {
       let shown: SourceVideoFrameResult;
       try {
@@ -973,6 +1005,7 @@ export class SourcePixels {
       rotation: imported.rotation,
       mirror: imported.mirror ?? false,
       chromaSiting: imported.chromaSiting,
+      streamColor: imported.streamColor,
       physicalTimeMicroseconds,
     };
   }
@@ -1053,21 +1086,26 @@ export class SourcePixels {
       this.#decoders.set(cursor, decoder);
       this.#trimSpare();
     }
+    const read = decoder;
+    return this.#reading(read, () =>
+      this.#readFrame(read, seconds, following, signal, onNearest),
+    );
+  }
+
+  async #readFrame(
+    decoder: DecoderCursor,
+    seconds: number,
+    following: boolean,
+    signal?: AbortSignal,
+    onNearest?: (nearest: BrowserDecodedFrame) => void,
+  ): Promise<DecodedVideoFrame | null> {
+    const { sourceId, asset } = decoder;
     await decoder.preparing;
     if (decoder.failed) {
       const known = this.#fallbacks.get(sourceId);
       if (known) known.frames += 1;
       return null;
     }
-    // A decoder that cannot open (unsupported codec) falls back for good.
-    let video;
-    try {
-      video = await this.#opened(decoder);
-    } catch (error) {
-      if (decoder.closed) throw error;
-      return this.#fallBack(decoder, error, true);
-    }
-    decoder.seconds = seconds;
     const request = {
       sourceId: asset.id,
       mediaTimeTicks: ticksOf(seconds),
@@ -1075,29 +1113,51 @@ export class SourcePixels {
       generation: 0,
       ...(following ? { following: true as const } : {}),
     };
-    const superseded = (): boolean => signal?.aborted === true;
-    let decoded;
+    const read = async (
+      nearest?: (frame: BrowserDecodedFrame) => void,
+    ): Promise<{
+      readonly video: MediabunnyVideoDecoder;
+      readonly decoded: BrowserDecodedFrame;
+    }> => {
+      const video = await this.#opened(decoder);
+      decoder.seconds = seconds;
+      return { video, decoded: await video.refill(request, signal, nearest) };
+    };
+    const throwIfNoDecoderHelps = (error: unknown): void => {
+      if (
+        decoder.closed ||
+        signal?.aborted === true ||
+        errorCodeOf(error) === "media_changed"
+      )
+        throw error;
+      const unread = readFailureOf(asset.file as MediaFile, error);
+      if (unread === undefined) return;
+      this.#discardOpened(decoder);
+      throw unread;
+    };
+    const cannotOpen = (error: unknown): boolean =>
+      decoder.video === null && DECODER_REFUSALS.has(errorCodeOf(error));
+    let answered;
     try {
-      decoded = await video.refill(request, signal, onNearest);
+      answered = await read(onNearest);
     } catch (failure) {
-      if (decoder.closed || superseded()) throw failure;
+      throwIfNoDecoderHelps(failure);
+      if (cannotOpen(failure)) return this.#fallBack(decoder, failure, true);
       // Retry a failed read (stall, decoder error) once with a new decoder, which a stalled
       // decoder's surfaces do not hold up.
       this.#discardOpened(decoder);
       try {
-        video = await this.#opened(decoder);
-        decoded = await video.refill(request, signal);
+        answered = await read();
       } catch (error) {
-        if (decoder.closed || superseded()) throw error;
-        this.#discardOpened(decoder);
+        throwIfNoDecoderHelps(error);
         decoder.failures = (decoder.failures ?? 0) + 1;
-        return this.#fallBack(
-          decoder,
-          error,
-          decoder.failures >= MAX_DECODE_FAILURES,
-        );
+        const permanent =
+          cannotOpen(error) || decoder.failures >= MAX_DECODE_FAILURES;
+        this.#discardOpened(decoder);
+        return this.#fallBack(decoder, error, permanent);
       }
     }
+    const { video, decoded } = answered;
     decoder.failures = 0;
     if (video.softwareFallback && !decoder.reportedSoftware) {
       decoder.reportedSoftware = true;
@@ -1110,6 +1170,7 @@ export class SourcePixels {
       rotation: decoded.rotationDegrees ?? 0,
       mirror: decoded.mirror ?? false,
       chromaSiting: decoded.chromaSiting,
+      streamColor: decoded.streamColor,
       following: decoded.following ?? null,
     };
   }
@@ -1139,9 +1200,64 @@ export class SourcePixels {
         throw error;
       }
     }
+    await decoder.flushing;
     if (!decoder.video)
       throw new Error(`the decoder of ${decoder.sourceId} was closed`);
     return decoder.video;
+  }
+
+  async #reading<T>(
+    decoder: DecoderCursor,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    decoder.reads = (decoder.reads ?? 0) + 1;
+    decoder.flushed = false;
+    try {
+      return await read();
+    } finally {
+      decoder.reads -= 1;
+      this.#markRead(decoder);
+    }
+  }
+
+  #markRead(decoder: DecoderCursor): void {
+    if (decoder.closed) return;
+    if (!this.#idleWatch) {
+      const watch = new ActiveStopwatch(this.#clock);
+      watch.onTick(() => this.#releaseIdle(watch));
+      this.#idleWatch = watch;
+    }
+    decoder.readAt = this.#idleWatch.elapsed();
+  }
+
+  #stopIdleWatch(): void {
+    this.#idleWatch?.dispose();
+    this.#idleWatch = undefined;
+  }
+
+  #releaseIdle(watch: ActiveStopwatch): void {
+    const now = watch.elapsed();
+    const unread = ({ reads = 0, readAt = now }: DecoderCursor): number =>
+      reads > 0 ? 0 : now - readAt;
+    for (const decoder of this.#idle)
+      if (unread(decoder) >= IDLE_CLOSE_MS) this.#closeIdle(decoder);
+    for (const [cursor, decoder] of this.#prepared)
+      if (unread(decoder) >= IDLE_CLOSE_MS) this.#closePrepared(cursor);
+    const spare = [...this.#idle, ...this.#prepared.values()];
+    for (const decoder of spare)
+      if (unread(decoder) >= IDLE_FLUSH_MS) this.#flush(decoder);
+    const shown = [...this.#decoders.values()];
+    for (const decoder of shown)
+      if (unread(decoder) >= IDLE_CLOSE_MS) this.#flush(decoder);
+    if (spare.length === 0 && shown.every(({ flushed }) => flushed))
+      this.#stopIdleWatch();
+  }
+
+  #flush(decoder: DecoderCursor): void {
+    if (decoder.flushed) return;
+    decoder.flushed = true;
+    decoder.seconds = undefined;
+    decoder.flushing = decoder.video?.flush().catch(() => {});
   }
 
   /**
@@ -1204,6 +1320,7 @@ export class SourcePixels {
       throw new Error(`the decoder of ${decoder.sourceId} was closed`);
     }
     decoder.video = video;
+    this.#opaque.set(decoder.asset, video.opaquePicture);
     shared.play();
   }
 
@@ -1294,7 +1411,8 @@ export class SourcePixels {
 
   /**
    * Opens and seeks a decoder for a consumer about to read `layer` from `seconds`, within the
-   * decoder budget. Never rejects; the read reports a failure.
+   * decoder budget. Never rejects; the read reports a failure. Opens nothing when the cursor
+   * `continues` names has a decoder: it is free, and at the right place, once `consumerId` reads.
    */
   prepare(
     layer: SourceLayerInput,
@@ -1302,7 +1420,12 @@ export class SourcePixels {
     {
       consumerId,
       sourceId,
-    }: { readonly consumerId: string; readonly sourceId: string },
+      continues,
+    }: {
+      readonly consumerId: string;
+      readonly sourceId: string;
+      readonly continues?: string;
+    },
   ): Promise<void> {
     const asset: SourceAssetLike = "asset" in layer ? layer.asset : layer;
     const cursor = decoderCursorKey(sourceId, consumerId);
@@ -1313,6 +1436,8 @@ export class SourcePixels {
       !asset.file ||
       this.#decoders.has(cursor) ||
       this.#prepared.has(cursor) ||
+      (continues !== undefined &&
+        this.#decoders.get(continues)?.asset === asset) ||
       this.#cursorCount() >= this.decoderLimit
     )
       return Promise.resolve();
@@ -1326,10 +1451,13 @@ export class SourcePixels {
     decoder.consumerId = consumerId;
     decoder.preparedFrame = this.#frame;
     this.#prepared.set(cursor, decoder);
+    this.#markRead(decoder);
     this.#trimSpare();
     this.#prepareTurn = this.#prepareTurn.then(async () => {
       if (this.#prepared.get(cursor) !== decoder) return;
-      decoder.preparing = this.#decodeAhead(cursor, decoder, seconds);
+      decoder.preparing = this.#reading(decoder, () =>
+        this.#decodeAhead(cursor, decoder, seconds),
+      );
       await decoder.preparing;
       decoder.preparing = undefined;
     });
@@ -1403,6 +1531,7 @@ export class SourcePixels {
       return;
     }
     this.#idle.add(decoder);
+    this.#markRead(decoder);
     const siblings = [...this.#idle].filter(
       ({ sourceId }) => sourceId === decoder.sourceId,
     );
@@ -1488,24 +1617,42 @@ export class SourcePixels {
       this.#decoders.set(cursor, decoder);
       this.#trimSpare();
     }
+    const read = decoder;
+    return this.#reading(read, () =>
+      this.#readSoftwareFrame(read, seconds, following, { signal, onNearest }),
+    );
+  }
+
+  async #readSoftwareFrame(
+    decoder: DecoderCursor,
+    seconds: number,
+    following: boolean,
+    { signal, onNearest }: NearestOptions,
+  ): Promise<SourceVideoFrameResult> {
     try {
       const video = await this.#opened(decoder, () =>
         this.#openDecoder(decoder, { hardwareAcceleration: "prefer-software" }),
       );
       const source = (
         frame: VideoFrame,
-        { rotationDegrees, mirror, chromaSiting }: BrowserDecodedFrame,
+        {
+          rotationDegrees,
+          mirror,
+          chromaSiting,
+          streamColor,
+        }: BrowserDecodedFrame,
       ): SourceVideoFrameResult => ({
         kind: "video-frame",
         frame,
         rotation: rotationDegrees ?? 0,
         mirror: mirror ?? false,
         chromaSiting,
+        streamColor,
         physicalTimeMicroseconds: frame.timestamp,
       });
       const decoded = await video.refill(
         {
-          sourceId: asset.id,
+          sourceId: decoder.asset.id,
           mediaTimeTicks: ticksOf(seconds),
           reason: "prefetch",
           generation: 0,
@@ -1563,7 +1710,8 @@ export class SourcePixels {
     seconds: number,
     consumerId: string,
     sourceId: string,
-  ): Promise<HTMLVideoElement> {
+    signal: AbortSignal | undefined,
+  ): Promise<DecodedVideoFrame> {
     const refused = this.#refusedElements.get(asset);
     if (!asset.video || refused)
       throw Object.assign(
@@ -1594,26 +1742,25 @@ export class SourcePixels {
       fallback = { sourceId, asset, consumerId, video };
       this.#seekVideos.set(cursor, fallback);
       try {
-        await loadedOrFailed(video);
+        await loadedOrFailed(video, { signal });
       } catch (error) {
         // A broken element would cost every later frame the seek timeout; the next one tries anew.
         if (this.#seekVideos.get(cursor) === fallback)
           this.#seekVideos.delete(cursor);
         unloadVideo(video);
-        if (asset.video.preload !== "none") throw error;
+        if (signal?.aborted) throw signal.reason;
+        if (asset.video.preload !== "none")
+          throw elementFrameError(asset.id, seconds, "did not load", error);
         this.#refusedElements.set(asset, { error });
-        return this.#seekFallback(asset, seconds, consumerId, sourceId);
+        return this.#seekFallback(asset, seconds, consumerId, sourceId, signal);
       }
     }
     const { video } = fallback;
-    const duration = Number.isFinite(video.duration)
-      ? video.duration
-      : asset.duration || 1;
-    await seekVideoFrame(
-      video,
-      Math.min(Math.max(0, seconds), Math.max(0, duration - 1e-3)),
-    );
-    return video;
+    const shownSeconds = await seekVideoFrame(video, seconds, {
+      source: asset.id,
+      signal,
+    });
+    return { frame: new VideoFrame(video), rotation: 0, shownSeconds };
   }
 
   /** Keeps decoder sessions to the consumers the current frame needs, and a few idle ones. */
@@ -1676,6 +1823,7 @@ export class SourcePixels {
 
   async dispose(): Promise<void> {
     await this.release(new Set());
+    this.#stopIdleWatch();
     for (const shared of this.#warmed.values()) shared.dispose();
     this.#warmed.clear();
   }
@@ -1686,6 +1834,25 @@ function errorNameOf(error: unknown): string | undefined {
     return undefined;
   const name = (error as { name?: unknown }).name;
   return typeof name === "string" ? name : undefined;
+}
+
+function readFailureOf(file: MediaFile, error: unknown): Error | undefined {
+  const cause = error instanceof Error ? error.cause : undefined;
+  for (const reason of [error, cause]) {
+    if (errorCodeOf(reason) === "unreadable_media") return reason as Error;
+    const local = localReadFailure(file, reason);
+    if (local) return local;
+  }
+  return errorCodeOf(error) === "DECODE_STALLED" && awaitsRange(file)
+    ? new EditorError(
+        "unreadable_media",
+        `Cannot read ${file.name}: its server had not answered when the decoder ran out of data`,
+        "read",
+        undefined,
+        true,
+        { cause: error },
+      )
+    : undefined;
 }
 
 function errorCodeOf(error: unknown): unknown {
@@ -1841,7 +2008,9 @@ async function openProvider(
     const file = asset.frameFiles?.get(locator);
     if (!file) throw new Error(`${asset.id} has no file for frame ${locator}`);
     try {
-      return new Uint8Array(await file.arrayBuffer());
+      return new Uint8Array(
+        await readingFile(file, (own) => own.arrayBuffer()),
+      );
     } catch (error) {
       throw retryable(error);
     }
@@ -1854,7 +2023,9 @@ async function openProvider(
     await extensions.ready();
     await extensions.prepare(provider);
     own = asset.file
-      ? new Uint8Array(await asset.file.arrayBuffer())
+      ? new Uint8Array(
+          await readingFile(asset.file, (file) => file.arrayBuffer()),
+        )
       : undefined;
   } catch (error) {
     throw retryable(error);

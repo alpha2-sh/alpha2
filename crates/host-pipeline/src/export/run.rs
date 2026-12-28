@@ -15,7 +15,7 @@ use alpha2_media::{
 };
 use alpha2_render::{
     ColorPolicy, CpuRenderer, CpuSource, Nv12PlaneTargets, PlaneTarget, RenderSize, Renderer,
-    Yuv420pReadback,
+    SourceFit, Yuv420pReadback,
 };
 use alpha2_time::MediaTime;
 
@@ -25,7 +25,7 @@ use crate::cursor::{CursorReads, DecodeCursorKey, decode_cursor_key};
 use alpha2_engine::frame_store::{FramePair, FrameStore, StoredFrame, WorkingSetOverBudget};
 use alpha2_host_media::encode::{LentBuffer, PlaneBuffer, VideoSink};
 use alpha2_host_media::video_stream::{
-    BackendImage, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease,
+    BackendImage, DecoderReport, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease,
 };
 
 /// Steps an export may wait on the same frame, refilling between them, before it fails: a frame
@@ -39,6 +39,20 @@ pub enum ExportRenderer<'a> {
     Gpu(&'a Renderer),
     /// The CPU renderer.
     Cpu(&'a CpuRenderer),
+}
+
+impl ExportRenderer<'_> {
+    /// Keeps finished pictures for later frames of `size`, as many bytes as `budget` allows now.
+    pub fn keep_pictures(self, budget: &FrameBudget, size: RenderSize) {
+        match self {
+            Self::Gpu(renderer) => renderer.set_result_cache_budget(
+                budget.result_cache_bytes(size, renderer.intermediate_format()),
+            ),
+            Self::Cpu(renderer) => renderer.set_result_cache_budget(
+                budget.result_cache_bytes(size, wgpu::TextureFormat::Rgba16Float),
+            ),
+        }
+    }
 }
 
 /// A decoded source frame: planes in memory, or a platform surface the GPU renderer imports.
@@ -269,6 +283,13 @@ pub trait ExportHost {
 
 impl ExportHost for () {}
 
+/// How [`export_video`] drew its frames.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExportedVideo {
+    /// Frames drawn while the frame before them was still in flight on the GPU.
+    pub frames_overlapped: u64,
+}
+
 /// Why an export stopped.
 #[derive(Debug)]
 pub enum ExportError {
@@ -351,6 +372,7 @@ impl ExportError {
 pub struct SourceFrameCache {
     store: Store,
     passed: Passed,
+    reductions: HashMap<SourceId, u32>,
     reads: HashMap<DecodeCursorKey, CursorRead>,
 }
 
@@ -406,6 +428,7 @@ impl SourceFrameCache {
         Self {
             store,
             passed: Passed::default(),
+            reductions: HashMap::new(),
             reads: HashMap::new(),
         }
     }
@@ -536,6 +559,21 @@ impl SourceFrameCache {
         self.passed.kept.clear();
     }
 
+    fn release_coarser(&mut self, needs: &[FrameNeed]) {
+        let coarser = needs
+            .iter()
+            .filter(|need| {
+                self.reductions
+                    .insert(need.source_id.clone(), need.reduction)
+                    .is_some_and(|held| held > need.reduction)
+            })
+            .map(|need| need.source_id.clone())
+            .collect::<HashSet<_>>();
+        if !coarser.is_empty() {
+            self.release_sources(&coarser);
+        }
+    }
+
     fn pin(&mut self, keys: Vec<(String, i64)>) {
         match &mut self.store {
             Store::Gpu(store) => store.pin(keys),
@@ -656,7 +694,7 @@ impl SourceFrameCache {
 
     fn keep_passed_frame(
         &mut self,
-        (renderer, size, color): (ExportRenderer<'_>, RenderSize, ColorPolicy),
+        (renderer, fit, color): (ExportRenderer<'_>, SourceFit, ColorPolicy),
         (source, target): (&str, i64),
         pinned: &[(String, i64)],
         passed: PassedFrame,
@@ -689,7 +727,7 @@ impl SourceFrameCache {
             ),
         };
         let pts = passed.frame.pts().ticks();
-        let Ok(prepared) = prepare(renderer, size, color, passed.frame) else {
+        let Ok(prepared) = prepare(renderer, fit, color, passed.frame) else {
             return;
         };
         let bytes = match &prepared {
@@ -770,7 +808,7 @@ enum Prepared {
 
 fn prepare(
     renderer: ExportRenderer<'_>,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     frame: SourceFrame,
 ) -> Result<Prepared, SurfaceImportError> {
@@ -780,16 +818,16 @@ fn prepare(
     };
     match (renderer, frame) {
         (ExportRenderer::Gpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
-            prepare_gpu(renderer, size, color, &frame)
+            prepare_gpu(renderer, fit, color, &frame)
                 .map(Prepared::Gpu)
                 .map_err(failed)
         }
         (ExportRenderer::Gpu(renderer), SourceFrame::Surface(surface)) => surface
             .import
-            .prepare(renderer, size, color, &surface.facts, &surface.lease)
+            .prepare(renderer, fit, color, &surface.facts, &surface.lease)
             .map(Prepared::Gpu),
         (ExportRenderer::Cpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
-            prepare_cpu(renderer, size, color, frame)
+            prepare_cpu(renderer, fit, color, frame)
                 .map(Prepared::Cpu)
                 .map_err(failed)
         }
@@ -822,12 +860,12 @@ fn prepare_error(source: &SourceId, error: SurfaceImportError) -> ExportError {
 
 fn prepare_or_refuse(
     renderer: ExportRenderer<'_>,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     frame: SourceFrame,
 ) -> Result<Result<Prepared, String>, SurfaceImportError> {
     let is_surface = matches!(frame, SourceFrame::Surface(_));
-    match prepare(renderer, size, color, frame) {
+    match prepare(renderer, fit, color, frame) {
         Ok(prepared) => Ok(Ok(prepared)),
         Err(
             SurfaceImportError::Refused(reason)
@@ -857,18 +895,18 @@ fn read_from_memory(
 }
 
 fn prepare_or_read(
-    (renderer, size, color): (ExportRenderer<'_>, RenderSize, ColorPolicy),
+    (renderer, fit, color): (ExportRenderer<'_>, SourceFit, ColorPolicy),
     frame: SourceFrame,
     sources: &mut dyn SourceFrames,
     need: &FrameNeed,
     at: (u64, &CancelToken),
 ) -> Result<(Prepared, bool), ExportError> {
     let failed = |error| prepare_error(&need.source_id, error);
-    match prepare_or_refuse(renderer, size, color, frame).map_err(failed)? {
+    match prepare_or_refuse(renderer, fit, color, frame).map_err(failed)? {
         Ok(prepared) => Ok((prepared, false)),
         Err(reason) => {
             let frame = read_from_memory(sources, need, at, reason)?;
-            prepare(renderer, size, color, frame)
+            prepare(renderer, fit, color, frame)
                 .map(|prepared| (prepared, true))
                 .map_err(failed)
         }
@@ -881,7 +919,9 @@ fn prepare_or_read(
 /// decode timing. Decoded frames stay within `budget`, read before every frame. `host` may hold
 /// the export between two frames and is told of each frame the encoder took. With the GPU
 /// renderer, `targets` and a sink that lends, frames are drawn into the encoder's buffers; once
-/// `targets` refuses one, the rest of the export reads frames back.
+/// `targets` refuses one, the rest of the export reads frames back. While `budget` has room for
+/// both, a frame is decoded and drawn before the GPU finished the one before it; the encoder
+/// still takes them in order, and none is in flight during a hold.
 ///
 /// # Errors
 /// Cancellation, a source or render failure, a frame whose sources never arrive, or a sink
@@ -896,7 +936,7 @@ pub fn export_video(
     sink: &mut dyn VideoSink,
     (budget, cancel): (&FrameBudget, &CancelToken),
     host: &mut dyn ExportHost,
-) -> Result<(), ExportError> {
+) -> Result<ExportedVideo, ExportError> {
     let size = exporter
         .render_size(snapshot)
         .map_err(ExportError::Engine)?;
@@ -912,10 +952,14 @@ pub fn export_video(
         layout: exporter.pixels(),
         planes: plane_buffers(exporter.pixels(), size),
         sink,
+        in_flight: None,
+        overlapped: 0,
+        total: exporter.progress().total,
     };
     let mut refills = 0;
     loop {
         if host.held() {
+            output.finish_drawn(host)?;
             output.sink.settle().map_err(ExportError::Encode)?;
             host.wait_while_held();
         }
@@ -926,17 +970,19 @@ pub fn export_video(
             .prefetch_needs(snapshot, 1)
             .map_err(ExportError::Engine)?;
         let Some(frame) = needs.first() else {
-            return output.confirm();
+            return output.end(host);
         };
         sources.release_finished(frame.time);
-        let held = sources.held_bytes();
+        let shown = store.last_working_set_bytes();
+        if budget.bytes() < sources.held_bytes() + output.in_flight_bytes(shown) + shown {
+            output.finish_drawn(host)?;
+        }
+        let held = sources.held_bytes() + output.in_flight_bytes(shown);
         store.follow(budget, held);
+        renderer.keep_pictures(budget, size);
         store.keep_passed_backward(
             &frame.needs,
-            budget
-                .bytes()
-                .saturating_sub(held)
-                .saturating_sub(store.last_working_set_bytes()),
+            budget.bytes().saturating_sub(held).saturating_sub(shown),
         );
         fill(
             &mut store,
@@ -961,8 +1007,7 @@ pub fn export_video(
             DrawStep::Drawn(drawn) => {
                 refills = 0;
                 store.unpin();
-                let done = output.finish(drawn)?;
-                host.report(done, exporter.progress().total);
+                output.keep_drawn(drawn, host)?;
             }
             DrawStep::Waiting { time, missing } => {
                 refills += 1;
@@ -970,7 +1015,7 @@ pub fn export_video(
                     return Err(ExportError::Stalled { time, missing });
                 }
             }
-            DrawStep::Complete => return output.confirm(),
+            DrawStep::Complete => return output.end(host),
         }
     }
 }
@@ -988,6 +1033,7 @@ struct Drawn {
     index: u64,
     time: MediaTime,
     picture: Picture,
+    bytes: u64,
 }
 
 enum Picture {
@@ -1006,9 +1052,48 @@ struct Output<'a, 't> {
     layout: PixelLayout,
     planes: Vec<PlaneBuffer>,
     sink: &'a mut dyn VideoSink,
+    in_flight: Option<Drawn>,
+    overlapped: u64,
+    total: u64,
 }
 
 impl Output<'_, '_> {
+    fn in_flight_bytes(&self, working_set: u64) -> u64 {
+        self.in_flight
+            .as_ref()
+            .map_or(0, |drawn| drawn.bytes + working_set)
+    }
+
+    fn finish_drawn(&mut self, host: &mut dyn ExportHost) -> Result<(), ExportError> {
+        if let Some(drawn) = self.in_flight.take() {
+            let done = self.finish(drawn)?;
+            host.report(done, self.total);
+        }
+        Ok(())
+    }
+
+    fn keep_drawn(&mut self, drawn: Drawn, host: &mut dyn ExportHost) -> Result<(), ExportError> {
+        if self.in_flight.is_some() {
+            self.overlapped += 1;
+            self.finish_drawn(host)?;
+        }
+        let on_gpu = !matches!(drawn.picture, Picture::InPlanes);
+        self.in_flight = Some(drawn);
+        if on_gpu {
+            Ok(())
+        } else {
+            self.finish_drawn(host)
+        }
+    }
+
+    fn end(&mut self, host: &mut dyn ExportHost) -> Result<ExportedVideo, ExportError> {
+        self.finish_drawn(host)?;
+        self.confirm()?;
+        Ok(ExportedVideo {
+            frames_overlapped: self.overlapped,
+        })
+    }
+
     fn draw(
         &mut self,
         snapshot: &EngineProject,
@@ -1034,6 +1119,7 @@ impl Output<'_, '_> {
                     } => DrawStep::Drawn(Drawn {
                         index,
                         time,
+                        bytes: readback.staging_bytes() + drawn_bytes(renderer),
                         picture: Picture::Readback(Box::new(readback)),
                     }),
                     ExportStep::Waiting {
@@ -1053,6 +1139,7 @@ impl Output<'_, '_> {
                         index,
                         time,
                         picture: Picture::InPlanes,
+                        bytes: 0,
                     }),
                     ExportPlaneStep::Waiting {
                         time,
@@ -1101,6 +1188,7 @@ impl Output<'_, '_> {
                     index,
                     time,
                     picture: Picture::Lent(buffer, targets.drawn()),
+                    bytes: drawn_bytes(renderer),
                 })
             }
             ExportPlaneStep::Waiting {
@@ -1119,6 +1207,7 @@ impl Output<'_, '_> {
             index,
             time,
             picture,
+            bytes: _,
         } = drawn;
         match picture {
             Picture::Lent(buffer, mark) => {
@@ -1167,6 +1256,13 @@ impl Output<'_, '_> {
     }
 }
 
+fn drawn_bytes(renderer: &Renderer) -> u64 {
+    renderer
+        .texture_pool_stats()
+        .active_bytes
+        .saturating_sub(renderer.result_cache_stats().bytes)
+}
+
 fn plane_targets(planes: &mut [PlaneBuffer]) -> Vec<PlaneTarget<'_>> {
     planes
         .iter_mut()
@@ -1204,6 +1300,7 @@ fn fill(
         .iter()
         .map(|need| (need.source_id.as_str().to_owned(), need.media_time.ticks()))
         .collect::<Vec<_>>();
+    store.release_coarser(needs);
     store.pin(keys.clone());
     let mut done = HashSet::new();
     for need in needs {
@@ -1221,13 +1318,18 @@ fn fill(
                 over.limit
             )))
         };
+        let fit = SourceFit {
+            canvas: size,
+            reduction: need.reduction,
+        };
+        let drawing = (renderer, fit, color);
         let keeps_passed = store.keeps_passed_for(need);
         if keeps_passed && store.answer_from_passed(&key).map_err(over)? {
             continue;
         }
         let answer = if keeps_passed {
             sources.frame_passing(need, index, cancel, &mut |passed| {
-                store.keep_passed_frame((renderer, size, color), (&key.0, key.1), &keys, passed);
+                store.keep_passed_frame(drawing, (&key.0, key.1), &keys, passed);
             })
         } else {
             sources.frame(need, index, cancel)
@@ -1235,9 +1337,8 @@ fn fill(
         let Some(frame) = answer.map_err(failed)? else {
             continue;
         };
-        let drawing = (renderer, size, color);
         if matches!(frame, SourceFrame::Still(_)) {
-            let prepared = prepare(renderer, size, color, frame)
+            let prepared = prepare(renderer, fit, color, frame)
                 .map_err(|error| prepare_error(&need.source_id, error))?;
             store.insert_image(key.0, prepared).map_err(over)?;
             continue;
@@ -1272,7 +1373,7 @@ fn fill(
         if !store.share(times.at, &key, Some(times)).map_err(over)? {
             let unprepared = |error| prepare_error(&need.source_id, error);
             let prepared =
-                match prepare_or_refuse(renderer, size, color, after).map_err(unprepared)? {
+                match prepare_or_refuse(renderer, fit, color, after).map_err(unprepared)? {
                     Ok(prepared) => prepared,
                     Err(reason) => {
                         read_from_memory(sources, need, (index, cancel), reason)?;
@@ -1284,7 +1385,7 @@ fn fill(
                                     "the frame after is gone from memory".into(),
                                 ))
                             })?;
-                        prepare(renderer, size, color, after).map_err(unprepared)?
+                        prepare(renderer, fit, color, after).map_err(unprepared)?
                     }
                 };
             store.insert_following(key, prepared, times).map_err(over)?;
@@ -1314,11 +1415,40 @@ pub struct StreamSources<F> {
     not_video: HashSet<SourceId>,
     /// What each source's pictures go without, noted when it first opens.
     dropped: BTreeMap<SourceId, DroppedLayer>,
+    decoders: BTreeMap<SourceId, Vec<DecoderReport>>,
     /// Prepares the decoder surfaces the streams produce.
     surfaces: Option<Arc<dyn SurfaceImport>>,
     /// Supplies the extension sources.
     #[cfg(feature = "providers")]
     providers: Option<Arc<crate::providers::ProviderMedia>>,
+}
+
+fn note_decoder(
+    decoders: &mut BTreeMap<SourceId, Vec<DecoderReport>>,
+    source: &SourceId,
+    stream: &SourceStream,
+) {
+    let SourceStream::Video(video) = stream else {
+        return;
+    };
+    let report = video.decoder_report();
+    let known = decoders.entry(source.clone()).or_default();
+    let Some(same) = known
+        .iter_mut()
+        .find(|known| (known.kind, &known.component) == (report.kind, &report.component))
+    else {
+        known.push(report);
+        return;
+    };
+    for fallback in report.fallbacks {
+        let listed = same
+            .fallbacks
+            .iter()
+            .any(|listed| (listed.kind, &listed.component) == (fallback.kind, &fallback.component));
+        if !listed {
+            same.fallbacks.push(fallback);
+        }
+    }
 }
 
 /// What a source decodes from: a video stream, or a still shown at every time.
@@ -1359,6 +1489,7 @@ where
             stills: HashMap::new(),
             not_video: HashSet::new(),
             dropped: BTreeMap::new(),
+            decoders: BTreeMap::new(),
             surfaces: None,
             #[cfg(feature = "providers")]
             providers: None,
@@ -1400,6 +1531,7 @@ where
         self.stills.retain(|source, _| !stale.contains(source));
         self.not_video.retain(|source| !stale.contains(source));
         self.dropped.retain(|source, _| !stale.contains(source));
+        self.decoders.retain(|source, _| !stale.contains(source));
         if self.streams.len() < open {
             self.collect_surfaces();
         }
@@ -1408,7 +1540,14 @@ where
     /// Closes every cursor `keep` refuses.
     pub fn retain_cursors(&mut self, keep: impl Fn(&DecodeCursorKey) -> bool) {
         let open = self.streams.len();
-        self.streams.retain(|cursor, _| keep(cursor));
+        let decoders = &mut self.decoders;
+        self.streams.retain(|cursor, entry| {
+            let kept = keep(cursor);
+            if !kept {
+                note_decoder(decoders, &cursor.0, &entry.stream);
+            }
+            kept
+        });
         if self.streams.len() < open {
             self.collect_surfaces();
         }
@@ -1446,7 +1585,9 @@ where
             else {
                 return;
             };
-            self.streams.remove(&oldest);
+            if let Some(closed) = self.streams.remove(&oldest) {
+                note_decoder(&mut self.decoders, &oldest.0, &closed.stream);
+            }
             self.collect_surfaces();
         }
     }
@@ -1492,6 +1633,17 @@ where
     #[must_use]
     pub const fn dropped_layers(&self) -> &BTreeMap<SourceId, DroppedLayer> {
         &self.dropped
+    }
+
+    /// The decoders that ended up decoding each source, one entry per decoder, with those given up
+    /// for it.
+    #[must_use]
+    pub fn decoders(&self) -> BTreeMap<SourceId, Vec<DecoderReport>> {
+        let mut decoders = self.decoders.clone();
+        for (cursor, entry) in &self.streams {
+            note_decoder(&mut decoders, &cursor.0, &entry.stream);
+        }
+        decoders
     }
 
     /// Prepares the decoder surfaces the streams produce with `import`; without it a surface
@@ -1784,12 +1936,16 @@ where
     fn release_finished(&mut self, time: MediaTime) {
         if let Some(reads) = &self.reads {
             let open = self.streams.len();
+            let decoders = &mut self.decoders;
             self.streams.retain(|cursor, entry| {
                 if !reads.finished(cursor, time) {
                     return true;
                 }
                 entry.parked = matches!(entry.stream, SourceStream::Video(_))
                     && reads.source_next_read(&cursor.0, time).is_some();
+                if !entry.parked {
+                    note_decoder(decoders, &cursor.0, &entry.stream);
+                }
                 entry.parked
             });
             if self.streams.len() < open {

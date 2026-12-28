@@ -358,6 +358,9 @@ pub struct EffectDef {
     pub params: Vec<ParamSpec>,
     /// Ordered external resource schema.
     pub resources: Vec<ResourceSpec>,
+    /// The float parameter the body multiplies the frame time by. At 0 the frame time changes
+    /// nothing, so the result is reused across frames.
+    pub time_scale: Option<String>,
     /// Author function implementing the selected contract. Code outside comments is ASCII.
     pub wgsl_body: String,
     /// Minimum required GPU capability tier.
@@ -366,6 +369,18 @@ pub struct EffectDef {
     pub license: Option<String>,
     /// What the definition draws, for people and tools choosing it. Every built-in has one.
     pub description: Option<String>,
+}
+
+impl EffectDef {
+    pub(crate) fn stops_the_time(&self, params: &EffectParams<'_>) -> bool {
+        self.time_scale.as_deref().is_some_and(|name| {
+            let value = params.get(name).or_else(|| {
+                let spec = self.params.iter().find(|spec| spec.name == name);
+                spec.map(|spec| &spec.default)
+            });
+            matches!(value, Some(ParamValue::Float(scale)) if *scale == 0.0)
+        })
+    }
 }
 
 /// Automatically computed uniform member placement.

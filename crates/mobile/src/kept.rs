@@ -86,10 +86,15 @@ impl KeptRenderer {
         self.log.device_lost() || self.drawing.gpu_lost()
     }
 
-    #[cfg(target_vendor = "apple")]
-    fn end_job(&mut self) {
-        if let Drawing::Gpu(_, Some(frames)) = &mut self.drawing {
-            frames.release_imports();
+    fn end_job(&self) {
+        match &self.drawing {
+            Drawing::Gpu(renderer, _) => renderer.set_result_cache_budget(0),
+            Drawing::Cpu(renderer, _) => renderer.set_result_cache_budget(0),
+        }
+        if let Drawing::Gpu(renderer, Some(frames)) = &self.drawing
+            && renderer.reclaim_external_leases().is_ok()
+        {
+            frames.import.collect();
         }
     }
 }
@@ -103,6 +108,7 @@ fn file_identity(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
 struct Slot {
     renderer: Option<KeptRenderer>,
     busy: bool,
+    waiting: usize,
     discard: bool,
 }
 
@@ -143,6 +149,10 @@ impl KeptSlot {
         outcome
     }
 
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.lock().waiting > 0
+    }
+
     pub(crate) fn discard(&self) {
         let idle = {
             let mut slot = self.lock();
@@ -163,6 +173,11 @@ impl KeptSlot {
     }
 
     #[cfg(test)]
+    pub(crate) fn jobs(&self) -> Option<u64> {
+        self.lock().renderer.as_ref().map(|renderer| renderer.jobs)
+    }
+
+    #[cfg(test)]
     pub(crate) fn lose_device(&self) {
         if let Some(renderer) = &self.lock().renderer {
             renderer.log.push(alpha2_gpu::GpuDiagnostic::DeviceLost {
@@ -178,11 +193,13 @@ impl KeptSlot {
             if cancel.is_cancelled() {
                 return Err(Alpha2Error::Aborted);
             }
+            slot.waiting += 1;
             slot = self
                 .freed
                 .wait_timeout(slot, CANCEL_POLL)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+            slot.waiting -= 1;
         }
         slot.busy = true;
         slot.discard = false;
@@ -234,11 +251,9 @@ impl Drop for Lease<'_> {
     fn drop(&mut self) {
         self.drop_lost();
         let renderer = self.renderer.take();
-        #[cfg(target_vendor = "apple")]
-        let renderer = renderer.map(|mut renderer| {
+        if let Some(renderer) = &renderer {
             renderer.end_job();
-            renderer
-        });
+        }
         let dropped = {
             let mut slot = self.kept.lock();
             let discard = std::mem::take(&mut slot.discard);
@@ -258,6 +273,7 @@ mod tests {
     use std::sync::Barrier;
 
     use super::*;
+    use crate::handover::Put;
     use crate::session::{Alpha2, FontFile, RendererMode, StillEntry, StillsRequest};
 
     fn cpu() -> EngineConfig {
@@ -342,6 +358,56 @@ mod tests {
             std::fs::read(directory.join("still.png")).expect("png"),
             first_png
         );
+    }
+
+    #[test]
+    fn a_kept_renderer_shows_the_second_calls_picture() {
+        let directory = scratch("second-picture");
+        let blurred = serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": {"width": 96, "height": 64, "frame_rate": {"num": 30, "den": 1},
+                         "sample_rate": 48000},
+            "sources": [{"id": "still", "kind": "image", "locator": "asset://still"}],
+            "compositions": [{"id": "blur", "output": "e", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "e", "op": {"type": "effect", "input": "clip",
+                                   "effect": {"id": "alpha2.effect.gaussian-blur", "version": 1}}}]}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                {"id": "c", "source_id": "still", "composition": {"id": "blur"},
+                 "timeline_range": {"start": 0, "end": 240_000},
+                 "source_range": {"start": 0, "end": 240_000}}]}]}
+        })
+        .to_string();
+        let draw = |engine: &Alpha2, picture: &str| {
+            let output = directory.join("still.png");
+            let request = StillsRequest {
+                project_json: blurred.clone(),
+                assets: HashMap::from([(
+                    "still".to_owned(),
+                    tests_file(picture).to_string_lossy().into_owned(),
+                )]),
+                stills: vec![StillEntry {
+                    time_ticks: 0,
+                    output_path: output.to_string_lossy().into_owned(),
+                }],
+                overwrite: true,
+                ..StillsRequest::default()
+            };
+            engine.stills(request).expect("still");
+            std::fs::read(output).expect("png")
+        };
+        let pictures = [
+            "corpus/parity-image.png",
+            "corpus/cross_topology_parity.png",
+        ];
+        for config in [cpu(), EngineConfig::default()] {
+            let kept = session(config.clone());
+            let shown = pictures.map(|picture| draw(&kept, picture));
+            let alone = pictures.map(|picture| draw(&session(config.clone()), picture));
+            assert_eq!(kept.kept().opened(), 1);
+            assert_ne!(shown[0], shown[1]);
+            assert!(shown == alone, "a call shows an earlier call's picture");
+        }
     }
 
     #[test]
@@ -577,14 +643,14 @@ mod tests {
                     (engine.video_backends(), engine.decode_preference()),
                     &budget,
                     [(0, 0), (1, 4_000)],
-                    |index, frame| {
+                    |index, frame, _| {
                         frame?;
                         seen.push(index);
                         if index == 0 {
                             engine.pause();
                             let _ = paused_tx.send(());
                         }
-                        Ok(())
+                        Ok(Put::Taken)
                     },
                 )
                 .expect("stills");

@@ -452,24 +452,18 @@ impl Renderer {
         target: &RenderedTexture,
         encoding: YuvEncoding,
     ) -> Result<Yuv420pReadback, RenderError> {
-        let mut command_encoder = self.command_encoder("alpha2 YUV420P readback encoder");
+        let mut command_encoder = self.readback_encoder("alpha2 YUV420P readback encoder");
         let mut uniforms = self
             .uniform_buffers
             .acquire(self.gpu.device(), YUV_PACK_UNIFORM_BYTES);
         let readback_work =
             self.encode_yuv420p_readback(target, encoding, &mut command_encoder, &mut uniforms)?;
         uniforms.flush(self.gpu.queue());
-        #[cfg(not(target_arch = "wasm32"))]
-        let submission = self.submit([command_encoder.finish()])?;
-        #[cfg(target_arch = "wasm32")]
-        self.submit([command_encoder.finish()])?;
+        let submission = self
+            .submit_measured([command_encoder.finish()], false)?
+            .into_readback();
         uniforms.recycle();
-        Ok(self.complete_yuv420p_readback(
-            readback_work,
-            #[cfg(not(target_arch = "wasm32"))]
-            submission,
-            true,
-        ))
+        Ok(self.complete_yuv420p_readback(readback_work, submission, true))
     }
 
     /// Packs a render result into `layout`'s planes on the GPU and submits an async readback of
@@ -488,24 +482,18 @@ impl Renderer {
         encoding: YuvEncoding,
         layout: PixelLayout,
     ) -> Result<Yuv420pReadback, RenderError> {
-        let mut encoder = self.command_encoder("alpha2 layout readback encoder");
+        let mut encoder = self.readback_encoder("alpha2 layout readback encoder");
         let mut uniforms = self
             .uniform_buffers
             .acquire(self.gpu.device(), LAYOUT_PACK_UNIFORM_BYTES);
         let readback_work =
             self.encode_layout_readback(target, encoding, layout, &mut encoder, &mut uniforms)?;
         uniforms.flush(self.gpu.queue());
-        #[cfg(not(target_arch = "wasm32"))]
-        let submission = self.submit([encoder.finish()])?;
-        #[cfg(target_arch = "wasm32")]
-        self.submit([encoder.finish()])?;
+        let submission = self
+            .submit_measured([encoder.finish()], false)?
+            .into_readback();
         uniforms.recycle();
-        Ok(self.complete_layout_readback(
-            readback_work,
-            #[cfg(not(target_arch = "wasm32"))]
-            submission,
-            true,
-        ))
+        Ok(self.complete_layout_readback(readback_work, submission, true))
     }
 
     pub(crate) fn encode_layout_readback(
@@ -613,7 +601,7 @@ impl Renderer {
     pub(crate) fn complete_layout_readback(
         &self,
         encoded: EncodedLayoutReadback,
-        #[cfg(not(target_arch = "wasm32"))] submission: crate::submission_clock::ClockedSubmission,
+        submission: crate::renderer::ReadbackSubmission,
         standalone_submission: bool,
     ) -> Yuv420pReadback {
         let EncodedLayoutReadback {
@@ -639,7 +627,6 @@ impl Renderer {
             size,
             layout: staging,
             pixel_layout: Some(pixel_layout),
-            #[cfg(not(target_arch = "wasm32"))]
             submission,
             #[cfg(not(target_arch = "wasm32"))]
             timeout: self.gpu_wait_timeout,
@@ -743,7 +730,7 @@ impl Renderer {
     pub(crate) fn complete_yuv420p_readback(
         &self,
         encoded: EncodedYuv420pReadback,
-        #[cfg(not(target_arch = "wasm32"))] submission: crate::submission_clock::ClockedSubmission,
+        submission: crate::renderer::ReadbackSubmission,
         standalone_submission: bool,
     ) -> Yuv420pReadback {
         let EncodedYuv420pReadback {
@@ -771,7 +758,6 @@ impl Renderer {
             size,
             layout,
             pixel_layout: None,
-            #[cfg(not(target_arch = "wasm32"))]
             submission,
             #[cfg(not(target_arch = "wasm32"))]
             timeout: self.gpu_wait_timeout,
@@ -1235,7 +1221,7 @@ impl Rgba8Readback {
             let _ = sender.send(mapped);
         });
         self.submission.wait(&self.gpu, self.timeout)?;
-        receive_mapped(&self.gpu, &receiver, self.timeout)?
+        receive_mapped(&self.canary, &self.gpu, &receiver, self.timeout)?
     }
 
     /// Waits for this readback and returns tightly packed RGBA8 pixels.
@@ -1261,7 +1247,7 @@ impl Rgba8Readback {
     /// [`RenderError::GpuDeviceLost`] when the device is lost, after which the mapping may never
     /// resolve.
     pub fn poll(&self) -> Result<(), RenderError> {
-        poll_mapping(&self.gpu)
+        self.canary.poll(&self.gpu, wgpu::PollType::Poll)
     }
 
     /// Packs the mapped rows into tightly packed premultiplied RGBA8.
@@ -1473,8 +1459,7 @@ pub struct Yuv420pReadback {
     size: RenderSize,
     layout: StagingLayout,
     pixel_layout: Option<PixelLayout>,
-    #[cfg(not(target_arch = "wasm32"))]
-    submission: crate::submission_clock::ClockedSubmission,
+    submission: crate::renderer::ReadbackSubmission,
     #[cfg(not(target_arch = "wasm32"))]
     timeout: std::time::Duration,
     staging_bytes: u64,
@@ -1493,6 +1478,16 @@ impl Yuv420pReadback {
     #[must_use]
     pub const fn staging_bytes(&self) -> u64 {
         self.staging_bytes
+    }
+
+    /// The GPU errors of the frame's work, once the browser answers.
+    ///
+    /// They reach no uncaptured-error handler, so the caller reports them
+    /// ([`crate::GpuErrorReports::report`]) before it finishes the readback; a second call
+    /// answers with none.
+    #[cfg(target_arch = "wasm32")]
+    pub fn take_errors(&mut self) -> impl Future<Output = Vec<wgpu::Error>> + use<> {
+        std::mem::take(&mut self.submission).answered()
     }
 
     /// Blocks a native caller until this readback is mapped.
@@ -1517,7 +1512,7 @@ impl Yuv420pReadback {
     /// [`ReadbackFailure::CallbackDropped`] when the callback was dropped without sending.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_for_mapped<T>(&self, receiver: &mpsc::Receiver<T>) -> Result<T, RenderError> {
-        receive_mapped(&self.gpu, receiver, self.timeout)
+        receive_mapped(&self.canary, &self.gpu, receiver, self.timeout)
     }
 
     /// Blocks until this readback's submission completes; may follow an earlier
@@ -1553,7 +1548,7 @@ impl Yuv420pReadback {
     /// [`RenderError::GpuDeviceLost`] when the device is lost, after which the mapping may never
     /// resolve.
     pub fn poll(&self) -> Result<(), RenderError> {
-        poll_mapping(&self.gpu)
+        self.canary.poll(&self.gpu, wgpu::PollType::Poll)
     }
 
     /// Packs mapped planes into caller-owned, possibly strided, plane buffers, avoiding the
@@ -1740,17 +1735,12 @@ impl Yuv420pReadback {
 /// thread's own wait returned.
 #[cfg(not(target_arch = "wasm32"))]
 fn receive_mapped<T>(
+    canary: &Canary,
     gpu: &GpuContext,
     receiver: &mpsc::Receiver<T>,
     timeout: std::time::Duration,
 ) -> Result<T, RenderError> {
-    crate::settle::receive_polling(receiver, timeout, || poll_mapping(gpu))
-}
-
-fn poll_mapping(gpu: &GpuContext) -> Result<(), RenderError> {
-    gpu.poll(wgpu::PollType::Poll)
-        .map(drop)
-        .map_err(crate::error::poll_error)
+    crate::settle::receive_polling(receiver, timeout, || canary.poll(gpu, wgpu::PollType::Poll))
 }
 
 /// How the next [`map_staging`] on this thread delivers its callback in tests.

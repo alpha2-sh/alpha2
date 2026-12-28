@@ -358,6 +358,7 @@ impl Host {
                 .map_err(|error| self.attach_failure(error, None))?,
         };
         self.conformed_video_frames = Some(resolved.video_frames.clone());
+        self.opaque_sources.clone_from(&resolved.opaque_sources);
         Ok(PreparedRequest {
             resolved,
             selections,
@@ -554,6 +555,7 @@ impl Host {
         self.release_result_cache();
         self.remote = None;
         self.conformed_video_frames = None;
+        self.opaque_sources.clear();
         self.render_cache = None;
         self.input_policy = crate::config::VideoInputPolicy::Auto;
         self.strategy = crate::config::ExportStrategy::Render;

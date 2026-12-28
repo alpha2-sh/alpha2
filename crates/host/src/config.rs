@@ -192,7 +192,8 @@ pub struct ResolvedVideoRate {
 impl ResolvedVideoRate {
     /// `applied` is `quantizer`, `quality` (the quantizer on the encoder's own scale) or
     /// `bitrate`; a quantizer the encoder refused falls back to bitrate, with the reason in
-    /// `quantizerRefused`.
+    /// `quantizerRefused`. `mode` is the one asked for, with the reason in `modeRefused` when the
+    /// encoder runs another.
     pub fn to_json(
         self,
         selection: &alpha2_native::NativeVideoEncoderSelection,
@@ -208,6 +209,7 @@ impl ResolvedVideoRate {
             },
             "applied": selection.rate_control.as_str(),
             "quantizerRefused": selection.quantizer_refused,
+            "modeRefused": selection.mode_refused,
         })
     }
 }

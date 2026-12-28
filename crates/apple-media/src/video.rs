@@ -1261,6 +1261,10 @@ impl VideoDecodeBackend for VideoToolboxVideo {
         self.kind
     }
 
+    fn name(&self) -> Option<&str> {
+        Some("videotoolbox")
+    }
+
     fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
         if packet.data.is_empty() {
             return Ok(Submit::Accepted);

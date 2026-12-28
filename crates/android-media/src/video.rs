@@ -696,6 +696,11 @@ impl std::fmt::Debug for MediaCodecVideo {
 }
 
 impl MediaCodecVideo {
+    #[cfg(test)]
+    pub(crate) fn input_capacity(&mut self) -> Result<Option<usize>, BackendError> {
+        self.codec.input_capacity()
+    }
+
     /// A session of `kind` for `track`, putting pictures where `output` says. A hardware decoder
     /// that refuses surface output decodes into byte buffers instead.
     ///
@@ -740,14 +745,14 @@ impl MediaCodecVideo {
         format.set_str("mime", mime);
         format.set_i32("width", i32::try_from(video.width).unwrap_or(i32::MAX));
         format.set_i32("height", i32::try_from(video.height).unwrap_or(i32::MAX));
-        // Level limits keep a conforming frame under half its raw picture (a minimum compression
-        // ratio of 2), so the raw 4:2:0 size bounds every packet; the floor is for small pictures,
-        // whose headers weigh more.
-        let raw =
-            u64::from(video.width) * u64::from(video.height) * 3 / 2 * (1 + u64::from(ten_bit));
         format.set_i32(
             "max-input-size",
-            i32::try_from(raw.max(1 << 20)).unwrap_or(i32::MAX),
+            crate::input_size::max_input_size(
+                (video.width, video.height),
+                ten_bit,
+                video.codec_private.len(),
+                video.largest_packet,
+            ),
         );
         let (first, second) = codec_specific_data(video.codec, &video.codec_private);
         let config = [&first, &second]
@@ -1118,6 +1123,10 @@ impl MediaCodecVideo {
 impl VideoDecodeBackend for MediaCodecVideo {
     fn kind(&self) -> BackendKind {
         self.kind
+    }
+
+    fn name(&self) -> Option<&str> {
+        Some(self.codec.name())
     }
 
     fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {

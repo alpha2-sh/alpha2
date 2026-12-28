@@ -441,8 +441,10 @@ pub(crate) enum PresentedEncoding {
 /// GPU presentation transform applied while converting a decoded source.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct SourcePresentation {
-    /// Destination canvas. Pixels outside the contained source are transparent.
+    /// Size of the stored picture: the canvas, or [`Self::reduced`].
     pub output_size: RenderSize,
+    /// The canvas the source is contained in. Pixels outside the source are transparent.
+    pub canvas: RenderSize,
     /// Visible crop inside the coded source.
     pub visible_rect: Rect,
     /// How the source is shown upright: mirrored, then rotated.
@@ -459,6 +461,7 @@ impl SourcePresentation {
     pub const fn identity(size: RenderSize) -> Self {
         Self {
             output_size: size,
+            canvas: size,
             visible_rect: Rect {
                 x: 0,
                 y: 0,
@@ -470,7 +473,65 @@ impl SourcePresentation {
             chroma_siting: ChromaLocation::Unspecified,
         }
     }
+
+    /// The same picture stored `reduction` times smaller than the canvas per axis, or the
+    /// nearest power of two below that gives each stored pixel at most 8 source pixels per axis,
+    /// which is what the fitting pass averages. Every normalized place on the canvas is kept.
+    #[must_use]
+    pub fn reduced(self, reduction: u32) -> Self {
+        let mut reduction = reduction.max(1);
+        loop {
+            let reduced = Self {
+                output_size: RenderSize {
+                    width: self.canvas.width.div_ceil(reduction),
+                    height: self.canvas.height.div_ceil(reduction),
+                },
+                ..self
+            };
+            let (across, down) = displayed_extent(reduced);
+            let [_, _, width, height] = draw_rect(reduced);
+            let averaged = f64::from(across) <= MAX_FILTER_TAPS * width
+                && f64::from(down) <= MAX_FILTER_TAPS * height;
+            if averaged || reduction == 1 {
+                return reduced;
+            }
+            reduction /= 2;
+        }
+    }
 }
+
+/// The canvas a source is contained in, and how many times smaller than it, per axis, the picture
+/// is stored ([`SourcePresentation::reduced`]).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct SourceFit {
+    /// The canvas.
+    pub canvas: RenderSize,
+    /// 1, 2, 4, 8 or 16.
+    pub reduction: u32,
+}
+
+impl From<RenderSize> for SourceFit {
+    fn from(canvas: RenderSize) -> Self {
+        Self {
+            canvas,
+            reduction: 1,
+        }
+    }
+}
+
+impl SourceFit {
+    /// `shown` contained in this canvas and stored at this reduction.
+    #[must_use]
+    pub fn stored(self, shown: SourcePresentation) -> SourcePresentation {
+        SourcePresentation {
+            canvas: self.canvas,
+            ..shown
+        }
+        .reduced(self.reduction)
+    }
+}
+
+const MAX_FILTER_TAPS: f64 = 8.0;
 
 /// Borrowed 8-bit planar 4:2:0 source.
 #[derive(Copy, Clone, Debug)]
@@ -1449,29 +1510,43 @@ fn draw_rect(presentation: SourcePresentation) -> [f64; 4] {
     } else {
         (unrotated_width, unrotated_height)
     };
-    let scale = (f64::from(presentation.output_size.width) / display_width)
-        .min(f64::from(presentation.output_size.height) / display_height);
+    let canvas_width = f64::from(presentation.canvas.width);
+    let canvas_height = f64::from(presentation.canvas.height);
+    let scale = (canvas_width / display_width).min(canvas_height / display_height);
     let draw_width = display_width * scale;
     let draw_height = display_height * scale;
-    let draw_x = (f64::from(presentation.output_size.width) - draw_width) * 0.5;
-    let draw_y = (f64::from(presentation.output_size.height) - draw_height) * 0.5;
-    [draw_x, draw_y, draw_width, draw_height]
+    let draw_x = (canvas_width - draw_width) * 0.5;
+    let draw_y = (canvas_height - draw_height) * 0.5;
+    let stored_x = f64::from(presentation.output_size.width) / canvas_width;
+    let stored_y = f64::from(presentation.output_size.height) / canvas_height;
+    [
+        draw_x * stored_x,
+        draw_y * stored_y,
+        draw_width * stored_x,
+        draw_height * stored_y,
+    ]
 }
+
+fn displayed_extent(presentation: SourcePresentation) -> (u32, u32) {
+    let visible = presentation.visible_rect;
+    if presentation.orientation.rotation.swaps_axes() {
+        (visible.height, visible.width)
+    } else {
+        (visible.width, visible.height)
+    }
+}
+
+pub(crate) const ONE_SAMPLE_REDUCTION: f32 = 1.4;
 
 /// Mirrors `filter_grid` in yuv-to-linear.wesl and rgba-present.wesl.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn filter_samples(presentation: SourcePresentation, max_filter_samples: f32) -> u64 {
-    let visible = presentation.visible_rect;
-    let (extent_x, extent_y) = if presentation.orientation.rotation.swaps_axes() {
-        (visible.height, visible.width)
-    } else {
-        (visible.width, visible.height)
-    };
+    let (extent_x, extent_y) = displayed_extent(presentation);
     let [_, _, draw_width, draw_height] = draw_rect(presentation);
     let wanted = |extent: u32, drawn: f64| {
         let footprint = f64::from(extent) / drawn;
-        if footprint > 2.0 {
-            (footprint - 0.0001).ceil().clamp(1.0, 8.0)
+        if footprint > f64::from(ONE_SAMPLE_REDUCTION) {
+            (footprint - 0.0001).ceil().clamp(1.0, MAX_FILTER_TAPS)
         } else {
             1.0
         }

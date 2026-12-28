@@ -8,7 +8,7 @@ use crate::downmix::{ChannelMix, Downmix};
 use crate::{AudioMisfit, EngineError, EngineProject};
 
 use super::curve_read::curve_requests;
-use super::stretch_read::{stretched_request, stretches};
+use super::stretch_read::{stretched_requests, stretches};
 use super::{AudioNeed, AudioRenderer, Fill, MAX_CACHED_WEIGHTS};
 
 impl AudioRenderer {
@@ -456,11 +456,7 @@ pub(super) fn source_requests(
             curve_requests(snapshot, stretch, clip, first_sample, count, rate, request);
         }
         TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
-            if let Some((from, to)) =
-                stretched_request(stretch, clip, None, first_sample, count, rate)
-            {
-                request(from, to);
-            }
+            stretched_requests(stretch, clip, None, first_sample, count, rate, request);
         }
         TimeMap::Forward | TimeMap::Reverse => {
             let reversed = *clip.time_map == TimeMap::Reverse;

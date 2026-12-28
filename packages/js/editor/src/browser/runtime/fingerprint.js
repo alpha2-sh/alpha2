@@ -3,14 +3,19 @@
 import { sha256Blob } from "alpha2/assets";
 import {
   colorMetadataFromVideoColorSpace,
-  sampleAspectForStream,
-  visibleSizeForStream,
+  squarePixelSize,
 } from "alpha2/hdr-frames";
-import { defaultAudioTrack, defaultVideoTrack } from "alpha2/mediabunny";
+import {
+  defaultAudioTrack,
+  defaultVideoTrack,
+  streamSampleAspect,
+  streamVisibleSize,
+} from "alpha2/mediabunny";
 import { validFrameRate } from "alpha2/project";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
 import { engineLoader, mediaEndTicks } from "./media-end.js";
 import { mediaSource } from "./range-file.js";
+import { orUnstated } from "./read-failure.js";
 
 /**
  * The fingerprint of `file` as media of `kind`. `size` is an image's decoded size; video and audio
@@ -52,6 +57,7 @@ export async function fingerprintFile(file, kind, options = {}) {
 /**
  * What the demuxer sees: the shapes of the default tracks, duration and declared color. `audio` is
  * recorded in place of a header that leaves out its spectral band replication or parametric stereo.
+ * Rejects when the file could not be read.
  * @param {import("./media-end.js").MediaFile} file
  * @param {{ audio?: SoundShape | null, engine?: () => Promise<import("./media-end.js").EngineWasm> }} [options]
  */
@@ -69,14 +75,14 @@ export async function probeEvidence(
     const streams = {};
     let color;
     if (video) {
-      const rate = rationalRate(await presentedRate(video).catch(() => null));
+      const rate = rationalRate(await orUnstated(presentedRate(video)));
       const shown = await displaySize(video);
       streams.video = {
         width: shown.width,
         height: shown.height,
         ...(rate ? { frame_rate: rate } : {}),
       };
-      const space = await video.getColorSpace().catch(() => null);
+      const space = await orUnstated(video.getColorSpace());
       if (
         space &&
         (space.primaries || space.transfer || space.matrix || space.fullRange)
@@ -119,44 +125,19 @@ function decodesTo(header, decoded) {
 }
 
 /**
- * A video track's displayed size in square pixels, rotated as shown, as every host computes it: the
- * H.264 or HEVC parameter sets' crop applied, where the container may state the coded size.
- * The sample aspect ratio is the container's when it declares a non-square one, else the H.264 or
- * HEVC parameter sets' (FFmpeg's `av_guess_sample_aspect_ratio`); mediabunny reads only the
- * container's. The longer sample side grows, rounded to the nearest pixel, as in the engine's
- * `SampleAspectRatio::square_pixel_size`.
+ * A video track's displayed size in square pixels, rotated as shown, as every host computes it
+ * ({@link streamVisibleSize}, {@link streamSampleAspect}). Rejects when the file could not be read.
  * @param {import("mediabunny").InputVideoTrack} track
  * @returns {Promise<{ width: number, height: number }>}
  */
 export async function displaySize(track) {
-  const declared = await track.getPixelAspectRatio().catch(() => null);
-  const config = await track.getDecoderConfig().catch(() => null);
-  const description = config?.description ?? undefined;
-  const first =
-    description === undefined
-      ? await new EncodedPacketSink(track).getFirstPacket().catch(() => null)
-      : null;
-  const stream = /** @type {const} */ ([
-    config?.codec ?? track.codec,
-    description,
-    first?.data,
-  ]);
-  const aspect =
-    declared && declared.num !== declared.den
-      ? declared
-      : sampleAspectForStream(...stream);
-  let { width, height } = visibleSizeForStream(...stream) ?? {
-    width: track.codedWidth,
-    height: track.codedHeight,
-  };
-  if (aspect && aspect.num > aspect.den)
-    width = Math.floor(
-      (width * aspect.num * 2 + aspect.den) / (2 * aspect.den),
-    );
-  else if (aspect && aspect.num < aspect.den)
-    height = Math.floor(
-      (height * aspect.den * 2 + aspect.num) / (2 * aspect.num),
-    );
+  const packets = new EncodedPacketSink(track);
+  const visible = await streamVisibleSize(track, packets, orUnstated);
+  const { width, height } = squarePixelSize(
+    visible.width,
+    visible.height,
+    await streamSampleAspect(track, packets, orUnstated),
+  );
   return track.rotation % 180 === 0
     ? { width, height }
     : { width: height, height: width };

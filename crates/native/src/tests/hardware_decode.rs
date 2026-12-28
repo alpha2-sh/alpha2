@@ -801,3 +801,65 @@ fn metal_imports_do_not_grow_the_decoder_surface_set() {
     assert_eq!(counts[0], counts[1], "{counts:?}");
     assert!(counts[1] <= 8, "{counts:?}");
 }
+
+#[cfg(all(target_os = "macos", feature = "hwdecode"))]
+#[allow(unsafe_code)]
+fn living_surfaces(ids: &std::collections::BTreeSet<u32>) -> usize {
+    #[link(name = "IOSurface", kind = "framework")]
+    unsafe extern "C" {
+        fn IOSurfaceLookup(id: u32) -> *const std::ffi::c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const std::ffi::c_void);
+    }
+    ids.iter()
+        .filter(|id| {
+            // SAFETY: a lookup by number, whose +1 result is released before returning.
+            unsafe {
+                let surface = IOSurfaceLookup(**id);
+                if surface.is_null() {
+                    return false;
+                }
+                CFRelease(surface);
+            }
+            true
+        })
+        .count()
+}
+
+#[cfg(all(target_os = "macos", feature = "hwdecode"))]
+#[test]
+fn a_closed_decoders_surfaces_are_freed_while_its_device_lives() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    for import in [false, true] {
+        let mut decoder = open_hardware_decoder(corpus("h264-long-gop.mp4"), &context)
+            .expect("8-bit H.264 opens in hardware");
+        let mut surfaces = std::collections::BTreeSet::new();
+        while let Some(frame) = decoder.decode_video_next(&cancel).expect("decodes") {
+            let NativeVideoFrame::Hardware { surface, .. } = frame else {
+                panic!("a software frame from the hardware session");
+            };
+            let lease = std::sync::Arc::clone(&surface)
+                .into_any()
+                .downcast::<alpha2_ffmpeg_bridge::VideoToolboxFrameLease>()
+                .expect("a VideoToolbox lease");
+            surfaces
+                .insert(alpha2_native_gpu::videotoolbox_surface_id(&lease).expect("an IOSurface"));
+            if import {
+                drop(context.import_surface(lease).expect("imports"));
+            }
+        }
+        assert!(!surfaces.is_empty());
+        drop(decoder);
+        context.flush_imports();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while living_surfaces(&surfaces) > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(living_surfaces(&surfaces), 0, "imports {import}");
+    }
+}

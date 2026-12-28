@@ -45,6 +45,7 @@ pub(crate) const PRESENT_REFUSED: &str = "the GPU cannot present to this window"
 
 /// How often a preview held in the background with a frame to draw checks for the app's return.
 const PAUSED_POLL: Duration = Duration::from_millis(50);
+const IDLE_SETTLE: Duration = Duration::from_millis(200);
 const FIRST_REOPEN: Duration = Duration::from_millis(100);
 const LONGEST_REOPEN: Duration = Duration::from_secs(8);
 
@@ -813,6 +814,20 @@ struct Showing {
 }
 
 impl Showing {
+    fn state_opaque_sources(
+        &mut self,
+        opaque: &mut crate::covers::OpaqueFiles,
+        cancel: &CancelToken,
+    ) {
+        let Some(range) = self.snapshot.timeline_range() else {
+            return;
+        };
+        let sources = opaque.of(&self.snapshot, range, &asset_paths(&self.request), cancel);
+        if !sources.is_empty() {
+            Arc::make_mut(&mut self.snapshot).set_opaque_sources(sources);
+        }
+    }
+
     fn new(
         request: PlayerRequest,
         fonts: Vec<LoadedFont>,
@@ -1187,18 +1202,20 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         } else {
-            // Idle until a command: decoder surfaces whose frames are done go back now.
-            if let Some(frames) = state
-                .output
-                .as_ref()
-                .and_then(|output| output.frames.as_ref())
-            {
-                frames.import.collect();
+            // Idle until a command: decoder surfaces whose frames are done go back now, and those
+            // of the last frames once no command follows.
+            state.collect_surfaces();
+            match commands.recv_timeout(IDLE_SETTLE) {
+                Ok(command) => Some(command),
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {
+                    state.release_finished_surfaces();
+                    let Ok(command) = commands.recv() else {
+                        return;
+                    };
+                    Some(command)
+                }
             }
-            let Ok(command) = commands.recv() else {
-                return;
-            };
-            Some(command)
         };
         if let Some(command) = command {
             if !apply_queued(command, commands, &mut state, session, shared) {
@@ -1302,6 +1319,7 @@ impl Reopen {
 /// The preview thread's state.
 struct State {
     showing: Showing,
+    opaque: crate::covers::OpaqueFiles,
     output: Option<Output>,
     reopen: Option<Reopen>,
     frames: FramePlayer<RenderedTexture>,
@@ -1464,9 +1482,12 @@ impl Drop for State {
 }
 
 impl State {
-    fn new(session: &Session, showing: Showing, shared: &Shared) -> Self {
+    fn new(session: &Session, mut showing: Showing, shared: &Shared) -> Self {
+        let mut opaque = crate::covers::OpaqueFiles::default();
+        showing.state_opaque_sources(&mut opaque, &shared.stop);
         let providers = Arc::new(showing.providers());
         Self {
+            opaque,
             output: None,
             reopen: None,
             frames: FramePlayer::new(preview_quality(&showing.request, None)).unwrap_or_default(),
@@ -1841,6 +1862,25 @@ impl State {
         self.played_frame = Some(frame);
     }
 
+    fn collect_surfaces(&self) {
+        if let Some(frames) = self
+            .output
+            .as_ref()
+            .and_then(|output| output.frames.as_ref())
+        {
+            frames.import.collect();
+        }
+    }
+
+    fn release_finished_surfaces(&self) {
+        if let Some(output) = &self.output
+            && output.frames.is_some()
+            && output.renderer.reclaim_external_leases().is_ok()
+        {
+            self.collect_surfaces();
+        }
+    }
+
     fn pause_at(&mut self, time: MediaTime, shared: &Shared) {
         self.position = time;
         self.held = None;
@@ -2112,6 +2152,7 @@ impl State {
             &session.budget,
             alpha2_host_pipeline::export::SourceFrames::held_bytes(&self.sources),
         );
+        ExportRenderer::Gpu(&output.renderer).keep_pictures(&session.budget, size);
         cache.keep_passed(passed_share(
             self.run.as_ref().map(|run| run.options),
             self.sought_back,
@@ -2172,11 +2213,12 @@ impl State {
 
     fn update(
         &mut self,
-        next: Showing,
+        mut next: Showing,
         session: &Session,
         shared: &Arc<Shared>,
         token: &CancelToken,
     ) {
+        next.state_opaque_sources(&mut self.opaque, &shared.stop);
         let mut stale = stale_sources(&self.showing, &next);
         let all_frames = matches!(
             alpha2_engine::stale_presentations(&self.showing.project, &next.project),

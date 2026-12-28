@@ -710,7 +710,8 @@ export interface BrowserBridge {
   subscribeAudioLevels(listener: (levels: AudioLevels) => void): () => void;
   /**
    * Why the viewer holds its last frame, or `null` when it is current (a composition at the
-   * playhead cannot draw its output yet). Also set while an HDR source shows through the browser's
+   * playhead cannot draw its output yet, or its media could not be read, `unreadable_media`; the
+   * next draw reads again). Also set while an HDR source shows through the browser's
    * own tone mapping (see `BrowserBridgeOptions.hdrWithoutPlanes`), which cannot export here.
    */
   readonly previewIssue: string | null;
@@ -734,6 +735,8 @@ export interface BrowserBridge {
    *   project source's own fields (a declared `color_metadata`, `made_by`); the locator, audio
    *   and fingerprint come from the new file, whose provider keeps the project's choices.
    * - {@link MediaReference} URLs must support range requests (`unreadable_media` otherwise).
+   *   When the file at the URL is replaced later (another length, or another strong `ETag` where
+   *   the server exposes it), reading it fails with `media_changed`: import or relink it again.
    * - `contentHash: false`: fingerprints record no `content_sha256`, so a file is not read whole
    *   (a long original over the network). A relink then compares the probed evidence only, and
    *   `generateProxy` refuses the asset with `missing_asset`.

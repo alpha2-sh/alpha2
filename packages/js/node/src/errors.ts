@@ -135,8 +135,12 @@ export class Alpha2ProjectValidationError extends Alpha2HostError {
 
 /** The request's `signal` aborted it (`ABORTED`). */
 export class Alpha2AbortError extends Alpha2HostError {
-  constructor() {
-    super("ABORTED", "alpha2 export was aborted");
+  constructor(details?: Readonly<Record<string, unknown>>) {
+    super(
+      "ABORTED",
+      "alpha2 export was aborted",
+      details === undefined ? undefined : { details },
+    );
     this.name = "Alpha2AbortError";
   }
 }

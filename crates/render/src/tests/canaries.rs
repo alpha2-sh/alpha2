@@ -336,11 +336,9 @@ fn classify_loss_marks_a_loss_after_a_submission_near_the_watchdog_as_hung() {
         .submission_clock
         .record(start, None, Vec::new(), false)
         .sequence;
-    renderer.submission_clock.complete(
-        long,
-        start + std::time::Duration::from_millis(u64::from(watchdog) * 3 / 4),
-        false,
-    );
+    let ended = start + std::time::Duration::from_millis(u64::from(watchdog) * 3 / 4);
+    renderer.submission_clock.still_open(ended);
+    renderer.submission_clock.complete(long, ended, false);
     renderer.mark_frame(None);
     for lost in [
         RenderError::GpuWorkDropped,
@@ -521,4 +519,27 @@ fn a_reclaim_does_not_wait_for_leases_another_export_takes_later() {
         beside.1 < std::time::Duration::from_millis(500),
         "this export's lease was free after 50 ms: {beside:?}"
     );
+}
+
+#[test]
+fn a_loss_after_a_pause_without_polls_is_not_reported_hung() {
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(1_300);
+    let _lock = gpu_test_lock();
+    let loss = |renderer: &Renderer| renderer.classify_loss(RenderError::GpuDeviceLost);
+    let polled = Renderer::new(gpu());
+    submit_tracked_canary(&polled);
+    let until = web_time::Instant::now() + PAUSE;
+    while web_time::Instant::now() < until {
+        polled.poll(wgpu::PollType::Poll).expect("a device");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(loss(&polled), RenderError::GpuDeviceLost, "control");
+    let idle = Renderer::new(gpu());
+    submit_tracked_canary(&idle);
+    std::thread::sleep(PAUSE);
+    assert_eq!(loss(&idle), RenderError::GpuDeviceLost, "before a poll");
+    idle.poll(wgpu::PollType::Poll).expect("a device");
+    assert_eq!(loss(&idle), RenderError::GpuDeviceLost, "after a poll");
+    let canary = idle.canaries.issue();
+    assert_eq!(canary.check(&[0; 16]), Err(RenderError::GpuWorkDropped));
 }

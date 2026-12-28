@@ -98,6 +98,25 @@ test("a seek sent after a project replacement renders the new project, however l
   await installed.dispose();
 });
 
+test("only a worker that answers with bitmaps asks for finished pictures", async () => {
+  for (const bitmapOutput of [true, false]) {
+    const { scope, worker } = channel();
+    const installed = installEditorWorker(scope);
+    const preview = createWorkerPreview(worker, { bitmapOutput });
+    await preview.ready;
+    await preview.replaceProject(project("first"), 1);
+    let asked;
+    globalThis.stubEngine.render = (_engine, _seconds, options) => {
+      asked = options.capture;
+    };
+    await preview.seek(0);
+    globalThis.stubEngine.render = null;
+    assert.equal(asked, bitmapOutput);
+    await preview.dispose();
+    await installed.dispose();
+  }
+});
+
 test("a seek reply carries a new renderer diagnostics sample only, and no bitmap for an unchanged frame", async () => {
   const { scope, worker } = channel();
   const installed = installEditorWorker(scope);

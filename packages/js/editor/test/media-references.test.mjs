@@ -696,16 +696,21 @@ test("blocks handed to another realm are read there without a request", async (t
 });
 
 test("each import of a URL reads its bytes anew, unless a strong ETag names the same version", async (t) => {
+  let served;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(new Uint8Array(1), {
+        status: 206,
+        headers: {
+          "content-range": "bytes 0-0/9",
+          ...(served && { etag: served }),
+        },
+      }),
+  );
   const imported = async (etag) => {
-    t.mock.method(
-      globalThis,
-      "fetch",
-      async () =>
-        new Response(new Uint8Array(1), {
-          status: 206,
-          headers: { "content-range": "bytes 0-0/9", ...(etag && { etag }) },
-        }),
-    );
+    served = etag;
     const url = "https://media.test/clip.mp4";
     const file = await openMediaReference({ url, lastModified: 1 });
     assert.equal(rangeKeyOf(file.withSignal(undefined)), rangeKeyOf(file));
@@ -941,4 +946,258 @@ test("a read waiting for read-ahead that is given up or fails still gets its byt
   assert.equal((await retried)[0], 101);
   reader.stop();
   for (const { answer } of requests) answer();
+});
+
+async function serveVersions(t) {
+  let held = { bytes: new Uint8Array(0), etag: undefined };
+  const server = createServer((request, response) => {
+    const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
+    const [first, last] = [Number(range[1]), Number(range[2])];
+    response
+      .writeHead(206, {
+        "content-type": "video/mp4",
+        "content-range": `bytes ${first}-${last}/${held.bytes.length}`,
+        ...(held.etag && { etag: held.etag }),
+      })
+      .end(held.bytes.subarray(first, last + 1));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  return {
+    url: `http://127.0.0.1:${server.address().port}/clip.mp4`,
+    put: (bytes, etag) => (held = { bytes, etag }),
+  };
+}
+
+for (const [what, tag, size, etag, changed] of [
+  ["left alone", '"v1"', 600_000, '"v1"', false],
+  ["replaced by a longer one", '"v1"', 700_000, '"v2"', true],
+  ["replaced by a shorter one", '"v1"', 280_000, '"v2"', true],
+  ["replaced by one of the same length", '"v1"', 600_000, '"v2"', true],
+  ["left alone, with no ETag,", undefined, 600_000, undefined, false],
+  [
+    "replaced by a longer one, with no ETag,",
+    undefined,
+    700_000,
+    undefined,
+    true,
+  ],
+])
+  test(`a file at its URL ${what} after the import reads as ${changed ? "changed, not as a mix of both" : "before"}`, async (t) => {
+    const server = await serveVersions(t);
+    server.put(new Uint8Array(600_000).fill(1), tag);
+    const file = await openMediaReference({
+      url: server.url,
+      name: "clip.mp4",
+    });
+    assert.deepEqual([...(await file.read(0, 3))], [1, 1, 1]);
+    server.put(new Uint8Array(size).fill(changed ? 2 : 1), etag);
+    const reads = {
+      "later bytes": () => file.read(300_000, 300_003),
+      header: () => file.read(0, 3),
+      uncached: () => file.uncached().read(300_000, 300_003),
+      stream: () => file.slice(300_000, 300_003).stream().getReader().read(),
+    };
+    for (const [name, read] of Object.entries(reads))
+      if (changed)
+        await assert.rejects(
+          read(),
+          (error) =>
+            error.code === "media_changed" &&
+            error.message.includes(server.url) &&
+            /import it again/i.test(error.message),
+          name,
+        );
+      else {
+        const answer = await read();
+        assert.deepEqual([...(answer.value ?? answer)], [1, 1, 1], name);
+      }
+  });
+
+const ranged = (first, last, total, body = undefined) =>
+  new Response(body ?? new Uint8Array(last - first + 1).fill(7), {
+    status: 206,
+    headers: { "content-range": `bytes ${first}-${last}/${total}` },
+  });
+
+const breaking = (bytes) => {
+  let sent = false;
+  return new ReadableStream({
+    pull(controller) {
+      if (sent) return controller.error(new TypeError("network error"));
+      sent = true;
+      controller.enqueue(new Uint8Array(bytes).fill(7));
+    },
+  });
+};
+
+const ending = (bytes) => new Blob([new Uint8Array(bytes).fill(7)]).stream();
+
+function answeredRanges(t, answers, size = 3 * BLOCK) {
+  const asked = [];
+  const waits = [];
+  t.mock.method(globalThis, "setTimeout", (done, ms) => {
+    waits.push(ms);
+    queueMicrotask(done);
+    return 0;
+  });
+  t.mock.method(globalThis, "fetch", async (_url, { headers }) => {
+    const [first, last] = /(\d+)-(\d+)/
+      .exec(headers.range)
+      .slice(1)
+      .map(Number);
+    asked.push([first, last]);
+    const answer = answers[asked.length - 1] ?? answers.at(-1);
+    return answer(first, last, size);
+  });
+  const file = new RangeFile({
+    url: `https://user:word@media.test/${crypto.randomUUID()}.mp4?key=secret`,
+    name: "clip.mp4",
+    size,
+    lastModified: 1,
+  });
+  t.after(() => dropRangeBlocks(file));
+  return { file, asked, waits };
+}
+
+const status =
+  (code, headers = {}) =>
+  () =>
+    new Response(null, { status: code, headers });
+
+test("a range is asked for again after a busy server or a lost connection", async (t) => {
+  const { file, asked, waits } = answeredRanges(t, [
+    status(503),
+    () => Promise.reject(new TypeError("Failed to fetch")),
+    status(429, { "retry-after": "1" }),
+    ranged,
+  ]);
+  const bytes = await file.read(0, 10);
+  assert.deepEqual([...bytes], new Array(10).fill(7));
+  assert.equal(asked.length, 4);
+  assert.deepEqual(waits, [250, 500, 1_000]);
+});
+
+test("a server that stays busy fails the read after four tries, with the address but not its secrets", async (t) => {
+  const { file, asked, waits } = answeredRanges(t, [
+    status(503, { "retry-after": "3600" }),
+  ]);
+  await assert.rejects(file.read(0, 10), (error) => {
+    assert.equal(error.code, "unreadable_media");
+    assert.match(error.message, /https:\/\/media\.test\/.*503/);
+    assert.doesNotMatch(error.message, /secret|word/);
+    return true;
+  });
+  assert.equal(asked.length, 4);
+  assert.equal(
+    waits.reduce((sum, ms) => sum + ms, 0),
+    1_750,
+  );
+});
+
+test("a range refused with 404 is asked for once", async (t) => {
+  const { file, asked } = answeredRanges(t, [status(404)]);
+  await assert.rejects(file.read(0, 10), { code: "unreadable_media" });
+  assert.equal(asked.length, 1);
+});
+
+for (const [end, body] of [
+  ["ends early", ending],
+  ["breaks", breaking],
+])
+  test(`a body that ${end} goes on at the byte that did not come`, async (t) => {
+    const answers = [
+      (first, last, total) =>
+        ranged(first, last, total, body(BLOCK + BLOCK / 2)),
+      ranged,
+    ];
+    const cached = answeredRanges(t, answers);
+    const bytes = await cached.file.read(0, 3 * BLOCK);
+    assert.ok(bytes.every((value) => value === 7));
+    assert.deepEqual(cached.asked, [
+      [0, 3 * BLOCK - 1],
+      [BLOCK + BLOCK / 2, 3 * BLOCK - 1],
+    ]);
+    t.mock.restoreAll();
+    for (const read of [
+      async (file) => file.uncached().read(0, 3 * BLOCK),
+      async (file) => new Uint8Array(await (await file.blob()).arrayBuffer()),
+      async (file) =>
+        new Uint8Array(await new Response(file.stream()).arrayBuffer()),
+    ]) {
+      const whole = answeredRanges(t, answers);
+      const bytes = await read(whole.file);
+      assert.equal(bytes.length, 3 * BLOCK);
+      assert.ok(bytes.every((value) => value === 7));
+      assert.equal(whole.asked.length, 2);
+      t.mock.restoreAll();
+    }
+  });
+
+test("an aborted read does not wait for its next try", async (t) => {
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async () => {
+    asked.push(0);
+    return new Response(null, { status: 503 });
+  });
+  const cleared = t.mock.method(globalThis, "clearTimeout");
+  const stop = new AbortController();
+  const file = new RangeFile({
+    url: "https://media.test/clip.mp4",
+    name: "clip.mp4",
+    size: BLOCK,
+    lastModified: 1,
+  }).withSignal(stop.signal);
+  const read = file.uncached().read(0, 10);
+  await settle();
+  const before = cleared.mock.callCount();
+  stop.abort(new Error("no longer needed"));
+  await assert.rejects(read, /no longer needed/);
+  await settle();
+  assert.equal(asked.length, 1);
+  assert.ok(cleared.mock.callCount() > before);
+});
+
+test("a read without a byte for ten seconds of active time fails", async (t) => {
+  let now = 0;
+  const ticks = new Set();
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setInterval", (tick) => {
+    ticks.add(tick);
+    return tick;
+  });
+  t.mock.method(globalThis, "clearInterval", (tick) => ticks.delete(tick));
+  const signals = [];
+  t.mock.method(globalThis, "fetch", (_url, { signal }) => {
+    signals.push(signal);
+    return new Promise(() => {});
+  });
+  const file = new RangeFile({
+    url: "https://media.test/silent.mp4",
+    name: "silent.mp4",
+    size: BLOCK,
+    lastModified: 1,
+  });
+  t.after(() => dropRangeBlocks(file));
+  const pass = async (ms) => {
+    now += ms;
+    for (const tick of [...ticks]) tick();
+    await settle();
+  };
+  let failed = null;
+  const read = file.read(0, 10).catch((error) => {
+    failed = error;
+  });
+  await pass(60_000);
+  for (let second = 0; second < 8; second += 1) await pass(1_000);
+  assert.equal(failed, null);
+  for (let second = 0; second < 3; second += 1) await pass(1_000);
+  await read;
+  assert.equal(failed.code, "unreadable_media");
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(ticks.size, 0);
 });

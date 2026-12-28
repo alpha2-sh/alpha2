@@ -8,6 +8,10 @@ import android.os.HandlerThread
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
@@ -23,6 +27,7 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeFalse
@@ -415,5 +420,71 @@ class Alpha2Test {
                 assertTrue("the newer flow heard nothing after the older one ended", heard)
             }
         }
+    }
+
+    private fun wav(name: String, rate: Int, frames: Int, left: Short = 0, right: Short = 0): File {
+        val file = File(instrumentation.targetContext.cacheDir, name)
+        val bytes = frames * 4
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray()).putInt(36 + bytes).put("WAVEfmt ".toByteArray())
+        header.putInt(16).putShort(1).putShort(2).putInt(rate).putInt(rate * 4).putShort(4).putShort(16)
+        header.put("data".toByteArray()).putInt(bytes)
+        RandomAccessFile(file, "rw").use { output ->
+            output.setLength(0)
+            output.write(header.array())
+            if (left != 0.toShort() || right != 0.toShort()) {
+                val samples = ByteBuffer.allocate(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                repeat(frames) { samples.putShort(left).putShort(right) }
+                output.write(samples.array())
+            }
+            output.setLength(44L + bytes)
+        }
+        return file
+    }
+
+    private fun FloatBuffer.values() = List(remaining()) { get(it) }
+
+    @Test
+    fun samplesAndWaveformsReadAsFloats(): Unit = runBlocking {
+        val file = wav("levels.wav", 8_000, 1_000, left = 16_384, right = -8_192)
+        engine().use { engine ->
+            engine.waveform(WaveformRequest(file.path, null, 500u, 1u)).use { handle ->
+                val level = handle.outcome().levels.single()
+                assertEquals(2, level.channels.size)
+                assertEquals(listOf(0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f), level.channel(0).values())
+                assertEquals(listOf(-0.25f, -0.25f, 0.25f, -0.25f, -0.25f, 0.25f), level.channel(1).values())
+            }
+        }
+        val samples = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+        listOf(0.5f, -1f, 0.25f, 3f).forEach { samples.putFloat(it) }
+        val block = ExtractAudioBlock(0L, 0L, 2u, 48_000u, 2u, samples.array())
+        assertEquals(listOf(0.5f, -1f), block.channel(0).values())
+        assertEquals(listOf(0.25f, 3f), block.channel(1).values())
+        assertThrows(IndexOutOfBoundsException::class.java) { block.channel(2) }
+        file.delete()
+    }
+
+    @Test
+    fun aLongWaveformTakesLittleJavaHeap(): Unit = runBlocking {
+        val file = wav("an-hour.wav", 8_000, 3_600 * 8_000)
+        fun used(): Long {
+            repeat(3) {
+                Runtime.getRuntime().gc()
+                Thread.sleep(100)
+            }
+            return Runtime.getRuntime().run { totalMemory() - freeMemory() }
+        }
+        engine().use { engine ->
+            engine.waveform(WaveformRequest(file.path, null, 43u, 8u)).use { handle ->
+                while (!handle.isFinished()) Thread.sleep(20)
+                val before = used()
+                val waveform = handle.outcome()
+                val held = used() - before
+                val values = waveform.levels.sumOf { level -> level.channels.sumOf { it.size / 4 } }
+                assertEquals(5_358_084, values)
+                assertTrue("$held bytes for $values values", held <= 25_000_000)
+            }
+        }
+        file.delete()
     }
 }

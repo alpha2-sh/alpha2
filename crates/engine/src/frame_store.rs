@@ -3,12 +3,15 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use alpha2_media::SourceId;
 use alpha2_render::{CpuSource, PendingSourceWork, RenderCacheKey, SourceView};
 use alpha2_time::MediaTime;
 
 use crate::{Following, FollowingFrame, FrameProvider};
+
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// A store entry the renderer can sample.
 pub trait StoredFrame {
@@ -33,7 +36,6 @@ impl<T: StoredFrame> FrameProvider for FrameStore<T> {
             .map(StoredFrame::view)
     }
 
-    /// Keyed by source and upload generation, since an upload's picture never changes.
     fn source_key(&self, source: &SourceId, time: MediaTime) -> Option<RenderCacheKey> {
         let generation = self.generation(source.as_str(), time.ticks())?;
         Some(upload_key(source.as_str(), generation))
@@ -120,6 +122,14 @@ pub struct FramePair {
 }
 
 impl<T> Entry<T> {
+    fn new(value: T, presented_at: Option<i64>) -> Self {
+        Self {
+            value: Arc::new(value),
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            presented_at,
+        }
+    }
+
     fn shared(&self) -> Self {
         Self {
             value: Arc::clone(&self.value),
@@ -149,6 +159,8 @@ pub struct WorkingSetOverBudget {
     pub requested: u64,
     /// The store's limit for a working set.
     pub limit: u64,
+    /// Pictures of the working set so far, the refused one included.
+    pub sources: usize,
 }
 
 impl WorkingSetOverBudget {
@@ -169,7 +181,6 @@ pub struct FrameStore<T> {
     pinned_frames: HashSet<(String, i64)>,
     /// The generations the last [`Self::unpin`] released, and their bytes.
     last_working_set: (HashSet<u64>, u64),
-    next_generation: u64,
     size: fn(&T) -> u64,
     video_byte_budget: u64,
     working_set_limit: Option<u64>,
@@ -199,7 +210,6 @@ impl<T> FrameStore<T> {
             retired: HashMap::new(),
             pinned_frames: HashSet::new(),
             last_working_set: (HashSet::new(), 0),
-            next_generation: 1,
             size,
             video_byte_budget,
             working_set_limit: None,
@@ -257,6 +267,13 @@ impl<T> FrameStore<T> {
         let bytes = self.generation_bytes(&pinned);
         self.last_working_set = (pinned, bytes);
         self.pinned_frames.clear();
+    }
+
+    /// Bytes and number of the pictures the store holds of the pinned working set.
+    #[must_use]
+    pub fn working_set(&self) -> (u64, usize) {
+        let pinned = self.pinned_generations(None, None);
+        (self.generation_bytes(&pinned), pinned.len())
     }
 
     /// Bytes of the working set the last [`Self::unpin`] released: what one output frame needed,
@@ -334,6 +351,7 @@ impl<T> FrameStore<T> {
                 held,
                 requested,
                 limit,
+                sources: others.len() + 1,
             });
         }
         Ok(())
@@ -356,19 +374,6 @@ impl<T> FrameStore<T> {
                 break;
             };
             self.release_generation(oldest);
-        }
-    }
-
-    fn entry(&mut self, value: T, presented_at: Option<i64>) -> Entry<T> {
-        let generation = self.next_generation;
-        self.next_generation = generation.checked_add(1).unwrap_or(1);
-        if self.next_generation == 1 {
-            self.clear();
-        }
-        Entry {
-            value: Arc::new(value),
-            generation,
-            presented_at,
         }
     }
 
@@ -410,7 +415,7 @@ impl<T> FrameStore<T> {
         if !self.frames.contains_key(&key) && self.frames.len() >= MAX_VIDEO_FRAMES {
             self.evict_oldest_frame();
         }
-        let entry = self.entry(value, presented_at);
+        let entry = Entry::new(value, presented_at);
         let generation = entry.generation;
         self.retire_following(&key);
         if let Some(old) = self.frames.insert(key, entry) {
@@ -449,7 +454,7 @@ impl<T> FrameStore<T> {
             let others = self.pinned_generations(None, None);
             self.admit_pinned(&others, None, (self.size)(&value))?;
         }
-        let entry = self.entry(value, Some(times.at));
+        let entry = Entry::new(value, Some(times.at));
         let generation = entry.generation;
         self.follow(key, entry, times);
         self.enforce_video_budget(Some(generation));
@@ -645,7 +650,7 @@ impl<T> FrameStore<T> {
         if !self.images.contains_key(&source) && self.images.len() >= MAX_IMAGES {
             self.evict_oldest_image();
         }
-        let entry = self.entry(value, None);
+        let entry = Entry::new(value, None);
         let generation = entry.generation;
         if let Some(old) = self.images.insert(source, entry) {
             self.retire(old);
@@ -681,11 +686,17 @@ impl<T> FrameStore<T> {
     /// Whether `accept` holds for any live frame, image or following frame; retired entries are
     /// not read.
     pub fn any_value(&self, accept: impl Fn(&T) -> bool) -> bool {
+        self.values().any(accept)
+    }
+
+    /// Every live frame, image and following frame, aliases repeated; retired entries are left
+    /// out.
+    pub fn values(&self) -> impl Iterator<Item = &T> {
         self.frames
             .values()
             .chain(self.images.values())
             .chain(self.following.values().filter_map(Followed::entry))
-            .any(|entry| accept(&entry.value))
+            .map(|entry| entry.value.as_ref())
     }
 
     /// The upload generation `get` would answer from. A store never reuses generations.

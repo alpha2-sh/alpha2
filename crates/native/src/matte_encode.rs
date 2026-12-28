@@ -386,10 +386,13 @@ impl NativeMatteEncodeSink {
                         .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
                     let bytes = u64::try_from(packet.size).unwrap_or(0);
                     timed(&mut self.stages.video_mux_write, || {
-                        output.interleaved_write_frame(&mut packet)
-                    })
-                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-                    self.partial.wrote(bytes)?;
+                        output
+                            .interleaved_write_frame(&mut packet)
+                            .map_err(|error| {
+                                encode_adapter_error_at("packet write failed", error)
+                            })?;
+                        self.partial.wrote(bytes)
+                    })?;
                 }
                 Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError))
                     if flush.is_none() =>

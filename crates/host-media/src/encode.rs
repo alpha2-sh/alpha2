@@ -9,8 +9,8 @@ use alpha2_container::{
     AudioCodec, ContainerWriter, Packet, TrackId, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
 use alpha2_media::{
-    CancelToken, ColorMetadata, EncodeError, Orientation, PixelLayout, SpeakerLayout,
-    VideoRateControl,
+    CancelToken, ColorMetadata, EncodeError, EncoderRefusal, Orientation, PixelLayout,
+    SpeakerLayout, VideoRateControl,
 };
 use alpha2_time::FrameRate;
 use bytes::Bytes;
@@ -90,6 +90,12 @@ pub trait VideoEncodeBackend: Send {
 
     /// Whether it runs on hardware.
     fn hardware(&self) -> bool;
+
+    /// The encoders that refused the configuration before this one took it, in the order they
+    /// were tried. The default has none.
+    fn refused(&self) -> &[EncoderRefusal] {
+        &[]
+    }
 
     /// Units per second of the timestamps it takes and gives.
     fn timescale(&self) -> u32;

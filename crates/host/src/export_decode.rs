@@ -24,6 +24,7 @@ use crate::surface_plan::PastBudget;
     feature = "hwdecode"
 ))]
 use crate::surface_plan::{HardwareSource, SurfaceLimits};
+use alpha2_engine::EngineProject;
 use alpha2_media::SourceId;
 use alpha2_model::{MediaKind, Project};
 use alpha2_native::{
@@ -193,7 +194,7 @@ impl Host {
 
     pub(crate) fn decode_sources(
         &self,
-        snapshot: &alpha2_engine::EngineProject,
+        snapshot: &EngineProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         range: TimeRange,
         pipeline_enabled: bool,
@@ -255,7 +256,7 @@ impl Host {
     ))]
     fn past_surface_budget(
         &self,
-        snapshot: &alpha2_engine::EngineProject,
+        snapshot: &EngineProject,
         reads: &[alpha2_eval::SourceRead],
         frames: &HashMap<SourceId, VideoFrameSize>,
         times: impl Iterator<Item = MediaTime>,
@@ -299,7 +300,7 @@ impl Host {
     )]
     fn past_surface_budget(
         &self,
-        _snapshot: &alpha2_engine::EngineProject,
+        _snapshot: &EngineProject,
         _reads: &[alpha2_eval::SourceRead],
         _frames: &HashMap<SourceId, VideoFrameSize>,
         _times: impl Iterator<Item = MediaTime>,
@@ -401,7 +402,11 @@ impl Host {
         }
     }
 
-    pub(crate) fn export_gpu_frames(&self, size: RenderSize, project: &Project) -> NativeGpuFrames {
+    pub(crate) fn export_gpu_frames(
+        &self,
+        size: RenderSize,
+        snapshot: &EngineProject,
+    ) -> NativeGpuFrames {
         #[cfg(all(target_os = "linux", feature = "hwdecode"))]
         let mut gpu_frames =
             NativeGpuFrames::with_vulkan(size, self.cache_scope, self.decode_vulkan());
@@ -417,7 +422,8 @@ impl Host {
         )))]
         let mut gpu_frames = NativeGpuFrames::new(size, self.cache_scope);
         gpu_frames.import_fallback = !self.decode_policy.requires_hardware();
-        gpu_frames.color = alpha2_engine::color_policy(&project.settings.color);
+        gpu_frames.color = alpha2_engine::color_policy(&snapshot.project().settings.color);
+        gpu_frames.reductions = snapshot.source_reductions().clone();
         #[cfg(test)]
         if let Some(fault) = crate::frames::INJECT_SURFACE_FAULT.with(std::cell::Cell::take) {
             gpu_frames.inject(fault);

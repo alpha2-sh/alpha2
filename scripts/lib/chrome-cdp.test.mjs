@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 
@@ -543,6 +543,39 @@ test(
       90_000,
     );
     assert.equal(outcome.value, encodeURIComponent('{"ok":true}'));
+  },
+);
+
+test(
+  "a closed session leaves nothing in the temp folder",
+  {
+    skip:
+      (process.platform !== "linux" &&
+        "only Linux lets the temp folder follow TMPDIR into the profile") ||
+      (chrome === null && "no Chrome on this machine"),
+  },
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "alpha2-chrome-temp-"));
+    const { TMPDIR } = process.env;
+    process.env.TMPDIR = directory;
+    try {
+      const session = await openChromeSession(/** @type {string} */ (chrome));
+      try {
+        await session.runPage(
+          page(
+            "document.title = encodeURIComponent(JSON.stringify({ ok: true }));",
+          ),
+          { timeoutMs: 30_000 },
+        );
+      } finally {
+        await session.close();
+      }
+      assert.deepEqual(await readdir(directory), []);
+    } finally {
+      if (TMPDIR === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = TMPDIR;
+      await rm(directory, { recursive: true, force: true });
+    }
   },
 );
 

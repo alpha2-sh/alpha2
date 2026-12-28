@@ -17,6 +17,9 @@ import {
   type FollowingVideoFrame,
   decoderConsumerId,
 } from "./media.js";
+import { MAX_PLAYBACK_STEP_TICKS } from "./upcoming-needs.js";
+
+const DEFAULT_LOOK_AHEAD_TICKS = 120_000;
 
 /** One decoded frame transferred to the worker-owned render backend. */
 export interface DecodedVideoFrame {
@@ -32,6 +35,8 @@ export interface DecodedVideoFrame {
   readonly mirror?: boolean;
   /** Chroma sample position, which WebCodecs does not report; see `chromaSitingForStream`. */
   readonly chromaSiting?: ChromaSiting;
+  /** The color space the track declares; see `resolveFrameColor`. */
+  readonly streamColor?: VideoColorSpaceInit;
   /** Seek/recovery generation; stale frames are closed without upload. */
   readonly generation: number;
   /**
@@ -72,6 +77,18 @@ export interface MissingFrame {
   readonly following?: true;
 }
 
+/** A source frame that the start of a later clip or reader will need. */
+export interface UpcomingFrame extends MissingFrame {
+  /** The timeline time that needs it. */
+  readonly atTicks: bigint;
+}
+
+/** Options of {@link RenderBackend.present}. */
+export interface PresentOptions {
+  /** How far past the presented time to look for reads of video that start there; 0 by default. */
+  readonly aheadTicks?: bigint;
+}
+
 /** Result of one real-time presentation attempt. */
 export interface PresentedFrame {
   readonly requestedTimeTicks: bigint;
@@ -79,6 +96,11 @@ export interface PresentedFrame {
   readonly presentedTimeTicks?: bigint;
   readonly missingSources: readonly string[];
   readonly missingFrames: readonly MissingFrame[];
+  /**
+   * The first frames of reads that start within {@link PresentOptions.aheadTicks}, found while the
+   * time moves forward as in playback. A frame may be named again until its time comes.
+   */
+  readonly upcomingFrames?: readonly UpcomingFrame[];
   /** Whether the previous picture was shown again instead of a new one. */
   readonly repeated: boolean;
   /** Whether the frame equals the one on screen, so nothing was rendered or presented. */
@@ -91,7 +113,7 @@ export interface RenderBackend {
   initialize(canvas: OffscreenCanvas): Promise<void>;
   /** Takes ownership of `frame.frame` and closes it once uploaded. */
   uploadVideoFrame(frame: DecodedVideoFrame): Promise<void>;
-  present(timeTicks: bigint): Promise<PresentedFrame>;
+  present(timeTicks: bigint, options?: PresentOptions): Promise<PresentedFrame>;
   reset(): Promise<void>;
   /** Whether {@link RenderBackend.recover} must run before the next presentation. */
   isDeviceLost(): boolean;
@@ -115,6 +137,12 @@ export interface Alpha2PlayerOptions {
     requests: readonly DecoderRefillRequest[],
   ) => void | Promise<void>;
   /**
+   * How far ahead of playback `onRefill` is asked for the first frame of each clip that is about to
+   * start, so a cut to another file does not wait for its decoder. 120,000 (one second) by
+   * default; 0 asks for nothing ahead.
+   */
+  readonly lookAheadTicks?: number;
+  /**
    * Returns a new same-size canvas, already transferred to an `OffscreenCanvas`, to replace the one
    * on screen. Recoveries that need a fresh surface call it once per step; without it they fail
    * with a fatal `GPU_DEVICE_LOST`.
@@ -136,6 +164,10 @@ export interface Alpha2PlayerOptions {
  *
  * A presentation that lacks source frames asks `onRefill` for them, then presents the same time
  * again. Frames uploaded after `onRefill` resolves show only on the next presentation.
+ *
+ * While the time moves forward, `onRefill` is also asked once for the first frame of each clip that
+ * starts within `lookAheadTicks`. The picture does not wait for it, and its failure is reported by
+ * the presentation that needs the frame.
  *
  * A frame the backend rejects with `SOFTWARE_DECODE_REQUIRED` is requested once more with
  * `decode: "software"`; a source with no planar format is requested in software from then on.
@@ -168,13 +200,21 @@ export class Alpha2Player {
   readonly #onRefill?: (
     requests: readonly DecoderRefillRequest[],
   ) => void | Promise<void>;
+  readonly #aheadTicks: bigint;
+  readonly #askedAhead = new Set<string>();
+  #presentedAt?: bigint;
   readonly #softwareSources = new Set<string>();
   // Frames sent back for a software decode and not yet requested again.
   readonly #softwareFrames = new Map<string, SoftwareDecodeReason>();
   // Frames already requested in software since the last seek; each is requested once.
   readonly #reissued = new Set<string>();
 
+  /** @throws RangeError for a `lookAheadTicks` that is not a non-negative safe integer. */
   constructor(backend: RenderBackend, options: Alpha2PlayerOptions = {}) {
+    const lookAhead = options.lookAheadTicks ?? DEFAULT_LOOK_AHEAD_TICKS;
+    if (!Number.isSafeInteger(lookAhead) || lookAhead < 0)
+      throw new RangeError("lookAheadTicks must be a non-negative integer");
+    this.#aheadTicks = BigInt(lookAhead);
     this.#backend = backend;
     this.#onRefill = options.onRefill;
     this.#replaceSurface = options.replaceSurface;
@@ -251,6 +291,7 @@ export class Alpha2Player {
     this.#generation += 1;
     this.#softwareFrames.clear();
     this.#reissued.clear();
+    this.#askedAhead.clear();
     this.#resetOwed = true;
     this.#seeks += 1;
     return this.#enqueue(timeTicks);
@@ -351,6 +392,7 @@ export class Alpha2Player {
     this.#recovering ??= (async () => {
       try {
         await this.#climbDown();
+        this.#askedAhead.clear();
         this.#generation += 1;
       } finally {
         this.#recovering = undefined;
@@ -367,6 +409,7 @@ export class Alpha2Player {
       gpuMs: null,
       measured: false,
       submissions: null,
+      lostAt: null,
       message: "the GPU device was lost",
     };
     let step = this.#ladder.onLoss(report, await this.#backend.probeSurface());
@@ -436,7 +479,13 @@ export class Alpha2Player {
       generation === this.#generation &&
       seeks === this.#seeks &&
       !this.#disposed;
-    let result = await this.#backend.present(timeTicks);
+    const step = timeTicks - (this.#presentedAt ?? timeTicks);
+    this.#presentedAt = timeTicks;
+    if (step < 0n || step > MAX_PLAYBACK_STEP_TICKS) this.#askedAhead.clear();
+    let result = await this.#backend.present(timeTicks, {
+      aheadTicks: this.#aheadTicks,
+    });
+    const upcoming = result.upcomingFrames ?? [];
     let lacking = Number.POSITIVE_INFINITY;
     while (
       result.missingFrames.length > 0 &&
@@ -445,36 +494,41 @@ export class Alpha2Player {
     ) {
       lacking = result.missingFrames.length;
       const uploads = this.#uploads;
-      await this.#requestMissing(result, reason);
+      await this.#requestMissing(result.missingFrames, reason);
       if (uploads === this.#uploads || !current()) break;
       result = await this.#backend.present(timeTicks);
       if (request !== this.#latestRequest) break;
     }
+    if (current()) this.#requestAhead(upcoming);
     return result;
   }
 
+  #requestAhead(upcoming: readonly UpcomingFrame[]): void {
+    const frames = upcoming.filter((frame) => {
+      const reader = `${frame.sourceId}\u0000${decoderConsumerId(frame.clipId, frame.readerId)}`;
+      if (this.#askedAhead.has(reader)) return false;
+      this.#askedAhead.add(reader);
+      return true;
+    });
+    void this.#requestMissing(frames, "prefetch").catch(() => {});
+  }
+
   async #requestMissing(
-    result: PresentedFrame,
+    frames: readonly MissingFrame[],
     reason: DecoderRefillReason,
   ): Promise<void> {
-    if (result.missingFrames.length === 0 || this.#onRefill === undefined)
-      return;
+    if (frames.length === 0 || this.#onRefill === undefined) return;
     // Two clips of one source at one time need one decode, through the first clip's cursor.
     const requested = new Set<string>();
     const requests: DecoderRefillRequest[] = [];
     let following: Set<string> | undefined;
-    for (const missing of result.missingFrames) {
+    for (const missing of frames) {
       if (missing.following === true)
         (following ??= new Set()).add(
           frameKey(missing.sourceId, missing.mediaTimeTicks),
         );
     }
-    for (const {
-      clipId,
-      readerId,
-      sourceId,
-      mediaTimeTicks,
-    } of result.missingFrames) {
+    for (const { clipId, readerId, sourceId, mediaTimeTicks } of frames) {
       const key = frameKey(sourceId, mediaTimeTicks);
       if (requested.has(key)) continue;
       requested.add(key);

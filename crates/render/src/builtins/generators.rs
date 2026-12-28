@@ -20,6 +20,7 @@ fn generator(name: &str, body: &str, params: Vec<ParamSpec>) -> EffectDef {
         params,
         resources: Vec::new(),
         wgsl_body: format!("{EFFECT_HELPERS}\n{GENERATOR_HELPERS}\n{body}"),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,

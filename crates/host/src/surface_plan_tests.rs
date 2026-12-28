@@ -68,6 +68,7 @@ fn moved(layers: &[Layer]) -> Vec<(String, i64, u64)> {
                 source_id: id(layer),
                 media_time: ticks(layer.media_time),
                 following: layer.pictures == 2,
+                reduction: 1,
             })
             .collect()
     };

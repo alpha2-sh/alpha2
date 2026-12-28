@@ -19,6 +19,7 @@ import {
   probeAudioSource,
   probeAudioStreams,
   probePlanarDecode,
+  videoDecodeRefusal,
   videoTrackFacts,
 } from "alpha2/mediabunny";
 import { TICKS_PER_SECOND } from "alpha2/project";
@@ -460,6 +461,18 @@ export class AssetLibrary {
   ): Promise<VideoAsset> {
     if (probe && !probe.video)
       throw new Error("the file has neither a picture nor sound");
+    const facts = probe?.video?.facts;
+    if (facts?.changesSettings) {
+      const message = decodeRefusalMessage(file.name, facts);
+      throw new EditorError(
+        "unsupported_media",
+        message,
+        "import",
+        undefined,
+        true,
+        { cause: new DecodeUnavailableError(message, facts) },
+      );
+    }
     // An HDR source must reach the engine as planes, which some browsers never hand over (opaque
     // hardware frames and no software decoder). Refuse it here by name rather than at its first
     // frame, unless the library takes it for a degraded preview.
@@ -522,7 +535,13 @@ export class AssetLibrary {
     if (thumbnailWidth !== null)
       asset.thumbnail = decodable
         ? await decodedOrElementThumbnail(asset, video, thumbnailWidth, signal)
-        : await videoThumbnail(video, read.width, read.height, thumbnailWidth);
+        : await videoThumbnail(
+            file.name,
+            video,
+            read.width,
+            read.height,
+            thumbnailWidth,
+          );
     this.#assets.set(asset.id, asset);
     return asset;
   }
@@ -689,7 +708,7 @@ async function readVideoProbe(
     const track = await defaultVideoTrack(input);
     const audio = await defaultAudioTrack(input);
     const [video, audioDecode, audioStreams] = await allRead([
-      track ? readVideoTrack(track) : Promise.resolve(null),
+      track ? readVideoTrack(file, track) : Promise.resolve(null),
       audio ? audioDecoding(file, wasmUrl) : Promise.resolve(null),
       audio
         ? probeAudioStreams(file).catch(() => null)
@@ -709,13 +728,14 @@ async function readVideoProbe(
 }
 
 async function readVideoTrack(
+  file: MediaFile,
   track: InputVideoTrack,
 ): Promise<VideoTrackProbe> {
-  const [stats, space, shown, decodable, facts] = await allRead([
+  const [stats, space, shown, refusal, facts] = await allRead([
     track.computePacketStats(120).catch(() => null),
     track.getColorSpace().catch(() => null),
     displaySize(track),
-    track.canDecode().catch(() => false),
+    videoDecodeRefusal(file, track).catch(() => videoTrackFacts(track)),
     videoTrackFacts(track),
   ]);
   const transfer = space?.transfer as string | null | undefined;
@@ -727,8 +747,8 @@ async function readVideoTrack(
     width: shown.width,
     height: shown.height,
     frameRate: stats?.averagePacketRate ?? 30,
-    decodable,
-    facts,
+    decodable: refusal === undefined,
+    facts: refusal ?? facts,
   };
 }
 
@@ -952,6 +972,7 @@ function thumbnailFrom(
 }
 
 async function videoThumbnail(
+  name: string,
   video: HTMLVideoElement,
   width: number,
   height: number,
@@ -961,7 +982,9 @@ async function videoThumbnail(
   clone.muted = true;
   try {
     await loadedOrFailed(clone);
-    await seekVideoFrame(clone, Math.min(0.25 * (clone.duration || 1), 1));
+    await seekVideoFrame(clone, Math.min(0.25 * (clone.duration || 1), 1), {
+      source: name,
+    });
     return thumbnailFrom(clone, width, height, maxWidth);
   } catch {
     return null;
@@ -990,7 +1013,7 @@ async function decodedOrElementThumbnail(
         { cause: error },
       );
     }
-    return videoThumbnail(video, asset.width, asset.height, maxWidth);
+    return videoThumbnail(asset.id, video, asset.width, asset.height, maxWidth);
   }
 }
 

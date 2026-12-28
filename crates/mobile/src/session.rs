@@ -489,6 +489,9 @@ impl Alpha2 {
         ))
         .map_err(Alpha2Error::invalid)?;
         check_still_size(request.size)?;
+        request
+            .inputs()
+            .refuse_outputs(request.stills.iter().map(|still| &still.output_path))?;
         crate::stills::render(
             &request,
             &self.paused,
@@ -555,10 +558,10 @@ impl Alpha2 {
         self.paused.set(false);
     }
 
-    /// Halves the decoded frames running work keeps, evicting at its next frame, and lets go of
-    /// the renderer stills and frames keep between calls; call on a system memory warning
-    /// (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android). Work started later sizes
-    /// itself from the memory free then.
+    /// Halves the decoded frames and finished pictures running work keeps, evicting at its next
+    /// frame, and lets go of the renderer stills and frames keep between calls; call on a system
+    /// memory warning (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android). Work started
+    /// later sizes itself from the memory free then.
     pub fn memory_warning(&self) {
         self.kept.discard();
         let mut budgets = self
@@ -758,6 +761,9 @@ fn capabilities_json(config: &EngineConfig, platform: &dyn Platform) -> Value {
 
 #[cfg(test)]
 mod tests {
+    mod missing_inputs;
+    mod own_inputs;
+
     use std::path::PathBuf;
 
     use alpha2_host_media::audio_stream::{PcmOnly, WithPcm};

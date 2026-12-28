@@ -49,8 +49,9 @@ fn remote_end_and_furthest_byte(bytes: Vec<u8>) -> (Option<MediaTime>, u64) {
         DEFAULT_CACHE_BYTES,
     );
     let object = session.open("https://media.example/take").expect("probe");
-    let ends =
-        media_ends(&SourceLocation::Remote(object), &CancelToken::default()).expect("measured");
+    let ends = media_ends(&SourceLocation::Remote(object), &CancelToken::default())
+        .expect("measured")
+        .expect("a container");
     let furthest = *served.furthest.lock().expect("lock");
     (ends.file, furthest)
 }
@@ -62,6 +63,7 @@ fn read(name: &str) -> Vec<u8> {
 fn local_end(path: &Path) -> Option<MediaTime> {
     media_ends(&path.into(), &CancelToken::default())
         .expect("measured")
+        .expect("a container")
         .file
 }
 
@@ -121,5 +123,30 @@ fn every_corpus_file_ends_where_the_evidence_table_says() {
             case["duration_ticks"].as_i64(),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn a_failed_read_is_an_error_and_not_an_end() {
+    for name in [
+        "audio-adts.aac",
+        "audio-mp3-mpeg2-id3v1.mp3",
+        "h264-bt709-copy.mkv",
+    ] {
+        let bytes = read(name);
+        let mut failures = 0;
+        for eighth in 0..8 {
+            let at = bytes.len() as u64 * eighth / 8;
+            let (source, failed) = alpha2_test_support::FailsOnce::at(at, bytes.clone());
+            let ends = source_ends(source, true, &CancelToken::default());
+            if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                assert!(matches!(&ends, Err(DecodeError::Adapter(_))), "{ends:?}");
+                failures += 1;
+            } else {
+                let file = ends.expect("measured").expect("a container").file;
+                assert_eq!(file, local_end(&corpus(name)), "{name}");
+            }
+        }
+        assert!(failures > 0, "{name}");
     }
 }

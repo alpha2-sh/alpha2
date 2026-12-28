@@ -527,6 +527,10 @@ fn export_until_it_fails(sink: &str, output: &Path) -> Result<(), EncodeError> {
                 &mut |_| {},
             )
             .map(|_| ())
+            .map_err(|error| match error {
+                crate::CopyError::Write(error) => error,
+                other => panic!("not a failure of the output: {other}"),
+            })
         }
         other => panic!("no sink {other}"),
     }

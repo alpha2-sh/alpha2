@@ -356,6 +356,7 @@ fn open_encoder(
         rejected: Vec::new(),
         rate_control: applied,
         quantizer_refused,
+        mode_refused: None,
         software_threads: None,
         pixels: alpha2_media::PixelLayout::YUV420P,
     };
@@ -656,7 +657,8 @@ impl VideoToolboxEncodeSession {
             match received {
                 Ok(mut packet) => {
                     crate::vt_sei::strip_vt_user_data_sei(&mut packet)?;
-                    self.muxer.write_video(&mut packet, self.time_base)?;
+                    self.muxer
+                        .write_video(&mut packet, self.time_base, &mut self.stages)?;
                 }
                 Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => {
                     return self.muxer.write_ready_audio(false, &mut self.stages);

@@ -639,7 +639,7 @@ fn every_yuv_layout_uploads_as_planes_and_keeps_its_aspect_ratio() {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let upload = crate::frames::upload_frame(
             &renderer,
-            RenderSize::new(8, 8).expect("size"),
+            RenderSize::new(8, 8).expect("size").into(),
             alpha2_render::ColorPolicy::RejectHdr,
             &frame,
         )
@@ -735,7 +735,7 @@ fn a_surface_that_cannot_be_imported_reaches_the_frame_through_a_download() {
     let frames = NativeGpuFrames::new(size, crate::frames::next_cache_scope());
     let mut metrics = FrameInstallMetrics::default();
     let (upload, imported) = frames
-        .upload_or_download(&renderer, &frame, &mut metrics)
+        .upload_or_download(&renderer, size.into(), &frame, &mut metrics)
         .expect("the download fallback uploads the frame");
     assert!(!imported);
     assert!(
@@ -755,7 +755,7 @@ fn a_surface_that_cannot_be_imported_reaches_the_frame_through_a_download() {
         .expect("a frame");
     assert!(!cpu.is_hardware());
     let (upload, _) = frames
-        .upload_or_download(&renderer, &cpu, &mut metrics)
+        .upload_or_download(&renderer, size.into(), &cpu, &mut metrics)
         .expect("the software frame uploads");
     let expected = presented(&upload);
     if let Some(error) = pollster::block_on(scope.pop()) {
@@ -778,9 +778,12 @@ fn a_surface_that_cannot_be_imported_reaches_the_frame_through_a_download() {
 
     let mut strict = NativeGpuFrames::new(size, crate::frames::next_cache_scope());
     strict.import_fallback = false;
-    let Err(error) =
-        strict.upload_or_download(&renderer, &frame, &mut FrameInstallMetrics::default())
-    else {
+    let Err(error) = strict.upload_or_download(
+        &renderer,
+        size.into(),
+        &frame,
+        &mut FrameInstallMetrics::default(),
+    ) else {
         panic!("no fallback when hardware is required");
     };
     #[cfg(target_os = "linux")]

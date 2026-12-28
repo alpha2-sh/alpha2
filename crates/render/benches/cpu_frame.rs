@@ -308,6 +308,7 @@ impl Case {
             .iter()
             .map(|planes| SourcePresentation {
                 output_size: output,
+                canvas: output,
                 ..SourcePresentation::identity(planes.size)
             })
             .collect();
@@ -425,6 +426,7 @@ fn case(name: &str) -> Case {
             case.rgba = Some((Arc::new(pixels), still));
             case.presentations = vec![SourcePresentation {
                 output_size: hd,
+                canvas: hd,
                 ..SourcePresentation::identity(still)
             }];
             case

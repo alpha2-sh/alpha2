@@ -167,8 +167,13 @@ fn fill(
 ) -> Result<(), DemuxError> {
     into.clear();
     into.reserve_exact(size);
-    source.seek(SeekFrom::Start(start))?;
-    source.take(size as u64).read_to_end(into)?;
+    let read = source
+        .seek(SeekFrom::Start(start))
+        .and_then(|_| source.take(size as u64).read_to_end(into));
+    if let Err(error) = read {
+        into.clear();
+        return Err(error.into());
+    }
     Ok(())
 }
 

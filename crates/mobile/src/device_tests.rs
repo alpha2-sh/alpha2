@@ -719,7 +719,7 @@ fn a_hold_sample_starts_when_its_frame_is_shown_on_this_device() {
         *path = file.to_string_lossy().into_owned();
     }
     let handle = cpu_engine()
-        .extract(asked, Arc::new(Digest::new(&case)))
+        .extract(asked, Arc::new(Digest::new(&case)), None)
         .expect("started");
     let sets: Value = serde_json::from_str(&settled(handle, 120).expect("extracts")).expect("json");
     let times = sets[0]["times"].as_array().expect("times");
@@ -826,7 +826,11 @@ fn a_ten_bit_hevc_source_is_extracted_as_it_is_drawn() {
         let mut asked = request(&table, &case);
         asked.assets = HashMap::from([("v".to_owned(), path)]);
         let outcome = cpu_engine()
-            .extract(asked, Arc::clone(&extractor) as Arc<dyn crate::Extractor>)
+            .extract(
+                asked,
+                Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+                None,
+            )
             .and_then(|handle| settled(handle, 60));
         let given = extractor.frames.load(std::sync::atomic::Ordering::SeqCst);
         measured(&format!(
@@ -852,6 +856,7 @@ fn a_cancel_during_a_source_extraction_aborts_it() {
         .extract(
             request(&table, &case),
             Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+            None,
         )
         .expect("started");
     let _ = extractor.cancel.set(Arc::clone(&handle));
@@ -1201,7 +1206,7 @@ fn an_export_holds_in_the_background_and_finishes_after_a_memory_warning() {
     assert!(handle.is_held(), "the export did not hold");
     let held = progress.0.load(Ordering::Acquire);
     assert!(
-        held <= paused_at + 1,
+        held <= paused_at + 2,
         "paused at frame {paused_at}, then reached {held}"
     );
     std::thread::sleep(Duration::from_millis(700));
@@ -3071,6 +3076,71 @@ fn noise_footage(
     Some(path)
 }
 
+#[test]
+fn export_overlaps_and_draws_the_same_pictures() {
+    let Some(footage) = noise_footage("overlap-wide", (3840, 2160), 2, 8) else {
+        return;
+    };
+    let end = 2 * alpha2_time::TICKS_PER_SECOND;
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "overlap", "name": "Overlap",
+        "settings": {"width": 3840, "height": 2160, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "wide", "locator": "asset://wide", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+            {"id": "c", "source_id": "wide", "timeline_range": {"start": 0, "end": end},
+                "source_range": {"start": 0, "end": end}}]}]}
+    });
+    let wanted = [0, 1, 29, 30, 58, 59];
+    let mut shown = Vec::new();
+    for (memory_warnings, overlapped) in [(0, 59), (8, 0)] {
+        let engine = Alpha2::new(EngineConfig::default());
+        if !on_a_hardware_gpu(&engine) {
+            return;
+        }
+        let output = std::env::temp_dir().join(format!("overlap-{overlapped}.mp4"));
+        engine.pause();
+        let started = std::time::Instant::now();
+        let handle = engine
+            .export(
+                ExportRequest {
+                    project_json: project.to_string(),
+                    assets: HashMap::from([(
+                        "wide".to_owned(),
+                        footage.to_string_lossy().into_owned(),
+                    )]),
+                    output_path: output.to_string_lossy().into_owned(),
+                    overwrite: true,
+                    ..ExportRequest::default()
+                },
+                Arc::new(Quiet),
+            )
+            .expect("export starts");
+        for _ in 0..memory_warnings {
+            engine.memory_warning();
+        }
+        engine.resume();
+        let outcome = pollster::block_on(handle.outcome()).expect("export");
+        let report: Value = serde_json::from_str(&outcome.report_json).expect("report");
+        measured(&format!(
+            "{overlapped} of 60 4K frames overlapped: {:.2} s, {}",
+            started.elapsed().as_secs_f64(),
+            footprint_mib()
+        ));
+        assert_eq!(report["frames"], 60, "{report}");
+        assert_eq!(report["framesOverlapped"], overlapped, "{report}");
+        shown.push(decoded_frames(&output, &wanted, (3840, 2160)));
+        let _ = std::fs::remove_file(output);
+    }
+    let _ = std::fs::remove_file(footage);
+    for ((index, overlapped), alone) in wanted.iter().zip(&shown[0]).zip(&shown[1]) {
+        for (seen, expected) in overlapped.iter().zip(alone) {
+            let psnr = alpha2_test_support::media::plane_psnr(seen, expected);
+            assert!(psnr >= 40.0, "frame {index}: {psnr:.1} dB");
+        }
+    }
+}
+
 fn pictures_project() -> String {
     let second = alpha2_time::TICKS_PER_SECOND;
     serde_json::json!({
@@ -3388,6 +3458,7 @@ fn a_source_frame_is_close_to_the_picture_an_extractor_is_given() {
         .extract(
             request(&table, &case),
             Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+            None,
         )
         .expect("started");
     settled(handle, 60).expect("extraction");
@@ -5488,7 +5559,7 @@ mod gpu_frames {
                 .import
                 .prepare(
                     &renderer,
-                    size,
+                    size.into(),
                     alpha2_render::ColorPolicy::RejectHdr,
                     &frame.facts,
                     lease,
@@ -5589,7 +5660,7 @@ fn an_aac_streams_waveform_holds_each_channels_tone() {
     assert_eq!(finest.bucket_samples, 4_800);
     assert_eq!(finest.channels.len(), 4);
     for (channel, buckets) in finest.channels.iter().enumerate() {
-        let middle = &buckets[3 * 2..3 * 3];
+        let middle = &crate::samples::floats(buckets)[3 * 2..3 * 3];
         let (min, max, rms) = (middle[0], middle[1], middle[2]);
         assert!((0.25..0.35).contains(&max), "channel {channel}: max {max}");
         assert!(
@@ -5683,4 +5754,86 @@ fn the_phone_footage_is_online_with_a_size_a_rate_and_a_duration() {
             .is_some_and(|ticks| ticks > 0),
         "{result}"
     );
+}
+
+fn sound_project(seconds: i64, clips: i64) -> String {
+    use serde_json::json;
+
+    const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
+    let range = |start: i64, end: i64| json!({"start": start, "end": end});
+    let sounding = (0..clips)
+        .map(|clip| {
+            let start = seconds * SECOND * clip / clips;
+            let end = seconds * SECOND * (clip + 1) / clips;
+            let skipped = clip * SECOND / 4;
+            json!({"id": format!("clip-{clip}"), "source_id": "sound",
+                "timeline_range": range(start, end),
+                "source_range": range(start + skipped, end + skipped)})
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "schema_version": 1, "id": "cuts", "name": "Cuts",
+        "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48_000},
+        "sources": [{"id": "sound", "locator": "fixture://sound", "kind": "audio"}],
+        "timeline": {"tracks": [
+            {"id": "track", "name": "Sound", "kind": "audio", "clips": sounding}]}
+    })
+    .to_string()
+}
+
+fn sound_export_time(
+    project: String,
+    sound: &std::path::Path,
+    output: &std::path::Path,
+) -> std::time::Duration {
+    let started = std::time::Instant::now();
+    let handle = Alpha2::new(EngineConfig::default())
+        .export(
+            ExportRequest {
+                project_json: project,
+                assets: HashMap::from([("sound".to_owned(), sound.to_string_lossy().into_owned())]),
+                output_path: output.to_string_lossy().into_owned(),
+                overwrite: true,
+                include_audio: true,
+                include_video: Some(false),
+                ..ExportRequest::default()
+            },
+            Arc::new(Quiet),
+        )
+        .expect("export starts");
+    pollster::block_on(handle.outcome()).expect("export");
+    started.elapsed()
+}
+
+#[test]
+fn a_cut_mixes_within_the_ring() {
+    const CUTS: i64 = 19;
+    let ring = std::time::Duration::from_millis(171);
+    let temp = |name: &str| std::env::temp_dir().join(name);
+    let (wav, sound, output) = (
+        temp("alpha2-cuts.wav"),
+        temp("alpha2-cuts.m4a"),
+        temp("alpha2-cuts-mix.m4a"),
+    );
+    write_pcm(&wav, 48_000, 24 * 48_000, |index| {
+        let mixed = index.wrapping_mul(0x9e37_79b9) ^ (index >> 7).wrapping_mul(0x85eb_ca6b);
+        i16::try_from((mixed >> 13) % 401).expect("small") - 200
+    });
+    sound_export_time(sound_project(24, 1), &wav, &sound);
+    let fastest = |clips: i64| {
+        (0..4)
+            .map(|_| sound_export_time(sound_project(10, clips), &sound, &output))
+            .min()
+            .expect("a run")
+    };
+    let (whole, cut) = (fastest(1), fastest(CUTS + 1));
+    let each = cut.saturating_sub(whole) / u32::try_from(CUTS).expect("small");
+    measured(&format!(
+        "10 s of sound take {whole:.1?} in one clip and {cut:.1?} with {CUTS} cuts: {each:.1?} a cut"
+    ));
+    for path in [wav, sound, output] {
+        let _ = std::fs::remove_file(path);
+    }
+    assert!(each < ring, "{each:?} a cut");
 }

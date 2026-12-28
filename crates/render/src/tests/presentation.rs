@@ -62,6 +62,7 @@ fn assert_turns_clockwise(
 fn turned(size: RenderSize, output: RenderSize, rotation: Rotation) -> SourcePresentation {
     SourcePresentation {
         output_size: output,
+        canvas: output,
         orientation: Orientation::rotated(rotation),
         ..SourcePresentation::identity(size)
     }
@@ -152,6 +153,7 @@ fn a_padded_surface_shows_none_of_its_padding_chroma() {
         };
         let presentation = SourcePresentation {
             output_size: visible,
+            canvas: visible,
             visible_rect: Rect {
                 x: 0,
                 y: 0,
@@ -227,6 +229,7 @@ fn a_picture_shrunk_threefold_averages_its_detail_instead_of_dropping_it() {
         let output = output.expect("non-zero size");
         let presentation = SourcePresentation {
             output_size: output,
+            canvas: output,
             orientation: Orientation::rotated(rotation),
             ..SourcePresentation::identity(size)
         };
@@ -295,6 +298,7 @@ fn sixteen_bit_containers_filter_alike_as_integers_and_as_normalized_textures() 
     let p010 = (bytes(&luma, 6), bytes(&interleaved, 6));
     let presentation = SourcePresentation {
         output_size: RenderSize::new(16, 16).expect("non-zero size"),
+        canvas: RenderSize::new(16, 16).expect("non-zero size"),
         chroma_siting: ChromaLocation::Left,
         ..SourcePresentation::identity(size)
     };

@@ -340,6 +340,7 @@ fn definition(params: Vec<ParamSpec>, resources: Vec<ResourceSpec>) -> EffectDef
         params,
         resources,
         wgsl_body: "fn effect(uv: vec2f, src: vec4f) -> vec4f { return src; }".into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: None,
         description: None,
@@ -386,6 +387,19 @@ fn every_schema_rule_refuses_what_it_names_and_accepts_its_boundary() {
             "id with a slash",
             with(&|d| d.id = "a/b".into()),
             "effect id must contain",
+        ),
+        (
+            "time scale that names nothing",
+            with(&|d| d.time_scale = Some("speed".into())),
+            "time_scale names no float parameter: speed",
+        ),
+        (
+            "time scale that is no float",
+            with(&|d| {
+                d.params.push(crate::builtins::boolean("lit", false));
+                d.time_scale = Some("lit".into());
+            }),
+            "time_scale names no float parameter: lit",
         ),
         (
             "version 0",

@@ -7,10 +7,11 @@ import {
   VideoSampleSink,
 } from "mediabunny";
 
-import type { ChromaSiting } from "./chroma-siting.js";
+import type { ChromaSiting, SampleAspect } from "./chroma-siting.js";
 import { decodeFailureOf, withDecoderFallback } from "./decoder-fallback.js";
 import type { AudioTap } from "./effects.js";
 import type { ExtractSourceDecode } from "./extractor.js";
+import type { ColorMetadata } from "./generated/project-schema.js";
 import { isUnreadableFrame, withReadbackRetries } from "./frame-intake.js";
 import {
   codecName,
@@ -20,6 +21,7 @@ import {
   PlanarDecodeUnavailableError,
   type PlanarYuvFrame,
   readPlanarYuvFrame,
+  shownAs,
   type TrackDecodeFacts,
 } from "./hdr-frames.js";
 import { microsecondsToTicks, readVideoOrientation } from "./media.js";
@@ -29,6 +31,8 @@ import {
   MediabunnyAudioDecoder,
   type MediabunnyInput,
   streamChromaSiting,
+  streamSampleAspect,
+  videoDecodeRefusal,
   videoTrackFacts,
 } from "./mediabunny.js";
 import {
@@ -53,6 +57,8 @@ export class SourceFrames {
   readonly #track: InputVideoTrack;
   readonly #orientation: { rotationDegrees: number; mirror: boolean };
   readonly #chromaSiting: ChromaSiting;
+  readonly #streamColor: VideoColorSpaceInit;
+  readonly #sampleAspect: SampleAspect | undefined;
   readonly #slack: bigint;
   #sink: VideoSampleSink;
   #acceleration: ExtractSourceDecode["hardwareAcceleration"];
@@ -68,6 +74,8 @@ export class SourceFrames {
     softwareRefusal: string | undefined,
     orientation: { rotationDegrees: number; mirror: boolean },
     chromaSiting: ChromaSiting,
+    streamColor: VideoColorSpaceInit,
+    sampleAspect: SampleAspect | undefined,
     slack: bigint,
   ) {
     this.#id = id;
@@ -81,6 +89,8 @@ export class SourceFrames {
     });
     this.#orientation = orientation;
     this.#chromaSiting = chromaSiting;
+    this.#streamColor = streamColor;
+    this.#sampleAspect = sampleAspect;
     this.#slack = slack;
   }
 
@@ -96,13 +106,12 @@ export class SourceFrames {
       const track = await defaultVideoTrack(input);
       if (track === null)
         throw coded("INVALID_INPUT", "the source has no video track");
-      if (!(await track.canDecode())) {
-        const facts = await videoTrackFacts(track);
+      const facts = await videoDecodeRefusal(resource, track);
+      if (facts !== undefined)
         throw new DecodeUnavailableError(
           decodeRefusalMessage(`source ${id}`, facts),
           facts,
         );
-      }
       const config = await track.getDecoderConfig();
       const softwareListed =
         typeof VideoDecoder === "undefined" ||
@@ -119,8 +128,6 @@ export class SourceFrames {
         mirror: false,
       };
       const packets = new EncodedPacketSink(track);
-      const chromaSiting = await streamChromaSiting(track, packets);
-      const slack = await trackPresentationSlack(track, packets);
       return new SourceFrames(
         id,
         input,
@@ -129,8 +136,10 @@ export class SourceFrames {
           ? undefined
           : `no software decoder for ${codecName(config?.codec ?? track.codec ?? null)}`,
         orientation,
-        chromaSiting,
-        slack,
+        await streamChromaSiting(track, packets),
+        await track.getColorSpace(),
+        await streamSampleAspect(track, packets),
+        await trackPresentationSlack(track, packets),
       );
     } catch (error) {
       input.dispose();
@@ -214,15 +223,21 @@ export class SourceFrames {
   }
 
   async supply(session: WasmStepSession, sample: VideoSample): Promise<void> {
-    const frame = sample.toVideoFrame();
+    const frame = shownAs(sample.toVideoFrame(), this.#sampleAspect);
     sample.close();
+    const declaration = session.sourceColorMetadata(this.#id);
+    const declared =
+      declaration === undefined
+        ? null
+        : (JSON.parse(declaration) as ColorMetadata);
     let planes: PlanarYuvFrame;
     try {
       planes = await withReadbackRetries(() =>
-        readPlanarYuvFrame(frame, null, {
+        readPlanarYuvFrame(frame, declared, {
           rotation: this.#orientation.rotationDegrees as 0 | 90 | 180 | 270,
           mirror: this.#orientation.mirror,
           chromaSiting: this.#chromaSiting,
+          streamColor: this.#streamColor,
         }),
       );
     } catch (error) {

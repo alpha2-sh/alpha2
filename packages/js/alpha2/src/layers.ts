@@ -34,7 +34,10 @@ export interface EvaluatedLayer {
   readonly clip: string;
   readonly track: string;
   readonly source: string;
-  /** False at zero opacity and for a matte no clip names. */
+  /**
+   * Whether the frame needs the clip's picture: false for a clip at zero opacity or scale outside
+   * a transition, and for a matte no drawn clip names.
+   */
   readonly draws: boolean;
   readonly opacity: number;
   readonly transform: LayerTransform;

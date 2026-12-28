@@ -21,6 +21,7 @@ pub use alpha2_host_plugins::{PluginV1, StaticPluginRegistry, register_static_pl
 
 use crate::error::Alpha2Error;
 use crate::extract::{ExtractRequest, ExtractionHandle, Run, RunExtractor};
+use crate::run_progress::RunProgress;
 use crate::session::{Alpha2, RendererMode};
 
 pub(crate) fn plugin_error(error: PluginError) -> Alpha2Error {
@@ -571,16 +572,19 @@ impl Plugin {
 
 #[uniffi::export]
 impl Alpha2 {
-    /// Starts `plugin` over `request` on a library thread; the request's `params` go to it.
+    /// Starts `plugin` over `request` on a library thread, where `progress` is called; the
+    /// request's `params` go to the plugin.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for an invalid project or request, `PLUGIN_LOAD_FAILED` when
     /// `plugin` is not an extractor; everything later, the `PLUGIN_*` codes included, is the
     /// handle's [`ExtractionHandle::outcome`] result.
+    #[uniffi::method(default(progress = None))]
     pub fn extract_plugin(
         self: Arc<Self>,
         request: ExtractRequest,
         plugin: Arc<Plugin>,
+        progress: Option<Arc<dyn RunProgress>>,
     ) -> Result<Arc<ExtractionHandle>, Alpha2Error> {
         if plugin.manifest.kind != PluginKind::Extractor {
             return Err(plugin_error(PluginError::new(
@@ -615,6 +619,7 @@ impl Alpha2 {
                     extractor: Box::new(extractor),
                 })
             }),
+            progress,
         )
     }
 }
@@ -1095,7 +1100,7 @@ mod tests {
 
         let engine = Alpha2::new(crate::EngineConfig::default());
         let extract_err = Arc::clone(&engine)
-            .extract_plugin(ExtractRequest::default(), processor)
+            .extract_plugin(ExtractRequest::default(), processor, None)
             .err()
             .expect("processor refused by extract_plugin");
         assert_eq!(extract_err.code(), codes::LOAD_FAILED);

@@ -489,8 +489,16 @@ fn check_format_names(
         })?;
     }
     for (field, names) in [
-        ("videoCodec", "h264, hevc, vp9, av1, mpeg4-part2, prores"),
-        ("audioCodec", "aac, opus, pcm-f32, pcm-s24, pcm-s16"),
+        (
+            "videoCodec",
+            VideoCodec::ALL.map(VideoCodec::as_str).join(", "),
+        ),
+        (
+            "audioCodec",
+            ExportAudioCodec::ALL
+                .map(ExportAudioCodec::as_str)
+                .join(", "),
+        ),
     ] {
         if let Some(codec) = setting(field)?.filter(|value| !value.is_null()) {
             let known = codec.as_str().is_some_and(|name| {

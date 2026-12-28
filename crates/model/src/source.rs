@@ -77,7 +77,8 @@ pub struct MediaSource {
     pub kind: MediaKind,
     /// The color a [`MediaKind::Video`] source's pictures are in, overriding frame and stream
     /// tags on every host. Recorded at import or declared to correct missing or wrong tags;
-    /// `None` leaves the tags in charge. Stills are always read as sRGB code values.
+    /// `None` leaves the tags in charge. A range the decoder already converted is not overridden.
+    /// Stills are always read as sRGB code values.
     #[serde(default)]
     pub color_metadata: Option<ColorMetadata>,
     /// Whether the media has an audio stream. This is a fact of the file, recorded the same by

@@ -41,6 +41,7 @@ export interface WasmStepSession {
   next(): string;
   videoBytes(): Uint8Array;
   audioSamples(): Float32Array;
+  sourceColorMetadata(sourceId: string): string | undefined;
   supplyYuvFrame(
     ptsTicks: bigint,
     slackTicks: bigint,
@@ -237,11 +238,34 @@ const SUPPLY_AHEAD_TICKS = 2n * BigInt(TICKS_PER_SECOND);
 const KEEP_BEHIND_TICKS = 2n * BigInt(TICKS_PER_SECOND);
 const INTERPOLATION_MARGIN_SAMPLES = 2;
 
+interface AudioSupplyNeed {
+  readonly sourceId: string;
+  readonly stream?: number;
+  readonly startTicks: string;
+  readonly endTicks: string;
+}
+
+function supplyAhead(
+  needs: readonly AudioSupplyNeed[],
+  need: AudioSupplyNeed,
+): bigint {
+  const end = BigInt(need.endTicks);
+  let ahead = SUPPLY_AHEAD_TICKS;
+  for (const other of needs) {
+    if (other.sourceId !== need.sourceId || other.stream !== need.stream)
+      continue;
+    const halfWay = (BigInt(other.startTicks) - end) / 2n;
+    if (halfWay > 0n && halfWay < ahead) ahead = halfWay;
+  }
+  return ahead;
+}
+
 /**
  * A {@link TimelineAudioSupply} that decodes what `engine` asks for from `media`, the file of
- * each audible source, with `binding`'s resampler, and uploads it at the project rate two
- * seconds ahead of each read, dropping what lies two seconds behind the earliest. `close`
- * releases the decoders. A source without a file rejects with `MISSING_INPUT`.
+ * each audible source, with `binding`'s resampler, and uploads it at the project rate up to two
+ * seconds ahead of each read, or half way to the next read of the source, dropping what lies two
+ * seconds behind the earliest. `close` releases the decoders. A source without a file rejects with
+ * `MISSING_INPUT`.
  */
 export function mediaAudioSupply(
   engine: AudioSupplyEngine,
@@ -254,12 +278,9 @@ export function mediaAudioSupply(
   const ticksPerSecond = BigInt(TICKS_PER_SECOND);
   return {
     async supply(startSample, frames, again) {
-      const needs = JSON.parse(engine.audioNeeds(startSample, frames)) as {
-        sourceId: string;
-        stream?: number;
-        startTicks: string;
-        endTicks: string;
-      }[];
+      const needs = JSON.parse(
+        engine.audioNeeds(startSample, frames),
+      ) as AudioSupplyNeed[];
       const earliest = new Map<string, bigint>();
       for (const need of needs) {
         const start = BigInt(need.startTicks);
@@ -307,7 +328,10 @@ export function mediaAudioSupply(
             need.sourceId,
             file,
             binding,
-            need.stream === undefined ? {} : { stream: need.stream },
+            {
+              ...(need.stream === undefined ? {} : { stream: need.stream }),
+              signal,
+            },
           );
           decoders.set(lane, decoder);
         }
@@ -315,7 +339,7 @@ export function mediaAudioSupply(
           {
             sourceId: need.sourceId,
             startMediaTimeTicks: start,
-            endMediaTimeTicks: end + SUPPLY_AHEAD_TICKS,
+            endMediaTimeTicks: end + supplyAhead(needs, need),
             generation: 0,
           },
           Number(rate),

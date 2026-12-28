@@ -1,13 +1,12 @@
 //! Where a file and each of its tracks end, measured from their packets.
 
-use std::io::{Read, Seek, SeekFrom};
-
-use alpha2_container::{ContainerReader, DemuxError, TrackKind};
+use alpha2_container::{ContainerReader, DemuxError, Source, TrackKind};
 use alpha2_media::{CancelToken, DecodeError};
 use alpha2_time::MediaTime;
 
 use crate::remote::SourceLocation;
 use crate::video_stream::to_media_time;
+use crate::watched::Watched;
 
 /// The longest remote file read whole for its length, when only its frames tell it (raw AAC, MP3
 /// without a frame count). A longer one has no length.
@@ -27,38 +26,46 @@ pub struct MediaEnds {
     pub tracks: Vec<Option<MediaTime>>,
 }
 
-/// Measures where `source` ends.
+/// Measures where `source` ends. `None` for a file this layer does not read.
 ///
 /// # Errors
-/// [`DecodeError::Unsupported`] for a container this layer does not read,
-/// [`DecodeError::Cancelled`] once `cancel` is set, and read failures.
-pub fn media_ends(source: &SourceLocation, cancel: &CancelToken) -> Result<MediaEnds, DecodeError> {
-    let mut reader = open_cancellable(source, cancel).map_err(|error| failure(error, cancel))?;
-    let counted = match source {
-        SourceLocation::File(_) => u64::MAX,
-        SourceLocation::Remote(_) => MAX_COUNTED_REMOTE_BYTES,
-    };
-    let length = source
-        .byte_length()
-        .map_err(|error| failure(error.into(), cancel))?;
-    reader_ends(reader.as_mut(), length <= counted).map_err(|error| failure(error, cancel))
-}
-
-pub(crate) fn open_cancellable(
+/// [`DecodeError::Cancelled`] once `cancel` is set, and a failed read.
+pub fn media_ends(
     source: &SourceLocation,
     cancel: &CancelToken,
-) -> Result<Box<dyn ContainerReader>, DemuxError> {
-    let cancel = cancel.clone();
+) -> Result<Option<MediaEnds>, DecodeError> {
+    let length = source.byte_length().map_err(|error| unread(&error))?;
     match source {
-        SourceLocation::File(path) => alpha2_container::open_source(Box::new(Cancellable {
-            inner: std::fs::File::open(path)?,
-            cancel,
-        })),
-        SourceLocation::Remote(object) => alpha2_container::open_source(Box::new(Cancellable {
-            inner: object.reader(),
-            cancel,
-        })),
+        SourceLocation::File(path) => {
+            let file = std::fs::File::open(path).map_err(|error| unread(&error))?;
+            source_ends(file, true, cancel)
+        }
+        SourceLocation::Remote(object) => {
+            source_ends(object.reader(), length <= MAX_COUNTED_REMOTE_BYTES, cancel)
+        }
     }
+}
+
+fn source_ends(
+    source: impl Source + 'static,
+    may_read_every_frame: bool,
+    cancel: &CancelToken,
+) -> Result<Option<MediaEnds>, DecodeError> {
+    let (source, failure) = Watched::new(source, cancel);
+    let ends = alpha2_container::open_source(Box::new(source))
+        .and_then(|mut reader| reader_ends(reader.as_mut(), may_read_every_frame));
+    if cancel.is_cancelled() {
+        return Err(DecodeError::Cancelled);
+    }
+    match (failure.take(), ends) {
+        (Some(error), _) => Err(unread(&error)),
+        (None, ends) => Ok(ends.ok()),
+    }
+}
+
+fn unread(error: &std::io::Error) -> DecodeError {
+    crate::remote::decode_error(error)
+        .unwrap_or_else(|| DecodeError::Adapter(format!("cannot read the file: {error}")))
 }
 
 pub(crate) fn reader_ends(
@@ -96,39 +103,6 @@ pub(crate) fn reader_ends(
         .copied()
         .filter(|end| measured && (1..=MAX_STORED_TICKS).contains(&end.ticks()));
     Ok(ends)
-}
-
-fn failure(error: DemuxError, cancel: &CancelToken) -> DecodeError {
-    if cancel.is_cancelled() {
-        return DecodeError::Cancelled;
-    }
-    if let DemuxError::Io(error) = &error
-        && let Some(error) = crate::remote::decode_error(error)
-    {
-        return error;
-    }
-    error.into()
-}
-
-struct Cancellable<S> {
-    inner: S,
-    cancel: CancelToken,
-}
-
-impl<S: Read> Read for Cancellable<S> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if self.cancel.is_cancelled() {
-            return Err(std::io::Error::other("cancelled"));
-        }
-        crate::request_watch::beat_request();
-        self.inner.read(buffer)
-    }
-}
-
-impl<S: Seek> Seek for Cancellable<S> {
-    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(to)
-    }
 }
 
 #[cfg(test)]

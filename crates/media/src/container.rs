@@ -369,7 +369,7 @@ fn dotted(extensions: &[&str]) -> String {
     dotted.join(", ")
 }
 
-fn listed<T>(items: &[T], name: impl Fn(&T) -> &'static str) -> String {
+pub(crate) fn listed<T>(items: &[T], name: impl Fn(&T) -> &'static str) -> String {
     items.iter().map(name).collect::<Vec<_>>().join(", ")
 }
 

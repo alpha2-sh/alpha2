@@ -39,7 +39,7 @@ fn rgba_frames_present_on_the_gpu_from_pooled_upload_textures() {
     let upload = |renderer: &alpha2_render::Renderer| {
         let upload = crate::frames::upload_frame(
             renderer,
-            size,
+            size.into(),
             alpha2_render::ColorPolicy::RejectHdr,
             &frame,
         )

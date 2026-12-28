@@ -134,8 +134,16 @@ impl WebProcessSession {
         self.driver.audio_samples()
     }
 
+    /// The color metadata the project declares for `source_id`, as JSON, or `undefined`.
+    #[wasm_bindgen(js_name = sourceColorMetadata)]
+    #[must_use]
+    pub fn source_color_metadata(&self, source_id: &str) -> Option<String> {
+        self.driver.source_color_metadata(source_id)
+    }
+
     /// Answers a source-frame need with a decoded frame's planes, presented at the delivered size.
-    /// A video source's declared `color_metadata` overrides `color`.
+    /// `color` is the color the samples are in, with the declaration of
+    /// [`Self::source_color_metadata`] applied.
     ///
     /// # Errors
     /// `INVALID_INPUT` for planes that do not fit their format, or an unasked supply.

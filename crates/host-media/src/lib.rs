@@ -33,6 +33,7 @@ mod threads;
 pub mod tools;
 pub mod video_stream;
 pub mod vt_sei;
+pub mod watched;
 
 #[cfg(feature = "cpal-host")]
 pub use audio_host::{CpalHostError, CpalOutputHost, RealtimeAudioSource};

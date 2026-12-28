@@ -24,8 +24,8 @@ use crate::metrics::{
     ExportMetrics, VideoPipeline, export_metrics_json, export_pipeline_limits, frames_per_second,
 };
 use crate::protocol::{
-    AudioQualityRequest, EffectRequest, HostError, LoudnessRequest, RateRequest, ResolvedFormat,
-    VideoQualityRequest,
+    AudioQualityRequest, EffectRequest, HostError, LoudnessRequest, Progress, RateRequest,
+    ResolvedFormat, VideoQualityRequest,
 };
 use crate::render_cache::BakedFrame;
 use crate::renderer_backend::RendererBackend;
@@ -36,6 +36,8 @@ use alpha2_engine::{
     AudioRenderer, EngineProject, ExportStep, ExportStepTimings, Exporter, FrameProvider,
     FramesWithText, QualityProfile,
 };
+use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
+use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_media::{CancelToken, EncodeEvent, SpeakerLayout};
 use alpha2_model::Project;
 use alpha2_native::{
@@ -49,9 +51,7 @@ use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 use serde_json::{Value, json};
 
 use super::Host;
-use super::cache::{
-    CacheLookup, CacheReads, render_cache_lookup, result_cache_budget, result_cache_json,
-};
+use super::cache::{CacheLookup, CacheReads, render_cache_lookup, result_cache_json};
 use super::report::{effective_range_json, publish_json};
 use super::requests::written_path;
 
@@ -110,7 +110,7 @@ impl Host {
             0
         } else {
             (u64::from(size.width) * u64::from(size.height) * picture_bytes_per_pixel)
-                .saturating_add(result_cache_budget(
+                .saturating_add(result_cache_bytes(
                     size,
                     self.renderer.intermediate_format(),
                 ))
@@ -310,7 +310,7 @@ impl Host {
             ));
         }
         // The request scope in every source key, not a clear, keeps requests apart.
-        self.reserve_result_cache(result_cache_budget(
+        self.reserve_result_cache(result_cache_bytes(
             size,
             self.renderer.intermediate_format(),
         ));
@@ -367,7 +367,6 @@ impl Host {
         } else if !pixels.is_yuv420p() {
             Some("alpha and 10-bit pictures are rendered".to_owned())
         } else {
-            // A stalled plan fails the export: rendering would read the same sources.
             let plan =
                 crate::packet_copy::watched_packet_copy_plan(crate::packet_copy::CopyRequest {
                     project: project.clone(),
@@ -728,10 +727,12 @@ impl Host {
             .transpose()?;
         if let Some(frames) = synchronous_frames.as_mut() {
             frames.providers = std::sync::Arc::clone(&providers);
+            frames.reductions = snapshot.source_reductions().clone();
         }
-        let mut gpu_frames = self.export_gpu_frames(size, &project);
+        let mut gpu_frames = self.export_gpu_frames(size, &snapshot);
         let mut cpu_frames = crate::cpu_frames::NativeCpuFrames::new(size, self.cache_scope);
         cpu_frames.color = gpu_frames.color;
+        cpu_frames.reductions = gpu_frames.reductions.clone();
         let packed_bytes_per_frame = pixels.frame_bytes(size.width, size.height);
         let mut decode_scheduler = DecodeScheduler::new(decode_lookahead, &project);
         let mut audio_sources = has_audio
@@ -915,12 +916,15 @@ impl Host {
                 &snapshot,
                 &project,
                 assets,
-                audio_start_sample,
-                audio_frames,
+                alpha2_engine::ExportAudioWindow {
+                    start_sample: audio_start_sample,
+                    frames: audio_frames,
+                },
                 request,
                 &cancel,
                 self.memory.audio_window.byte_budget(),
                 &self.failure.decoding(),
+                progress,
             )?),
             (Some(_), None) => return Err(loudness_without_audio()),
             (None, _) => None,
@@ -1033,6 +1037,7 @@ impl Host {
                             if let Some(decoded) = worker.result_timeout(WORKER_RETRY_INTERVAL)? {
                                 break decoded;
                             }
+                            self.watch_submissions();
                         };
                         metrics.decode_wait = metrics
                             .decode_wait
@@ -1383,6 +1388,13 @@ impl Host {
                     })?;
                     let absolute = audio_start_sample
                         .saturating_add(i64::try_from(audio_produced).unwrap_or(i64::MAX));
+                    if audio_produced == 0 {
+                        let settled = crate::audio::settle_mix(
+                            renderer, &snapshot, sources, absolute, &cancel,
+                        )?;
+                        metrics.audio_decode += settled.decode;
+                        metrics.audio_mix += settled.mix;
+                    }
                     let needs = renderer
                         .audio_needs(&snapshot, absolute, count)
                         .map_err(HostPipelineError::from_error)?;
@@ -1391,6 +1403,7 @@ impl Host {
                         crate::heartbeat::RequestSide::Input,
                         "audio windows",
                     );
+                    self.watch_submissions();
                     sources
                         .prepare(&needs, &cancel)
                         .map_err(crate::audio::window_error)?;
@@ -1707,7 +1720,7 @@ impl Host {
             (None, Some(reason)) => crate::render_cache::unavailable(&reason),
             (None, None) => Value::Null,
         };
-        result["loudness"] = finish_loudness(loudness_report, audio_renderer.as_ref());
+        result["loudness"] = finish_loudness(loudness_report.as_ref(), audio_renderer.as_ref());
         result["videoRateControl"] = video_rate.to_json(&selection);
         result["videoDecodeMode"] = json!(self.decode_policy.as_str());
         result["videoDecodeBackend"] = json!(alpha2_native::hardware_decode_backend());
@@ -1914,24 +1927,21 @@ pub(crate) fn cancelled_export(renderer: Option<&Renderer>, completed: u64) -> H
     HostPipelineError::cancelled(format!("native export was cancelled at frame {completed}"))
 }
 
-/// The first pass of a normalized export: mixes the range with `renderer` metering what reaches
-/// its limiter, plans the gain, and leaves `renderer` reset with that gain applied and metering
-/// its output. Sources are decoded by a pass of their own.
-///
-/// Returns the export result's `loudness`, which [`finish_loudness`] completes.
+/// The first pass of a normalized export ([`alpha2_host_pipeline::measure_loudness`]), whose
+/// report [`finish_loudness`] completes. Sources are decoded by a pass of their own.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn normalize_export_audio(
     renderer: &mut AudioRenderer,
     snapshot: &EngineProject,
     project: &alpha2_model::Project,
     assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
-    start_sample: i64,
-    frames: usize,
+    window: alpha2_engine::ExportAudioWindow,
     request: LoudnessRequest,
     cancel: &CancelToken,
     audio_window_bytes: crate::memory::ByteBudget,
     decoding: &crate::recovery::ExportDecoding,
-) -> Result<Value, HostPipelineError> {
+    progress: &mut dyn FnMut(Progress) -> Result<(), HostError>,
+) -> Result<LoudnessOutcome, HostPipelineError> {
     let mut sources = crate::audio::windowed_audio_sources(
         project,
         assets,
@@ -1939,92 +1949,38 @@ pub(crate) fn normalize_export_audio(
         audio_window_bytes,
         std::sync::Arc::new(decoding.unreported()),
     )?;
-    renderer
-        .set_loudness_metering(true)
-        .map_err(HostPipelineError::from_error)?;
-    let mut measured = 0_usize;
-    while measured < frames {
-        crate::heartbeat::request_step(crate::heartbeat::RequestSide::Input, "loudness pass");
-        let count = (frames - measured).min(4_096);
-        let absolute = start_sample.saturating_add(i64::try_from(measured).unwrap_or(i64::MAX));
-        let needs = renderer
-            .audio_needs(snapshot, absolute, count)
-            .map_err(HostPipelineError::from_error)?;
-        sources
-            .prepare(&needs, cancel)
-            .map_err(crate::audio::window_error)?;
-        let status = renderer
-            .render(snapshot, absolute, count, &sources, TransportState::Playing)
-            .map_err(HostPipelineError::from_error)?;
-        if !status.missing_sources.is_empty() {
-            return Err(HostPipelineError::missing_input(format!(
-                "loudness measurement is missing sources: {:?}",
-                status.missing_sources
-            )));
-        }
-        measured += count;
-    }
-    let report = renderer
-        .loudness_report()
-        .ok_or_else(|| HostPipelineError::new("the loudness meter was not running"))?;
-    renderer
-        .set_loudness_metering(false)
-        .map_err(HostPipelineError::from_error)?;
-    renderer.reset();
-    let limiter_threshold = renderer.limiter_threshold();
-    let plan = alpha2_audio::LoudnessNormalization::plan(
-        &report,
-        request.target_lufs,
-        request.true_peak_ceiling_dbtp,
-        limiter_threshold,
-    );
-    if let Some(plan) = plan {
-        renderer
-            .set_normalization_gain_db(plan.gain_db)
-            .map_err(HostPipelineError::from_error)?;
-    }
-    renderer
-        .set_output_loudness_metering(true)
-        .map_err(HostPipelineError::from_error)?;
-    Ok(json!({
-        "targetLufs": request.target_lufs,
-        "truePeakCeilingDbtp": request.true_peak_ceiling_dbtp,
-        "limiterThreshold": limiter_threshold,
-        "measured": {
-            "integratedLufs": report.integrated_lufs,
-            "loudnessRangeLu": report.loudness_range_lu,
-            "truePeakDbtp": report.true_peak_dbtp,
-            "samplePeakDbfs": report.sample_peak_dbfs,
+    let mut report =
+        crate::audio_export::sound_progress(Progress::loudness, window.frames, progress);
+    alpha2_host_pipeline::measure_loudness(
+        renderer,
+        snapshot,
+        window,
+        LoudnessTarget {
+            target_lufs: request.target_lufs,
+            true_peak_ceiling_dbtp: request.true_peak_ceiling_dbtp,
         },
-        // Null when the mix is silent below the absolute gate: nothing to normalize.
-        "applied": plan.map(|plan| json!({
-            "gainDb": plan.gain_db,
-            "integratedLufs": plan.integrated_lufs,
-            "truePeakDbtp": plan.true_peak_dbtp,
-            "peakLimited": plan.peak_limited,
-            "limiterLimited": plan.limiter_limited,
-        })),
-        "output": Value::Null,
-    }))
+        &mut sources,
+        cancel,
+        |measured| {
+            crate::heartbeat::request_step(crate::heartbeat::RequestSide::Input, "loudness pass");
+            report(measured)
+        },
+    )
 }
 
 /// Adds `output`, measured after the master limiter from what the encoder was given (for a copy,
 /// the feed's renderer). `null` without a request.
-pub(crate) fn finish_loudness(report: Option<Value>, renderer: Option<&AudioRenderer>) -> Value {
-    let Some(mut report) = report else {
-        return Value::Null;
-    };
-    report["output"] = renderer
-        .and_then(AudioRenderer::output_loudness_report)
-        .map_or(Value::Null, |output| {
-            json!({
-                "integratedLufs": output.integrated_lufs,
-                "loudnessRangeLu": output.loudness_range_lu,
-                "truePeakDbtp": output.true_peak_dbtp,
-                "samplePeakDbfs": output.sample_peak_dbfs,
-            })
-        });
-    report
+pub(crate) fn finish_loudness(
+    report: Option<&LoudnessOutcome>,
+    renderer: Option<&AudioRenderer>,
+) -> Value {
+    report.map_or(Value::Null, |report| {
+        LoudnessOutcome {
+            output: renderer.and_then(AudioRenderer::output_loudness_report),
+            ..*report
+        }
+        .to_json()
+    })
 }
 
 #[cfg(test)]

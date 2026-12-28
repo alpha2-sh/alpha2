@@ -30,7 +30,7 @@ use crate::PROTOCOL_VERSION;
 use crate::error::HostPipelineError;
 use crate::extract_request::{
     ExtractOptions, HostSupplier, TimelineAudio, TimelineFrames, extract_media_step, invalid_emit,
-    load_plugin_with, timeline_audio_failure,
+    load_plugin_with,
 };
 use crate::host::Host;
 use crate::request_inputs::RequestInputs;
@@ -679,7 +679,7 @@ pub fn handle(
                     sources,
                     (*cancel).clone(),
                 )
-                .map_err(|error| HostError::from(timeline_audio_failure(error)))?,
+                .map_err(|error| HostError::from(HostPipelineError::from(error)))?,
             )
         }
         _ => None,

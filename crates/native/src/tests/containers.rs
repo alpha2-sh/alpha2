@@ -657,6 +657,7 @@ fn copy_into(container: Container) -> Result<crate::PacketCopyPlan, String> {
         }),
         container,
     })
+    .map_err(|error| error.to_string())
 }
 
 fn video_packets(path: &Path) -> Vec<Vec<u8>> {

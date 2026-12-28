@@ -50,9 +50,7 @@ pub use resample::{
     Resampler,
 };
 pub use reverb::SchroederReverb;
-pub use stretch::{
-    STRETCH_SEGMENT_GRAINS, STRETCH_WARMUP_GRAINS, Stretch, StretchReader, StretchSignal,
-};
+pub use stretch::{STRETCH_SEGMENT_GRAINS, STRETCH_WARMUP_GRAINS, Stretch, StretchReader};
 pub use waveform::{
     MAX_WAVEFORM_LEVELS, Waveform, WaveformBucket, WaveformError, WaveformLevel, WaveformSummary,
 };

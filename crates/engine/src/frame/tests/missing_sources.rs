@@ -23,6 +23,7 @@ fn availability_pass_deduplicates_missing_sources() {
         masks: &[],
         matte: None,
         is_matte: false,
+        drawn: true,
         generator: None,
         plan: None,
         source_composition: None,
@@ -69,6 +70,7 @@ fn evaluated_frame_render_is_atomic_on_missing_inputs() {
             masks: &[],
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -178,4 +180,50 @@ fn a_player_holds_its_last_frame_or_waits_when_a_source_is_missing() {
     provider.arrived.set(true);
     let (time, picture, repeated, _) = step(&mut wait, later);
     assert_eq!((time, picture, repeated), (Some(later), Some(first), false));
+}
+
+#[derive(Default)]
+struct LookedUp(std::cell::RefCell<std::collections::BTreeSet<(String, i64)>>);
+
+impl FrameProvider for LookedUp {
+    fn texture_for(&self, source: &SourceId, time: MediaTime) -> Option<SourceView<'_>> {
+        let asked = (source.as_str().to_owned(), time.ticks());
+        self.0.borrow_mut().insert(asked);
+        None
+    }
+}
+
+#[test]
+fn every_source_a_frame_looks_up_was_asked_for() {
+    let cases = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases");
+    let mut compared = 0;
+    for entry in std::fs::read_dir(cases).expect("cases") {
+        let path = entry.expect("entry").path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if !name.ends_with("-project.json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("read");
+        let project =
+            crate::EngineProject::new(alpha2_model::Project::from_json(&text).expect(name))
+                .expect("indexed");
+        let end = project.timeline_range().expect("clips").end().ticks();
+        for eighth in 0..8 {
+            let time = MediaTime(end * eighth / 8);
+            let asked = project
+                .frame_needs(time)
+                .expect("needs")
+                .into_iter()
+                .map(|need| (need.source_id.as_str().to_owned(), need.media_time.ticks()))
+                .collect::<std::collections::BTreeSet<_>>();
+            let provider = LookedUp::default();
+            super::super::available_textures(&project.evaluate(time).expect("frame"), &provider);
+            compared += asked.len();
+            assert_eq!(provider.0.into_inner(), asked, "{name} at {}", time.ticks());
+        }
+    }
+    assert!(compared > 50, "{compared} needs");
 }

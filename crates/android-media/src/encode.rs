@@ -242,6 +242,7 @@ enum KeyframeDrain {
 pub struct MediaCodecVideoEncoder {
     codec: Codec,
     hardware: bool,
+    refused: Vec<EncoderRefusal>,
     timescale: u32,
     kind: VideoCodec,
     geometry: Geometry,
@@ -336,14 +337,19 @@ impl MediaCodecVideoEncoder {
                     ));
                     continue;
                 }
-                return Ok(Self::started(codec, hardware, config));
+                return Ok(Self::started(codec, hardware, config, refusals));
             }
         }
         Err(refused(mime, refusals))
     }
 
     /// The session of `codec`, started for `config`, laid out as its input format says.
-    fn started(codec: Codec, hardware: bool, config: &VideoEncodeConfig) -> Self {
+    fn started(
+        codec: Codec,
+        hardware: bool,
+        config: &VideoEncodeConfig,
+        refused: Vec<EncoderRefusal>,
+    ) -> Self {
         let input = codec.input_format();
         let positive = |key: &str| {
             input
@@ -361,6 +367,7 @@ impl MediaCodecVideoEncoder {
         Self {
             codec,
             hardware,
+            refused,
             timescale: timescale(config.frame_rate),
             kind: config.codec,
             geometry: Geometry {
@@ -775,6 +782,10 @@ impl VideoEncodeBackend for MediaCodecVideoEncoder {
 
     fn hardware(&self) -> bool {
         self.hardware
+    }
+
+    fn refused(&self) -> &[EncoderRefusal] {
+        &self.refused
     }
 
     fn timescale(&self) -> u32 {

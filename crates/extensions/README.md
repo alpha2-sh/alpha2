@@ -7,6 +7,10 @@ Part of [alpha2](https://github.com/alpha2-sh/alpha2), a media engine that rende
 - [Documentation](https://docs.rs/alpha2-extensions)
 - [Repository](https://github.com/alpha2-sh/alpha2)
 
+## Raster size
+
+Hosts draw SVG, PDF and LaTeX sources once, at the size that fits the output. `alpha2-host` and the mobile engine draw each frame of a Lottie animation at a share of that size: the smallest of 1, 0.71, 0.5, 0.35 and so on down to 0.04 that is at least twice the largest scale a clip shows the source at. A Lottie source is drawn at the full size if a composition reads it, its clip has a composition or a correction, or its scale has no known bound (a data binding, a curve that overshoots its keyframes, keyframes that continue past their ends).
+
 ## Source limits
 
 Every provider refuses a source past a limit with a typed error before it does the work: `Budget` (shown as `too large: ...`, naming the limit), `Malformed` or `Unsupported`. Native hosts and the browser module run the same code, so they refuse the same files. The limits model the exact converter versions this crate requires.
@@ -35,9 +39,13 @@ Every provider refuses a source past a limit with a typed error before it does t
 | Lottie | gradients whose import takes more than 2^24 steps (each color stop against each alpha stop, per value and keyframe) | `Budget` |
 | Lottie | a shape whose type is not a name | `Malformed` |
 | PDF | before the document is read: cross-reference and object streams decoding to 256 MiB together, 2,097,152 table entries, 4,194,304 objects, 262,144 kids of page trees; objects that overlap are read four times the file | `Budget`; so is an object stream whose filter or length is behind a reference that cannot be followed, or, in an encrypted document, one whose key cannot be made from a direct `/Encrypt` dictionary and `/ID` |
+| PDF | what reading the document builds for its pages: 512 MiB of dictionaries, the resources a page names or inherits counted for every page (2,000 pages that share 3,000 names pass, 20,000 names do not), 256 MiB of text read, 262,144 pages when many nodes list the same ones | `Budget` |
 | PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask, annotation appearance and Type 3 glyph invocation counted; content streams inflating to 32 MiB together (a stream the page lists twice counts twice) and all streams to 256 MiB, counting what the filters before an image codec decode; streams 256 deep | `Budget`; a form that invokes itself is `Budget` |
 | PDF | drawing a page: 256 MiB of streams and dictionaries read, each form, tiling pattern, soft mask, glyph procedure, shading, function and image counted every time it is used; 64 MiB of paths and dash arrays written, at least 128 bytes for each element; a tiling pattern costs its content again for each place it is painted at, each glyph being one | `Budget` |
 | PDF | images decode to 132,710,400 pixels, counted for each object and for each draw, masks and JBIG2 regions included, at the size the codec's own header gives (JPEG, JPEG 2000, JBIG2, CCITT); their samples and the picture made from them count towards the 256 MiB of the streams, 4 bytes a pixel for a bilevel scan and 6 for 8-bit color, JPEG 2000 planes at 4 bytes and JBIG2 globals besides; 256 MiB of image data per page | `Budget`; a CCITT image without a row count is `Budget` |
+| PDF | outlining the glyphs a page shows, each counted every time it is shown: 67,108,864 points, components, and 4-byte steps of the font's charstrings; 64 MiB of outlines, those of stroked and clipping glyphs counted with the page's paths; a glyph that runs its TrueType instructions counts 32,768 | `Budget` |
+| PDF | the symbols, patterns, and Huffman tables of a JBIG2 image and its globals: their bitmaps, each placed instance, and each halftone cell count towards the page's 132,710,400 pixels and 256 MiB | `Budget` |
+| PDF | JBIG2 symbols that are refined or combined from others, or coded with Huffman tables of the file's own | `Budget` |
 | PDF | an image codec followed by another filter | `Unsupported` |
 | OpenEXR | the largest block of the shown part at most 256 MiB; all its blocks, every channel counted, at most 1 GiB | `Budget` |
 | OpenEXR | a second channel list | `Malformed` |
