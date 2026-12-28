@@ -18,6 +18,7 @@ import {
 } from "mediabunny";
 import { ActiveStopwatch } from "../active-clock.js";
 import type { BrowserAudioBlockSink } from "../audio.js";
+import { coded } from "../coded-error.js";
 import {
   type ExportAudioCodec,
   type ExportContainer,
@@ -573,11 +574,11 @@ export class MediabunnySink
         const held = this.#framesIn - this.#framesOut;
         reject(
           Object.assign(
-            new Error(
+            coded(
+              "ENCODE_STALLED",
               `video encoder stalled: no output for ${Math.round(waited)} ms with ${held} frames queued`,
             ),
             {
-              code: "ENCODE_STALLED",
               failure: {
                 code: "GPU_TIMEOUT",
                 phase: "encode",
@@ -937,13 +938,13 @@ export class MediabunnySink
         const held = this.#framesIn - this.#framesOut;
         reject(
           Object.assign(
-            new Error(
+            coded(
+              "ENCODE_STALLED",
               held > 0
                 ? `video encoder stalled: no output for ${Math.round(waited)} ms with ${held} frames queued`
                 : `export finalize stalled: no packet or write for ${Math.round(waited)} ms`,
             ),
             {
-              code: "ENCODE_STALLED",
               failure:
                 held > 0
                   ? {

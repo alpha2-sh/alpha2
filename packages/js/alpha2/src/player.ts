@@ -1,3 +1,5 @@
+import { coded } from "./coded-error.js";
+import type { KnownErrorCode } from "./export-failure.js";
 import type { ChromaSiting } from "./hdr-frames.js";
 import {
   GpuRecoveryLadder,
@@ -420,7 +422,7 @@ export class Alpha2Player {
           if (this.#replaceSurface === undefined) {
             throw this.#fail(
               new Alpha2WasmError({
-                code: "GPU_DEVICE_LOST",
+                code: "GPU_DEVICE_LOST" satisfies KnownErrorCode,
                 message: `${report.message}, and the canvas cannot take another renderer: give Alpha2Player a replaceSurface option`,
                 fatal: true,
               }),
@@ -438,7 +440,7 @@ export class Alpha2Player {
           const message =
             error instanceof Error ? error.message : String(error);
           const terminal = new Alpha2WasmError({
-            code: "GPU_DEVICE_LOST",
+            code: "GPU_DEVICE_LOST" satisfies KnownErrorCode,
             message: `${report.message}, and no renderer could be made again (${message})`,
             fatal: true,
           });
@@ -576,14 +578,12 @@ export class Alpha2Player {
         "PLANAR_DECODE_UNAVAILABLE"
       )
         throw error;
-      throw Object.assign(
-        new Error(
-          `the browser could not read back the frame of ${unreadable
-            .map(({ sourceId }) => sourceId)
-            .join(", ")}, and decoding it again in software failed`,
-          { cause: (error as Error).cause ?? error },
-        ),
-        { code: "FRAME_SUPPLY_FAILED" },
+      throw coded(
+        "FRAME_SUPPLY_FAILED",
+        `the browser could not read back the frame of ${unreadable
+          .map(({ sourceId }) => sourceId)
+          .join(", ")}, and decoding it again in software failed`,
+        (error as Error).cause ?? error,
       );
     }
   }

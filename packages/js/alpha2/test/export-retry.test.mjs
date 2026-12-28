@@ -8,7 +8,10 @@ import {
   RETRY_PROFILES,
 } from "../dist/export-retry.js";
 import { Alpha2Exporter, exportToSink } from "../dist/exporter.js";
-import { classifyBrowserFailure } from "../dist/export-failure.js";
+import {
+  classifyBrowserFailure,
+  failureForCode,
+} from "../dist/export-failure.js";
 
 const [DEFAULT, REDUCED, MINIMAL] = RETRY_PROFILES;
 const failed = (code, profile = DEFAULT, extra = {}, attempt = {}) => ({
@@ -68,6 +71,22 @@ test("the retry decisions corpus", () => {
       name,
     );
   }
+});
+
+test("an audio track the file does not have is not tried again", () => {
+  const decided = (code) =>
+    decideRetry([
+      {
+        ...failed(code),
+        failure: failureForCode(code, {
+          message: code,
+          origin: "browser",
+          phase: "decode",
+        }),
+      },
+    ]).retry;
+  assert.equal(decided("AUDIO_STREAM_MISSING"), false);
+  assert.equal(decided("FRAME_UNREADABLE"), true);
 });
 
 test("a failure a retry cannot help is final", () => {
