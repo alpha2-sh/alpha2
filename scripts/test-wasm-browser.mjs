@@ -160,7 +160,7 @@ if (names.some((name) => name.startsWith("plugin-"))) {
 
 const HELD_FILES = "/__held/";
 const HELD_FILE_BYTES = 64 * 1024 * 1024;
-/** @type {Map<string, { bytes: Buffer, ranges: [number, number][] }>} */
+/** @type {Map<string, { bytes: Buffer, ranges: [number, number][], failing: number }>} */
 const heldFiles = new Map();
 
 /**
@@ -181,7 +181,11 @@ async function heldFile(request, response, url) {
       }
       parts.push(part);
     }
-    heldFiles.set(url.pathname, { bytes: Buffer.concat(parts), ranges: [] });
+    heldFiles.set(url.pathname, {
+      bytes: Buffer.concat(parts),
+      ranges: [],
+      failing: 0,
+    });
     response.writeHead(204).end();
     return null;
   }
@@ -195,8 +199,18 @@ async function heldFile(request, response, url) {
     response.end(JSON.stringify(held.ranges));
     return null;
   }
+  if (request.method === "POST") {
+    held.failing = Number(url.searchParams.get("fail"));
+    response.writeHead(204).end();
+    return null;
+  }
   const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
   if (range) held.ranges.push([Number(range[1]), Number(range[2])]);
+  if (range && held.failing > 0) {
+    held.failing -= 1;
+    response.writeHead(503).end();
+    return null;
+  }
   await delay(Number(url.searchParams.get("delay") ?? 0));
   return held.bytes;
 }

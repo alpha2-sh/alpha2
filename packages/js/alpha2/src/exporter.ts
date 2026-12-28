@@ -302,8 +302,9 @@ export class Alpha2Exporter {
  *
  * `refill` uploads the source frames named in `missingFrames` before the frame is requested again.
  * A frame still waiting after four refills fails with `RESOURCE_LIMIT` at stage
- * `sources-not-held`; an upload over the binding's frame budget fails with `RESOURCE_LIMIT` at
- * stage `working-set-over-budget`. `decideRetry` retries neither.
+ * `sources-not-held`; a frame whose sources exceed the binding's limit for one frame (4 GiB on a
+ * GPU, 2 GiB on the CPU renderer) fails with `RESOURCE_LIMIT` at stage `working-set-over-budget`.
+ * `decideRetry` retries neither.
  *
  * A refill rejected with `SOFTWARE_DECODE_REQUIRED` is retried once with `decode: "software"` on
  * that `missingFrames` entry, and a `non-planar` source is requested in software from then on.

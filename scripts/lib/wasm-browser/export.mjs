@@ -326,21 +326,24 @@ const load = (sources) => engine.loadProject(JSON.stringify({
 }));
 const refusal = (upload) => {
   try { upload(); return null; } catch (error) {
-    return { code: error.code, stage: error.failure?.stage, phase: error.failure?.phase, requestedBytes: error.failure?.requestedBytes };
+    return { code: error.code, stage: error.failure?.stage, phase: error.failure?.phase, requestedBytes: error.failure?.requestedBytes, sources: error.failure?.sources };
   }
 };
-const expected = { code: "RESOURCE_LIMIT", stage: "working-set-over-budget", phase: "upload", requestedBytes: 3 * frameBytes };
 load([["a", "video"], ["b", "video"], ["c", "video"]]);
 engine.beginExport(0n, 4000n, 30, 1, "h264");
 const waiting = engine.beginExportFrame();
 const fill = (frames) => frames.map((need) => refusal(() => engine.uploadRgbaFrame(need.sourceId, BigInt(need.mediaTimeTicks), 64, 48, pixels)));
 const stateful = fill(waiting.missingFrames);
-const heldStateful = ["a", "b"].every((id) => engine.uploadedFrameBytes >= BigInt(2 * frameBytes));
+const heldStateful = engine.uploadedFrameBytes === BigInt(3 * frameBytes);
+const drawnStateful = engine.beginExportFrame();
+if (drawnStateful.kind === "rendered") await drawnStateful.readback;
 engine.endExport();
 engine.clearFrames();
 const at = engine.beginExportAt(0n, "h264");
 const stateless = fill(at.missingFrames);
-const sameKey = (refused) => JSON.stringify(refused) === JSON.stringify([null, null, expected]);
+const drawnStateless = engine.beginExportAt(0n, "h264");
+if (drawnStateless.kind === "rendered") await drawnStateless.readback;
+const drawn = (refused, ticket) => refused.length === 3 && refused.every((one) => one === null) && ticket.kind === "rendered";
 engine.clearFrames();
 load([["logo", "image"], ["v", "video"]]);
 const logo = engine.uploadRgbaImage("logo", 64, 48, pixels).generation;
@@ -356,8 +359,86 @@ for (let frame = 0; frame < 5; frame++) {
 }
 engine.endExport();
 report({
-  ok: waiting.kind === "waiting" && sameKey(stateful) && heldStateful && at.kind === "waiting" && sameKey(stateless) && kept.every(Boolean),
-  frameBytes, stateful, stateless, kept,
+  ok: waiting.kind === "waiting" && drawn(stateful, drawnStateful) && heldStateful && at.kind === "waiting" && drawn(stateless, drawnStateless) && kept.every(Boolean),
+  frameBytes, stateful, stateless, heldStateful, kept,
+});
+`;
+}
+
+const layeredProject = `
+const layered = (count, width, height) => JSON.stringify({
+  schema_version: 1, id: "layered", name: "Layered",
+  settings: { width, height, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: Array.from({ length: count }, (_, index) => ({ id: "s" + index, locator: "fixture://" + index, kind: index % 2 ? "image" : "video" })),
+  timeline: { tracks: Array.from({ length: count }, (_, index) => ({ id: "t" + index, name: "T" + index, kind: "video", clips: [{
+    id: "c" + index, source_id: "s" + index,
+    timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 },
+  }] })) },
+});
+`;
+
+export function previewWorkingSet() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+${layeredProject}
+const count = 17, width = 64, height = 48;
+const pixels = new Uint8Array(width * height * 4).fill(255);
+const run = async (engine) => {
+  const one = engine.uploadRgbaFrame("probe", 0n, width, height, pixels).retainedBytes;
+  engine.releaseSourceFrames("probe");
+  engine.setUploadedFrameBudget(one * 2.5);
+  engine.loadProject(layered(count, width, height));
+  const missing = JSON.parse(engine.renderAt(0n)).missingFrames;
+  for (const need of missing) {
+    if (Number(need.sourceId.slice(1)) % 2) engine.uploadRgbaImage(need.sourceId, width, height, pixels);
+    else engine.uploadRgbaFrame(need.sourceId, BigInt(need.mediaTimeTicks), width, height, pixels);
+  }
+  const held = Number(engine.uploadedFrameBytes) / one;
+  const drawn = JSON.parse(engine.renderAt(0n));
+  const again = JSON.parse(engine.renderAt(0n));
+  engine.uploadRgbaFrame("after", 0n, width, height, pixels);
+  const kept = Number(engine.uploadedFrameBytes) / one;
+  engine.free();
+  return { missing: missing.length, held, drawn: drawn.missingSources.length, again: again.missingSources.length, kept };
+};
+const rows = {
+  gpu: await run(await WebEffectRegistry.createForCanvas(new OffscreenCanvas(width, height))),
+  cpu: await run(WebEffectRegistry.createCpu(new OffscreenCanvas(width, height))),
+};
+report({
+  ok: Object.values(rows).every((row) => row.missing === count && row.held === count && row.drawn === 0 && row.again === 0 && row.kept <= 2),
+  rows,
+});
+`;
+}
+
+export function holdFrameRefusal() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+${layeredProject}
+const run = (engine) => {
+  engine.loadProject(layered(40, 8192, 8192));
+  let refused = null;
+  try { engine.holdFrame(0n); } catch (error) {
+    refused = { code: error.code, message: error.message, ...error.failure };
+  }
+  engine.loadProject(layered(4, 640, 360));
+  const needs = JSON.parse(engine.holdFrame(0n)).length;
+  const uploaded = engine.uploadedFrameCount;
+  engine.free();
+  return { refused, needs, uploaded };
+};
+const rows = {
+  gpu: run(await gpuEngine(WebEffectRegistry)),
+  cpu: run(WebEffectRegistry.createCpu(new OffscreenCanvas(64, 48))),
+};
+report({
+  ok: Object.values(rows).every(({ refused, needs, uploaded }) =>
+    refused?.code === "RESOURCE_LIMIT" && refused.phase === "upload" && refused.stage === "working-set-over-budget"
+    && refused.sources === 40 && refused.requestedBytes >= 40 * 8192 * 8192 * 4 && needs === 4 && uploaded === 0),
+  rows,
 });
 `;
 }

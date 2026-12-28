@@ -103,6 +103,7 @@ fn gpu_yuv_presentation_applies_contain_crop_rotation_sar_and_odd_chroma() {
             frame,
             SourcePresentation {
                 output_size: output,
+                canvas: output,
                 visible_rect: Rect {
                     x: 0,
                     y: 0,
@@ -197,6 +198,7 @@ fn presentation_shows_every_exif_orientation_upright() {
         let output = RenderSize::new(shown_width, shown_height).expect("output size");
         let presentation = SourcePresentation {
             output_size: output,
+            canvas: output,
             visible_rect: Rect {
                 x: 0,
                 y: 0,
@@ -466,6 +468,7 @@ fn gpu_rgba_presentation_contains_rotates_and_premultiplies() {
             source_size,
             SourcePresentation {
                 output_size,
+                canvas: output_size,
                 visible_rect: Rect {
                     x: 0,
                     y: 0,
@@ -778,6 +781,7 @@ fn gpu_plane_presentation_samples_only_the_visible_rect_of_a_padded_image() {
     let submitted = Arc::new(AtomicBool::new(false));
     let presentation = SourcePresentation {
         output_size: visible,
+        canvas: visible,
         visible_rect: Rect {
             x: 0,
             y: 0,
@@ -1171,4 +1175,106 @@ fn gpu_planes_with_an_alpha_plane_are_refused_for_an_overflowing_or_uncovered_vi
     let drawn = present(visible(0, 2, width, height), height + 2);
     assert!(drawn.is_ok(), "{drawn:?}");
     assert!(pollster::block_on(scope.pop()).is_none(), "validation");
+}
+
+fn draw_rect_of(presentation: SourcePresentation) -> [f64; 4] {
+    let visible = presentation.visible_rect;
+    let source = RenderSize::new(visible.width, visible.height).expect("size");
+    let bytes = crate::yuv::presentation_uniform_bytes(
+        source,
+        presentation,
+        crate::yuv::PresentedEncoding::Srgb(crate::SourceAlpha::Straight),
+        64.0,
+    );
+    std::array::from_fn(|index| {
+        let at = 32 + index * 4;
+        f64::from(f32::from_ne_bytes(
+            bytes[at..at + 4].try_into().expect("four bytes"),
+        ))
+    })
+}
+
+#[test]
+fn a_reduced_picture_covers_the_same_part_of_the_canvas() {
+    let sized = |width, height| RenderSize::new(width, height).expect("size");
+    for canvas in [sized(1920, 1080), sized(1081, 607)] {
+        for source in [sized(1600, 900), sized(3000, 500), sized(300, 2000)] {
+            for value in 1..=8 {
+                let full = SourcePresentation {
+                    output_size: canvas,
+                    canvas,
+                    orientation: Orientation::from_exif(value).expect("orientation"),
+                    ..SourcePresentation::identity(source)
+                };
+                let part = |presentation: SourcePresentation| {
+                    let size = presentation.output_size;
+                    let [x, y, width, height] = draw_rect_of(presentation);
+                    [
+                        x / f64::from(size.width),
+                        y / f64::from(size.height),
+                        width / f64::from(size.width),
+                        height / f64::from(size.height),
+                    ]
+                };
+                let expected = part(full);
+                for reduction in [1, 2, 4, 8, 16] {
+                    let reduced = full.reduced(reduction);
+                    let found = part(reduced);
+                    assert!(
+                        expected
+                            .iter()
+                            .zip(found)
+                            .all(|(expected, found)| (expected - found).abs() < 1e-6),
+                        "{canvas:?} {source:?} orientation {value} / {reduction}: \
+                         {found:?}, not {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn reduction_one_writes_the_same_uniforms() {
+    let source = RenderSize::new(1601, 907).expect("size");
+    let canvas = RenderSize::new(1081, 607).expect("size");
+    let full = SourcePresentation {
+        output_size: canvas,
+        canvas,
+        sample_aspect_ratio: (4, 3),
+        ..SourcePresentation::identity(source)
+    };
+    assert_eq!(full.reduced(1), full);
+    let scale = (1081.0 / (1601.0 * (4.0_f64 / 3.0))).min(607.0 / 907.0);
+    let (width, height) = (1601.0 * (4.0 / 3.0) * scale, 907.0 * scale);
+    #[expect(clippy::cast_possible_truncation, reason = "uniforms are `f32`")]
+    let expected = [
+        (1081.0 - width) * 0.5,
+        (607.0 - height) * 0.5,
+        width,
+        height,
+    ]
+    .map(|value| f64::from(value as f32));
+    assert_eq!(draw_rect_of(full), expected);
+}
+
+#[test]
+fn a_huge_source_lowers_its_reduction() {
+    let canvas = RenderSize::new(1920, 1080).expect("size");
+    for (width, height, stored) in [
+        (960, 540, 120),
+        (1920, 1080, 240),
+        (3840, 2160, 480),
+        (4000, 2250, 960),
+        (8000, 4500, 1920),
+    ] {
+        let source = RenderSize::new(width, height).expect("size");
+        let presentation = SourcePresentation {
+            output_size: canvas,
+            canvas,
+            ..SourcePresentation::identity(source)
+        };
+        let reduced = presentation.reduced(16);
+        assert_eq!(reduced.output_size.width, stored, "{width} pixels wide");
+    }
 }

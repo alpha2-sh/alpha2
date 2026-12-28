@@ -92,3 +92,148 @@ test("an export whose late composition cannot draw is refused before its first f
   assert.equal(JSON.parse(engine.exportProgress()).total, 270);
   engine.free();
 });
+
+const clipOf = (source) => ({
+  id: source,
+  name: source,
+  kind: "video",
+  clips: [
+    {
+      id: `clip-${source}`,
+      source_id: source,
+      timeline_range: { start: 0, end: SECOND },
+      source_range: { start: 0, end: SECOND },
+    },
+  ],
+});
+const layered = JSON.stringify({
+  schema_version: 1,
+  id: "layered",
+  name: "Layered",
+  settings: project.settings,
+  sources: ["a", "b"].map((id) => ({
+    id,
+    kind: "video",
+    locator: `${id}.mp4`,
+  })),
+  timeline: { tracks: [clipOf("a"), clipOf("b")] },
+});
+
+for (const [name, end] of [
+  ["never began", (engine) => engine.loadProject(layered)],
+  [
+    "ended with endExport",
+    (engine) => {
+      engine.beginExport(0n, BigInt(SECOND), 30, 1, "h264");
+      assert.equal(engine.beginExportFrame().kind, "waiting");
+      engine.endExport();
+      engine.loadProject(layered);
+    },
+  ],
+  [
+    "ended by loading a project",
+    (engine) => {
+      engine.beginExport(0n, BigInt(SECOND), 30, 1, "h264");
+      assert.equal(engine.beginExportFrame().kind, "waiting");
+      engine.loadProject(layered);
+      assert.throws(() => engine.beginExportFrame(), /no export is running/);
+    },
+  ],
+])
+  test(`the uploaded frame budget evicts the oldest frame after an export that ${name}`, async (t) => {
+    const wasm = await binding();
+    if (wasm === null) {
+      t.skip(
+        recordSkip({
+          suite: suiteOf(import.meta.url),
+          test: t.name,
+          capability: "wasm",
+          reason: "the packaged wasm is not built",
+        }),
+      );
+      return;
+    }
+    const engine = wasm.WebEffectRegistry.createCpu(undefined);
+    try {
+      engine.loadProject(layered);
+      const pixels = new Uint8Array(64 * 48 * 4);
+      engine.setUploadedFrameBudget(pixels.byteLength * 1.5);
+      end(engine);
+      engine.uploadRgbaFrame("a", 0n, 64, 48, pixels);
+      engine.uploadRgbaFrame("b", 0n, 64, 48, pixels);
+    } finally {
+      engine.free();
+    }
+  });
+
+test("an edit that scales a clip up asks for its source again", async (t) => {
+  const wasm = await binding();
+  if (wasm === null) {
+    t.skip(
+      recordSkip({
+        suite: suiteOf(import.meta.url),
+        test: t.name,
+        capability: "wasm",
+        reason: "the packaged wasm is not built",
+      }),
+    );
+    return;
+  }
+  const scaled = (scale) =>
+    JSON.stringify({
+      ...JSON.parse(layered),
+      settings: { ...project.settings, width: 640, height: 480 },
+      timeline: {
+        tracks: ["a", "b"].map((id) => {
+          const track = clipOf(id);
+          const value = id === "a" ? scale : 0.1;
+          return {
+            ...track,
+            clips: [
+              {
+                ...track.clips[0],
+                visual: {
+                  scale: { mode: "constant", value: { x: value, y: value } },
+                },
+              },
+            ],
+          };
+        }),
+      },
+    });
+  const engine = wasm.WebEffectRegistry.createCpu(undefined);
+  try {
+    const pixels = new Uint8Array(640 * 480 * 4);
+    const supply = () => {
+      const ticket = engine.beginExportAt(0n, "h264");
+      const needs = ticket.kind === "waiting" ? ticket.missingFrames : [];
+      return needs.map((need) => {
+        const { retainedBytes } = engine.uploadPresentedRgbaFrame(
+          need.sourceId,
+          BigInt(need.mediaTimeTicks),
+          640,
+          480,
+          pixels,
+          false,
+          640,
+          480,
+          need.reduction,
+        );
+        return [need.sourceId, need.reduction ?? 1, retainedBytes];
+      });
+    };
+    engine.loadProject(scaled(0.1));
+    const full = pixels.byteLength * 2;
+    const quarter = full / 16;
+    assert.deepEqual(supply(), [
+      ["a", 4, quarter],
+      ["b", 4, quarter],
+    ]);
+    engine.loadProject(scaled(0.05));
+    assert.deepEqual(supply(), []);
+    engine.loadProject(scaled(1));
+    assert.deepEqual(supply(), [["a", 1, full]]);
+  } finally {
+    engine.free();
+  }
+});

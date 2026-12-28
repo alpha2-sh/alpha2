@@ -1,10 +1,11 @@
-// RGB frames give BT.709 limited-range luma, matching a YUV decoder. Kept as source so a Node test
-// can run it.
+// BT.709 limited-range luma. Safari's H.264 and HEVC decoders give full-range planes. Kept as
+// source so a Node test can run it.
 export const LUMA_AT = `async function lumaAt(frame, x, y) {
   const bytes = new Uint8Array(frame.allocationSize());
   const [first] = await frame.copyTo(bytes);
   const at = first.offset + y * first.stride;
-  if (/^(I4|NV12)/.test(frame.format)) return bytes[at + x];
+  if (/^(I4|NV12)/.test(frame.format))
+    return frame.colorSpace?.fullRange ? Math.round(16 + (bytes[at + x] * 219) / 255) : bytes[at + x];
   const rgb = { RGBA: [0, 1, 2], RGBX: [0, 1, 2], BGRA: [2, 1, 0], BGRX: [2, 1, 0] }[frame.format];
   if (rgb === undefined) throw new Error("no luma for a " + frame.format + " frame");
   const [r, g, b] = rgb.map((channel) => bytes[at + 4 * x + channel]);
@@ -196,6 +197,8 @@ const simulate = async (names, check) => {
 };
 const SIMULATIONS = new URL(location.href).searchParams.get("sim");
 if (SIMULATIONS) await simulate(SIMULATIONS.split(","));
+const simulatedWorker = (names = []) =>
+  new Worker("/worker-modules/scripts/lib/wasm-browser/simulated-worker.mjs?sim=" + names.join(","), { type: "module" });
 const report = (value) => {
   if (adapterRetries > 0) value = { ...value, adapterRetries };
   if (value.ok === true) value = simulationCheck(value);
@@ -267,6 +270,24 @@ const webgpuAdapter = (engine) => {
 };
 ${TRIAL_DECODES}
 ${DECODE_REFUSAL_SKIP}
+// Safari's H.264 decoder converts every stream to 8-bit full range.
+const skipConvertedPlanes = async () => {
+  const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } = await import("mediabunny");
+  const source = new BlobSource(await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
+  const input = new Input({ source, formats: ALL_FORMATS });
+  try {
+    const sample = await new VideoSampleSink(await input.getPrimaryVideoTrack()).getSample(0);
+    const frame = sample.toVideoFrame();
+    sample.close();
+    const { format } = frame;
+    const converted = /^(I4|NV12)/.test(format ?? "") && frame.colorSpace.fullRange === true;
+    frame.close();
+    if (converted)
+      skip("stream-planes", "the decoder converts a limited-range H.264 stream to full range", { format });
+  } finally {
+    input.dispose();
+  }
+};
 const offersGpu = async () =>
   Boolean(await navigator.gpu?.requestAdapter().catch(() => null)) ||
   Boolean(new OffscreenCanvas(1, 1).getContext("webgl2"));

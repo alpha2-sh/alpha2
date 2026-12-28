@@ -523,6 +523,14 @@ PATCH
   python3 "$here/two-stsd.py" .first.mp4 h264-bt709-level.mp4 h264-bt709-two-stsd.mp4
   python3 "$here/two-edits.py" .first.mp4 h264-two-edits.mp4 2048:500 17920:500
   rm -f .first.mp4
+  "${ENCODE[@]}" -f lavfi -i testsrc2=size=160x96:rate=30 -frames:v 15 -an -c:v libx264 -profile:v high \
+    -pix_fmt yuv420p -crf 26 -bf 0 -g 30 -x264-params threads=1:sliced-threads=0:ref=3 \
+    -flags:v +bitexact -video_track_timescale 15360 .high.mp4
+  "${ENCODE[@]}" -f lavfi -i testsrc=size=160x96:rate=30 -frames:v 15 -an -c:v libx264 -profile:v baseline \
+    -pix_fmt yuv420p -crf 26 -g 30 -x264-params threads=1:sliced-threads=0:ref=1 \
+    -flags:v +bitexact -video_track_timescale 15360 .baseline.mp4
+  python3 "$here/join-mp4.py" .high.mp4 .baseline.mp4 h264-joined-profiles.mp4
+  rm -f .high.mp4 .baseline.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .no-vui.mp4
   python3 "$here/no-vui.py" .no-vui.mp4 h264-bt709-no-vui.mp4
   rm -f .no-vui.mp4
@@ -694,4 +702,39 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
     -metadata title=Tone audio-mp3-mpeg2-id3v1.mp3
   "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=8000:duration=0.5 -c:a libmp3lame \
     -b:a 16k -flags:a +bitexact -id3v2_version 0 audio-mp3-mpeg25-info.mp3
+  BANDS=(-f rawvideo -pix_fmt rgba -s 256x144 -r 30 -i -)
+  BT709=setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709
+  BT601=setparams=colorspace=smpte170m:color_primaries=smpte170m:color_trc=smpte170m
+  HLG=(-colorspace bt2020nc -color_primaries bt2020 -color_trc arib-std-b67 -color_range tv)
+  X264=(-an -c:v libx264 -crf 2 -g 6 -bf 0 -x264-params threads=1:sliced-threads=0)
+  X265=(-an -c:v libx265 -x265-params log-level=0:pools=1:frame-threads=1:keyint=6:bframes=0:crf=2 -tag:v hvc1)
+  MP4_OUT=(-movflags +write_colr -flags:v +bitexact)
+  python3 "$here/bars.py" bands | "${ENCODE[@]}" "${BANDS[@]}" \
+    -vf "scale=out_color_matrix=smpte170m:out_range=tv,format=yuv420p,$BT601" \
+    "${X264[@]}" "${MP4_OUT[@]}" h264-bars-bt601.mp4
+  python3 "$here/bars.py" bands | "${ENCODE[@]}" "${BANDS[@]}" \
+    -vf "scale=out_color_matrix=smpte170m:out_range=tv,format=yuv420p,$BT601" \
+    "${X265[@]}" "${MP4_OUT[@]}" hevc-bars-bt601.mp4
+  python3 "$here/bars.py" bands | "${ENCODE[@]}" "${BANDS[@]}" \
+    -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=2/1,$BT709" \
+    "${X264[@]}" "${MP4_OUT[@]}" h264-bars-sar.mp4
+  python3 "$here/bars.py" bands | "${ENCODE[@]}" "${BANDS[@]}" \
+    -vf "scale=out_color_matrix=smpte170m:out_range=pc,format=yuva420p,setsar=2/1,$BT601" \
+    -an -c:v libvpx-vp9 -lossless 1 -g 6 -threads 1 -auto-alt-ref 0 \
+    -fflags +bitexact -flags:v +bitexact vp9-alpha-bars-bt601-full.webm
+  HLG_BANDS=(-f rawvideo -pix_fmt yuv420p10le -s 256x144 -r 30 "${HLG[@]}" -i -)
+  python3 "$here/bars.py" hlg-bands | "${ENCODE[@]}" "${HLG_BANDS[@]}" -pix_fmt yuv420p10le \
+    "${X264[@]}" "${HLG[@]}" "${MP4_OUT[@]}" h264-bars-hlg.mp4
+  python3 "$here/bars.py" hlg-bands | "${ENCODE[@]}" "${HLG_BANDS[@]}" -pix_fmt yuv420p10le \
+    "${X265[@]}" "${HLG[@]}" "${MP4_OUT[@]}" hevc-bars-hlg.mp4
+  for rate in 30:30 24000/1001:2398; do
+    python3 "$here/bars.py" count | "${ENCODE[@]}" -f rawvideo -pix_fmt rgba -s 160x96 \
+      -r "${rate%%:*}" -i - -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,$BT709" \
+      -an -c:v libx264 -crf 12 -g 10 -bf 2 -x264-params threads=1:sliced-threads=0 \
+      "${MP4_OUT[@]}" "h264-frame-count-${rate##*:}.mp4"
+  done
+  python3 "$here/bars.py" count-square | "${ENCODE[@]}" -f rawvideo -pix_fmt rgba -s 160x96 -r 30 \
+    -i - -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le,$BT709" \
+    -an -c:v prores_ks -profile:v 4 -alpha_bits 16 \
+    "${MP4_OUT[@]}" prores4444-frame-count.mov
 fi

@@ -20,6 +20,9 @@ mod knots;
 mod layout;
 mod path_measures;
 mod raster;
+mod reduction;
+#[cfg(test)]
+mod reduction_tests;
 mod retime;
 pub mod services;
 mod shapes;
@@ -66,6 +69,7 @@ pub use layout::{
     LayoutPlan, NodeContent, NodeLayout, NodePaint, NodeVisual, Sides,
 };
 pub use raster::raster_scales;
+pub use reduction::SourceReductions;
 pub use retime::{
     ClipTimes, Direction, Stretch, picture_source_time, source_instant_to_timeline,
     source_range_to_timeline,

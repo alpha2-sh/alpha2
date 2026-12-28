@@ -15,7 +15,14 @@ import {
   readAudioSpeakers,
   speakersWithLfe,
 } from "../audio-layout.js";
-import { type ChromaSiting, chromaSitingForStream } from "../chroma-siting.js";
+import {
+  type ChromaSiting,
+  chromaSitingForStream,
+  type PictureSize,
+  type SampleAspect,
+  sampleAspectForStream,
+  visibleSizeForStream,
+} from "../chroma-siting.js";
 import type { ColorMetadata } from "../generated/project-schema.js";
 import {
   DecodeUnavailableError,
@@ -24,7 +31,11 @@ import {
   PlanarDecodeUnavailableError,
   type TrackDecodeFacts,
 } from "../hdr-frames.js";
-import { type AudioSpeaker, isRangeReader } from "../media.js";
+import {
+  type AudioSpeaker,
+  isRangeReader,
+  videoSettingsChange,
+} from "../media.js";
 import { mediaSource } from "../media-source.js";
 import {
   bufferBytes,
@@ -41,20 +52,55 @@ const AUDIO_TRIAL_DECODE_MS = 2_000;
 /** -80 dBFS. */
 const SILENT_PLANE_RMS = 1e-4;
 
-export async function streamChromaSiting(
+type StreamHeader = Parameters<typeof chromaSitingForStream>;
+
+async function streamHeader(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
-): Promise<ChromaSiting> {
+): Promise<StreamHeader> {
   const config = await track.getDecoderConfig().catch(() => null);
   const description = config?.description ?? undefined;
   const first =
     description === undefined
       ? await packets.getFirstPacket().catch(() => null)
       : null;
-  return chromaSitingForStream(
-    config?.codec ?? track.codec,
-    description,
-    first?.data,
+  return [config?.codec ?? track.codec, description, first?.data];
+}
+
+export async function streamChromaSiting(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+): Promise<ChromaSiting> {
+  return chromaSitingForStream(...(await streamHeader(track, packets)));
+}
+
+/**
+ * The shape of `track`'s samples, `undefined` for square ones: the container's ratio when it
+ * declares a non-square one, else the H.264 or HEVC parameter sets' (FFmpeg's
+ * `av_guess_sample_aspect_ratio`), since mediabunny reads only the container's.
+ */
+export async function streamSampleAspect(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+): Promise<SampleAspect | undefined> {
+  const declared = await track.getPixelAspectRatio().catch(() => null);
+  if (declared && declared.num !== declared.den) return declared;
+  return sampleAspectForStream(...(await streamHeader(track, packets)));
+}
+
+/**
+ * The size of `track`'s picture before its rotation: less the crop its H.264 or HEVC parameter sets
+ * declare, where mediabunny may state the coded size.
+ */
+export async function streamVisibleSize(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+): Promise<PictureSize> {
+  return (
+    visibleSizeForStream(...(await streamHeader(track, packets))) ?? {
+      width: track.codedWidth,
+      height: track.codedHeight,
+    }
   );
 }
 
@@ -93,6 +139,20 @@ export async function videoTrackFacts(
     transfer: space?.transfer ?? null,
     ...extra,
   };
+}
+
+/**
+ * The facts a refusal names when no browser decoder reads `track` of `resource` from start to end:
+ * this browser lacks the codec, or the track's coding settings change partway. `undefined` when
+ * the track can be decoded.
+ */
+export async function videoDecodeRefusal(
+  resource: MediabunnyInput,
+  track: InputVideoTrack,
+): Promise<TrackDecodeFacts | undefined> {
+  if (await videoSettingsChange(resource, track.id))
+    return videoTrackFacts(track, { changesSettings: true });
+  return (await track.canDecode()) ? undefined : videoTrackFacts(track);
 }
 
 /** Rejects after `timeoutMs` of active time; a late value from `work` goes to `onLate`. */
@@ -179,10 +239,11 @@ export async function probePlanarDecode(
     const facts = await videoTrackFacts(track);
     const hdr = facts.transfer === "pq" || facts.transfer === "hlg";
     if (!hdr && options.declared === null) return { planes: "not-required" };
-    if (!(await track.canDecode()))
+    const undecodable = await videoDecodeRefusal(resource, track);
+    if (undecodable !== undefined)
       throw new PlanarDecodeUnavailableError(
-        decodeRefusalMessage(name, facts),
-        facts,
+        decodeRefusalMessage(name, undecodable),
+        undecodable,
       );
     let decoded: { planar: boolean; format: VideoPixelFormat | null };
     try {

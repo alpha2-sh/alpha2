@@ -102,6 +102,12 @@ impl EngineProject {
         frame_needs(&self.project, &self.index, time)
     }
 
+    /// How much smaller than the canvas each source's picture may be stored.
+    #[must_use]
+    pub fn source_reductions(&self) -> &alpha2_eval::SourceReductions {
+        self.index.source_reductions(&self.project)
+    }
+
     /// Evaluates every audio clip overlapping a half-open timeline span.
     ///
     /// # Errors

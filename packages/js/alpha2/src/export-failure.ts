@@ -72,6 +72,8 @@ export interface ExportFailure {
   readonly resource: MemoryResource;
   /** Bytes the failed allocation asked for, when known. */
   readonly requestedBytes?: number | null;
+  /** For stage `working-set-over-budget`, how many source pictures the frame shows. */
+  readonly sources?: number;
   /** Original native host protocol error code. */
   readonly hostCode?: string;
   /** For `RESOURCE_BUSY`, how long to wait before retrying. */
@@ -196,6 +198,7 @@ export function classifyBrowserFailure(
       : context.requestedBytes === undefined
         ? {}
         : { requestedBytes: context.requestedBytes }),
+    ...(typeof engine?.sources === "number" ? { sources: engine.sources } : {}),
     ...(error instanceof Error && error.stack
       ? { stack: error.stack.slice(0, 4_096) }
       : {}),

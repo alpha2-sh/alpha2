@@ -87,9 +87,10 @@ impl Host {
             cancel.clone(),
             failure.clone(),
         )?;
-        let mut gpu_frames = self.export_gpu_frames(size, &project);
+        let mut gpu_frames = self.export_gpu_frames(size, &snapshot);
         let mut cpu_frames = crate::cpu_frames::NativeCpuFrames::new(size, self.cache_scope);
         cpu_frames.color = gpu_frames.color;
+        cpu_frames.reductions = gpu_frames.reductions.clone();
         let mut metrics = ExportMetrics::default();
         let mut timings = StillTimings::default();
         let mut answers = vec![Value::Null; stills.len()];

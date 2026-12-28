@@ -150,5 +150,5 @@ pub use target::{RenderSize, RenderedTexture, SourceView};
 pub use uniform::UniformBufferPoolStats;
 pub use yuv::{
     CpuAlphaPlane, ExternalTextureLease, GpuVideoPlanes, PendingSourceWork, PreparedSourceTexture,
-    SourceAlpha, SourcePlane, SourcePresentation, SubmissionHold, Yuv420Frame, YuvFrame,
+    SourceAlpha, SourceFit, SourcePlane, SourcePresentation, SubmissionHold, Yuv420Frame, YuvFrame,
 };

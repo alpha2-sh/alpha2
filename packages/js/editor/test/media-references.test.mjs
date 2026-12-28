@@ -696,16 +696,21 @@ test("blocks handed to another realm are read there without a request", async (t
 });
 
 test("each import of a URL reads its bytes anew, unless a strong ETag names the same version", async (t) => {
+  let served;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(new Uint8Array(1), {
+        status: 206,
+        headers: {
+          "content-range": "bytes 0-0/9",
+          ...(served && { etag: served }),
+        },
+      }),
+  );
   const imported = async (etag) => {
-    t.mock.method(
-      globalThis,
-      "fetch",
-      async () =>
-        new Response(new Uint8Array(1), {
-          status: 206,
-          headers: { "content-range": "bytes 0-0/9", ...(etag && { etag }) },
-        }),
-    );
+    served = etag;
     const url = "https://media.test/clip.mp4";
     const file = await openMediaReference({ url, lastModified: 1 });
     assert.equal(rangeKeyOf(file.withSignal(undefined)), rangeKeyOf(file));
@@ -942,3 +947,72 @@ test("a read waiting for read-ahead that is given up or fails still gets its byt
   reader.stop();
   for (const { answer } of requests) answer();
 });
+
+async function serveVersions(t) {
+  let held = { bytes: new Uint8Array(0), etag: undefined };
+  const server = createServer((request, response) => {
+    const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
+    const [first, last] = [Number(range[1]), Number(range[2])];
+    response
+      .writeHead(206, {
+        "content-type": "video/mp4",
+        "content-range": `bytes ${first}-${last}/${held.bytes.length}`,
+        ...(held.etag && { etag: held.etag }),
+      })
+      .end(held.bytes.subarray(first, last + 1));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  return {
+    url: `http://127.0.0.1:${server.address().port}/clip.mp4`,
+    put: (bytes, etag) => (held = { bytes, etag }),
+  };
+}
+
+for (const [what, tag, size, etag, changed] of [
+  ["left alone", '"v1"', 600_000, '"v1"', false],
+  ["replaced by a longer one", '"v1"', 700_000, '"v2"', true],
+  ["replaced by a shorter one", '"v1"', 280_000, '"v2"', true],
+  ["replaced by one of the same length", '"v1"', 600_000, '"v2"', true],
+  ["left alone, with no ETag,", undefined, 600_000, undefined, false],
+  [
+    "replaced by a longer one, with no ETag,",
+    undefined,
+    700_000,
+    undefined,
+    true,
+  ],
+])
+  test(`a file at its URL ${what} after the import reads as ${changed ? "changed, not as a mix of both" : "before"}`, async (t) => {
+    const server = await serveVersions(t);
+    server.put(new Uint8Array(600_000).fill(1), tag);
+    const file = await openMediaReference({
+      url: server.url,
+      name: "clip.mp4",
+    });
+    assert.deepEqual([...(await file.read(0, 3))], [1, 1, 1]);
+    server.put(new Uint8Array(size).fill(changed ? 2 : 1), etag);
+    const reads = {
+      "later bytes": () => file.read(300_000, 300_003),
+      header: () => file.read(0, 3),
+      uncached: () => file.uncached().read(300_000, 300_003),
+      stream: () => file.slice(300_000, 300_003).stream().getReader().read(),
+    };
+    for (const [name, read] of Object.entries(reads))
+      if (changed)
+        await assert.rejects(
+          read(),
+          (error) =>
+            error.code === "media_changed" &&
+            error.message.includes(server.url) &&
+            /import it again/i.test(error.message),
+          name,
+        );
+      else {
+        const answer = await read();
+        assert.deepEqual([...(answer.value ?? answer)], [1, 1, 1], name);
+      }
+  });

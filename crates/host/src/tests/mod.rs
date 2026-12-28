@@ -359,6 +359,7 @@ fn run_job(clip: &str, times: &[i64]) -> DecodeJob {
             source_id: source,
             media_time: MediaTime::from_ticks(times[0]),
             following: false,
+            reduction: 1,
         }],
         reverse_runs: HashMap::from([(
             cursor_of(clip),
@@ -381,6 +382,7 @@ fn presented(state: &mut ExportDecodeState, clip: &str, ticks: i64) -> i64 {
                 source_id: source,
                 media_time: MediaTime::from_ticks(ticks),
                 following: false,
+                reduction: 1,
             },
             &CancelToken::default(),
         )

@@ -116,6 +116,12 @@ impl CpuSource {
         }
     }
 
+    /// This source with its picture converted now and the decoder's buffers given back.
+    #[must_use]
+    pub fn settled(&self, renderer: &CpuRenderer) -> Self {
+        Self::image(self.presented(renderer))
+    }
+
     /// The picture the source shows, converting it on first use.
     pub(crate) fn presented(&self, renderer: &CpuRenderer) -> Arc<CpuImage> {
         if let Content::Image(image) = &self.inner.content {

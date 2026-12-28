@@ -203,4 +203,6 @@ export const orientationAssets = {
   pasp: join(root, "tests", "corpus", "h264-bt709-pasp.mp4"),
   "vui-sar-ts": join(root, "tests", "corpus", "h264-bt709-vui-sar.ts"),
   "vui-sar-mp4": join(root, "tests", "corpus", "h264-bt709-vui-sar.mp4"),
+  "small-still": join(root, "tests", "corpus", "exif-orientation-1.jpg"),
+  "small-video": join(root, "tests", "corpus", "h264-bt709-pasp.mp4"),
 };

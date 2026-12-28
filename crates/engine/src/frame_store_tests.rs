@@ -27,6 +27,7 @@ fn a_working_set_over_the_budget_is_refused_at_the_upload_that_outgrows_it() {
             held: 16 * FRAME_4K,
             requested: FRAME_4K,
             limit: 1 << 30,
+            sources: 17,
         }),
     );
     assert_eq!(
@@ -52,6 +53,7 @@ fn a_working_set_over_the_budget_is_refused_at_the_upload_that_outgrows_it() {
             held: 16 * FRAME_4K,
             requested: FRAME_4K,
             limit: 1 << 30,
+            sources: 17,
         }),
     );
     assert!(store.get("video", 16).is_none());
@@ -65,6 +67,55 @@ fn a_working_set_over_the_budget_is_refused_at_the_upload_that_outgrows_it() {
         .insert(("video".into(), 17), FRAME_4K)
         .expect("unpinned uploads are never refused");
     assert!(store.retained_bytes(|bytes| *bytes) <= 1 << 30);
+}
+
+#[test]
+fn a_working_set_may_outgrow_the_budget_up_to_its_own_limit() {
+    let mut store = FrameStore::sized(|bytes: &u64| *bytes, 2 * FRAME_4K);
+    store.set_working_set_limit(4 * FRAME_4K);
+    store.insert(("old".into(), 0), FRAME_4K).expect("fits");
+    store.pin(keys("video", 0..5));
+    for time in 0..4 {
+        store
+            .insert(("video".into(), time), FRAME_4K)
+            .expect("inside the limit");
+    }
+    assert!((0..4).all(|time| store.get("video", time).is_some()));
+    assert!(store.get("old", 0).is_none(), "the budget bounds the rest");
+    assert_eq!(
+        store.insert(("video".into(), 4), FRAME_4K),
+        Err(WorkingSetOverBudget {
+            held: 4 * FRAME_4K,
+            requested: FRAME_4K,
+            limit: 4 * FRAME_4K,
+            sources: 5,
+        }),
+    );
+    store.unpin();
+    store.insert(("next".into(), 0), FRAME_4K).expect("fits");
+    assert_eq!(store.retained_bytes(|bytes| *bytes), 2 * FRAME_4K);
+}
+
+#[test]
+fn a_pinned_working_set_outgrows_the_count_limits() {
+    let mut store = FrameStore::sized(|bytes: &u64| *bytes, u64::MAX);
+    let photos = i64::try_from(MAX_IMAGES).expect("small") + 1;
+    let frames = i64::try_from(MAX_VIDEO_FRAMES).expect("small") + 1;
+    store.pin(
+        (0..photos)
+            .map(|photo| (format!("photo-{photo}"), 0))
+            .chain(keys("video", 0..frames)),
+    );
+    for photo in 0..photos {
+        store
+            .insert_image(format!("photo-{photo}"), 1)
+            .expect("admitted");
+    }
+    for time in 0..frames {
+        store.insert(("video".into(), time), 1).expect("admitted");
+    }
+    assert!((0..photos).all(|photo| store.get(&format!("photo-{photo}"), 0).is_some()));
+    assert!((0..frames).all(|time| store.get("video", time).is_some()));
 }
 
 #[test]
@@ -482,6 +533,7 @@ fn the_frame_after_a_key_is_pinned_and_dropped_with_it() {
             held: 3 * FRAME_4K,
             requested: FRAME_4K,
             limit: 3 * FRAME_4K,
+            sources: 4,
         })
     );
     assert!(!store.follows("video", 1));
@@ -604,6 +656,7 @@ fn a_working_set_with_a_limit_of_its_own_goes_over_the_budget_after_everything_e
             held: 270,
             requested: 90,
             limit: 300,
+            sources: 4,
         })
     );
     store.unpin();

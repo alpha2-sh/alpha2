@@ -26,6 +26,9 @@ export {
   probeAudioStreams,
   probePlanarDecode,
   streamChromaSiting,
+  streamSampleAspect,
+  streamVisibleSize,
+  videoDecodeRefusal,
   videoTrackFacts,
 } from "./mediabunny/probe.js";
 export { MediabunnyAudioDecoder } from "./mediabunny/audio-decoder.js";

@@ -181,6 +181,25 @@ test("an opaque hdr frame asks the page for a software decode", async () => {
   assert.equal(host.sourceTransfer.planarCopyFrames, 1);
 });
 
+test("a worker stores a picture as small as its engine answered it may be", async () => {
+  const fake = binding();
+  const answered = fake.engine.renderAt;
+  fake.engine.renderAt = (ticks) => {
+    const result = JSON.parse(answered(ticks));
+    for (const frame of result.missingFrames) frame.reduction = 4;
+    return JSON.stringify(result);
+  };
+  const host = await createWasmRenderWorkerHost(fake, PROJECT)("canvas");
+  const { player } = await playerWith(host, (_options, log) =>
+    decoder(() => hlgFrame(), log),
+  );
+  await player.seek(0n);
+  assert.deepEqual(
+    fake.engine.yuv.map((args) => args.at(-1)),
+    [4],
+  );
+});
+
 test("no software decoder gives planar decode unavailable", async () => {
   const host = await createWasmRenderWorkerHost(binding(), PROJECT)("canvas");
   const { player } = await playerWith(host, (options, log) => {

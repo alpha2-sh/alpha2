@@ -15,7 +15,7 @@ use alpha2_media::{
 };
 use alpha2_render::{
     ColorPolicy, CpuRenderer, CpuSource, Nv12PlaneTargets, PlaneTarget, RenderSize, Renderer,
-    Yuv420pReadback,
+    SourceFit, Yuv420pReadback,
 };
 use alpha2_time::MediaTime;
 
@@ -365,6 +365,7 @@ impl ExportError {
 pub struct SourceFrameCache {
     store: Store,
     passed: Passed,
+    reductions: HashMap<SourceId, u32>,
     reads: HashMap<DecodeCursorKey, CursorRead>,
 }
 
@@ -420,6 +421,7 @@ impl SourceFrameCache {
         Self {
             store,
             passed: Passed::default(),
+            reductions: HashMap::new(),
             reads: HashMap::new(),
         }
     }
@@ -550,6 +552,21 @@ impl SourceFrameCache {
         self.passed.kept.clear();
     }
 
+    fn release_coarser(&mut self, needs: &[FrameNeed]) {
+        let coarser = needs
+            .iter()
+            .filter(|need| {
+                self.reductions
+                    .insert(need.source_id.clone(), need.reduction)
+                    .is_some_and(|held| held > need.reduction)
+            })
+            .map(|need| need.source_id.clone())
+            .collect::<HashSet<_>>();
+        if !coarser.is_empty() {
+            self.release_sources(&coarser);
+        }
+    }
+
     fn pin(&mut self, keys: Vec<(String, i64)>) {
         match &mut self.store {
             Store::Gpu(store) => store.pin(keys),
@@ -670,7 +687,7 @@ impl SourceFrameCache {
 
     fn keep_passed_frame(
         &mut self,
-        (renderer, size, color): (ExportRenderer<'_>, RenderSize, ColorPolicy),
+        (renderer, fit, color): (ExportRenderer<'_>, SourceFit, ColorPolicy),
         (source, target): (&str, i64),
         pinned: &[(String, i64)],
         passed: PassedFrame,
@@ -703,7 +720,7 @@ impl SourceFrameCache {
             ),
         };
         let pts = passed.frame.pts().ticks();
-        let Ok(prepared) = prepare(renderer, size, color, passed.frame) else {
+        let Ok(prepared) = prepare(renderer, fit, color, passed.frame) else {
             return;
         };
         let bytes = match &prepared {
@@ -784,7 +801,7 @@ enum Prepared {
 
 fn prepare(
     renderer: ExportRenderer<'_>,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     frame: SourceFrame,
 ) -> Result<Prepared, SurfaceImportError> {
@@ -794,16 +811,16 @@ fn prepare(
     };
     match (renderer, frame) {
         (ExportRenderer::Gpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
-            prepare_gpu(renderer, size, color, &frame)
+            prepare_gpu(renderer, fit, color, &frame)
                 .map(Prepared::Gpu)
                 .map_err(failed)
         }
         (ExportRenderer::Gpu(renderer), SourceFrame::Surface(surface)) => surface
             .import
-            .prepare(renderer, size, color, &surface.facts, &surface.lease)
+            .prepare(renderer, fit, color, &surface.facts, &surface.lease)
             .map(Prepared::Gpu),
         (ExportRenderer::Cpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
-            prepare_cpu(renderer, size, color, frame)
+            prepare_cpu(renderer, fit, color, frame)
                 .map(Prepared::Cpu)
                 .map_err(failed)
         }
@@ -836,12 +853,12 @@ fn prepare_error(source: &SourceId, error: SurfaceImportError) -> ExportError {
 
 fn prepare_or_refuse(
     renderer: ExportRenderer<'_>,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     frame: SourceFrame,
 ) -> Result<Result<Prepared, String>, SurfaceImportError> {
     let is_surface = matches!(frame, SourceFrame::Surface(_));
-    match prepare(renderer, size, color, frame) {
+    match prepare(renderer, fit, color, frame) {
         Ok(prepared) => Ok(Ok(prepared)),
         Err(
             SurfaceImportError::Refused(reason)
@@ -871,18 +888,18 @@ fn read_from_memory(
 }
 
 fn prepare_or_read(
-    (renderer, size, color): (ExportRenderer<'_>, RenderSize, ColorPolicy),
+    (renderer, fit, color): (ExportRenderer<'_>, SourceFit, ColorPolicy),
     frame: SourceFrame,
     sources: &mut dyn SourceFrames,
     need: &FrameNeed,
     at: (u64, &CancelToken),
 ) -> Result<(Prepared, bool), ExportError> {
     let failed = |error| prepare_error(&need.source_id, error);
-    match prepare_or_refuse(renderer, size, color, frame).map_err(failed)? {
+    match prepare_or_refuse(renderer, fit, color, frame).map_err(failed)? {
         Ok(prepared) => Ok((prepared, false)),
         Err(reason) => {
             let frame = read_from_memory(sources, need, at, reason)?;
-            prepare(renderer, size, color, frame)
+            prepare(renderer, fit, color, frame)
                 .map(|prepared| (prepared, true))
                 .map_err(failed)
         }
@@ -1219,6 +1236,7 @@ fn fill(
         .iter()
         .map(|need| (need.source_id.as_str().to_owned(), need.media_time.ticks()))
         .collect::<Vec<_>>();
+    store.release_coarser(needs);
     store.pin(keys.clone());
     let mut done = HashSet::new();
     for need in needs {
@@ -1236,13 +1254,18 @@ fn fill(
                 over.limit
             )))
         };
+        let fit = SourceFit {
+            canvas: size,
+            reduction: need.reduction,
+        };
+        let drawing = (renderer, fit, color);
         let keeps_passed = store.keeps_passed_for(need);
         if keeps_passed && store.answer_from_passed(&key).map_err(over)? {
             continue;
         }
         let answer = if keeps_passed {
             sources.frame_passing(need, index, cancel, &mut |passed| {
-                store.keep_passed_frame((renderer, size, color), (&key.0, key.1), &keys, passed);
+                store.keep_passed_frame(drawing, (&key.0, key.1), &keys, passed);
             })
         } else {
             sources.frame(need, index, cancel)
@@ -1250,9 +1273,8 @@ fn fill(
         let Some(frame) = answer.map_err(failed)? else {
             continue;
         };
-        let drawing = (renderer, size, color);
         if matches!(frame, SourceFrame::Still(_)) {
-            let prepared = prepare(renderer, size, color, frame)
+            let prepared = prepare(renderer, fit, color, frame)
                 .map_err(|error| prepare_error(&need.source_id, error))?;
             store.insert_image(key.0, prepared).map_err(over)?;
             continue;
@@ -1287,7 +1309,7 @@ fn fill(
         if !store.share(times.at, &key, Some(times)).map_err(over)? {
             let unprepared = |error| prepare_error(&need.source_id, error);
             let prepared =
-                match prepare_or_refuse(renderer, size, color, after).map_err(unprepared)? {
+                match prepare_or_refuse(renderer, fit, color, after).map_err(unprepared)? {
                     Ok(prepared) => prepared,
                     Err(reason) => {
                         read_from_memory(sources, need, (index, cancel), reason)?;
@@ -1299,7 +1321,7 @@ fn fill(
                                     "the frame after is gone from memory".into(),
                                 ))
                             })?;
-                        prepare(renderer, size, color, after).map_err(unprepared)?
+                        prepare(renderer, fit, color, after).map_err(unprepared)?
                     }
                 };
             store.insert_following(key, prepared, times).map_err(over)?;

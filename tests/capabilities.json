@@ -235,6 +235,10 @@
     "description": "Decoded VideoFrames in 8-bit 4:2:0.",
     "probe": "a VideoFrame made from a decoded video element is I420 or NV12"
   },
+  "stream-planes": {
+    "description": "A WebCodecs decoder that hands out the stream's own planes.",
+    "probe": "a limited-range H.264 stream does not decode to planes labelled full range"
+  },
   "ahb-import": {
     "description": "Android hardware decoder buffers imported into the renderer's Vulkan device.",
     "probe": "open_for_ahb_import opens the product GPU's device and a hardware decoder renders the fixture into a GPU-sampled image reader"

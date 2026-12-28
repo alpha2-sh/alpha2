@@ -2,6 +2,8 @@ import { CustomSource, BlobSource } from "mediabunny";
 
 import { raceAbort } from "alpha2/abort";
 
+import { EditorError } from "../../core/document.js";
+
 const RANGE_FILE = "alpha2.range-file";
 const BLOCK_BYTES = 256 * 1024;
 const MAX_CACHED_READ_BYTES = 16 * 1024 * 1024;
@@ -110,14 +112,31 @@ export function rangeCacheBytes() {
   return cachedBytes;
 }
 
-async function fetchRange(url, first, last, signal) {
+async function fetchRange(file, first, last, signal) {
+  const { url } = file;
   const response = await fetch(url, {
     headers: { range: `bytes=${first}-${last}` },
     signal,
   });
-  const range = /^bytes (\d+)-(\d+)\//.exec(
-    response.headers.get("content-range") ?? "",
-  );
+  const contentRange = response.headers.get("content-range") ?? "";
+  const total = /^bytes (?:\d+-\d+|\*)\/(\d+)$/.exec(contentRange)?.[1];
+  const etag = response.headers.get("etag");
+  if (
+    (total !== undefined && Number(total) !== file.total) ||
+    (response.status === 206 &&
+      file.version.startsWith('"') &&
+      etag?.startsWith('"') &&
+      etag !== file.version)
+  ) {
+    await response.body?.cancel().catch(() => {});
+    dropRangeBlocks(file);
+    throw new EditorError(
+      "media_changed",
+      `The file at ${url} is no longer the one that was imported. Import it again`,
+      "read",
+    );
+  }
+  const range = /^bytes (\d+)-(\d+)\//.exec(contentRange);
   if (
     response.status !== 206 ||
     Number(range?.[1]) !== first ||
@@ -125,7 +144,7 @@ async function fetchRange(url, first, last, signal) {
   ) {
     await response.body?.cancel().catch(() => {});
     throw new Error(
-      `${url} answered bytes ${first}-${last} with ${response.status} ${response.headers.get("content-range") ?? ""}`.trim(),
+      `${url} answered bytes ${first}-${last} with ${response.status} ${contentRange}`.trim(),
     );
   }
   return response;
@@ -134,8 +153,7 @@ async function fetchRange(url, first, last, signal) {
 class BlockFetch {
   #holds = 0;
   #stop = new AbortController();
-  #url;
-  #total;
+  #file;
   /** @type {{ resolve: (bytes: Uint8Array) => void, reject: (error: unknown) => void }[]} */
   #blocks = [];
   done = false;
@@ -146,8 +164,7 @@ class BlockFetch {
     this.first = first;
     this.last = last;
     this.ahead = ahead;
-    this.#url = file.url;
-    this.#total = file.total;
+    this.#file = file;
     for (let index = first; index <= last; index += 1) {
       const bytes = new Promise((resolve, reject) =>
         this.#blocks.push({ resolve, reject }),
@@ -192,9 +209,9 @@ class BlockFetch {
 
   async #run() {
     const start = this.first * BLOCK_BYTES;
-    const end = Math.min((this.last + 1) * BLOCK_BYTES, this.#total);
+    const end = Math.min((this.last + 1) * BLOCK_BYTES, this.#file.total);
     const response = await fetchRange(
-      this.#url,
+      this.#file,
       start,
       end - 1,
       this.#stop.signal,
@@ -228,7 +245,7 @@ class BlockFetch {
     }
     if (received !== end - start)
       throw new Error(
-        `${this.#url} sent ${received} bytes for a range of ${end - start}`,
+        `${this.#file.url} sent ${received} bytes for a range of ${end - start}`,
       );
   }
 }
@@ -502,7 +519,7 @@ export class RangeFile {
 
   #fetch(from, to) {
     return fetchRange(
-      this.url,
+      this,
       this.offset + from,
       this.offset + to - 1,
       this.#signal,

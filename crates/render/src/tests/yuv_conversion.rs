@@ -212,6 +212,7 @@ fn gpu_yuv_444_honours_an_anamorphic_sample_aspect_ratio() {
     let (y, chroma) = ([200_u8; 4], [128_u8; 4]);
     let presentation = SourcePresentation {
         output_size: RenderSize::new(4, 4).expect("size"),
+        canvas: RenderSize::new(4, 4).expect("size"),
         sample_aspect_ratio: (2, 1),
         ..SourcePresentation::identity(size)
     };

@@ -159,6 +159,8 @@ pub struct WorkingSetOverBudget {
     pub requested: u64,
     /// The store's limit for a working set.
     pub limit: u64,
+    /// Pictures of the working set so far, the refused one included.
+    pub sources: usize,
 }
 
 impl WorkingSetOverBudget {
@@ -267,6 +269,13 @@ impl<T> FrameStore<T> {
         self.pinned_frames.clear();
     }
 
+    /// Bytes and number of the pictures the store holds of the pinned working set.
+    #[must_use]
+    pub fn working_set(&self) -> (u64, usize) {
+        let pinned = self.pinned_generations(None, None);
+        (self.generation_bytes(&pinned), pinned.len())
+    }
+
     /// Bytes of the working set the last [`Self::unpin`] released: what one output frame needed,
     /// which a host lowering the budget under memory pressure keeps room for.
     #[must_use]
@@ -342,6 +351,7 @@ impl<T> FrameStore<T> {
                 held,
                 requested,
                 limit,
+                sources: others.len() + 1,
             });
         }
         Ok(())
@@ -676,11 +686,17 @@ impl<T> FrameStore<T> {
     /// Whether `accept` holds for any live frame, image or following frame; retired entries are
     /// not read.
     pub fn any_value(&self, accept: impl Fn(&T) -> bool) -> bool {
+        self.values().any(accept)
+    }
+
+    /// Every live frame, image and following frame, aliases repeated; retired entries are left
+    /// out.
+    pub fn values(&self) -> impl Iterator<Item = &T> {
         self.frames
             .values()
             .chain(self.images.values())
             .chain(self.following.values().filter_map(Followed::entry))
-            .any(|entry| accept(&entry.value))
+            .map(|entry| entry.value.as_ref())
     }
 
     /// The upload generation `get` would answer from. A store never reuses generations.
