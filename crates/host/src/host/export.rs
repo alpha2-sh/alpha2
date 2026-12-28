@@ -1384,6 +1384,13 @@ impl Host {
                     })?;
                     let absolute = audio_start_sample
                         .saturating_add(i64::try_from(audio_produced).unwrap_or(i64::MAX));
+                    if audio_produced == 0 {
+                        let settled = crate::audio::settle_mix(
+                            renderer, &snapshot, sources, absolute, &cancel,
+                        )?;
+                        metrics.audio_decode += settled.decode;
+                        metrics.audio_mix += settled.mix;
+                    }
                     let needs = renderer
                         .audio_needs(&snapshot, absolute, count)
                         .map_err(HostPipelineError::from_error)?;
@@ -1983,6 +1990,7 @@ pub(crate) fn normalize_export_audio(
     renderer
         .set_loudness_metering(true)
         .map_err(HostPipelineError::from_error)?;
+    crate::audio::settle_mix(renderer, snapshot, &mut sources, start_sample, cancel)?;
     let mut measured = 0_usize;
     while measured < frames {
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Input, "loudness pass");

@@ -3,6 +3,7 @@ use alpha2_media::AudioBlock;
 use alpha2_time::MediaTime;
 
 use super::*;
+use crate::audio_windows::{WindowedAudioDecoder, WindowedAudioSources};
 
 #[derive(Default)]
 struct CollectSink {
@@ -649,4 +650,135 @@ fn a_cancel_in_the_first_pass_writes_nothing() {
     );
     assert!(matches!(outcome, Err(ProjectAudioError::MissingSources(_))));
     assert!(sink.starts.is_empty() && !sink.finished);
+}
+
+struct Hum {
+    next: i64,
+}
+
+impl Hum {
+    fn block(&mut self) -> alpha2_media::DecodeEvent {
+        let start_sample = self.next;
+        self.next += 1_024;
+        #[expect(clippy::cast_precision_loss, reason = "the test reads one minute")]
+        let samples = (start_sample..self.next)
+            .map(|sample| (sample as f32 * 0.0131).sin() * 0.4)
+            .collect();
+        alpha2_media::DecodeEvent::Audio(AudioBlock {
+            start_sample,
+            sample_rate: 48_000,
+            speakers: alpha2_media::SpeakerLayout::MONO,
+            channels: vec![samples],
+        })
+    }
+}
+
+impl alpha2_media::Decoder for Hum {
+    fn streams(&self) -> &[alpha2_media::StreamInfo] {
+        &[]
+    }
+
+    fn flush(&mut self) -> Result<(), alpha2_media::DecodeError> {
+        Ok(())
+    }
+
+    fn seek(
+        &mut self,
+        request: alpha2_media::DecodeRequest,
+        _cancel: &CancelToken,
+    ) -> Result<alpha2_media::DecodeResult, alpha2_media::DecodeError> {
+        self.next = crate::audio_windows::ticks_to_samples(request.time.ticks(), 48_000);
+        let event = self.block();
+        Ok(alpha2_media::DecodeResult { request, event })
+    }
+
+    fn decode_next(
+        &mut self,
+        _cancel: &CancelToken,
+    ) -> Result<alpha2_media::DecodeEvent, alpha2_media::DecodeError> {
+        Ok(self.block())
+    }
+}
+
+impl WindowedAudioDecoder for Hum {
+    fn channels(&self) -> usize {
+        1
+    }
+
+    fn speakers(&self) -> alpha2_media::SpeakerLayout {
+        alpha2_media::SpeakerLayout::MONO
+    }
+}
+
+const HUMMING_TRACKS: u64 = 8;
+
+fn humming_tracks_under_a_slow_compressor() -> EngineProject {
+    use alpha2_model::{AudioEffect, ClipId, TrackId};
+    use alpha2_time::TimeRange;
+    audio_project_with(0.2, |project| {
+        let minute = TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(60)).expect("range");
+        let (track, source) = (
+            project.timeline.tracks[0].clone(),
+            project.sources[0].clone(),
+        );
+        project.timeline.tracks.clear();
+        project.sources.clear();
+        for index in 0..HUMMING_TRACKS {
+            let (mut track, mut source) = (track.clone(), source.clone());
+            source.id = SourceId::new(format!("hum{index}")).expect("id");
+            track.id = TrackId::new(format!("a{index}")).expect("id");
+            let clip = &mut track.clips[0];
+            clip.id = ClipId::new(format!("c{index}")).expect("id");
+            clip.source_id = source.id.clone();
+            clip.timeline_range = minute;
+            clip.source_range = minute;
+            project.timeline.tracks.push(track);
+            project.sources.push(source);
+        }
+        project.audio.effects = vec![AudioEffect::Compressor {
+            threshold_db: (-30.0).into(),
+            ratio: 4.0.into(),
+            knee_db: 0.0.into(),
+            makeup_db: 0.0.into(),
+            attack_ms: 5.0,
+            release_ms: 1_000.0,
+            lookahead_ms: 0.0,
+            detector: alpha2_model::Detector::Peak,
+            detector_filter: None,
+            sidechain: None,
+        }];
+    })
+}
+
+fn a_later_part(byte_budget: u64) -> Result<(Vec<u32>, u64), ProjectAudioError> {
+    let mut sources = WindowedAudioSources::new(
+        48_000,
+        byte_budget,
+        std::sync::Arc::new(|_, _| Ok(Hum { next: 0 })),
+    );
+    let mut sink = CollectSink::default();
+    render_project_audio(
+        &humming_tracks_under_a_slow_compressor(),
+        &ProjectAudioRequest {
+            channels: 2,
+            start_sample: 40 * 48_000,
+            total_frames: 9_000,
+            block_sizes: &[4_096],
+            taps: &[],
+        },
+        &mut sources,
+        &mut sink,
+        &CancelToken::default(),
+    )?;
+    let bits = sink.samples.iter().map(|value| value.to_bits()).collect();
+    Ok((bits, sources.peak_bytes()))
+}
+
+#[test]
+fn an_export_from_a_later_part_settles_within_the_budget() {
+    let two_seconds_of_each_track = HUMMING_TRACKS * 2 * 48_000 * 4;
+    let (samples, _) = a_later_part(two_seconds_of_each_track).expect("fits");
+    let (unbounded, peak) = a_later_part(1 << 30).expect("fits");
+    assert_eq!(samples, unbounded);
+    assert!(peak < two_seconds_of_each_track, "{peak} bytes held");
 }

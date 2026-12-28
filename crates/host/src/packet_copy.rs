@@ -291,6 +291,15 @@ impl ExportAudioFeed {
         let absolute = self
             .start_sample
             .saturating_add(i64::try_from(self.produced).unwrap_or(i64::MAX));
+        if self.produced == 0 {
+            crate::audio::settle_mix(
+                &mut self.renderer,
+                &self.snapshot,
+                &mut self.sources,
+                absolute,
+                &self.cancel,
+            )?;
+        }
         let needs = self
             .renderer
             .audio_needs(&self.snapshot, absolute, count)

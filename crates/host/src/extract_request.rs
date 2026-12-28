@@ -443,24 +443,6 @@ impl HostSupplier<'_> {
 pub(crate) type TimelineAudio =
     alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier<crate::audio::WindowedAudioSources>;
 
-pub(crate) fn timeline_audio_failure(
-    error: alpha2_host_pipeline::ProjectAudioError,
-) -> HostPipelineError {
-    use alpha2_host_pipeline::ProjectAudioError;
-    use alpha2_host_pipeline::audio_windows::AudioWindowError;
-    match error {
-        ProjectAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
-            Ok(error) => crate::audio::window_error(*error),
-            Err(error) => HostPipelineError::new(error.to_string()),
-        },
-        ProjectAudioError::MissingSources(sources) => HostPipelineError::missing_input(format!(
-            "the timeline's audio mix is missing sources: {sources:?}"
-        )),
-        ProjectAudioError::Engine(error) => HostPipelineError::from_error(error),
-        other => HostPipelineError::new(other.to_string()),
-    }
-}
-
 /// Timeline frames drawn through the host's still path.
 pub(crate) struct TimelineFrames<'a> {
     pub(crate) host: &'a mut Host,
@@ -579,7 +561,7 @@ impl Supplier for HostSupplier<'_> {
                     .timeline_audio
                     .as_mut()
                     .ok_or_else(|| HostPipelineError::new("no timeline mixer"))
-                    .and_then(|audio| audio.supply(need).map_err(timeline_audio_failure));
+                    .and_then(|audio| audio.supply(need).map_err(HostPipelineError::from));
                 result.map_err(|error| self.stash(error))
             }
             _ => self.reader.audio(need),
@@ -718,7 +700,7 @@ pub fn handle(
                     sources,
                     (*cancel).clone(),
                 )
-                .map_err(|error| HostError::from(timeline_audio_failure(error)))?,
+                .map_err(|error| HostError::from(HostPipelineError::from(error)))?,
             )
         }
         _ => None,

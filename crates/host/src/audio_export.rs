@@ -298,6 +298,16 @@ impl AudioPass<'_> {
             self.audio_window_bytes,
             std::sync::Arc::clone(&self.decoding),
         )?;
+        failure.enter(ExportPhase::Decode, None);
+        let settled = crate::audio::settle_mix(
+            renderer,
+            self.snapshot,
+            &mut sources,
+            self.start_sample,
+            self.cancel,
+        )?;
+        timings.decode += settled.decode;
+        timings.mix += settled.mix;
         let mut produced = 0_usize;
         while produced < self.frames {
             if self.cancel.is_cancelled() || crate::termination::requested().is_some() {

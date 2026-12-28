@@ -581,6 +581,13 @@ impl Host {
                     })?;
                     let absolute = audio_start_sample
                         .saturating_add(i64::try_from(audio_produced).unwrap_or(i64::MAX));
+                    if audio_produced == 0 {
+                        let settled = crate::audio::settle_mix(
+                            renderer, snapshot, sources, absolute, &cancel,
+                        )?;
+                        metrics.audio_decode += settled.decode;
+                        metrics.audio_mix += settled.mix;
+                    }
                     let needs = renderer
                         .audio_needs(snapshot, absolute, count)
                         .map_err(HostPipelineError::from_error)?;

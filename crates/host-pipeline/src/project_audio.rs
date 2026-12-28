@@ -1,5 +1,7 @@
 //! Offline project-audio mixing through `alpha2-engine`.
 
+use std::time::{Duration, Instant};
+
 use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, AudioTap, EngineProject};
 use alpha2_host_media::{DecodedAudioSources, LoudnessOutcome, LoudnessTarget};
@@ -77,6 +79,63 @@ pub trait ProjectAudioSources: AudioBlockProvider {
 }
 
 impl ProjectAudioSources for DecodedAudioSources {}
+
+/// What [`settle_project_audio`] replayed.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SettledAudio {
+    /// Sources the replay read that had no media.
+    pub missing_sources: Vec<SourceId>,
+    /// How long the sources took to make its audio ready.
+    pub decode: Duration,
+    /// How long it took to mix.
+    pub mix: Duration,
+}
+
+/// Resets `renderer` and replays the settling history before project sample `at` block by block,
+/// so the sources never hold more than one block of it. A render at `at` then continues with the
+/// samples it would mix after a replay of its own. `step` runs before every block.
+///
+/// # Errors
+/// [`ProjectAudioError::Engine`], [`ProjectAudioError::Sources`], a cancel as
+/// [`ProjectAudioError::Sink`], and whatever `step` returns.
+pub fn settle_project_audio<E: From<ProjectAudioError>>(
+    renderer: &mut AudioRenderer,
+    snapshot: &EngineProject,
+    sources: &mut dyn ProjectAudioSources,
+    at: i64,
+    cancel: &CancelToken,
+    mut step: impl FnMut() -> Result<(), E>,
+) -> Result<SettledAudio, E> {
+    let mut settled = SettledAudio::default();
+    let mut settling = renderer
+        .begin_settling(at)
+        .map_err(ProjectAudioError::Engine)?;
+    while !settling.is_done() {
+        step()?;
+        if cancel.is_cancelled() {
+            return Err(ProjectAudioError::Sink(EncodeError::Cancelled).into());
+        }
+        let needs = renderer
+            .settling_needs(snapshot, &settling)
+            .map_err(ProjectAudioError::Engine)?;
+        let started = Instant::now();
+        sources
+            .prepare(&needs, cancel)
+            .map_err(ProjectAudioError::Sources)?;
+        let prepared = Instant::now();
+        let missing = renderer
+            .step_settling(snapshot, &mut settling, &*sources, TransportState::Playing)
+            .map_err(ProjectAudioError::Engine)?;
+        settled.decode += prepared - started;
+        settled.mix += prepared.elapsed();
+        for source in missing {
+            if !settled.missing_sources.contains(&source) {
+                settled.missing_sources.push(source);
+            }
+        }
+    }
+    Ok(settled)
+}
 
 /// One offline project-audio render request.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -197,6 +256,17 @@ pub fn render_project_audio_normalized(
     })
 }
 
+fn settle(
+    renderer: &mut AudioRenderer,
+    snapshot: &EngineProject,
+    at: i64,
+    sources: &mut dyn ProjectAudioSources,
+    cancel: &CancelToken,
+) -> Result<Vec<SourceId>, ProjectAudioError> {
+    settle_project_audio(renderer, snapshot, sources, at, cancel, || Ok(()))
+        .map(|settled| settled.missing_sources)
+}
+
 fn meter_project_audio(
     renderer: &mut AudioRenderer,
     snapshot: &EngineProject,
@@ -213,9 +283,9 @@ fn meter_project_audio(
     renderer
         .set_loudness_metering(true)
         .map_err(ProjectAudioError::Engine)?;
+    let mut missing = settle(renderer, snapshot, start_sample, sources, cancel)?;
     let mut produced = 0;
     let mut sequence = 0;
-    let mut missing: Vec<SourceId> = Vec::new();
     while produced < total_frames {
         if cancel.is_cancelled() {
             return Err(ProjectAudioError::Sink(EncodeError::Cancelled));
@@ -289,9 +359,15 @@ fn write_project_audio(
         block_sizes,
         ..
     } = *request;
+    let mut missing = match settle(renderer, snapshot, start_sample, sources, cancel) {
+        Err(error @ ProjectAudioError::Sink(_)) => {
+            abort_all(sink, tap_sinks)?;
+            return Err(error);
+        }
+        settled => settled?,
+    };
     let mut produced = 0;
     let mut sequence = 0;
-    let mut missing: Vec<SourceId> = Vec::new();
     while produced < total_frames {
         if cancel.is_cancelled() {
             abort_all(sink, tap_sinks)?;
