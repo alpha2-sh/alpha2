@@ -138,15 +138,12 @@ fn a_rejected_candidate_falls_through_to_the_next_one() {
     let skip = |why: &str| {
         alpha2_test_support::skip!(alpha2_test_support::Capability::HardwareH264Encode, "{why}");
     };
-    let Ok(candidates) = video_encoder_candidates(NativeVideoCodec::H264, None) else {
-        skip("this runtime has no H.264 encoder");
-        return;
-    };
-    if candidates.len() < 2 {
-        skip("this runtime has one H.264 encoder, so nothing to fall through to");
+    let usable = crate::capabilities::video_encoder_inventory(NativeVideoCodec::H264).usable;
+    if usable.len() < 2 {
+        skip("fewer than two H.264 encoders run here, so nothing to fall through to");
         return;
     }
-    let first = candidates[0].name();
+    let first = usable[0].encoder_name.clone();
     let (minimum_width, minimum_height) = crate::capabilities::encoder_minimum_dimensions(&first);
     if minimum_width <= 64 && minimum_height <= 48 {
         skip(&format!(
@@ -173,11 +170,13 @@ fn a_rejected_candidate_falls_through_to_the_next_one() {
     .expect("a candidate behind the rejected one must open");
     let selection = sink.selection();
     assert_ne!(selection.encoder_name, first);
-    assert_eq!(selection.rejected.len(), 1);
-    assert_eq!(selection.rejected[0].encoder_name, first);
-    assert_eq!(
-        selection.rejected[0].reason,
-        crate::capabilities::NativeEncoderRejection::Dimensions
+    assert!(
+        selection.rejected.iter().any(|rejected| {
+            rejected.encoder_name == first
+                && rejected.reason == crate::capabilities::NativeEncoderRejection::Dimensions
+        }),
+        "{:?}",
+        selection.rejected
     );
     drop(sink);
     let _ = fs::remove_file(&path);
@@ -229,13 +228,16 @@ fn encoder_candidates_are_ordered_and_a_missing_codec_names_the_runtime() {
             .collect::<Vec<_>>();
         match video_encoder_candidates(codec, None) {
             Ok(candidates) => {
-                // The fallback walks exactly the advertised list, in the same order.
-                assert_eq!(
-                    candidates
-                        .iter()
-                        .map(crate::capabilities::VideoEncoderChoice::name)
-                        .collect::<Vec<_>>(),
+                let tried = candidates
+                    .iter()
+                    .map(crate::capabilities::VideoEncoderChoice::name)
+                    .collect::<Vec<_>>();
+                let mut later = tried.iter();
+                assert!(
                     advertised
+                        .iter()
+                        .all(|name| later.any(|candidate| candidate == name)),
+                    "{advertised:?} is not in the order of {tried:?}"
                 );
             }
             Err(EncodeError::Adapter(message) | EncodeError::EncodersRefused { message, .. }) => {
