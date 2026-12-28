@@ -256,7 +256,7 @@ fn a_dropped_plane_lease_lets_its_pixel_buffer_go() {
             .import
             .prepare(
                 &renderer,
-                size,
+                size.into(),
                 alpha2_render::ColorPolicy::RejectHdr,
                 &frame.facts,
                 lease,
