@@ -233,6 +233,8 @@ pub struct NativeVideoEncoderSelection {
     pub rate_control: crate::AppliedRateControl,
     /// Why a quantizer that was asked for is not the one running.
     pub quantizer_refused: Option<String>,
+    /// Why the encoder runs the bitrate in another mode than the one asked for.
+    pub mode_refused: Option<String>,
     /// `FFmpeg` workers the encoder was opened with on the CPU; `None` on the GPU.
     pub software_threads: Option<i64>,
     /// The pictures it takes: the output's layout, or its `P010` form for an encoder that takes
@@ -1310,6 +1312,15 @@ pub(crate) fn open_first_video_encoder(
         match opened {
             Ok(opened) => {
                 candidate.opened();
+                let mode_refused = match opened.rate_control {
+                    crate::AppliedRateControl::Bitrate => {
+                        crate::rate_control::mode_refusal(&name, request.config.rate_control)
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = &mode_refused {
+                    alpha2_os::diagnostic!("alpha2 native export: {reason}");
+                }
                 return Ok((
                     opened.backend,
                     NativeVideoEncoderSelection {
@@ -1319,6 +1330,7 @@ pub(crate) fn open_first_video_encoder(
                         rejected,
                         rate_control: opened.rate_control,
                         quantizer_refused: opened.quantizer_refused,
+                        mode_refused,
                         software_threads: opened.software_threads,
                         pixels: opened.pixels,
                     },

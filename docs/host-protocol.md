@@ -257,6 +257,7 @@ Typed as `NativeExportResult` (or `NativeAudioExportResult` when `includeVideo: 
 | `audioFrames` | Samples per channel written (`0` without audio; `null` when audio packets were copied). |
 | `effectiveRange` | Actual timeline range widened to the `frameRate` grid (audio-only exports match the video grid and write silence if nothing sounds). |
 | `videoPipeline` | `readback`, `gpu-resident`, or `packet-copy` (`null` for audio-only). |
+| `videoRateControl` | `{ "bitrate", "mode", "modeRefused", "quantizer", "quantizerRefused", "applied", "level", "source" }`: the rate asked for and what the encoder ran. `applied` is `quantizer`, `quality` (the quantizer on the encoder's own scale), or `bitrate`. `mode` is the mode asked for; `modeRefused` says why the encoder runs another one and is `null` otherwise. OpenH264 does not hold a `constant` rate, and `h264_mf`/`hevc_mf` run the mode of the Media Foundation transform for a `variable` one. |
 | `videoEncoderFallbacks` | Encoders attempted before selection: `[{ "encoder", "hardwareAccelerated", "kind", "reason", "detail" }]`, where `kind` is `absent`, `busy`, `unsuitable`, or `unknown`. |
 | `gpuOutputPathFallback` | Present when the GPU encoder refused a frame or the final flush on a working device (Linux, macOS and Windows) and the export started over on readback, which adds the time already spent; names encoder, last frame sent, and reason. |
 | `audioEncoder` | Audio encoder used (`null` for PCM). |

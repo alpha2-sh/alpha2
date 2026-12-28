@@ -356,6 +356,7 @@ fn open_encoder(
         rejected: Vec::new(),
         rate_control: applied,
         quantizer_refused,
+        mode_refused: None,
         software_threads: None,
         pixels: alpha2_media::PixelLayout::YUV420P,
     };

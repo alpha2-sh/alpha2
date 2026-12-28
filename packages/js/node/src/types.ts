@@ -183,7 +183,13 @@ export type AudioQuality = QualityLevel | { readonly bitrate: number };
 /** The rate an export actually encoded video at, as the host resolved it. */
 export interface ResolvedVideoRateControl {
   readonly bitrate: number;
+  /** The mode asked for; see `modeRefused`. */
   readonly mode: "constant" | "variable";
+  /**
+   * Why the encoder runs the bitrate in another mode than `mode`, or null. OpenH264 does not hold a
+   * constant rate, and a Media Foundation encoder runs its own mode for a variable one.
+   */
+  readonly modeRefused: string | null;
   readonly quantizer: number | null;
   /**
    * What the encoder ran. `quality` means the quantizer was mapped to an encoder without QP (such

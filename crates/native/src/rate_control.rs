@@ -273,6 +273,22 @@ pub(crate) fn openh264_rate(
     }
 }
 
+/// Why `encoder_name`, which runs the bitrate of `rate`, does not run its mode; `None` when it does.
+pub(crate) fn mode_refusal(encoder_name: &str, rate: VideoRateControl) -> Option<String> {
+    match rate.mode {
+        BitrateMode::Constant if encoder_name == crate::OPENH264_ENCODER_NAME => Some(
+            "OpenH264 holds a constant bitrate only by leaving pictures out, which an export never \
+             does; it runs its one bitrate mode"
+                .to_owned(),
+        ),
+        BitrateMode::Variable if encoder_name.ends_with("_mf") => Some(format!(
+            "{encoder_name} is asked for no mode at a variable bitrate; the Media Foundation \
+             transform runs its own"
+        )),
+        _ => None,
+    }
+}
+
 /// The constant-quantizer request for `encoder_name` when `rate` carries a quantizer; `Err` says
 /// why it cannot be asked for.
 pub(crate) fn quantizer_request(
