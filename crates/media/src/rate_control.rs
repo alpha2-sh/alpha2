@@ -241,7 +241,8 @@ impl fmt::Display for RateControlError {
             Self::NonPositiveBitrate => formatter.write_str("bitrate must be a positive integer"),
             Self::UnknownVideoCodec(codec) => write!(
                 formatter,
-                "unknown video codec \"{codec}\"; expected one of h264, hevc, vp9, av1, mpeg4-part2"
+                "unknown video codec \"{codec}\"; expected one of {}",
+                crate::container::listed(&VideoCodec::ALL, |codec| codec.as_str())
             ),
             Self::UnknownAudioCodec(codec) => write!(
                 formatter,
