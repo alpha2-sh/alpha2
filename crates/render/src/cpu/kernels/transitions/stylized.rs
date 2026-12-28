@@ -13,7 +13,7 @@ use super::{
 };
 use crate::cpu::kernels::{
     builtin_aa_smoothstep, builtin_cell, builtin_floor_mod, builtin_hash, builtin_hash3,
-    builtin_unit, builtin_valid, builtin_value_noise, step,
+    builtin_unit, builtin_valid, builtin_value_noise, pixel_uv, step,
 };
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
@@ -481,13 +481,22 @@ fn film_burn(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let blur_amount = s * 0.03;
     let amount = film_burn_sigmoid10(progress);
     let taps = context.max_filter_samples().clamp(1.0, 50.0) as u32;
+    let turns = (0..taps)
+        .map(|i| {
+            let angle = i as f32 / taps as f32 * 2.0 * PI;
+            [cosf(angle), sinf(angle)]
+        })
+        .collect::<Vec<_>>();
     let resolution = context.resolution();
+    let along_row = gl_uv(pixel_uv(context.size, x0, y))[1];
+    let row_waves = flares
+        .each_ref()
+        .map(|flare| sinf(((along_row * flare.r2 * 6.0) + (progress * 6.0)) + flare.r3));
     transition_row(context, y, x0, out, |_, uv| {
         let uv = gl_uv(uv);
         let mut f = 0.0;
-        for (index, flare) in flares.iter().enumerate() {
-            let wave = sinf(((uv[0] * flare.r0 * 6.0) + (progress * 8.0)) + flare.r1)
-                * sinf(((uv[1] * flare.r2 * 6.0) + (progress * 6.0)) + flare.r3);
+        for (index, (flare, row_wave)) in flares.iter().zip(row_waves).enumerate() {
+            let wave = sinf(((uv[0] * flare.r0 * 6.0) + (progress * 8.0)) + flare.r1) * row_wave;
             let spot =
                 1.0 - (length(sub(uv, flare.centre)) * mix(20.0, 70.0, flare.r0)).clamp(0.0, 1.0);
             // The shader's first flare starts the sum.
@@ -510,14 +519,13 @@ fn film_burn(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         ];
         let pixel_seed = builtin_hash3(pixel[0], pixel[1], seed);
         let mut blurred = [0.0; 4];
-        for i in 0..taps {
+        for (i, turn) in (0..taps).zip(&turns) {
             let jitter = builtin_unit(builtin_hash(pixel_seed ^ i));
-            let angle = i as f32 / taps as f32 * 2.0 * PI;
             let tap = add(
                 p,
                 [
-                    cosf(angle) * (jitter + blur_amount) * blur_amount,
-                    sinf(angle) * (jitter + blur_amount) * blur_amount,
+                    turn[0] * (jitter + blur_amount) * blur_amount,
+                    turn[1] * (jitter + blur_amount) * blur_amount,
                 ],
             );
             blurred = add4(

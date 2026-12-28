@@ -370,10 +370,15 @@ pub(crate) fn builtin_rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
 pub(crate) fn builtin_hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
     let h = fract(hsv[0]) * 6.0;
     [5.0_f32, 3.0, 1.0].map(|n| {
-        let k = (n + h) % 6.0;
+        let k = hue_wheel(n + h);
         let ramp = k.min(4.0 - k).clamp(0.0, 1.0);
         hsv[2] - hsv[2] * hsv[1] * ramp
     })
+}
+
+#[inline]
+fn hue_wheel(value: f32) -> f32 {
+    if value >= 6.0 { value - 6.0 } else { value }
 }
 
 #[cfg(test)]
@@ -386,6 +391,14 @@ mod tests {
         let across = field(pixel_uv(size, left + 1, y)) - field(pixel_uv(size, left, y));
         let down = field(pixel_uv(size, x, top + 1)) - field(pixel_uv(size, x, top));
         across.abs() + down.abs()
+    }
+
+    #[test]
+    fn the_hue_wheel_wraps_as_a_remainder() {
+        for bits in (1.0_f32.to_bits()..12.0_f32.to_bits()).step_by(97) {
+            let value = f32::from_bits(bits);
+            assert_eq!(hue_wheel(value).to_bits(), (value % 6.0).to_bits());
+        }
     }
 
     #[test]
