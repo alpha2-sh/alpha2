@@ -157,6 +157,14 @@ fn lottie_seeds() -> Seeds {
             "trimmed-path.json",
             lottie_trimmed_path(1000, &[1000, 10], 1),
         ),
+        (
+            "trim-at-a-last-keyframe.json",
+            lottie_trim_at_a_last_keyframe(1000),
+        ),
+        (
+            "trimmed-endless-line.json",
+            lottie_trimmed_line([-1e308, 1e308]),
+        ),
         ("unpainted-paths.json", lottie_unpainted_paths(10_000, 500)),
         ("scenes-10.json", lottie_root(&lottie_scenes(10, 30), &[])),
         ("scenes-1.json", lottie_root(&lottie_scenes(1, 300), &[])),
@@ -1180,10 +1188,43 @@ pub(crate) fn lottie_tiny_gradient(stops: u32, repeaters: &[u32]) -> Vec<u8> {
 pub(crate) fn lottie_trimmed_path(vertices: usize, repeaters: &[u32], trims: usize) -> Vec<u8> {
     let mut items = vec![serde_json::json!({"ty": "sh", "ks": lottie_zigzag(vertices)})];
     items.extend(repeaters.iter().copied().map(lottie_repeater));
-    let trim = serde_json::json!({"ty": "tm", "s": {"a": 0, "k": 0}, "e": {"a": 0, "k": 50},
-                                  "o": {"a": 0, "k": 0}, "m": 1});
-    items.extend(std::iter::repeat_n(trim, trims));
+    items.extend(std::iter::repeat_n(lottie_half_trim(), trims));
     lottie_group(items)
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_trim_at_a_last_keyframe(vertices: usize) -> Vec<u8> {
+    let shape = lottie_zigzag(vertices)["k"].clone();
+    lottie_group(vec![
+        serde_json::json!({"ty": "sh", "ks": {"a": 1, "k": [
+            {"t": -30, "s": [shape], "i": {"x": 1, "y": 1}, "o": {"x": 0, "y": 0}},
+            {"t": 0, "s": [shape]},
+        ]}}),
+        lottie_half_trim(),
+        lottie_red_fill(),
+    ])
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_trimmed_line(apart: [f64; 2]) -> Vec<u8> {
+    let zero = [[0, 0]; 2];
+    let line =
+        serde_json::json!({"c": false, "v": [[apart[0], 0], [apart[1], 1]], "i": zero, "o": zero});
+    lottie_group(vec![
+        serde_json::json!({"ty": "sh", "ks": {"a": 1, "k": [{"t": 0, "s": [line], "h": 1}]}}),
+        lottie_half_trim(),
+    ])
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_half_trim() -> serde_json::Value {
+    serde_json::json!({"ty": "tm", "s": {"a": 0, "k": 0}, "e": {"a": 0, "k": 50},
+                       "o": {"a": 0, "k": 0}, "m": 1})
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_red_fill() -> serde_json::Value {
+    serde_json::json!({"ty": "fl", "c": {"a": 0, "k": [1, 0, 0, 1]}, "o": {"a": 0, "k": 100}, "r": 1})
 }
 
 #[cfg(feature = "lottie")]
