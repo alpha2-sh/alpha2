@@ -2,8 +2,7 @@ use std::any::Any;
 
 use super::{KernelContext, shade_row};
 use crate::RenderSize;
-use crate::cpu::half;
-use crate::cpu::image::{CpuImage, Pixels};
+use crate::cpu::image::CpuImage;
 
 const WINDOW_BYTES: usize = 4 << 20;
 
@@ -75,16 +74,14 @@ impl RowWindow {
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn hold(&mut self, image: &CpuImage, y: i64) -> Option<usize> {
-        let size = image.size();
-        let y = y.clamp(0, i64::from(size.height) - 1) as u32;
-        let row = Row::of(image, y);
-        if matches!(row, Row::Empty) {
+        let y = y.clamp(0, i64::from(image.size().height) - 1) as u32;
+        if y < image.bounds().y || y >= image.bounds().bottom() {
             return None;
         }
         let slot = y as usize % self.held.len();
         if self.held[slot] != Some(y) {
             let texels = &mut self.texels[slot * self.width..][..self.width];
-            row.decode_repeated(self.first, size.width, texels);
+            image.decode_row_repeated(y, self.first, texels);
             self.held[slot] = Some(y);
             #[cfg(test)]
             {
@@ -92,85 +89,6 @@ impl RowWindow {
             }
         }
         Some(slot)
-    }
-}
-
-#[derive(Copy, Clone)]
-pub(super) enum Row<'a> {
-    Empty,
-    Half(u32, &'a [[u16; 4]]),
-    Unorm8(u32, &'a [[u8; 4]]),
-}
-
-impl<'a> Row<'a> {
-    pub(super) fn of(image: &'a CpuImage, y: u32) -> Self {
-        let bounds = image.bounds();
-        if y < bounds.y || y >= bounds.bottom() {
-            return Self::Empty;
-        }
-        let width = bounds.width as usize;
-        let start = (y - bounds.y) as usize * width;
-        match image.pixels() {
-            Pixels::Half(pixels) => Self::Half(bounds.x, &pixels[start..start + width]),
-            Pixels::Unorm8(pixels) => Self::Unorm8(bounds.x, &pixels[start..start + width]),
-        }
-    }
-
-    /// Texels of columns `column..column + out.len()`, transparent outside the content.
-    pub(super) fn decode(self, column: u32, out: &mut [[f32; 4]]) {
-        out.fill([0.0; 4]);
-        let (first, length) = match self {
-            Self::Empty => return,
-            Self::Half(first, pixels) => (first, pixels.len()),
-            Self::Unorm8(first, pixels) => (first, pixels.len()),
-        };
-        let from = first.max(column) as usize;
-        let to = (first as usize + length).min(column as usize + out.len());
-        if from >= to {
-            return;
-        }
-        let out = &mut out[from - column as usize..to - column as usize];
-        let start = from - first as usize;
-        match self {
-            Self::Empty => {}
-            Self::Half(_, pixels) => {
-                // `half` uses F16C where available; the conversion is exact either way.
-                use ::half::slice::{HalfBitsSliceExt as _, HalfFloatSliceExt as _};
-                let pixels: &[::half::f16] = pixels[start..start + out.len()]
-                    .as_flattened()
-                    .reinterpret_cast();
-                pixels.convert_to_f32_slice(out.as_flattened_mut());
-            }
-            Self::Unorm8(_, pixels) => {
-                for (out, pixel) in out.iter_mut().zip(&pixels[start..]) {
-                    *out = pixel.map(half::unorm8_value);
-                }
-            }
-        }
-    }
-    /// As [`Self::decode`] from any column, repeating the edge texels of a picture `width` wide.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_possible_wrap
-    )]
-    pub(super) fn decode_repeated(self, column: i64, width: u32, out: &mut [[f32; 4]]) {
-        let length = out.len() as i64;
-        let left = (-column).clamp(0, length);
-        let right = (i64::from(width) - column).clamp(left, length);
-        let (left, right) = (left as usize, right as usize);
-        self.decode(column.max(0) as u32, &mut out[left..right]);
-        let edge = |x: u32| {
-            let mut texel = [[0.0; 4]];
-            self.decode(x, &mut texel);
-            texel[0]
-        };
-        if left > 0 {
-            out[..left].fill(edge(0));
-        }
-        if right < out.len() {
-            out[right..].fill(edge(width - 1));
-        }
     }
 }
 

@@ -110,6 +110,23 @@ pub(crate) fn load(bits: u16) -> f32 {
     table()[usize::from(bits)]
 }
 
+pub(crate) fn load_row(stored: &[[u16; 4]], out: &mut [[f32; 4]]) {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        // `half` converts with the CPU's own instruction where it has one, exactly either way.
+        use ::half::slice::{HalfBitsSliceExt as _, HalfFloatSliceExt as _};
+        let stored: &[::half::f16] = stored.as_flattened().reinterpret_cast();
+        stored.convert_to_f32_slice(out.as_flattened_mut());
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let table = table();
+        for (pixel, bits) in out.iter_mut().zip(stored) {
+            *pixel = bits.map(|bits| table[usize::from(bits)]);
+        }
+    }
+}
+
 /// The four components of a stored pixel.
 #[must_use]
 #[inline]

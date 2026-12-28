@@ -2,7 +2,7 @@
 //! key mixes.
 
 use super::effects::{centre, effect_row, luminance, output, premultiplied, saturate, straight};
-use super::rows::{KernelScratch, Row, RowWindow, texel_offset};
+use super::rows::{KernelScratch, RowWindow, texel_offset};
 use super::{CpuKernel, KernelContext, builtin_smoothstep, mix4, transition_row};
 use crate::builtins::{
     ENLARGE_ID, FOCUS_COMBINE_ID, GAUSSIAN_BLUR_PASS_ID, GLOW_COMBINE_ID, GLOW_THRESHOLD_ID,
@@ -195,7 +195,7 @@ fn horizontal(
         + usize::from(first < 0) * first.unsigned_abs() as usize
         + (first.max(0) as usize + out.len()).saturating_sub(width);
     line.resize(width + 2 * pad, [0.0; 4]);
-    Row::of(image, row as u32).decode_repeated(-(pad as i64), image.size().width, line);
+    image.decode_row_repeated(row as u32, -(pad as i64), line);
     out.fill([0.0; 4]);
     for ((whole, fraction), weight) in taps.each() {
         let first = (first + whole + pad as i64) as usize;
@@ -383,7 +383,6 @@ impl ReducedTexels {
         x0: u32,
         out: &mut [[f32; 4]],
     ) {
-        let size = source.size();
         let ([column, across], [row, down]) = (self.columns, self.rows);
         let top = row + i64::from(y) * down;
         let taps = || (0_i64..).zip(reducing_weights(self.taps));
@@ -401,12 +400,12 @@ impl ReducedTexels {
                 }
             }
         } else {
-            let last_row = i64::from(size.height) - 1;
+            let last_row = i64::from(source.size().height) - 1;
             let line = &mut scratch.line;
             let first = column + i64::from(x0) * across;
             let across = across as usize;
             line.resize((out.len() - 1) * across + usize::from(self.taps), [0.0; 4]);
-            Row::of(source, top.clamp(0, last_row) as u32).decode_repeated(first, size.width, line);
+            source.decode_row_repeated(top.clamp(0, last_row) as u32, first, line);
             for (first, total) in (0..).step_by(across).zip(out.iter_mut()) {
                 for (texel, (_, weight)) in line[first..].iter().zip(reducing_weights(self.taps)) {
                     add_weighted(total, *texel, weight);

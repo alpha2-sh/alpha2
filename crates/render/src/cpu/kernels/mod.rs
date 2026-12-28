@@ -175,7 +175,7 @@ impl KernelContext<'_> {
 
     pub(crate) fn source_row(&self, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         if self.source_a.size() == self.size {
-            return rows::Row::of(self.source_a, y).decode(x0, out);
+            return self.source_a.decode_row(y, x0, out);
         }
         for (x, pixel) in (x0..).zip(out) {
             *pixel = self.from_here(x, y);

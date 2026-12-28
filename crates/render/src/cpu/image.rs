@@ -332,18 +332,29 @@ impl CpuImage {
         let target = &mut out[(start - x0) as usize..(end - x0) as usize];
         let source = row + (start - bounds.x) as usize..row + (end - bounds.x) as usize;
         match &self.pixels {
-            Pixels::Half(pixels) => {
-                let table = half::table();
-                for (pixel, bits) in target.iter_mut().zip(&pixels[source]) {
-                    *pixel = bits.map(|bits| table[usize::from(bits)]);
-                }
-            }
+            Pixels::Half(pixels) => half::load_row(&pixels[source], target),
             Pixels::Unorm8(pixels) => {
                 for (pixel, codes) in target.iter_mut().zip(&pixels[source]) {
                     *pixel = codes.map(half::unorm8_value);
                 }
             }
         }
+    }
+
+    /// As [`Self::decode_row`] from any column, repeating the edge texels.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )]
+    pub(crate) fn decode_row_repeated(&self, y: u32, column: i64, out: &mut [[f32; 4]]) {
+        let length = out.len() as i64;
+        let left = (-column).clamp(0, length);
+        let right = (i64::from(self.size.width) - column).clamp(left, length);
+        let (left, right) = (left as usize, right as usize);
+        self.decode_row(y, column.max(0) as u32, &mut out[left..right]);
+        out[..left].fill(self.texel(0, y));
+        out[right..].fill(self.texel(self.size.width - 1, y));
     }
 
     /// [`Texels::texel_clamped`] of this picture.
