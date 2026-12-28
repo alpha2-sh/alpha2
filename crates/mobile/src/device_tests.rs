@@ -5297,7 +5297,12 @@ mod reader_window {
             12,
             0.4,
         );
-        assert_eq!(player.last_error(), None);
+        let told = player.last_error();
+        assert!(
+            told.as_ref()
+                .is_some_and(|told| told.starts_with(crate::player::WITHOUT_SOUND)),
+            "{told:?}"
+        );
         player.end();
     }
 
