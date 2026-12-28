@@ -30,7 +30,7 @@ pub use stroke::{DashBudget, StrokeOutline, StrokeStyle, stroke_outline};
 pub use tree::{
     EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath, EvaluatedTransform,
     EvaluatedVertex, ItemPath, build_scene, build_scene_in, build_scene_with_items, item_paths,
-    scene_paint,
+    place_ops, scene_paint,
 };
 
 /// The canvas size in device pixels. Normalized `(1, 1)` maps to `(width, height)`, and

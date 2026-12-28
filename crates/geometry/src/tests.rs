@@ -598,7 +598,7 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
         &items,
         space,
         Vec2::new(70.0, 20.0),
-        canvas,
+        Some(canvas),
         &mut crate::DashBudget::default(),
     );
     assert_eq!(moved.len(), alone.ops.len());
@@ -640,7 +640,7 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
         &items,
         space,
         Vec2::new(190.0, 90.0),
-        canvas,
+        Some(canvas),
         &mut crate::DashBudget::default(),
     );
     for op in &past {
@@ -648,6 +648,43 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
             assert!(bounds.x1 <= 200 && bounds.y1 <= 100, "{bounds:?}");
         }
     }
+}
+
+#[test]
+fn whole_ops_placed_on_a_canvas_are_the_scene_built_there() {
+    let faded = EvaluatedItem::Group {
+        items: Arc::from(vec![rectangle(0.2, 0.3, 0.3, 0.3), fill(), stroke(0.05)]),
+        transform: EvaluatedTransform {
+            opacity: 0.5,
+            ..EvaluatedTransform::default()
+        },
+    };
+    let items = [rectangle(0.5, 0.5, 0.5, 0.25), fill(), faded];
+    let space = CanvasSize::new(64, 32);
+    let canvas = CanvasSize::new(200, 100);
+    let build = |origin: Vec2, canvas: Option<CanvasSize>| {
+        crate::build_scene_in(
+            &items,
+            space,
+            origin,
+            canvas,
+            &mut crate::DashBudget::default(),
+        )
+    };
+    for origin in [
+        Vec2::ZERO,
+        Vec2::new(70.0, 20.0),
+        Vec2::new(-20.0, 80.0),
+        Vec2::new(500.0, 0.0),
+    ] {
+        let there = build(origin, Some(canvas));
+        let placed = crate::place_ops(build(origin, None), Affine::IDENTITY, canvas);
+        assert_eq!(placed, there, "at {origin:?}");
+        let moved = crate::place_ops(build(Vec2::ZERO, None), Affine::translate(origin), canvas);
+        assert_eq!(moved, there, "moved to {origin:?}");
+    }
+    let flat = Affine::scale_non_uniform(0.0, 1.0);
+    assert_eq!(crate::place_ops(build(Vec2::ZERO, None), flat, canvas), []);
 }
 
 #[test]
@@ -722,7 +759,7 @@ fn a_far_shape_in_a_box_covers_the_canvas_it_covers() {
                 &zoomed(scale),
                 space,
                 origin,
-                canvas,
+                Some(canvas),
                 &mut crate::DashBudget::default(),
             );
             assert_eq!(covered(&ops), [true; 6], "box at {origin:?}, scale {scale}");

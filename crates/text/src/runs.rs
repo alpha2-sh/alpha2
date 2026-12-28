@@ -1,9 +1,6 @@
 //! Spans resolved to looks: the face, size, spacing and paint each byte of a request draws with.
 
-use super::{
-    FontStyle, MAX_FONT_SIZE, MAX_TEXT_SPANS, TextBackground, TextFill, TextRasterRequest,
-    TextStroke,
-};
+use super::{FontStyle, MAX_TEXT_SPANS, TextBackground, TextFill, TextRasterRequest, TextStroke};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look {
@@ -79,7 +76,6 @@ pub(crate) fn valid_spans(request: &TextRasterRequest) -> bool {
                 && text.is_char_boundary(span.bytes.end)
                 && span.font_size.is_finite()
                 && span.font_size > 0.0
-                && span.font_size <= MAX_FONT_SIZE
                 && span.letter_spacing.is_finite()
                 && span.letter_spacing >= super::LETTER_SPACING_RANGE.start() * span.font_size
                 && span.letter_spacing <= super::LETTER_SPACING_RANGE.end() * span.font_size
