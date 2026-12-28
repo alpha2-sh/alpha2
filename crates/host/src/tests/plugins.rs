@@ -368,6 +368,59 @@ fn plugins_the_policy_or_the_pins_refuse_end_with_their_codes() {
     assert_eq!(serving.finish(), Some(0));
 }
 
+#[test]
+fn params_the_schema_forbids_are_refused_before_an_artifact_is_fetched() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-params");
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[("ALPHA2_TEST_SERVE_ARGS", "--plugin-root any")],
+    );
+    let input = json!({ "from": "source", "source_id": "v",
+                        "range": { "start": 0, "end": 40_000 }, "size": 96 });
+    for (name, kind, operation, file) in [
+        ("scripted", "extractor", "extract", "scripted"),
+        ("matte-box", "processor", "processPlugin", "matte_box"),
+    ] {
+        let root = dir.join(name);
+        let (manifest, sha256) = plugin_dir_with_kind(&root, name, kind, true, false);
+        std::fs::remove_file(root.join(format!("alpha2_plugin_fixture_{file}.wasm")))
+            .expect("artifact");
+        for (params, code, message) in [
+            (
+                json!({ "raport": "b" }),
+                "INVALID_INPUT",
+                "invalid params: params.raport is not allowed",
+            ),
+            (json!({}), "PLUGIN_FETCH_FAILED", ""),
+        ] {
+            let mut request = json!({
+                "protocolVersion": 2, "requestId": "r", "operation": operation,
+                "project": project(), "assets": { "v": corpus(VIDEO) },
+                "plugin": { "manifest": manifest, "sha256": sha256 },
+            });
+            if operation == "extract" {
+                request["request"] = json!({ "extractor": "alpha2.test.scripted", "version": 1,
+                    "params": params, "input": input, "outputs": { "words": "w" } });
+            } else {
+                request["input"] = input.clone();
+                request["params"] = params;
+                request["outputs"] = json!({ "matte": dir.join("out.mp4") });
+            }
+            serving.write(&request.to_string());
+            let error = &answer(&serving, "r")["error"];
+            assert_eq!(error["code"], code, "{name}: {error}");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(message)),
+                "{name}: {error}"
+            );
+        }
+    }
+    assert_eq!(serving.finish(), Some(0));
+}
+
 /// The SHA-256 of the artifact of `kind` in the manifest at `path`.
 fn artifact_sha(path: &Path, kind: &str) -> Value {
     let manifest: Value =
@@ -2893,4 +2946,59 @@ fn process_plugin_claims_its_outputs_before_the_plugin_loads() {
     missing.expect_err("the output folder does not exist");
     assert!(progress.is_empty(), "the processor ran: {progress:?}");
     host.shutdown_plugin_workers();
+}
+
+#[test]
+fn a_manifest_that_arrives_slowly_does_not_retire_the_host() {
+    use super::https_server::{HttpsServer, TestRequest, TestResponse};
+    use super::requests::{SERVE_CHILD, ServeChild};
+    let directory = scratch_directory("slow-manifest");
+    let body = br#"{"not": "a manifest of ours"}"#.to_vec();
+    let pinned = sha256_hex(&body);
+    let server = HttpsServer::start_paced(
+        move |_: &TestRequest| {
+            let mut response = TestResponse::status(200);
+            response.body.clone_from(&body);
+            response
+        },
+        (15, Duration::from_millis(400)),
+    );
+    let root = directory.join("root.der");
+    std::fs::write(&root, server.root()).expect("root");
+    let serve_args = format!(
+        "--plugins wasm --plugin-origins {} --plugin-private-addresses allow",
+        server.origin()
+    );
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "4000"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+            ("ALPHA2_TEST_TRUST_ROOT", root.to_str().expect("utf-8")),
+            ("ALPHA2_RENDERER", "cpu"),
+        ],
+    );
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    serving.write(
+        &json!({
+            "protocolVersion": 2, "requestId": "slow", "operation": "extract",
+            "project": project(), "assets": {"v": directory.join("v.mp4")},
+            "plugin": {"manifest": server.url("/p/manifest.json"), "sha256": pinned},
+            "request": {
+                "extractor": "alpha2.test.digest", "version": 1,
+                "input": {"from": "source", "source_id": "v", "range": {"start": 0, "end": 4000}},
+                "outputs": {"digest": "d"},
+            },
+        })
+        .to_string(),
+    );
+    let answer = loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message["requestId"] == "slow" {
+            break message;
+        }
+    };
+    assert_eq!(answer["error"]["code"], "PLUGIN_LOAD_FAILED", "{answer}");
+    assert_eq!(answer["hostState"], "ready", "{answer}");
+    assert_eq!(serving.finish(), Some(0));
 }

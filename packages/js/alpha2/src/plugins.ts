@@ -13,6 +13,7 @@ import type {
   Processor,
   ProcessorDescriptor,
 } from "./extractor.js";
+import { sortedJson } from "./extractor.js";
 import {
   resolveSupplied,
   SuppliedReader,
@@ -104,6 +105,8 @@ export type {
 
 /** What a place that runs plugins can run, so an interface offers only the plugins it can. */
 export interface PluginCapabilities {
+  /** The kinds of plugin that run. */
+  readonly kinds: readonly PluginKind[];
   /** The clocks each media is read on. */
   readonly inputs: {
     readonly video: readonly ("source" | "timeline")[];
@@ -121,10 +124,10 @@ export interface PluginCapabilities {
 /** Why a plugin cannot run somewhere, by {@link pluginProblem}. */
 export interface PluginProblem {
   /**
-   * `artifact`: no artifact of a kind that runs there; `slots`: a required slot, where none is
-   * filled; `input`: none of the clocks it reads its media on.
+   * `kind`: a kind of plugin that does not run there; `artifact`: no artifact of a kind that runs
+   * there; `slots`: a required slot, where none is filled; `input`: none of the clocks it reads its media on.
    */
-  readonly reason: "artifact" | "slots" | "input";
+  readonly reason: "kind" | "artifact" | "slots" | "input";
   readonly message: string;
 }
 
@@ -133,6 +136,11 @@ export function pluginProblem(
   manifest: PluginManifest,
   capabilities: PluginCapabilities,
 ): PluginProblem | undefined {
+  if (!capabilities.kinds.includes(manifest.kind))
+    return {
+      reason: "kind",
+      message: `${manifest.id} is of kind ${manifest.kind}, which does not run here (${capabilities.kinds.join(", ") || "none"})`,
+    };
   const runs = manifest.artifacts.some((artifact) =>
     capabilities.artifacts.includes(
       artifact.type === "wasm" ? "wasm" : "native",
@@ -222,16 +230,18 @@ export interface LoadedPlugin {
     options?: PrefetchPluginOptions,
   ): Promise<void>;
   /**
-   * An extractor that runs the module with `params`; each run instantiates it anew. Throws
-   * `PLUGIN_LOAD_FAILED` when `kind !== "extractor"`.
+   * An extractor that runs the module, instantiated anew for each run, with the params of the run's
+   * request. A run whose request has other params than a given `params` rejects with
+   * `INVALID_INPUT`. Throws `PLUGIN_LOAD_FAILED` when `kind !== "extractor"`.
    */
   extractor(
     params?: Readonly<Record<string, unknown>>,
     options?: PrefetchPluginOptions,
   ): Extractor;
   /**
-   * A processor that runs the module with `params`; each run instantiates it anew. Throws
-   * `PLUGIN_LOAD_FAILED` when `kind !== "processor"`.
+   * A processor that runs the module, instantiated anew for each run, with the params of the run's
+   * request. A run whose request has other params than a given `params` rejects with
+   * `INVALID_INPUT`. Throws `PLUGIN_LOAD_FAILED` when `kind !== "processor"`.
    */
   processor(
     params?: Readonly<Record<string, unknown>>,
@@ -1098,15 +1108,18 @@ function resourcesForRun(
   return visible;
 }
 
-function contextParams(
+function paramsOf(
   context: ExtractContext,
-): Readonly<Record<string, unknown>> | undefined {
-  const candidate = (context as { params?: unknown }).params;
-  return typeof candidate === "object" &&
-    candidate !== null &&
-    !Array.isArray(candidate)
-    ? (candidate as Readonly<Record<string, unknown>>)
-    : undefined;
+  own: Readonly<Record<string, unknown>> | undefined,
+): Readonly<Record<string, unknown>> {
+  const asked = (context as Partial<ExtractContext>).params;
+  if (asked === undefined || own === undefined) return asked ?? own ?? {};
+  if (sortedJson(own) !== sortedJson(asked))
+    throw new PluginError(
+      "INVALID_INPUT",
+      "the plugin was made with other params than the request's",
+    );
+  return asked;
 }
 
 function pluginOf(
@@ -1147,7 +1160,7 @@ function pluginOf(
         context: ExtractContext,
         { signal }: { readonly signal?: AbortSignal } = {},
       ) {
-        const runParams = params ?? contextParams(context) ?? {};
+        const runParams = paramsOf(context, params);
         const matchedLazy = await ensureLazyResources(
           parts,
           runParams,

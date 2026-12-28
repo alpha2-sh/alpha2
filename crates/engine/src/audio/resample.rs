@@ -357,6 +357,13 @@ pub(super) struct SourcePlanes<'a> {
 }
 
 impl<'a> SourcePlanes<'a> {
+    pub(super) fn unchecked(block: &'a AudioBlock) -> Self {
+        Self {
+            planes: &block.channels,
+            sound: false,
+        }
+    }
+
     pub(super) fn of(block: &'a AudioBlock, from: i64, to: i64) -> Self {
         let place = |at: i64| usize::try_from(at.saturating_sub(block.start_sample)).unwrap_or(0);
         let (from, to) = (place(from), place(to));

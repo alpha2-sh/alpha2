@@ -23,6 +23,7 @@ const RELEASE_FLOOR: f32 = 0.01;
 /// The probability from which a block before speech counts as its start: the model rises over a
 /// block or two after a word begins.
 const RISE: f32 = 0.1;
+const RISE_BLOCKS: usize = 2;
 
 type Model = std::sync::Arc<TypedRunnableModel>;
 
@@ -168,6 +169,28 @@ impl Extractor for Silence {
     }
 
     fn end(&mut self, out: &mut Emitter) -> Result<(), Error> {
+        for silence in self.silences() {
+            out.interval(
+                "silence",
+                silence.start,
+                silence.end,
+                None,
+                Some(silence.score),
+            );
+        }
+        Ok(())
+    }
+}
+
+struct Found {
+    start: i64,
+    end: i64,
+    score: f32,
+}
+
+impl Silence {
+    fn silences(&mut self) -> Vec<Found> {
+        let mut found = Vec::new();
         self.blocks.sort_by_key(|(start, _)| *start);
         self.blocks.dedup_by_key(|(start, _)| *start);
         let speech = speech(&self.blocks, self.threshold);
@@ -193,7 +216,11 @@ impl Extractor for Silence {
                 from -= 1;
             }
             let mut to = run_end;
-            while run_end < self.blocks.len() && to > from + 1 && self.blocks[to - 1].1 >= RISE {
+            while run_end < self.blocks.len()
+                && to > from + 1
+                && run_end - to < RISE_BLOCKS
+                && self.blocks[to - 1].1 >= RISE
+            {
                 to -= 1;
             }
             let leading = from == 0 && heard_from_first;
@@ -227,12 +254,12 @@ impl Extractor for Silence {
                 };
                 let end = to_ticks(end).min(self.range_end);
                 if end > start {
-                    out.interval("silence", start, end, None, Some(score));
+                    found.push(Found { start, end, score });
                 }
             }
             index = run_end;
         }
-        Ok(())
+        found
     }
 }
 
@@ -291,6 +318,76 @@ mod tests {
         assert_eq!(
             speech(&blocks(&probabilities), 0.05),
             [false, true, true, false, true, false]
+        );
+    }
+
+    const SPEECH: f32 = 0.99;
+
+    fn silences_in(probabilities: &[f32], threshold: f32) -> Vec<(i64, i64)> {
+        let block = i64::try_from(BLOCK).expect("block");
+        let blocks: Vec<(i64, f32)> = (0_i64..)
+            .map(|index| index * block)
+            .zip(probabilities.iter().copied())
+            .collect();
+        let end = i64::try_from(blocks.len()).expect("blocks") * block;
+        let mut plugin = Silence {
+            model: load(include_bytes!("../resources/vad.onnx")).expect("model"),
+            state: Silence::fresh_state(),
+            context: [0.0; CONTEXT],
+            blocks,
+            threshold,
+            shortest: 200 * 16,
+            range: (0, end),
+            range_start: 0,
+            range_end: to_ticks(end),
+        };
+        plugin
+            .silences()
+            .iter()
+            .map(|silence| (silence.start, silence.end))
+            .collect()
+    }
+
+    fn ticks_of_block(block: i64) -> i64 {
+        to_ticks(block * i64::try_from(BLOCK).expect("block"))
+    }
+
+    fn pause_of(probability: f32, speech_after: usize) -> Vec<f32> {
+        let mut all = vec![SPEECH; 5];
+        all.extend([probability; 100]);
+        all.extend(vec![SPEECH; speech_after]);
+        all
+    }
+
+    #[test]
+    fn a_long_pause_the_model_is_unsure_through_is_a_silence() {
+        let from = ticks_of_block(5);
+        assert_eq!(
+            silences_in(&pause_of(0.05, 5), 0.5),
+            [(from, ticks_of_block(105))]
+        );
+        assert_eq!(
+            silences_in(&pause_of(0.2, 0), 0.5),
+            [(from, ticks_of_block(105))]
+        );
+        for (probability, threshold) in [(0.2, 0.5), (0.34, 0.5), (0.5, 0.95)] {
+            assert_eq!(
+                silences_in(&pause_of(probability, 5), threshold),
+                [(from, ticks_of_block(103))],
+                "{probability} at {threshold}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pause_ends_before_the_rise_into_speech() {
+        let mut probabilities = vec![SPEECH; 5];
+        probabilities.extend([0.01; 20]);
+        probabilities.extend([0.15, 0.25, 0.3]);
+        probabilities.extend([SPEECH; 5]);
+        assert_eq!(
+            silences_in(&probabilities, 0.5),
+            [(ticks_of_block(5), ticks_of_block(26))]
         );
     }
 }

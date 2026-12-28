@@ -41,12 +41,29 @@ fn distance_in_frame_heights(a: &Detection, b: &Detection, aspect: f32) -> f32 {
     )
 }
 
+fn median_step(samples: &[Sample]) -> i64 {
+    let mut steps: Vec<i64> = samples
+        .windows(2)
+        .map(|pair| pair[1].time - pair[0].time)
+        .collect();
+    steps.sort_unstable();
+    steps.get(steps.len() / 2).copied().unwrap_or(0)
+}
+
+fn longest_gap(samples: &[Sample]) -> i64 {
+    MAX_GAP_TICKS + median_step(samples) / 2
+}
+
 #[must_use]
 pub fn link(samples: &[Sample], aspect: f32) -> Vec<Track> {
     let mut tracks: Vec<Track> = Vec::new();
     let mut active: Vec<usize> = Vec::new();
+    let longest = longest_gap(samples);
     for (index, sample) in samples.iter().enumerate() {
-        active.retain(|&track| sample.time - samples[tracks[track].last().0].time <= MAX_GAP_TICKS);
+        active.retain(|&track| {
+            let last = tracks[track].last().0;
+            last + 1 == index || sample.time - samples[last].time <= longest
+        });
         let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
         for (slot, &track) in active.iter().enumerate() {
             let track_class = tracks[track].class_id;
@@ -212,11 +229,12 @@ mod tests {
         }
     }
 
+    fn timed(time: i64, detections: Vec<Detection>) -> Sample {
+        Sample { time, detections }
+    }
+
     fn at(step: i64, detections: Vec<Detection>) -> Sample {
-        Sample {
-            time: step * TICKS_PER_SECOND / 10,
-            detections,
-        }
+        timed(step * TICKS_PER_SECOND / 10, detections)
     }
 
     #[test]
@@ -244,6 +262,57 @@ mod tests {
         let tracks = link(&samples, 1.0);
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].points.len(), 4);
+    }
+
+    #[test]
+    fn one_sample_a_second_of_fractional_rate_footage_is_one_track() {
+        let samples: Vec<Sample> = [0, 116_116, 236_236, 356_356, 476_476, 596_596]
+            .map(|time| timed(time, vec![det(0.5, 0.5, 0.9, 0)]))
+            .to_vec();
+        let tracks = link(&samples, 1.0);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].points.len(), 6);
+    }
+
+    #[test]
+    fn samples_two_seconds_apart_are_one_track() {
+        let samples: Vec<Sample> = (0..3)
+            .map(|step| timed(step * 2 * TICKS_PER_SECOND, vec![det(0.5, 0.5, 0.9, 0)]))
+            .collect();
+        let tracks = link(&samples, 1.0);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].points.len(), 3);
+    }
+
+    #[test]
+    fn one_miss_at_two_samples_a_second_is_bridged_at_any_frame_rate() {
+        for step_ticks in [60_000, 60_060] {
+            let samples: Vec<Sample> = (0..6)
+                .map(|step| {
+                    let seen = (step != 3).then_some(det(0.5, 0.5, 0.9, 0));
+                    timed(step * step_ticks, seen.into_iter().collect())
+                })
+                .collect();
+            let tracks = link(&samples, 1.0);
+            assert_eq!(tracks.len(), 1, "{step_ticks}");
+            assert_eq!(tracks[0].points.len(), 5, "{step_ticks}");
+        }
+    }
+
+    #[test]
+    fn two_misses_at_one_sample_a_second_end_the_track() {
+        let samples: Vec<Sample> = (0..8)
+            .map(|step| {
+                let seen = !(3..5).contains(&step);
+                let seen = seen.then_some(det(0.5, 0.5, 0.9, 0));
+                timed(step * TICKS_PER_SECOND, seen.into_iter().collect())
+            })
+            .collect();
+        let lengths: Vec<usize> = link(&samples, 1.0)
+            .iter()
+            .map(|track| track.points.len())
+            .collect();
+        assert_eq!(lengths, [3, 3]);
     }
 
     #[test]

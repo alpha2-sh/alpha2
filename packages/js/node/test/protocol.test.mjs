@@ -5097,6 +5097,56 @@ test("the extract and plugin limits become serve flags", async () => {
   );
 });
 
+test("the readers option becomes serve flags and a malformed one starts no host", async () => {
+  const root = await scratch("alpha2-node-reader-flags-");
+  const starts = join(root, "starts");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(starts, join(root, "requests")),
+  );
+  const flagsOf = async (readers) => {
+    await new Alpha2NodeClient({ hostPath, readers }).getCapabilities();
+    return JSON.parse((await startsIn(starts)).at(-1));
+  };
+  assert.deepEqual(await flagsOf(undefined), []);
+  assert.deepEqual(await flagsOf({}), []);
+  assert.deepEqual(
+    await flagsOf({
+      isolation: "process",
+      memoryLimitBytes: 2 ** 26,
+      callTimeoutMs: 5_000,
+    }),
+    [
+      "--reader-isolation",
+      "process",
+      "--reader-memory-limit",
+      String(2 ** 26),
+      "--reader-call-timeout",
+      "5000",
+    ],
+  );
+  assert.deepEqual(await flagsOf({ isolation: "in-process" }), [
+    "--reader-isolation",
+    "in-process",
+  ]);
+  const started = (await startsIn(starts)).length;
+  for (const [readers, named] of [
+    ["process", "readers."],
+    [{ isolation: "worker" }, "readers.isolation"],
+    [{ memoryLimitBytes: 2 ** 26 - 1 }, "readers.memoryLimitBytes"],
+    [{ memoryLimitBytes: 2 ** 27 + 0.5 }, "readers.memoryLimitBytes"],
+    [{ callTimeoutMs: 0 }, "readers.callTimeoutMs"],
+    [{ callTimeoutMs: Infinity }, "readers.callTimeoutMs"],
+  ])
+    assert.throws(
+      () => new Alpha2NodeClient({ hostPath, readers }),
+      (error) =>
+        error.code === "INVALID_INPUT" && error.message.startsWith(named),
+      JSON.stringify(readers),
+    );
+  assert.equal((await startsIn(starts)).length, started);
+});
+
 test("an extract step timeout of Infinity waits forever", async () => {
   const root = await scratch("alpha2-node-limit-infinity-");
   const starts = join(root, "starts");

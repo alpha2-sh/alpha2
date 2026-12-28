@@ -132,8 +132,13 @@ export interface ExtractRun {
   readonly outputs: Readonly<Record<string, string>>;
 }
 
-/** What `begin` is told: the range, passes, and the delivered video size or audio layout. */
+/**
+ * What `begin` is told: the request's params, the range, passes, and the delivered video size or
+ * audio layout.
+ */
 export interface ExtractContext {
+  /** The request's `params`, which fit the descriptor's `params_schema`; `{}` without any. */
+  readonly params: Readonly<Record<string, unknown>>;
   readonly range: { readonly start: number; readonly end: number };
   readonly passes: readonly {
     readonly start: number;
@@ -474,7 +479,7 @@ export function schemaProblem(
   return undefined;
 }
 
-function sortedJson(value: unknown): string {
+export function sortedJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(sortedJson).join(",")}]`;
   if (typeof value === "object" && value !== null)
     return `{${Object.keys(value)

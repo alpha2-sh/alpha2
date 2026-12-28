@@ -10,9 +10,11 @@
 pub mod extract;
 mod files;
 pub mod media;
+mod own_process;
 pub mod plugins;
 
 pub use files::{FailsOnce, ScratchDir, corpus, scratch_dir, tests_dir};
+pub use own_process::in_own_process;
 
 use std::collections::BTreeSet;
 use std::io::Write;

@@ -400,36 +400,38 @@ impl MixGraph {
             .max()
             .unwrap_or(master_latency)
     }
+}
 
-    pub(super) fn settle_taps_and_longest_reader_lead(
-        &mut self,
-        node: usize,
-        master_lead: i64,
-        settling: Settling,
-    ) -> i64 {
-        let mut longest = 0;
-        for position in 0..self.nodes[node].outputs.len() {
-            let edge = &self.edges[self.nodes[node].outputs[position]];
-            let consumer_lead = match edge.to {
-                Sink::Master => master_lead,
-                Sink::Node(consumer) => self.nodes[consumer].chain_lead,
-                Sink::HostTap => 0,
-            };
-            let (live, waits) = (edge.live, edge.waits);
-            let tap = self.nodes[node]
-                .delayed_taps
-                .iter_mut()
-                .find(|tap| live && tap.samples() == waits);
-            longest = longest.max(match tap {
-                Some(tap) => {
-                    let history = u32::try_from(tap.samples()).unwrap_or(u32::MAX);
-                    tap.settling_lead =
-                        tap.settling_lead.max(settling.lead(consumer_lead, history));
-                    tap.settling_lead
-                }
-                None => consumer_lead,
-            });
-        }
-        longest
+pub(super) fn settle_taps_and_longest_reader_lead(
+    nodes: &mut [MixNode],
+    edges: &[Edge],
+    (node, master_lead): (usize, i64),
+    settling: Settling,
+) -> i64 {
+    for tap in &mut nodes[node].delayed_taps {
+        tap.settling_lead = 0;
     }
+    let mut longest = 0;
+    for position in 0..nodes[node].outputs.len() {
+        let edge = &edges[nodes[node].outputs[position]];
+        let consumer_lead = match edge.to {
+            Sink::Master => master_lead,
+            Sink::Node(consumer) => nodes[consumer].chain_lead,
+            Sink::HostTap => 0,
+        };
+        let (live, waits) = (edge.live, edge.waits);
+        let tap = nodes[node]
+            .delayed_taps
+            .iter_mut()
+            .find(|tap| live && tap.samples() == waits);
+        longest = longest.max(match tap {
+            Some(tap) => {
+                let history = u32::try_from(tap.samples()).unwrap_or(u32::MAX);
+                tap.settling_lead = tap.settling_lead.max(settling.lead(consumer_lead, history));
+                tap.settling_lead
+            }
+            None => consumer_lead,
+        });
+    }
+    longest
 }

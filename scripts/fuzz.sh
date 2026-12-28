@@ -187,6 +187,41 @@ seed() {
         fs.writeFileSync(`${dir}/call`, Buffer.concat([start, log, returned]));
       ' "$dir"
       ;;
+    reader_wire)
+      node -e '
+        const dir = process.argv[1];
+        const fs = require("fs");
+        const message = (value) => {
+          const payload = Buffer.from(JSON.stringify(value));
+          const head = Buffer.alloc(5);
+          head.writeUInt32LE(payload.length, 0);
+          head.writeUInt8(1, 4);
+          return Buffer.concat([head, payload]);
+        };
+        const stream = (name, ...values) =>
+          fs.writeFileSync(`${dir}/${name}`, Buffer.concat([
+            Buffer.from("running 1 test\nA2READR\n"), ...values.map(message)]));
+        const hello = { kind: "hello", wire: 1, version: "0.14.0", memory_limit: 2147483648 };
+        const picture = { width: 2, height: 2, format: "rgba8", index: 0, start: 0, end: 4000, diagnostics: [] };
+        const report = { format: "lottie", width: 2, height: 2, timing: { kind: "frames", durations: [4000, 4000] },
+          loop_count: 0, items: ["a"], item: "a", color: null, diagnostics: [] };
+        stream("start", hello);
+        stream("open", hello, { kind: "opened", sequence: 1, report, resident: 9 },
+          { kind: "opened", sequence: 2, report: { ...report, timing: { kind: "static" } }, resident: 9 });
+        stream("draw", hello,
+          { kind: "need_fonts", held: null }, { kind: "need", locator: "a.png" }, { kind: "need_region", bytes: 16 },
+          { kind: "drawn", sequence: 1, picture, place: { at: "region", offset: 0, length: 16 }, resident: 9 },
+          { kind: "drawn", sequence: 2, picture, place: { at: "stream", length: 16 }, resident: 9 },
+          { kind: "drawn", sequence: 3, picture, place: { at: "same" }, resident: 9 });
+        stream("refusals", hello,
+          { kind: "failed", sequence: 1, failure: { kind: "malformed", text: "no" } },
+          { kind: "font_read", sequence: 2, refusal: { face: 0, reason: "no" } },
+          { kind: "probed", sequence: 3, report: null }, { kind: "closed", sequence: 4, live: 0 });
+        stream("asked",
+          { kind: "open", sequence: 1, source: { format: "svg" }, bytes: 9, share: 0 },
+          { kind: "render", sequence: 2, ticks: 0, fit: [2, 2], share: 0 });
+      ' "$dir"
+      ;;
     extract_emits)
       node -e '
         const dir = process.argv[1];

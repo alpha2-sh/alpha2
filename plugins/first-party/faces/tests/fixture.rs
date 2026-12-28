@@ -393,6 +393,27 @@ fn a_slot_freed_by_a_face_that_left_holds_the_next_face() {
 }
 
 #[test]
+fn a_face_missed_for_a_few_samples_keeps_its_box() {
+    let one = photo("one-face.jpg").window(0, 0, 640, 512);
+    for missed in [1, 3] {
+        let mut frames = vec![one.clone(); 5];
+        frames.extend(vec![Picture::black(640, 512); missed]);
+        frames.extend(vec![one.clone(); 5]);
+        let timeline = run(&frames, &json!({}));
+        let seen = &timeline[4].1[0];
+        for (_, slots) in &timeline[5..5 + missed] {
+            let held = &slots[0];
+            assert_eq!(held.present, 1.0);
+            assert_eq!(held.score, 0.0);
+            for (point, seen) in held.points.iter().zip(&seen.points) {
+                assert!(near(*point, *seen, 1e-3), "{point:?} {seen:?}");
+            }
+        }
+        assert!(timeline[5 + missed].1[0].score > 0.0);
+    }
+}
+
+#[test]
 fn the_same_frames_give_the_same_values() {
     let frames = panning(4, 6);
     assert_eq!(
@@ -536,13 +557,13 @@ fn each_face_outline_goes_round_the_face_clockwise_near_its_box() {
 fn an_empty_slot_outline_sits_at_its_centre_between_faces() {
     let one = photo("one-face.jpg").window(0, 0, 640, 512);
     let mut frames = vec![one.clone(); 3];
-    frames.extend(vec![Picture::black(640, 512); 3]);
+    frames.extend(vec![Picture::black(640, 512); 12]);
     frames.extend(vec![one; 3]);
     let timeline = run(&frames, &json!({ "contours": true }));
     for (index, (_, slots)) in timeline.iter().enumerate() {
         let slot = &slots[0];
         let outline = slot.outline.as_ref().expect("an outline");
-        if (3..6).contains(&index) {
+        if (3..15).contains(&index) {
             assert_eq!(slot.present, 0.0);
             assert!(
                 outline.iter().all(|&point| point == slot.center()),
@@ -551,6 +572,22 @@ fn an_empty_slot_outline_sits_at_its_centre_between_faces() {
         } else {
             assert_eq!(slot.present, 1.0);
             assert!(outline_encloses(outline, slot.center()), "{index}");
+        }
+    }
+}
+
+#[test]
+fn an_outline_is_held_between_two_detections() {
+    let one = photo("one-face.jpg").window(0, 0, 640, 512);
+    let mut frames = vec![one.clone(); 3];
+    frames.extend(vec![Picture::black(640, 512); 3]);
+    frames.extend(vec![one; 3]);
+    let timeline = run(&frames, &json!({ "contours": true }));
+    let seen = timeline[2].1[0].outline.clone().expect("an outline");
+    for (index, (_, slots)) in timeline.iter().enumerate() {
+        let outline = slots[0].outline.as_ref().expect("an outline");
+        for (point, seen) in outline.iter().zip(&seen) {
+            assert!(near(*point, *seen, 1e-3), "{index}: {point:?} {seen:?}");
         }
     }
 }

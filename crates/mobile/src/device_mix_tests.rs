@@ -77,12 +77,13 @@ fn compressor_and_reverb() -> Value {
     ])
 }
 
-#[test]
-fn a_loop_wrap_mixes_within_the_ring() {
-    let recording = Recording::new("wrap");
-    let project = alpha2_model::Project::from_json(&layered(TRACKS, &compressor_and_reverb()))
-        .expect("loads");
-    let assets: HashMap<String, PathBuf> = (0..TRACKS)
+fn mixer_of(
+    recording: &Recording,
+    tracks: usize,
+    effects: &Value,
+) -> Mixer<impl alpha2_host_pipeline::ProjectAudioSources + use<>> {
+    let project = alpha2_model::Project::from_json(&layered(tracks, effects)).expect("loads");
+    let assets: HashMap<String, PathBuf> = (0..tracks)
         .map(|track| (format!("sound-{track}"), recording.0.clone()))
         .collect();
     let decoders = crate::platform::current()
@@ -91,7 +92,13 @@ fn a_loop_wrap_mixes_within_the_ring() {
     let sources = crate::export::audio_windows(&project, &assets, decoders, (48_000, 64 << 20))
         .expect("sources");
     let snapshot = alpha2_engine::EngineProject::new(project).expect("snapshot");
-    let mut mixer = Mixer::new(snapshot, sources).expect("mix");
+    Mixer::new(snapshot, sources).expect("mix")
+}
+
+#[test]
+fn a_loop_wrap_mixes_within_the_ring() {
+    let recording = Recording::new("wrap");
+    let mut mixer = mixer_of(&recording, TRACKS, &compressor_and_reverb());
     let start = 20 * RATE;
     mixer.set_loop_start(Some(start));
     let cancel = CancelToken::default();
@@ -115,6 +122,48 @@ fn a_loop_wrap_mixes_within_the_ring() {
     ));
     let slowest = firsts[1..].iter().max().expect("wraps");
     assert!(*slowest < RING, "{slowest:?}");
+}
+
+fn measured_history(name: &str, tracks: usize) {
+    let recording = Recording::new(name);
+    let constant = |value: f64| json!({"mode": "constant", "value": value});
+    let compressor = json!([{"type": "compressor", "threshold_db": constant(-18.0),
+        "ratio": constant(4.0), "attack_ms": 10.0, "release_ms": 300.0, "lookahead_ms": 0.0}]);
+    let reverb = json!([{"type": "reverb", "room_size": 0.9, "damping": 0.2,
+        "mix": constant(0.3)}]);
+    let cancel = CancelToken::default();
+    for (effect, effects) in [
+        ("the default limiter only", json!([])),
+        ("a compressor with a release of 300 ms on one", compressor),
+        ("a reverb of room 0.9 on one", reverb),
+    ] {
+        let first_block_at = |start: i64| {
+            let least = (0..3)
+                .map(|_| {
+                    let mut mixer = mixer_of(&recording, tracks, &effects);
+                    let started = Instant::now();
+                    mixer.block(start, 1_024, &cancel).expect("mixes");
+                    started.elapsed()
+                })
+                .min();
+            least.expect("rounds")
+        };
+        let (at_the_start, late) = (first_block_at(0), first_block_at(20 * RATE));
+        measured(&format!(
+            "{tracks} tracks, {effect}: the first block takes {at_the_start:.1?} at 0 s and \
+             {late:.1?} at 20 s; the ring holds {RING:.1?}"
+        ));
+    }
+}
+
+#[test]
+fn measure_the_history_of_one_track() {
+    measured_history("history-one", 1);
+}
+
+#[test]
+fn measure_the_history_of_four_tracks() {
+    measured_history("history-four", TRACKS);
 }
 
 #[cfg(target_os = "ios")]

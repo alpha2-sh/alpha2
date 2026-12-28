@@ -388,10 +388,11 @@ function phaseOf(progress: ExportProgress): ExportFailure["phase"] {
 }
 
 /**
- * One extraction running on the page. It stops when `signal` aborts, on {@link cancel}, or when
- * the bridge is disposed; a stopped run rejects with `EditorError` `cancelled`.
+ * One plugin run, or the run of a client's own extractor or processor. It stops when `signal`
+ * aborts, on {@link cancel}, or when the bridge is disposed; a stopped run rejects with
+ * `EditorError` `cancelled`.
  */
-export class ExtractionJob<T> {
+export class PluginRunJob<T> {
   /** What `run` resolves to. */
   readonly result: Promise<T>;
   #controller = new AbortController();
@@ -404,6 +405,7 @@ export class ExtractionJob<T> {
   constructor(
     run: (signal: AbortSignal) => Promise<T>,
     signal: AbortSignal | undefined,
+    operation: "extract" | "process",
     release: () => void,
   ) {
     const own = this.#controller.signal;
@@ -416,8 +418,10 @@ export class ExtractionJob<T> {
         if (!own.aborted) throw cause;
         throw new EditorError(
           "cancelled",
-          "Extraction cancelled",
-          "extract",
+          operation === "extract"
+            ? "Extraction cancelled"
+            : "Processing cancelled",
+          operation,
           undefined,
           true,
           { cause },

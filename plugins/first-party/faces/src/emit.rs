@@ -4,7 +4,7 @@ use alpha2_plugin_sdk::{Emitter, MAX_DATA_COORDINATE, MAX_DATA_VALUES};
 
 use crate::detect::{Detection, LANDMARKS};
 use crate::mesh::{OUTLINE_POINTS, Outline};
-use crate::track::{SLOTS, Sample, Track};
+use crate::track::{HeldPoint, SLOTS, Sample};
 
 pub const POINTS_PER_SLOT: usize = 2 + LANDMARKS;
 pub const SCALARS_PER_SLOT: usize = 3;
@@ -16,7 +16,7 @@ pub const OUTLINE_OUTPUTS: [&str; SLOTS] = [
 
 pub struct EmittedTrack {
     pub slot: usize,
-    pub track: Track,
+    pub points: Vec<HeldPoint>,
     pub outlines: Option<Vec<Option<Outline>>>,
 }
 
@@ -47,7 +47,7 @@ fn entries_by_slot(emitted: &[EmittedTrack]) -> [Vec<SlotEntry>; SLOTS] {
     let mut slots: [Vec<SlotEntry>; SLOTS] = std::array::from_fn(|_| Vec::new());
     for (track_idx, item) in emitted.iter().enumerate() {
         let entries = &mut slots[item.slot];
-        for (point_idx, point) in item.track.points.iter().enumerate() {
+        for (point_idx, point) in item.points.iter().enumerate() {
             entries.push(SlotEntry {
                 sample: point.sample,
                 track: track_idx,
@@ -120,8 +120,8 @@ pub fn emit(
                 .filter(|entry| entry.sample == index)
                 .copied();
             let place = present.or_else(|| nearest_entry(entries, *cursor, index, samples));
-            let present_face = present.map(|e| emitted[e.track].track.points[e.point].detection);
-            let place_face = place.map(|e| emitted[e.track].track.points[e.point].detection);
+            let present_face = present.map(|e| emitted[e.track].points[e.point].detection);
+            let place_face = place.map(|e| emitted[e.track].points[e.point].detection);
             let center = place_face.map_or(NEVER_HELD_PLACE, |face| face.center);
             let size = present_face.map_or([0.0, 0.0], |face| face.size);
             points.extend(center.iter().chain(&size).map(|&v| Some(coordinate(v))));
@@ -218,20 +218,12 @@ mod tests {
         };
         let emitted = vec![EmittedTrack {
             slot: 0,
-            track: Track {
-                points: vec![
-                    crate::track::TrackPoint {
-                        sample: 0,
-                        face: 0,
-                        detection: face,
-                    },
-                    crate::track::TrackPoint {
-                        sample: 999,
-                        face: 0,
-                        detection: face,
-                    },
-                ],
-            },
+            points: [0, 999]
+                .map(|sample| HeldPoint {
+                    sample,
+                    detection: face,
+                })
+                .to_vec(),
             outlines: None,
         }];
         let entries = entries_by_slot(&emitted);
@@ -252,17 +244,14 @@ mod tests {
             landmarks: [[0.4, 0.6]; LANDMARKS],
             score: 0.9,
         };
-        let point = |sample| crate::track::TrackPoint {
+        let point = |sample| HeldPoint {
             sample,
-            face: 0,
             detection: face,
         };
         let traced = [[0.25, 0.75]; OUTLINE_POINTS];
         let emitted = vec![EmittedTrack {
             slot: 0,
-            track: Track {
-                points: vec![point(0), point(1)],
-            },
+            points: vec![point(0), point(1)],
             outlines: Some(vec![Some(traced), None]),
         }];
         let entry = |point| SlotEntry {

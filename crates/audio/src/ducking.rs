@@ -1,6 +1,7 @@
 #![allow(clippy::cast_precision_loss)]
 
-use crate::{ProcessCtx, Processor, StateBlob, StateError};
+use crate::processor::settling_samples;
+use crate::{ProcessCtx, Processor, SettlingHorizon, StateBlob, StateError};
 
 /// Reusable peak envelope follower.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -151,10 +152,11 @@ impl Processor for Ducker {
         2
     }
 
-    fn history_samples(&self) -> u32 {
-        crate::processor::settling_samples(f64::from(
-            self.follower.attack.max(self.follower.release),
-        ))
+    fn history_samples(&self, horizon: SettlingHorizon) -> u32 {
+        settling_samples(
+            f64::from(self.follower.attack.max(self.follower.release)),
+            horizon,
+        )
     }
 
     fn prepare(&mut self, sample_rate: u32, _max_block: usize) {

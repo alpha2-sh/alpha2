@@ -101,6 +101,7 @@ mod drive;
 #[cfg(any(test, feature = "extract-fixtures"))]
 pub mod fixtures;
 mod manifest;
+mod params;
 mod pixels;
 mod session;
 #[cfg(test)]
@@ -138,6 +139,7 @@ pub use manifest::{
 };
 #[cfg(feature = "schema")]
 pub use manifest::{plugin_manifest_json_schema, plugin_manifest_shape_json};
+pub use params::params_problem;
 pub use pixels::{
     delivered_size, displayed_size, luma8_from_rgba8, mono_downmix, present_for_extraction,
     present_for_extraction_into,

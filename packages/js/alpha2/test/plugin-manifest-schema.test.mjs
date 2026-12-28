@@ -122,12 +122,22 @@ test(
         JSON.stringify(corpus.find((entry) => entry.name === name).manifest),
       );
     const browser = {
+      kinds: ["extractor"],
       inputs: { video: ["source", "timeline"], audio: ["source"] },
       artifacts: ["wasm"],
       slots: false,
     };
     const complete = read("complete");
     assert.equal(pluginProblem(complete, browser), undefined);
+    const processor = { ...complete, kind: "processor", artifacts: [] };
+    assert.equal(pluginProblem(processor, browser)?.reason, "kind");
+    assert.equal(
+      pluginProblem(
+        { ...complete, kind: "processor" },
+        { ...browser, kinds: ["extractor", "processor"] },
+      ),
+      undefined,
+    );
     const nativeOnly = {
       ...complete,
       artifacts: complete.artifacts.filter((entry) => entry.type !== "wasm"),

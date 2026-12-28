@@ -176,10 +176,11 @@ impl Extractor for Faces {
                 self.smoothing,
                 aspect,
             );
+            let (points, outlines) = track::filled(&smoothed, track_outlines.as_deref(), &samples);
             emitted.push(EmittedTrack {
                 slot,
-                track: smoothed,
-                outlines: track_outlines,
+                points,
+                outlines,
             });
         }
         emit::emit(out, &samples, &emitted, (width, height), has_outlines);

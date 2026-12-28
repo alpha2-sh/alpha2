@@ -625,6 +625,35 @@ export interface AudioNodeLevels {
   readonly rms: readonly [number, number];
 }
 
+/** A wasm plugin the bridge runs: loaded with `loadPlugin`, or where its manifest is. */
+export type BridgePlugin =
+  | {
+      readonly manifest: string | URL;
+      readonly sha256: string;
+      /** The most linear memory the module may have; the loader's default when left out. */
+      readonly memoryBytes?: number;
+      /** Fetches the plugin's files; `globalThis.fetch` when left out. */
+      readonly fetch?: typeof fetch;
+      /** What fills each resource slot, as `loadPlugin` takes it. */
+      readonly supplied?: Readonly<
+        Record<string, import("alpha2/plugins").SuppliedSource>
+      >;
+    }
+  | import("alpha2/plugins").LoadedPlugin;
+
+type WithoutBlob<Output> = Output extends unknown
+  ? Omit<Output, "blob">
+  : never;
+
+/** One output of {@link BrowserBridge.process}: its file, what it holds and what made it. */
+export type ProcessedFile = WithoutBlob<
+  import("alpha2/process").BrowserProcessOutput
+> & {
+  readonly file: File;
+  /** For {@link BrowserBridge.importFiles}, which records it on the file's source. */
+  readonly madeBy: import("alpha2/project").SourceMadeBy;
+};
+
 export interface BrowserBridge {
   /** Where the preview renders: nowhere until `bindPreview`, then a worker or the main thread. */
   readonly previewBackend: "unbound" | "worker" | "main-thread";
@@ -778,8 +807,12 @@ export interface BrowserBridge {
    *   without a file that is not given, and its {@link RuntimeAsset.report} names it as
    *   `missing_image`. Refused as `invalid_resources` when no file is such a document. A relink
    *   replaces them too, so it gives them again.
+   * - `madeBy`: what made each file, one entry per file in their order, `null` for a file nothing
+   *   made; {@link process} gives it with each output. The file's source records it as `made_by`; on
+   *   a relink an entry replaces the one the source has.
    * - Rejects on staging failure, `signal` abort, `invalid_thumbnail`, `invalid_resources`,
-   *   `stale_import`, `missing_asset`, or `relink_conflict`.
+   *   `stale_import`, `missing_asset`, `relink_conflict`, or, for a `madeBy` of another length or
+   *   with an entry a project cannot hold, `invalid_command`.
    */
   importFiles(
     files: readonly (File | MediaReference)[],
@@ -789,6 +822,7 @@ export interface BrowserBridge {
       contentHash?: boolean;
       thumbnail?: ThumbnailOption;
       resources?: ResourceFiles;
+      madeBy?: readonly (import("alpha2/project").SourceMadeBy | null)[];
     },
   ): Promise<{ assetIds: string[] }>;
   /** `importFiles([file], { relinkId: id })`. */
@@ -915,11 +949,11 @@ export interface BrowserBridge {
     readonly report: import("alpha2/apply-edit").EditReport;
   }>;
   /**
-   * What {@link extract} runs: the inputs it reads for each media, the artifacts it runs and
-   * whether it fills resource slots. `pluginProblem` from `alpha2/plugins` says, from a manifest,
-   * why a plugin would not run here.
+   * What {@link extract} and {@link process} run: the kinds of plugin, the inputs they read for
+   * each media, the artifacts they run and whether they fill resource slots. `pluginProblem` from
+   * `alpha2/plugins` says, from a manifest, why a plugin would not run here.
    */
-  extractCapabilities(): import("alpha2/plugins").PluginCapabilities;
+  pluginCapabilities(): import("alpha2/plugins").PluginCapabilities;
   /**
    * Run a client `extractor` or wasm `plugin` (preloaded via `loadPlugin` or `{ manifest, sha256 }`)
    * over a source's original media or the timeline; commit `{ result, read }` with
@@ -935,20 +969,7 @@ export interface BrowserBridge {
   extract(
     run: import("alpha2/extractor").ExtractRun,
     options: {
-      readonly plugin?:
-        | {
-            readonly manifest: string | URL;
-            readonly sha256: string;
-            /** The most linear memory the module may have; the loader's default when left out. */
-            readonly memoryBytes?: number;
-            /** Fetches the plugin's files; `globalThis.fetch` when left out. */
-            readonly fetch?: typeof fetch;
-            /** What fills each resource slot, as `loadPlugin` takes it. */
-            readonly supplied?: Readonly<
-              Record<string, import("alpha2/plugins").SuppliedSource>
-            >;
-          }
-        | import("alpha2/plugins").LoadedPlugin;
+      readonly plugin?: BridgePlugin;
       readonly extractor?: import("alpha2/extractor").Extractor;
       readonly signal?: AbortSignal;
       readonly onProgress?: (
@@ -959,6 +980,32 @@ export interface BrowserBridge {
     },
   ): Promise<{
     readonly result: import("alpha2/extractor").ExtractResult;
+    readonly read: import("../core/session.js").ExtractionRead;
+  }>;
+  /**
+   * Run a client `processor` or wasm processor `plugin` over a source's original media or the
+   * timeline, reading both as {@link extract} does. Resolves with one file per output, by the
+   * output's name: 32-bit float WAVE for sound, MP4 for a matte. The document does not change;
+   * import a file with {@link importFiles} and its `madeBy`.
+   * - `onProgress` reports plugin loading (`phase: "load"`) and the run (`phase: "process"`).
+   * - Rejects as {@link extract} does, with `invalid_command` unless exactly one of
+   *   `plugin`/`processor` is passed, and with `ENCODE_ERROR` when the browser cannot encode a
+   *   matte.
+   */
+  process(
+    run: import("alpha2/extractor").ProcessRun,
+    options: {
+      readonly plugin?: BridgePlugin;
+      readonly processor?: import("alpha2/extractor").Processor;
+      readonly signal?: AbortSignal;
+      readonly onProgress?: (
+        progress:
+          | import("alpha2/plugins").PluginLoadProgress
+          | import("alpha2/extractor").ProcessProgress,
+      ) => void;
+    },
+  ): Promise<{
+    readonly outputs: Readonly<Record<string, ProcessedFile>>;
     readonly read: import("../core/session.js").ExtractionRead;
   }>;
   /**
