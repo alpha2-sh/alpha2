@@ -1,7 +1,8 @@
 //! Bakes data bindings into keyframes and caption words into cues.
 
+use super::bake_context::{BakeContext, no_time};
 use super::bake_slot::{BusValues, Slot, clip_slot, effect_slot, node_slot};
-use super::read_window::{OneClip, read_window};
+use super::read_window::OneClip;
 use super::{BakeTarget, EditError, EditReport, TransitionRef};
 use crate::SampleContext;
 use crate::time_curve::Motion;
@@ -19,33 +20,11 @@ struct Place<'a> {
     control: Option<&'a str>,
 }
 
-impl<'a> Place<'a> {
-    fn of(
-        project: &'a Project,
-        composition: &alpha2_model::CompositionId,
-        node: &alpha2_model::NodeId,
-        property: &'a str,
-    ) -> Option<Self> {
-        let composition = project
-            .compositions
-            .iter()
-            .find(|candidate| &candidate.id == composition)?;
-        let node = composition
-            .nodes
-            .iter()
-            .find(|candidate| &candidate.id == node)?;
-        Some(Self {
-            composition,
-            node,
-            control: property.strip_prefix("controls."),
-        })
-    }
-}
-
 pub(super) fn bake(
     project: &Project,
     targets: &[BakeTarget],
 ) -> Result<(Project, EditReport), EditError> {
+    let context = &BakeContext::new(project);
     let mut edited = project.clone();
     for target in targets {
         match target {
@@ -61,7 +40,7 @@ pub(super) fn bake(
                     effects: &mut audio.effects,
                 };
                 let field = property.strip_prefix("audio.");
-                bake_bus(project, bus, field, &format!("track {track} {property}"))?;
+                bake_bus(context, bus, field, &format!("track {track} {property}"))?;
             }
             BakeTarget::Master { property, .. } => {
                 let bus = BusValues {
@@ -71,7 +50,7 @@ pub(super) fn bake(
                     effects: &mut edited.audio.effects,
                 };
                 let field = property.strip_prefix("audio.");
-                bake_bus(project, bus, field, &format!("the master bus {property}"))?;
+                bake_bus(context, bus, field, &format!("the master bus {property}"))?;
             }
             BakeTarget::Bus { bus, property } => {
                 let found = edited
@@ -87,20 +66,20 @@ pub(super) fn bake(
                     effects: &mut found.effects,
                 };
                 let at = format!("bus {bus} {property}");
-                bake_bus(project, values, Some(property), &at)?;
+                bake_bus(context, values, Some(property), &at)?;
             }
             BakeTarget::Clip { clip, property } => {
-                bake_clip(project, &mut edited, clip, property)?;
+                bake_clip(context, &mut edited, clip, property)?;
             }
             BakeTarget::Transition {
                 transition,
                 property,
-            } => bake_transition(project, &mut edited, transition, property)?,
+            } => bake_transition(context, &mut edited, transition, property)?,
             BakeTarget::Node {
                 composition,
                 node,
                 property,
-            } => bake_node(project, &mut edited, composition, node, property)?,
+            } => bake_node(context, &mut edited, composition, node, property)?,
         }
     }
     Ok((edited, EditReport::default()))
@@ -132,45 +111,37 @@ fn bake_captions(
 }
 
 fn bake_bus(
-    project: &Project,
+    context: &BakeContext<'_>,
     bus: BusValues<'_>,
     field: Option<&str>,
     at: &str,
 ) -> Result<(), EditError> {
-    let window = project.extent().unwrap_or_else(no_time);
     let slot = field.and_then(|field| bus.slot(field));
-    bake_value(project, slot, None, at, window, None)
-}
-
-fn no_time() -> TimeRange {
-    TimeRange::new(MediaTime::ZERO, MediaTime::ZERO).expect("range")
+    bake_value(context, slot, None, at, context.extent, None)
 }
 
 fn bake_clip(
-    project: &Project,
+    context: &BakeContext<'_>,
     edited: &mut Project,
     clip: &ClipId,
     property: &str,
 ) -> Result<(), EditError> {
     let at = format!("clip {clip} {property}");
-    let found = edited
-        .timeline
-        .tracks
-        .iter_mut()
-        .flat_map(|track| track.clips.iter_mut())
-        .find(|candidate| &candidate.id == clip)
+    let (track, position) = context
+        .clip(clip)
         .ok_or_else(|| EditError::UnknownTarget(format!("clip {clip}")))?;
+    let found = &mut edited.timeline.tracks[track].clips[position];
     if property == "visual.correction" {
         return Err(EditError::CorrectionNotBakeable(at));
     }
     let window = if property.starts_with("visual.") {
-        shutter_window(project, found)
+        shutter_window(context.project, found)
     } else {
         found.timeline_range
     };
     let (property, channel) = channel_of(property);
     let slot = clip_slot(found, property);
-    bake_value(project, slot, channel, &at, window, None)
+    bake_value(context, slot, channel, &at, window, None)
 }
 
 fn shutter_window(project: &Project, clip: &Clip) -> TimeRange {
@@ -184,46 +155,48 @@ fn shutter_window(project: &Project, clip: &Clip) -> TimeRange {
 }
 
 fn bake_transition(
-    project: &Project,
+    context: &BakeContext<'_>,
     edited: &mut Project,
     transition: &TransitionRef,
     property: &str,
 ) -> Result<(), EditError> {
     let TransitionRef { track, from, to } = transition;
     let of = format!("transition {from} to {to} of track {track}");
-    let found = track_of(edited, track)?
-        .transitions
-        .iter_mut()
-        .find(|candidate| &candidate.from_clip == from && &candidate.to_clip == to)
-        .ok_or_else(|| EditError::UnknownTarget(of.clone()))?;
+    let Some((track, position)) = context.transition(track, from, to) else {
+        track_of(edited, track)?;
+        return Err(EditError::UnknownTarget(of));
+    };
+    let found = &mut edited.timeline.tracks[track].transitions[position];
     let window = found.timeline_range;
     let (field, channel) = channel_of(property);
     let slot = effect_slot(&mut found.effect, field);
     let at = format!("{of} {property}");
-    bake_value(project, slot, channel, &at, window, None)
+    bake_value(context, slot, channel, &at, window, None)
 }
 
-fn bake_node(
-    project: &Project,
+fn bake_node<'a>(
+    context: &BakeContext<'a>,
     edited: &mut Project,
     composition: &CompositionId,
     node: &NodeId,
-    property: &str,
+    property: &'a str,
 ) -> Result<(), EditError> {
     let at = format!("composition {composition} node {node} {property}");
-    let entry = edited
-        .compositions
-        .iter_mut()
-        .find(|candidate| &candidate.id == composition)
-        .ok_or_else(|| EditError::UnknownTarget(format!("composition {composition}")))?
-        .nodes
-        .iter_mut()
-        .find(|candidate| &candidate.id == node)
+    let of = context
+        .composition(composition)
+        .ok_or_else(|| EditError::UnknownTarget(format!("composition {composition}")))?;
+    let (outer, position) = context
+        .node_position(composition, node)
         .ok_or_else(|| EditError::UnknownTarget(format!("node {node}")))?;
+    let entry = &mut edited.compositions[outer].nodes[position];
     let (field, channel) = channel_of(property);
-    let slot = node_slot(project, &mut entry.op, field);
-    let place = Place::of(project, composition, node, field);
-    bake_value(project, slot, channel, &at, no_time(), place)
+    let slot = node_slot(context, &mut entry.op, field);
+    let place = Place {
+        composition: of,
+        node: &of.nodes[position],
+        control: field.strip_prefix("controls."),
+    };
+    bake_value(context, slot, channel, &at, no_time(), Some(place))
 }
 
 fn channel_of(property: &str) -> (&str, Option<usize>) {
@@ -234,19 +207,19 @@ fn channel_of(property: &str) -> (&str, Option<usize>) {
         .unwrap_or((property, None))
 }
 
-fn bake_value(
-    project: &Project,
+fn bake_value<'a>(
+    context: &BakeContext<'a>,
     slot: Option<Slot<'_>>,
     channel: Option<usize>,
     at: &str,
     window: TimeRange,
-    place: Option<Place<'_>>,
+    place: Option<Place<'a>>,
 ) -> Result<(), EditError> {
     let slot = slot.ok_or_else(|| EditError::UnknownTarget(at.to_owned()))?;
     let (channels, domain) = match slot.into_channels() {
         Ok(split) => split,
         Err(slot) if channel.is_none() => {
-            return bake_slot(project, slot, at, window, place);
+            return bake_slot(context, slot, at, window, place);
         }
         Err(_) => return Err(EditError::UnknownTarget(at.to_owned())),
     };
@@ -256,7 +229,7 @@ fn bake_value(
         if channel.is_some_and(|wanted| wanted != index) || value.data().is_none() {
             continue;
         }
-        bake_slot(project, Slot::Scalar(value, domain), at, window, place)?;
+        bake_slot(context, Slot::Scalar(value, domain), at, window, place)?;
         baked = true;
     }
     if baked {
@@ -290,28 +263,29 @@ fn binding_of(slot: &Slot<'_>) -> Option<DataBinding> {
 /// stops showing source time along one line, past which no change is read, and under a time
 /// curve the tick before each keyframe, turn and jump and every frame start inside a segment
 /// that bends.
-fn key_times(
-    project: &Project,
+fn key_times<'a>(
+    context: &BakeContext<'a>,
     binding: &DataBinding,
-    context: &SampleContext<'_>,
+    read: &SampleContext<'_>,
     window: TimeRange,
-    place: Option<Place<'_>>,
+    place: Option<Place<'a>>,
     linear: bool,
     at: &str,
 ) -> Result<Vec<i64>, EditError> {
-    let Some(set) = project.data.iter().find(|set| set.id == binding.data) else {
+    let project = context.project;
+    let Some((set, _)) = context.data.set(project, &binding.data) else {
         return Ok(Vec::new());
     };
     let Some(samples) = set.values.samples() else {
         return Ok(Vec::new());
     };
     if let Some(place) = place {
-        return composition_key_times(project, binding, place, &samples.times, linear, at);
+        return composition_key_times(context, binding, place, &samples.times, linear, at);
     }
     let (start, end) = (window.start().ticks(), window.end().ticks());
     let mut times = vec![start];
     let mut cursor = start;
-    while let Some(next) = crate::next_data_change(binding, MediaTime(cursor), context) {
+    while let Some(next) = crate::next_data_change(binding, MediaTime(cursor), read) {
         if next.ticks() >= end {
             if linear {
                 times.push(next.ticks());
@@ -325,7 +299,7 @@ fn key_times(
         cursor = next.ticks();
     }
     if linear {
-        let breaks = line_breaks(project, set, binding, window, &times, at)?;
+        let breaks = line_breaks(context, set, binding, window, &times, at)?;
         times.extend(breaks);
     }
     if binding.space == Some(DataSpace::Canvas) {
@@ -339,22 +313,25 @@ fn key_times(
     Ok(times)
 }
 
-fn composition_key_times(
-    project: &Project,
+fn composition_key_times<'a>(
+    context: &BakeContext<'a>,
     binding: &DataBinding,
-    place: Place<'_>,
+    place: Place<'a>,
     samples: &[MediaTime],
     linear: bool,
     at: &str,
 ) -> Result<Vec<i64>, EditError> {
-    let window = read_window(project, place.composition, place.node, place.control)
+    let window = context
+        .uses
+        .borrow_mut()
+        .read_window(place.composition, place.node, place.control)
         .map_err(|_| too_many_keyframes(at))?;
-    match composition_reader(project, place.composition, binding) {
+    match composition_reader(context, place.composition, binding) {
         Ok(Reader::Mapped(map)) => {
             let keyed = map.keyframes.last().map_or(0, |key| key.time.ticks());
             let (first, last) = window.unwrap_or((0, 0));
             let window = (first.min(0), last.max(keyed).saturating_add(1));
-            mapped_key_times(project, map, samples, window, linear, at)
+            mapped_key_times(context.project, map, samples, window, linear, at)
         }
         Ok(Reader::Started(start)) => {
             let first = window.map_or(0, |(first, _)| first.min(0));
@@ -379,10 +356,9 @@ fn composition_key_times(
                 via: Some(DataVia::Clip(clip.clip().id.clone())),
                 ..binding.clone()
             };
-            let index = crate::DataIndex::new(project);
-            let timeline = SampleContext::timeline(project, &index);
+            let timeline = SampleContext::timeline(context.project, &context.data);
             let range = clip.clip().timeline_range;
-            let keys = key_times(project, &through, &timeline, range, None, linear, at)?;
+            let keys = key_times(context, &through, &timeline, range, None, linear, at)?;
             let times = clip.key_times(&keys, window, linear);
             if times.len() > alpha2_model::MAX_KEYFRAMES {
                 return Err(too_many_keyframes(at));
@@ -432,14 +408,14 @@ enum Reader<'a> {
 }
 
 fn composition_reader<'a>(
-    project: &'a Project,
+    context: &BakeContext<'a>,
     composition: &'a alpha2_model::Composition,
     binding: &DataBinding,
 ) -> Result<Reader<'a>, ()> {
     let Some(DataVia::Node(via)) = &binding.via else {
         return Ok(Reader::Other);
     };
-    let Some(node) = composition.nodes.iter().find(|node| &node.id == via) else {
+    let Some(node) = context.node(&composition.id, via) else {
         return Ok(Reader::Other);
     };
     match &node.op {
@@ -449,31 +425,12 @@ fn composition_reader<'a>(
         } => Ok(Reader::Mapped(map)),
         alpha2_model::NodeOp::Media { start, .. } => Ok(Reader::Started(*start)),
         alpha2_model::NodeOp::Clip {} => {
-            let mut showing = project
-                .timeline
-                .tracks
-                .iter()
-                .flat_map(|track| &track.clips)
-                .filter(|clip| {
-                    clip.composition
-                        .as_ref()
-                        .is_some_and(|shown| shown.id == composition.id)
-                });
-            let nested = project.compositions.iter().any(|other| {
-                other.nodes.iter().any(|node| {
-                    matches!(&node.op, alpha2_model::NodeOp::Group { composition: inner, .. }
-                        if inner == &composition.id)
-                })
-            }) || project
-                .sources
-                .iter()
-                .any(|source| source.composition.as_ref() == Some(&composition.id));
-            match (showing.next(), showing.next(), nested) {
-                (Some(clip), None, false) => OneClip::new(clip, project.settings.frame_rate)
-                    .map(Reader::Shown)
-                    .ok_or(()),
-                _ => Err(()),
-            }
+            let rate = context.project.settings.frame_rate;
+            context
+                .only_clip_showing(&composition.id)
+                .and_then(|clip| OneClip::new(clip, rate))
+                .map(Reader::Shown)
+                .ok_or(())
         }
         _ => Ok(Reader::Other),
     }
@@ -584,7 +541,7 @@ fn mapped_key_times(
 }
 
 fn line_breaks(
-    project: &Project,
+    context: &BakeContext<'_>,
     set: &alpha2_model::DataSet,
     binding: &DataBinding,
     window: TimeRange,
@@ -594,13 +551,8 @@ fn line_breaks(
     let (DataAnchor::Source { .. }, Some(DataVia::Clip(via))) = (&set.anchor, &binding.via) else {
         return Ok(Vec::new());
     };
-    let Some(clip) = project
-        .timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .find(|clip| &clip.id == via)
-    else {
+    let project = context.project;
+    let Some(clip) = context.data.clip(project, via) else {
         return Ok(Vec::new());
     };
     let (start, end) = (window.start().ticks(), window.end().ticks());
@@ -648,38 +600,39 @@ fn line_breaks(
 }
 
 #[allow(clippy::too_many_lines)]
-fn bake_slot(
-    project: &Project,
+fn bake_slot<'a>(
+    shared: &BakeContext<'a>,
     slot: Slot<'_>,
     at: &str,
     window: TimeRange,
-    place: Option<Place<'_>>,
+    place: Option<Place<'a>>,
 ) -> Result<(), EditError> {
     let binding = binding_of(&slot).ok_or_else(|| EditError::NothingToBake(at.to_owned()))?;
-    let index = crate::DataIndex::new(project);
+    let project = shared.project;
     let (context, shown_by) = match place {
         Some(Place { composition, .. }) => {
-            let reader = composition_reader(project, composition, &binding)
+            let reader = composition_reader(shared, composition, &binding)
                 .map_err(|()| EditError::NoSingleReader(at.to_owned()))?;
             let shown_by = match reader {
                 Reader::Shown(clip) => Some(clip),
                 Reader::Mapped(_) | Reader::Started(_) | Reader::Other => None,
             };
-            let context = SampleContext::composition(project, &index, composition);
+            let context = SampleContext::composition(project, &shared.data, composition);
             (context, shown_by)
         }
-        None => (SampleContext::timeline(project, &index), None),
+        None => (SampleContext::timeline(project, &shared.data), None),
     };
     let context_at = |at: i64| {
         shown_by.map_or(context, |clip: OneClip<'_>| {
             context.shown_by(clip.showing(at))
         })
     };
-    let linear = project
+    let values = shared
         .data
-        .iter()
-        .find(|set| set.id == binding.data)
-        .and_then(|set| set.values.samples())
+        .set(project, &binding.data)
+        .map(|(set, _)| &set.values);
+    let linear = values
+        .and_then(DataValues::samples)
         .is_some_and(|samples| samples.interpolation == DataInterpolation::Linear)
         && binding.space != Some(DataSpace::Canvas);
     let interpolation = if linear {
@@ -687,18 +640,11 @@ fn bake_slot(
     } else {
         Interpolation::Hold
     };
-    let mut times = key_times(project, &binding, &context, window, place, linear, at)?;
+    let mut times = key_times(shared, &binding, &context, window, place, linear, at)?;
     if times.is_empty() {
         times.push(window.start().ticks());
     }
-    let points = matches!(
-        project
-            .data
-            .iter()
-            .find(|set| set.id == binding.data)
-            .map(|set| &set.values),
-        Some(DataValues::Points(_))
-    );
+    let points = matches!(values, Some(DataValues::Points(_)));
     let scalar =
         |at: i64| crate::bound_scalar(&binding, MediaTime(at), &context_at(at)).unwrap_or(0.0);
     let pair =

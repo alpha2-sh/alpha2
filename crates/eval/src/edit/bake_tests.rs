@@ -1169,3 +1169,37 @@ fn baking_linear_data_through_a_loop_with_more_line_breaks_than_keyframes_is_ref
         ("INVALID_INPUT", "result_too_large")
     );
 }
+
+#[test]
+fn baking_every_clip_takes_time_linear_in_the_clips() {
+    let every_clip = |count: usize| {
+        let clips = (0..count)
+            .map(|index| {
+                json!({ "id": format!("clip-{index}"), "source_id": "v",
+                        "timeline_range": { "start": index * 40_000, "end": (index + 1) * 40_000 },
+                        "source_range": { "start": index * 40_000, "end": (index + 1) * 40_000 },
+                        "visual": { "opacity": { "mode": "data", "data": "s", "channel": "x" } } })
+            })
+            .collect::<Vec<_>>();
+        let project = load(&json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+            "data": [{ "id": "s", "anchor": { "type": "timeline" }, "kind": "scalars",
+                       "interpolation": "hold", "channels": ["x"],
+                       "times": (0..10).map(|step| step * count * 4_000).collect::<Vec<_>>(),
+                       "values": vec![0.5; 10] }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": clips }] }
+        }));
+        let targets = (0..count)
+            .map(|index| json!({ "clip": format!("clip-{index}"), "property": "visual.opacity" }))
+            .collect::<Vec<_>>();
+        (project, bake_request(&Value::from(targets)))
+    };
+    alpha2_scaling_support::assert_linear_shared(
+        "baking every clip",
+        4_000 / alpha2_scaling_support::GROWTH,
+        every_clip,
+        |(project, request)| apply(project, request).expect("baked"),
+    );
+}

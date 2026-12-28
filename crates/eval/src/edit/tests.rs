@@ -156,6 +156,19 @@ pub(super) fn corpus() -> Value {
     })
 }
 
+pub(super) fn new_time(tick: i64, removed: &[(i64, i64)]) -> Option<i64> {
+    let mut moved = tick;
+    for (from, to) in removed {
+        if (*from..*to).contains(&tick) {
+            return None;
+        }
+        if *to <= tick {
+            moved -= to - from;
+        }
+    }
+    Some(moved)
+}
+
 pub(super) fn load(document: &Value) -> Project {
     Project::from_json(&document.to_string()).expect("valid project")
 }

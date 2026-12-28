@@ -1278,3 +1278,43 @@ fn a_split_keeps_when_a_held_key_of_a_slowed_composition_comes() {
         "a held key comes at another frame: {wrong:#?}"
     );
 }
+
+#[test]
+fn lost_samples_read_alike_with_and_without_the_index_of_known_ones() {
+    let lost_every = |step: usize, offset: usize| {
+        (0..12)
+            .map(|sample| {
+                (sample % step == offset).then(|| f32::from(u8::try_from(sample).expect("small")))
+            })
+            .collect::<Vec<_>>()
+    };
+    for channels in [
+        [lost_every(3, 2), lost_every(5, 0)],
+        [lost_every(1, 0), lost_every(20, 13)],
+        [lost_every(20, 11), lost_every(20, 0)],
+    ] {
+        for interpolation in [
+            alpha2_model::DataInterpolation::Hold,
+            alpha2_model::DataInterpolation::Linear,
+        ] {
+            let samples = alpha2_model::DataSamples {
+                interpolation,
+                channels: vec!["x".to_owned(), "y".to_owned()],
+                times: (0..12).map(|sample| MediaTime(10 * sample + 5)).collect(),
+                values: (0..12)
+                    .flat_map(|sample| [channels[0][sample], channels[1][sample]])
+                    .collect(),
+            };
+            let known = crate::data::KnownSamples::default();
+            for channel in 0..2 {
+                for tick in 0..130 {
+                    assert_eq!(
+                        known.sample(&samples, channel, 1, MediaTime(tick)),
+                        crate::sample_channel(&samples, channel, 1, MediaTime(tick)),
+                        "channel {channel} at {tick}"
+                    );
+                }
+            }
+        }
+    }
+}

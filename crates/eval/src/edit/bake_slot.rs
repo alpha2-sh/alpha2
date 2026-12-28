@@ -1,8 +1,9 @@
 //! The values a bake target can name, found by property path.
 
+use super::bake_context::BakeContext;
 use alpha2_model::{
     Animated, AnimatedPoint, AudioEffect, AudioSend, Clip, ClipEffect, CompositionId, Domain,
-    EffectParamType, EffectValue, NodeOp, PathGeometry, Project, ShapeGeometry, ShapeMask, Vec2,
+    EffectParamType, EffectValue, NodeOp, PathGeometry, ShapeGeometry, ShapeMask, Vec2,
     VisualProperties,
 };
 
@@ -175,13 +176,14 @@ pub(super) fn effect_slot<'a>(effect: &'a mut ClipEffect, property: &str) -> Opt
     Some(Slot::Param(effect.params.get_mut(name)?, declared))
 }
 
-fn declared_control(project: &Project, composition: &CompositionId, name: &str) -> DeclaredParam {
-    let group = project
-        .compositions
-        .iter()
-        .find(|candidate| &candidate.id == composition)?;
+fn declared_control(
+    context: &BakeContext<'_>,
+    composition: &CompositionId,
+    name: &str,
+) -> DeclaredParam {
+    let group = context.composition(composition)?;
     let control = group.controls.iter().find(|control| control.name == name)?;
-    match &group.node(&control.node)?.op {
+    match &context.node(composition, &control.node)?.op {
         NodeOp::Effect { effect, .. } | NodeOp::Transition { effect, .. } => {
             declared(effect, &control.param)
         }
@@ -190,7 +192,7 @@ fn declared_control(project: &Project, composition: &CompositionId, name: &str) 
 }
 
 pub(super) fn node_slot<'a>(
-    project: &Project,
+    context: &BakeContext<'_>,
     op: &'a mut NodeOp,
     property: &str,
 ) -> Option<Slot<'a>> {
@@ -225,7 +227,7 @@ pub(super) fn node_slot<'a>(
             let name = property.strip_prefix("controls.")?;
             Some(Slot::Param(
                 controls.get_mut(name)?,
-                declared_control(project, composition, name),
+                declared_control(context, composition, name),
             ))
         }
         _ => None,

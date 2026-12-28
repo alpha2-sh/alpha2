@@ -21,55 +21,16 @@ enum Use<'a> {
     Read(&'a Composition, &'a NodeId, MediaClock<'a>),
 }
 
-struct Uses<'a> {
+pub(super) struct Uses<'a> {
     project: &'a Project,
+    compositions: HashMap<&'a CompositionId, &'a Composition>,
     of: HashMap<&'a CompositionId, Vec<Use<'a>>>,
     shown: HashMap<&'a CompositionId, Option<Ticks>>,
     offsets: HashMap<&'a CompositionId, HashMap<&'a NodeId, Ticks>>,
 }
 
-pub(super) fn read_window(
-    project: &Project,
-    composition: &Composition,
-    node: &CompositionNode,
-    control: Option<&str>,
-) -> Result<Option<Ticks>, TooManyPieces> {
-    let mut uses = Uses::new(project);
-    let Some(shown) = uses.shown(&composition.id)? else {
-        return Ok(None);
-    };
-    let offsets = read_offsets(composition)
-        .get(&node.id)
-        .copied()
-        .unwrap_or((0, 0));
-    let read_from = match &node.op {
-        NodeOp::Transform {
-            motion_blur: true, ..
-        } => project.settings.shutter.reach(project.settings.frame_rate),
-        NodeOp::Group {
-            composition: group, ..
-        } => control
-            .and_then(|control| control_offsets(project, group, control))
-            .unwrap_or((0, 0)),
-        _ => (0, 0),
-    };
-    Ok(Some(moved(moved(shown, offsets), read_from)))
-}
-
-fn control_offsets(project: &Project, group: &CompositionId, control: &str) -> Option<Ticks> {
-    let group = project
-        .compositions
-        .iter()
-        .find(|candidate| &candidate.id == group)?;
-    let control = group
-        .controls
-        .iter()
-        .find(|candidate| candidate.name == control)?;
-    read_offsets(group).get(&control.node).copied()
-}
-
 impl<'a> Uses<'a> {
-    fn new(project: &'a Project) -> Self {
+    pub(super) fn new(project: &'a Project) -> Self {
         let drawn_by: HashMap<&SourceId, &CompositionId> = project
             .sources
             .iter()
@@ -117,10 +78,58 @@ impl<'a> Uses<'a> {
         }
         Self {
             project,
+            compositions: project
+                .compositions
+                .iter()
+                .map(|composition| (&composition.id, composition))
+                .collect(),
             of,
             shown: HashMap::new(),
             offsets: HashMap::new(),
         }
+    }
+
+    pub(super) fn read_window(
+        &mut self,
+        composition: &'a Composition,
+        node: &'a CompositionNode,
+        control: Option<&str>,
+    ) -> Result<Option<Ticks>, TooManyPieces> {
+        let Some(shown) = self.shown(&composition.id)? else {
+            return Ok(None);
+        };
+        let offsets = self.offsets(composition).get(&node.id).copied();
+        let read_from = match &node.op {
+            NodeOp::Transform {
+                motion_blur: true, ..
+            } => {
+                let settings = &self.project.settings;
+                Some(settings.shutter.reach(settings.frame_rate))
+            }
+            NodeOp::Group {
+                composition: group, ..
+            } => control.and_then(|control| self.control_offsets(group, control)),
+            _ => None,
+        };
+        Ok(Some(moved(
+            moved(shown, offsets.unwrap_or_default()),
+            read_from.unwrap_or_default(),
+        )))
+    }
+
+    fn control_offsets(&mut self, group: &CompositionId, control: &str) -> Option<Ticks> {
+        let group = *self.compositions.get(group)?;
+        let control = group
+            .controls
+            .iter()
+            .find(|candidate| candidate.name == control)?;
+        self.offsets(group).get(&control.node).copied()
+    }
+
+    fn offsets(&mut self, composition: &'a Composition) -> &HashMap<&'a NodeId, Ticks> {
+        self.offsets
+            .entry(&composition.id)
+            .or_insert_with(|| read_offsets(composition))
     }
 
     fn shown(&mut self, id: &'a CompositionId) -> Result<Option<Ticks>, TooManyPieces> {
@@ -150,11 +159,7 @@ impl<'a> Uses<'a> {
         outer: &'a Composition,
         node: &'a NodeId,
     ) -> Result<Option<Ticks>, TooManyPieces> {
-        let offsets = self
-            .offsets
-            .entry(&outer.id)
-            .or_insert_with(|| read_offsets(outer));
-        let Some(offsets) = offsets.get(node).copied() else {
+        let Some(offsets) = self.offsets(outer).get(node).copied() else {
             return Ok(None);
         };
         Ok(self.shown(&outer.id)?.map(|shown| moved(shown, offsets)))
