@@ -1145,13 +1145,7 @@ mod tests {
     #[test]
     fn a_partial_another_host_with_this_process_id_writes_is_left_alone() {
         let cache = Scratch::new("same-process-id");
-        std::fs::create_dir_all(&cache.0).expect("dir");
-        #[cfg(unix)]
-        std::fs::set_permissions(
-            &cache.0,
-            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
-        )
-        .expect("chmod");
+        alpha2_os::create_private_directory(&cache.0).expect("dir");
         let pinned = sha256_hex(b"x");
         let theirs = (0..64)
             .map(|number| {
