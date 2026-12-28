@@ -233,6 +233,12 @@ struct WindowRead<'a, D> {
     number: u64,
 }
 
+impl<D> WindowRead<'_, D> {
+    fn backward_readahead(&self) -> i64 {
+        BACKWARD_READAHEAD_SECONDS * i64::from(self.sample_rate)
+    }
+}
+
 impl<D: WindowedAudioDecoder> StreamAudio<D> {
     fn open(&mut self, read: &WindowRead<'_, D>) -> Result<(), AudioWindowError> {
         let decoder = (read.open)(&read.source.0, read.source.1)?;
@@ -264,9 +270,7 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
         decoder.last_used = read.number;
 
         let seek_start = if backward {
-            start
-                .saturating_sub(BACKWARD_READAHEAD_SECONDS * i64::from(read.sample_rate))
-                .max(0)
+            start.saturating_sub(read.backward_readahead()).max(0)
         } else {
             start
         };
@@ -489,6 +493,7 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         for window in &left {
             stream.release(window.id);
         }
+        let reads_ahead = spans.len() <= JUMPING_DECODERS_PER_STREAM;
         let mut left_at = left
             .into_iter()
             .map(|window| window.last_start)
@@ -509,7 +514,9 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
                 let backward = start < window.last_start;
                 (window, backward)
             } else {
-                let backward = left_at.pop().is_some_and(|last| start < last);
+                let backward = left_at.pop().is_some_and(|last| {
+                    reads_ahead && start < last && last - start <= read.backward_readahead()
+                });
                 let window = stream.jump(&read, start, backward)?;
                 (window, backward)
             };

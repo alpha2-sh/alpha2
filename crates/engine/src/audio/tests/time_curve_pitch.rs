@@ -6,7 +6,7 @@ use super::time_curves::{
 };
 use super::*;
 
-fn ramp(from: f32, to: f32) -> (TimeMap, i64) {
+pub(super) fn ramp(from: f32, to: f32) -> (TimeMap, i64) {
     let third = 80_000.0;
     #[allow(clippy::cast_possible_truncation)]
     let source_end = (f64::from(from + to) * 120_000.0) as i64;

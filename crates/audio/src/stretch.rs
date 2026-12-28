@@ -83,36 +83,25 @@ impl Stretch {
         )
     }
 
-    /// The signal samples `[from, to)` that deciding and reading grains `first ..= last` can
-    /// touch, with grain `k` at `position(k)`.
-    fn reach(&self, first: i64, last: i64, position: impl Fn(i64) -> i64) -> (i64, i64) {
-        let span = self.window() + self.tolerance;
-        let mut from = i64::MAX;
-        let mut to = i64::MIN;
-        let mut previous = None;
+    /// Calls `each` with the signal samples `[from, to)` each grain can touch when output samples
+    /// `[first, end)` are read, over the full chains of their segments, with grain `k` at
+    /// `position(k)`. Windows that [`StretchReader::render`] asks for lie in one of them.
+    pub fn reach_grains(
+        &self,
+        first: i64,
+        end: i64,
+        position: impl Fn(i64) -> i64,
+        mut each: impl FnMut(i64, i64),
+    ) {
+        let (low, high) = self.grains(first, end);
+        let (first, _) = Self::chain(Self::segment(low));
+        let (_, last) = Self::chain(Self::segment(high));
         for grain in first..=last {
             let at = position(grain);
-            from = from.min(at - self.tolerance);
-            to = to.max(at + span);
-            if let Some(previous) = previous {
-                to = to.max(previous + self.hop + span);
-            }
-            previous = Some(at);
+            let end = at + self.window() + self.tolerance;
+            let continuation = if grain < last { self.hop } else { 0 };
+            each(at - self.tolerance, end + continuation);
         }
-        (from, to)
-    }
-
-    /// The signal samples `[from, to)` that reading output `[first, end)` can touch, including
-    /// the full chains of their segments.
-    pub fn reach_output(&self, first: i64, end: i64, position: impl Fn(i64) -> i64) -> (i64, i64) {
-        let (low, high) = self.grains(first, end);
-        let mut reach = (i64::MAX, i64::MIN);
-        for segment in Self::segment(low)..=Self::segment(high) {
-            let (from, to) = Self::chain(segment);
-            let (from, to) = self.reach(from, to, &position);
-            reach = (reach.0.min(from), reach.1.max(to));
-        }
-        reach
     }
 
     fn offsets(
@@ -167,7 +156,8 @@ impl StretchReader {
     ///
     /// `channel(output, from, samples)` writes the signal of one output from index `from`, and
     /// `mono(from, samples)` the signal the offsets are searched on. Only the windows a read uses
-    /// are asked for, all inside [`Stretch::reach_output`]. Samples that are not finite are silent.
+    /// are asked for, each inside one of [`Stretch::reach_grains`]. Samples that are not finite are
+    /// silent.
     pub fn render(
         &mut self,
         first: i64,
