@@ -4,7 +4,6 @@ import {
   Input,
   type InputVideoTrack,
   type VideoSample,
-  VideoSampleSink,
 } from "mediabunny";
 
 import type { ChromaSiting, SampleAspect } from "./chroma-siting.js";
@@ -39,6 +38,7 @@ import {
   videoDecodeRefusal,
   videoTrackFacts,
 } from "./mediabunny.js";
+import { PictureSink } from "./mediabunny/picture-sink.js";
 import {
   defaultVideoTrack,
   trackPresentationSlack,
@@ -69,7 +69,7 @@ export class SourceFrames {
   readonly #declared: ColorMetadata | null;
   readonly #cursor: PictureCursor<VideoSample, SourcePicture>;
   #canvas: OffscreenCanvasRenderingContext2D | undefined;
-  #sink: VideoSampleSink;
+  #sink: PictureSink;
   #acceleration: ExtractSourceDecode["hardwareAcceleration"];
   #softwareRefusal: string | undefined;
   #decodedAny = false;
@@ -93,7 +93,7 @@ export class SourceFrames {
     this.#softwareRefusal = softwareRefusal;
     this.#acceleration =
       softwareRefusal === undefined ? "prefer-software" : "no-preference";
-    this.#sink = new VideoSampleSink(track, {
+    this.#sink = new PictureSink(track, {
       hardwareAcceleration: this.#acceleration,
     });
     this.#orientation = orientation;
@@ -189,7 +189,7 @@ export class SourceFrames {
           : (cause) => {
               this.#softwareRefusal = `${cause.name}: ${cause.message}`;
               this.#acceleration = "no-preference";
-              this.#sink = new VideoSampleSink(this.#track, {
+              this.#sink = new PictureSink(this.#track, {
                 hardwareAcceleration: "no-preference",
               });
               return Promise.resolve();

@@ -153,3 +153,67 @@ for (const name of ["audio-seek-aac.mp4", "audio-seek-opus.mp4"]) {
 report({ ok: wrong.length === 0, wrong, found });
 `;
 }
+
+export function decoderReadsOpenGops() {
+  return `
+const { MediabunnyVideoDecoder, MediabunnyVideoInput } = await import("alpha2/mediabunny");
+const { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } = await import("mediabunny");
+const blob = await (await fetch("/tests/corpus/h264-open-gop.mp4")).blob();
+const container = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+const track = await container.getPrimaryVideoTrack();
+const openings = [];
+const times = [];
+for await (const packet of new EncodedPacketSink(track).packets(undefined, undefined, { metadataOnly: true })) {
+  const ticks = Math.round(packet.timestamp * 120_000);
+  if (packet.type === "key") openings.push(ticks);
+  times.push(ticks);
+}
+container.dispose();
+times.sort((left, right) => left - right);
+const canvas = new OffscreenCanvas(320, 180).getContext("2d", { willReadFrequently: true });
+const pixels = (frame) => {
+  canvas.drawImage(frame, 0, 0, 320, 180);
+  frame.close();
+  let hash = 0x811c9dc5;
+  for (const byte of canvas.getImageData(0, 0, 320, 180).data) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  return hash;
+};
+const input = new MediabunnyVideoInput(blob);
+const read = async (asked) => {
+  const decoder = await MediabunnyVideoDecoder.open("s", input);
+  const seen = [];
+  try {
+    for (const [index, { ticks, reason }] of asked.entries()) {
+      const { frame, decodedTimeTicks } = await decoder.refill({
+        sourceId: "s", mediaTimeTicks: BigInt(ticks), generation: 0,
+        reason: reason ?? (index === 0 ? "seek" : "prefetch"),
+      });
+      seen.push([ticks, Number(decodedTimeTicks), pixels(frame)]);
+    }
+  } finally {
+    decoder.close();
+  }
+  return seen;
+};
+const forward = await read(times.map((ticks) => ({ ticks })));
+const known = new Map(forward.map(([ticks, , hash]) => [ticks, hash]));
+const wrong = [];
+const check = (label, seen) => {
+  for (const [ticks, decoded, hash] of seen) {
+    if (decoded === ticks && hash === known.get(ticks)) continue;
+    const at = times.find((time) => known.get(time) === hash);
+    wrong.push({ label, asked: ticks, stamped: decoded, showing: at ?? null });
+  }
+};
+check("forward", forward);
+check("seek", await read(times.map((ticks) => ({ ticks, reason: "seek" }))));
+check("backward", await read(times.toReversed().map((ticks) => ({ ticks }))));
+for (const opening of openings)
+  check("from " + opening, await read(times.filter((ticks) => ticks >= opening).map((ticks) => ({ ticks }))));
+input.dispose();
+report({
+  ok: wrong.length === 0 && openings.length === 4 && new Set(known.values()).size === times.length,
+  openings, pictures: times.length, mistakes: wrong.length, wrong: wrong.slice(0, 12),
+});
+`;
+}
