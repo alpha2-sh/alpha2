@@ -128,11 +128,11 @@ impl HttpsServer {
     }
 
     pub fn url(&self, path: &str) -> String {
-        format!("https://localhost:{}{path}", self.port)
+        format!("https://127.0.0.1:{}{path}", self.port)
     }
 
     pub fn origin(&self) -> String {
-        format!("https://localhost:{}", self.port)
+        format!("https://127.0.0.1:{}", self.port)
     }
 
     pub fn root(&self) -> &[u8] {

@@ -283,10 +283,17 @@ fn a_loopback_address_is_refused_unless_private_addresses_are_allowed() {
     let (server, _) = serving(wav(1));
     let project = image_and_tone_project(alpha2_time::TICKS_PER_SECOND, 48_000);
     let url = server.url("/tone.wav");
-    {
-        let _policy = listing(&[&server], PrivateAddresses::Refuse);
-        let error = conform(&project, &json!({"tone": &url}), "skip")
-            .expect_err("localhost is a loopback address");
+    let origin = server.origin();
+    for host in ["127.0.0.1", "localhost"] {
+        let named = |url: &str| url.replace("127.0.0.1", host);
+        let _policy = crate::media_policy::set_for_test(MediaPolicy {
+            origins: MediaOrigins::List(vec![
+                crate::origin::Origin::of_url(&named(&origin)).expect("origin"),
+            ]),
+            private_addresses: PrivateAddresses::Refuse,
+        });
+        let error = conform(&project, &json!({"tone": named(&url)}), "skip")
+            .expect_err("a loopback address");
         assert_eq!(error.code, "MEDIA_REFUSED", "{}", error.message);
         assert_eq!(
             error.details.as_ref().expect("details")["policy"],
@@ -297,7 +304,7 @@ fn a_loopback_address_is_refused_unless_private_addresses_are_allowed() {
             "{}",
             error.message
         );
-        assert_eq!(server.connections(), 0);
+        assert_eq!(server.connections(), 0, "{host}");
     }
     let _policy = listing(&[&server], PrivateAddresses::Allow);
     let conformed = conform(&project, &json!({"tone": &url}), "skip").expect("allowed");
