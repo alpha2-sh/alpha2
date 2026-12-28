@@ -24,7 +24,7 @@ rss=${ALPHA2_FUZZ_RSS_MB:-2560}
 
 timeout_of() {
   case $1 in
-    extension_pdf | text_raster) echo "${ALPHA2_FUZZ_TIMEOUT:-120}" ;;
+    extension_pdf | extension_svg | text_raster) echo "${ALPHA2_FUZZ_TIMEOUT:-120}" ;;
     *) echo "$timeout" ;;
   esac
 }
