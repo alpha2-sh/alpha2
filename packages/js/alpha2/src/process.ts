@@ -144,7 +144,10 @@ export interface MatteVideoFrame {
 
 /** Configuration for {@link MatteVideoWriter}. */
 export interface MatteVideoWriterOptions {
-  /** Output frame rate used for default frame duration and bitrate scaling; defaults to 30 fps. */
+  /**
+   * The encoder's rate hint, and what the default bitrate and the last frame's length come from;
+   * defaults to 30 fps. Frames keep the times they are written with.
+   */
   readonly frameRate?: { readonly num: number; readonly den: number };
   /** Request range start in engine ticks (120,000/s); timestamps are rebased from this origin. */
   readonly rangeStart?: number;
@@ -492,7 +495,7 @@ export class MatteVideoWriter {
     const packetSource = new EncodedVideoPacketSource(
       chosen.candidate.containerCodec,
     );
-    output.addVideoTrack(packetSource, { frameRate: this.#fps });
+    output.addVideoTrack(packetSource, { frameRate: TICKS_PER_SECOND });
     await output.start();
     this.#target = target;
     this.#output = output;
