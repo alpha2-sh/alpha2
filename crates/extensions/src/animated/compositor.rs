@@ -38,6 +38,7 @@ pub(crate) struct PartialFrame {
 
 /// A straight RGBA8 canvas. Each frame costs only its own rectangle, including saves for
 /// restore-to-previous.
+#[derive(Clone)]
 pub(crate) struct Compositor {
     width: u32,
     height: u32,
@@ -71,6 +72,10 @@ impl Compositor {
 
     pub(crate) fn canvas(&self) -> &[u8] {
         &self.canvas
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.canvas.len() + self.saved.as_ref().map_or(0, |(_, pixels)| pixels.len())
     }
 
     /// Disposes of the last frame, then draws `frame`.
