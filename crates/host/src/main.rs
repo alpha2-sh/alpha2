@@ -165,6 +165,9 @@ const WORKER_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 /// What Linux and macOS give the main thread; Windows gives it an eighth of this.
 const COMMAND_STACK_BYTES: usize = 8 << 20;
 
+#[cfg(test)]
+const NO_SUCH_STACK_BYTES: usize = 1 << (usize::BITS - 2);
+
 #[global_allocator]
 static ALLOCATOR: alpha2_os::LimitedAllocator = alpha2_os::LimitedAllocator;
 
