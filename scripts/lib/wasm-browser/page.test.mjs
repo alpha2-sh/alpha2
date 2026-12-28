@@ -92,6 +92,16 @@ test("the engine's DECODE_UNAVAILABLE skips only when WebCodecs refuses the code
     sampleRate: 48000,
     numberOfChannels: 6,
   });
+  const imported = (codec) =>
+    Object.assign(new Error("Cannot read clip.mp4 as video"), {
+      code: "unsupported_media",
+      cause: refusal("video", codec),
+    });
+  assert.equal(
+    (await only(imported("hvc1.1.6.L93.B0"))).capability,
+    "webcodecs-video",
+  );
+  assert.equal(await only(imported("avc1.64001f")), null);
   // No codec to ask about, another error, or no WebCodecs at all.
   assert.equal(await only(refusal("video", null)), null);
   assert.equal(await only(new Error("device lost")), null);

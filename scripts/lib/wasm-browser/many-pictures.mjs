@@ -18,6 +18,7 @@ const useWorker = q.get("worker") === "1";
 const steps = (q.get("steps") ?? String(n)).split(",").map(Number);
 const previewScale = number("scale", 0.25);
 const wantsExport = q.get("export") !== "0";
+if (renderer === "gpu") await skipWithoutGpu();
 
 const uploads = { count: 0, bytes: 0, exportCount: 0 };
 let exporting = false;
@@ -160,7 +161,8 @@ let job = null;
 if (wantsExport) {
   exporting = true;
   await bridge.conform("export_original");
-  job = bridge.startExport({ includeAudio: false, output: { kind: "memory" } });
+  const container = (await bridge.videoEncoders()).avc ? "mp4" : "webm";
+  job = bridge.startExport({ includeAudio: false, container, output: { kind: "memory" } });
   exported = await job.result
     .then(async (/** @type {any} */ artifact) => {
       const { ALL_FORMATS, BlobSource, CanvasSink, Input } = await import("mediabunny");

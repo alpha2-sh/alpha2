@@ -28,6 +28,8 @@ const judgeRoutes = async (rows) => {
   const wrong = [];
   const refusals = [];
   let compared = 0;
+  /** @type {{ skipped: string, capability: string } | null} */
+  let missing = null;
   for (const [name, optional, limit, routes] of rows)
     for (const [route, draw] of Object.entries(routes)) {
       const key = name + " " + route;
@@ -39,10 +41,13 @@ const judgeRoutes = async (rows) => {
           if (off > limit) wrong.push(key + " " + part + " off by " + off + ", over " + limit);
         }
       } catch (error) {
-        if (optional && refused(error)) refusals.push(key + ": " + error.message);
+        const lacks = optional && refused(error) ? null : await missingCapability(error);
+        missing ??= lacks;
+        if (lacks !== null || (optional && refused(error))) refusals.push(key + ": " + error.message);
         else wrong.push(key + ": " + described(error));
       }
     }
+  if (missing !== null && wrong.length === 0) skip(missing.capability, missing.skipped);
   return { ok: compared > 0 && wrong.length === 0, compared, wrong, refusals, found };
 };
 `;
