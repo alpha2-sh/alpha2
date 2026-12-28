@@ -691,14 +691,18 @@ fn process(
         }
         _ => None,
     };
-    let canvas = (parsed.settings.width, parsed.settings.height);
+    let frame_rate = session
+        .context()
+        .frame_rate
+        .unwrap_or(parsed.settings.frame_rate);
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
-        project: project.text().to_owned(),
-        assets: paths.clone(),
-        effect_assets: effect_assets.clone(),
+        project: parsed,
+        assets: &paths,
+        effect_assets: &effect_assets,
         effects,
-        canvas,
+        range: input.range,
+        session: None,
     });
     let mut supplier = HostSupplier {
         reader: alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio),
@@ -706,10 +710,6 @@ fn process(
         timeline_audio,
         last_error: None,
     };
-    let frame_rate = session
-        .context()
-        .frame_rate
-        .unwrap_or(parsed.settings.frame_rate);
     let mut sinks = HostMediaSinks::new(
         &descriptor,
         &outputs,
@@ -726,7 +726,9 @@ fn process(
         out,
         &request_id,
         &cancel,
-    ) {
+    )
+    .and_then(|session| supplier.finish().map(|()| session))
+    {
         Ok(session) => session,
         Err(error) => {
             sinks.abort_all();

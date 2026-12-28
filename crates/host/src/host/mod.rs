@@ -34,7 +34,7 @@ pub(crate) use export::{cancelled_export, encoder_teardown};
 pub(crate) use export::{finish_loudness, loudness_without_audio, normalize_export_audio};
 pub use prepare::RuntimeEffect;
 pub(crate) use report::{effective_range_json, publish_json};
-pub(crate) use requests::{still_project, written_path};
+pub(crate) use requests::written_path;
 
 const MAX_REPORTED_FONT_FAMILIES: usize = 1024;
 

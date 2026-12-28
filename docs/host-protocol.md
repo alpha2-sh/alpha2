@@ -418,6 +418,7 @@ Runs an extractor over a source or the timeline and returns validated data sets.
 
 ### Timeline audio and validation
 
+- Timeline frames are the project's [stills](#still) at the delivered size. One run draws them all with one set of decoders, which stay open until the run ends; `process` does the same.
 - Timeline audio reads the project mixer's stereo master output (after master effects, gain, and limiter, without export `loudness`), resampled to the extractor's rate (`mono` averages L+R; `source` delivers both channels). `input.node` (`{ "track": id }` or `{ "bus": id }`) and `input.tap` (`post_fader` default, or `pre_fader`) tap a track or bus pre-master regardless of solo state (muted nodes produce silence). Past the last clip, audio continues until effects/limiter ring out.
 - Invalid requests (unknown output, empty range or start < 0, pass start outside range, unsupported source, source range past `fingerprint.duration_ticks`, unknown `node`, `tap` without `node`, or `node`/`tap` on video or source inputs) fail with `INVALID_REQUEST` before decoding; ranges are never clamped. Sources without a fingerprinted duration yield silence/no frames past EOF.
 

@@ -131,8 +131,17 @@ impl Host {
         effect_assets: &HashMap<String, PathBuf>,
         effects: Vec<EffectRequest>,
     ) -> Result<(Project, EngineProject), HostPipelineError> {
-        let effects = wanted_effects(effects)?;
         let project = Project::from_json(project).map_err(HostPipelineError::from_error)?;
+        self.prepare_project(project, effect_assets, effects)
+    }
+
+    pub(crate) fn prepare_project(
+        &mut self,
+        project: Project,
+        effect_assets: &HashMap<String, PathBuf>,
+        effects: Vec<EffectRequest>,
+    ) -> Result<(Project, EngineProject), HostPipelineError> {
+        let effects = wanted_effects(effects)?;
         let mut luts = HashMap::new();
         for resource in &project.effect_resources {
             let path = effect_assets.get(resource.id.as_str()).ok_or_else(|| {
