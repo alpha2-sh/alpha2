@@ -2733,6 +2733,7 @@ impl GpuState {
         Some(
             serde_json::json!({
                 "hung": is_hung,
+                "lostAt": self.health.lost_at.get(),
                 "gpuMs": longest.as_ref().map(|report| (report.gpu_ms * 10.0).round() / 10.0),
                 "measured": longest.as_ref().is_some_and(|report| report.measured),
                 "submissions": longest.as_ref().map(|report| report.submissions),

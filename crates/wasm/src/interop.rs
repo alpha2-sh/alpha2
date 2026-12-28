@@ -932,6 +932,7 @@ pub(crate) fn video_color_space(color: alpha2_media::ColorMetadata) -> Result<Js
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceHealth {
     pub(crate) lost: Arc<AtomicBool>,
+    pub(crate) lost_at: Arc<std::sync::OnceLock<f64>>,
     pub(crate) log: Arc<GpuDiagnosticLog>,
     pub(crate) reports: alpha2_render::GpuErrorReports,
 }
@@ -939,6 +940,7 @@ pub(crate) struct DeviceHealth {
 impl DeviceHealth {
     /// Records a loss reported outside wgpu, such as a WebGL context loss event.
     pub(crate) fn mark_lost(&self, reason: &str, message: &str) {
+        self.lost_at.get_or_init(web_sys::js_sys::Date::now);
         if !self.lost.swap(true, Ordering::AcqRel) {
             self.log.push(GpuDiagnostic::DeviceLost {
                 reason: reason.to_owned(),
@@ -953,6 +955,7 @@ impl DeviceHealth {
 pub(crate) fn watch_device(device: &wgpu::Device) -> DeviceHealth {
     let health = DeviceHealth {
         lost: Arc::new(AtomicBool::new(false)),
+        lost_at: Arc::default(),
         log: Arc::new(GpuDiagnosticLog::default()),
         reports: alpha2_render::GpuErrorReports::default(),
     };

@@ -30,6 +30,11 @@ export interface GpuLossReport {
   readonly measured: boolean;
   /** Submissions whose completions were seen together, so only their total is known. */
   readonly submissions: number | null;
+  /**
+   * When the device was lost, in milliseconds since the epoch, or `null` when nobody saw it. Hosts
+   * that lose the GPU to one reset report nearly the same time.
+   */
+  readonly lostAt: number | null;
   /** One-line message for the user. */
   readonly message: string;
 }
@@ -59,25 +64,34 @@ export interface SurfaceProbe {
 export interface PageGpuLosses {
   /** Losses counted in this JavaScript realm so far. */
   count(): number;
-  add(): void;
+  /**
+   * Counts a loss at `lostAt` ({@link GpuLossReport.lostAt}), now when absent or `null`. A loss
+   * within a second of a counted one is the same reset and is not counted again.
+   */
+  add(lostAt?: number | null): void;
 }
 
-const LOSSES = Symbol.for("alpha2.pageGpuLosses");
+const LOSS_TIMES = Symbol.for("alpha2.pageGpuLossTimes");
+const ONE_RESET_MS = 1000;
 
 /**
  * GPU losses in this JavaScript realm, stored on `globalThis` so duplicate copies of the package
  * share it. {@link GpuRecoveryLadder.onLoss} counts its own losses; code that handles a loss
- * outside a ladder should call `add()` and pass `count()` as the retry policy's `pageGpuLosses`.
+ * outside a ladder should call `add(report.lostAt)` and pass `count()` as the retry policy's
+ * `pageGpuLosses`.
  * Losses in other tabs or realms are not counted.
  */
 export const pageGpuLosses: PageGpuLosses = Object.freeze({
   count(): number {
-    const holder = globalThis as { [LOSSES]?: number };
-    return holder[LOSSES] ?? 0;
+    const holder = globalThis as { [LOSS_TIMES]?: readonly number[] };
+    return holder[LOSS_TIMES]?.length ?? 0;
   },
-  add(): void {
-    const holder = globalThis as { [LOSSES]?: number };
-    holder[LOSSES] = (holder[LOSSES] ?? 0) + 1;
+  add(lostAt?: number | null): void {
+    const holder = globalThis as { [LOSS_TIMES]?: readonly number[] };
+    const counted = holder[LOSS_TIMES] ?? [];
+    const time = lostAt ?? Date.now();
+    if (counted.some((other) => Math.abs(other - time) < ONE_RESET_MS)) return;
+    holder[LOSS_TIMES] = [...counted, time];
   },
 });
 
@@ -131,7 +145,7 @@ export class GpuRecoveryLadder {
    * the same surface when it is WebGPU-bound and an adapter is still offered.
    */
   onLoss(report: GpuLossReport, surface: SurfaceProbe): RecoveryStep {
-    this.#losses.add();
+    this.#losses.add(report.lostAt);
     this.#tried = new Set();
     const recurred =
       report.timeTicks !== null && report.timeTicks === this.#lastLossTicks;
@@ -220,6 +234,7 @@ export function lossReportFromJson(
       gpuMs: null,
       measured: false,
       submissions: null,
+      lostAt: null,
       message: fallbackMessage,
     };
   const value = JSON.parse(json) as {
@@ -227,6 +242,7 @@ export function lossReportFromJson(
     gpuMs?: number | null;
     measured?: boolean;
     submissions?: number | null;
+    lostAt?: number | null;
     watchdogMs?: number;
     timeTicks?: string | null;
     frameIndex?: number | null;
@@ -240,6 +256,7 @@ export function lossReportFromJson(
     measured: value.measured === true,
     submissions:
       typeof value.submissions === "number" ? value.submissions : null,
+    lostAt: typeof value.lostAt === "number" ? value.lostAt : null,
   };
   return {
     ...report,

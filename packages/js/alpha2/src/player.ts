@@ -367,6 +367,7 @@ export class Alpha2Player {
       gpuMs: null,
       measured: false,
       submissions: null,
+      lostAt: null,
       message: "the GPU device was lost",
     };
     let step = this.#ladder.onLoss(report, await this.#backend.probeSurface());

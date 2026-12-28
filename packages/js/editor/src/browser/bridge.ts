@@ -3988,7 +3988,8 @@ export function createBrowserBridge(
           } as unknown as ExportArtifact;
         } catch (error) {
           // Count this loss for the page too; the next attempt's policy reads it.
-          if (renderer.deviceLost) pageGpuLosses.add();
+          if (renderer.deviceLost)
+            pageGpuLosses.add(renderer.lossReport()?.lostAt);
           throw error;
         } finally {
           await audio.close();
