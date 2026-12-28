@@ -104,6 +104,8 @@ pub struct PcmFormat {
 pub enum AudioCodec {
     /// AAC; `codec_private` is the `AudioSpecificConfig`.
     Aac,
+    /// MPEG-1/2 Layer II; no `codec_private`.
+    Mp2,
     /// MPEG-1/2 Layer III; no `codec_private`.
     Mp3,
     /// Opus; `codec_private` is the `OpusHead` (identification header).
@@ -124,6 +126,17 @@ pub enum AudioCodec {
     Dts,
     /// Anything else, by its four-character code or Matroska codec ID's first four bytes.
     Other(FourCc),
+}
+
+impl AudioCodec {
+    /// Whether alpha2 plays this codec as a source's sound, on one host or another.
+    #[must_use]
+    pub const fn is_source_sound(self) -> bool {
+        match self {
+            Self::Other(FourCc(code)) => matches!(&code, b"alaw" | b"ulaw"),
+            _ => true,
+        }
+    }
 }
 
 /// A video track's picture facts.
@@ -250,13 +263,12 @@ pub trait ContainerReader: Send {
         None
     }
 
-    /// The index into [`Self::tracks`] of the default video track: the first enabled video
-    /// track flagged default, else the first video track.
+    /// The index into [`Self::tracks`] of the default video track, as [`default_track`] finds it.
     fn default_video(&self) -> Option<usize> {
         default_track(self.tracks(), TrackKind::Video)
     }
 
-    /// The index into [`Self::tracks`] of the default audio track, by the same rule.
+    /// The index into [`Self::tracks`] of the default audio track, as [`default_track`] finds it.
     fn default_audio(&self) -> Option<usize> {
         default_track(self.tracks(), TrackKind::Audio)
     }
@@ -352,13 +364,21 @@ pub trait ContainerWriter: Send {
     fn finish(self: Box<Self>) -> Result<(), MuxError>;
 }
 
-/// The first enabled track of `kind` flagged default, else the first of `kind`.
+/// The first track of `kind` flagged default, else the first of `kind`. Sound alpha2 does not play
+/// ([`AudioCodec::is_source_sound`]) is passed over; a video track counts whatever its codec.
 #[must_use]
 pub fn default_track(tracks: &[TrackInfo], kind: TrackKind) -> Option<usize> {
+    let readable = |track: &TrackInfo| {
+        track.kind == kind
+            && track
+                .audio
+                .as_ref()
+                .is_none_or(|audio| audio.codec.is_source_sound())
+    };
     tracks
         .iter()
-        .position(|track| track.kind == kind && track.enabled && track.default)
-        .or_else(|| tracks.iter().position(|track| track.kind == kind))
+        .position(|track| readable(track) && track.default)
+        .or_else(|| tracks.iter().position(readable))
 }
 
 /// The container formats this layer reads, as a sniff of the first bytes finds them.

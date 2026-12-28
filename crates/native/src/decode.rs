@@ -116,7 +116,7 @@ impl ProbeResult {
 pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeError> {
     let source = source.into();
     let input = open_input(&source)?;
-    probe_context(&input, &source)
+    Ok(probe_context(&input, &source))
 }
 
 /// Software video decoder with exact timestamp conversion and drain semantics.
@@ -425,7 +425,7 @@ impl NativeAudioDecoder {
         }
         let source = source.into();
         let mut input = open_input(&source)?;
-        let probe = probe_context(&input, &source)?;
+        let probe = probe_context(&input, &source);
         let selected = audio_stream_index(&probe, stream)?;
         let stream = probe
             .stream(selected)
@@ -1280,7 +1280,7 @@ impl NativeDecoder {
         }
         let source = source.into();
         let mut input = open_input(&source)?;
-        let probed = probe_context(&input, &source)?;
+        let probed = probe_context(&input, &source);
         let video_index = probed.selected_video.ok_or_else(|| {
             DecodeError::Unsupported("resource has no decodable video stream".into())
         })?;
@@ -1364,7 +1364,7 @@ impl NativeDecoder {
         let unavailable = |error| HardwareOpenError::new(SourceUnavailable, error);
         let source = source.into();
         let mut input = open_input(&source).map_err(unavailable)?;
-        let probed = probe_context(&input, &source).map_err(unavailable)?;
+        let probed = probe_context(&input, &source);
         let video_index = probed.selected_video.ok_or_else(|| {
             HardwareOpenError::new(
                 SourceUnavailable,
@@ -2583,20 +2583,13 @@ fn decoder_allowed(input: &DemuxInput, index: usize) -> bool {
     })
 }
 
-/// The [`ProbeResult`] of an opened input, with `FFmpeg`'s best video and audio streams selected.
+/// The [`ProbeResult`] of an opened input, with the default video and audio streams selected.
 #[allow(clippy::too_many_lines)]
-pub(crate) fn probe_context(
-    input: &DemuxInput,
-    source: &SourceLocation,
-) -> Result<ProbeResult, DecodeError> {
-    let selected_video = input
-        .best_stream(ffi::AVMEDIA_TYPE_VIDEO, |_| true)
-        .map_err(adapter_error)?;
-    let selected_audio = input
-        .best_stream(ffi::AVMEDIA_TYPE_AUDIO, |index| {
-            decoder_allowed(input, index)
-        })
-        .map_err(adapter_error)?;
+pub(crate) fn probe_context(input: &DemuxInput, source: &SourceLocation) -> ProbeResult {
+    let selected_video = input.default_stream(ffi::AVMEDIA_TYPE_VIDEO, |_| true);
+    let selected_audio = input.default_stream(ffi::AVMEDIA_TYPE_AUDIO, |index| {
+        decoder_allowed(input, index)
+    });
     let streams = input
         .streams()
         .iter()
@@ -2667,7 +2660,7 @@ pub(crate) fn probe_context(
         ffi::AVFMT_DURATION_FROM_BITRATE => 0,
         _ => input.duration,
     };
-    Ok(ProbeResult {
+    ProbeResult {
         format: input.iformat().name().to_string_lossy().into_owned(),
         duration: (duration > 0)
             .then(|| MediaTime::from_ticks(av_rescale_q(duration, av_time_base, tick_base()))),
@@ -2684,7 +2677,7 @@ pub(crate) fn probe_context(
         streams,
         selected_video,
         selected_audio,
-    })
+    }
 }
 
 /// The desktop decoder behind the host's audio windows.

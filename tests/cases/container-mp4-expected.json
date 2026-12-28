@@ -1135,6 +1135,234 @@
     }
    ]
   },
+  "audio-default-second.mov": {
+   "tracks": [
+    {
+     "attached_pic": false,
+     "bits_per_sample": 16,
+     "channel_layout": null,
+     "channels": 1,
+     "codec": "pcm_s16le",
+     "codec_tag": "sowt",
+     "default": false,
+     "discarded": 0,
+     "duration": 8000,
+     "first_packets": [
+      [
+       0,
+       0,
+       1024,
+       1,
+       2048,
+       "63e92d04591174aa5d9afb1c879ea4c1fd6e453796d1c3acbbfe8e637a85decf",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       2048,
+       "57c89c1230078ebd6237e7ed5ddfff0a165edc9e0f8fb526372aca7dfa46a55f",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       2048,
+       "889d54c2c71a08cf8e5d550350142bb8e1c484cf2457c0171b1d9d305ef273a8",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       2048,
+       "d8a920f19b5e4b6c52bb6da83922a1e41c669d477f8fdc76db6fbd10f57e23e2",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       2048,
+       "15b97d039d0ff71bf70c77e6341625f030cdcd91b642c74689c48275eab2c098",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       2048,
+       "bc3dbf79ee9f079e94fccc25f8ea6b2fde7d1942351fc6e0e9132a1d5b04fa92",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       2048,
+       "7505f3c981b28381dbfc0e8af26dff6df9f5e72023cdef71cffbab5647eac361",
+       0,
+       0,
+       0
+      ],
+      [
+       7168,
+       7168,
+       832,
+       1,
+       1664,
+       "780e8f3fd83e5dab4bf6f3edfcf8e1f6c99ce8e6973b0b6e5f4439cd8ff9a0a9",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 1,
+     "index": 0,
+     "kind": "audio",
+     "language": null,
+     "packet_count": 8,
+     "packets_sha256": "0437f817aebd5ab42412c3627b2545607b00dd3fa3f8f16dbd7e039b1e6e34e6",
+     "sample_rate": 8000,
+     "speakers": null,
+     "timescale": 8000,
+     "title": null
+    },
+    {
+     "attached_pic": false,
+     "bits_per_sample": 16,
+     "channel_layout": null,
+     "channels": 1,
+     "codec": "pcm_s16le",
+     "codec_tag": "sowt",
+     "default": true,
+     "discarded": 0,
+     "duration": 12000,
+     "first_packets": [
+      [
+       0,
+       0,
+       1024,
+       1,
+       2048,
+       "175239223342005ef180abb63f9ae605e91f00bf241dd06cae2ffc7602f41500",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       2048,
+       "ffe125fff9635846e57353f2b6a5554780baa2fab9157eb536966c1fd6031857",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       2048,
+       "3a172b2fe2fa8b54b6ddbe5ac836b1f467fdcc02985e0921bf6b154fb73715c3",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       2048,
+       "bd90c0096ce27d4147dd5ffddfe1df5e90a96db034aa2eff903524ffc78426a8",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       2048,
+       "f91a44bde1b5ba934047a2f9ecdf92ad0fbf9c79760e0d78385f803b06a76ccb",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       2048,
+       "c6a66657f54b6e102d3e961931483a14b4fcf03853aa70faf239a713f0ab9efb",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       2048,
+       "b71c851b8248d4f6d393b6b7b26dc38465d9413242b60c79df9c03be312859f5",
+       0,
+       0,
+       0
+      ],
+      [
+       7168,
+       7168,
+       1024,
+       1,
+       2048,
+       "02a6fc35d7c66f183b6b3f3ed98e38130beb9897e1143cd9d1bb6700e31299be",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 2,
+     "index": 1,
+     "kind": "audio",
+     "language": null,
+     "packet_count": 12,
+     "packets_sha256": "2d7bf18242ebdd15de4e836a7ed97b5460d021dad9de4228647bc5472b9404bb",
+     "sample_rate": 12000,
+     "speakers": null,
+     "timescale": 12000,
+     "title": null
+    }
+   ]
+  },
   "audio-disallowed-first.mov": {
    "tracks": [
     {
@@ -3317,6 +3545,234 @@
       "BR"
      ],
      "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
+  "audio-two-defaults.mov": {
+   "tracks": [
+    {
+     "attached_pic": false,
+     "bits_per_sample": 16,
+     "channel_layout": null,
+     "channels": 1,
+     "codec": "pcm_s16le",
+     "codec_tag": "sowt",
+     "default": true,
+     "discarded": 0,
+     "duration": 8000,
+     "first_packets": [
+      [
+       0,
+       0,
+       1024,
+       1,
+       2048,
+       "63e92d04591174aa5d9afb1c879ea4c1fd6e453796d1c3acbbfe8e637a85decf",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       2048,
+       "57c89c1230078ebd6237e7ed5ddfff0a165edc9e0f8fb526372aca7dfa46a55f",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       2048,
+       "889d54c2c71a08cf8e5d550350142bb8e1c484cf2457c0171b1d9d305ef273a8",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       2048,
+       "d8a920f19b5e4b6c52bb6da83922a1e41c669d477f8fdc76db6fbd10f57e23e2",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       2048,
+       "15b97d039d0ff71bf70c77e6341625f030cdcd91b642c74689c48275eab2c098",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       2048,
+       "bc3dbf79ee9f079e94fccc25f8ea6b2fde7d1942351fc6e0e9132a1d5b04fa92",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       2048,
+       "7505f3c981b28381dbfc0e8af26dff6df9f5e72023cdef71cffbab5647eac361",
+       0,
+       0,
+       0
+      ],
+      [
+       7168,
+       7168,
+       832,
+       1,
+       1664,
+       "780e8f3fd83e5dab4bf6f3edfcf8e1f6c99ce8e6973b0b6e5f4439cd8ff9a0a9",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 1,
+     "index": 0,
+     "kind": "audio",
+     "language": null,
+     "packet_count": 8,
+     "packets_sha256": "0437f817aebd5ab42412c3627b2545607b00dd3fa3f8f16dbd7e039b1e6e34e6",
+     "sample_rate": 8000,
+     "speakers": null,
+     "timescale": 8000,
+     "title": null
+    },
+    {
+     "attached_pic": false,
+     "bits_per_sample": 16,
+     "channel_layout": null,
+     "channels": 1,
+     "codec": "pcm_s16le",
+     "codec_tag": "sowt",
+     "default": true,
+     "discarded": 0,
+     "duration": 12000,
+     "first_packets": [
+      [
+       0,
+       0,
+       1024,
+       1,
+       2048,
+       "175239223342005ef180abb63f9ae605e91f00bf241dd06cae2ffc7602f41500",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       2048,
+       "ffe125fff9635846e57353f2b6a5554780baa2fab9157eb536966c1fd6031857",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       2048,
+       "3a172b2fe2fa8b54b6ddbe5ac836b1f467fdcc02985e0921bf6b154fb73715c3",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       2048,
+       "bd90c0096ce27d4147dd5ffddfe1df5e90a96db034aa2eff903524ffc78426a8",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       2048,
+       "f91a44bde1b5ba934047a2f9ecdf92ad0fbf9c79760e0d78385f803b06a76ccb",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       2048,
+       "c6a66657f54b6e102d3e961931483a14b4fcf03853aa70faf239a713f0ab9efb",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       2048,
+       "b71c851b8248d4f6d393b6b7b26dc38465d9413242b60c79df9c03be312859f5",
+       0,
+       0,
+       0
+      ],
+      [
+       7168,
+       7168,
+       1024,
+       1,
+       2048,
+       "02a6fc35d7c66f183b6b3f3ed98e38130beb9897e1143cd9d1bb6700e31299be",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 2,
+     "index": 1,
+     "kind": "audio",
+     "language": null,
+     "packet_count": 12,
+     "packets_sha256": "2d7bf18242ebdd15de4e836a7ed97b5460d021dad9de4228647bc5472b9404bb",
+     "sample_rate": 12000,
+     "speakers": null,
+     "timescale": 12000,
      "title": null
     }
    ]

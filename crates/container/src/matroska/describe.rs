@@ -865,6 +865,8 @@ fn audio_track(entry: &Entry) -> AudioParts {
             sample_rate = u32::from_be_bytes([private[20], private[21], private[22], private[23]]);
         }
         AudioCodec::Alac
+    } else if starts("A_MPEG/L2") {
+        AudioCodec::Mp2
     } else if starts("A_MPEG/L3") {
         AudioCodec::Mp3
     } else if starts("A_OPUS") {
@@ -969,7 +971,7 @@ fn audio_track(entry: &Entry) -> AudioParts {
             parser: Parser::Dts,
             rate: sample_rate,
         },
-        AudioCodec::Mp3 => Timing::Parsed {
+        AudioCodec::Mp2 | AudioCodec::Mp3 => Timing::Parsed {
             parser: Parser::Mpeg,
             rate: sample_rate,
         },

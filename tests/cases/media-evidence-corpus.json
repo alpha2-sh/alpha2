@@ -1,5 +1,5 @@
 {
-  "description": "Evidence every host records of the same bytes (alpha2_assets::FrameRateEvidence and rational_rate, the browser editor's fingerprint.js): the size a video is shown at in square pixels (`size`: the container's sample aspect ratio, else the one its H.264 or HEVC parameter sets signal, the longer side stretched and rounded), a video's frame rate measured from its packets' presentation times, and where the media ends on its own timeline (docs/media-facts.md). `lengths` pins only that end, for the other corpus files; null is a file whose end cannot be stored. The native host (crates/host/src/tests.rs) and the browser editor (packages/js/editor/test/fingerprint.test.mjs) both probe each file and must record exactly this.",
+  "description": "Evidence every host records of the same bytes (alpha2_assets::FrameRateEvidence and rational_rate, the browser editor's fingerprint.js): the size a video is shown at in square pixels (`size`: the container's sample aspect ratio, else the one its H.264 or HEVC parameter sets signal, the longer side stretched and rounded), a video's frame rate measured from its packets' presentation times, and where the media ends on its own timeline (docs/media-facts.md). `lengths` pins only that end, for the other corpus files; null is a file whose end cannot be stored. `default_tracks` gives the track read when none is named, counted among the file's video or audio tracks. The native host (crates/host/src/tests.rs) and the browser editor (packages/js/editor/test/fingerprint.test.mjs) both probe each file and must record exactly this.",
   "files": [
     { "file": "recovery-h264.mp4", "size": { "width": 64, "height": 48 }, "frame_rate": { "num": 10, "den": 1 }, "duration_ticks": 240000 },
     { "file": "vfr.mp4", "size": { "width": 64, "height": 48 }, "frame_rate": { "num": 12, "den": 1 }, "duration_ticks": 44000 },
@@ -30,6 +30,7 @@
     { "file": "audio-adts-rate-change.aac", "duration_ticks": 128087 },
     { "file": "audio-adts.aac", "duration_ticks": 51200 },
     { "file": "audio-ambisonic.mov", "duration_ticks": 12000 },
+    { "file": "audio-default-second.mov", "duration_ticks": 120000 },
     { "file": "audio-disallowed-first.mov", "duration_ticks": 240000 },
     { "file": "audio-dts-5.1.mkv", "duration_ticks": 37080 },
     { "file": "audio-eac3-5.0.mp4", "duration_ticks": 59280 },
@@ -65,6 +66,7 @@
     { "file": "audio-seek-opus.mp4", "duration_ticks": 192000 },
     { "file": "audio-seek-opus.webm", "duration_ticks": 191760 },
     { "file": "audio-stereo-pcm.wav", "duration_ticks": 12000 },
+    { "file": "audio-two-defaults.mov", "duration_ticks": 120000 },
     { "file": "audio-two-streams.mov", "duration_ticks": 12000 },
     { "file": "audio-u8-odd.wav", "duration_ticks": 1515 },
     { "file": "audio-undecodable.mp4", "duration_ticks": 24000 },
@@ -159,6 +161,14 @@
     { "file": "vp9-alpha-gop.webm", "duration_ticks": 120000 },
     { "file": "vp9-alpha.webm", "duration_ticks": 48000 },
     { "file": "vp9-color.webm", "duration_ticks": 60000 }
+  ],
+  "default_tracks": [
+    { "file": "audio-two-streams.mov", "video": null, "audio": 0 },
+    { "file": "audio-default-second.mov", "video": null, "audio": 1 },
+    { "file": "audio-two-defaults.mov", "video": null, "audio": 0 },
+    { "file": "audio-disallowed-first.mov", "video": null, "audio": 1 },
+    { "file": "cover-art.m4a", "video": null, "audio": 0 },
+    { "file": "h264-bt709-copy.mp4", "video": 0, "audio": 0 }
   ],
   "rational": [
     [29.97003, { "num": 30000, "den": 1001 }],

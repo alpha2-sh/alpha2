@@ -608,6 +608,52 @@ fn a_fingerprint_records_the_evidence_every_host_records() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+#[test]
+fn every_host_names_the_same_default_track() {
+    use alpha2_container::TrackKind;
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../tests/cases/media-evidence-corpus.json"
+    ))
+    .expect("JSON");
+    for case in cases["default_tracks"].as_array().expect("default tracks") {
+        let name = case["file"].as_str().expect("file");
+        let expected = ["video", "audio"].map(|kind| case[kind].as_u64());
+
+        let desktop = alpha2_native::probe(corpus(name)).expect(name);
+        let pictures = desktop
+            .streams
+            .iter()
+            .filter(|stream| stream.kind == alpha2_media::StreamKind::Video)
+            .position(|stream| Some(stream.index) == desktop.selected_video);
+        let sound = desktop.selected_audio_ordinal();
+        assert_eq!(
+            [pictures.map(|at| at as u64), sound.map(u64::from)],
+            expected,
+            "{name}: desktop"
+        );
+
+        let reader = alpha2_container::open(&corpus(name)).expect(name);
+        let ordinal = |kind: TrackKind, index: usize| {
+            reader.tracks()[..index]
+                .iter()
+                .filter(|track| track.kind == kind)
+                .count() as u64
+        };
+        assert_eq!(
+            [
+                reader
+                    .default_video()
+                    .map(|index| ordinal(TrackKind::Video, index)),
+                reader
+                    .default_audio()
+                    .map(|index| ordinal(TrackKind::Audio, index)),
+            ],
+            expected,
+            "{name}: phone"
+        );
+    }
+}
+
 const AUDIO_SHAPE_EXCEPTIONS: &[(&str, &str)] = &[(
     "audio-he-aac-v2.aac",
     "raw ADTS signals SBR and parametric stereo only inside the frames: FFmpeg decodes them and \

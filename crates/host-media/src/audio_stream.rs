@@ -425,6 +425,9 @@ fn seek_preroll(audio: &AudioTrack, timescale: u32, project_rate: u32) -> MediaT
         // A packet's window overlaps the previous packet's, and blocks reach 8192 samples
         // (Vorbis I specification 4.2.2).
         AudioCodec::Vorbis => Some((8_192, rate)),
+        // A frame's 36 subband steps overlap less than one frame of the 512-sample window
+        // (ISO/IEC 11172-3 2.4.3.2).
+        AudioCodec::Mp2 => Some((1_152, rate)),
         // Layer III `main_data_begin` reaches up to 511 bytes back (ISO/IEC 11172-3), six 96-byte
         // frames at its lowest rate, plus one frame of filterbank overlap: 7 x 1152.
         AudioCodec::Mp3 => Some((8_064, rate)),

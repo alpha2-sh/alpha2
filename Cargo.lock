@@ -442,6 +442,7 @@ dependencies = [
  "alpha2-audio",
  "alpha2-build-support",
  "alpha2-compose",
+ "alpha2-container",
  "alpha2-engine",
  "alpha2-eval",
  "alpha2-extensions",

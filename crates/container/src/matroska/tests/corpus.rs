@@ -320,3 +320,16 @@ fn every_corpus_matroska_file_has_expectations() {
         }
     }
 }
+
+#[test]
+fn a_layer_two_track_is_mp2() {
+    let mut data = std::fs::read(cases_dir().join("container-matroska-mp3.mkv")).expect("read");
+    let codec = data
+        .windows(9)
+        .position(|window| window == b"A_MPEG/L3")
+        .expect("codec ID");
+    data[codec..codec + 9].copy_from_slice(b"A_MPEG/L2");
+    let reader = MatroskaReader::new(std::io::Cursor::new(data)).expect("open");
+    let audio = reader.tracks()[0].audio.as_ref().expect("audio");
+    assert_eq!(audio.codec, AudioCodec::Mp2);
+}

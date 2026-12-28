@@ -251,6 +251,13 @@ done
 "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2" \
   -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" -map 0:a -map 1:a \
   -c:a:0 adpcm_ima_qt -c:a:1 aac -b:a:1 64k -flags:a +bitexact audio-disallowed-first.mov
+# Two default flags, and a flag on the second track only.
+for entry in audio-default-second:0 audio-two-defaults:default; do
+  "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=1" \
+    -f lavfi -i "sine=frequency=880:sample_rate=12000:duration=1" -map 0:a -map 1:a \
+    -disposition:a:0 "${entry#*:}" -disposition:a:1 default \
+    -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact "${entry%%:*}.mov"
+done
 # Codec-declared AAC layouts. Each speaker has its own tone so a decoded plane identifies it.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.3*sin(2*PI*300*t)|0.3*sin(2*PI*500*t)|0.3*sin(2*PI*700*t):c=3.0:s=48000:d=0.5" \
   -c:a aac -b:a 192k -flags:a +bitexact audio-aac-3.0.mp4

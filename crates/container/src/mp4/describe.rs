@@ -108,7 +108,8 @@ fn audio_family(audio: &AudioTrack) -> Family {
         AudioCodec::Pcm(format) => {
             Family::Pcm(u32::from(format.bits / 8).saturating_mul(audio.channels))
         }
-        AudioCodec::Mp3
+        AudioCodec::Mp2
+        | AudioCodec::Mp3
         | AudioCodec::Opus
         | AudioCodec::Flac
         | AudioCodec::Alac
@@ -439,6 +440,7 @@ fn audio_track(entry: &SampleEntry, fields: &AudioFields, timescale: u32) -> Aud
             }
             _ => AudioCodec::Other(format),
         },
+        b".mp2" => AudioCodec::Mp2,
         b".mp3" | b"mp3 " => AudioCodec::Mp3,
         b"Opus" => {
             if let Some(dops) = find(&entry.children, b"dOps") {
