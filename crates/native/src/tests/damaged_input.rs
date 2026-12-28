@@ -318,3 +318,38 @@ fn recovery_checks_cancellation_inside_video_and_audio_loops() {
     audio.set_block_frames(96_000).unwrap();
     assert_eq!(audio.decode_next(&cancel), Err(DecodeError::Cancelled));
 }
+
+/// libdav1d answers `ENOMEM` for these pictures.
+#[test]
+fn a_damaged_av1_picture_is_skipped_when_tolerant() {
+    let bytes = std::fs::read(corpus("av1-padded.mp4")).expect("corpus");
+    for (at, size) in [(3_148, 4_673), (8_983, 529)] {
+        let mut damaged = bytes.clone();
+        damaged[at..at + size].fill(0xff);
+        let path = std::env::temp_dir().join(format!(
+            "alpha2-damaged-av1-{}-{at}.mp4",
+            std::process::id()
+        ));
+        std::fs::write(&path, damaged).expect("damaged file");
+        let decode = |policy| {
+            let mut decoder = NativeDecoder::open(&path).expect("open");
+            decoder.set_decode_policy(policy);
+            let mut frames = 0;
+            loop {
+                match decoder.decode_next(&CancelToken::default()) {
+                    Ok(DecodeEvent::Video(_)) => frames += 1,
+                    Ok(DecodeEvent::EndOfStream) => {
+                        return Ok((frames, decoder.decode_diagnostics().clone()));
+                    }
+                    Err(error) => return Err(error),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        };
+        decode(DecodePolicy::Strict).expect_err("strict refuses damage");
+        let (frames, diagnostics) = decode(DecodePolicy::Tolerant).expect("decodes to the end");
+        assert!((1..15).contains(&frames), "{frames} frames");
+        assert_ne!(diagnostics.corrupt_packets.len(), 0);
+        std::fs::remove_file(&path).ok();
+    }
+}

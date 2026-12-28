@@ -1587,7 +1587,7 @@ impl NativeDecoder {
                     return Ok(None);
                 }
                 Err(error) => {
-                    self.recovery.error(error, "video receive", None)?;
+                    self.decoder_error(error, "video receive", None)?;
                 }
             }
         }
@@ -1868,6 +1868,16 @@ impl NativeDecoder {
         }
     }
 
+    fn decoder_error(
+        &mut self,
+        error: RsmpegError,
+        stage: &'static str,
+        pts: Option<i64>,
+    ) -> Result<(), DecodeError> {
+        self.recovery
+            .video_decoder_error(self.decoder.codec_id, error, stage, pts)
+    }
+
     fn decode_raw_step(&mut self, cancel: &CancelToken) -> Result<Option<RawFrame>, DecodeError> {
         if cancel.is_cancelled() {
             return Err(DecodeError::Cancelled);
@@ -1899,7 +1909,7 @@ impl NativeDecoder {
                         Ok(()) | Err(RsmpegError::DecoderFlushedError) => {}
                         Err(RsmpegError::DecoderFullError) => continue,
                         Err(error) => {
-                            self.recovery.error(error, "flush", None)?;
+                            self.decoder_error(error, "flush", None)?;
                             continue;
                         }
                     }
@@ -1954,7 +1964,7 @@ impl NativeDecoder {
                         Ok(()) => Ok(true),
                         Err(RsmpegError::DecoderFullError) => Ok(false),
                         Err(error) => {
-                            self.recovery.error(error, "video send", Some(packet.pts))?;
+                            self.decoder_error(error, "video send", Some(packet.pts))?;
                             Ok(true)
                         }
                     }
