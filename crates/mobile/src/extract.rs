@@ -454,6 +454,15 @@ pub(crate) struct MediaInputs<'a> {
     pub pcm_audio_fallback: bool,
 }
 
+fn reading(declared_color: Option<alpha2_media::ColorMetadata>) -> StreamOptions {
+    StreamOptions {
+        preference: DecodePreference::SoftwareFirst,
+        in_memory: true,
+        declared_color,
+        ..StreamOptions::default()
+    }
+}
+
 pub(crate) fn open_supplier<'a>(
     session: &Alpha2,
     renderer: &'a CpuRenderer,
@@ -474,12 +483,8 @@ pub(crate) fn open_supplier<'a>(
     let source = inputs.input.source_id.clone();
     let video = match (&source, inputs.descriptor_input, session.video_backends()) {
         (Some(id), InputSpec::Video { .. }, Some(backends)) => {
-            let options = StreamOptions {
-                preference: DecodePreference::Software,
-                declared_color: inputs.project.declared_video_color(id),
-                ..StreamOptions::default()
-            };
-            let stream = VideoStream::open_file(&path(id)?, backends, options)?;
+            let color = inputs.project.declared_video_color(id);
+            let stream = VideoStream::open_file(&path(id)?, backends, reading(color))?;
             let slack = stream.presentation_slack();
             Some(VideoReader::new(stream, id.clone(), slack, cancel.clone()))
         }
@@ -504,7 +509,7 @@ pub(crate) fn open_supplier<'a>(
                 .unwrap_or(inputs.project.settings.sample_rate);
             let stream = AudioStream::open_file(
                 &path(id)?,
-                backends.as_ref(),
+                backends,
                 rate,
                 inputs.input.stream,
                 alpha2_host_media::recovery::DecodePolicy::default(),
@@ -769,6 +774,9 @@ mod tests {
     use std::sync::OnceLock;
     use std::time::Duration;
 
+    use alpha2_host_media::video_stream::{
+        BackendError, BackendKind, VideoBackends, VideoDecodeBackend,
+    };
     use alpha2_render::RenderSize;
 
     use super::*;
@@ -1330,6 +1338,7 @@ mod tests {
                     kind,
                     size: (video.width, video.height),
                     out: std::collections::VecDeque::new(),
+                    ended: false,
                 }))
             }
         }
@@ -1365,6 +1374,7 @@ mod tests {
             kind: BackendKind,
             size: (u32, u32),
             out: std::collections::VecDeque<i64>,
+            ended: bool,
         }
 
         fn plane(value: u8, width: u32, height: u32) -> Plane {
@@ -1389,7 +1399,11 @@ mod tests {
 
             fn receive(&mut self, _wait: bool) -> Result<Poll, BackendError> {
                 let Some(pts) = self.out.pop_front() else {
-                    return Ok(Poll::Pending);
+                    return Ok(if self.ended {
+                        Poll::Drained
+                    } else {
+                        Poll::Pending
+                    });
                 };
                 let (width, height) = self.size;
                 let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
@@ -1416,10 +1430,12 @@ mod tests {
             }
 
             fn finish_input(&mut self) -> Result<(), BackendError> {
+                self.ended = true;
                 Ok(())
             }
 
             fn flush(&mut self) -> Result<(), BackendError> {
+                self.ended = false;
                 self.out.clear();
                 Ok(())
             }
@@ -1512,6 +1528,124 @@ mod tests {
         let reds = extractor.0.lock().expect("lock").clone();
         assert!(!reds.is_empty(), "the source frames reach the extractor");
         reds
+    }
+
+    #[derive(Default)]
+    struct HardwareOnly(std::sync::Mutex<Vec<BackendKind>>);
+
+    impl VideoBackends for HardwareOnly {
+        fn open(
+            &self,
+            track: &alpha2_container::TrackInfo,
+            kind: BackendKind,
+        ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+            self.0.lock().expect("lock").push(kind);
+            match kind {
+                BackendKind::Hardware => VideoBackends::open(&flat_gray::Media, track, kind),
+                BackendKind::Software => Err(BackendError::Unsupported(
+                    "the software decoder refuses this stream's parameter sets".into(),
+                )),
+            }
+        }
+    }
+
+    struct Pictures(std::sync::atomic::AtomicUsize);
+
+    impl crate::FramesListener for Pictures {
+        fn on_frame(&self, _frame: crate::FrameResult) -> Result<(), crate::ListenerFailure> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn on_failed(
+            &self,
+            index: u32,
+            code: String,
+            message: String,
+        ) -> Result<(), crate::ListenerFailure> {
+            panic!("{index}: {code}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_source_only_the_hardware_reads_is_extracted_as_it_is_drawn() {
+        let decoders = Arc::new(HardwareOnly::default());
+        let media = Arc::new(flat_gray::Media);
+        let engine = Alpha2::with_platform(
+            EngineConfig {
+                renderer: RendererMode::Cpu,
+                ..EngineConfig::default()
+            },
+            Arc::new(crate::platform::MediaPlatform {
+                name: "test",
+                media: crate::export::MediaBackends {
+                    video_decoders: decoders.clone(),
+                    audio_decoders: media.clone(),
+                    video_encoders: media.clone(),
+                    audio_encoders: media,
+                },
+                video_codecs: Vec::new,
+                audio_codecs: Vec::new,
+            }),
+        );
+        let project = serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 320, "height": 180, "frame_rate": { "num": 30, "den": 1 },
+                "sample_rate": 48000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+            "timeline": { "tracks": [] }
+        })
+        .to_string();
+        let file = crate::extract_cases::tests_dir().join("corpus/hevc-main10-hlg.mp4");
+        let assets = HashMap::from([("v".to_owned(), file.to_string_lossy().into_owned())]);
+
+        let listener = Arc::new(Pictures(std::sync::atomic::AtomicUsize::new(0)));
+        let drawn = engine
+            .frames(
+                crate::FramesRequest {
+                    project_json: project.clone(),
+                    assets: assets.clone(),
+                    from: crate::FramesFrom::Source {
+                        source_id: "v".into(),
+                    },
+                    size: 64,
+                    entries: vec![crate::FrameEntry {
+                        time_ticks: 4_000,
+                        path: None,
+                    }],
+                    ..crate::FramesRequest::default()
+                },
+                listener.clone(),
+            )
+            .expect("started");
+        pollster::block_on(drawn.outcome()).expect("control: it is drawn");
+        assert_eq!(listener.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            std::mem::take(&mut *decoders.0.lock().expect("lock")),
+            [BackendKind::Hardware]
+        );
+
+        let extractor = Arc::new(FirstRed::default());
+        let handle = engine
+            .extract(
+                ExtractRequest {
+                    project_json: project,
+                    request_json: r#"{"extractor":"com.example.first","version":1,
+                        "input":{"from":"source","source_id":"v","range":{"start":0,"end":48000},
+                          "size":64},
+                        "outputs":{"red":"red"}}"#
+                        .into(),
+                    assets,
+                    ..ExtractRequest::default()
+                },
+                Arc::clone(&extractor) as Arc<dyn Extractor>,
+            )
+            .expect("started");
+        outcome(handle).expect("it is extracted");
+        assert_eq!(
+            *decoders.0.lock().expect("lock"),
+            [BackendKind::Software, BackendKind::Hardware]
+        );
     }
 
     #[test]

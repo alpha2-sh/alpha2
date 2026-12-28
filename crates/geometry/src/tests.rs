@@ -598,7 +598,7 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
         &items,
         space,
         Vec2::new(70.0, 20.0),
-        canvas,
+        Some(canvas),
         &mut crate::DashBudget::default(),
     );
     assert_eq!(moved.len(), alone.ops.len());
@@ -640,7 +640,7 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
         &items,
         space,
         Vec2::new(190.0, 90.0),
-        canvas,
+        Some(canvas),
         &mut crate::DashBudget::default(),
     );
     for op in &past {
@@ -648,6 +648,43 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
             assert!(bounds.x1 <= 200 && bounds.y1 <= 100, "{bounds:?}");
         }
     }
+}
+
+#[test]
+fn whole_ops_placed_on_a_canvas_are_the_scene_built_there() {
+    let faded = EvaluatedItem::Group {
+        items: Arc::from(vec![rectangle(0.2, 0.3, 0.3, 0.3), fill(), stroke(0.05)]),
+        transform: EvaluatedTransform {
+            opacity: 0.5,
+            ..EvaluatedTransform::default()
+        },
+    };
+    let items = [rectangle(0.5, 0.5, 0.5, 0.25), fill(), faded];
+    let space = CanvasSize::new(64, 32);
+    let canvas = CanvasSize::new(200, 100);
+    let build = |origin: Vec2, canvas: Option<CanvasSize>| {
+        crate::build_scene_in(
+            &items,
+            space,
+            origin,
+            canvas,
+            &mut crate::DashBudget::default(),
+        )
+    };
+    for origin in [
+        Vec2::ZERO,
+        Vec2::new(70.0, 20.0),
+        Vec2::new(-20.0, 80.0),
+        Vec2::new(500.0, 0.0),
+    ] {
+        let there = build(origin, Some(canvas));
+        let placed = crate::place_ops(build(origin, None), Affine::IDENTITY, canvas);
+        assert_eq!(placed, there, "at {origin:?}");
+        let moved = crate::place_ops(build(Vec2::ZERO, None), Affine::translate(origin), canvas);
+        assert_eq!(moved, there, "moved to {origin:?}");
+    }
+    let flat = Affine::scale_non_uniform(0.0, 1.0);
+    assert_eq!(crate::place_ops(build(Vec2::ZERO, None), flat, canvas), []);
 }
 
 #[test]
@@ -722,7 +759,7 @@ fn a_far_shape_in_a_box_covers_the_canvas_it_covers() {
                 &zoomed(scale),
                 space,
                 origin,
-                canvas,
+                Some(canvas),
                 &mut crate::DashBudget::default(),
             );
             assert_eq!(covered(&ops), [true; 6], "box at {origin:?}, scale {scale}");
@@ -1020,6 +1057,94 @@ fn a_shared_measure_reads_the_same_bits() {
                 bits(spatial::along_path(&path, closed, fraction)),
                 "{fraction}"
             );
+        }
+    }
+}
+
+fn outline(count: usize) -> EvaluatedPath {
+    #[allow(clippy::cast_precision_loss)]
+    let at = |index: usize| {
+        let angle = (index % count) as f64 / count as f64 * std::f64::consts::TAU;
+        let radius = 0.3 + 0.03 * libm::sin(angle * 23.0) + 0.01 * libm::sin(angle * 101.0);
+        Point::new(
+            0.5 + radius * libm::cos(angle) * 0.6,
+            0.5 + radius * libm::sin(angle),
+        )
+    };
+    let mut path = line_path(&[(0.0, 0.0), (1.0, 1.0)], true);
+    path.subpaths[0].vertices = (0..count)
+        .map(|index| {
+            let tangent = (at(index + 1) - at(index + count - 1)) / 6.0;
+            EvaluatedVertex {
+                point: at(index),
+                in_tangent: -tangent,
+                out_tangent: tangent,
+            }
+        })
+        .collect();
+    path
+}
+
+fn point_searched_from_the_start(subpath: &crate::trim::Subpath, distance: f64) -> Point {
+    let mut run = 0.0;
+    for segment in &subpath.segments {
+        let length = arclen::length(segment);
+        if distance <= run + length && length > 0.0 {
+            return segment.eval(arclen::parameter_at(segment, distance - run, length));
+        }
+        run += length;
+    }
+    subpath.segments.last().expect("a segment").end()
+}
+
+#[test]
+fn resampling_measures_each_segment_once() {
+    for segments in [50, 200, 2000] {
+        for points in [segments, segments * 3 / 4 + 1, 7] {
+            let path = outline(segments);
+            let before = arclen::WHOLE_LENGTHS.with(std::cell::Cell::get);
+            let resampled = resample_path(&path, SQUARE, &[points]);
+            let measured = arclen::WHOLE_LENGTHS.with(std::cell::Cell::get) - before;
+            assert_eq!(resampled.subpaths[0].vertices.len(), points);
+            assert_eq!(measured, segments as u64, "{segments} into {points}");
+        }
+    }
+}
+
+#[test]
+fn resampling_finds_the_points_a_search_from_the_start_finds() {
+    let mut repeated = outline(12);
+    let vertex = repeated.subpaths[0].vertices[4];
+    let corner = EvaluatedVertex {
+        in_tangent: Vec2::ZERO,
+        out_tangent: Vec2::ZERO,
+        ..vertex
+    };
+    repeated.subpaths[0].vertices.splice(4..5, [corner; 3]);
+    let mut open = repeated.clone();
+    open.subpaths[0].closed = false;
+    open.subpaths[0].vertices.extend([corner; 2]);
+    for path in [outline(60), repeated, open] {
+        let pixels = subpaths(&EvaluatedGeometry::Path(path.clone().into()).to_path(SQUARE));
+        let total: f64 = pixels[0].segments.iter().map(arclen::length).sum();
+        for count in [3, 13, 200] {
+            let closed = path.subpaths[0].closed;
+            let spans = if closed { count } else { count - 1 };
+            #[allow(clippy::cast_precision_loss)]
+            let spacing = total / spans as f64;
+            let resampled = resample_path(&path, SQUARE, &[count]);
+            for (step, vertex) in resampled.subpaths[0].vertices.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let expected = point_searched_from_the_start(&pixels[0], spacing * step as f64);
+                assert_eq!(
+                    (vertex.point.x.to_bits(), vertex.point.y.to_bits()),
+                    (
+                        (expected.x / 100.0).to_bits(),
+                        (expected.y / 100.0).to_bits()
+                    ),
+                    "vertex {step} of {count}, closed: {closed}"
+                );
+            }
         }
     }
 }

@@ -10,7 +10,10 @@ use super::describe::{self, Family};
 use super::fragment::{self, FragmentTrack};
 use super::index::{self, Index, KEY};
 use super::movie::{self, Brands};
-use crate::{ContainerReader, DemuxError, FourCc, Packet, Source, TrackId, TrackInfo, TrackKind};
+use crate::{
+    AudioTrack, ContainerReader, DemuxError, FourCc, Packet, Source, TrackId, TrackInfo, TrackKind,
+    VideoTrack,
+};
 
 /// The largest `moov` or `moof` box read into memory.
 const MAX_HEADER_BOX: u64 = 256 << 20;
@@ -22,6 +25,7 @@ pub struct Mp4Reader {
     file_len: u64,
     tracks: Vec<TrackInfo>,
     states: Vec<TrackState>,
+    cut_fragment: bool,
 }
 
 struct TrackState {
@@ -33,6 +37,7 @@ struct TrackState {
     next: usize,
     /// Skip-samples for the next packet delivered.
     pending_skip: u32,
+    trak_without_tables: movie::Trak,
 }
 
 impl std::fmt::Debug for Mp4Reader {
@@ -50,6 +55,7 @@ struct TopBox {
     at: u64,
     header: u64,
     size: u64,
+    cut: bool,
 }
 
 fn read_top_box(
@@ -87,6 +93,7 @@ fn read_top_box(
         at,
         header,
         size: size.min(remaining),
+        cut: size > remaining,
     }))
 }
 
@@ -110,14 +117,19 @@ fn load(source: &mut dyn Source, top: &TopBox) -> Result<RawBox, DemuxError> {
 /// The most top-level `moof` boxes a file may have.
 const MAX_FRAGMENTS: usize = 1 << 21;
 
-/// The `ftyp` brands, `moov`, and where every `moof` is.
-type TopLevel = (Brands, RawBox, Vec<TopBox>);
+struct TopLevel {
+    brands: Brands,
+    moov: RawBox,
+    fragments: Vec<TopBox>,
+    cut_fragment: bool,
+}
 
 /// The top-level boxes the reader keeps.
 fn scan(source: &mut dyn Source, file_len: u64) -> Result<TopLevel, DemuxError> {
     let mut brands = Brands::default();
     let mut moov = None;
-    let mut moofs = Vec::new();
+    let mut fragments = Vec::new();
+    let mut cut_fragment = false;
     let mut at = 0;
     while let Some(top) = read_top_box(source, at, file_len)? {
         match &top.kind.0 {
@@ -127,16 +139,56 @@ fn scan(source: &mut dyn Source, file_len: u64) -> Result<TopLevel, DemuxError> 
         }
         at = top.at + top.size;
         if &top.kind.0 == b"moof" {
-            if moofs.len() == MAX_FRAGMENTS {
+            if top.cut {
+                cut_fragment = true;
+                break;
+            }
+            if fragments.len() == MAX_FRAGMENTS {
                 return Err(DemuxError::Invalid(
                     "the file has more fragments than this layer reads".into(),
                 ));
             }
-            moofs.push(top);
+            fragments.push(top);
         }
     }
     let moov = moov.ok_or_else(|| DemuxError::Invalid("the file has no moov box".into()))?;
-    Ok((brands, moov, moofs))
+    Ok(TopLevel {
+        brands,
+        moov,
+        fragments,
+        cut_fragment,
+    })
+}
+
+fn read_fragments(
+    source: &mut dyn Source,
+    fragments: &[TopBox],
+    movie: &movie::Movie,
+    states: &mut [TrackState],
+    context: &mut index::Context,
+) -> Result<(), DemuxError> {
+    for top in fragments {
+        let fragment_box = load(source, top)?;
+        let mut views = states
+            .iter_mut()
+            .zip(&movie.tracks)
+            .map(|(state, trak)| FragmentTrack {
+                track_id: trak.track_id,
+                pseudo_entry: trak.pseudo_entry,
+                sample_entries: trak.entries.len(),
+                index: &mut state.index,
+            })
+            .collect::<Vec<_>>();
+        fragment::read_moof(
+            &fragment_box,
+            top.at,
+            &movie.trex,
+            &mut views,
+            context.file_len,
+            &mut context.entries_left,
+        )?;
+    }
+    Ok(())
 }
 
 impl Mp4Reader {
@@ -155,7 +207,12 @@ impl Mp4Reader {
     pub fn new<R: Read + Seek + Send + 'static>(source: R) -> Result<Self, DemuxError> {
         let mut source: Box<dyn Source> = Box::new(source);
         let file_len = source.seek(SeekFrom::End(0))?;
-        let (brands, moov, fragments) = scan(source.as_mut(), file_len)?;
+        let TopLevel {
+            brands,
+            moov,
+            fragments,
+            cut_fragment,
+        } = scan(source.as_mut(), file_len)?;
         if movie::has_compressed_header(&moov) {
             return Err(DemuxError::Unsupported(
                 "compressed QuickTime headers are not read".into(),
@@ -175,7 +232,7 @@ impl Mp4Reader {
             if trak.timescale == 0 {
                 trak.timescale = movie.timescale.max(1);
             }
-            let described = describe::describe(&trak)?;
+            let described = describe::describe(&trak, 0)?;
             let layout = index::Layout {
                 kind: described.kind,
                 family: described.family,
@@ -203,6 +260,11 @@ impl Mp4Reader {
                 timescale: trak.timescale,
                 next: 0,
                 pending_skip: 0,
+                trak_without_tables: movie::Trak {
+                    tables: movie::Tables::default(),
+                    other: Vec::new(),
+                    ..trak
+                },
             });
         }
         if let Some((track, priming)) = movie.smpb
@@ -210,26 +272,13 @@ impl Mp4Reader {
         {
             state.index.start_pad = i64::from(priming);
         }
-        for top in &fragments {
-            let fragment_box = load(source.as_mut(), top)?;
-            let mut views = states
-                .iter_mut()
-                .zip(&movie.tracks)
-                .map(|(state, trak)| FragmentTrack {
-                    track_id: trak.track_id,
-                    pseudo_entry: trak.pseudo_entry,
-                    index: &mut state.index,
-                })
-                .collect::<Vec<_>>();
-            fragment::read_moof(
-                &fragment_box,
-                top.at,
-                &movie.trex,
-                &mut views,
-                file_len,
-                &mut context.entries_left,
-            )?;
-        }
+        read_fragments(
+            source.as_mut(),
+            &fragments,
+            &movie,
+            &mut states,
+            &mut context,
+        )?;
         for (track, state) in tracks.iter_mut().zip(&mut states) {
             if state.family == Family::Aac {
                 state.index.skip_samples = state.index.start_pad;
@@ -243,6 +292,7 @@ impl Mp4Reader {
             }
             if let Some(video) = &mut track.video {
                 video.frame_rate = frame_rate(&state.index, state.timescale);
+                video.largest_packet = state.index.entries.iter().map(|entry| entry.size).max();
             }
         }
         Ok(Self {
@@ -250,7 +300,14 @@ impl Mp4Reader {
             file_len,
             tracks,
             states,
+            cut_fragment,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn edit_end(&self, track: TrackId) -> Option<i64> {
+        let position = self.tracks.iter().position(|info| info.id == track)?;
+        self.states[position].index.edit_end
     }
 
     fn state(&mut self, track: TrackId) -> Result<usize, DemuxError> {
@@ -280,6 +337,9 @@ fn frame_rate(index: &Index, timescale: u32) -> Option<FrameRate> {
         .flatten()
 }
 
+/// Bytes of an E-AC-3 syncframe up to its `numblkscod`.
+const EAC3_HEADER: u64 = 5;
+
 /// The frame length of an E-AC-3 syncframe, from its `numblkscod`.
 fn eac3_samples(data: &[u8]) -> Option<i64> {
     if data.get(..2)? != [0x0b, 0x77] {
@@ -295,8 +355,9 @@ fn eac3_samples(data: &[u8]) -> Option<i64> {
 }
 
 impl TrackState {
-    /// The packet times of entry `at`, as `FFmpeg` hands them out.
-    fn times(&self, at: usize, data: &[u8]) -> (i64, i64, i64) {
+    /// The packet times of entry `at`, as `FFmpeg` hands them out. `head` opens its packet, which
+    /// has `len` bytes.
+    fn times(&self, at: usize, head: &[u8], len: u64) -> (i64, i64, i64) {
         let index = &self.index;
         let entry = index.entries[at];
         let dts = entry.dts;
@@ -324,7 +385,7 @@ impl TrackState {
         match self.family {
             Family::Ac3 => duration = 1536,
             Family::Eac3 => {
-                if let Some(samples) = eac3_samples(data) {
+                if let Some(samples) = eac3_samples(head) {
                     duration = index::rescale(
                         samples,
                         i64::from(self.timescale),
@@ -337,7 +398,7 @@ impl TrackState {
         if duration <= 0 {
             duration = match self.family {
                 Family::Pcm(frame) if frame > 0 => {
-                    i64::try_from(data.len()).unwrap_or(0) / i64::from(frame)
+                    i64::try_from(len).unwrap_or(0) / i64::from(frame)
                 }
                 _ => duration.max(0),
             };
@@ -352,6 +413,16 @@ impl TrackState {
                 Family::IntraOnly | Family::Pcm(_) | Family::Ac3 | Family::Eac3
             )
             || self.kind == TrackKind::Other
+    }
+
+    /// The entries [`Mp4Reader::next_packet`] hands out: those before the first the file does not
+    /// hold whole.
+    fn stored(&self, file_len: u64) -> &[index::Entry] {
+        let entries = &self.index.entries;
+        let missing = entries
+            .iter()
+            .position(|entry| u64::from(entry.size) > file_len.saturating_sub(entry.pos));
+        &entries[..missing.unwrap_or(entries.len())]
     }
 
     /// Skip-samples after seeking to entry `at`: what is left of the priming.
@@ -374,6 +445,38 @@ impl ContainerReader for Mp4Reader {
         &self.tracks
     }
 
+    fn description(&self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+        let (info, state) = self
+            .tracks
+            .iter()
+            .zip(&self.states)
+            .find(|(info, _)| info.id == track)
+            .ok_or(DemuxError::NoSuchTrack(track.0))?;
+        if index == 0 {
+            return Ok(info.clone());
+        }
+        let entry = index as usize;
+        let described = describe::describe(&state.trak_without_tables, entry)?;
+        if entry >= state.trak_without_tables.entries.len() || described.kind != info.kind {
+            return Err(DemuxError::Invalid(format!(
+                "sample description {index} of track {} is not one alpha2 reads",
+                track.0
+            )));
+        }
+        Ok(TrackInfo {
+            video: described.video.map(|video| VideoTrack {
+                frame_rate: info.video.as_ref().and_then(|video| video.frame_rate),
+                largest_packet: info.video.as_ref().and_then(|video| video.largest_packet),
+                ..video
+            }),
+            audio: described.audio.map(|audio| AudioTrack {
+                priming: info.audio.as_ref().map_or(0, |audio| audio.priming),
+                ..audio
+            }),
+            ..info.clone()
+        })
+    }
+
     fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
         let position = self.state(track)?;
         let state = &mut self.states[position];
@@ -385,16 +488,16 @@ impl ContainerReader for Mp4Reader {
             .rev()
             .find(|at| {
                 state.index.entries[*at].flags & index::DISCARD == 0
-                    && state.times(*at, &[]).0 <= pts
+                    && state.times(*at, &[], 0).0 <= pts
             })
             .unwrap_or(0);
         let chosen = (0..=shown)
             .rev()
-            .find(|at| state.keyframe(*at) && state.times(*at, &[]).0 <= pts)
+            .find(|at| state.keyframe(*at) && state.times(*at, &[], 0).0 <= pts)
             .unwrap_or(0);
         state.next = chosen;
         state.pending_skip = state.skip_after_seek(chosen);
-        Ok(Some(state.times(chosen, &[]).0))
+        Ok(Some(state.times(chosen, &[], 0).0))
     }
 
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
@@ -402,19 +505,30 @@ impl ContainerReader for Mp4Reader {
         let state = &self.states[position];
         let at = state.next;
         let Some(entry) = state.index.entries.get(at).copied() else {
-            return Ok(None);
+            if !self.cut_fragment {
+                return Ok(None);
+            }
+            return Err(DemuxError::Truncated {
+                track: track.0,
+                at: at.checked_sub(1).map(|last| {
+                    let len = u64::from(state.index.entries[last].size);
+                    let (pts, _, duration) = state.times(last, &[], len);
+                    pts.saturating_add(duration)
+                }),
+            });
         };
-        let size = u64::from(entry.size);
-        let available = self.file_len.saturating_sub(entry.pos).min(size);
-        if available == 0 && size > 0 {
-            self.states[position].next = state.index.entries.len();
-            return Ok(None);
+        let len = u64::from(entry.size);
+        if len > self.file_len.saturating_sub(entry.pos) {
+            return Err(DemuxError::Truncated {
+                track: track.0,
+                at: Some(state.times(at, &[], len).0),
+            });
         }
-        let mut data = vec![0; usize::try_from(available).unwrap_or(0)];
+        let mut data = vec![0; usize::try_from(entry.size).unwrap_or(0)];
         self.source.seek(SeekFrom::Start(entry.pos))?;
         self.source.read_exact(&mut data)?;
         let state = &mut self.states[position];
-        let (pts, dts, duration) = state.times(at, &data);
+        let (pts, dts, duration) = state.times(at, &data, len);
         let keyframe = state.keyframe(at);
         let hidden = entry.flags & index::DISCARD != 0;
         state.next = at + 1;
@@ -428,6 +542,43 @@ impl ContainerReader for Mp4Reader {
             data: Bytes::from(data),
             discard: (skip, 0),
             hidden,
+            description: entry.description,
         }))
+    }
+
+    fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
+        let position = self.state(track)?;
+        let state = &self.states[position];
+        let shown = state
+            .stored(self.file_len)
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.flags & index::DISCARD == 0);
+        let latest = if state.family == Family::Eac3 {
+            // Only the frame header tells how many samples an E-AC-3 packet holds.
+            let Some((at, entry)) = shown.max_by_key(|(at, _)| state.times(*at, &[], 0).0) else {
+                return Ok(None);
+            };
+            let len = u64::from(entry.size);
+            let mut head = Vec::new();
+            self.source.seek(SeekFrom::Start(entry.pos))?;
+            (&mut self.source)
+                .take(len.min(EAC3_HEADER))
+                .read_to_end(&mut head)?;
+            let (pts, _, duration) = state.times(at, &head, len);
+            Some(pts.saturating_add(duration))
+        } else {
+            shown
+                .map(|(at, entry)| {
+                    let len = self.file_len.saturating_sub(entry.pos);
+                    let (pts, _, duration) = state.times(at, &[], len.min(u64::from(entry.size)));
+                    pts.saturating_add(duration)
+                })
+                .max()
+        };
+        Ok(match state.index.edit_end {
+            Some(limit) => latest.map(|end| end.min(limit)),
+            None => latest,
+        })
     }
 }

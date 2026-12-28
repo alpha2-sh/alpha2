@@ -43,6 +43,11 @@ const softwareRefused = (softwareListed) => `
 }
 `;
 
+const shownFrom = `
+/** @param {{ slack: number, frames: [number, string][] }} stream */
+const shownFrom = ({ slack, frames }) => frames.map(([time, hash]) => [Math.max(0, time - slack), hash]);
+`;
+
 // The digest fixture: one scalars sample per frame, the bytes' FNV-1a hash in two halves.
 export function extractDigest(decoderWrapper = "", wrapperRan = "true") {
   return `${prelude}${decoderWrapper}
@@ -65,6 +70,7 @@ const digest = {
   },
 };
 const pinned = await (await fetch("/tests/golden/extract-recipe.json")).json();
+${shownFrom}
 const expectedProgress = (times, end) => {
   const report = (stage, completed, covered) =>
     ({ phase: "extract", stage, pass: 0, completed, total: null, covered, span: end });
@@ -108,8 +114,8 @@ for (const name of Object.keys(pinned)) {
     (Math.round(set.values[index * 2] * 65536) * 65536 + Math.round(set.values[index * 2 + 1] * 65536))
       .toString(16).padStart(8, "0"),
   ]);
-  ok &&= JSON.stringify(found[name]) === JSON.stringify(pinned[name]);
-  const expected = expectedProgress(pinned[name].map(([time]) => time), 40000).map(sorted);
+  ok &&= JSON.stringify(found[name]) === JSON.stringify(shownFrom(pinned[name]));
+  const expected = expectedProgress(pinned[name].frames.map(([time]) => time), 40000).map(sorted);
   const differs = expected.findIndex((report, index) => report !== sorted(heard[index]));
   if (differs >= 0 || heard.length !== expected.length) {
     ok = false;
@@ -264,6 +270,7 @@ try {
 }
 const plugin = await loadPlugin(wasm, manifestUrl, sha256);
 const pinned = await (await fetch("/tests/golden/extract-recipe.json")).json();
+${shownFrom}
 const name = "h264-bt709-copy.mp4";
 const { dataSets } = await runExtractor({
   binding: wasm, project, media: { v: await media(name) },
@@ -280,7 +287,7 @@ const found = set.times.map((time, index) => [
     .toString(16).padStart(8, "0"),
 ]);
 report({
-  ok: refused === "PLUGIN_HASH_MISMATCH" && JSON.stringify(found) === JSON.stringify(pinned[name])
+  ok: refused === "PLUGIN_HASH_MISMATCH" && JSON.stringify(found) === JSON.stringify(shownFrom(pinned[name]))
     && set.made_by.plugin?.artifact_sha256 === plugin.artifactSha256
     && set.made_by.plugin?.manifest_sha256 === plugin.manifestSha256,
   refused, found, madeBy: set.made_by,

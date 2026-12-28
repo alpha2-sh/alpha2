@@ -1,5 +1,15 @@
 use super::*;
 
+mod built_fonts;
+pub(crate) mod compose;
+mod coverage;
+mod large_outline;
+mod nested_subroutines;
+mod outline_bands;
+mod painted_layers;
+mod repeated_points;
+mod variable_gradient;
+
 /// An f32 is read through an f64, as `Math.fround` reads a JSON number: at an exact f32 midpoint
 /// the f64 rounds to the midpoint and the f32 then to even.
 #[test]
@@ -36,6 +46,7 @@ fn a_font_whose_glyphs_expand_past_a_budget_is_refused_at_registration() {
     for (name, reason) in [
         ("Alpha2HostileComposite.ttf", "composite glyph"),
         ("Alpha2HostilePaint.ttf", "painting"),
+        ("Alpha2HostileCharstring.otf", "65536 steps"),
         ("Alpha2HostileCollection.ttc", "256 faces"),
     ] {
         let bytes = hostile(name);
@@ -79,7 +90,20 @@ fn an_outline_past_the_segment_budget_stops_recording() {
     }
     sink.close();
     assert!(sink.overflow);
-    assert_eq!(sink.outline.segments.len(), MAX_GLYPH_SEGMENTS);
+    assert_eq!(
+        sink.outline.segments.len() + sink.outline.contours.len(),
+        MAX_GLYPH_SEGMENTS
+    );
+}
+
+#[test]
+fn contours_without_segments_stop_recording() {
+    let mut sink = OutlineSink::default();
+    for _ in 0..MAX_GLYPH_SEGMENTS + 10 {
+        sink.move_to(0.0, 0.0);
+    }
+    assert!(sink.overflow);
+    assert_eq!(sink.outline.contours.len(), MAX_GLYPH_SEGMENTS);
 }
 
 #[cfg(target_os = "linux")]
@@ -113,6 +137,10 @@ fn every_fixture_font_passes_the_registration_checks() {
         "Alpha2FixtureColor.ttf",
         "Alpha2FixtureVariable.ttf",
         "Alpha2FixturePair.ttc",
+        "Alpha2FixtureStyles.ttf",
+        "Alpha2FixtureStylesBold.ttf",
+        "Alpha2FixtureStylesItalic.ttf",
+        "Alpha2HostileStrike.ttf",
     ] {
         let bytes = hostile(name);
         for face in 0..face_count(&bytes) {
@@ -1027,102 +1055,6 @@ fn with_table(bytes: &[u8], tag: [u8; 4], table: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Reference tap-by-tap dilation that [`dilate`] must match byte for byte.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-fn dilate_tap_by_tap(coverage: &[u8], width: u32, height: u32, radius: f32) -> Vec<u8> {
-    let extent = i64::from(disc_extent(radius));
-    let mut kernel = Vec::new();
-    for dy in -extent..=extent {
-        for dx in -extent..=extent {
-            let distance = ((dx * dx + dy * dy) as f32).sqrt();
-            let weight = (radius + 0.5 - distance).clamp(0.0, 1.0);
-            if weight > 0.0 {
-                kernel.push((dx, dy, (weight * 255.0).round() as u32));
-            }
-        }
-    }
-    let (width, height) = (i64::from(width), i64::from(height));
-    let mut band = vec![0_u8; coverage.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let mut highest = 0_u32;
-            for &(dx, dy, weight) in &kernel {
-                let (sx, sy) = (x + dx, y + dy);
-                if sx < 0 || sy < 0 || sx >= width || sy >= height {
-                    continue;
-                }
-                let value = u32::from(coverage[(sy * width + sx) as usize]) * weight / 255;
-                highest = highest.max(value);
-            }
-            band[(y * width + x) as usize] = highest as u8;
-        }
-    }
-    band
-}
-
-#[test]
-fn the_outline_band_is_the_disc_dilation_byte_for_byte() {
-    let mut seed = 0x2545_f491_u32;
-    let mut next = move || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed
-    };
-    for (width, height) in [(1, 1), (7, 3), (40, 23), (71, 45)] {
-        for density in [0, 3, 40] {
-            let coverage = (0..width * height)
-                .map(|_| {
-                    if next() % 100 < density {
-                        u8::try_from(next() % 256).expect("byte")
-                    } else {
-                        0
-                    }
-                })
-                .collect::<Vec<_>>();
-            for radius in [
-                0.01, 0.3, 0.5, 0.75, 1.0, 1.49, 2.5, 3.7, 6.0, 11.2, 30.5, 64.0,
-            ] {
-                assert_eq!(
-                    dilate(&coverage, width, height, radius),
-                    dilate_tap_by_tap(&coverage, width, height, radius),
-                    "{width}x{height}, {density}% ink, radius {radius}"
-                );
-            }
-        }
-    }
-    let mut rasterizer = fixture();
-    let request = TextRasterRequest {
-        font_size: 24.0,
-        max_width: 0.0,
-        ..caption("Alpha2 wraps\ntext Ag", None, 1)
-    };
-    let text = rasterizer.rasterize(&request).expect("text");
-    let (width, height) = (
-        text.descriptor.texture.width,
-        text.descriptor.texture.height,
-    );
-    let coverage = text
-        .pixels
-        .rgba8
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|pixel| pixel[3])
-        .collect::<Vec<_>>();
-    for radius in [1.9, 4.3, 13.5] {
-        assert_eq!(
-            dilate(&coverage, width, height, radius),
-            dilate_tap_by_tap(&coverage, width, height, radius),
-            "caption, radius {radius}"
-        );
-    }
-}
-
 #[test]
 fn an_outline_costs_what_its_ink_does_not_what_its_texture_does() {
     // A wide texture with little ink: work must scale with the ink, not the texture.
@@ -1717,18 +1649,21 @@ fn replace_follows_the_shared_emoji_corpus() {
     }
 }
 
+type Change = fn(&mut TextRasterRequest);
+
+fn outline(width: f32) -> TextStroke {
+    TextStroke {
+        color: [0; 4],
+        width,
+    }
+}
+
+fn background(padding: f32) -> TextBackground {
+    TextBackground::padded([0; 4], padding)
+}
+
 #[test]
 fn requests_outside_the_limits_are_refused() {
-    type Change = fn(&mut TextRasterRequest);
-    fn outline(width: f32) -> TextStroke {
-        TextStroke {
-            color: [0; 4],
-            width,
-        }
-    }
-    fn background(padding: f32) -> TextBackground {
-        TextBackground::padded([0; 4], padding)
-    }
     let mut rasterizer = fixture();
     let mut outcome = |change: Change| {
         let mut request = request("a", 40.0);
@@ -1736,10 +1671,9 @@ fn requests_outside_the_limits_are_refused() {
         rasterizer.clear();
         rasterizer.rasterize(&request).map(|_| ())
     };
-    let refused: [(&str, Change); 24] = [
+    let refused: [(&str, Change); 20] = [
         ("font size NaN", |r| r.font_size = f32::NAN),
         ("font size 0", |r| r.font_size = 0.0),
-        ("font size 2049", |r| r.font_size = 2_049.0),
         ("64 KiB + 1 of text", |r| r.text = "a".repeat(64 * 1024 + 1)),
         ("line height 0", |r| r.line_height = 0.0),
         ("line height 10.1", |r| r.line_height = 10.1),
@@ -1748,10 +1682,6 @@ fn requests_outside_the_limits_are_refused() {
         ("max width 16385", |r| r.max_width = 16_385.0),
         ("stroke 0", |r| r.strokes = vec![outline(0.0)]),
         ("stroke NaN", |r| r.strokes = vec![outline(f32::NAN)]),
-        ("stroke 65", |r| r.strokes = vec![outline(65.0)]),
-        ("strokes 40 + 25", |r| {
-            r.strokes = vec![outline(40.0), outline(25.0)];
-        }),
         ("nine strokes", |r| r.strokes = vec![outline(1.0); 9]),
         ("a gradient with one stop", |r| {
             r.fill = TextFill::Gradient(linear_gradient(vec![stop(0.0, [1.0; 4])]));
@@ -1773,7 +1703,6 @@ fn requests_outside_the_limits_are_refused() {
         }),
         ("padding -1", |r| r.background = Some(background(-1.0))),
         ("padding NaN", |r| r.background = Some(background(f32::NAN))),
-        ("padding 257", |r| r.background = Some(background(257.0))),
         ("headroom 0.5", |r| r.advance_headroom = 0.5),
         ("headroom 10.5", |r| r.advance_headroom = 10.5),
         ("headroom NaN", |r| r.advance_headroom = f32::NAN),
@@ -1787,35 +1716,65 @@ fn requests_outside_the_limits_are_refused() {
         );
     }
     let accepted: [(&str, Change); 8] = [
-        ("font size 2048", |r| r.font_size = 2_048.0),
+        ("font size 5000", |r| r.font_size = 5_000.0),
         ("64 KiB of text", |r| {
             (r.text, r.font_size, r.max_width) = ("a".repeat(64 * 1024), 1.0, 16_000.0);
         }),
         ("line height 10", |r| r.line_height = 10.0),
-        ("stroke 64", |r| r.strokes = vec![outline(64.0)]),
-        ("four strokes of 16", |r| r.strokes = vec![outline(16.0); 4]),
+        ("stroke 1000", |r| r.strokes = vec![outline(1_000.0)]),
+        ("four strokes of 100", |r| {
+            r.strokes = vec![outline(100.0); 4];
+        }),
         ("a two-stop gradient", |r| {
             r.fill = TextFill::Gradient(linear_gradient(vec![
                 stop(0.0, [1.0; 4]),
                 stop(1.0, [0.0; 4]),
             ]));
         }),
-        ("padding 256", |r| r.background = Some(background(256.0))),
+        ("padding 1000", |r| r.background = Some(background(1_000.0))),
         ("headroom 10", |r| r.advance_headroom = 10.0),
     ];
     for (what, change) in accepted {
         assert_eq!(outcome(change), Ok(()), "{what}");
     }
-    let oversized: [(&str, Change); 2] = [
+}
+
+#[test]
+fn a_text_past_the_widest_raster_is_too_large() {
+    let mut rasterizer = fixture();
+    let oversized: [(&str, Change); 9] = [
         ("ten lines at 2048 px", |r| {
             (r.text, r.font_size) = ("a\n".repeat(10), 2_048.0);
         }),
         ("a line 20,000 px wide", |r| {
             (r.text, r.font_size) = ("W".repeat(200), 100.0);
         }),
+        ("font size 17,000", |r| r.font_size = 17_000.0),
+        ("the largest font size", |r| r.font_size = f32::MAX),
+        ("stroke 9000", |r| r.strokes = vec![outline(9_000.0)]),
+        ("the widest strokes", |r| {
+            r.strokes = vec![outline(f32::MAX); 2];
+        }),
+        ("padding 9000", |r| r.background = Some(background(9_000.0))),
+        ("the largest padding", |r| {
+            r.background = Some(background(f32::MAX));
+        }),
+        ("a box moved 9000 px", |r| {
+            r.background = Some(TextBackground {
+                offset: [0.0, -9_000.0],
+                ..background(4.0)
+            });
+        }),
     ];
     for (what, change) in oversized {
-        assert_eq!(outcome(change), Err(TextRasterError::TooLarge), "{what}");
+        let mut request = request("a", 40.0);
+        change(&mut request);
+        assert_eq!(
+            rasterizer.rasterize(&request).err(),
+            Some(TextRasterError::TooLarge),
+            "{what}"
+        );
+        assert!(rasterizer.shape(&request).is_ok(), "{what}");
     }
 }
 
@@ -2031,6 +1990,7 @@ fn the_background_is_every_line_box_byte_for_byte() {
                 (&[], &[], &[]),
                 &[],
                 &[],
+                Vec::new(),
                 &RequestLook::of(&request, [90.0, advance * 5.0]),
             )
             .0,
@@ -4366,48 +4326,35 @@ fn strokes(count: usize, width: f32) -> Vec<TextStroke> {
 }
 
 #[test]
-fn strokes_past_the_dilation_budget_are_refused_and_fewer_draw() {
+fn a_stroked_text_past_the_work_budget_is_refused_and_a_smaller_one_draws() {
     let mut rasterizer = fixture();
-    let heavy = TextRasterRequest {
+    let stroked = |size, content_version| TextRasterRequest {
+        content_version,
         strokes: strokes(8, 8.0),
-        ..request("HelloHelloHello", 300.0)
+        ..request("HelloHelloHello", size)
     };
-    assert_eq!(rasterizer.rasterize(&heavy), Err(TextRasterError::TooLarge));
-    let light = TextRasterRequest {
-        content_version: 2,
-        strokes: strokes(1, 2.0),
-        ..heavy.clone()
-    };
-    assert!(rasterizer.rasterize(&light).is_ok());
+    assert_eq!(
+        rasterizer.rasterize(&stroked(1_400.0, 1)),
+        Err(TextRasterError::TooLarge)
+    );
+    assert!(rasterizer.rasterize(&stroked(200.0, 2)).is_ok());
 }
 
 #[test]
-fn animated_tiles_past_the_dilation_budget_are_refused_and_smaller_ones_draw() {
+fn animated_stroked_tiles_past_the_work_budget_are_refused_and_smaller_ones_draw() {
     let mut rasterizer = fixture();
     let word = TextRasterRequest {
         content_version: 3,
         strokes: strokes(8, 8.0),
-        ..request("Hello", 300.0)
+        ..request("Hamburg", 300.0)
     };
-    let mut states = identity_states(&rasterizer, &word);
-    for state in &mut states {
-        state.scale = [4.0, 4.0];
-    }
-    assert_eq!(
-        rasterizer.rasterize_animated(&word, &states),
-        Err(TextRasterError::TooLarge)
-    );
-    let small = TextRasterRequest {
-        content_version: 4,
-        ..request("Hello", 30.0)
+    let mut scaled = |scale: f32| {
+        let mut states = identity_states(&rasterizer, &word);
+        for state in &mut states {
+            state.scale = [scale; 2];
+        }
+        rasterizer.rasterize_animated(&word, &states).map(drop)
     };
-    let mut states = identity_states(&rasterizer, &small);
-    for state in &mut states {
-        state.scale = [2.0, 2.0];
-    }
-    let small = TextRasterRequest {
-        strokes: strokes(8, 8.0),
-        ..small
-    };
-    assert!(rasterizer.rasterize_animated(&small, &states).is_ok());
+    assert_eq!(scaled(9.0), Err(TextRasterError::TooLarge));
+    assert_eq!(scaled(1.5), Ok(()));
 }

@@ -1079,6 +1079,9 @@ fn an_export_reports_the_damage_its_decoders_skipped() {
         strict.message
     );
     let failure = strict.failure.as_ref().expect("a failure report");
+    assert_eq!(strict.code, "MEDIA_DAMAGED");
+    assert_eq!(failure["code"], "INVALID_INPUT", "{failure}");
+    assert_eq!(failure["hostCode"], "MEDIA_DAMAGED", "{failure}");
     let reported = &failure["diagnostics"]["decodeDiagnostics"];
     assert_eq!(reported[0]["source"], "picture", "{failure}");
     assert!(

@@ -63,21 +63,24 @@ fn _panic(py: Python<'_>, message: &str) -> PyResult<()> {
     guarded(py, || panic!("{message}"))
 }
 
-/// Why a project document is invalid, one `path: message` line per error diagnostic; empty when
-/// the engine accepts it.
+/// Why a project document is invalid, one `path: message` line per error diagnostic, and where a
+/// whole-project export ends in ticks, caption cues included: `None` for an empty timeline or an
+/// invalid project.
 #[pyfunction]
-fn validate_project_json(py: Python<'_>, json: &str) -> PyResult<Vec<String>> {
+fn check_project_json(py: Python<'_>, json: &str) -> PyResult<(Vec<String>, Option<i64>)> {
     guarded(py, || {
-        if Project::from_json(json).is_ok() {
-            return Ok(Vec::new());
+        if let Ok(project) = Project::from_json(json) {
+            let end = project.extent().map(|extent| extent.end().ticks());
+            return Ok((Vec::new(), end));
         }
         let report = diagnose_project(json, &DiagnoseOptions::default());
-        Ok(report
+        let problems = report
             .diagnostics
             .iter()
             .filter(|diagnostic| diagnostic.severity == Severity::Error)
             .map(|diagnostic| format!("{}: {}", diagnostic.path, diagnostic.message))
-            .collect())
+            .collect();
+        Ok((problems, None))
     })
 }
 
@@ -113,17 +116,6 @@ fn diagnose_plugin_manifest_json(py: Python<'_>, json: &str, options: &str) -> P
     guarded(py, || {
         let options = parse_diagnose_options(options)?;
         report_json(&alpha2_engine::extract::diagnose_manifest(json, &options))
-    })
-}
-
-/// End of a whole-project export in ticks, caption cues included, or `None` for an empty timeline.
-/// Raises `ValueError` for an invalid project.
-#[pyfunction]
-fn project_end_ticks(py: Python<'_>, json: &str) -> PyResult<Option<i64>> {
-    guarded(py, || {
-        Project::from_json(json)
-            .map(|project| project.extent().map(|extent| extent.end().ticks()))
-            .map_err(|error| PyValueError::new_err(error.to_string()))
     })
 }
 
@@ -265,7 +257,8 @@ fn compose_media_facts(fingerprint: &str) -> PyResult<String> {
 #[pyfunction]
 fn compose(py: Python<'_>, spec: &str, facts: &str, fonts: Vec<Vec<u8>>) -> PyResult<String> {
     guarded(py, || {
-        let fonts = fonts.into_iter().map(Arc::from).collect::<Vec<Arc<[u8]>>>();
+        let fonts = alpha2_compose::font_faces(fonts.into_iter().map(Arc::from))
+            .map_err(|error| compose_error(&error))?;
         alpha2_compose::compile_json(spec, facts, &fonts).map_err(|error| compose_error(&error))
     })
 }
@@ -310,7 +303,8 @@ fn compose_diagnose(
     fonts: Vec<Vec<u8>>,
 ) -> PyResult<String> {
     guarded(py, || {
-        let fonts: Vec<Arc<[u8]>> = fonts.into_iter().map(Arc::from).collect();
+        let fonts = alpha2_compose::font_faces(fonts.into_iter().map(Arc::from))
+            .map_err(|error| compose_error(&error))?;
         alpha2_compose::diagnose_json_with_fonts(document, text, options, &fonts)
             .map_err(|error| compose_error(&error))
     })
@@ -379,7 +373,7 @@ impl TextMeasurer {
             let mut inner = TextRasterizer::empty();
             for face in files.faces {
                 inner
-                    .add_font(face)
+                    .add_checked_font(face)
                     .map_err(|error| PyValueError::new_err(error.to_string()))?;
             }
             Ok(Self {
@@ -487,8 +481,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("InternalError", internal)?;
     #[cfg(debug_assertions)]
     module.add_function(wrap_pyfunction!(_panic, module)?)?;
-    module.add_function(wrap_pyfunction!(validate_project_json, module)?)?;
-    module.add_function(wrap_pyfunction!(project_end_ticks, module)?)?;
+    module.add_function(wrap_pyfunction!(check_project_json, module)?)?;
     module.add_function(wrap_pyfunction!(diagnose_project_json, module)?)?;
     module.add_function(wrap_pyfunction!(diagnose_plugin_manifest_json, module)?)?;
     module.add_function(wrap_pyfunction!(lint_project_json, module)?)?;

@@ -136,7 +136,7 @@ impl<T: PartialEq> Styled<T> {
 impl<'de, T: serde::de::DeserializeOwned + AnimatedValue> Deserialize<'de> for Styled<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let value = crate::bounded::unique_value(deserializer)?;
         if value.get("mode").is_none() {
             return T::deserialize(value)
                 .map(Self::new)

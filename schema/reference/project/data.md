@@ -81,7 +81,7 @@ Timed ranges.
 
 A stable data-set identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## DataAnchor
 

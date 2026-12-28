@@ -19,7 +19,7 @@ A project document names no file and no URL: sources are IDs, and request maps (
 - Every path in a request is opened on the host file system with the host process's rights: `assets`, `proxies`, `frames`, `resources`, `effectAssets`, `fonts`, `output`, `outputs`, each stem's and still's `output`, and `renderCache.directory`.
 - None of these fields has a root directory or allow-list. The only path-confined fields are `plugin.manifest` (`--plugin-root`, default `none`) and `plugin.supplied` (`--plugin-resource-root`, default `none`).
 - Values in `assets` or `resources` starting with `https://` are treated as remote URLs; `http://` is refused there, and every other path field refuses URLs.
-- A request can read any file the host can read by naming it as media (rendered output and `conform` reports expose existence, size, modification time, stream facts, and SHA-256 when recorded in the project) and can replace any writable regular file when `overwrite` is set.
+- A request can read any file the host can read by naming it as media (rendered output and `conform` reports expose existence, size, modification time, stream facts, and SHA-256 when recorded in the project) and can replace any writable regular file when `overwrite` is set. A recorded SHA-256 guards against mix-ups, not against a file made to pass for another: a host does not hash a file again whose identity, length and times are unchanged.
 - Compose specs and template data choose media and caption paths, and clients forward compiled `assets` to the host as-is. Services accepting untrusted paths, specs, or template data must validate every path before sending requests (as [the MCP server](#the-mcp-server) does).
 - Outputs are written beside their target path and moved into place when complete. Existing files are replaced only with `overwrite` and only if they are regular files; an output matching any request input is refused.
 
@@ -90,7 +90,7 @@ Runtime effects are WGSL shaders executed on the GPU. The engine validates defin
 
 ### Shared host processes
 
-`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 100,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, document parser, or native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
+`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 100,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, what it measured of local files ([`conform`](host-protocol.md#conform)), and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, document parser, or native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
 
 - Route requests from mutually untrusted tenants to separate host processes (one host per tenant).
 - Route untrusted external input to a disposable process: `alpha2-host serve --max-running 1 --max-requests 1`. For PDF pages and FFmpeg decoders, process disposal is the only containment boundary.
@@ -121,13 +121,13 @@ Decoders, document parsers, font shaping, and the GPU driver run in the host pro
 Each boundary below fails with a typed error before or while performing work:
 
 - **Protocol frames**: 128 MiB request header, 64 MiB project, 256 MiB attachments ([Messages](host-protocol.md#messages)).
-- **Project documents**: list count limits (`maxItems` in [`schema/project.v1.schema.json`](../schema/project.v1.schema.json); constants in `schema/project-limits.v1.json`), bounded layout and text values, and a validator bounded by those counts.
+- **Project documents**: list count limits (`maxItems` in [`schema/project.v1.schema.json`](../schema/project.v1.schema.json); constants in `schema/project-limits.v1.json`), IDs and the names a document gives parameters, inputs and controls of at most 256 bytes, bounded layout and text values, and a validator bounded by those counts.
 - **Compiled compositions**: one project's compositions hold at most 256 MiB of settings once their groups are inlined. Past that no composition is drawn.
 - **Captions from words**: 65,536 cues and 200,000 mapped words a track, and 400,000 mapped words a project (`MAX_PROJECT_DERIVED_WORDS`), where tracks that ask for the same cues count once.
 - **Dashed strokes**: 100,000 dashes in one stroke and 200,000 in one picture; a stroke past either, or with a pattern shorter than half a pixel, is drawn as an even stroke.
 - **Extension sources** (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), shared by native hosts and the browser module. A file a native host reads for a source is at most 256 MiB and a regular file, checked before it is read or opened.
 - **Mobile stills** (PNG, JPEG, WebP on iOS and Android): a file over 576 MiB (the frame pixel limit in 16-bit RGBA, plus one eighth) is refused before it is read; the probe reads only headers and at most 64 KiB of Exif, walking at most 65,536 chunks or segments, without reading image data. An image sequence's first frame is read up to the 256 MiB provider limit, as on the desktop host.
-- **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on glyph outlines, color glyph paint graph budgets, color glyph lists sorted by glyph) with fixed budgets on outline, painting, and bitmap sinks.
+- **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on composite glyphs, 65,536 charstring steps per CFF or CFF2 glyph, color glyph paint graph budgets, color glyph lists sorted by glyph) with fixed budgets on outline, painting, and bitmap sinks, and 2^29 drawing steps for all letters and strokes of a text together.
 - **Diagnose**: recoveries, diagnostics and fixes are capped and their cost is linear in the document ([Diagnostics: Limits](diagnostics.md#limits)).
 - **Caption files**: cue and word count limits, and file size capped at the project document limit.
 - **Runtime effects**: definition size, code rules, allowed calls, and a cost model.
@@ -142,7 +142,7 @@ Operators must contain these with process and OS limits:
 - Request wall-clock duration, output size, and disk consumption.
 - FFmpeg decoders and parsers on file bytes.
 - PDF interpreter execution (font programs, shadings, functions) and its image codecs.
-- GPU driver shader compilation, font table parsing, and text shaping.
+- GPU driver shader compilation, variable font point deltas (`gvar`), and text shaping (`GSUB` and `GPOS` lookups).
 - Native plugin memory (or all behavior of an in-process native plugin).
 - Long-running extension provider calls, which cannot be canceled and are caught only by the stall report.
 

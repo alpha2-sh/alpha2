@@ -20,6 +20,10 @@ fn facts() -> Value {
         "talk.mp4".into(),
         json!({"width": 1080, "height": 1920, "frame_rate": {"num": 30, "den": 1}, "duration_ticks": 60 * SECOND, "has_audio": true}),
     );
+    media.insert(
+        "beep.m4a".into(),
+        json!({"duration_ticks": 3 * SECOND, "has_audio": true}),
+    );
     media.insert("logo.png".into(), json!({"width": 512, "height": 512}));
     for index in 1..=4 {
         media.insert(
@@ -766,12 +770,7 @@ fn a_staggered_stack_enters_child_by_child() {
     for (index, track) in tracks.iter().enumerate() {
         let start = i64::try_from(index).expect("index") * SECOND / 4;
         let times = keyframe_times(&track["clips"][0]["visual"]["opacity"]);
-        let expected = if start == 0 {
-            vec![0, SECOND / 2, 3 * SECOND]
-        } else {
-            vec![0, start, start + SECOND / 2, 3 * SECOND]
-        };
-        assert_eq!(times, expected, "child {index}");
+        assert_eq!(times, [start, start + SECOND / 2], "child {index}");
     }
 }
 
@@ -1329,26 +1328,14 @@ fn group_child_opacity(child: &Value) -> Value {
         .clone()
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "tick counts in a test stay far below 2^52"
-)]
 fn opacity_at(opacity: &Value, time: i64) -> f64 {
-    let keys = opacity["keyframes"].as_array().expect("keyed opacity");
-    let at = |key: &Value| key["time"].as_i64().unwrap();
-    let value = |key: &Value| key["value"].as_f64().unwrap();
-    let after = keys.partition_point(|key| at(key) <= time);
-    match (
-        after.checked_sub(1).map(|index| &keys[index]),
-        keys.get(after),
-    ) {
-        (Some(key), Some(next)) if key["interpolation"]["type"] == "linear" => {
-            let progress = (time - at(key)) as f64 / (at(next) - at(key)) as f64;
-            value(key) + (value(next) - value(key)) * progress
-        }
-        (Some(key), _) => value(key),
-        (None, next) => value(next.expect("a keyframe")),
-    }
+    let opacity: alpha2_model::Animated<f32> =
+        serde_json::from_value(opacity.clone()).expect("an opacity");
+    f64::from(alpha2_eval::sample_scalar(
+        &opacity,
+        alpha2_time::MediaTime::from_ticks(time),
+        &alpha2_eval::SampleContext::NONE,
+    ))
 }
 
 #[test]
@@ -1985,10 +1972,14 @@ fn a_matte_or_mask_isolates_layered_content_and_refuses_moving_transitions() {
     );
 }
 
+fn faces(files: &[std::sync::Arc<[u8]>]) -> Vec<crate::TextFont> {
+    crate::font_faces(files.iter().cloned()).expect("fonts")
+}
+
 fn compile_with_font(spec: &Value) -> Result<Value, String> {
     let font: std::sync::Arc<[u8]> =
         std::sync::Arc::from(&include_bytes!("../../../tests/fonts/Alpha2Fixture.ttf")[..]);
-    compile_json(&spec.to_string(), &facts().to_string(), &[font])
+    compile_json(&spec.to_string(), &facts().to_string(), &faces(&[font]))
         .map(|text| serde_json::from_str(&text).expect("JSON"))
         .map_err(|error| error.to_string())
 }
@@ -2614,6 +2605,68 @@ fn times_past_what_a_project_holds_are_refused_with_a_path() {
     );
 }
 
+fn compile_without_a_length(file: &str, spec: &Value) -> Result<String, String> {
+    let mut facts = facts();
+    facts["media"][file]
+        .as_object_mut()
+        .expect("facts")
+        .remove("duration_ticks");
+    compile_json(&spec.to_string(), &facts.to_string(), &[]).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_trimmed_video_needs_no_length() {
+    for (file, body) in [
+        ("wide.mp4", json!({"type": "media", "path": "wide.mp4"})),
+        (
+            "music.m4a",
+            json!({"type": "stack", "children": [
+                {"type": "color", "duration": 1},
+                {"type": "audio", "path": "music.m4a"},
+            ]}),
+        ),
+    ] {
+        let mut spec = json!({"body": body});
+        let error = compile_without_a_length(file, &spec).expect_err("an open end");
+        assert!(
+            error.ends_with(&format!(
+                "\"{file}\" has no length that can be measured; give trim_end"
+            )),
+            "{error}"
+        );
+        let node = match file {
+            "wide.mp4" => &mut spec["body"],
+            _ => &mut spec["body"]["children"][1],
+        };
+        node["trim_end"] = json!(1);
+        compile_without_a_length(file, &spec).expect("a trimmed file compiles");
+    }
+}
+
+#[test]
+fn a_fitted_slideshow_needs_the_length() {
+    let mut spec = slideshow();
+    spec["body"]
+        .as_object_mut()
+        .expect("body")
+        .remove("seconds");
+    spec["body"]["fit_to"] = json!("music.m4a");
+    spec["audio"] = json!([{"type": "audio", "path": "music.m4a", "trim_end": 4}]);
+    let error = compile_without_a_length("music.m4a", &spec).expect_err("no length to fit");
+    assert_eq!(
+        error,
+        "spec.body.fit_to: \"music.m4a\" has no length that can be measured; give seconds"
+    );
+    compile(&spec);
+    let error =
+        compile_without_a_length("music.m4a", &slideshow()).expect_err("a bed plays it all");
+    assert_eq!(
+        error,
+        "spec.audio[0].path: \"music.m4a\" has no length that can be measured; give it to an \
+         audio node with trim_end"
+    );
+}
+
 #[test]
 fn canvas_presets_give_their_size_at_30_fps() {
     let settings = |canvas: Option<Value>| {
@@ -3071,7 +3124,7 @@ fn limits_the_compiler_can_count_are_named_where_the_node_is() {
     };
     let error = compile_error(&boxed(300));
     assert!(
-        error.starts_with("spec.body: a box field is invalid: invalid length 257"),
+        error.starts_with("spec.body.children: invalid length 257"),
         "{error}"
     );
 }
@@ -3700,7 +3753,7 @@ fn a_box_whose_layout_changes_over_too_many_frames_beside_a_picture_is_refused()
                 picture,
             ]}}),
         );
-        assert!(error.contains("more than 3600 frames"), "{error}");
+        assert!(error.contains("more than 18000 frames"), "{error}");
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }
@@ -3874,4 +3927,2539 @@ fn animated_discrete_parameters_hold_between_their_keys() {
         .find(|source| source["generator"]["type"] == "effect")
         .expect("the generator");
     holds(&source["generator"]["effect"]["params"], "on");
+}
+
+#[test]
+fn groups_compile_in_time_linear_in_their_count() {
+    alpha2_scaling_support::assert_linear_shared(
+        "compiling groups",
+        500,
+        |groups| {
+            let group = json!({"type": "group", "duration": 0.1, "children": [
+                {"type": "color", "color": "#ff0000"}, {"type": "color", "color": "#00ff00"},
+                {"type": "color", "color": "#0000ff"}, {"type": "color", "color": "#ffffff"}]});
+            json!({"body": {"type": "sequence", "children": vec![group; groups]}}).to_string()
+        },
+        |spec| compile_json(spec, "{}", &[]).expect("compiles"),
+    );
+}
+
+#[test]
+fn joined_pictures_compile_in_time_linear_in_their_count() {
+    alpha2_scaling_support::assert_linear_shared(
+        "compiling pictures joined by crossfades",
+        500,
+        |pictures| {
+            let picture = json!({"type": "color", "color": "#ff0000", "duration": 0.4});
+            json!({"body": {"type": "sequence", "children": vec![picture; pictures],
+                "transition": {"type": "crossfade", "duration": 0.1}}})
+            .to_string()
+        },
+        |spec| compile_json(spec, "{}", &[]).expect("compiles"),
+    );
+}
+
+fn seconds_the_matted_picture_shows(compiled: &Value) -> (f64, f64) {
+    let clip = visual_clips(compiled)
+        .into_iter()
+        .find(|clip| !clip["matte"].is_null())
+        .expect("a matted clip");
+    let range = |side: &str| clip["timeline_range"][side].as_i64().expect("ticks");
+    let project = &compiled["project"];
+    let source = project["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["id"] == clip["source_id"])
+        .expect("its source");
+    let opacity = project["compositions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|composition| composition["id"] == source["composition"])
+        .and_then(|composition| {
+            composition["nodes"]
+                .as_array()?
+                .iter()
+                .find(|node| node["op"]["type"] == "transform")
+                .map(|node| node["op"]["transform"]["opacity"].clone())
+        })
+        .map(|opacity| {
+            serde_json::from_value::<alpha2_model::Animated<f32>>(opacity).expect("an opacity")
+        });
+    let shown = (0..=20_i64)
+        .map(|half| half * SECOND / 2)
+        .filter(|time| (range("start")..range("end")).contains(time))
+        .filter(|time| {
+            opacity.as_ref().is_none_or(|opacity| {
+                alpha2_eval::sample_scalar(
+                    opacity,
+                    alpha2_time::MediaTime::from_ticks(time - range("start")),
+                    &alpha2_eval::SampleContext::NONE,
+                ) > 0.0
+            })
+        })
+        .collect::<Vec<_>>();
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = |ticks: i64| ticks as f64 / SECOND as f64;
+    (
+        seconds(*shown.first().expect("it shows")),
+        seconds(*shown.last().expect("it shows")) + 0.5,
+    )
+}
+
+#[test]
+fn the_content_of_a_mask_keeps_its_own_start_and_length() {
+    let red = json!({"type": "color", "color": "#ff0000", "at": 1, "duration": 2});
+    let two = json!({"type": "stack", "at": 1, "duration": 2, "children": [
+        {"type": "color", "color": "#00ff00"}, {"type": "color", "color": "#ff0000"}]});
+    let mask = |content: &Value| {
+        seconds_the_matted_picture_shows(&compile(&json!({"duration": 4, "body": {"type": "mask",
+            "shapes": [{"shape": "ellipse"}], "content": content}})))
+    };
+    assert_eq!(mask(&two), (1.0, 3.0), "two pictures, drawn as one first");
+    assert_eq!(mask(&red), (1.0, 3.0), "one picture");
+}
+
+#[test]
+fn a_rounded_place_in_a_box_starts_once() {
+    let two = json!({"type": "stack", "at": 1, "children": [
+        {"type": "color", "color": "#00ff00"}, {"type": "color", "color": "#ff0000"}]});
+    let compiled = compile(&json!({"duration": 4, "body": {"type": "box", "children": [
+        {"box": {"width": "300px", "height": "300px", "border_radius": "16px"}, "node": two}]}}));
+    assert_eq!(seconds_the_matted_picture_shows(&compiled), (1.0, 4.0));
+}
+
+#[test]
+fn every_place_a_node_can_stand_in_applies_its_start() {
+    let red = json!({"type": "color", "color": "#ff0000", "at": 1, "duration": 1});
+    let green = json!({"type": "color", "color": "#00ff00"});
+    let over = |body: &Value| json!({"duration": 3, "body": body});
+    let clip_range = |clip: &Value| {
+        [
+            &clip["timeline_range"]["start"],
+            &clip["timeline_range"]["end"],
+        ]
+        .map(|ticks| ticks.as_i64().expect("ticks") / SECOND)
+    };
+    let red_clip = |spec: &Value| {
+        let compiled = compile(spec);
+        let red_source = compiled["project"]["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["generator"]["paint"]["color"]["red"] == 1.0)
+            .expect("the red color")
+            .clone();
+        let clip = visual_clips(&compiled)
+            .into_iter()
+            .find(|clip| clip["source_id"] == red_source["id"])
+            .expect("the red clip");
+        clip_range(&clip)
+    };
+    let shown = [1, 2];
+    let stack = json!({"type": "stack", "children": [green, red]});
+    assert_eq!(red_clip(&over(&stack)), shown, "control: a stack");
+    assert_eq!(red_clip(&over(&red)), shown, "the body");
+    assert_eq!(red_clip(&json!({"body": red})), shown, "the body alone");
+    let overlaid = json!({"duration": 3, "body": green, "overlays": [red]});
+    assert_eq!(red_clip(&overlaid), shown, "an overlay");
+    let matte = json!({"type": "matte", "content": green, "by": red});
+    assert_eq!(red_clip(&over(&matte)), shown, "a matte's `by`");
+
+    let adjusted = compile(&over(&json!({"type": "stack", "children": [green,
+        {"type": "mask", "shapes": [{"shape": "ellipse"}], "content":
+            {"type": "adjustment", "at": 1, "duration": 1,
+             "effects": [{"effect": "gaussian-blur", "radius": 0.01}]}}]})));
+    let adjustment = visual_clips(&adjusted)
+        .into_iter()
+        .find(|clip| !clip["composition"].is_null())
+        .expect("the adjustment");
+    assert_eq!(clip_range(&adjustment), shown, "a masked adjustment");
+
+    let effect = compile(&over(&json!({"type": "group", "children": [green],
+        "effects": [{"effect": "displacement-map", "map": red}]})));
+    let opacity = effect["project"]["compositions"][0]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .filter(|node| node["op"]["type"] == "transform")
+        .map(|node| node["op"]["transform"]["opacity"].clone())
+        .find(|opacity| opacity["mode"] == "keyframes")
+        .expect("the map shows for a part of the group");
+    let opacity = serde_json::from_value::<alpha2_model::Animated<f32>>(opacity).expect("opacity");
+    let visible = [0.5, 1.5, 2.5].map(|seconds| {
+        alpha2_eval::sample_scalar(
+            &opacity,
+            alpha2_time::MediaTime::from_ticks(crate::lower::seconds_to_ticks(seconds)),
+            &alpha2_eval::SampleContext::NONE,
+        ) > 0.0
+    });
+    assert_eq!(visible, [false, true, false], "an effect's image input");
+}
+
+fn last_tick(compiled: &Value) -> i64 {
+    tracks(compiled)
+        .iter()
+        .flat_map(|track| {
+            let clips = track["clips"].as_array().into_iter().flatten();
+            clips.chain(track["captions"]["cues"].as_array().into_iter().flatten())
+        })
+        .map(|placed| placed["timeline_range"]["end"].as_i64().expect("ticks"))
+        .max()
+        .expect("something is placed")
+}
+
+fn captioned_talk(video: &Value) -> Value {
+    json!({"type": "captioned_video", "video": video, "captions": {"file": "talk.srt"}})
+}
+
+#[test]
+fn a_captioned_video_ends_with_its_video() {
+    let clip = json!({"type": "media", "path": "talk.mp4", "trim_end": 10});
+    let compiled = compile(&json!({"body": captioned_talk(&clip)}));
+    assert_eq!(compiled["warnings"], json!([]));
+    assert_eq!(
+        tracks(&compiled)[0]["clips"][0]["timeline_range"]["end"],
+        10 * SECOND
+    );
+    assert_eq!(last_tick(&compiled), 10 * SECOND);
+}
+
+#[test]
+fn the_scene_after_a_captioned_video_starts_at_its_end() {
+    let red = json!({"type": "color", "color": "#ff0000", "duration": 1});
+    let start = |captioned: Value| {
+        let compiled =
+            compile(&json!({"body": {"type": "sequence", "children": [captioned, red]}}));
+        tracks(&compiled)[0]["clips"][1]["timeline_range"]["start"]
+            .as_i64()
+            .expect("ticks")
+    };
+    let clip = json!({"type": "media", "path": "talk.mp4", "trim_end": 10});
+    assert_eq!(start(captioned_talk(&clip)), 10 * SECOND);
+    let late = json!({"type": "captioned_video", "video": "wide.mp4",
+        "captions": {"cues": [{"start": 8, "end": 10.3, "text": "Bye"}]}});
+    assert_eq!(start(late), 10 * SECOND);
+}
+
+#[test]
+fn a_grid_of_captioned_videos_is_as_short_as_its_shortest_video() {
+    let clip =
+        |end: u32| captioned_talk(&json!({"type": "media", "path": "talk.mp4", "trim_end": end}));
+    let compiled = compile(&json!({"body": {"type": "grid", "children": [clip(10), clip(5)]}}));
+    assert_eq!(last_tick(&compiled), 5 * SECOND);
+}
+
+#[test]
+fn a_captioned_still_or_loop_ends_with_its_captions() {
+    let end = |video: &Value| last_tick(&compile(&json!({"body": captioned_talk(video)})));
+    assert_eq!(end(&json!("talk.mp4")), 60 * SECOND);
+    let still = json!({"type": "media", "path": "logo.png"});
+    let looped = json!({"type": "media", "path": "wide.mp4", "loop": true});
+    assert_eq!(end(&still), 119 * SECOND / 2);
+    assert_eq!(end(&looped), 119 * SECOND / 2);
+    let plain = |end: u32| json!({"type": "media", "path": "talk.mp4", "trim_end": end});
+    let grid = json!({"body": {"type": "grid", "children": [plain(10), plain(5)]}});
+    assert_eq!(last_tick(&compile(&grid)), 5 * SECOND);
+}
+
+#[test]
+fn an_item_field_a_placed_picture_cannot_have_is_refused() {
+    let compiled = |node: &Value, field: Option<(&str, Value)>| {
+        let mut item = json!({"width": "300px", "height": "300px"});
+        if let Some((name, value)) = field {
+            item[name] = value;
+        }
+        let spec = json!({"duration": 1, "body": {"type": "box",
+            "children": [{"box": item, "node": node}]}});
+        compile_json(&spec.to_string(), &facts().to_string(), &[]).ok()
+    };
+    let fields = || {
+        [
+            ("opacity", json!(0.5)),
+            ("rotation_degrees", json!(10)),
+            ("translate", json!({"x": "100px", "y": "0px"})),
+            ("scale", json!({"x": 0.5, "y": 0.5})),
+            ("blend_mode", json!("multiply")),
+            ("clip_path", a_clip_path_half_as_wide_and_high_as_its_box()),
+            ("background", json!("#ff0000")),
+            ("padding", json!("20px")),
+            (
+                "border",
+                json!({"width": "4px", "paint": {"type": "solid",
+                "color": {"red": 1.0, "green": 1.0, "blue": 1.0, "alpha": 1.0}}}),
+            ),
+        ]
+    };
+    let fields_without_effect_or_refusal = |node: &Value| {
+        let plain = compiled(node, None);
+        assert!(plain.is_some());
+        fields()
+            .into_iter()
+            .filter(|(name, value)| compiled(node, Some((name, value.clone()))) == plain)
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        fields_without_effect_or_refusal(&json!({"type": "text", "text": "Hi"})),
+        Vec::<&str>::new(),
+        "control: a text"
+    );
+    assert_eq!(
+        fields_without_effect_or_refusal(&json!({"type": "media", "path": "logo.png"})),
+        Vec::<&str>::new(),
+        "a picture"
+    );
+}
+
+fn a_clip_path_half_as_wide_and_high_as_its_box() -> Value {
+    json!({"shape": {"type": "ellipse", "center": {"mode": "constant", "value": {"x": 0.5, "y": 0.5}},
+        "size": {"mode": "constant", "value": {"x": 0.5, "y": 0.5}},
+        "rotation_degrees": {"mode": "constant", "value": 0.0}}})
+}
+
+#[test]
+fn a_box_around_a_picture_cuts_and_blends_it_or_is_refused() {
+    let compiled = |node: &Value, field: Option<(&str, Value)>| {
+        let mut around = json!({"type": "box", "children": [
+            {"box": {"width": "300px", "height": "300px"}, "node": node}]});
+        if let Some((name, value)) = field {
+            around[name] = value;
+        }
+        let spec = json!({"duration": 1, "body": around});
+        compile_json(&spec.to_string(), &facts().to_string(), &[]).ok()
+    };
+    let silent = |node: &Value| {
+        let plain = compiled(node, None);
+        assert!(plain.is_some());
+        [
+            ("opacity", json!(0.5)),
+            ("rotation_degrees", json!(10)),
+            ("blend_mode", json!("multiply")),
+            ("clip_path", a_clip_path_half_as_wide_and_high_as_its_box()),
+        ]
+        .into_iter()
+        .filter(|(name, value)| compiled(node, Some((name, value.clone()))) == plain)
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>()
+    };
+    let none = Vec::<&str>::new();
+    assert_eq!(
+        silent(&json!({"type": "color", "color": "#ff0000"})),
+        none,
+        "control: a color"
+    );
+    assert_eq!(
+        silent(&json!({"type": "media", "path": "logo.png"})),
+        none,
+        "a picture"
+    );
+}
+
+#[test]
+fn a_picture_is_clipped_inside_the_border_of_its_box() {
+    let outline_width_height_radius_px = |border: Option<&str>| {
+        let mut frame = json!({"type": "box", "overflow": "hidden", "border_radius": "20px",
+            "children": [{"box": {"width": "400px", "height": "300px", "flex_shrink": 0},
+                          "node": {"type": "media", "path": "logo.png", "fit": "cover"}}]});
+        if let Some(width) = border {
+            frame["border"] = json!({"width": width, "paint": "#ffffff"});
+        }
+        let compiled = compile(&json!({"duration": 1, "body": {"type": "box",
+            "align_items": "center", "justify_content": "center",
+            "children": [{"box": {"width": "400px", "height": "300px"}, "node": frame}]}}));
+        let shape = visual_clips(&compiled)
+            .iter()
+            .find_map(|clip| {
+                let masks = clip["masks"].as_array()?;
+                masks
+                    .iter()
+                    .find(|mask| mask["mode"] == "intersect")
+                    .cloned()
+            })
+            .expect("the box's outline")["shape"]
+            .clone();
+        [
+            shape["size"]["value"]["x"].as_f64().expect("a width") * 1920.0,
+            shape["size"]["value"]["y"].as_f64().expect("a height") * 1080.0,
+            shape["corner_radius"]["value"].as_f64().expect("a radius") * 1080.0,
+        ]
+        .map(|pixels| (pixels * 10.0).round() / 10.0)
+    };
+    assert_eq!(
+        outline_width_height_radius_px(None),
+        [400.0, 300.0, 20.0],
+        "control: no border"
+    );
+    assert_eq!(
+        outline_width_height_radius_px(Some("4px")),
+        [392.0, 292.0, 16.0],
+        "a border of 4 px"
+    );
+}
+
+#[test]
+fn a_radius_rounds_a_placed_picture_in_every_form_it_is_written() {
+    let radius = |written: Value| {
+        let compiled = compile(&json!({"duration": 1, "body": {"type": "box", "children": [
+            {"box": {"width": "300px", "border_radius": written},
+             "node": {"type": "media", "path": "logo.png"}}]}}));
+        visual_clips(&compiled)
+            .iter()
+            .find_map(|clip| clip["masks"][0]["shape"]["corner_radius"]["value"].as_f64())
+            .map(|fraction| (fraction * 10_800.0).round() / 10.0)
+    };
+    assert_eq!(radius(json!("16px")), Some(16.0), "control: pixels");
+    assert_eq!(radius(json!(0.02)), Some(21.6), "control: a fraction");
+    assert_eq!(
+        radius(json!({"mode": "constant", "value": "16px"})),
+        Some(16.0),
+        "a constant"
+    );
+    assert_eq!(radius(json!("0.02")), Some(21.6), "a fraction as a string");
+}
+
+#[test]
+fn a_refused_item_field_of_a_placed_picture_is_named_where_it_is() {
+    let error = compile_error(&json!({"duration": 1, "body": {"type": "box", "children": [
+        {"box": {"opacity": 0.5}, "node": {"type": "media", "path": "logo.png"}}]}}));
+    assert!(
+        error.starts_with("spec.body.children[0].box.opacity"),
+        "{error}"
+    );
+    assert!(error.contains("`group`"), "{error}");
+}
+
+#[test]
+fn every_layout_field_places_a_picture_or_is_refused_for_one() {
+    let shape: Value = serde_json::from_str(include_str!("compose-shape.json")).expect("a shape");
+    let fields = shape["$defs"]["LayoutNode"]["properties"]
+        .as_object()
+        .expect("fields");
+    let accepted = fields
+        .keys()
+        .filter(|field| {
+            let spec = json!({"duration": 1, "body": {"type": "box", "children": [
+                {"box": {(*field): null}, "node": {"type": "media", "path": "logo.png"}}]}});
+            compile_json(&spec.to_string(), &facts().to_string(), &[]).is_ok()
+        })
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        accepted,
+        [
+            "align_self",
+            "aspect_ratio",
+            "border_radius",
+            "flex_basis",
+            "flex_grow",
+            "flex_shrink",
+            "grid_column",
+            "grid_row",
+            "height",
+            "justify_self",
+            "margin",
+            "max_height",
+            "max_width",
+            "min_height",
+            "min_width",
+            "width",
+        ]
+    );
+}
+
+fn intersecting_outlines_px(compiled: &Value) -> Vec<[f64; 3]> {
+    visual_clips(compiled)
+        .iter()
+        .flat_map(|clip| clip["masks"].as_array().cloned().unwrap_or_default())
+        .filter(|mask| mask["mode"] == "intersect")
+        .map(|mask| {
+            let shape = &mask["shape"];
+            let px = |value: &Value, side: f64| {
+                (value.as_f64().expect("a number") * side * 10.0).round() / 10.0
+            };
+            [
+                px(&shape["size"]["value"]["x"], 1920.0),
+                px(&shape["size"]["value"]["y"], 1080.0),
+                px(&shape["corner_radius"]["value"], 1080.0),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn a_box_clips_a_picture_in_a_box_inside_it() {
+    let picture = json!({"box": {"width": "400px", "height": "400px", "flex_shrink": 0},
+        "node": {"type": "media", "path": "logo.png"}});
+    let outer = |child: Value| {
+        json!({"duration": 1, "body": {"type": "box", "children": [
+            {"box": {"width": "200px", "height": "200px"}, "node":
+                {"type": "box", "overflow": "hidden", "border_radius": "20px", "children": [child]}}]}})
+    };
+    let inner = json!({"box": {"width": "400px", "height": "400px", "flex_shrink": 0},
+        "node": {"type": "box", "children": [picture]}});
+    let clipped = [[200.0, 200.0, 20.0]];
+    let direct = intersecting_outlines_px(&compile(&outer(picture)));
+    assert_eq!(direct, clipped, "control: a direct child");
+    assert_eq!(intersecting_outlines_px(&compile(&outer(inner))), clipped);
+}
+
+#[test]
+fn an_item_field_of_a_box_in_a_box_clips_its_picture() {
+    let compiled = compile(&json!({"duration": 1, "body": {"type": "box", "children": [
+        {"box": {"width": "200px", "height": "200px", "overflow": "hidden",
+                 "border_radius": "20px"},
+         "node": {"type": "box", "children": [
+            {"box": {"width": "400px", "height": "400px", "flex_shrink": 0},
+             "node": {"type": "media", "path": "logo.png"}}]}}]}}));
+    assert_eq!(intersecting_outlines_px(&compiled), [[200.0, 200.0, 20.0]]);
+}
+
+#[test]
+fn a_keyed_radius_of_a_placed_picture_or_a_box_that_cuts_it_is_refused() {
+    let keyed = json!({"from": "0px", "to": "20px"});
+    let refused = |outer: Value, item: Value| {
+        let mut around = json!({"type": "box", "overflow": "hidden",
+            "children": [{"box": item, "node": {"type": "media", "path": "logo.png"}}]});
+        around
+            .as_object_mut()
+            .expect("a box")
+            .extend(outer.as_object().expect("fields").clone());
+        compile_error(&json!({"duration": 1, "body": around}))
+    };
+    for error in [
+        refused(json!({}), json!({"border_radius": keyed})),
+        refused(json!({"border_radius": keyed}), json!({})),
+    ] {
+        assert!(error.contains("corners"), "{error}");
+    }
+}
+
+#[test]
+fn a_music_bed_ducks_under_a_box_in_a_box_by_name() {
+    let compiled = compile(&json!({
+        "body": {"type": "box", "children": [
+            {"type": "box", "id": "speaker", "children": [
+                {"box": {"width": "400px"}, "node": {"type": "media", "path": "talk.mp4"}}]}]},
+        "audio": [{"type": "music_bed", "path": "music.m4a", "duck_under": "speaker"}],
+    }));
+    let music = tracks(&compiled).last().expect("the music").clone();
+    assert_eq!(music["audio"]["effects"][0]["type"], "ducker");
+}
+
+#[test]
+fn a_labelled_comparison_grid_compiles_at_every_gap() {
+    let compiles = |items: usize, gap: usize| {
+        let spec = json!({"body": {"type": "comparison_grid", "gap": gap,
+            "items": (0..items).map(|index| json!({
+                "path": format!("grid{}.mp4", index % 4 + 1), "label": format!("Item {index}"),
+            })).collect::<Vec<_>>()}});
+        compile_json(&spec.to_string(), &facts().to_string(), &[])
+            .map_err(|error| error.to_string())
+    };
+    let refused = |items: usize| {
+        (0..=40)
+            .filter_map(|gap| compiles(items, gap).err().map(|error| (gap, error)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(refused(4), [], "control: two columns");
+    let six = refused(6);
+    assert!(
+        six.is_empty(),
+        "3 columns on 1080p refuse the gaps {:?}: {}",
+        six.iter().map(|(gap, _)| gap).collect::<Vec<_>>(),
+        six[0].1
+    );
+}
+
+#[test]
+fn a_box_that_reaches_past_the_canvas_is_refused_at_its_inset() {
+    let nodes = |inset: i32| {
+        [
+            json!({"type": "box", "inset": inset, "background": "#112233"}),
+            json!({"type": "counter", "start": 0, "end": 10, "inset": inset}),
+        ]
+    };
+    for node in nodes(0) {
+        compile(&json!({"duration": 1, "body": node}));
+    }
+    for node in nodes(-50) {
+        let error = compile_error(&json!({"duration": 1, "body": node}));
+        assert!(
+            error.starts_with("spec.body.inset: its area reaches 50 px"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn nested_masks_draw_their_content_once() {
+    let nested = |depth: usize| {
+        (0..depth).fold(
+            json!({"type": "color", "color": "#ff0000"}),
+            |content, _| json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content": content}),
+        )
+    };
+    let counts = [1_usize, 2, 4, 8, 10].map(|depth| {
+        let compiled = compile(&json!({"duration": 1, "body": nested(depth)}));
+        let count = |field: &str| compiled["project"][field].as_array().map_or(0, Vec::len);
+        (depth, count("sources"), count("compositions"))
+    });
+    for (depth, sources, compositions) in counts {
+        assert!(
+            sources <= 1 + 2 * depth && compositions <= depth,
+            "(depth, sources, compositions): {counts:?}"
+        );
+    }
+}
+
+#[test]
+fn content_drawn_as_one_picture_leaves_no_unused_source() {
+    let layered = |mask: bool| {
+        let stack = json!({"type": "stack", "children": [
+            {"type": "color", "color": "#00ff00"}, {"type": "color", "color": "#ff0000"}]});
+        let body = if mask {
+            json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content": stack})
+        } else {
+            json!({"type": "group", "children": [stack]})
+        };
+        let compiled = compile(&json!({"duration": 1, "body": body}));
+        let project = alpha2_model::Project::from_json(&compiled["project"].to_string())
+            .expect("a valid project");
+        project
+            .lint()
+            .iter()
+            .filter(|issue| matches!(issue, alpha2_model::LintIssue::UnusedSource { .. }))
+            .count()
+    };
+    assert_eq!(layered(false), 0, "control: a group");
+    assert_eq!(layered(true), 0, "a mask over two overlapping pictures");
+}
+
+fn masks_through_groups(depth: usize) -> Value {
+    let color = |color: &str| json!({"type": "color", "color": color});
+    (0..depth).fold(color("#ff0000"), |content, _| {
+        json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content":
+            {"type": "stack", "children": [
+                color("#00ff00"), {"type": "group", "children": [content]}]}})
+    })
+}
+
+#[test]
+fn coverages_inside_groups_compile_in_time_bounded_by_their_depth() {
+    let compile_at = |depth: usize| {
+        compile_json(
+            &json!({"duration": 1, "body": masks_through_groups(depth)}).to_string(),
+            "{}",
+            &[],
+        )
+        .expect("compiles")
+    };
+    let sources = |depth: usize| {
+        let compiled: Value = serde_json::from_str(&compile_at(depth)).expect("JSON");
+        compiled["project"]["sources"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let [four, eight, sixteen] = [4, 8, 16].map(sources);
+    assert_eq!(sixteen - eight, 2 * (eight - four));
+    let work = |depth: usize| {
+        (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                compile_at(depth);
+                start.elapsed()
+            })
+            .min()
+            .expect("five runs")
+    };
+    let (small, large) = (work(4), work(16));
+    assert!(
+        large < small * 40,
+        "depth 4: {small:?}, depth 16: {large:?}"
+    );
+}
+
+#[test]
+fn a_mask_over_a_joined_sequence_keeps_its_refusal() {
+    let masked = |content: Value| json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content": content});
+    let joined = json!({"type": "sequence", "transition": {"type": "directional", "duration": 0.5},
+        "children": [{"type": "color", "color": "#ff0000", "duration": 1},
+            {"type": "color", "color": "#0000ff", "duration": 1}]});
+    let alone = compile_error(&json!({"body": masked(joined.clone())}));
+    let nested = compile_error(&json!({"body": masked(masked(joined))}));
+    let message = "a matte or mask over a sequence takes cuts and transitions that mix in place";
+    assert!(
+        alone.starts_with(&format!("spec.body: {message}")),
+        "{alone}"
+    );
+    assert!(
+        nested.starts_with(&format!("spec.body.content: {message}")),
+        "{nested}"
+    );
+}
+
+#[test]
+fn a_warning_about_content_drawn_as_one_picture_is_given_once() {
+    let compiled = compile(&json!({"duration": 1, "body": {"type": "mask",
+        "shapes": [{"shape": "ellipse"}], "content": {"type": "stack", "children": [
+            {"type": "color", "color": "#00ff00"},
+            {"type": "color", "color": "#ff0000",
+                "enter": {"type": "fade", "duration": 0.8}, "exit": {"type": "fade", "duration": 0.8}}]}}}));
+    let warnings = compiled["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+#[test]
+fn repeating_keys_repeat_wherever_they_are_written() {
+    let pulse = |low: Value, high: Value| {
+        json!({"keys": [{"t": 0, "v": low}, {"t": 0.5, "v": high}, {"t": 1, "v": low}],
+               "after": "repeat"})
+    };
+    let grouped = compile(&json!({"body": {"type": "group", "duration": 10,
+        "transform": {"rotation": pulse(json!(0), json!(10)), "scale": pulse(json!(1), json!(1.1)),
+                      "position": pulse(json!([0, 0]), json!([50, 0]))},
+        "children": [{"type": "color", "color": "#ff0000"}]}}));
+    let transform = &grouped["project"]["compositions"][0]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .rfind(|node| node["op"]["type"] == "transform")
+        .expect("the group's transform")["op"]["transform"];
+    assert_eq!(
+        transform["rotation_degrees"]["after"], "repeat",
+        "control: rotation"
+    );
+    let masked = compile(&json!({"body": {"type": "mask", "duration": 10,
+        "shapes": [{"shape": "ellipse", "size": pulse(json!([0.5, 0.5]), json!([0.6, 0.6])),
+                    "feather": pulse(json!(0), json!(0.1))}],
+        "content": {"type": "color", "color": "#ff0000"}}}));
+    let mask = visual_clips(&masked)
+        .iter()
+        .find_map(|clip| clip["masks"].get(0).cloned())
+        .expect("the mask");
+    let dropped = [
+        ("group scale", &transform["scale"]),
+        ("group position", &transform["position"]),
+        ("mask size", &mask["shape"]["size"]),
+        ("mask feather", &mask["feather"]),
+    ]
+    .into_iter()
+    .filter(|(_, animation)| animation["after"] != "repeat")
+    .map(|(name, _)| name)
+    .collect::<Vec<_>>();
+    assert_eq!(dropped, Vec::<&str>::new(), "`after: repeat` is dropped");
+}
+
+#[test]
+fn an_inset_picture_fills_its_area_while_its_zoom_goes_to_and_fro() {
+    let shown = |after: &str| {
+        let clip = visual_clips(&compile(&json!({"body": {"type": "media",
+            "path": "slides/01.jpg", "duration": 4, "inset": 100, "fit": "cover",
+            "zoom": {"keys": [{"t": 0, "v": 1}, {"t": 1, "v": 1.2}], "after": after}}})))
+        .remove(0);
+        let sample = |animation: &Value, time: i64| {
+            let animation: alpha2_model::Animated<alpha2_model::Vec2> =
+                serde_json::from_value(animation.clone()).expect("a size");
+            alpha2_eval::sample_vec2(
+                &animation,
+                alpha2_time::MediaTime::from_ticks(time),
+                &alpha2_eval::SampleContext::NONE,
+            )
+            .x
+        };
+        [0, 60_000, 120_000, 180_000, 240_000].map(|time| {
+            let width = sample(&clip["visual"]["scale"], time)
+                * sample(&clip["masks"][0]["shape"]["size"], time);
+            (width * 100.0).round() / 100.0
+        })
+    };
+    let area = shown("hold");
+    assert_eq!(
+        area, [area[0]; 5],
+        "control: a zoom that stays at its last key"
+    );
+    assert_eq!(
+        shown("ping_pong"),
+        area,
+        "shown width at 0, 0.5, 1, 1.5 and 2 s"
+    );
+}
+
+fn ticks_at(seconds: f64) -> i64 {
+    #[expect(clippy::cast_possible_truncation, reason = "a few seconds of ticks")]
+    let ticks = (seconds * 120_000.0) as i64;
+    ticks
+}
+
+fn vec2_at(animation: &Value, seconds: f64) -> alpha2_model::Vec2 {
+    let animation: alpha2_model::Animated<alpha2_model::Vec2> =
+        serde_json::from_value(animation.clone()).expect("a size");
+    alpha2_eval::sample_vec2(
+        &animation,
+        alpha2_time::MediaTime::from_ticks(ticks_at(seconds)),
+        &alpha2_eval::SampleContext::NONE,
+    )
+}
+
+#[test]
+fn an_inset_picture_fills_its_area_while_its_zoom_grows_on() {
+    let (area, unzoomed) = (1920.0 - 200.0, 880.0 * 2400.0 / 1600.0);
+    let zoom_at = |zoom: &Value, seconds: f64| -> f32 {
+        let animation: alpha2_model::Animated<f32> = serde_json::from_value(json!({
+            "mode": "keyframes", "after": zoom["after"], "keyframes": zoom["keys"].as_array()
+                .expect("keys").iter().map(|key| json!({
+                    "time": ticks_at(key["t"].as_f64().expect("a time")), "value": key["v"],
+                    "interpolation": {"type": "linear"},
+                })).collect::<Vec<_>>()}))
+        .expect("a zoom");
+        let time = alpha2_time::MediaTime::from_ticks(ticks_at(seconds));
+        alpha2_eval::sample_scalar(&animation, time, &alpha2_eval::SampleContext::NONE)
+    };
+    for after in ["linear", "repeat_offset"] {
+        for (from, to) in [(1.0, 1.6), (0.5, 1.2)] {
+            let zoom = json!({"keys": [{"t": 0, "v": from}, {"t": 1, "v": to}], "after": after});
+            let clip = visual_clips(&compile(&json!({"body": {"type": "media",
+                "path": "slides/01.jpg", "duration": 6, "inset": 100, "zoom": zoom}})))
+            .remove(0);
+            let widths = [0.5, 1.5, 2.75, 4.0, 5.9].map(|seconds| {
+                let picture = vec2_at(&clip["visual"]["scale"], seconds).x;
+                let shown = vec2_at(&clip["masks"][0]["shape"]["size"], seconds).x;
+                (
+                    picture * shown * 1920.0,
+                    (zoom_at(&zoom, seconds) * unzoomed).min(area),
+                )
+            });
+            for (shown, expected) in widths {
+                assert!(
+                    (shown - expected).abs() < 0.005 * expected,
+                    "{after} from {from} to {to}: {widths:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zoom_in_steps_crops_in_steps() {
+    let clip = visual_clips(&compile(
+        &json!({"body": {"type": "media", "path": "slides/01.jpg",
+        "duration": 4, "inset": 100, "fit": "cover",
+        "zoom": {"from": 1, "to": 2, "ease": "steps(4)"}}}),
+    ))
+    .remove(0);
+    let shown = [0.5, 0.99, 1.01, 1.99, 2.5, 3.99].map(|seconds| {
+        let picture = vec2_at(&clip["visual"]["scale"], seconds).x;
+        let mask = vec2_at(&clip["masks"][0]["shape"]["size"], seconds).x;
+        (picture * mask * 1920.0).round()
+    });
+    assert_eq!(shown, [1720.0; 6]);
+}
+
+#[test]
+fn a_zoom_that_cannot_be_cropped_or_falls_to_zero_is_refused_at_the_zoom() {
+    let error = |zoom: Value| {
+        compile_error(&json!({"body": {"type": "media", "path": "slides/01.jpg",
+            "duration": 60, "inset": 100, "fit": "cover", "zoom": zoom}}))
+    };
+    let falling = error(json!({"keys": [{"t": 0, "v": 1}, {"t": 1, "v": 0.9}], "after": "linear"}));
+    assert!(
+        falling.starts_with("spec.body.zoom: it falls to -"),
+        "{falling}"
+    );
+    let dense = error(json!({"keys": [{"t": 0, "v": 1}, {"t": 0.001, "v": 1.001}],
+        "after": "repeat_offset"}));
+    assert!(dense.starts_with("spec.body.zoom:"), "{dense}");
+    assert!(dense.contains("keyframes"), "{dense}");
+}
+
+#[test]
+fn every_captions_node_of_a_sequence_keeps_its_speaker_looks() {
+    let node = |name: &str, color: &str| {
+        json!({"type": "captions", "duration": 2, "speakers": {name: {"color": color}},
+               "cues": [{"text": "Hi", "start": 0, "end": 1, "speaker": name}]})
+    };
+    let look = |compiled: &Value, name: &str, second: i64| {
+        let captions = tracks(compiled)
+            .iter()
+            .map(|track| &track["captions"])
+            .find(|captions| {
+                captions["cues"].as_array().is_some_and(|cues| {
+                    cues.iter()
+                        .any(|cue| cue["timeline_range"]["start"] == second * SECOND)
+                })
+            })
+            .expect("the cue's track");
+        let fill = &captions["styles"][name]["fill"]["color"];
+        [fill["red"].as_f64(), fill["blue"].as_f64()]
+            .map(|channel| channel.map(|value| (value * 255.0).round()))
+    };
+    let (red, blue) = ([Some(255.0), Some(128.0)], [Some(128.0), Some(255.0)]);
+    let both = compile(&json!({"body": {"type": "captions", "duration": 4,
+        "speakers": {"Ann": {"color": "#ff8080"}, "Bob": {"color": "#8080ff"}},
+        "cues": [{"text": "Hi", "start": 0, "end": 1, "speaker": "Ann"},
+                 {"text": "Hi", "start": 2, "end": 3, "speaker": "Bob"}]}}));
+    assert_eq!(look(&both, "Ann", 0), red, "control: one node");
+    assert_eq!(look(&both, "Bob", 2), blue, "control: one node");
+    for second in ["Bob", "Ann"] {
+        let compiled = compile(&json!({"body": {"type": "sequence",
+            "children": [node("Ann", "#ff8080"), node(second, "#8080ff")]}}));
+        assert_eq!(
+            look(&compiled, "Ann", 0),
+            red,
+            "the first node, then {second}"
+        );
+        assert_eq!(
+            look(&compiled, second, 2),
+            blue,
+            "the second node's {second}"
+        );
+    }
+}
+
+#[test]
+fn a_music_bed_ducks_under_a_video_wherever_it_stands() {
+    let video = json!({"type": "media", "path": "talk.mp4", "id": "talk"});
+    let compiles = |body: &Value| {
+        ["body", "talk"].map(|under| {
+            compile_json(
+                &json!({"duration": 3, "body": body, "audio": [
+                    {"type": "music_bed", "path": "music.m4a", "duck_under": under}]})
+                .to_string(),
+                &facts().to_string(),
+                &[],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        })
+    };
+    for (name, body) in [
+        ("control: itself", video.clone()),
+        (
+            "control: a stack",
+            json!({"type": "stack", "children": [video]}),
+        ),
+        (
+            "control: a box",
+            json!({"type": "box", "children": [video]}),
+        ),
+        (
+            "control: a mask",
+            json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content": video}),
+        ),
+        ("a group", json!({"type": "group", "children": [video]})),
+    ] {
+        assert_eq!(compiles(&body), [Ok(()), Ok(())], "{name}");
+    }
+}
+
+#[test]
+fn a_music_bed_ducks_under_all_it_names_or_is_refused() {
+    let spec = json!({"body": {"type": "sequence", "children": [
+            {"type": "media", "path": "talk.mp4", "duration": 3},
+            {"type": "group", "duration": 3, "children": [{"type": "media", "path": "wide.mp4"}]},
+        ]},
+        "audio": [{"type": "music_bed", "path": "music.m4a", "duck_under": "body"}]});
+    let Ok(text) = compile_json(&spec.to_string(), &facts().to_string(), &[]) else {
+        return;
+    };
+    let compiled: Value = serde_json::from_str(&text).expect("JSON");
+    let body_plays = |clip: &Value| {
+        let file = &compiled["assets"][clip["source_id"].as_str().expect("a source")];
+        clip["audio"]["muted"] == false && (file == "talk.mp4" || file == "wide.mp4")
+    };
+    let heard = tracks(&compiled)
+        .iter()
+        .filter(|track| {
+            track["clips"]
+                .as_array()
+                .is_some_and(|clips| clips.iter().any(body_plays))
+        })
+        .map(|track| track["id"].clone())
+        .collect::<Vec<_>>();
+    let ducked_under = tracks(&compiled)
+        .iter()
+        .flat_map(|track| {
+            track["audio"]["effects"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|effect| effect["sidechain"]["track"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ducked_under, heard,
+        "the tracks ducked under, and those the body sounds on"
+    );
+}
+
+#[test]
+fn the_children_of_an_entering_stack_move_as_one() {
+    let offsets = |at: f64| {
+        let compiled = compile(&json!({"body": {"type": "stack", "duration": 3,
+            "enter": {"type": "slide", "duration": 1, "distance": 100,
+                      "easing": "ease-in-out-cubic"},
+            "children": [{"type": "color", "color": "#ff0000"},
+                         {"type": "color", "color": "#00ff00", "at": at}]}}));
+        visual_clips(&compiled)
+            .iter()
+            .map(|clip| {
+                let position: alpha2_model::AnimatedPoint =
+                    serde_json::from_value(clip["visual"]["position"].clone()).expect("a position");
+                [75_000, 90_000].map(|time| {
+                    let place = alpha2_eval::sample_point(
+                        &position,
+                        alpha2_time::MediaTime::from_ticks(time),
+                        1.0,
+                        &alpha2_eval::SampleContext::NONE,
+                    );
+                    (libm::hypotf((place.x - 0.5) * 19_200.0, (place.y - 0.5) * 10_800.0)).round()
+                        / 10.0
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let together = offsets(0.0);
+    assert_eq!(
+        together[0], together[1],
+        "control: both start with the stack"
+    );
+    let later = offsets(0.5);
+    assert_eq!(together[0], later[0], "control: the first child");
+    assert_eq!(later[0], later[1], "the child that starts at 0.5 s");
+}
+
+#[test]
+fn an_entrance_leaves_the_zoom_after_it_alone() {
+    let zoomed = |zoom: &Value, enter: Option<Value>| {
+        let mut node = json!({"type": "media", "path": "slides/01.jpg", "duration": 6,
+            "inset": 100, "fit": "cover", "zoom": zoom});
+        if let Some(enter) = enter {
+            node["enter"] = enter;
+        }
+        let clip = visual_clips(&compile(&json!({"body": node}))).remove(0);
+        let sample = |animation: &Value, time: i64| {
+            let animation: alpha2_model::Animated<alpha2_model::Vec2> =
+                serde_json::from_value(animation.clone()).expect("a size");
+            alpha2_eval::sample_vec2(
+                &animation,
+                alpha2_time::MediaTime::from_ticks(time),
+                &alpha2_eval::SampleContext::NONE,
+            )
+            .x
+        };
+        [0.75, 1.5, 3.0, 4.5].map(|second: f64| {
+            #[allow(clippy::cast_possible_truncation)]
+            let time = (second * 120_000.0) as i64;
+            let scale = sample(&clip["visual"]["scale"], time);
+            let shown = scale * sample(&clip["masks"][0]["shape"]["size"], time);
+            [scale, shown].map(|value| (value * 1000.0).round() / 1000.0)
+        })
+    };
+    let scale_in = || json!({"type": "scale", "size": 0.8, "duration": 0.5});
+    let eased = json!({"from": 1, "to": 1.5, "ease": "ease-in-out-cubic"});
+    let linear = json!({"from": 1, "to": 1.5});
+    assert_eq!(
+        zoomed(&linear, Some(scale_in())),
+        zoomed(&linear, None),
+        "control: a linear zoom"
+    );
+    assert_eq!(
+        zoomed(&eased, Some(json!({"type": "fade", "duration": 0.5}))),
+        zoomed(&eased, None),
+        "control: a fade"
+    );
+    assert_eq!(
+        zoomed(&eased, Some(scale_in())),
+        zoomed(&eased, None),
+        "[scale, shown width] at 0.75, 1.5, 3 and 4.5 s, after a scale entrance of 0.5 s"
+    );
+}
+
+#[test]
+fn a_repeating_zoom_keeps_repeating_after_an_entrance() {
+    let clip = |enter: bool| {
+        let mut node = json!({"type": "media", "path": "slides/01.jpg", "duration": 6,
+            "zoom": {"keys": [{"t": 0, "v": 1}, {"t": 1, "v": 1.2}], "after": "ping_pong"}});
+        if enter {
+            node["enter"] = json!({"type": "scale", "size": 0.8, "duration": 0.5});
+        }
+        visual_clips(&compile(&json!({"body": node}))).remove(0)
+    };
+    let at_two_seconds = |clip: &Value| {
+        let scale: alpha2_model::Animated<alpha2_model::Vec2> =
+            serde_json::from_value(clip["visual"]["scale"].clone()).expect("a scale");
+        alpha2_eval::sample_vec2(
+            &scale,
+            alpha2_time::MediaTime::from_ticks(2 * SECOND),
+            &alpha2_eval::SampleContext::NONE,
+        )
+        .x
+    };
+    let (alone, entering) = (at_two_seconds(&clip(false)), at_two_seconds(&clip(true)));
+    assert!(
+        (alone - entering).abs() < 1e-3,
+        "the zoom at 2 s, back at its first key: {alone} alone, {entering} with an entrance"
+    );
+}
+
+#[test]
+fn a_clip_that_starts_or_ends_inside_a_motion_follows_the_whole_motion() {
+    let named = |name: &str| alpha2_model::easing_presets::named(name).expect("a name");
+    let steps = alpha2_model::Easing::Steps(alpha2_model::Steps {
+        count: 4,
+        position: alpha2_model::StepPosition::End,
+    });
+    let written_spring = json!({"type": "spring", "stiffness": 170, "damping": 12});
+    let settling = alpha2_model::easing_presets::spring(
+        alpha2_model::easing_presets::Spring {
+            mass: 1.0,
+            stiffness: 170.0,
+            damping: 12.0,
+            velocity: 0.0,
+        },
+        alpha2_model::easing_presets::PRESET_TOLERANCE,
+        alpha2_model::easing_presets::PRESET_POINTS,
+    )
+    .expect("a spring")
+    .easing;
+    assert!(matches!(settling, alpha2_model::Easing::Points { .. }));
+    for (written, easing) in [
+        (json!("ease-in-out-cubic"), named("ease-in-out-cubic")),
+        (written_spring, settling),
+        (json!("steps(4)"), steps),
+    ] {
+        let progress = |time: i64, start: i64, length: i64| {
+            #[expect(clippy::cast_precision_loss, reason = "a few seconds of ticks")]
+            let linear = (time - start) as f64 / length as f64;
+            easing.apply(linear).clamp(0.0, 1.0)
+        };
+        let frozen = compile(
+            &json!({"body": {"type": "media", "path": "wide.mp4", "duration": 12,
+            "exit": {"type": "fade", "duration": 4, "easing": written}}}),
+        );
+        let clips = visual_clips(&frozen);
+        assert_eq!(clips.len(), 2);
+        for time in [8.25, 9.0, 9.9, 10.0, 10.9, 11.75].map(ticks_at) {
+            let clip = &clips[usize::from(time >= 10 * SECOND)];
+            let expected = 1.0 - progress(time, 8 * SECOND, 4 * SECOND);
+            let shown = opacity_at(&clip["visual"]["opacity"], time).clamp(0.0, 1.0);
+            assert!(
+                (shown - expected).abs() < 1e-3,
+                "{written} at {time}: {shown}, not {expected}"
+            );
+        }
+        let nested = compile(&json!({"body": {"type": "stack", "duration": 4,
+            "enter": {"type": "fade", "duration": 2, "easing": written}, "children": [
+                {"type": "color", "color": "#ff0000", "enter": {"type": "fade", "duration": 0.5}}]}}));
+        for time in [0.75, 1.0, 1.4, 1.9, 3.0].map(ticks_at) {
+            let expected = progress(time, 0, 2 * SECOND);
+            let shown =
+                opacity_at(&visual_clips(&nested)[0]["visual"]["opacity"], time).clamp(0.0, 1.0);
+            assert!(
+                (shown - expected).abs() < 1e-3,
+                "{written} at {time} in a stack: {shown}, not {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_held_zoom_under_an_entrance_jumps_where_it_is_keyed() {
+    let clip = visual_clips(&compile(
+        &json!({"body": {"type": "media", "path": "slides/01.jpg",
+        "duration": 4, "enter": {"type": "scale", "size": 0.5, "duration": 2, "easing": "linear"},
+        "zoom": {"keys": [{"t": 0, "v": 1, "ease": "steps(1)"}, {"t": 1, "v": 2}]}}}),
+    ))
+    .remove(0);
+    let unzoomed = vec2_at(&clip["visual"]["scale"], 3.0).x / 2.0;
+    for (seconds, expected) in [(0.5, 0.625), (0.999, 0.749_75), (1.0, 1.5), (1.5, 1.75)] {
+        let shown = vec2_at(&clip["visual"]["scale"], seconds).x / unzoomed;
+        assert!((shown - expected).abs() < 1e-3, "{shown} at {seconds}");
+    }
+}
+
+#[test]
+fn a_reveal_of_no_length_shows_the_text_at_once() {
+    let animators = |theme_seconds: f64, reveal: Value| {
+        let compiled = compile(&json!({"theme": {"fade_seconds": theme_seconds}, "body":
+            {"type": "text", "text": "One two", "duration": 3, "reveal": reveal}}));
+        compiled["project"]["sources"][0]["generator"]["style"]["animators"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let by_word = || json!({"by": "word"});
+    assert_eq!(animators(0.0, by_word()), 0);
+    assert_eq!(animators(0.4, json!({"by": "word", "duration": 0})), 0);
+    assert_eq!(animators(0.001, by_word()), 1, "control: a short reveal");
+}
+
+#[test]
+fn a_motion_of_no_length_is_checked_and_does_nothing() {
+    let body = |enter: Value| json!({"body": {"type": "color", "duration": 1, "color": "#ff0000", "enter": enter}});
+    let still = compile(&body(json!({"type": "scale", "duration": 0})));
+    assert_eq!(
+        visual_clips(&still)[0]["visual"]["scale"]["mode"],
+        "constant"
+    );
+    let rounded = compile(&body(json!({"type": "fade", "duration": 1e-7})));
+    assert_eq!(
+        visual_clips(&rounded)[0]["visual"]["opacity"]["mode"],
+        "constant"
+    );
+    let wrong = compile_error(&body(json!({"type": "fade", "size": 2, "duration": 0})));
+    assert!(wrong.starts_with("spec.body.enter.size"), "{wrong}");
+}
+
+#[test]
+fn a_picture_enters_and_exits_in_every_preset() {
+    let fades = json!({"type": "fade", "duration": 1});
+    let photo = json!({"type": "media", "path": "slides/01.jpg", "enter": fades, "exit": fades});
+    let mut lasting = photo.clone();
+    lasting["duration"] = json!(4);
+    let opacity = |body: Value| {
+        visual_clips(&compile(&json!({"body": body})))[0]["visual"]["opacity"].clone()
+    };
+    let sequence = opacity(json!({"type": "sequence", "children": [lasting,
+        {"type": "media", "path": "slides/02.jpg", "duration": 4}]}));
+    assert_eq!(sequence["mode"], "keyframes", "control: a sequence");
+    let video = json!({"type": "media", "path": "wide.mp4", "enter": fades});
+    assert_eq!(
+        opacity(video.clone())["mode"],
+        "keyframes",
+        "control: a video"
+    );
+    let silent = [
+        (
+            "slideshow",
+            opacity(json!({"type": "slideshow", "seconds": 4, "items": [photo, "slides/02.jpg"]})),
+        ),
+        (
+            "captioned_video",
+            opacity(json!({"type": "captioned_video", "video": video,
+                "captions": {"cues": [{"text": "Hi", "start": 0, "end": 1}]}})),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, opacity)| opacity["mode"] != "keyframes")
+    .map(|(name, _)| name)
+    .collect::<Vec<_>>();
+    assert_eq!(silent, Vec::<&str>::new(), "`enter` does nothing");
+}
+
+#[test]
+fn a_caption_bar_comes_in_with_its_video() {
+    let shot = json!({"type": "captioned_video", "video": {"type": "media", "path": "wide.mp4"},
+        "captions": {"style": "bar-bottom", "cues": [{"text": "Hi", "start": 0, "end": 9}]}});
+    let compiled = compile(&json!({"body": {"type": "sequence",
+        "transition": {"type": "crossfade", "duration": 1}, "children": [shot, shot]}}));
+    let second = visual_clips(&compiled)
+        .into_iter()
+        .filter(|clip| clip["timeline_range"]["start"] == 9 * SECOND)
+        .map(|clip| clip["visual"]["opacity"]["mode"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        second,
+        ["keyframes", "keyframes"],
+        "the video and the bar behind its captions"
+    );
+}
+
+fn opacity_modes(compiled: &Value) -> Vec<String> {
+    fn walk(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(mode) = fields
+                    .get("opacity")
+                    .and_then(|opacity| opacity.get("mode"))
+                {
+                    found.push(mode.as_str().expect("a mode").to_owned());
+                }
+                fields.values().for_each(|value| walk(value, found));
+            }
+            Value::Array(items) => items.iter().for_each(|value| walk(value, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(&compiled["project"], &mut found);
+    found
+}
+
+fn with_fade_seconds(seconds: f64, node: &Value) -> Result<Value, String> {
+    let spec = json!({"theme": {"fade_seconds": seconds}, "duration": 3,
+        "body": {"type": "color", "color": "#000000"}, "overlays": [node]});
+    compile_json(&spec.to_string(), &facts().to_string(), &[])
+        .map(|text| serde_json::from_str(&text).expect("JSON"))
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_theme_that_does_not_fade_compiles_every_component() {
+    let mut refused = Vec::new();
+    for node in [
+        json!({"type": "title", "text": "Hi"}),
+        json!({"type": "title_card", "text": "Hi"}),
+        json!({"type": "lower_third", "text": "Hi"}),
+        json!({"type": "end_card", "text": "Hi"}),
+        json!({"type": "media", "path": "wide.mp4", "enter": {"type": "fade"}}),
+        json!({"type": "media", "path": "wide.mp4", "exit": {"type": "rise"}}),
+    ] {
+        match with_fade_seconds(0.0, &node) {
+            Ok(compiled) => assert!(
+                opacity_modes(&compiled)
+                    .iter()
+                    .all(|mode| mode == "constant"),
+                "{node}"
+            ),
+            Err(error) => refused.push(error),
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+#[test]
+fn control_a_title_without_a_fade_is_constant_and_a_short_theme_fade_moves() {
+    let still = with_fade_seconds(0.0, &json!({"type": "title", "text": "Hi", "fade": 0}));
+    assert!(
+        opacity_modes(&still.expect("compiles"))
+            .iter()
+            .all(|mode| mode == "constant")
+    );
+    let moving = with_fade_seconds(0.001, &json!({"type": "title", "text": "Hi"}));
+    assert!(
+        opacity_modes(&moving.expect("compiles"))
+            .iter()
+            .any(|mode| mode == "keyframes")
+    );
+}
+
+#[test]
+fn a_trim_past_the_end_leaves_when_short_to_work() {
+    let video = |fields: Value| {
+        let mut node = json!({"type": "media", "path": "wide.mp4", "duration": 20, "trim_end": 20});
+        node.as_object_mut()
+            .expect("a node")
+            .extend(fields.as_object().expect("fields").clone());
+        json!({ "body": node })
+    };
+    let refused = compile_error(&video(json!({"when_short": "error"})));
+    assert!(refused.starts_with("spec.body"), "{refused}");
+    let looped = compile(&video(json!({"when_short": "loop"})));
+    let clip = &visual_clips(&looped)[0];
+    assert_eq!(clip["time_map"]["type"], "loop");
+    assert_eq!(clip["source_range"], ticks(0, 10 * SECOND));
+    let stretched = compile(&video(json!({"when_short": "stretch"})));
+    let clip = &visual_clips(&stretched)[0];
+    assert_eq!(clip["timeline_range"], ticks(0, 20 * SECOND));
+    assert_eq!(clip["source_range"], ticks(0, 10 * SECOND));
+    for compiled in [looped, stretched] {
+        let warnings = compiled["warnings"].as_array().expect("warnings");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let warning = warnings[0].as_str().expect("text");
+        assert!(warning.starts_with("spec.body.trim_end:"), "{warning}");
+    }
+}
+
+#[test]
+fn a_trim_within_a_frame_of_the_end_is_not_told() {
+    let compiled = compile(&json!({"body": {"type": "media", "path": "wide.mp4",
+        "trim_end": 10.03}, "audio": [{"type": "audio", "path": "music.m4a", "trim_end": 70.03}]}));
+    assert_eq!(compiled["warnings"], json!([]));
+    assert_eq!(
+        visual_clips(&compiled)[0]["source_range"],
+        ticks(0, 10 * SECOND)
+    );
+}
+
+#[test]
+fn a_trim_past_the_end_of_a_file_is_told() {
+    let told = |spec: &Value| {
+        compile_json(&spec.to_string(), &facts().to_string(), &[]).map_or(true, |text| {
+            let compiled: Value = serde_json::from_str(&text).expect("JSON");
+            compiled["warnings"]
+                .as_array()
+                .is_some_and(|warnings| !warnings.is_empty())
+        })
+    };
+    let video = |fields: Value| {
+        let mut node = json!({"type": "media", "path": "wide.mp4"});
+        for (name, value) in fields.as_object().expect("fields") {
+            node[name] = value.clone();
+        }
+        json!({"body": node})
+    };
+    assert!(
+        !told(&video(json!({"trim_end": 9}))),
+        "control: inside the file"
+    );
+    assert!(
+        told(&video(json!({"trim_start": 12}))),
+        "control: a start past the end"
+    );
+    let refuses = json!({"duration": 20, "when_short": "error"});
+    assert!(
+        told(&video(refuses)),
+        "control: a file shorter than its node"
+    );
+    let unsaid = [
+        ("a video", video(json!({"trim_end": 20}))),
+        (
+            "a video that must fill its node",
+            video(json!({"duration": 20, "when_short": "error", "trim_end": 20})),
+        ),
+        (
+            "a sound",
+            json!({"body": {"type": "color", "duration": 2}, "audio": [
+            {"type": "audio", "path": "music.m4a", "trim_start": 69, "trim_end": 100}]}),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, spec)| !told(spec))
+    .map(|(name, _)| name)
+    .collect::<Vec<_>>();
+    assert!(
+        unsaid.is_empty(),
+        "trimmed past the end of the file without a word: {unsaid:?}"
+    );
+}
+
+fn unnoticed(cases: &[(&str, &str, Value)]) -> Vec<String> {
+    let silent = |field: &str, spec: &Value| match compile_json(
+        &spec.to_string(),
+        &facts().to_string(),
+        &[],
+    ) {
+        Ok(text) => {
+            let compiled: Value = serde_json::from_str(&text).expect("JSON");
+            compiled["warnings"].as_array().is_none_or(Vec::is_empty)
+        }
+        Err(error) => {
+            assert!(error.path.contains(field), "another refusal: {error}");
+            false
+        }
+    };
+    cases
+        .iter()
+        .filter(|(_, field, spec)| silent(field, spec))
+        .map(|(name, _, _)| (*name).to_owned())
+        .collect()
+}
+
+fn captioned(captions: &Value, theme: &Value) -> Value {
+    let mut spec = json!({"theme": theme, "body": {"type": "captioned_video", "video": "talk.mp4",
+        "captions": {"file": "talk.srt"}}});
+    let fields = spec["body"]["captions"].as_object_mut().expect("captions");
+    fields.extend(captions.as_object().expect("fields").clone());
+    spec
+}
+
+fn text_of(font_size: u32) -> Value {
+    json!({"type": "text", "text": "Hi", "font_size": font_size})
+}
+
+fn grid_of_three(gap: u32) -> Value {
+    let cells = [1, 2, 3].map(|cell| json!({"type": "media", "path": format!("grid{cell}.mp4")}));
+    json!({"body": {"type": "grid", "columns": 3, "gap": gap, "children": cells}})
+}
+
+fn picture_with(inset: &Value) -> Value {
+    json!({"duration": 1, "body": {"type": "media", "path": "logo.png", "inset": inset}})
+}
+
+#[test]
+fn a_size_a_gap_or_an_inset_that_does_not_fit_is_refused_or_warned_about() {
+    let silent = unnoticed(&[
+        (
+            "caption 400 px",
+            "font_size",
+            captioned(&json!({"font_size": 400}), &json!({})),
+        ),
+        (
+            "bold-center caption 250 px",
+            "font_size",
+            captioned(
+                &json!({"font_size": 250, "style": "bold-center"}),
+                &json!({}),
+            ),
+        ),
+        (
+            "theme caption_size 0.3",
+            "theme",
+            captioned(&json!({}), &json!({"caption_size": 0.3})),
+        ),
+        (
+            "text 2000 px",
+            "font_size",
+            json!({"duration": 1, "body": text_of(2000)}),
+        ),
+        ("grid gap 1000", "gap", grid_of_three(1000)),
+        (
+            "inset 1000 at both sides",
+            "inset",
+            picture_with(&json!([0, 1000, 0, 1000])),
+        ),
+    ]);
+    assert!(silent.is_empty(), "changed without a word: {silent:#?}");
+}
+
+#[test]
+fn control_a_text_too_large_for_the_canvas_is_refused_in_a_box_and_a_gap_below_zero_anywhere() {
+    let boxed = json!({"duration": 1, "body": {"type": "box", "children": [text_of(2000)]}});
+    let error = compile_error(&boxed);
+    assert!(
+        error.starts_with("spec.body.children[0].font_size: "),
+        "{error}"
+    );
+    let mut grid = grid_of_three(0);
+    grid["body"]["gap"] = json!(-20);
+    assert!(compile_error(&grid).starts_with("spec.body.gap: "));
+    let fine = [
+        (
+            "caption 270 px",
+            "font_size",
+            captioned(&json!({"font_size": 270}), &json!({})),
+        ),
+        (
+            "text 1080 px",
+            "font_size",
+            json!({"duration": 1, "body": text_of(1080)}),
+        ),
+        ("grid gap 20", "gap", grid_of_three(20)),
+        ("inset 100", "inset", picture_with(&json!(100))),
+    ];
+    assert_eq!(unnoticed(&fine).len(), fine.len());
+}
+
+#[test]
+fn a_refused_size_gap_or_inset_is_named_with_its_limit() {
+    let bold = json!({"font_size": 250, "style": "bold-center"});
+    let cases = [
+        (
+            captioned(&json!({"font_size": 400}), &json!({})),
+            "spec.body.captions.font_size: 400 px is over the 270 px",
+        ),
+        (
+            captioned(&bold, &json!({})),
+            "spec.body.captions.font_size: 250 px is over the 200 px",
+        ),
+        (
+            captioned(&json!({}), &json!({"caption_size": 0.3})),
+            "spec.theme.caption_size: 324 px is over the 270 px",
+        ),
+        (
+            json!({"duration": 1, "body": text_of(2000)}),
+            "spec.body.font_size: 2000 px is over the 1080 px",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "text", "text": "Hi",
+                "fit": {"min": 10, "max": 1500}}}),
+            "spec.body.fit.max: 1500 px is over the 1080 px",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "counter", "start": 0, "end": 9,
+                "font_size": 1100}}),
+            "spec.body.font_size: 1100 px is over the 1080 px",
+        ),
+        (grid_of_three(1000), "spec.body.gap: 3 x 1 cells"),
+        (
+            picture_with(&json!([0, 1000, 0, 1000])),
+            "spec.body.inset: it leaves less than a pixel",
+        ),
+    ];
+    for (spec, expected) in cases {
+        let error = compile_error(&spec);
+        assert!(error.starts_with(expected), "{error}");
+    }
+}
+
+#[test]
+fn every_component_compiles_on_a_small_and_a_tall_canvas() {
+    let photo = json!({"type": "media", "path": "slides/01.jpg"});
+    let mut bodies = vec![
+        json!({"type": "title", "text": "Hi", "subtitle": "There"}),
+        json!({"type": "title_card", "text": "Hi", "subtitle": "There"}),
+        json!({"type": "lower_third", "text": "Hi", "subtitle": "There"}),
+        json!({"type": "end_card", "text": "Hi", "logo": "logo.png"}),
+        json!({"type": "logo", "path": "logo.png"}),
+        json!({"type": "reframe", "video": "wide.mp4"}),
+        json!({"type": "comparison_grid", "gap": 8, "items": [
+            {"path": "grid1.mp4", "label": "A"}, {"path": "grid2.mp4", "label": "B"},
+            {"path": "grid3.mp4", "label": "C"}]}),
+        json!({"type": "alpha2/circle-reveal", "with": {"content": photo}}),
+        json!({"type": "alpha2/wipe-reveal", "with": {"content": photo}}),
+        json!({"type": "slideshow", "items": ["slides/01.jpg", "slides/02.jpg"]}),
+        json!({"type": "counter", "start": 0, "end": 9}),
+    ];
+    bodies.extend(
+        [
+            "outline",
+            "boxed",
+            "bar-bottom",
+            "bold-center",
+            "bold",
+            "karaoke",
+            "pop",
+        ]
+        .map(|style| {
+            json!({"type": "captioned_video", "video": "talk.mp4",
+                "captions": {"file": "talk.srt", "style": style}})
+        }),
+    );
+    for (width, height) in [(320, 240), (1080, 1920)] {
+        for theme in crate::THEMES {
+            for body in &bodies {
+                compile(
+                    &json!({"canvas": {"width": width, "height": height}, "theme": theme,
+                    "duration": 3, "body": body}),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_picture_whose_place_has_no_width_compiles() {
+    compile(&json!({"duration": 1, "body": {"type": "box", "children": [
+        {"box": {"width": 0, "height": "100px", "border_radius": "10px"},
+         "node": {"type": "media", "path": "logo.png"}}]}}));
+}
+
+fn node_fields() -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    let shape: Value = serde_json::from_str(include_str!("compose-shape.json")).expect("a shape");
+    let definitions = &shape["$defs"];
+    definitions["Node"]["oneOf"]
+        .as_array()
+        .expect("node types")
+        .iter()
+        .filter_map(|node| {
+            let name = node["properties"]["type"]["const"].as_str()?.to_owned();
+            let own = match node["$ref"].as_str() {
+                Some(target) => {
+                    let name = target.rsplit('/').next().expect("a name");
+                    &definitions[name]["properties"]
+                }
+                None => &node["properties"],
+            };
+            let fields = own.as_object().expect("fields").keys().cloned();
+            let exempt = ["type", "id", "kind"];
+            Some((
+                name,
+                fields
+                    .filter(|field| !exempt.contains(&field.as_str()))
+                    .collect(),
+            ))
+        })
+        .collect()
+}
+
+fn placement() -> Value {
+    json!({"at": 1, "duration": 1.5, "enter": {"type": "fade", "duration": 0.5},
+        "exit": {"type": "fade", "duration": 0.5}, "inset": 40})
+}
+
+fn template_fields() -> Value {
+    let mut fields = placement();
+    fields["version"] = json!(2);
+    fields
+}
+
+#[expect(clippy::too_many_lines, reason = "a table with a row per node type")]
+fn field_rows() -> Vec<(Value, Value)> {
+    let photo = json!({"type": "media", "path": "slides/01.jpg"});
+    let fade = json!({"type": "fade", "duration": 0.5});
+    let red = json!({"type": "color", "color": "#ff0000", "duration": 2});
+    let circle = json!([{"shape": "ellipse", "size": [0.5, 0.5]}]);
+    let cue = json!([{"start": 0, "end": 2, "text": "Hi there"}]);
+    let words =
+        json!([{"start": 0, "end": 1, "text": "Hi"}, {"start": 1, "end": 2, "text": "all"}]);
+    let blur = json!([{"effect": "gaussian-blur", "radius": 0.02}]);
+    let strokes = json!([{"color": {"red": 1, "green": 0, "blue": 0,
+        "alpha": 1}, "width": 0.1}]);
+    let shadows = json!([{"color": {"red": 0, "green": 0, "blue": 0, "alpha": 1},
+        "offset": {"x": 0, "y": 0.1}, "blur": 0.1}]);
+    let title = json!({"text": "Other", "subtitle": "More", "fade": 0.5});
+    let with = |base: Value, more: Value| {
+        let mut base = base;
+        base.as_object_mut()
+            .expect("a row")
+            .extend(more.as_object().expect("fields").clone());
+        base
+    };
+    vec![
+        (
+            json!({"type": "sequence", "children": [photo, photo]}),
+            with(
+                json!({"at": 1, "duration": 1.5, "enter": {"type": "fade", "duration": 0.5}, "exit": {"type": "fade", "duration": 0.5}}),
+                json!({"children": [red], "transition": {"type": "crossfade",
+                "duration": 0.5}}),
+            ),
+        ),
+        (
+            json!({"type": "stack", "children": [photo, red]}),
+            with(placement(), json!({"children": [red]})),
+        ),
+        (
+            json!({"type": "grid", "columns": 2, "children": [{"type": "media", "path": "grid1.mp4",
+                "trim_end": 2}, {"type": "media", "path": "grid2.mp4", "trim_end": 3}]}),
+            with(
+                placement(),
+                json!({"children": [red], "columns": 1, "gap": 10,
+                "length": "longest_freeze"}),
+            ),
+        ),
+        (
+            json!({"type": "media", "path": "talk.mp4", "trim_end": 4, "speed": 0.8}),
+            with(
+                placement(),
+                json!({"align": "top", "blur": 0.1, "fade_in": 0.5, "fade_out": 0.5,
+                "fit": "cover", "frame_interpolation": "mix", "motion_blur": true,
+                "muted": true, "opacity": 0.5, "path": "grid1.mp4", "pitch_cents": 100,
+                "preserve_pitch": false, "reverse": true, "speed": 2, "trim_end": 2,
+                "trim_start": 2, "volume": 0.5,
+                "zoom": 2}),
+            ),
+        ),
+        (
+            json!({"type": "media", "path": "wide.mp4", "duration": 3}),
+            json!({"when_long": "stretch"}),
+        ),
+        (
+            json!({"type": "media", "path": "wide.mp4", "duration": 20}),
+            json!({"loop": true, "when_short": "loop",
+"speed_points": [{"at": 0, "speed": 1}, {"at": 2, "speed": 2}]}),
+        ),
+        (
+            json!({"type": "text", "text": "Hi", "duration": 3}),
+            with(
+                placement(),
+                json!({"align": "top", "background": "#ff0000", "color": "#ff0000",
+                "ellipsis": "...", "fade": 0.5, "fit": {"min": 20}, "font_family": "Serif",
+                "font_size": 50, "max_lines": 2, "motion_blur": true, "opacity": 0.5,
+                "reveal": {"by": "word"}, "shadows": shadows, "strokes": strokes,
+                "style": "label", "text": "Other"}),
+            ),
+        ),
+        (red.clone(), with(placement(), json!({"color": "#00ff00"}))),
+        (
+            json!({"type": "generator", "duration": 3, "generator": {"effect": "checkerboard"}}),
+            with(
+                placement(),
+                json!({"generator": {"effect": "fractal-noise"}}),
+            ),
+        ),
+        (
+            json!({"type": "captions", "cues": cue}),
+            json!({"at": 1, "duration": 1, "color": "#ff0000", "cues": words, "file": "talk.srt",
+                "font_size": 50, "position": 0.3,
+                "speakers": {"Ann": {"color": "#ff0000"}}, "srt": "1", "style": "bold",
+                "vtt": "WEBVTT"}),
+        ),
+        (
+            json!({"type": "layout", "duration": 3, "root": {"children": [{"width": {"mode": "constant", "value": 0.5}}]}}),
+            with(
+                placement(),
+                json!({"align": "top", "inputs": {"a": photo},
+                "root": {"children": [{"width": {"mode": "constant", "value": 0.4}}]}}),
+            ),
+        ),
+        (
+            json!({"type": "audio", "path": "music.m4a", "trim_end": 3}),
+            json!({"at": 1, "duration": 1, "duck_under": "voice", "fade_in": 0.5,
+                "fade_out": 0.5, "loop": true, "path": "wide.mp4", "trim_end": 1, "trim_start": 1,
+                "volume": 0.5}),
+        ),
+        (
+            json!({"type": "music_bed", "path": "beep.m4a"}),
+            json!({"at": 1, "duration": 1, "duck_under": "voice", "fade_in": 0.5,
+                "fade_out": 0.5, "loop": false, "path": "wide.mp4", "volume": 0.5}),
+        ),
+        (
+            json!({"type": "stack", "enter": fade, "children": [photo, red]}),
+            json!({"stagger": 0.5}),
+        ),
+        (
+            json!({"type": "grid", "enter": fade, "children": [photo, red]}),
+            json!({"stagger": 0.5}),
+        ),
+        (
+            json!({"type": "audio", "path": "music.m4a", "duck_under": "voice"}),
+            json!({"duck_depth_db": -6}),
+        ),
+        (
+            json!({"type": "music_bed", "path": "music.m4a", "duck_under": "voice"}),
+            json!({"duck_depth_db": -6}),
+        ),
+        (
+            json!({"type": "captions", "style": "pop", "words": words}),
+            json!({"highlight": "#ff0000", "max_chars": 2, "words": [words[0]]}),
+        ),
+        (
+            json!({"type": "raw"}),
+            json!({"assets": {"src-a": "wide.mp4"},
+                "compositions": [{"id": "echo", "output": "clip", "nodes": [
+                    {"id": "clip", "op": {"type": "clip"}}]}],
+                "sources": [{"id": "src-dot", "kind": "generated", "generator": {"type": "fill",
+                    "paint": {"type": "solid", "color": {"red": 1, "green": 0, "blue": 0,
+                    "alpha": 1}}}}],
+                "tracks": [{"id": "raw-track", "name": "raw", "kind": "video", "clips": []}]}),
+        ),
+        (
+            json!({"type": "slideshow", "items": ["slides/01.jpg", "slides/02.jpg"]}),
+            json!({"at": 1, "fit": "contain", "fit_to": "music.m4a", "items": ["slides/03.jpg"],
+                "ken_burns": 1.2, "seconds": 2, "transition": "cut"}),
+        ),
+        (
+            json!({"type": "captioned_video", "video": "talk.mp4", "captions": {"file": "talk.srt"}}),
+            json!({"at": 1, "captions": {"cues": cue}, "fit": "contain", "video": "wide.mp4"}),
+        ),
+        (
+            json!({"type": "counter", "start": 0, "end": 9, "duration": 3}),
+            with(
+                placement(),
+                json!({"align": "top", "color": "#ff0000", "count_duration": 1,
+                "easing": "ease-in", "end": 8, "font_family": "Serif", "font_size": 50,
+                "format": {"prefix": "$"}, "opacity": 0.5, "shadows": shadows, "start": 1,
+                "strokes": strokes, "style": "label"}),
+            ),
+        ),
+        (
+            json!({"type": "group", "duration": 3, "children": [photo]}),
+            with(
+                placement(),
+                json!({"blend": "multiply", "children": [red], "effects": blur,
+                "opacity": 0.5, "transform": {"rotation": 20}}),
+            ),
+        ),
+        (
+            json!({"type": "adjustment", "effects": blur}),
+            json!({"at": 1, "duration": 1, "blend": "multiply", "opacity": 0.5,
+                "effects": [{"effect": "gaussian-blur", "radius": 0.05}]}),
+        ),
+        (
+            json!({"type": "shape", "duration": 3, "shapes": circle, "fill": "#ff0000"}),
+            with(
+                placement(),
+                json!({"fill": "#00ff00", "opacity": 0.5,
+                "shapes": [{"shape": "rect", "size": [0.5, 0.5]}],
+                "stroke": {"paint": "#00ff00", "width": 0.02}, "trim": {"end": 0.5}}),
+            ),
+        ),
+        (
+            json!({"type": "matte", "duration": 3, "content": photo, "by": {"type": "text",
+                "text": "Hi"}}),
+            json!({"at": 1, "by": red, "content": red, "duration": 1, "inset": 40, "invert": true,
+                "use": "luma"}),
+        ),
+        (
+            json!({"type": "mask", "duration": 3, "content": photo, "shapes": circle}),
+            json!({"at": 1, "content": red, "duration": 1, "inset": 40,
+                "shapes": [{"shape": "rect", "size": [0.5, 0.5]}]}),
+        ),
+        (
+            json!({"type": "box", "duration": 3, "width": "100%", "height": "100%", "children": [
+                {"type": "text", "text": "Hi"}]}),
+            json!({"at": 1, "background": "#ff0000", "border": {"width": 0.01, "paint": "#ff0000"},
+                "children": [{"type": "text", "text": "Other"}], "duration": 1, "inset": 40}),
+        ),
+        (
+            json!({"type": "alpha2/circle-reveal", "with": {"content": photo}}),
+            with(template_fields(), json!({"with": {"content": red}})),
+        ),
+        (
+            json!({"type": "alpha2/wipe-reveal", "with": {"content": photo}}),
+            with(template_fields(), json!({"with": {"content": red}})),
+        ),
+        (
+            json!({"type": "title", "text": "Hi", "duration": 3}),
+            with(placement(), with(title.clone(), json!({"align": "top"}))),
+        ),
+        (
+            json!({"type": "alpha2/title", "with": {"text": "Hi"}, "duration": 3}),
+            with(template_fields(), json!({"with": {"text": "Other"}})),
+        ),
+        (
+            json!({"type": "title_card", "text": "Hi", "duration": 3}),
+            with(
+                placement(),
+                with(
+                    title.clone(),
+                    json!({"align": "top", "background": "#ff0000"}),
+                ),
+            ),
+        ),
+        (
+            json!({"type": "alpha2/title-card", "with": {"text": "Hi"}, "duration": 3}),
+            with(template_fields(), json!({"with": {"text": "Other"}})),
+        ),
+        (
+            json!({"type": "lower_third", "text": "Hi", "duration": 3}),
+            with(placement(), title.clone()),
+        ),
+        (
+            json!({"type": "alpha2/lower-third", "with": {"text": "Hi"}, "duration": 3}),
+            with(template_fields(), json!({"with": {"text": "Other"}})),
+        ),
+        (
+            json!({"type": "end_card", "text": "Hi", "duration": 3}),
+            with(
+                placement(),
+                with(title, json!({"background": "#ff0000", "logo": "logo.png"})),
+            ),
+        ),
+        (
+            json!({"type": "alpha2/end-card", "with": {"text": "Hi"}, "duration": 3}),
+            with(template_fields(), json!({"with": {"text": "Other"}})),
+        ),
+        (
+            json!({"type": "logo", "path": "logo.png", "duration": 3}),
+            with(
+                placement(),
+                json!({"corner": "center", "margin": 0.2, "opacity": 0.5,
+                "path": "slides/01.jpg", "size": 0.5}),
+            ),
+        ),
+        (
+            json!({"type": "alpha2/logo", "with": {"path": "logo.png"}, "duration": 3}),
+            with(
+                template_fields(),
+                json!({"with": {"path": "slides/01.jpg"}}),
+            ),
+        ),
+        (
+            json!({"type": "reframe", "video": "wide.mp4"}),
+            with(placement(), json!({"blur": 0.2, "video": "grid1.mp4"})),
+        ),
+        (
+            json!({"type": "alpha2/reframe", "with": {"video": "wide.mp4"}}),
+            with(template_fields(), json!({"with": {"video": "grid1.mp4"}})),
+        ),
+        (
+            json!({"type": "comparison_grid", "items": [{"path": "grid1.mp4"},
+                {"path": "grid2.mp4"}]}),
+            with(
+                placement(),
+                json!({"columns": 1, "gap": 10, "items": [{"path": "grid3.mp4"}],
+                "length": "longest_freeze"}),
+            ),
+        ),
+        (
+            json!({"type": "alpha2/comparison-grid", "with": {"items": [{"path": "grid1.mp4"}]}}),
+            with(
+                template_fields(),
+                json!({"with": {"items": [{"path": "grid2.mp4"}]}}),
+            ),
+        ),
+    ]
+}
+
+fn silent_and_refused_fields() -> (Vec<String>, Vec<String>) {
+    let voice = json!({"type": "media", "id": "voice", "path": "talk.mp4"});
+    let outcome = |node: &Value| {
+        let spec = if node["type"] == "raw" {
+            json!({"duration": 40, "body": voice, "overlays": [node]})
+        } else {
+            json!({"duration": 40, "body": {"type": "stack", "children": [voice, node]}})
+        };
+        compile_json(&spec.to_string(), &facts().to_string(), &[])
+            .map(|text| serde_json::from_str::<Value>(&text).expect("JSON"))
+    };
+    let (mut silent, mut refused) = (Vec::new(), Vec::new());
+    for (base, values) in field_rows() {
+        let plain = outcome(&base).unwrap_or_else(|error| panic!("{base}: {error}"));
+        for (field, value) in values.as_object().expect("values") {
+            let name = format!("{}.{field}", base["type"].as_str().expect("a type"));
+            let mut node = base.clone();
+            node[field] = value.clone();
+            match outcome(&node) {
+                Ok(compiled) => {
+                    let warnings = compiled["warnings"].as_array().expect("warnings");
+                    let changed = ["project", "assets"]
+                        .iter()
+                        .any(|part| compiled[part] != plain[part]);
+                    let told = warnings.iter().any(|told| {
+                        let told = told.as_str().expect("text");
+                        told.starts_with(&format!("spec.body.children[1].{field}:"))
+                    });
+                    if !changed && !told {
+                        silent.push(name);
+                    }
+                }
+                Err(error) => {
+                    let one_of_the_texts = "captions take exactly one of";
+                    let at = format!("spec.body.children[1].{field}");
+                    assert!(
+                        error.path.starts_with(&at) || error.message.starts_with(one_of_the_texts),
+                        "{name}: {error}"
+                    );
+                    refused.push(name);
+                }
+            }
+        }
+    }
+    (silent, refused)
+}
+
+#[test]
+fn every_field_of_a_node_changes_the_project_or_is_told() {
+    let mut rows = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    for (base, values) in field_rows() {
+        rows.entry(base["type"].as_str().expect("a type").to_owned())
+            .or_default()
+            .extend(values.as_object().expect("values").keys().cloned());
+    }
+    for (name, fields) in node_fields() {
+        assert_eq!(rows.get(&name), Some(&fields), "{name}");
+    }
+    let (silent, refused) = silent_and_refused_fields();
+    assert!(
+        silent.is_empty(),
+        "changed nothing without a word: {silent:#?}"
+    );
+    let refused: Vec<_> = refused
+        .iter()
+        .filter(|name| !name.ends_with(".version"))
+        .collect();
+    let expected = [
+        "captions.file",
+        "captions.srt",
+        "captions.vtt",
+        "layout.inputs",
+    ];
+    assert_eq!(refused, expected);
+}
+
+#[test]
+fn a_video_field_on_a_still_is_told() {
+    let fields = json!({"trim_start": 1, "trim_end": 2, "speed": 2,
+        "speed_points": [{"at": 0, "speed": 1}, {"at": 2, "speed": 2}], "preserve_pitch": false,
+        "pitch_cents": 100, "loop": true, "reverse": true, "frame_interpolation": "mix",
+        "when_short": "loop", "when_long": "stretch", "volume": 0.5});
+    let mut node = json!({"type": "media", "path": "logo.png", "duration": 2, "muted": true});
+    node.as_object_mut()
+        .expect("a node")
+        .extend(fields.as_object().expect("fields").clone());
+    let warnings = compile(&json!({"body": node}))["warnings"].clone();
+    let mut told: Vec<_> = warnings
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .map(|warning| {
+            warning
+                .as_str()
+                .expect("text")
+                .split(':')
+                .next()
+                .expect("a path")
+        })
+        .collect();
+    told.sort_unstable();
+    let expected: Vec<_> = fields
+        .as_object()
+        .expect("fields")
+        .keys()
+        .map(|field| format!("spec.body.{field}"))
+        .collect();
+    assert_eq!(told, expected);
+}
+
+#[test]
+fn a_gradient_field_of_another_kind_is_refused() {
+    for (kind, field, value) in [
+        ("linear", "center", json!([0.5, 0.5])),
+        ("linear", "radius", json!(0.5)),
+        ("radial", "angle", json!(90)),
+        ("conic", "radius", json!(0.5)),
+    ] {
+        let mut gradient = json!({"stops": ["#000000", "#ffffff"]});
+        gradient[field] = value;
+        let error = compile_error(&json!({"duration": 1, "body": {"type": "shape",
+            "shapes": [{"shape": "ellipse", "size": [0.5, 0.5]}], "fill": {kind: gradient}}}));
+        let at = format!("spec.body.fill.{kind}.{field}: ");
+        assert!(error.starts_with(&at), "{error}");
+    }
+}
+
+#[test]
+fn a_field_that_needs_another_is_refused_without_it() {
+    let cue = json!([{"start": 0, "end": 2, "text": "Hi there"}]);
+    for (body, at) in [
+        (
+            json!({"type": "captions", "cues": cue, "max_chars": 9}),
+            "spec.body.max_chars",
+        ),
+        (
+            json!({"type": "captions", "cues": cue, "highlight": "#ff0000"}),
+            "spec.body.highlight",
+        ),
+        (
+            json!({"type": "slideshow", "items": ["slides/01.jpg"], "seconds": 2,
+                "fit_to": "music.m4a"}),
+            "spec.body.fit_to",
+        ),
+        (
+            json!({"type": "stack", "stagger": 0.5, "children": [
+                {"type": "color", "color": "#000000", "duration": 1}]}),
+            "spec.body.stagger",
+        ),
+    ] {
+        let error = compile_error(&json!({ "body": body }));
+        assert!(error.starts_with(&format!("{at}: ")), "{error}");
+    }
+    let error = compile_error(
+        &json!({"duration": 1, "body": {"type": "color", "color": "#000000"},
+        "audio": [{"type": "music_bed", "path": "music.m4a", "duck_depth_db": -6}]}),
+    );
+    assert!(
+        error.starts_with("spec.audio[0].duck_depth_db: "),
+        "{error}"
+    );
+}
+
+fn labeled_grid(labels: Option<[&str; 2]>) -> Value {
+    let cell = |index: usize| {
+        let mut cell = json!({"type": "media", "path": format!("grid{}.mp4", index + 1)});
+        if let Some(labels) = labels {
+            cell["label"] = json!(labels[index]);
+        }
+        cell
+    };
+    json!({"body": {"type": "grid", "columns": 2, "children": [cell(0), cell(1)]}})
+}
+
+#[test]
+fn a_label_on_a_media_node_is_drawn_warned_about_or_refused() {
+    let compiled = |spec: &Value| compile_json(&spec.to_string(), &facts().to_string(), &[]);
+    let plain = compiled(&labeled_grid(None)).expect("compiles");
+    if let Ok(labeled) = compiled(&labeled_grid(Some(["Before", "After"]))) {
+        assert_ne!(labeled, plain, "the labels changed nothing");
+    }
+}
+
+#[test]
+fn control_a_label_of_a_comparison_grid_is_drawn() {
+    let compiled = compile(&json!({"body": {"type": "comparison_grid", "items": [
+        {"path": "grid1.mp4", "label": "Before"}, {"path": "grid2.mp4"}]}}));
+    assert!(compiled.to_string().contains("Before"), "{compiled}");
+}
+
+#[test]
+fn a_wrong_color_is_answered_with_the_forms_a_color_takes() {
+    let forms = "write #rgb, #rgba, #rrggbb, or #rrggbbaa";
+    let mut wrong = Vec::new();
+    for (body, expected) in [
+        (
+            json!({"type": "text", "text": "Hi", "color": "red"}),
+            format!("spec.body.color: invalid color \"red\": {forms}"),
+        ),
+        (
+            json!({"type": "color", "color": "#ff00a"}),
+            format!("spec.body.color: invalid color \"#ff00a\": {forms}"),
+        ),
+        (
+            json!({"type": "shape", "shapes": [{"shape": "ellipse"}],
+                "fill": {"linear": {"stops": ["#fff", "#00"]}}}),
+            format!("spec.body.fill.linear.stops[1]: invalid color \"#00\": {forms}"),
+        ),
+    ] {
+        let error = compile_error(&json!({"duration": 1, "body": body}));
+        if error != expected {
+            wrong.push((error, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn control_a_wrong_theme_color_is_answered_with_the_forms_a_color_takes() {
+    let spec =
+        json!({"theme": {"text": "red"}, "duration": 1, "body": {"type": "text", "text": "Hi"}});
+    assert_eq!(
+        compile_error(&spec),
+        "spec.theme.text: invalid color \"red\": write #rgb, #rgba, #rrggbb, or #rrggbbaa"
+    );
+}
+
+fn error_place(spec: &Value) -> String {
+    compile_json(&spec.to_string(), &facts().to_string(), &[])
+        .expect_err("an error")
+        .path
+}
+
+fn child_error_place(child: &Value) -> String {
+    error_place(&json!({"duration": 1, "body": {"type": "box", "children": [child]}}))
+}
+
+#[test]
+fn an_error_in_a_placed_box_child_names_its_node() {
+    let mut wrong = Vec::new();
+    for (node, expected) in [
+        (
+            json!({"type": "text", "text": "Hi", "opacity": 2}),
+            "spec.body.children[0].node.opacity",
+        ),
+        (
+            json!({"type": "text", "text": "Hi", "colour": "#fff"}),
+            "spec.body.children[0].node.colour",
+        ),
+        (
+            json!({"type": "text", "text": ""}),
+            "spec.body.children[0].node.text",
+        ),
+        (
+            json!({"type": "stack", "children": [{"type": "text", "text": "Hi", "opacity": 2}]}),
+            "spec.body.children[0].node.children[0].opacity",
+        ),
+    ] {
+        let place = child_error_place(&json!({"box": {"flex_grow": 1}, "node": node}));
+        if place != expected {
+            wrong.push((place, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_error_in_the_easing_of_a_ramp_names_the_easing() {
+    let ease = json!({"type": "spring", "stiffness": "x", "damping": 1});
+    let place = error_place(&json!({"duration": 1, "body": {"type": "group",
+        "children": [{"type": "text", "text": "Hi"}],
+        "opacity": {"from": 0, "to": 1, "ease": ease}}}));
+    assert_eq!(place, "spec.body.opacity.ease.stiffness");
+}
+
+#[test]
+fn control_an_error_in_a_plain_box_child_names_the_child() {
+    let text = json!({"type": "text", "text": "Hi", "opacity": 2});
+    assert_eq!(child_error_place(&text), "spec.body.children[0].opacity");
+    let text = json!({"type": "text", "text": "Hi", "colour": "#fff"});
+    assert_eq!(child_error_place(&text), "spec.body.children[0].colour");
+}
+
+#[test]
+fn no_refusal_names_a_rust_type() {
+    let wrong = [
+        json!(true),
+        json!(7),
+        json!("?"),
+        json!([true]),
+        json!({"?": 1}),
+    ];
+    let mut named = std::collections::BTreeSet::new();
+    for (base, values) in field_rows() {
+        for field in values.as_object().expect("values").keys() {
+            for value in &wrong {
+                let mut node = base.clone();
+                node[field] = value.clone();
+                let spec = json!({"duration": 2, "body": {"type": "stack", "children": [node]}});
+                if let Err(error) = compile_json(&spec.to_string(), &facts().to_string(), &[])
+                    && ["tagged enum", "did not match", "expected struct"]
+                        .iter()
+                        .any(|words| error.message.contains(words))
+                {
+                    named.insert(error.to_string());
+                }
+            }
+        }
+    }
+    assert!(named.is_empty(), "{named:#?}");
+}
+
+#[test]
+fn a_value_no_form_takes_is_answered_with_the_forms() {
+    let text = |field: &str, value: Value| {
+        let mut node = json!({"type": "text", "text": "Hi"});
+        node[field] = value;
+        json!({"duration": 1, "body": node})
+    };
+    for (spec, expected) in [
+        (
+            text("color", json!(7)),
+            "spec.body.color: expected a color: CSS hex, a color object or a theme color, \
+             not a number",
+        ),
+        (
+            text("color", json!({"$theme": "txt"})),
+            "spec.body.color.$theme: unknown variant `txt`",
+        ),
+        (
+            text("font_size", json!("5")),
+            "spec.body.font_size: expected pixels or a theme length, not a string",
+        ),
+        (
+            text("ellipsis", json!(3)),
+            "spec.body.ellipsis: expected true, false or a text, not a number",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "shape", "shapes": [{"shape": "ellipse"}],
+                "fill": 3}}),
+            "spec.body.fill: expected a paint: CSS hex, a color object, a theme color or a \
+             gradient, not a number",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "shape", "shapes": [{"shape": "ellipse"}],
+                "fill": {"radial": {"stops": ["#fff", {"color": "#fff", "ofset": 1}]}}}}),
+            "spec.body.fill.radial.stops[1].ofset: unknown field `ofset`",
+        ),
+        (
+            json!({"duration": 1, "body": {"type": "box", "border": {"width": true,
+                "paint": "#fff"}, "children": []}}),
+            "spec.body.border.width: expected a fraction of the picture's shorter side or \
+             \"<n>px\", not a boolean",
+        ),
+    ] {
+        let error = compile_error(&spec);
+        assert!(error.starts_with(expected), "{error}");
+    }
+}
+
+fn boxed_error_place(body: &Value) -> String {
+    let spec = json!({"duration": 1, "body": body});
+    compile_json(&spec.to_string(), &facts().to_string(), &[])
+        .expect_err("an error")
+        .path
+}
+
+#[test]
+fn an_error_in_a_box_field_names_the_box_or_the_item_that_has_it() {
+    let text = json!({"type": "text", "text": "Hi"});
+    let change = json!({"from": 0, "to": 1, "ease": "nope"});
+    let second =
+        |item: Value| json!({"type": "box", "children": [text, {"box": item, "node": text}]});
+    let mut wrong = Vec::new();
+    for (body, expected) in [
+        (
+            json!({"type": "box", "gap": change, "children": [text, text]}),
+            "spec.body.gap",
+        ),
+        (
+            second(json!({"flex_grow": change})),
+            "spec.body.children[1].box.flex_grow",
+        ),
+        (
+            second(json!({"flex_grow": "x"})),
+            "spec.body.children[1].box.flex_grow",
+        ),
+        (
+            second(json!({"flex_grow": -1})),
+            "spec.body.children[1].box.flex_grow",
+        ),
+        (
+            json!({"type": "box", "children": [text,
+                {"type": "box", "padding": "x", "children": [text]}]}),
+            "spec.body.children[1].padding",
+        ),
+    ] {
+        let place = boxed_error_place(&body);
+        if !place.starts_with(expected) {
+            wrong.push((place, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn control_a_layout_field_and_a_refused_item_field_are_named_where_they_are() {
+    let constant = |value: Value| json!({"mode": "constant", "value": value});
+    let layout = |fields: Value| {
+        let mut second = json!({"text": constant(json!("Hi"))});
+        second
+            .as_object_mut()
+            .expect("a box")
+            .extend(fields.as_object().expect("fields").clone());
+        json!({"type": "layout", "root": {"children": [{"text": constant(json!("Hi"))}, second]}})
+    };
+    assert_eq!(
+        boxed_error_place(&layout(json!({"flex_grow": constant(json!("x"))}))),
+        "spec.body.root.children[1].flex_grow"
+    );
+    let text = json!({"type": "text", "text": "Hi"});
+    let refused = json!({"type": "box", "children": [text,
+        {"box": {"position": "absolute"}, "node": text}]});
+    assert_eq!(
+        boxed_error_place(&refused),
+        "spec.body.children[1].box.position"
+    );
+}
+
+#[test]
+fn a_box_field_is_refused_with_its_problem_alone() {
+    let text = json!({"type": "text", "text": "Hi"});
+    let boxed = |item: Value, node: Value| json!({"type": "box", "children": [text, {"box": item, "node": node}]});
+    let nested = json!({"type": "box", "gap": -1, "children": [text, text]});
+    let keys = json!({"keys": [{"t": 0, "v": 0}, {"t": 1, "v": -1}]});
+    for (body, expected) in [
+        (
+            boxed(json!({"flex_grow": -1}), text.clone()),
+            "spec.body.children[1].box.flex_grow: has a value out of range",
+        ),
+        (
+            boxed(json!({"flex_grow": keys}), text.clone()),
+            "spec.body.children[1].box.flex_grow: has a value out of range",
+        ),
+        (
+            boxed(json!({"flex_grow": {"from": 0}}), text.clone()),
+            "spec.body.children[1].box.flex_grow: missing field `to`",
+        ),
+        (
+            boxed(json!({"grid_row": "1 / 3"}), text.clone()),
+            "spec.body.children[1].box.grid_row: sets grid_row, a grid item field, in a flex container",
+        ),
+        (
+            boxed(json!({"flex_grow": 1}), nested),
+            "spec.body.children[1].node.gap: has a value out of range",
+        ),
+        (
+            json!({"type": "box", "border": {"width": -1, "paint": "#fff"}, "children": [text]}),
+            "spec.body.border: has a value out of range",
+        ),
+        (
+            json!({"type": "box", "children": vec![text.clone(); 300]}),
+            "spec.body.children: ",
+        ),
+    ] {
+        let error = compile_error(&json!({"duration": 1, "body": body}));
+        assert!(error.starts_with(expected), "{error}");
+    }
+}
+
+const REGULAR: &[u8] = include_bytes!("../../../tests/fonts/Alpha2FixtureStyles.ttf");
+const BOLD: &[u8] = include_bytes!("../../../tests/fonts/Alpha2FixtureStylesBold.ttf");
+const SANS: &[u8] = include_bytes!("../../../tests/fonts/Alpha2Fixture.ttf");
+
+fn collection(fonts: &[&[u8]]) -> std::sync::Arc<[u8]> {
+    let word = |value: usize| u32::try_from(value).expect("fits").to_be_bytes();
+    let mut file = [b"ttcf".as_slice(), &[0, 1, 0, 0], &word(fonts.len())].concat();
+    let mut start = file.len() + 4 * fonts.len();
+    let mut faces = Vec::new();
+    for font in fonts {
+        let mut font = font.to_vec();
+        font.resize(font.len().next_multiple_of(4), 0);
+        for table in 0..usize::from(u16::from_be_bytes([font[4], font[5]])) {
+            let at = 12 + 16 * table + 8;
+            let offset = u32::from_be_bytes(font[at..at + 4].try_into().expect("four bytes"));
+            font[at..at + 4].copy_from_slice(&word(offset as usize + start));
+        }
+        file.extend(word(start));
+        start += font.len();
+        faces.extend(font);
+    }
+    file.extend(faces);
+    file.into()
+}
+
+fn picture_left_of(text: &Value, weight: u16, fonts: &[std::sync::Arc<[u8]>]) -> f64 {
+    let spec = json!({
+        "canvas": {"width": 1920, "height": 1080},
+        "duration": 1,
+        "body": {"type": "box", "flex_direction": "row", "font_weight": weight, "children": [
+            text,
+            {"box": {"width": "200px", "height": "200px", "flex_shrink": 0},
+             "node": {"type": "media", "path": "logo.png"}},
+        ]},
+    });
+    let compiled =
+        compile_json(&spec.to_string(), &facts().to_string(), &faces(fonts)).expect("compiles");
+    let compiled: Value = serde_json::from_str(&compiled).expect("JSON");
+    let sources = compiled["project"]["sources"].as_array().expect("sources");
+    let logo = sources
+        .iter()
+        .find(|source| source["locator"] == "logo.png")
+        .expect("the picture's source");
+    let clips = visual_clips(&compiled);
+    let picture = clips
+        .iter()
+        .find(|clip| clip["source_id"] == logo["id"])
+        .expect("the picture");
+    let center = picture["visual"]["position"]["value"]["x"]
+        .as_f64()
+        .expect("a place");
+    center * 1920.0 - 100.0
+}
+
+fn files(fonts: &[&[u8]]) -> Vec<std::sync::Arc<[u8]>> {
+    fonts
+        .iter()
+        .map(|font| std::sync::Arc::from(*font))
+        .collect()
+}
+
+#[test]
+fn a_picture_beside_bold_text_is_placed_for_the_bold_face_of_a_collection() {
+    let text = json!({"type": "text", "text": "TITLE", "font_size": 100});
+    let expected = picture_left_of(&text, 700, &files(&[REGULAR, BOLD]));
+    let placed = picture_left_of(&text, 700, &[collection(&[REGULAR, BOLD])]);
+    assert!((placed - expected).abs() < 0.5, "{placed} for {expected}");
+}
+
+#[test]
+fn a_picture_beside_text_is_placed_for_the_family_of_a_collection_it_names() {
+    let text = json!({"type": "text", "text": "TITLE", "font_size": 100,
+        "font_family": "Alpha2 Fixture Styles"});
+    let expected = picture_left_of(&text, 400, &files(&[SANS, REGULAR]));
+    let placed = picture_left_of(&text, 400, &[collection(&[SANS, REGULAR])]);
+    assert!((placed - expected).abs() < 0.5, "{placed} for {expected}");
+}
+
+#[test]
+fn control_a_picture_beside_text_in_the_first_face_of_a_collection_is_placed_for_it() {
+    let text = json!({"type": "text", "text": "TITLE", "font_size": 100});
+    let regular = picture_left_of(&text, 400, &files(&[REGULAR, BOLD]));
+    let bold = picture_left_of(&text, 700, &files(&[REGULAR, BOLD]));
+    assert!(bold - regular > 10.0, "{bold} and {regular}");
+    let placed = picture_left_of(&text, 400, &[collection(&[REGULAR, BOLD])]);
+    assert!((placed - regular).abs() < 0.5, "{placed} for {regular}");
+}
+
+#[test]
+fn a_file_without_a_font_is_refused_at_the_fonts() {
+    let error = crate::font_faces([std::sync::Arc::from(&b"wOF2...."[..])]).expect_err("no font");
+    assert_eq!(error.path, "fonts");
+}
+
+#[test]
+fn a_long_name_gives_a_project_id_that_a_document_takes() {
+    let mut spec = slideshow();
+    spec["name"] = json!(format!("{} b", "\u{e9}".repeat(127) + "a"));
+    let project = compile(&spec)["project"].clone();
+    assert_eq!(project["id"], json!("\u{e9}".repeat(127) + "a"));
+    alpha2_model::Project::from_json(&project.to_string()).expect("the project loads");
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn a_moving_bar_beside_a_picture_costs_a_layout_per_frame() {
+    let spec = |seconds: i64, texts: usize, moving: bool| {
+        let width = if moving {
+            json!({"mode": "keyframes", "keyframes": [
+                {"time": 0, "value": "0px", "interpolation": {"type": "linear"}},
+                {"time": seconds * SECOND, "value": "400px", "interpolation": {"type": "linear"}}]})
+        } else {
+            json!("200px")
+        };
+        let mut children = vec![
+            json!({"box": {"width": "400px", "height": "20px", "flex_shrink": 0},
+                   "node": {"type": "box", "children": [{"box": {"width": width, "height": "20px"},
+                            "node": {"type": "color", "color": "#ff0000"}}]}}),
+            json!({"box": {"width": "300px", "height": "300px", "flex_shrink": 0},
+                   "node": {"type": "media", "path": "logo.png"}}),
+        ];
+        children.extend((0..texts).map(|index| {
+            json!({"box": {"width": "600px", "flex_shrink": 0}, "node": {"type": "text",
+                   "text": format!("Line {index} of the card, long enough to wrap in its box")}})
+        }));
+        json!({"duration": seconds,
+               "body": {"type": "box", "flex_direction": "column", "children": children}})
+    };
+    for (seconds, texts) in [(30, 1), (30, 5), (30, 20), (120, 5), (600, 5)] {
+        let took = |moving: bool| {
+            let spec = spec(seconds, texts, moving);
+            let started = std::time::Instant::now();
+            compile_with_font(&spec).expect("compiles");
+            started.elapsed()
+        };
+        let (still, moving) = (took(false), took(true));
+        eprintln!("{seconds} s, {texts} texts: still {still:?}, moving {moving:?}");
+    }
 }

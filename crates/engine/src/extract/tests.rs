@@ -1190,6 +1190,17 @@ fn relative_references_refuse_query_and_fragment_while_https_keeps_them() {
     assert_eq!(reference("x/a.wasm"), Ok(Reference::Relative("x/a.wasm")));
 }
 
+#[test]
+fn a_refused_reference_shows_neither_the_login_nor_the_query_of_its_url() {
+    assert_eq!(
+        reference("http://ci:secret@example.com/p.wasm?sig=x"),
+        Err(
+            "http://example.com/p.wasm: only https: URLs and paths under the manifest are allowed"
+                .to_owned()
+        )
+    );
+}
+
 /// The project with source `v` fingerprinted at `duration` ticks.
 fn project_with_duration(duration: i64) -> Project {
     let mut project = project();
@@ -1920,5 +1931,28 @@ fn client_emits_with_every_optional_field_set_or_null_parse() {
         serde_json::json!({"output": "o", "start": 0, "end": 10}),
     ] {
         assert_eq!(parsed(emit), interval(None, None));
+    }
+}
+
+#[test]
+fn a_need_names_a_stream_only_when_the_run_does() {
+    let digest = Digest::new(audio_input(64));
+    let descriptor = digest.describe().clone();
+    for stream in [None, Some(0), Some(1)] {
+        let mut request = request(&descriptor, InputFrom::Source, range(0, 1_000), Vec::new());
+        request.input.stream = stream;
+        let session = ExtractSession::new(&project(), &descriptor, request).expect("session");
+        let mut fake = Fake::new(vec![]);
+        drive(session, &mut digest.clone(), &mut fake).expect("run");
+        let mut asked = fake
+            .asked
+            .iter()
+            .map(|need| match need {
+                Need::SourceAudio { stream, .. } => Some(*stream),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        asked.dedup();
+        assert_eq!(asked, [Some(stream)]);
     }
 }

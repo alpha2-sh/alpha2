@@ -8,7 +8,6 @@ import { MAX_PROJECT_JSON_BYTES } from "alpha2/project";
 import {
   Alpha2AbortError,
   Alpha2HostError,
-  Alpha2ProjectValidationError,
   recordDecodeStall,
 } from "./errors.js";
 import {
@@ -23,8 +22,7 @@ import {
   type HostAnswer,
   type HostModes,
   HostPool,
-  hostEnvironment,
-  hostKey,
+  clientEnvironment,
 } from "./host-pool.js";
 import { type Frame, encodeMessage } from "./host-wire.js";
 import { openH264InstallGeneration } from "./install.js";
@@ -34,6 +32,7 @@ import {
   absolutePath,
   checkHostStartTimeout,
   checkOverwrite,
+  checkedProject,
   checkRenderer,
   checkVideoDecode,
   extractStepTimeoutFlags,
@@ -42,7 +41,6 @@ import {
   mediaRecord,
   nonEmptyString,
   pluginFlags,
-  projectProblems,
   proxiesPayload,
   remoteMediaFlags,
   renderInputsPayload,
@@ -86,18 +84,18 @@ interface CapabilityProbe {
 
 /**
  * Runs requests on `alpha2-host` sidecar processes that it keeps between requests, at most
- * `concurrency` of them, each running one request at a time. A host serves only requests that
- * would start a host with the same environment: decode mode, renderer and the rest of
- * `process.env` as it is when the request is made. A host that drains or exits is replaced by a
- * new one. Idle hosts do not keep this process alive. Every rejection is an {@link Alpha2HostError}.
+ * `concurrency` of them, each running one request at a time. A client copies `process.env` when it
+ * is made and starts every host with that copy, so a later change reaches only new clients. A host
+ * serves only requests of its decode mode and renderer. A host that drains or exits is replaced
+ * by a new one. Idle hosts do not keep this process alive. Every rejection is an {@link Alpha2HostError}.
  */
 export class Alpha2NodeClient {
   readonly #pool: HostPool;
   readonly #videoDecode: VideoDecodeMode | undefined;
   readonly #renderer: RendererMode | undefined;
-  readonly #cacheDirectory: string | undefined;
-  /** Capability probes, running or answered, keyed by host environment and install generation. */
+  /** Capability probes, running or answered. */
   readonly #probes = new Map<string, CapabilityProbe>();
+  #probesGeneration = openH264InstallGeneration();
 
   /**
    * Resolves the host binary now. Throws `RangeError` for a bad `concurrency`, and
@@ -115,19 +113,20 @@ export class Alpha2NodeClient {
       concurrency,
       checkHostStartTimeout(options.hostStartTimeoutMs),
       serveFlagsOf(options),
+      clientEnvironment(
+        options.cacheDirectory === undefined
+          ? undefined
+          : resolve(options.cwd ?? process.cwd(), options.cacheDirectory),
+      ),
     );
     this.#videoDecode = options.videoDecode;
     this.#renderer = options.renderer;
-    this.#cacheDirectory =
-      options.cacheDirectory === undefined
-        ? undefined
-        : resolve(options.cwd ?? process.cwd(), options.cacheDirectory);
   }
 
   /**
    * What the host can decode, render and encode for the given (or the client's) modes. The first
-   * call per host environment (the modes over `process.env`) asks a host; concurrent calls share
-   * the probe and the report is cached for later calls. A failed probe is not cached.
+   * call per pair of modes asks a host; concurrent calls share the probe and the report is cached
+   * for later calls. A failed probe is not cached.
    *
    * `options.signal` rejects this call with `Alpha2AbortError`; the probe is cancelled only when no
    * other call is waiting for it.
@@ -141,23 +140,20 @@ export class Alpha2NodeClient {
     if (signal?.aborted) throw new Alpha2AbortError();
     const videoDecode = options.videoDecode ?? this.#videoDecode;
     const renderer = options.renderer ?? this.#renderer;
-    const cacheDirectory = this.#cacheDirectory;
-    const key = hostKey(
-      hostEnvironment({ videoDecode, renderer, cacheDirectory }),
-    );
+    const key = this.#pool.keyFor({ videoDecode, renderer });
     let probe = this.#probes.get(key);
     if (probe === undefined) {
       const controller = new AbortController();
       const result = this.#request(
         "capabilities",
         {},
-        { videoDecode, renderer, cacheDirectory },
+        { videoDecode, renderer },
         controller.signal,
       ).then((answer) => answer.result as HostCapabilities);
       // A report from before an OpenH264 install is not kept once a newer one is asked for.
-      const generation = `:${openH264InstallGeneration()}`;
-      for (const stale of this.#probes.keys())
-        if (!stale.endsWith(generation)) this.#probes.delete(stale);
+      const generation = openH264InstallGeneration();
+      if (generation !== this.#probesGeneration) this.#probes.clear();
+      this.#probesGeneration = generation;
       const started: CapabilityProbe = {
         result,
         controller,
@@ -213,14 +209,12 @@ export class Alpha2NodeClient {
    * {@link Alpha2ProjectValidationError} for an invalid project.
    */
   async conform(request: ConformRequest): Promise<ConformResult> {
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     validateMediaPaths(request, false);
     return (
       await this.#request(
         "conform",
         {
-          project: request.project,
           assets: mediaRecord(request.assets),
           proxies: proxiesPayload(request.proxies),
           frames: framesPayload(request.frames),
@@ -231,6 +225,7 @@ export class Alpha2NodeClient {
         },
         { videoDecode: this.#videoDecode, renderer: this.#renderer },
         request.signal,
+        project,
       )
     ).result as ConformResult;
   }
@@ -334,8 +329,7 @@ export class Alpha2NodeClient {
   async exportProject(
     request: ExportProjectRequest | AudioExportProjectRequest,
   ): Promise<string> {
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     validateExportRequest(request);
     const videoDecode = request.videoDecode ?? this.#videoDecode;
     const renderer = request.renderer ?? this.#renderer;
@@ -404,6 +398,7 @@ export class Alpha2NodeClient {
         },
         { videoDecode: mode, renderer },
         request.signal,
+        project,
         onProgress,
       );
     let result: NativeExportResult | NativeAudioExportResult;
@@ -417,7 +412,8 @@ export class Alpha2NodeClient {
         !(error instanceof Alpha2HostError) ||
         error.code !== "DECODE_STALLED" ||
         error.failure?.resource !== "gpu" ||
-        (videoDecode ?? process.env.ALPHA2_VIDEO_DECODE) === "hardware-required"
+        (videoDecode ?? this.#pool.environment.ALPHA2_VIDEO_DECODE) ===
+          "hardware-required"
       )
         throw error;
       try {
@@ -445,8 +441,7 @@ export class Alpha2NodeClient {
    * Rejects as {@link exportProject} does, without the decode retry.
    */
   async stills(request: StillsRequest): Promise<StillResult> {
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     validateStillsRequest(request);
     const answer = await this.#request(
       "still",
@@ -473,6 +468,7 @@ export class Alpha2NodeClient {
         renderer: request.renderer ?? this.#renderer,
       },
       request.signal,
+      project,
     );
     return withStillImages(answer);
   }
@@ -515,8 +511,7 @@ export class Alpha2NodeClient {
         "INVALID_INPUT",
         "extract runs either a client-side extractor or request.plugin",
       );
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     // A source input draws nothing, so only a timeline input needs the effect resources.
     validateRenderInputs(request, {
       assetsRequired: false,
@@ -548,6 +543,7 @@ export class Alpha2NodeClient {
       },
       { videoDecode: this.#videoDecode, renderer: this.#renderer },
       request.signal,
+      project,
       undefined,
       {
         step: (message, attachments) =>
@@ -575,8 +571,7 @@ export class Alpha2NodeClient {
   async processPlugin(
     request: ProcessPluginRequest,
   ): Promise<ProcessPluginResult> {
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     if (
       typeof request.input !== "object" ||
       request.input === null ||
@@ -623,6 +618,7 @@ export class Alpha2NodeClient {
       },
       { videoDecode: this.#videoDecode, renderer: this.#renderer },
       request.signal,
+      project,
       undefined,
       undefined,
       request.onProgress,
@@ -644,6 +640,7 @@ export class Alpha2NodeClient {
     payload: Readonly<Record<string, unknown>>,
     modes: HostModes,
     signal?: AbortSignal,
+    project?: string,
     onProgress?: ExportProgressCallback,
     extraction?: Extraction,
     onProcessProgress?: (progress: ProcessProgress) => void | Promise<void>,
@@ -653,7 +650,10 @@ export class Alpha2NodeClient {
     // Serialize before a host is taken so unserializable values (BigInt, cycles) start nothing.
     let frame: Frame;
     try {
-      frame = encodeMessage(createRequest(operation, requestId, payload));
+      frame = encodeMessage(
+        createRequest(operation, requestId, payload),
+        project,
+      );
     } catch (cause) {
       throw new Alpha2HostError(
         "INVALID_INPUT",
@@ -670,7 +670,7 @@ export class Alpha2NodeClient {
     return this.#pool.request(
       frame,
       requestId,
-      { ...modes, cacheDirectory: this.#cacheDirectory },
+      modes,
       signal,
       onProgress,
       extraction,
@@ -679,11 +679,27 @@ export class Alpha2NodeClient {
   }
 }
 
+const PLUGIN_KEYS = [
+  "manifest",
+  "sha256",
+  "allowNative",
+  "forceWasm",
+  "supplied",
+];
+
 function pluginPayload(
   plugin: ExtractPlugin | undefined,
 ): Readonly<Record<string, unknown>> {
   if (!nonEmptyString(plugin?.manifest) || !nonEmptyString(plugin?.sha256))
     invalidShape("request.plugin needs its manifest and the manifest's sha256");
+  const unknown = Object.keys(plugin).filter(
+    (key) => !PLUGIN_KEYS.includes(key),
+  );
+  if (unknown.length > 0)
+    invalidShape(`request.plugin has unknown keys: ${unknown.join(", ")}`);
+  for (const key of ["allowNative", "forceWasm"] as const)
+    if (plugin[key] !== undefined && typeof plugin[key] !== "boolean")
+      invalidShape(`request.plugin.${key} must be true or false`);
   const supplied = plugin.supplied ?? {};
   if (
     typeof supplied !== "object" ||

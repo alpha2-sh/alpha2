@@ -176,6 +176,66 @@ fn conform_fetches_a_fraction_of_a_long_source() {
 }
 
 #[test]
+#[cfg(feature = "extensions")]
+fn a_large_remote_provider_source_is_refused_from_the_length_its_probe_stated() {
+    const LENGTH: u64 = 600 << 20;
+    let mut downloaded = Vec::new();
+    for (format, kind) in [
+        ("svg", "image"),
+        ("animated_image", "video"),
+        ("exr", "image"),
+    ] {
+        let origin = HttpsServer::start(move |request| {
+            let (first, last) = request
+                .header("range")
+                .and_then(|range| range.strip_prefix("bytes=")?.split_once('-'))
+                .and_then(|(first, last)| {
+                    Some((first.parse::<u64>().ok()?, last.parse::<u64>().ok()?))
+                })
+                .unwrap_or((0, 0));
+            let last = last.min(LENGTH - 1);
+            TestResponse {
+                status: 206,
+                headers: vec![
+                    (
+                        "Content-Range".into(),
+                        format!("bytes {first}-{last}/{LENGTH}"),
+                    ),
+                    ("ETag".into(), "\"v1\"".into()),
+                ],
+                body: vec![0; usize::try_from(last + 1 - first).expect("a range")],
+            }
+        });
+        crate::media_fetch::trust_test_root(origin.root());
+        let _policy = listing(&[&origin], PrivateAddresses::Allow);
+        let project = json!({
+            "schema_version": 1, "id": "p", "name": "p",
+            "settings": {"width": 64, "height": 48, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+            "sources": [{"id": "s", "locator": "asset://s", "kind": kind, "provider": {"format": format}}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                {"id": "c", "source_id": "s",
+                 "timeline_range": {"start": 0, "end": 24_000},
+                 "source_range": {"start": 0, "end": 24_000}}
+            ]}]}
+        });
+        let answer = conform(&project, &json!({"s": origin.url("/film.mp4")}), "skip")
+            .expect("a conform answer");
+        let reason = &answer["catalog"]["assets"][0]["original"]["reason"];
+        assert!(
+            reason
+                .as_str()
+                .is_some_and(|reason| reason.contains(&format!("{LENGTH} bytes, more than the"))),
+            "{format}: {reason}"
+        );
+        let fetched = origin.served_bytes();
+        if fetched > 64 << 20 {
+            downloaded.push(format!("{format}: {fetched} bytes"));
+        }
+    }
+    assert!(downloaded.is_empty(), "fetched whole: {downloaded:?}");
+}
+
+#[test]
 fn a_url_is_refused_under_the_default_policy_before_any_connection() {
     let (server, _) = serving(wav(1));
     let project = image_and_tone_project(alpha2_time::TICKS_PER_SECOND, 48_000);

@@ -724,9 +724,9 @@ pub enum RangeShape {
     /// Fully selected inside the range, partly at fractional ends.
     #[default]
     Square,
-    /// Rising from the start to the end.
+    /// Rising from the start to the end. Where the two meet, all after that point is selected.
     RampUp,
-    /// Falling from the start to the end.
+    /// Falling from the start to the end. Where the two meet, all before that point is selected.
     RampDown,
     /// Rising to the middle, falling after it.
     Triangle,

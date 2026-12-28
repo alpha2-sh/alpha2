@@ -91,6 +91,20 @@ test("a failure a retry cannot help is final", () => {
   );
 });
 
+test("a damaged source stops at the first attempt", () => {
+  const failure = classifyBrowserFailure(
+    Object.assign(new Error("damaged media: corrupt input at video packet"), {
+      code: "MEDIA_DAMAGED",
+    }),
+    { operation: "export", backend: "native", phase: "decode" },
+  );
+  assert.equal(failure.code, "INVALID_INPUT");
+  assert.equal(
+    decideRetry([{ ...failed(failure.code), failure }]).retry,
+    false,
+  );
+});
+
 test("a defect retries once at once on a fresh worker or host, unchanged, then stops", () => {
   const options = { cpuRenderer: true, softwareVideoEncoder: true };
   const once = decideRetry(

@@ -14,7 +14,6 @@ import { captionsAsset } from "../core/captions.js";
 import {
   CURRENT_SCHEMA_VERSION,
   MAX_CAPTION_FILE_BYTES,
-  projectEnd,
   providerKind,
   providerReadsFile,
 } from "alpha2/project";
@@ -53,6 +52,7 @@ import {
 import type { TrackDecodeFacts } from "alpha2/hdr-frames";
 import type { RetryPolicyOptions } from "alpha2/export-retry";
 import { drawnEffectResources, shownSources } from "../core/compositions.js";
+import { fontsByName, sourcesById } from "./asset-lookup.js";
 import { ResourceRegistry } from "./resources.js";
 import type { Lease } from "./resources.js";
 import {
@@ -86,6 +86,8 @@ import {
 } from "./runtime/sources.js";
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
+import type { SoundShape } from "./runtime/fingerprint.js";
+import { engineLoader } from "./runtime/media-end.js";
 import {
   DEFAULT_RANGE_CACHE_BYTES,
   dropRangeBlocks,
@@ -171,6 +173,11 @@ export interface MediaAdapterOptions {
   readonly hdrWithoutPlanes?: HdrWithoutPlanesPolicy;
 }
 
+interface MeasuredMedia {
+  readonly size?: { readonly width: number; readonly height: number };
+  readonly audio?: SoundShape;
+}
+
 interface BridgeRuntime {
   id: string;
   kind: string;
@@ -183,6 +190,7 @@ interface BridgeRuntime {
   hasAudio?: boolean;
   audioDecodable?: boolean;
   audioDecodeFacts?: TrackDecodeFacts;
+  decodedAudio?: SoundShape;
   audioStreams?: readonly AudioStreamFacts[];
   planarDecode?: "available" | "unavailable";
   peaks?: Float32Array | null;
@@ -523,12 +531,13 @@ export function createMediaAdapter({
       /** Skipped when the caller does not need it (a proxy being adopted). */
       const fingerprintOf = (
         kind: string,
-        options?: { size?: { width: number; height: number } },
+        options?: MeasuredMedia,
       ): Promise<MediaFingerprint> | undefined =>
         wanted
           ? fingerprintFile(file as File, kind, {
               signal,
               hash: started ? () => started : null,
+              engine: engineLoader(wasmUrl),
               ...options,
             })
           : undefined;
@@ -548,7 +557,7 @@ export function createMediaAdapter({
     signal: AbortSignal,
     fingerprintOf: (
       kind: string,
-      options?: { size?: { width: number; height: number } },
+      options?: MeasuredMedia,
     ) => Promise<MediaFingerprint> | undefined,
     thumbnail: ThumbnailOption,
   ): Promise<StagedAsset> {
@@ -663,6 +672,7 @@ export function createMediaAdapter({
           width !== undefined && height !== undefined
             ? { width, height }
             : undefined,
+        audio: "decodedAudio" in runtime ? runtime.decodedAudio : undefined,
       });
       signal.throwIfAborted();
       return {
@@ -780,7 +790,7 @@ export function createBrowserBridge(
     document: EditorDocument,
     id: string,
   ): BridgeRuntime | null {
-    const source = document.project.sources.find((each) => each.id === id);
+    const source = sourcesById(document.project.sources).get(id);
     if (!source || readsMediaFile(source)) return null;
     const provider = providerOfSource(source);
     if (!provider) return null;
@@ -1160,6 +1170,7 @@ export function createBrowserBridge(
         try {
           const peaks = await streamPeaks(file, {
             signal: controller.signal,
+            wasmUrl: runtimeAssets.wasmUrl,
           });
           if (peaks && !disposed && held(runtime)) {
             runtime.peaks = peaks;
@@ -1198,6 +1209,7 @@ export function createBrowserBridge(
       readonly policy: PlaybackPolicy;
     } | null = null,
     loadedProject: Project = editor.document.project,
+    loadedEnd = 0,
     playbackRequestedTick: number | null = null,
     renderScheduled = false,
     raf = 0,
@@ -1259,9 +1271,7 @@ export function createBrowserBridge(
         : "sans-serif";
     return fontFamily.split(",").map((name) => {
       const plain = name.trim().replace(/^["']|["']$/g, "");
-      const font = Object.values(document.assets).find(
-        (a) => a.kind === "font" && a.name.replace(/\.[^.]+$/, "") === plain,
-      );
+      const font = fontsByName(document.assets).get(plain);
       return (font && ownerOf(document, font)?.lease.value.family) ?? plain;
     });
   }
@@ -1328,7 +1338,7 @@ export function createBrowserBridge(
   ): BridgeRuntime | null {
     if (!runtime?.provider) return runtime ?? null;
     const provider = providerOfSource(
-      document.project.sources.find((source) => source.id === id),
+      sourcesById(document.project.sources).get(id),
     );
     if (!provider || sameProviderSettings(provider, runtime.provider))
       return runtime;
@@ -1797,6 +1807,7 @@ export function createBrowserBridge(
       renderKey = key;
     }
     loadedProject = compiled.project;
+    loadedEnd = compiled.end;
     if (settled && audioKey !== key && supplier && mixer) {
       supplier.configure(engine.audioEngine, compiled.project);
       await mixer.attach(
@@ -2485,8 +2496,7 @@ export function createBrowserBridge(
       tick = wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();
-      const end =
-        editor.draft.metadata.exportRange?.end ?? projectEnd(loadedProject);
+      const end = editor.draft.metadata.exportRange?.end ?? loadedEnd;
       const lower = editor.draft.metadata.exportRange?.start ?? 0;
       if ((rate > 0 && tick >= end) || (rate < 0 && tick <= lower)) {
         pause();
@@ -3842,7 +3852,7 @@ export function createBrowserBridge(
             audio.configure(renderer.audioEngine, project);
           const range = document.metadata.exportRange ?? {
             start: 0,
-            end: projectEnd(project),
+            end: compiled.end,
           };
           if (range.end <= range.start)
             throw new EditorError(

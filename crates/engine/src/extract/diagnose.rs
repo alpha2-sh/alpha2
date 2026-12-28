@@ -5,8 +5,9 @@ use std::sync::OnceLock;
 
 use alpha2_diagnose::run::{self, Judged, Pack};
 use alpha2_diagnose::schema::Schema;
-use alpha2_diagnose::shape::Finding;
-use alpha2_diagnose::{Code, Diagnostic, Node, Options, Path, Report, Severity, Value, read};
+use alpha2_diagnose::{
+    Code, Diagnostic, Findings, Node, Options, Path, Report, Severity, Value, read,
+};
 
 use super::manifest::{MAX_MANIFEST_BYTES, ManifestError, PlaceStep, PluginManifest};
 
@@ -96,7 +97,7 @@ impl Pack for ManifestPack {
             .then(|| unsupported_abi(root.key("abi"), abi).at(entry.value.span))
     }
 
-    fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool {
+    fn judge(&self, judged: &Judged<'_>, out: &mut Findings) -> bool {
         let diagnostic = match PluginManifest::parse(judged.written) {
             Ok(_) => return true,
             Err(ManifestError::UnsupportedAbi(abi)) => {
@@ -115,7 +116,7 @@ impl Pack for ManifestPack {
             }
         };
         if !judged.covered(&diagnostic.path) {
-            out.push(Finding::bare(diagnostic));
+            out.push_bare(diagnostic);
         }
         false
     }

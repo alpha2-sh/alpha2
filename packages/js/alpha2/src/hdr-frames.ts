@@ -34,6 +34,7 @@ export {
   chromaSitingForStream,
   type SampleAspect,
   sampleAspectForStream,
+  visibleSizeForStream,
 } from "./chroma-siting.js";
 
 /** Frame metadata a planar copy carries beyond the `VideoFrame` itself. */

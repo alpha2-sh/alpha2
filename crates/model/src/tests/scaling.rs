@@ -475,3 +475,321 @@ fn a_keyframe_past_every_span_of_many_composition_clips_is_still_unreached() {
         .collect::<Vec<_>>();
     assert_eq!(unreached, [400_000_000]);
 }
+
+#[test]
+fn reading_missing_commas_under_a_long_key_is_linear() {
+    let options = crate::diagnose::DiagnoseOptions::default();
+    let text = |key: bool, size: usize| {
+        let (long, ones) = ("K".repeat(size), "1 ".repeat(size / 2));
+        if key {
+            format!("{{\"{long}\":[{ones}]}}")
+        } else {
+            format!("{{\"x\":\"{long}\",\"y\":[{ones}]}}")
+        }
+    };
+    for (what, key) in [
+        ("control: missing commas beside a long value", false),
+        ("missing commas under a long key", true),
+    ] {
+        alpha2_scaling_support::assert_growth_below_shared(
+            what,
+            80_000,
+            14,
+            |size| text(key, size),
+            |text| crate::diagnose::diagnose_project(text, &options),
+        );
+    }
+}
+
+#[test]
+fn a_report_holds_no_multiple_of_the_document() {
+    let mut document = serde_json::to_value(project()).expect("JSON");
+    let unknown = (0..1_000)
+        .map(|index| (format!("x{index}"), serde_json::json!(0)))
+        .collect::<serde_json::Map<_, _>>();
+    let mut report = |long: bool| {
+        let name = "K".repeat(100_000);
+        let mut fields = unknown.clone();
+        if !long {
+            fields.insert(name.clone(), serde_json::json!(0));
+        }
+        document["timeline"]["tracks"][0]["captions"] = serde_json::json!({
+            "cues": [], "styles": {(if long { name.as_str() } else { "Ann" }): fields}});
+        let text = document.to_string();
+        let options = crate::diagnose::DiagnoseOptions {
+            limit: 1_000,
+            ..Default::default()
+        };
+        let report = crate::diagnose::diagnose_project(&text, &options);
+        let paths: usize = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.path.to_string().len())
+            .sum();
+        (report.diagnostics.len(), paths / text.len())
+    };
+    let (count, times) = report(false);
+    assert!(
+        count >= 1_000 && times < 5,
+        "control: {count} paths, {times} times the document"
+    );
+    let (count, times) = report(true);
+    assert!(times < 5, "{count} paths hold {times} times the document");
+}
+
+#[test]
+fn a_wide_map_is_walked_in_linear_time() {
+    let mut document = serde_json::to_value(project()).expect("JSON");
+    let mut text = |names: usize| {
+        let styles = (0..names)
+            .map(|index| (format!("speaker {index}"), serde_json::json!({})))
+            .collect::<serde_json::Map<_, _>>();
+        document["timeline"]["tracks"][0]["captions"] =
+            serde_json::json!({"cues": [], "styles": styles});
+        document.to_string()
+    };
+    let options = crate::diagnose::DiagnoseOptions::default();
+    alpha2_scaling_support::assert_linear_shared("a map of many keys", 8_000, &mut text, |text| {
+        crate::diagnose::diagnose_project(text, &options)
+    });
+}
+
+#[test]
+fn fixing_a_project_costs_no_multiple_of_diagnosing_it() {
+    let text = |clips: i64| {
+        let mut project = project();
+        let clip = project.timeline.tracks[0].clips[0].clone();
+        project.timeline.tracks[0].clips = (0..clips)
+            .map(|index| {
+                let mut clip = clip.clone();
+                clip.id = id(ClipId::new, &format!("c{index}"));
+                clip.timeline_range =
+                    TimeRange::new(MediaTime(index * 4_004), MediaTime((index + 1) * 4_004))
+                        .expect("a range");
+                clip
+            })
+            .collect();
+        let mut document = serde_json::to_value(&project).expect("JSON");
+        let clips = document["timeline"]["tracks"][0]["clips"]
+            .as_array_mut()
+            .expect("clips");
+        for (index, clip) in (1_i64..).zip(clips) {
+            clip["timeline_range"]["end"] =
+                serde_json::from_str(&format!("{}.0", index * 4_004)).expect("a number");
+        }
+        document.to_string()
+    };
+    let took = |text: &str, fix: bool| {
+        let options = crate::diagnose::DiagnoseOptions {
+            fix,
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let report = crate::diagnose::diagnose_project(text, &options);
+        (started.elapsed(), report.applied.len())
+    };
+    let ratios = [50, 200, 800].map(|clips| {
+        let text = text(clips);
+        let (plain, _) = took(&text, false);
+        let (fixed, applied) = took(&text, true);
+        assert_eq!(
+            i64::try_from(applied).expect("a count"),
+            clips,
+            "every end is fixed"
+        );
+        (
+            clips,
+            plain,
+            fixed,
+            fixed.as_secs_f64() / plain.as_secs_f64(),
+        )
+    });
+    assert!(
+        ratios[2].3 < 20.0,
+        "(clips, diagnosed in, fixed in, ratio): {ratios:?}"
+    );
+}
+
+#[test]
+fn naming_unknown_sources_is_linear_in_the_document() {
+    let text = |known: bool, count: usize| {
+        let mut project = project();
+        let clip = project.timeline.tracks[0].clips[0].clone();
+        project.sources = (0..count)
+            .map(|index| {
+                MediaSource::new(
+                    id(SourceId::new, &format!("source-{index}")),
+                    format!("{index}.mp4"),
+                    MediaKind::Video,
+                )
+            })
+            .collect();
+        project.timeline.tracks[0].clips = (0..count)
+            .map(|index| {
+                let start = i64::try_from(index).expect("a count") * 4_004;
+                let mut clip = clip.clone();
+                clip.id = id(ClipId::new, &format!("c{index}"));
+                clip.timeline_range =
+                    TimeRange::new(MediaTime(start), MediaTime(start + 4_004)).expect("a range");
+                let prefix = if known { "source" } else { "clip-source" };
+                clip.source_id = id(SourceId::new, &format!("{prefix}-{index}"));
+                clip
+            })
+            .collect();
+        serde_json::to_string(&project).expect("JSON")
+    };
+    let options = crate::diagnose::DiagnoseOptions::default();
+    for (what, known) in [("control: known sources", true), ("unknown sources", false)] {
+        alpha2_scaling_support::assert_linear_shared(
+            what,
+            125,
+            |count| text(known, count),
+            |text| crate::diagnose::diagnose_project(text, &options),
+        );
+    }
+}
+fn fills(count: usize, alpha: f32) -> Project {
+    let mut project = project();
+    let frame = 4_004;
+    let whole = TimeRange::new(MediaTime(0), MediaTime(frame)).expect("range");
+    let source = id(SourceId::new, "fill");
+    project.sources = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": "fill", "kind": "generated", "generator": {"type": "fill", "paint": {
+                "type": "solid", "color": {"red": 0, "green": 0, "blue": 0, "alpha": alpha}}}
+        }))
+        .expect("a fill"),
+    ];
+    let mut tracks: Vec<Track> = Vec::new();
+    for index in 0..count {
+        if index % crate::MAX_CLIPS_PER_TRACK == 0 {
+            tracks.push(Track::new(
+                id(TrackId::new, &format!("t{}", tracks.len())),
+                "V",
+                TrackKind::Video,
+            ));
+        }
+        let start = i64::try_from(index).expect("index") * frame;
+        tracks.last_mut().expect("a track").clips.push(Clip::new(
+            id(ClipId::new, &format!("c{index}")),
+            source.clone(),
+            TimeRange::new(MediaTime(start), MediaTime(start + frame)).expect("range"),
+            whole,
+        ));
+    }
+    project.timeline = Timeline { tracks };
+    project
+}
+
+#[test]
+fn lint_looks_behind_see_through_fills_in_time_linear_in_the_clips() {
+    alpha2_scaling_support::assert_linear_shared(
+        "lint of see-through fills",
+        (crate::MAX_CLIPS - 1) / alpha2_scaling_support::GROWTH.pow(2),
+        |count| fills(count, 0.5),
+        Project::lint,
+    );
+}
+
+#[test]
+fn lint_looks_behind_opaque_fills_in_time_linear_in_the_clips() {
+    assert!(fills(100, 1.0).lint().is_empty(), "no fill covers another");
+    alpha2_scaling_support::assert_linear_shared(
+        "lint of opaque fills",
+        (crate::MAX_CLIPS - 1) / alpha2_scaling_support::GROWTH.pow(2),
+        |count| fills(count, 1.0),
+        Project::lint,
+    );
+}
+
+#[test]
+fn shifted_reads_are_linted_in_time_linear_in_the_clips() {
+    let with_clips = |count: usize| {
+        let mut project = fills(count, 0.5);
+        project.sources = (0..count)
+            .map(|index| {
+                MediaSource::new(
+                    id(SourceId::new, &format!("s{index}")),
+                    format!("{index}.mp4"),
+                    MediaKind::Video,
+                )
+            })
+            .collect();
+        project.compositions = serde_json::from_value(serde_json::json!([{
+            "id": "look",
+            "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "late", "op": {"type": "time_offset", "input": "clip", "offset": -4000}},
+            ],
+            "output": "late",
+        }]))
+        .expect("a composition");
+        let clips = project
+            .timeline
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.clips);
+        for (clip, source) in clips.zip(&project.sources) {
+            clip.source_id = source.id.clone();
+            clip.composition =
+                Some(serde_json::from_value(serde_json::json!({"id": "look"})).expect("a use"));
+        }
+        project
+    };
+    alpha2_scaling_support::assert_linear_shared(
+        "lint of clips through a composition with a time offset",
+        500,
+        with_clips,
+        Project::lint,
+    );
+}
+
+#[test]
+fn caption_animators_are_linted_in_time_linear_in_the_cues() {
+    let with_cues = |count: usize| {
+        let mut project = project();
+        let keyframes: Vec<_> = (0..count)
+            .map(|index| {
+                serde_json::json!({
+                    "time": 40_000 + index, "value": 0, "interpolation": {"type": "hold"}
+                })
+            })
+            .collect();
+        let cues: Vec<_> = (0..count)
+            .map(|index| {
+                serde_json::json!({
+                    "timeline_range": {"start": index * 4_004, "end": (index + 1) * 4_004},
+                    "text": "cue",
+                })
+            })
+            .collect();
+        let mut track = Track::new(id(TrackId::new, "subs"), "Subs", TrackKind::Caption);
+        track.captions = serde_json::from_value(serde_json::json!({
+            "cues": cues,
+            "style": {"animators": [{
+                "selector": {
+                    "type": "range", "offset": {"mode": "keyframes", "keyframes": keyframes},
+                },
+                "properties": {"opacity": {"mode": "constant", "value": 0}},
+            }]},
+        }))
+        .expect("captions");
+        project.timeline.tracks = vec![track];
+        project
+    };
+    let small = 500;
+    assert_eq!(
+        with_cues(small)
+            .lint()
+            .iter()
+            .filter(|issue| matches!(issue, crate::LintIssue::UnreachedKeyframe { .. }))
+            .count(),
+        small - 1
+    );
+    alpha2_scaling_support::assert_linear_shared(
+        "lint of a caption track's animators",
+        small,
+        with_cues,
+        Project::lint,
+    );
+}

@@ -149,7 +149,7 @@ pub struct Measured {
     pub measure: Affine,
 }
 
-fn segment_lengths(subpath: &Subpath, measure: Affine) -> Vec<f64> {
+pub(crate) fn segment_lengths(subpath: &Subpath, measure: Affine) -> Vec<f64> {
     subpath
         .segments
         .iter()

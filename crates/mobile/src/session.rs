@@ -7,6 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use alpha2_engine::frame_store::DEFAULT_VIDEO_FRAME_BYTES;
 use alpha2_host_pipeline::export::FrameBudget;
 use alpha2_media::CancelToken;
+use alpha2_text::{CheckedFont, TextFont};
 use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
@@ -122,8 +123,7 @@ pub struct StillSize {
 /// A font set with [`Alpha2::set_fonts`], with the family names text finds it by.
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedFont {
-    pub bytes: Arc<[u8]>,
-    pub face_index: u32,
+    pub face: CheckedFont,
     pub families: Vec<String>,
 }
 
@@ -435,7 +435,7 @@ impl Alpha2 {
     /// Sets the fonts text may use, in fallback order, and returns each one's family names.
     ///
     /// # Errors
-    /// [`Alpha2Error::InvalidInput`] naming a font that does not parse.
+    /// [`Alpha2Error::InvalidInput`] naming a font that does not parse or passes a limit.
     pub fn set_fonts(&self, fonts: Vec<FontFile>) -> Result<Vec<Vec<String>>, Alpha2Error> {
         let mut families = Vec::with_capacity(fonts.len());
         let mut kept = Vec::with_capacity(fonts.len());
@@ -447,9 +447,14 @@ impl Alpha2 {
                     font.face_index
                 )));
             }
-            kept.push(LoadedFont {
+            let face = CheckedFont::new(TextFont {
+                family: names[0].clone(),
                 bytes: Arc::from(font.bytes),
                 face_index: font.face_index,
+            })
+            .map_err(|error| Alpha2Error::invalid(format!("font {index}: {error}")))?;
+            kept.push(LoadedFont {
+                face,
                 families: names.clone(),
             });
             families.push(names);
@@ -754,6 +759,8 @@ fn capabilities_json(config: &EngineConfig, platform: &dyn Platform) -> Value {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    use alpha2_host_media::audio_stream::{PcmOnly, WithPcm};
 
     use super::*;
 
@@ -1161,7 +1168,7 @@ mod tests {
             name: "test",
             media: crate::export::MediaBackends {
                 video_decoders: media.clone(),
-                audio_decoders: media.clone(),
+                audio_decoders: Arc::new(WithPcm(PcmOnly)),
                 video_encoders: media.clone(),
                 audio_encoders: media,
             },
@@ -1182,6 +1189,81 @@ mod tests {
             }])
             .expect("fonts");
         engine
+    }
+
+    #[test]
+    fn a_clip_and_a_waveform_play_the_default_track() {
+        for (name, rate, hertz) in [
+            ("audio-default-second.mov", 12_000, 880),
+            ("audio-two-defaults.mov", 8_000, 440),
+        ] {
+            let path = tests_file(&format!("corpus/{name}"))
+                .to_string_lossy()
+                .into_owned();
+            let engine = fake_media();
+            let waveform = crate::WaveformRequest {
+                path: path.clone(),
+                stream: None,
+                base_bucket: 480,
+                levels: 1,
+            };
+            let handle = engine.waveform(waveform).expect("started");
+            let summary = pollster::block_on(handle.outcome()).expect(name);
+            assert_eq!(summary.sample_rate, rate, "{name}");
+
+            let output = std::env::temp_dir().join(format!(
+                "alpha2-mobile-{}-default-track.wav",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&output);
+            let second = serde_json::json!({ "start": 0, "end": 120_000 });
+            let request = ExportRequest {
+                project_json: serde_json::json!({
+                    "schema_version": 1,
+                    "id": "p",
+                    "name": "p",
+                    "settings": {
+                        "width": 64,
+                        "height": 36,
+                        "frame_rate": { "num": 30, "den": 1 },
+                        "sample_rate": 48000,
+                    },
+                    "sources": [{ "id": "film", "kind": "audio", "locator": name }],
+                    "timeline": { "tracks": [{
+                        "id": "t",
+                        "name": "T",
+                        "kind": "audio",
+                        "clips": [{
+                            "id": "c",
+                            "source_id": "film",
+                            "timeline_range": second,
+                            "source_range": second,
+                        }],
+                    }] },
+                })
+                .to_string(),
+                assets: HashMap::from([("film".to_owned(), path)]),
+                output_path: output.to_string_lossy().into_owned(),
+                include_video: Some(false),
+                audio_codec: Some("pcm-s16".into()),
+                ..ExportRequest::default()
+            };
+            let handle = engine.export(request, Arc::new(Quiet)).expect("started");
+            pollster::block_on(handle.outcome()).expect(name);
+            let wav = std::fs::read(&output).expect("wav");
+            let _ = std::fs::remove_file(&output);
+            let (frames, _) = wav[44..].as_chunks::<4>();
+            let left = frames
+                .iter()
+                .map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
+                .filter(|sample| *sample != 0)
+                .collect::<Vec<_>>();
+            let changes = left
+                .windows(2)
+                .filter(|pair| (pair[0] > 0) != (pair[1] > 0))
+                .count();
+            assert!(changes.abs_diff(2 * hertz) < 10, "{name}: {changes}");
+        }
     }
 
     /// Fails the report of frame `at`, counting from 1.
@@ -1353,5 +1435,517 @@ mod tests {
             .expect("renders without key collision");
         assert!(output.exists());
         let _ = std::fs::remove_file(&output);
+    }
+
+    mod tapped {
+        use std::collections::VecDeque;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{Arc, OnceLock};
+        use std::time::Duration;
+
+        use alpha2_container::{Packet, TrackInfo};
+        use alpha2_host_media::audio_stream::{AudioBackends, AudioDecodeBackend, AudioPoll};
+        use alpha2_host_media::video_stream::{
+            BackendError, BackendFrame, BackendImage, BackendKind, Poll, Submit, VideoBackends,
+            VideoDecodeBackend,
+        };
+        use alpha2_media::{Plane, YuvFormat};
+
+        #[derive(Default)]
+        pub struct Tap {
+            pub cancel: OnceLock<Box<dyn Fn() + Send + Sync>>,
+            pub while_decoding: Option<u64>,
+            pub fails_after_the_cancel: bool,
+            pub first_packet: OnceLock<()>,
+            pub submit_takes: Duration,
+            pub receive_takes: Duration,
+            pub decoded: AtomicU64,
+        }
+
+        impl Tap {
+            fn arrives(&self) -> bool {
+                let decoded = self.decoded.fetch_add(1, Ordering::SeqCst) + 1;
+                std::thread::sleep(self.receive_takes);
+                let now = self.while_decoding == Some(decoded);
+                if now {
+                    (self.cancel.wait())();
+                }
+                now
+            }
+        }
+
+        pub struct Decoders(pub Arc<Tap>);
+
+        impl VideoBackends for Decoders {
+            fn open(
+                &self,
+                track: &TrackInfo,
+                kind: BackendKind,
+            ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+                let video = track.video.as_ref().expect("a video track");
+                Ok(Box::new(Session {
+                    tap: Arc::clone(&self.0),
+                    kind,
+                    size: (video.width, video.height),
+                    queued: VecDeque::new(),
+                    ended: false,
+                }))
+            }
+        }
+
+        impl AudioBackends for Decoders {
+            fn open(
+                &self,
+                _track: &TrackInfo,
+            ) -> Result<Box<dyn AudioDecodeBackend>, BackendError> {
+                Ok(Box::new(Samples(Arc::clone(&self.0))))
+            }
+        }
+
+        struct Samples(Arc<Tap>);
+
+        impl AudioDecodeBackend for Samples {
+            fn submit(&mut self, _packet: &Packet) -> Result<Submit, BackendError> {
+                Ok(Submit::Accepted)
+            }
+
+            fn receive(&mut self, _wait: bool) -> Result<AudioPoll, BackendError> {
+                self.0.arrives();
+                Ok(AudioPoll::Pending)
+            }
+
+            fn finish_input(&mut self) -> Result<(), BackendError> {
+                Ok(())
+            }
+
+            fn flush(&mut self) -> Result<(), BackendError> {
+                Ok(())
+            }
+        }
+
+        struct Session {
+            tap: Arc<Tap>,
+            kind: BackendKind,
+            size: (u32, u32),
+            queued: VecDeque<i64>,
+            ended: bool,
+        }
+
+        fn plane(value: u8, width: u32, height: u32) -> Plane {
+            Plane {
+                bytes: bytes::Bytes::from(vec![value; (width * height) as usize]),
+                stride: width,
+                width,
+                height,
+            }
+        }
+
+        impl VideoDecodeBackend for Session {
+            fn kind(&self) -> BackendKind {
+                self.kind
+            }
+
+            fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+                self.tap.first_packet.get_or_init(|| ());
+                std::thread::sleep(self.tap.submit_takes);
+                self.queued.push_back(packet.pts);
+                Ok(Submit::Accepted)
+            }
+
+            fn receive(&mut self, _wait: bool) -> Result<Poll, BackendError> {
+                let Some(pts) = self.queued.front().copied() else {
+                    return Ok(if self.ended {
+                        Poll::Drained
+                    } else {
+                        Poll::Pending
+                    });
+                };
+                if self.tap.arrives() {
+                    if self.tap.fails_after_the_cancel {
+                        return Err(BackendError::Failed("a broken picture".into()));
+                    }
+                    return Ok(Poll::Pending);
+                }
+                self.queued.pop_front();
+                let (width, height) = self.size;
+                let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+                Ok(Poll::Frame(BackendFrame {
+                    pts,
+                    image: BackendImage::Cpu {
+                        format: YuvFormat::I420,
+                        planes: vec![
+                            plane(64, width, height),
+                            plane(128, half_width, half_height),
+                            plane(128, half_width, half_height),
+                        ],
+                    },
+                    coded: self.size,
+                    visible: None,
+                    sample_aspect_ratio: None,
+                    color: None,
+                    chroma_location: None,
+                }))
+            }
+
+            fn finish_input(&mut self) -> Result<(), BackendError> {
+                self.ended = true;
+                Ok(())
+            }
+
+            fn flush(&mut self) -> Result<(), BackendError> {
+                self.queued.clear();
+                self.ended = false;
+                Ok(())
+            }
+        }
+    }
+
+    fn tapped_engine(tap: &Arc<tapped::Tap>) -> Arc<Alpha2> {
+        tapped_engine_with(tap, VideoDecodeMode::Auto)
+    }
+
+    fn tapped_engine_with(tap: &Arc<tapped::Tap>, video_decode: VideoDecodeMode) -> Arc<Alpha2> {
+        let platform = crate::platform::MediaPlatform {
+            name: "test",
+            media: crate::export::MediaBackends {
+                video_decoders: Arc::new(tapped::Decoders(Arc::clone(tap))),
+                audio_decoders: Arc::new(tapped::Decoders(Arc::clone(tap))),
+                video_encoders: Arc::new(fake_media::Media),
+                audio_encoders: Arc::new(fake_media::Media),
+            },
+            video_codecs: Vec::new,
+            audio_codecs: Vec::new,
+        };
+        Alpha2::with_platform(
+            EngineConfig {
+                renderer: RendererMode::Cpu,
+                video_decode,
+                ..EngineConfig::default()
+            },
+            Arc::new(platform),
+        )
+    }
+
+    fn corpus_path(name: &str) -> String {
+        tests_file("corpus")
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn tapped_request(name: &str) -> (PathBuf, ExportRequest) {
+        let output =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-{name}.mkv", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+        let request = ExportRequest {
+            project_json: std::fs::read_to_string(tests_file(
+                "cases/host-video-export-project.json",
+            ))
+            .expect("project"),
+            assets: HashMap::from([("video-source".to_owned(), corpus_path("h264-long-gop.mp4"))]),
+            output_path: output.to_string_lossy().into_owned(),
+            video_codec: Some("vp9".into()),
+            include_audio: false,
+            ..ExportRequest::default()
+        };
+        (output, request)
+    }
+
+    fn settled<T: Send + 'static>(
+        outcome: impl Future<Output = Result<T, Alpha2Error>> + Send + 'static,
+    ) -> Result<T, Alpha2Error> {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(pollster::block_on(outcome));
+        });
+        wait.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the outcome settles")
+    }
+
+    fn export_tapped(tap: &Arc<tapped::Tap>, name: &str) -> Result<ExportOutcome, Alpha2Error> {
+        let (output, request) = tapped_request(name);
+        let handle = tapped_engine(tap)
+            .export(request, Arc::new(Quiet))
+            .expect("started");
+        let cancelled = Arc::clone(&handle);
+        let _ = tap.cancel.set(Box::new(move || cancelled.cancel()));
+        let outcome = settled(async move { handle.outcome().await });
+        assert_eq!(output.exists(), outcome.is_ok(), "{outcome:?}");
+        let _ = std::fs::remove_file(output);
+        outcome
+    }
+
+    #[test]
+    fn a_cancel_while_a_frame_decodes_aborts_the_export() {
+        let whole = Arc::new(tapped::Tap::default());
+        export_tapped(&whole, "tap-none").expect("an export nobody cancels finishes");
+        let decoded = whole.decoded.load(Ordering::SeqCst);
+        assert_eq!(decoded, 30, "every picture of the source decodes");
+        let outcomes = [1, 2, 15, 30]
+            .map(|picture| {
+                let tap = Arc::new(tapped::Tap {
+                    while_decoding: Some(picture),
+                    ..tapped::Tap::default()
+                });
+                (picture, export_tapped(&tap, "tap-decoding"))
+            })
+            .into_iter()
+            .filter(|(_, outcome)| !matches!(outcome, Err(Alpha2Error::Aborted)))
+            .collect::<Vec<_>>();
+        assert!(outcomes.is_empty(), "{outcomes:#?}");
+    }
+
+    #[test]
+    fn a_source_failure_just_before_a_cancel_keeps_its_own_code() {
+        let tap = Arc::new(tapped::Tap {
+            while_decoding: Some(2),
+            fails_after_the_cancel: true,
+            ..tapped::Tap::default()
+        });
+        let (output, request) = tapped_request("tap-failed");
+        let handle = tapped_engine_with(&tap, VideoDecodeMode::Hardware)
+            .export(request, Arc::new(Quiet))
+            .expect("started");
+        let cancelled = Arc::clone(&handle);
+        let _ = tap.cancel.set(Box::new(move || cancelled.cancel()));
+        let outcome = settled(async move { handle.outcome().await });
+        assert!(
+            matches!(&outcome, Err(Alpha2Error::Failed { code, reason, .. })
+                if code == "ALPHA2_ERROR"
+                    && reason.starts_with("source video-source: ")
+                    && reason.contains("a broken picture")),
+            "{outcome:?}"
+        );
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn a_cancel_between_two_frames_aborts_the_export() {
+        struct TapsAt(u64, std::sync::OnceLock<Arc<ExportHandle>>);
+
+        impl ExportProgress for TapsAt {
+            fn on_progress(&self, event: ExportProgressEvent) -> Result<(), ProgressFailure> {
+                if event.frames_done == self.0 {
+                    self.1.wait().cancel();
+                }
+                Ok(())
+            }
+        }
+
+        let (output, request) = tapped_request("tap-between");
+        let progress = Arc::new(TapsAt(10, std::sync::OnceLock::new()));
+        let handle = tapped_engine(&Arc::default())
+            .export(request, Arc::clone(&progress) as Arc<dyn ExportProgress>)
+            .expect("started");
+        let _ = progress.1.set(Arc::clone(&handle));
+        let outcome = settled(async move { handle.outcome().await });
+        assert!(matches!(outcome, Err(Alpha2Error::Aborted)), "{outcome:?}");
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn a_cancel_while_a_frame_decodes_aborts_the_frames_run() {
+        struct Unheard;
+
+        impl crate::FramesListener for Unheard {
+            fn on_frame(&self, _frame: crate::FrameResult) -> Result<(), crate::ListenerFailure> {
+                Ok(())
+            }
+
+            fn on_failed(
+                &self,
+                index: u32,
+                code: String,
+                reason: String,
+            ) -> Result<(), crate::ListenerFailure> {
+                panic!("picture {index}: {code}: {reason}");
+            }
+        }
+
+        for picture in [1, 15] {
+            let tap = Arc::new(tapped::Tap {
+                while_decoding: Some(picture),
+                ..tapped::Tap::default()
+            });
+            let (_, export) = tapped_request("tap-frames");
+            let request = crate::FramesRequest {
+                project_json: export.project_json,
+                assets: export.assets,
+                size: 64,
+                entries: (0..30)
+                    .map(|frame| crate::FrameEntry {
+                        time_ticks: frame * 4_000,
+                        path: None,
+                    })
+                    .collect(),
+                ..crate::FramesRequest::default()
+            };
+            let handle = tapped_engine(&tap)
+                .frames(request, Arc::new(Unheard))
+                .expect("started");
+            let cancelled = Arc::clone(&handle);
+            let _ = tap.cancel.set(Box::new(move || cancelled.cancel()));
+            let outcome = settled(async move { handle.outcome().await });
+            assert!(
+                matches!(outcome, Err(Alpha2Error::Aborted)),
+                "{picture}: {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cancel_while_the_mix_decodes_aborts_the_export() {
+        let tap = Arc::new(tapped::Tap {
+            while_decoding: Some(1),
+            ..tapped::Tap::default()
+        });
+        let output =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-tap-mix.wav", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+        let request = ExportRequest {
+            project_json: std::fs::read_to_string(tests_file(
+                "cases/host-audio-export-project.json",
+            ))
+            .expect("project"),
+            assets: HashMap::from([
+                (
+                    "image-source".to_owned(),
+                    corpus_path("cross_topology_parity.png"),
+                ),
+                (
+                    "audio-source".to_owned(),
+                    corpus_path("audio-only-aac-priming.m4a"),
+                ),
+            ]),
+            output_path: output.to_string_lossy().into_owned(),
+            include_video: Some(false),
+            ..ExportRequest::default()
+        };
+        let handle = tapped_engine(&tap)
+            .export(request, Arc::new(Quiet))
+            .expect("started");
+        let cancelled = Arc::clone(&handle);
+        let _ = tap.cancel.set(Box::new(move || cancelled.cancel()));
+        let outcome = settled(async move { handle.outcome().await });
+        assert!(matches!(outcome, Err(Alpha2Error::Aborted)), "{outcome:?}");
+        assert!(!output.exists());
+    }
+
+    fn answers_to_taps<Hold: Send + 'static>(
+        rounds: u64,
+        start: impl Fn(u64) -> (Arc<Alpha2>, ExportRequest, Hold),
+        tap_after: fn(u64, Hold),
+    ) -> Vec<(String, u32)> {
+        let mut answers = std::collections::BTreeMap::<String, u32>::new();
+        for round in 0..rounds {
+            let (engine, request, hold) = start(round);
+            let output = PathBuf::from(&request.output_path);
+            let handle = engine.export(request, Arc::new(Quiet)).expect("started");
+            let cancelled = Arc::clone(&handle);
+            let user = std::thread::spawn(move || {
+                tap_after(round, hold);
+                cancelled.cancel();
+            });
+            let answer = match settled(async move { handle.outcome().await }) {
+                Ok(_) => "finished".to_owned(),
+                Err(Alpha2Error::Failed { code, reason, .. }) => format!("{code}: {reason}"),
+                Err(error) => error.code().to_owned(),
+            };
+            user.join().expect("the user");
+            assert_eq!(output.exists(), answer == "finished");
+            let _ = std::fs::remove_file(output);
+            *answers.entry(answer).or_default() += 1;
+        }
+        answers.into_iter().collect()
+    }
+
+    fn answers_to_taps_while_decoding(submit_takes: u64, receive_takes: u64) -> Vec<(String, u32)> {
+        answers_to_taps(
+            60,
+            |_| {
+                let tap = Arc::new(tapped::Tap {
+                    submit_takes: std::time::Duration::from_millis(submit_takes),
+                    receive_takes: std::time::Duration::from_millis(receive_takes),
+                    ..tapped::Tap::default()
+                });
+                (tapped_engine(&tap), tapped_request("tap-race").1, tap)
+            },
+            |round, tap| {
+                tap.first_packet.wait();
+                std::thread::sleep(std::time::Duration::from_micros(round * 1_700));
+            },
+        )
+    }
+
+    #[test]
+    fn a_cancel_from_another_thread_aborts_the_export_whenever_it_comes() {
+        let decoding_in_submit = answers_to_taps_while_decoding(4, 0);
+        let decoding_in_receive = answers_to_taps_while_decoding(0, 4);
+        let aborted = [("CANCELLED".to_owned(), 60)];
+        assert!(
+            decoding_in_submit == aborted && decoding_in_receive == aborted,
+            "decoding in submit: {decoding_in_submit:#?}, in receive: {decoding_in_receive:#?}"
+        );
+    }
+
+    fn long_seek_request(name: &str, (width, height): (u32, u32)) -> ExportRequest {
+        let second = alpha2_time::TICKS_PER_SECOND;
+        ExportRequest {
+            project_json: json!({
+                "schema_version": 1, "id": "taps", "name": "Taps",
+                "settings": {"width": width, "height": height,
+                    "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                "sources": [{"id": "video-source", "locator": "fixture://4k", "kind": "video"}],
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                    {"id": "clip", "source_id": "video-source",
+                        "timeline_range": {"start": 0, "end": 5 * second},
+                        "source_range": {"start": 4 * second, "end": 9 * second}}
+                ]}]}
+            })
+            .to_string(),
+            assets: HashMap::from([(
+                "video-source".to_owned(),
+                corpus_path("h264-4k-long-gop.mp4"),
+            )]),
+            output_path: std::env::temp_dir()
+                .join(format!("alpha2-mobile-{}-{name}.mp4", std::process::id()))
+                .to_string_lossy()
+                .into_owned(),
+            video_codec: Some("h264".into()),
+            include_audio: false,
+            overwrite: true,
+            ..ExportRequest::default()
+        }
+    }
+
+    #[test]
+    fn a_long_seek_that_nobody_cancels_exports() {
+        let tap = Arc::new(tapped::Tap::default());
+        let handle = tapped_engine(&tap)
+            .export(long_seek_request("tap-seek", (32, 18)), Arc::new(Quiet))
+            .expect("started");
+        let outcome = settled(async move { handle.outcome().await }).expect("exported");
+        let _ = std::fs::remove_file(outcome.output_path);
+        assert!(tap.decoded.load(Ordering::SeqCst) >= 270);
+    }
+
+    #[cfg(any(target_os = "android", target_vendor = "apple"))]
+    #[test]
+    fn a_cancel_aborts_an_export_on_this_devices_decoder_whenever_it_comes() {
+        let answers = answers_to_taps(
+            40,
+            |_| {
+                (
+                    Alpha2::new(EngineConfig::default()),
+                    long_seek_request("tap-device", (1920, 1080)),
+                    (),
+                )
+            },
+            |round, ()| std::thread::sleep(std::time::Duration::from_millis(round * 40)),
+        );
+        assert!(
+            answers.iter().all(|(answer, _)| answer == "CANCELLED"),
+            "{answers:#?}"
+        );
     }
 }

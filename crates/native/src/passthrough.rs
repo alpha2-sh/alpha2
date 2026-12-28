@@ -575,8 +575,7 @@ pub fn check_yuv_transcode(
 ) -> Result<(), String> {
     let input =
         crate::decode::open_input(source).map_err(|error| format!("probe failed: {error}"))?;
-    let probed = crate::decode::probe_context(&input, source)
-        .map_err(|error| format!("probe failed: {error}"))?;
+    let probed = crate::decode::probe_context(&input, source);
     let video_index = probed
         .selected_video
         .ok_or_else(|| "the source has no video stream".to_owned())?;

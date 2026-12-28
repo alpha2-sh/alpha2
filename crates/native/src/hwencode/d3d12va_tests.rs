@@ -15,8 +15,8 @@ use alpha2_test_support::{ScratchDir, scratch_dir};
 use alpha2_time::{FrameRate, TICKS_PER_SECOND};
 
 use super::super::{
-    EncoderSurface, HardwareEncodeDevice, HardwareEncodeInput, HardwareEncodeOpenError,
-    HardwareEncodeRequest, HardwareEncodeSession, SessionBackend,
+    EncoderSurface, FAILING_SEND, FailingSend, HardwareEncodeDevice, HardwareEncodeInput,
+    HardwareEncodeOpenError, HardwareEncodeRequest, HardwareEncodeSession, SessionBackend,
 };
 use super::*;
 use crate::OutputTarget;
@@ -24,13 +24,6 @@ use crate::OutputTarget;
 thread_local! {
     static ACCEPT_UNDECODABLE: Cell<bool> = const { Cell::new(false) };
     static REFUSE_RATE_CONTROL_MODE: Cell<Option<&'static str>> = const { Cell::new(None) };
-    static FAIL_SEND_AT: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-/// Whether this thread's session answers frame `index`'s `send_frame` with `EINVAL`, as some
-/// drivers intermittently do.
-pub(super) fn send_fails_at(index: u64) -> bool {
-    FAIL_SEND_AT.get() == Some(index)
 }
 
 /// Whether this thread's device answers as if it did not list `mode`.
@@ -938,36 +931,77 @@ fn a_send_frame_failure_names_the_frame_adapter_and_pool() {
     let directory = scratch("send-failure");
     let output = directory.join("out.mp4");
     let (mut session, mut input) = open(&device, &capability, &output, (256, 256));
-    FAIL_SEND_AT.set(Some(2));
-    let mut failure = None;
-    for index in 0..4 {
-        let surface = packed_surface(&shared, &mut input, index, 100);
-        if let Err(error) = session.encode(&surface) {
-            failure = Some(error);
-            break;
+    let refused = failing(FailingSend::Frame(2), || {
+        for index in 0..4 {
+            session.encode(&packed_surface(&shared, &mut input, index, 100))?;
         }
+        Ok(())
+    });
+    assert_rejection(&shared, &capability, &refused, ("send_frame", 2, 3));
+    session.abort();
+}
+
+#[test]
+fn a_refused_flush_on_a_working_device_is_a_rejection() {
+    let Some((shared, device, capability)) = session_device() else {
+        return;
+    };
+    let directory = scratch("flush-failure");
+    let output = directory.join("out.mp4");
+    let (mut session, mut input) = open(&device, &capability, &output, (256, 256));
+    for index in 0..4 {
+        session
+            .encode(&packed_surface(&shared, &mut input, index, 100))
+            .expect("the frame is encoded");
     }
-    FAIL_SEND_AT.set(None);
-    let Some(EncodeError::EncoderRejected {
+    let refused = failing(FailingSend::Flush, || {
+        session.finish(&alpha2_media::CancelToken::default())
+    });
+    assert_rejection(&shared, &capability, &refused, ("the flush", 3, 4));
+    session.abort();
+    drop(session);
+    input.finish().expect("the input finishes");
+    assert_empty(&directory);
+}
+
+fn failing(
+    send: FailingSend,
+    encode: impl FnOnce() -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+    FAILING_SEND.set(Some(send));
+    let encoded = encode();
+    FAILING_SEND.set(None);
+    encoded
+}
+
+fn assert_rejection(
+    shared: &SharedD3D12Context,
+    capability: &HardwareEncodeCapability,
+    refused: &Result<(), EncodeError>,
+    (call, last_sent, acquired): (&str, u64, u64),
+) {
+    let Err(EncodeError::EncoderRejected {
         encoder,
         frame,
         message,
-    }) = failure
+    }) = refused
     else {
-        panic!("frame 2 is rejected: {failure:?}");
+        panic!("{call} is rejected: {refused:?}");
     };
-    assert_eq!((encoder.as_str(), frame), (capability.encoder, 2));
+    assert_eq!((encoder.as_str(), *frame), (capability.encoder, last_sent));
     for part in [
-        format!("{} rejected frame 2 (256x256) on ", capability.encoder),
+        format!(
+            "{} rejected frame {last_sent} (256x256) on ",
+            capability.encoder
+        ),
         format!("{} (LUID 0x", shared.gpu().capabilities().adapter_name),
-        "at send_frame: ".to_owned(),
+        format!("at {call}: "),
         "pool allocated ".to_owned(),
-        ", acquired 3, copier slot ".to_owned(),
+        format!(", acquired {acquired}, copier slot "),
         ", frame fence ".to_owned(),
     ] {
         assert!(message.contains(&part), "{part:?} in {message}");
     }
-    session.abort();
 }
 
 #[test]
@@ -1073,4 +1107,76 @@ fn hung_test_encode_child() {
         "{first:?}"
     );
     assert_eq!(second, first);
+}
+
+static RUNNER_CALLS: [std::sync::atomic::AtomicUsize; 2] = [
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+];
+
+fn runner_that_fails_once(
+    _: &SharedD3D12Context,
+    codec: NativeVideoCodec,
+) -> Result<D3D12EncodeProbe, String> {
+    let (index, failure, units) = match codec {
+        NativeVideoCodec::H264 => (
+            0,
+            "the D3D12VA test encode did not start: The paging file is too small for this \
+             operation to complete. (os error 1455)",
+            &[7, 8, 5][..],
+        ),
+        _ => (
+            1,
+            "the D3D12VA test encode failed: 0x8007000E",
+            &[32, 33, 34, 19][..],
+        ),
+    };
+    match RUNNER_CALLS[index].fetch_add(1, Ordering::SeqCst) {
+        0 => Err(failure.to_owned()),
+        _ => Ok(probe(codec, units)),
+    }
+}
+
+#[test]
+fn a_test_encode_that_did_not_start_is_asked_again() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            "hwencode::d3d12va::tests::unstarted_test_encode_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "the child test failed or did not run ({}):\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "run by a_test_encode_that_did_not_start_is_asked_again"]
+fn unstarted_test_encode_child() {
+    let Some(shared) = any_device() else {
+        return;
+    };
+    assert!(
+        set_d3d12va_test_encode_runner(runner_that_fails_once).is_ok(),
+        "another runner is installed"
+    );
+    for (index, codec, what) in [
+        (1, NativeVideoCodec::Hevc, "a busy device"),
+        (0, NativeVideoCodec::H264, "a child that did not start"),
+    ] {
+        let encoder = Encoder::for_codec(codec).expect("encoder");
+        let first = test_encode(&shared, encoder);
+        let second = test_encode(&shared, encoder);
+        assert!(first.is_err(), "{what}: {first:?}");
+        assert_eq!(second, Ok(()), "{what}");
+        assert_eq!(RUNNER_CALLS[index].load(Ordering::SeqCst), 2, "{what}");
+    }
 }

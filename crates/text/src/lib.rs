@@ -2,7 +2,7 @@
 //!
 //! Produces the engine's [`TextTexture`] in pure Rust from caller-supplied fonts. Paragraphs are
 //! split by direction (UAX #9), script and font, shaped with rustybuzz, broken per UAX #14 and
-//! rasterized with `ab_glyph_rasterizer` (color glyphs in `color`). The same request and fonts
+//! rasterized by exact area coverage (color glyphs in `color`). The same request and fonts
 //! give the same pixels natively and in wasm, so browser preview and native export match.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-pub(crate) use ab_glyph_rasterizer::point;
 #[cfg(test)]
 use alpha2_media::{EmojiPolicy, TextAlign};
 use alpha2_media::{
@@ -25,7 +24,10 @@ use unicode_bidi::ParagraphBidiInfo;
 
 mod animated;
 mod boxes;
+mod charstring;
 mod color;
+mod coverage;
+mod distance;
 mod font_check;
 mod fonts;
 mod gradient;
@@ -34,16 +36,21 @@ mod layout;
 mod outline;
 mod paint;
 mod raster;
+mod row_spans;
 mod runs;
 mod shaping;
 mod types;
 mod unicode_tables;
+mod work;
 
 pub use animated::{
     ClusterGrouping, ClusterInfo, ClusterState, ColorMix, LineInfo, MAX_CLUSTER_SCALE,
     MAX_REVEAL_EDGES, RevealEdge, StrokeWidthMix, TextLayout,
 };
-pub use fonts::{check_font, face_count, fold_family, font_family, font_family_names};
+pub use fonts::{
+    CheckedFont, check_font, check_font_file, face_count, fold_family, font_family,
+    font_family_names,
+};
 pub use gradient::{TextGradient, TextGradientKind, TextGradientStop, TextSpread};
 pub use outline::SYNTHETIC_BOLD_OFFSET;
 pub use shaping::{break_opportunities, hangs, paragraphs};
@@ -60,13 +67,15 @@ pub(crate) use layout::{
     LaidLine, Layout, LineBoxes, ShapedParagraph, break_lines, grown, grown_by, include, line_size,
     mixed_line_limit,
 };
-pub(crate) use outline::{Drawing, DrawingKey, Outline, PixelBox, Segment, drawing_key};
+pub(crate) use outline::{
+    Drawing, DrawingKey, MAX_GLYPH_SEGMENTS, Outline, PixelBox, Segment, drawing_key,
+};
 #[cfg(test)]
-pub(crate) use outline::{MAX_GLYPH_SEGMENTS, OUTLINES_READ, OutlineSink};
+pub(crate) use outline::{OUTLINES_READ, OutlineSink};
 pub(crate) use raster::{
-    GlyphLayer, PixelLook, RequestLook, bleed_boxes, compose, decoration_extents, dilate,
-    dilation_taps, disc_extent, drawn_boxes, over, place_color_glyph, place_glyph, premultiplied,
-    run_layers, stroke_bands, stroke_radius,
+    GlyphLayer, PixelLook, RequestLook, band_radii, bleed_boxes, compose, decoration_extents,
+    disc_extent, drawn_boxes, over, place_color_glyph, place_glyph, premultiplied, run_layers,
+    stroke_bands, stroke_radius,
 };
 #[cfg(test)]
 pub(crate) use shaping::{Cluster, ShapeSegment, itemize, shape_paragraph};
@@ -74,10 +83,12 @@ pub(crate) use shaping::{normalize, normalize_mapped};
 #[cfg(test)]
 pub(crate) use types::box_height;
 pub(crate) use types::{
-    LETTER_SPACING_RANGE, MAX_DILATION_TAPS, MAX_FONT_SIZE, MAX_RASTER_BYTES, MAX_STROKE_EXTENT,
-    MAX_TEXT_BYTES, checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes,
-    validate_request,
+    LETTER_SPACING_RANGE, MAX_RASTER_BYTES, MAX_TEXT_BYTES, banding_bytes_per_pixel,
+    checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes, validate_request,
 };
+
+use coverage::Window;
+use work::Work;
 
 /// Default result cache budget in bytes: a few full-frame 4K titles.
 pub const DEFAULT_TEXT_CACHE_BYTES: usize = 64 << 20;
@@ -229,7 +240,7 @@ impl TextRasterizer {
         }
         let loaded = fonts
             .into_iter()
-            .map(LoadedFont::parse)
+            .map(|font| LoadedFont::parse(CheckedFont::new(font)?))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             fonts: loaded,
@@ -246,7 +257,15 @@ impl TextRasterizer {
     /// # Errors
     /// Returns [`TextRasterError::InvalidFont`] for malformed font bytes.
     pub fn add_font(&mut self, source: TextFont) -> Result<(), TextRasterError> {
-        self.fonts.push(LoadedFont::parse(source)?);
+        self.add_checked_font(CheckedFont::new(source)?)
+    }
+
+    /// As [`Self::add_font`], for a face that has been checked.
+    ///
+    /// # Errors
+    /// Returns [`TextRasterError::InvalidFont`] when the face cannot be opened.
+    pub fn add_checked_font(&mut self, font: CheckedFont) -> Result<(), TextRasterError> {
+        self.fonts.push(LoadedFont::parse(font)?);
         self.cache.clear();
         self.tiles.clear();
         Ok(())
@@ -704,14 +723,15 @@ impl TextRasterizer {
         let colors = placed
             .iter()
             .any(|(key, ..)| !matches!(drawings[key], Drawing::Outline(_)));
-        let canvas_bytes = raster_bytes_per_pixel(request, request.strokes.len(), colors);
+        let strokes = request.strokes.len();
+        let canvas_bytes = raster_bytes_per_pixel(request, strokes, colors)
+            .max(banding_bytes_per_pixel(strokes, colors));
         let pixel_count = raster_pixels(width, height, canvas_bytes)?;
         let glyph_bytes = placed
             .iter()
             .map(|(key, _, _, pixels)| {
-                let side = |from: i64, to: i64| u64::try_from(to - from).unwrap_or(0);
-                side(pixels.left, pixels.right)
-                    .saturating_mul(side(pixels.top, pixels.bottom))
+                pixels
+                    .area()
                     .saturating_mul(drawings[key].color_bytes_per_pixel())
             })
             .max()
@@ -720,15 +740,29 @@ impl TextRasterizer {
             .saturating_mul(canvas_bytes)
             .saturating_add(glyph_bytes)
             > MAX_RASTER_BYTES
-            || dilation_taps(width.into(), height.into(), &request.strokes) > MAX_DILATION_TAPS
         {
             return Err(TextRasterError::TooLarge);
+        }
+        let mut work = Work::default();
+        work.charge_bands(pixel_count as u64, request.strokes.len())?;
+        for (key, origin, scale, pixels) in &placed {
+            drawings[key].charge(&mut work, *origin, *scale, *pixels)?;
         }
         let mut coverage = vec![0_u8; pixel_count];
         // Allocated only once a color glyph is placed.
         let mut colors: Option<Vec<u8>> = None;
         let line_boxes = layout.background_boxes(request.align, request.background.as_ref());
         let highlight = static_highlight(&layout, &shaping, request);
+        let canvas = Window::whole(width as usize, height as usize);
+        let reach = stroke_radius(&request.strokes).map_or(0, disc_extent) as usize;
+        let ink = placed
+            .iter()
+            .map(|(.., pixels)| {
+                pixels
+                    .moved_onto(canvas, [margin_x, margin_y])
+                    .grown(reach, canvas)
+            })
+            .collect();
         for (key, origin, scale, pixels) in placed {
             let (origin_x, origin_y) = (
                 pixels.left + i64::from(margin_x),
@@ -767,6 +801,7 @@ impl TextRasterizer {
             (&[], &[], &[]),
             &highlight,
             &bands,
+            ink,
             &RequestLook::of(request, [layout.width, layout.height]),
         );
         let texture = HostTexture {
@@ -793,11 +828,13 @@ impl TextRasterizer {
             casters,
             bleed: bleed_boxes(request, [margin_x, margin_y], &line_boxes),
             margins: [margin_x, margin_y, margin_x, margin_y],
+            clusters: layout.clusters.len(),
         })
     }
 
     /// Font try order: `family` first, then families in registration order; within a family,
-    /// faces by style ([`LoadedFont::style_rank`]), then by [`weight_order`].
+    /// faces named `family` themselves, then by width, by style ([`LoadedFont::style_rank`]) and by
+    /// [`weight_order`].
     fn font_order(&self, family: Option<&str>, style: FontStyle, weight: u16) -> Vec<usize> {
         // A face without a family is its own group.
         let mut groups: Vec<(Option<&str>, Vec<usize>)> = Vec::new();
@@ -811,13 +848,17 @@ impl TextRasterizer {
                 None => groups.push((name, vec![index])),
             }
         }
+        let wanted = family.map(fold_family);
+        let is_named_so = |index: usize| {
+            wanted
+                .as_ref()
+                .is_some_and(|wanted| self.fonts[index].aliases.contains(wanted))
+        };
         if let Some(requested) = family {
-            let wanted = fold_family(requested);
-            match groups.iter().position(|(_, faces)| {
-                faces
-                    .iter()
-                    .any(|&index| self.fonts[index].aliases.contains(&wanted))
-            }) {
+            match groups
+                .iter()
+                .position(|(_, faces)| faces.iter().any(|&index| is_named_so(index)))
+            {
                 Some(at) => {
                     let preferred = groups.remove(at);
                     groups.insert(0, preferred);
@@ -839,7 +880,14 @@ impl TextRasterizer {
                     .map(|&index| self.fonts[index].weights())
                     .collect::<Vec<_>>();
                 let mut order = weight_order(&weights, weight);
-                order.sort_by_key(|&at| self.fonts[faces[at]].style_rank(style));
+                order.sort_by_key(|&at| {
+                    let font = &self.fonts[faces[at]];
+                    (
+                        !is_named_so(faces[at]),
+                        font.distance_from_normal_width_then_narrower(),
+                        font.style_rank(style),
+                    )
+                });
                 order.into_iter().map(move |at| faces[at])
             })
             .collect()

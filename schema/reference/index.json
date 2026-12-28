@@ -4316,6 +4316,11 @@
               "refers_to": []
             },
             {
+              "name": "model.identifier_too_long",
+              "summary": "An ID is longer than an ID may be.",
+              "refers_to": []
+            },
+            {
               "name": "model.incompatible_clip_source",
               "summary": "A source cannot be placed on the selected track kind.",
               "refers_to": []
@@ -4686,6 +4691,11 @@
               "refers_to": []
             },
             {
+              "name": "lint.field_without_effect",
+              "summary": "A field of a video on a node that shows a still, where it changes nothing.",
+              "refers_to": []
+            },
+            {
               "name": "lint.hdr_source",
               "summary": "A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails.",
               "refers_to": []
@@ -4712,7 +4722,7 @@
             },
             {
               "name": "lint.off_frame_boundary",
-              "summary": "A boundary that is not where a project frame starts, so the change shows at the next frame.",
+              "summary": "A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame.",
               "refers_to": []
             },
             {
@@ -4747,7 +4757,12 @@
             },
             {
               "name": "lint.sub_frame_clip",
-              "summary": "A clip on the timeline for less than one project frame.",
+              "summary": "A clip of a video track on the timeline for less than one project frame.",
+              "refers_to": []
+            },
+            {
+              "name": "lint.trim_past_end",
+              "summary": "A trim ends after the file does, so it ends with the file.",
               "refers_to": []
             },
             {

@@ -24,9 +24,9 @@ fn font_files_register_by_their_stem_and_name_the_file_they_fail_on() {
         bytes: files,
     } = fonts_from_files(&[fixture]).expect("a font file");
     assert_eq!(fonts.len(), 1);
-    assert_eq!(fonts[0].family, "Alpha2Fixture");
-    assert_eq!(fonts[0].face_index, 0);
-    assert!(Arc::ptr_eq(&fonts[0].bytes, &files[0]));
+    assert_eq!(fonts[0].font().family, "Alpha2Fixture");
+    assert_eq!(fonts[0].font().face_index, 0);
+    assert!(Arc::ptr_eq(&fonts[0].font().bytes, &files[0]));
     let missing = Path::new(fixture).with_file_name("missing.ttf");
     let error = fonts_from_files(&[&missing]).expect_err("no such file");
     assert!(matches!(error, FontFileError::Read { ref path, .. } if *path == missing));
@@ -56,7 +56,7 @@ fn every_face_of_a_collection_is_registered_in_its_order() {
     assert_eq!(
         fonts
             .iter()
-            .map(|font| (font.family.as_str(), font.face_index))
+            .map(|font| (font.font().family.as_str(), font.font().face_index))
             .collect::<Vec<_>>(),
         [
             ("Alpha2Fixture", 0),
@@ -64,10 +64,13 @@ fn every_face_of_a_collection_is_registered_in_its_order() {
             ("Alpha2FixturePair", 1)
         ]
     );
-    assert!(Arc::ptr_eq(&fonts[1].bytes, &files[1]));
-    assert!(Arc::ptr_eq(&fonts[2].bytes, &files[1]));
+    assert!(Arc::ptr_eq(&fonts[1].font().bytes, &files[1]));
+    assert!(Arc::ptr_eq(&fonts[2].font().bytes, &files[1]));
     // The weight picks the collection's Bold face, as the host would draw it.
-    let rasterizer = alpha2_text::TextRasterizer::new(fonts).expect("fonts");
+    let mut rasterizer = alpha2_text::TextRasterizer::empty();
+    for font in fonts {
+        rasterizer.add_checked_font(font).expect("registers");
+    }
     let size = PictureSize::new(400, 200).expect("size");
     let style = |font_weight| alpha2_model::TextStyle {
         font_family: Some("Alpha2 Fixture Pair".into()),

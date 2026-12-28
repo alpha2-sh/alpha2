@@ -507,7 +507,7 @@ fn a_source_is_one_clip_filling_a_canvas_of_its_displayed_shape() {
         project_problems(&clip.to_json().expect("json")),
         Vec::<String>::new()
     );
-    let duration = wide.duration_ticks.expect("duration");
+    let duration = wide.end_ticks.expect("end");
     assert_eq!(clip_time(MediaKind::Video, wide, 4_000), 4_000);
     assert_eq!(
         clip_time(MediaKind::Video, wide, duration + 9),
@@ -648,6 +648,128 @@ fn two_stills_at_two_times_to_two_files_render() {
         .expect("stills");
     assert!(directory.join("first.png").is_file());
     assert!(directory.join("second.png").is_file());
+}
+
+#[test]
+fn a_time_before_the_last_picture_of_a_late_track_is_not_clamped() {
+    let late = shown(
+        &tests_file("corpus/late-video.mp4"),
+        &CancelToken::default(),
+    )
+    .expect("probe");
+    for (asked, read) in [
+        (239_999, 239_999),
+        (288_000, 288_000),
+        (299_999, 299_999),
+        (300_000, 299_999),
+    ] {
+        assert_eq!(clip_time(MediaKind::Video, late, asked), read);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn peak_memory() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .expect("status")
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|value| value.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
+        .expect("VmHWM")
+        * 1024
+}
+
+fn gif_of_40_one_pixel_frames_on_a_1080p_canvas() -> Vec<u8> {
+    let mut bytes = b"GIF89a\x80\x07\x38\x04\x80\0\0\x10\x20\x30\xff\xff\xff".to_vec();
+    for frame in 0..40_u8 {
+        bytes.extend_from_slice(b"\x21\xf9\x04\x04\x0a\0\0\0\x2c");
+        bytes.extend_from_slice(&[frame, 0, 0, 0, 1, 0, 1, 0, 0]);
+        bytes.extend_from_slice(b"\x02\x02\x44\x01\0");
+    }
+    bytes.push(0x3b);
+    bytes
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn animated_images_shown_together_fit_the_provider_budget_of_a_still() {
+    let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "frames::tests::animated_images_of_a_still_peak_memory",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "{}\n{stdout}\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+#[ignore = "run alone in a child process by animated_images_shown_together_fit_the_provider_budget_of_a_still"]
+fn animated_images_of_a_still_peak_memory() {
+    const SOURCES: usize = 4;
+    const FRAME_BYTES: u64 = 1920 * 1080 * 4;
+    let engine = session();
+    let directory = scratch("animations");
+    let gif = directory.join("tiny.gif");
+    std::fs::write(&gif, gif_of_40_one_pixel_frames_on_a_1080p_canvas()).expect("gif");
+    let still = |shown: usize| {
+        let ids = (0..shown).map(|id| format!("a{id}")).collect::<Vec<_>>();
+        let project = serde_json::json!({
+            "schema_version": 1, "id": "animations", "name": "Animations",
+            "settings": {"width": 192, "height": 108, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+            "sources": ids.iter().map(|id| serde_json::json!({
+                "id": id, "locator": format!("asset://{id}"), "kind": "video",
+                "provider": {"format": "animated_image"}
+            })).collect::<Vec<_>>(),
+            "timeline": {"tracks": ids.iter().map(|id| serde_json::json!({
+                "id": format!("t-{id}"), "name": id, "kind": "video", "clips": [{
+                    "id": format!("c-{id}"), "source_id": id,
+                    "timeline_range": {"start": 0, "end": 480_000},
+                    "source_range": {"start": 0, "end": 480_000}}]
+            })).collect::<Vec<_>>()}
+        });
+        let output = directory.join(format!("{shown}.png"));
+        engine
+            .stills(StillsRequest {
+                project_json: project.to_string(),
+                assets: ids
+                    .iter()
+                    .map(|id| (id.clone(), gif.to_string_lossy().into_owned()))
+                    .collect(),
+                stills: vec![StillEntry {
+                    time_ticks: 0,
+                    output_path: output.to_string_lossy().into_owned(),
+                }],
+                overwrite: true,
+                size: Some(StillSize {
+                    width: 192,
+                    height: 108,
+                }),
+                ..StillsRequest::default()
+            })
+            .expect("still");
+        peak_memory()
+    };
+    let before = peak_memory();
+    let one = still(1) - before;
+    let several = still(SOURCES) - before;
+    std::fs::remove_dir_all(&directory).ok();
+    let budget = 256 << 20;
+    let shown_uploaded_and_decoding = SOURCES as u64 * 4 * FRAME_BYTES;
+    let allowed = budget + shown_uploaded_and_decoding;
+    assert!(
+        several <= allowed,
+        "{several} bytes held for {SOURCES} files and {one} for one, more than {allowed}"
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

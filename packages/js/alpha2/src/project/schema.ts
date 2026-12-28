@@ -23,6 +23,7 @@ import {
   isRecord,
   sealed,
   validFrameRate,
+  exceedsBytes,
 } from "./primitives.js";
 
 const readShapes = new WeakMap<object, { node: ShapeNode; read: unknown }>();
@@ -245,6 +246,10 @@ function readFields(
   read: ShapeReader,
   spelling: JsonSpelling | undefined,
 ): Record<string, unknown> {
+  for (const name of spelling?.repeated.get(value) ?? []) {
+    if (fields.includes(name))
+      problems.push(`${path} has duplicate field ${describeValue(name)}`);
+  }
   for (const key of Object.keys(value)) {
     if (!fields.includes(key))
       problems.push(`${path} has unknown field ${describeValue(key)}`);
@@ -432,6 +437,12 @@ function walkShape(
       value.length < schema.minLength
     ) {
       problems.push(`${path} must not be empty`);
+    }
+    if (
+      typeof schema.maxLength === "number" &&
+      exceedsBytes(value, schema.maxLength)
+    ) {
+      problems.push(`${path} must have at most ${schema.maxLength} bytes`);
     }
     if (
       typeof schema.pattern === "string" &&
@@ -747,6 +758,57 @@ const plainScalars = new Map<
   ((item: unknown, texts?: readonly string[]) => unknown) | undefined
 >();
 
+const FIELDS_NULL_CLEARS = new Map<ShapeNode, readonly string[]>([
+  [SHAPE_DEFS.TextRunStyle, ["font_family"]],
+  [
+    SHAPE_DEFS.TextStylePatch,
+    [
+      "font_family",
+      "max_height",
+      "font_size_fit",
+      "line_clamp",
+      "background",
+      "highlight",
+    ],
+  ],
+]);
+
+function nullIsAbsent(
+  schema: ShapeNode,
+  name: string,
+  property: ShapeNode,
+): boolean {
+  return (
+    (property.default ?? null) === null &&
+    !FIELDS_NULL_CLEARS.get(schema)?.includes(name)
+  );
+}
+
+function checkFreeForm(value: unknown, path: string, problems: string[]): void {
+  if (typeof value === "string") {
+    if (hasLoneSurrogate(value))
+      problems.push(`${path} must be well-formed Unicode`);
+  } else if (typeof value === "number") {
+    if (!Number.isFinite(value)) problems.push(`${path} must be number`);
+  } else if (Array.isArray(value)) {
+    const items: readonly unknown[] = value;
+    nested(items, problems, () => {
+      for (let index = 0; index < items.length; index += 1)
+        checkFreeForm(items[index], `${path}[${index}]`, problems);
+      return items;
+    });
+  } else if (isRecord(value)) {
+    nested(value, problems, () => {
+      for (const [name, item] of Object.entries(value)) {
+        if (hasLoneSurrogate(name))
+          problems.push(`${path} has a key that is not well-formed Unicode`);
+        checkFreeForm(item, `${path}.${name}`, problems);
+      }
+      return value;
+    });
+  }
+}
+
 function checkObjectShape(
   schema: ShapeNode,
   value: Readonly<Record<string, unknown>>,
@@ -795,7 +857,6 @@ function checkObjectShape(
       changed = true;
       continue;
     }
-    keep(name, item);
     const property = Object.hasOwn(properties, name)
       ? properties[name]
       : undefined;
@@ -809,6 +870,10 @@ function checkObjectShape(
         spelling,
         texts,
       );
+      if (itemRead === null && nullIsAbsent(schema, name, property)) {
+        changed = true;
+        continue;
+      }
       if (itemRead !== item) changed = true;
       keep(name, itemRead);
     } else if (extra === false) {
@@ -827,6 +892,13 @@ function checkObjectShape(
       );
       if (itemRead !== item) changed = true;
       keep(name, itemRead);
+    } else {
+      if (extra === true) {
+        if (hasLoneSurrogate(name))
+          problems.push(`${path} has a key that is not well-formed Unicode`);
+        checkFreeForm(item, `${path}.${name}`, problems);
+      }
+      keep(name, item);
     }
   }
   return !changed && reusingShapes && sealed(value) ? value : read;

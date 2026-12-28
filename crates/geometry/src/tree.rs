@@ -296,7 +296,7 @@ pub struct ItemPath {
 
 struct Builder<'a> {
     size: CanvasSize,
-    canvas: IRect,
+    canvas: Option<CanvasSize>,
     /// Whether to format item names, which only queries read.
     named: bool,
     records: Option<Vec<ItemPath>>,
@@ -313,32 +313,106 @@ pub fn build_scene(items: &[EvaluatedItem], size: CanvasSize) -> VectorScene {
         items,
         size,
         kurbo::Vec2::ZERO,
-        size,
+        Some(size),
         &mut DashBudget::default(),
     );
     VectorScene::new(ops, size.width, size.height)
 }
 
 /// The operations `items` draw in a `space`-sized box placed at `origin` on `canvas`, like an
-/// SVG viewBox. Positions and paints are normalized to `space`, and output is clipped to
-/// `canvas`, and dashes come out of `dashes`, which the boxes of one picture share.
-/// [`build_scene`] is the case `space == canvas` at the origin.
+/// SVG viewBox. Positions and paints are normalized to `space`, and dashes come out of `dashes`,
+/// which the boxes of one picture share. Output is clipped to `canvas`; without one it is whole,
+/// for [`place_ops`]. [`build_scene`] is the case `space == canvas` at the origin.
 #[must_use]
 pub fn build_scene_in(
     items: &[EvaluatedItem],
     space: CanvasSize,
     origin: kurbo::Vec2,
-    canvas: CanvasSize,
+    canvas: Option<CanvasSize>,
     dashes: &mut DashBudget,
 ) -> Vec<VectorOp> {
     let mut builder = Builder::new(space, false, false, dashes);
-    builder.canvas = canvas_rect(canvas);
+    builder.canvas = canvas;
     let (_, chunks) = builder.group(items, Affine::translate(origin), "");
     back_to_front(chunks)
         .into_iter()
         .map(|(op, _)| op)
         .collect()
 }
+
+/// `ops` with paths and paints mapped by `at` and clipped to `canvas`: what falls outside is left
+/// out, and an identity `at` keeps every path as it is. A singular `at` leaves nothing.
+#[must_use]
+pub fn place_ops(ops: Vec<VectorOp>, at: Affine, canvas: CanvasSize) -> Vec<VectorOp> {
+    if !affine::is_invertible(at) {
+        return Vec::new();
+    }
+    let still = at == Affine::IDENTITY;
+    let mut placed = Vec::with_capacity(ops.len());
+    let mut layers = Vec::new();
+    for op in ops {
+        match op {
+            VectorOp::PushLayer { opacity, .. } => {
+                layers.push(placed.len());
+                placed.push(VectorOp::PushLayer {
+                    opacity,
+                    bounds: IRect::default(),
+                });
+            }
+            VectorOp::PopLayer => {
+                let Some(start) = layers.pop() else {
+                    continue;
+                };
+                let covered = fill_bounds(&placed[start..]);
+                if covered.is_empty() {
+                    placed.truncate(start);
+                    continue;
+                }
+                if let VectorOp::PushLayer { bounds, .. } = &mut placed[start] {
+                    *bounds = covered;
+                }
+                placed.push(VectorOp::PopLayer);
+            }
+            VectorOp::Fill {
+                path,
+                rule,
+                mut paint,
+                opacity,
+                ..
+            } => {
+                let path = if still {
+                    Arc::unwrap_or_clone(path)
+                } else {
+                    paint.inverse *= at.inverse();
+                    at * &*path
+                };
+                let path = project_far(path, canvas.width, canvas.height);
+                let bounds = IRect::covering(&path, canvas_rect(canvas));
+                if !bounds.is_empty() {
+                    placed.push(VectorOp::Fill {
+                        path: Arc::new(path),
+                        rule,
+                        paint,
+                        opacity,
+                        bounds,
+                    });
+                }
+            }
+        }
+    }
+    placed
+}
+
+fn fill_bounds(ops: &[VectorOp]) -> IRect {
+    ops.iter()
+        .filter_map(|op| match op {
+            VectorOp::Fill { bounds, .. } => Some(*bounds),
+            _ => None,
+        })
+        .fold(IRect::default(), IRect::union)
+}
+
+const WHOLE_PLANE: IRect = IRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
 
 fn canvas_rect(size: CanvasSize) -> IRect {
     IRect::new(
@@ -379,7 +453,7 @@ impl<'a> Builder<'a> {
     fn new(size: CanvasSize, named: bool, records: bool, dashes: &'a mut DashBudget) -> Self {
         Self {
             size,
-            canvas: canvas_rect(size),
+            canvas: Some(size),
             named,
             records: records.then(Vec::new),
             dashes,
@@ -389,8 +463,10 @@ impl<'a> Builder<'a> {
     /// `path` projected near the canvas output is clipped to, which a box placed on it may not
     /// share an origin or size with.
     fn project_far(&self, path: BezPath) -> BezPath {
-        let side = |edge: i32| u32::try_from(edge).unwrap_or(0);
-        project_far(path, side(self.canvas.x1), side(self.canvas.y1))
+        match self.canvas {
+            Some(canvas) => project_far(path, canvas.width, canvas.height),
+            None => path,
+        }
     }
 
     /// The pixel size of the space positions are normalized in.
@@ -586,7 +662,7 @@ impl<'a> Builder<'a> {
         if opacity <= 0.0 || path.elements().is_empty() || !affine::is_invertible(to_device) {
             return None;
         }
-        let bounds = IRect::covering(&path, self.canvas);
+        let bounds = IRect::covering(&path, self.canvas.map_or(WHOLE_PLANE, canvas_rect));
         if bounds.is_empty() {
             return None;
         }

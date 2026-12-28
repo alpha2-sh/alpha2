@@ -40,4 +40,5 @@ fuzz_target!(|input: (u8, i64, &[u8])| {
             }
         }
     }
+    let _ = reader.presented_end(track);
 });

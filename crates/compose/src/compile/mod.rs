@@ -8,8 +8,10 @@ mod assemble;
 mod group;
 mod layout;
 mod motion;
+mod table;
 mod timeline;
 mod visual;
+mod written;
 
 #[cfg(test)]
 pub(crate) use assemble::model_refusal;
@@ -18,7 +20,6 @@ pub(crate) use motion::last_key;
 pub(crate) use timeline::transition_effect_id;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
 
 use alpha2_media::SourceId;
 use alpha2_model::{
@@ -35,6 +36,7 @@ use crate::theme::Resolved;
 use crate::{ComposeError, Facts};
 
 use motion::Ramp;
+use table::Table;
 
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn seconds(ticks: i64) -> f64 {
@@ -70,16 +72,56 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    /// The area with `[top, right, bottom, left]` kept clear inside it.
-    fn inset(self, [top, right, bottom, left]: [f32; 4]) -> Self {
-        Self {
+    /// The area with `[top, right, bottom, left]` kept clear inside it, refused at the `inset` of
+    /// the node at `path` when that leaves no pixel.
+    fn inset(
+        self,
+        inset @ [top, right, bottom, left]: [f32; 4],
+        path: &str,
+    ) -> Result<Self, ComposeError> {
+        if inset.iter().all(|side| *side == 0.0) {
+            return Ok(self);
+        }
+        let inside = Self {
             x: self.x + left,
             y: self.y + top,
-            width: (self.width - left - right).max(1.0),
-            height: (self.height - top - bottom).max(1.0),
+            width: self.width - left - right,
+            height: self.height - top - bottom,
+        };
+        if inside.width < 1.0 || inside.height < 1.0 {
+            return Err(ComposeError::new(
+                &format!("{path}.inset"),
+                format!(
+                    "it leaves less than a pixel of the {} x {} px area",
+                    self.width, self.height
+                ),
+            ));
         }
+        Ok(inside)
+    }
+
+    fn margins(self, (width, height): (f32, f32), path: &str) -> Result<[f32; 4], ComposeError> {
+        let top_right_bottom_left = [
+            self.y,
+            width - self.x - self.width,
+            height - self.y - self.height,
+            self.x,
+        ];
+        let least = top_right_bottom_left.into_iter().fold(0.0, f32::min);
+        if least < -ROUNDED_PAST_CANVAS_PX {
+            return Err(ComposeError::new(
+                &format!("{path}.inset"),
+                format!(
+                    "its area reaches {} px past the canvas, and a layout is drawn inside it",
+                    -least
+                ),
+            ));
+        }
+        Ok(top_right_bottom_left.map(|side| side.max(0.0)))
     }
 }
+
+const ROUNDED_PAST_CANVAS_PX: f32 = 0.5;
 
 /// How a clip shorter than the time it is given fills the rest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,7 +218,7 @@ impl Lane {
         let style = |lane: &Self| {
             lane.captions
                 .as_ref()
-                .map(|captions| captions.style.clone())
+                .map(|captions| (captions.style.clone(), captions.styles.clone()))
         };
         self.kind == other.kind
             && self.raw.is_none()
@@ -257,10 +299,10 @@ pub(crate) struct Context<'a> {
     pub(crate) rate: FrameRate,
     settings: ProjectSettings,
     measurer: Option<TextRasterizer>,
-    sources: Vec<MediaSource>,
+    sources: Table<SourceId, MediaSource>,
     media_sources: BTreeMap<(String, &'static str), SourceId>,
     assets: BTreeMap<String, String>,
-    compositions: Vec<Composition>,
+    compositions: Table<CompositionId, Composition>,
     blur_compositions: BTreeMap<u32, CompositionId>,
     adjustment_source: Option<SourceId>,
     reserved: HashSet<String>,
@@ -272,6 +314,34 @@ pub(crate) struct Context<'a> {
     here: Vec<String>,
     /// The path of the node that made each generated or raw id.
     made_by: HashMap<String, String>,
+    made: Vec<Made>,
+    next_coverage: u32,
+    apart: HashSet<(u32, Side)>,
+}
+
+#[derive(Clone, Debug)]
+enum Made {
+    Id(String),
+    MediaSource(String, &'static str),
+    Blur(u32),
+    AdjustmentSource,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Side {
+    Content,
+    By,
+}
+
+#[derive(Debug)]
+struct Mark {
+    sources: usize,
+    compositions: usize,
+    made: usize,
+    warnings: usize,
+    next_source: u32,
+    next_clip: u32,
+    next_composition: u32,
 }
 
 /// Frames a counter may count over, each a keyframe at most.
@@ -331,7 +401,7 @@ fn project_settings(
 }
 
 impl<'a> Context<'a> {
-    fn new(spec: &VideoSpec, facts: &'a Facts, fonts: &[Arc<[u8]>]) -> Result<Self, ComposeError> {
+    fn new(spec: &VideoSpec, facts: &'a Facts, fonts: &[TextFont]) -> Result<Self, ComposeError> {
         let theme = crate::theme::resolve(&spec.theme)
             .map_err(|error| ComposeError::new("spec.theme", error))?;
         let custom = match &spec.canvas {
@@ -365,18 +435,8 @@ impl<'a> Context<'a> {
         let measurer = if fonts.is_empty() {
             None
         } else {
-            let fonts = fonts
-                .iter()
-                .enumerate()
-                .map(|(index, bytes)| TextFont {
-                    family: alpha2_text::font_family(bytes, 0)
-                        .unwrap_or_else(|| format!("font {index}")),
-                    bytes: Arc::clone(bytes),
-                    face_index: 0,
-                })
-                .collect();
             Some(
-                TextRasterizer::new(fonts)
+                TextRasterizer::new(fonts.to_vec())
                     .map_err(|error| ComposeError::new("fonts", error.to_string()))?,
             )
         };
@@ -411,10 +471,10 @@ impl<'a> Context<'a> {
             rate,
             settings,
             measurer,
-            sources: Vec::new(),
+            sources: Table::default(),
             media_sources: BTreeMap::new(),
             assets: BTreeMap::new(),
-            compositions: Vec::new(),
+            compositions: Table::default(),
             blur_compositions: BTreeMap::new(),
             adjustment_source: None,
             reserved,
@@ -424,7 +484,52 @@ impl<'a> Context<'a> {
             warnings: Vec::new(),
             here: Vec::new(),
             made_by: HashMap::new(),
+            made: Vec::new(),
+            next_coverage: 0,
+            apart: HashSet::new(),
         })
+    }
+
+    pub(crate) const fn coverage_number(&mut self) -> u32 {
+        self.next_coverage += 1;
+        self.next_coverage
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            sources: self.sources.len(),
+            compositions: self.compositions.len(),
+            made: self.made.len(),
+            warnings: self.warnings.len(),
+            next_source: self.next_source,
+            next_clip: self.next_clip,
+            next_composition: self.next_composition,
+        }
+    }
+
+    fn rewind(&mut self, mark: &Mark) {
+        self.sources.truncate(mark.sources);
+        self.compositions.truncate(mark.compositions);
+        self.warnings.truncate(mark.warnings);
+        self.next_source = mark.next_source;
+        self.next_clip = mark.next_clip;
+        self.next_composition = mark.next_composition;
+        for made in self.made.drain(mark.made..) {
+            match made {
+                Made::Id(id) => {
+                    self.made_by.remove(&id);
+                }
+                Made::MediaSource(path, kind) => {
+                    if let Some(id) = self.media_sources.remove(&(path, kind)) {
+                        self.assets.remove(id.as_str());
+                    }
+                }
+                Made::Blur(radius) => {
+                    self.blur_compositions.remove(&radius);
+                }
+                Made::AdjustmentSource => self.adjustment_source = None,
+            }
+        }
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -488,6 +593,7 @@ impl<'a> Context<'a> {
     fn made(&mut self, id: String) -> String {
         if !self.made_by.contains_key(&id) {
             self.made_by.insert(id.clone(), self.here().to_owned());
+            self.made.push(Made::Id(id.clone()));
         }
         id
     }
@@ -521,17 +627,25 @@ impl<'a> Context<'a> {
         let id = self.source_id();
         let mut source = MediaSource::new(id.clone(), path, kind);
         source.has_audio = has_audio && kind == ModelKind::Video;
-        self.sources.push(source);
+        self.add_source(source);
         self.media_sources
             .insert((path.to_owned(), name), id.clone());
         self.assets.insert(id.to_string(), path.to_owned());
+        self.made.push(Made::MediaSource(path.to_owned(), name));
         id
+    }
+
+    fn add_source(&mut self, source: MediaSource) {
+        self.sources.push(source.id.clone(), source);
+    }
+
+    fn add_composition(&mut self, composition: Composition) {
+        self.compositions.push(composition.id.clone(), composition);
     }
 
     fn generated_source(&mut self, generator: Generator) -> SourceId {
         let id = self.source_id();
-        self.sources
-            .push(MediaSource::generated(id.clone(), generator));
+        self.add_source(MediaSource::generated(id.clone(), generator));
         id
     }
 
@@ -540,8 +654,9 @@ impl<'a> Context<'a> {
             return id.clone();
         }
         let id = self.source_id();
-        self.sources.push(MediaSource::adjustment(id.clone()));
+        self.add_source(MediaSource::adjustment(id.clone()));
         self.adjustment_source = Some(id.clone());
+        self.made.push(Made::AdjustmentSource);
         id
     }
 
@@ -574,8 +689,12 @@ impl<'a> Context<'a> {
             ),
         ];
         composition.output = Some(blur);
-        self.compositions.push(composition);
+        self.add_composition(composition);
         self.blur_compositions.insert(radius.to_bits(), id.clone());
+        self.made.push(Made::Blur(radius.to_bits()));
         id
     }
 }
+
+#[cfg(test)]
+mod rewind_tests;

@@ -195,7 +195,7 @@ fn a_sequence_reads_a_frame_when_it_shows_it() {
         MissingFrames::Reject,
         None,
         counted.clone(),
-        48 * 32 * 4,
+        crate::FrameShare::new(48 * 32 * 4),
     )
     .expect("open");
     counted.taken();
@@ -222,7 +222,9 @@ fn a_registry_opens_a_sequence_within_the_frames_it_is_given() {
     let kept_after_playing = |frames: Option<usize>| {
         let files = Arc::new(sequence_files());
         let mut source = match frames {
-            Some(frames) => registry.open_within(&whole, None, files, frames * FRAME),
+            Some(frames) => {
+                registry.open_within(&whole, None, files, &crate::FrameShare::new(frames * FRAME))
+            }
             None => registry.open(&whole, None, files),
         }
         .expect("open");
@@ -234,4 +236,18 @@ fn a_registry_opens_a_sequence_within_the_frames_it_is_given() {
     assert_eq!(kept_after_playing(None), 4);
     assert_eq!(kept_after_playing(Some(2)), 2);
     assert_eq!(kept_after_playing(Some(0)), 1, "the frame last shown stays");
+
+    let share = crate::FrameShare::new(4 * FRAME);
+    let files = Arc::new(sequence_files());
+    let mut source = registry
+        .open_within(&whole, None, files, &share)
+        .expect("open");
+    for frame in 0..4 {
+        source.render(ms(frame * 100), (0, 0)).expect("frame");
+    }
+    assert_eq!(source.resident_bytes() / FRAME, 4);
+    share.set(2 * FRAME);
+    source.render(ms(0), (0, 0)).expect("a kept frame");
+    assert_eq!(source.resident_bytes() / FRAME, 2);
+    assert!(source.needs(ms(0)).is_empty(), "the frame last shown stays");
 }

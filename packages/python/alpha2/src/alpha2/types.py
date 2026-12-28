@@ -217,6 +217,9 @@ MAX_HIGHLIGHT_TRANSITION = 1200000
 MAX_HOLD_MS = 10000
 """Mirrors `alpha2_model::MAX_HOLD_MS`."""
 
+MAX_ID_BYTES = 256
+"""Mirrors `alpha2_model::MAX_ID_BYTES`."""
+
 MAX_INLINED_NODES = 65536
 """Mirrors `alpha2_model::MAX_INLINED_NODES`."""
 
@@ -1421,10 +1424,11 @@ class ClipEffect(TypedDict):
     id: str
     """Stable effect definition identifier. Ids under `alpha2.` name built-ins
     (`schema/effects.v1.json`): validation checks such an invocation's version, kind,
-    parameters, inputs and resources against its definition.
+    parameters, inputs and resources against its definition. At most 256 bytes.
     """
     params: NotRequired[dict[str, Animated[EffectValue]]]
     """Named parameter values, constant or keyframed. Omitted entries use definition defaults.
+    A name has at most 256 bytes.
 
     Keyframe times are composition times in a composition node, timeline times in a
     timeline transition and picture times in a generator, whose parameters take no data. A
@@ -1435,7 +1439,8 @@ class ClipEffect(TypedDict):
     Default: `{}`.
     """
     resources: NotRequired[dict[str, EffectResourceId]]
-    """Named external resources matched against the effect definition.
+    """Named external resources matched against the effect definition. A name has at most 256
+    bytes.
 
     Default: `{}`.
     """
@@ -1523,7 +1528,7 @@ class Composition(TypedDict):
     """Stable composition identity."""
     inputs: NotRequired[list[str]]
     """The images a group node gives it, by name, in port order; its `NodeOp::GroupInput`
-    nodes read them.
+    nodes read them. A name has at most 256 bytes.
     """
     nodes: NotRequired[list[CompositionNode]]
     """The graph's nodes. Order has no meaning; a node may name a later node as its input.
@@ -1544,7 +1549,7 @@ class CompositionControl(TypedDict):
     """
 
     name: str
-    """The name a group node sets it by; unique in the composition."""
+    """The name a group node sets it by; unique in the composition, at most 256 bytes."""
     node: NodeId
     """The effect or transition node."""
     param: str
@@ -4490,8 +4495,10 @@ class TextStyle(TypedDict):
     """
     font_family: NotRequired[str | None]
     """The family, as the font's name table gives it (typographic family, else family), matched
-    ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts
-    in order; `None` uses the fallback order alone. Non-empty, at most
+    ASCII case-insensitively. Among the faces of the family, those that carry this name
+    themselves come first (`Foo Condensed` in the family `Foo`), then those nearest to the
+    normal width, then the style and the weight decide. Missing glyphs and unknown families fall
+    back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most
     `MAX_FONT_FAMILY_BYTES` bytes.
     """
     font_size: NotRequired[float]
@@ -4564,10 +4571,10 @@ class TextStyle(TypedDict):
     """
     strokes: NotRequired[list[TextStroke]]
     """Bands around the glyphs, innermost first, each outside the one before. At most
-    `MAX_TEXT_STROKES`, widths summing to at most `MAX_TEXT_STROKE_EXTENT`. A band whose
-    outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's
-    raster (of each character's, in an animated text); a frame whose bands take more than 2^29
-    taps fails.
+    `MAX_TEXT_STROKES`, widths summing to at most `MAX_TEXT_STROKE_EXTENT`. A band takes 5
+    steps per pixel of the text's raster (of each character's, in an animated text), whatever
+    its width; a frame with a text of more than 2^29 steps, those of its letters included,
+    fails.
     """
     underline: NotRequired[bool]
     """A line under the glyphs, as CSS `text-decoration-line: underline`, placed by the font."""

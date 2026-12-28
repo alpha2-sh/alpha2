@@ -12,7 +12,7 @@ use alpha2_engine::{
 use alpha2_host_media::DecodePolicy;
 use alpha2_host_media::audio_stream::{AudioBackends, AudioStream};
 use alpha2_host_media::encode::{
-    AudioEncodeConfig, AudioEncoders, EncodeSink, VideoEncodeConfig, VideoEncoders,
+    AudioEncodeConfig, AudioEncoders, EncodeSink, SoundLane, VideoEncodeConfig, VideoEncoders,
 };
 use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
 use alpha2_host_media::stills::{decode_still, read_still};
@@ -22,11 +22,12 @@ use alpha2_host_media::video_stream::{
 use alpha2_host_pipeline::ProjectAudioRequest;
 use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio, WindowedAudioSources};
 use alpha2_host_pipeline::export::{
-    ExportError, ExportRenderer, SourceStream, StreamSources, export_video,
+    ExportError, ExportHost, ExportRenderer, SourceError, SourceStream, StreamSources, export_video,
 };
 use alpha2_host_pipeline::providers::{ProviderFiles, ProviderMedia};
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, Container, EncodeError, SourceId, SpeakerLayout,
+    AudioBlock, AudioBlockSink, CancelToken, Container, DecodeError, EncodeError, SourceId,
+    SpeakerLayout,
 };
 use alpha2_model::{MediaKind, MediaSource, Project};
 use alpha2_render::{CpuRenderer, Renderer};
@@ -161,7 +162,7 @@ pub(crate) fn text_textures(
     for font in fonts {
         for family in &font.families {
             texts
-                .add_font(family.clone(), Arc::clone(&font.bytes), font.face_index)
+                .add_checked_font(font.face.with_family(family.clone()))
                 .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         }
     }
@@ -392,7 +393,6 @@ fn attempt(
     runtime.check(&snapshot)?;
     let mut texts = text_textures(&job.fonts)?;
 
-    // The mix is encoded first; the sink holds its packets and writes them in step with the video.
     let has_audio = request.include_audio && project.sources.iter().any(MediaSource::is_audible);
     let mut audio_sources = if has_audio || !stems.is_empty() {
         Some(audio_windows(
@@ -457,7 +457,7 @@ fn attempt(
     };
     let audio_encoder_name = audio.as_ref().map(|(encoder, _)| encoder.name().to_owned());
     let audio_bitrate = audio.as_ref().map(|(encoder, _)| encoder.bitrate());
-    let mut sink = EncodeSink::new(
+    let (mut sink, mut sound) = EncodeSink::new(
         writer(container, file)?,
         video_encoder,
         video_config,
@@ -493,7 +493,7 @@ fn attempt(
             sources,
             (
                 &mut Held {
-                    sink: &mut sink,
+                    sound: sound.as_mut(),
                     job,
                 },
                 &mut tap_sinks,
@@ -521,9 +521,11 @@ fn attempt(
     // The limit sits above the peak of cursors reading at once, so it only catches a leak.
     let alpha2_host_pipeline::cursor::VisualDecodeReads {
         decoder_peak: peak,
+        kept_peak,
         reads,
         ..
     } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+    providers.share_budget(kept_peak);
     let mut sources = StreamSources::new(source_opener(
         &project,
         assets.clone(),
@@ -539,7 +541,7 @@ fn attempt(
     let mut targets = gpu_frames
         .and_then(GpuFrames::encoder_targets)
         .filter(|_| !withheld_targets());
-    let mut frames = 0;
+    let mut pictures = Pictures { job, encoded: 0 };
     export_video(
         &snapshot,
         &mut exporter,
@@ -548,24 +550,7 @@ fn attempt(
         &mut sources,
         &mut sink,
         (&job.budget, &job.cancel),
-        &mut |sink| {
-            // No frame stays inside the encoder while the app is away.
-            if job.paused.is_paused() {
-                sink.settle()?;
-            }
-            job.paused.wait_while_paused(&job.cancel, &job.held);
-            Ok(())
-        },
-        &mut |done, total| {
-            frames = done;
-            job.progress.report(
-                ExportProgressEvent {
-                    frames_done: done,
-                    frames_total: total,
-                },
-                &job.cancel,
-            );
-        },
+        &mut pictures,
     )
     .map_err(|error| match error {
         ExportError::Encode(error) => encode(error),
@@ -603,7 +588,7 @@ fn attempt(
         "framesRenderedInPlace": in_place,
         "decodeDiagnostics": decode_diagnostics,
         "decoderHandovers": decoder_handovers,
-        "frames": frames,
+        "frames": pictures.encoded,
         "width": size.width,
         "height": size.height,
         "bitDepth": pixels.bit_depth.bits(),
@@ -637,12 +622,37 @@ pub(crate) fn export_error_to_alpha2(error: ExportError) -> Alpha2Error {
     match error {
         ExportError::Cancelled => Alpha2Error::Aborted,
         ExportError::Encode(error) => error.into(),
-        ExportError::Source { source, reason } => {
-            failed("ALPHA2_ERROR", format!("source {source}: {reason}"))
-        }
+        ExportError::Source { source, error } => source_error_to_alpha2(&source, *error),
         ExportError::Engine(error) => failed(error.code().as_str(), error.to_string()),
         ExportError::Render { code, message } => failed(code.as_str(), message),
         error @ ExportError::Stalled { .. } => failed("DECODE_STALLED", error.to_string()),
+    }
+}
+
+fn source_error_to_alpha2(source: &SourceId, error: SourceError) -> Alpha2Error {
+    let named = |reason: String| format!("source {source}: {reason}");
+    match error {
+        SourceError::Cancelled => Alpha2Error::Aborted,
+        SourceError::Coded { code, message } => failed(code, named(message)),
+        SourceError::Unusable(reason) => failed("ALPHA2_ERROR", named(reason)),
+        SourceError::Decode(error) => match Alpha2Error::from(error) {
+            Alpha2Error::InvalidInput { problems } => {
+                Alpha2Error::invalid(named(problems.join("\n")))
+            }
+            Alpha2Error::Unsupported { reason } => Alpha2Error::Unsupported {
+                reason: named(reason),
+            },
+            Alpha2Error::Failed {
+                code,
+                reason,
+                details,
+            } => Alpha2Error::Failed {
+                code,
+                reason: named(reason),
+                details,
+            },
+            error => error,
+        },
     }
 }
 
@@ -655,9 +665,37 @@ fn hold(job: &ExportJob) -> Result<(), Alpha2Error> {
     Ok(())
 }
 
+struct Pictures<'a> {
+    job: &'a ExportJob,
+    encoded: u64,
+}
+
+impl ExportHost for Pictures<'_> {
+    fn held(&self) -> bool {
+        self.job.paused.is_paused()
+    }
+
+    fn wait_while_held(&mut self) {
+        self.job
+            .paused
+            .wait_while_paused(&self.job.cancel, &self.job.held);
+    }
+
+    fn report(&mut self, done: u64, total: u64) {
+        self.encoded = done;
+        self.job.progress.report(
+            ExportProgressEvent {
+                frames_done: done,
+                frames_total: total,
+            },
+            &self.job.cancel,
+        );
+    }
+}
+
 /// The sink of the audio phase, which waits while the session is paused before each block.
 struct Held<'a> {
-    sink: &'a mut EncodeSink,
+    sound: Option<&'a mut SoundLane>,
     job: &'a ExportJob,
 }
 
@@ -666,15 +704,24 @@ impl AudioBlockSink for Held<'_> {
         self.job
             .paused
             .wait_while_paused(&self.job.cancel, &self.job.held);
-        self.sink.write_audio(block, cancel)
+        match self.sound.as_deref_mut() {
+            Some(sound) => sound.write_audio(block, cancel),
+            None => Ok(()),
+        }
     }
 
     fn finish_audio(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
-        self.sink.finish_audio(cancel)
+        match self.sound.as_deref_mut() {
+            Some(sound) => sound.finish_audio(cancel),
+            None => Ok(()),
+        }
     }
 
     fn abort_audio(&mut self) -> Result<(), EncodeError> {
-        self.sink.abort_audio()
+        match self.sound.as_deref_mut() {
+            Some(sound) => sound.abort_audio(),
+            None => Ok(()),
+        }
     }
 }
 
@@ -729,7 +776,10 @@ pub(crate) fn files_of(
                 (id.clone(), paths)
             })
             .collect(),
-        fonts: fonts.iter().map(|font| Arc::clone(&font.bytes)).collect(),
+        fonts: fonts
+            .iter()
+            .map(|font| Arc::clone(&font.face.font().bytes))
+            .collect(),
         resources: resources
             .iter()
             .map(|(id, files)| {
@@ -775,12 +825,13 @@ fn export_range(
 ///
 /// # Errors
 /// The file does not read, or a still does not decode.
-pub(crate) fn open_still(path: &Path) -> Result<Option<SourceStream>, String> {
-    let Some(bytes) = read_still(path).map_err(|error| format!("{}: {error}", path.display()))?
+pub(crate) fn open_still(path: &Path) -> Result<Option<SourceStream>, SourceError> {
+    let Some(bytes) = read_still(path)
+        .map_err(|error| SourceError::Unusable(format!("{}: {error}", path.display())))?
     else {
         return Ok(None);
     };
-    let still = decode_still(&bytes).map_err(|error| error.to_string())?;
+    let still = decode_still(&bytes)?;
     Ok(Some(SourceStream::Still(Arc::new(
         still.into_video_frame(),
     ))))
@@ -795,15 +846,14 @@ pub(crate) fn open_source(
     path: &Path,
     decoders: Arc<dyn VideoBackends>,
     options: StreamOptions,
-) -> Result<SourceStream, String> {
+) -> Result<SourceStream, SourceError> {
     if let Some(still) = open_still(path)? {
         return Ok(still);
     }
     #[cfg(test)]
     VIDEOS_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    VideoStream::open_file(path, decoders, options)
-        .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+    let stream = VideoStream::open_file(path, decoders, options)?;
+    Ok(SourceStream::Video(Box::new(stream)))
 }
 
 /// Opens the project's sources as frames, for an export, a preview or stills alike: audio-only
@@ -814,7 +864,7 @@ pub(crate) fn source_opener(
     assets: HashMap<String, PathBuf>,
     video: Option<Arc<dyn VideoBackends>>,
     preference: DecodePreference,
-) -> impl FnMut(&SourceId) -> Result<SourceStream, String> + Send + 'static {
+) -> impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + Send + 'static {
     let declared = project
         .sources
         .iter()
@@ -833,21 +883,25 @@ pub(crate) fn source_opener(
         if kind == MediaKind::Audio {
             return Ok(SourceStream::AudioOnly);
         }
-        let path = assets
-            .get(id.as_str())
-            .ok_or_else(|| format!("source {id} has no asset path"))?;
+        let path = assets.get(id.as_str()).ok_or_else(|| SourceError::Coded {
+            code: "MISSING_INPUT",
+            message: "the source has no asset path".into(),
+        })?;
         match &video {
             Some(video) => open_source(
                 path,
                 Arc::clone(video),
                 StreamOptions {
                     preference,
-                    policy: DecodePolicy::default(),
                     declared_color: color,
+                    ..StreamOptions::default()
                 },
             ),
-            None => open_still(path)?
-                .ok_or_else(|| format!("source {id}: this platform has no video decoders")),
+            None => open_still(path)?.ok_or_else(|| {
+                SourceError::Decode(DecodeError::Unsupported(
+                    "this platform has no video decoders".into(),
+                ))
+            }),
         }
     }
 }
@@ -867,7 +921,7 @@ pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<Option<
     }
     AudioStream::open_file(
         path,
-        media.audio_decoders.as_ref(),
+        Arc::clone(&media.audio_decoders),
         48_000,
         None,
         DecodePolicy::default(),
@@ -876,7 +930,10 @@ pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<Option<
     .map_err(|audio| {
         format!(
             "no video ({}) and no audio ({audio})",
-            video.err().unwrap_or_default()
+            video
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default()
         )
     })
 }
@@ -927,7 +984,7 @@ pub(crate) fn audio_opener(
         })?;
         AudioStream::open_file(
             path,
-            decoders.as_ref(),
+            Arc::clone(&decoders),
             project_rate,
             stream,
             DecodePolicy::default(),
@@ -938,6 +995,8 @@ pub(crate) fn audio_opener(
 
 #[cfg(test)]
 mod tests {
+    mod cut_off;
+
     use alpha2_host_media::encode::{AudioEncodeBackend, EncodePoll, VideoEncodeBackend};
 
     use super::*;
@@ -1045,7 +1104,7 @@ mod tests {
         let opened = open_still(&path).map(|still| still.is_some());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
-            matches!(&opened, Err(reason) if reason.contains("larger than")),
+            matches!(&opened, Err(error) if error.to_string().contains("larger than")),
             "{opened:?}"
         );
     }
@@ -1353,6 +1412,15 @@ mod tests {
         request: crate::ExportRequest,
         renderer: crate::RendererMode,
     ) -> Result<ExportOutcome, Alpha2Error> {
+        run_decoding(encoders, request, renderer, Arc::new(NoDecoders))
+    }
+
+    fn run_decoding(
+        encoders: &Arc<Encoders>,
+        request: crate::ExportRequest,
+        renderer: crate::RendererMode,
+        video_decoders: Arc<dyn VideoBackends>,
+    ) -> Result<ExportOutcome, Alpha2Error> {
         let job = ExportJob {
             request,
             config: crate::EngineConfig {
@@ -1367,7 +1435,7 @@ mod tests {
             progress: Arc::new(crate::session::Progress::new(Arc::new(Quiet))),
         };
         let media = MediaBackends {
-            video_decoders: Arc::new(NoDecoders),
+            video_decoders,
             audio_decoders: Arc::new(alpha2_host_media::audio_stream::WithPcm(NoDecoders)),
             video_encoders: Arc::clone(encoders) as Arc<dyn VideoEncoders>,
             audio_encoders: Arc::clone(encoders) as Arc<dyn AudioEncoders>,
@@ -2405,6 +2473,10 @@ mod tests {
 
     #[test]
     fn export_error_preserves_gpu_and_engine_codes_in_alpha2_error() {
+        let source_failed = |error| ExportError::Source {
+            source: SourceId::new("v").expect("id"),
+            error: Box::new(error),
+        };
         for (error, expected) in [
             (
                 ExportError::Engine(EngineError::Render(
@@ -2429,9 +2501,27 @@ mod tests {
                 },
                 "GPU_TIMEOUT",
             ),
+            (
+                source_failed(SourceError::Decode(DecodeError::Gpu {
+                    fault: alpha2_media::GpuFault::DeviceLost,
+                    message: "the decoder's device is gone".into(),
+                })),
+                "GPU_DEVICE_LOST",
+            ),
+            (
+                source_failed(SourceError::Coded {
+                    code: "MISSING_INPUT",
+                    message: "no file".into(),
+                }),
+                "MISSING_INPUT",
+            ),
         ] {
+            let of_a_source = matches!(error, ExportError::Source { .. });
             match export_error_to_alpha2(error) {
-                Alpha2Error::Failed { code, .. } => assert_eq!(code, expected),
+                Alpha2Error::Failed { code, reason, .. } => {
+                    assert_eq!(code, expected);
+                    assert_eq!(reason.starts_with("source v: "), of_a_source, "{reason}");
+                }
                 other => panic!("expected Failed({expected}), got {other:?}"),
             }
         }

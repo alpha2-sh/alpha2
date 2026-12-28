@@ -58,7 +58,7 @@ pub struct Composition {
     #[serde(default)]
     pub output: Option<NodeId>,
     /// The images a group node gives it, by name, in port order; its [`NodeOp::GroupInput`]
-    /// nodes read them.
+    /// nodes read them. A name has at most 256 bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_GROUP_INPUTS }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_GROUP_INPUTS)))]
@@ -76,7 +76,7 @@ pub struct Composition {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompositionControl {
-    /// The name a group node sets it by; unique in the composition.
+    /// The name a group node sets it by; unique in the composition, at most 256 bytes.
     pub name: String,
     /// The effect or transition node.
     pub node: NodeId,
@@ -702,7 +702,7 @@ impl Default for TimeScale {
 pub(crate) fn check_compositions<'a>(
     compositions: &'a [Composition],
     sources: &'a [crate::MediaSource],
-    by_source: &std::collections::HashMap<&SourceId, &crate::MediaSource>,
+    by_source: &std::collections::HashMap<&'a SourceId, &'a crate::MediaSource>,
     effect_resources: &std::collections::HashSet<&crate::EffectResourceId>,
     canvas: (u32, u32),
     problems: &mut crate::problems::Problems,
@@ -716,6 +716,13 @@ pub(crate) fn check_compositions<'a>(
             maximum: MAX_COMPOSITIONS,
         })?;
         return Ok(None);
+    }
+    if let Err(error) = compositions
+        .iter()
+        .try_for_each(|composition| crate::project::ensure_id(composition.id.as_str()))
+    {
+        problems.report(error)?;
+        return Ok(Some(CompositionTable::broken()));
     }
     let mut ids = HashSet::with_capacity(compositions.len());
     if let Some(composition) = compositions
@@ -759,7 +766,7 @@ pub(crate) fn check_compositions<'a>(
         })?;
         return Ok(Some(CompositionTable::broken()));
     }
-    match validate_expansion(compositions, &by_id, sources) {
+    match validate_expansion(compositions, &by_id, by_source) {
         Ok(inlined) => Ok(Some(CompositionTable {
             inlined: Some(inlined),
             whole: true,
@@ -804,6 +811,7 @@ fn check_composition(
     }
     let mut positions = HashMap::with_capacity(composition.nodes.len());
     for (position, node) in composition.nodes.iter().enumerate() {
+        crate::project::ensure_id(node.id.as_str())?;
         if node.id.as_str().contains('/') {
             return Err(ModelError::InvalidNodeId {
                 composition: composition.id.clone(),
@@ -866,24 +874,22 @@ pub(crate) type InlinedNodes<'a> = std::collections::HashMap<&'a CompositionId, 
 fn validate_expansion<'a>(
     compositions: &'a [Composition],
     by_id: &std::collections::HashMap<&'a CompositionId, &'a Composition>,
-    sources: &'a [crate::MediaSource],
+    by_source: &std::collections::HashMap<&'a SourceId, &'a crate::MediaSource>,
 ) -> Result<InlinedNodes<'a>, crate::ModelError> {
-    use std::collections::HashMap;
-    let composition_sources: HashMap<&SourceId, &CompositionId> = sources
-        .iter()
-        .filter_map(|source| Some((&source.id, source.composition.as_ref()?)))
-        .collect();
     // The composition a node draws in its place, if any.
     let draws = |node: &'a CompositionNode| -> Option<&'a CompositionId> {
         match &node.op {
             NodeOp::Group { composition, .. } => Some(composition),
-            NodeOp::Media { source_id, .. } => composition_sources.get(source_id).copied(),
+            NodeOp::Media { source_id, .. } => by_source
+                .get(source_id)
+                .and_then(|source| source.composition.as_ref()),
             _ => None,
         }
         .filter(|id| by_id.contains_key(id))
     };
     // Depth and inlined node count of each composition walked.
-    let mut walked: HashMap<&CompositionId, (usize, u64)> = HashMap::new();
+    let mut walked: std::collections::HashMap<&CompositionId, (usize, u64)> =
+        std::collections::HashMap::new();
     let mut total = 0_u64;
     for root in compositions {
         let mut stack = vec![(root, false)];
@@ -952,7 +958,7 @@ fn validate_ports(
         || composition
             .inputs
             .iter()
-            .any(|name| name.is_empty() || !names.insert(name))
+            .any(|name| name.is_empty() || name.len() > crate::MAX_ID_BYTES || !names.insert(name))
     {
         return Err(invalid());
     }
@@ -966,6 +972,7 @@ fn validate_ports(
             .get(&control.node)
             .map(|position| &composition.nodes[*position]);
         if control.name.is_empty()
+            || control.name.len() > crate::MAX_ID_BYTES
             || control.param.is_empty()
             || !controls.insert(&control.name)
             || !settings.insert((&control.node, &control.param))

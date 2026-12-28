@@ -6,8 +6,10 @@ file, the media and caption files a spec names, an output) must lie under one of
 once links are resolved, which a URL never does; the template directories and fonts given at start
 are read without one.
 A file argument must be a regular file of at most ``MAX_PROJECT_JSON_BYTES``. Every request with an
-``id`` gets one reply: a failure inside a tool is a tool error, any other a JSON-RPC error, and only
-the end of input, ``KeyboardInterrupt`` or ``SystemExit`` ends the server.
+``id`` gets one reply, except a tool call the client cancels: a failure inside a tool is a tool
+error, any other a JSON-RPC error. Tools run one at a time in the order they were called, while
+everything else is answered at once. The end of input ends the server after the calls it has
+accepted; ``KeyboardInterrupt``, ``SystemExit`` and output that cannot be written cancel them.
 """
 
 from __future__ import annotations
@@ -17,23 +19,27 @@ import collections
 import json
 import math
 import os
+import queue
 import re
 import stat
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, TypeGuard
 
 from . import _native
 from . import compose as _compose
 from . import reference as _reference
 from . import schemas as _schemas
+from ._project import project_text
+from ._text import decode_user_text
 from .builder import TICKS_PER_SECOND, seconds_to_ticks, ticks
-from .client import _URL_SCHEME, HostClient, _absolute
+from .client import _URL_SCHEME, ExportProgress, HostClient, _absolute
 from .diagnostics import Report, diagnose_project
-from .errors import Alpha2ComposeError, Alpha2HostError, Alpha2InternalError
+from .errors import Alpha2AbortError, Alpha2ComposeError, Alpha2HostError, Alpha2InternalError
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 """The MCP versions this server speaks, newest first."""
@@ -58,14 +64,28 @@ class ToolError(Exception):
         self.details = dict(details or {})
 
 
+@dataclass(frozen=True)
+class CallState:
+    """What a running tool call shares with the client that made it."""
+
+    cancel: threading.Event = field(default_factory=threading.Event)
+    on_progress: Callable[[ExportProgress], object] | None = None
+
+    def go_on(self) -> None:
+        if self.cancel.is_set():
+            raise Alpha2AbortError()
+
+
 @dataclass
 class Tool:
     name: str
     title: str
     description: str
     input_schema: dict[str, Any]
-    run: Callable[[dict[str, Any]], Any]
+    run: Callable[..., Any]
     read_only: bool = True
+    takes_state: bool = False
+    """``run`` also takes the call's :class:`CallState`."""
 
     def listing(self) -> dict[str, Any]:
         return {
@@ -164,15 +184,15 @@ def _get(value: Any, name: str, kind: type[Any]) -> Any:
     return item if isinstance(item, kind) else None
 
 
-def _summary(project: Mapping[str, Any]) -> dict[str, Any]:
+def _end_ticks(project: Mapping[str, Any]) -> int | None:
+    return project_text(project).end_ticks
+
+
+def _summary(project: Mapping[str, Any], end: int | None) -> dict[str, Any]:
     """Total over any JSON object, since it also describes invalid documents."""
     settings = _get(project, "settings", dict)
     rate = _get(settings, "frame_rate", dict)
     num, den = _get(rate, "num", int), _get(rate, "den", int)
-    try:
-        end = _native.project_end_ticks(json.dumps(project))
-    except ValueError:
-        end = None
     sources: dict[str, int] = {}
     for source in _get(project, "sources", list) or []:
         kind = _get(source, "kind", str) or "?"
@@ -236,9 +256,12 @@ def _read_text(path: str, what: str, shown: str | None = None) -> str:
     if len(data) > limit:
         raise ToolError(f"the {what} {shown} is larger than {limit} bytes")
     try:
-        return data.decode("utf-8")
+        return decode_user_text(data)
     except UnicodeDecodeError as error:
-        raise ToolError(f"the {what} {shown} is not JSON: {error}") from None
+        raise ToolError(
+            f"the {what} {shown} is not UTF-8 text (invalid byte at offset {error.start}); "
+            "save it as UTF-8"
+        ) from None
 
 
 def _read_json(path: str, what: str, shown: str | None = None) -> Any:
@@ -396,7 +419,7 @@ class Server:
             return _compose.bind({"body": body}, templates=[template, *self.templates])
         return _compose.bind(template, data, templates=self.templates)
 
-    def compiled(self, arguments: Mapping[str, Any]) -> _compose.Compiled:
+    def compiled(self, arguments: Mapping[str, Any], state: CallState) -> _compose.Compiled:
         try:
             spec = self.spec(arguments)
             if self.templates:
@@ -409,9 +432,12 @@ class Server:
             raise self.refused(error, spec, None) from None
         for path in [entry["path"] for entry in needed["media"]] + list(needed["texts"]):
             self.readable(path)
-        facts = _compose.gather_facts(spec, client=self.client())
+        facts = _compose.gather_facts(spec, client=self.client(), cancel=state.cancel)
+        state.go_on()
         try:
-            return _compose.compile(spec, facts=facts, fonts=self.fonts, client=self.client())
+            return _compose.compile(
+                spec, facts=facts, fonts=self.fonts, client=self.client(), cancel=state.cancel
+            )
         except Alpha2ComposeError as error:
             raise self.refused(error, spec, facts) from None
 
@@ -450,10 +476,11 @@ class Server:
             )
         return self.diagnosed(report, error)
 
-    def renderable(self, arguments: Mapping[str, Any]) -> _compose.Compiled:
+    def renderable(self, arguments: Mapping[str, Any], state: CallState) -> _compose.Compiled:
         """The compiled spec, refused when a file it reads lies outside the roots or its canvas
         is larger than ``max_pixels``."""
-        compiled = self.compiled(arguments)
+        compiled = self.compiled(arguments, state)
+        state.go_on()
         project = compiled.project
         read = [
             item
@@ -592,10 +619,10 @@ class Server:
             "refers to, or `group` for a group's whole file.",
         }
 
-    def check(self, arguments: dict[str, Any]) -> Any:
-        compiled = self.compiled(arguments)
+    def check(self, arguments: dict[str, Any], state: CallState) -> Any:
+        compiled = self.compiled(arguments, state)
         return {
-            "summary": _summary(compiled.project),
+            "summary": _summary(compiled.project, _end_ticks(compiled.project)),
             "warnings": compiled.warnings,
             "assets": compiled.assets,
         }
@@ -613,18 +640,19 @@ class Server:
             raise ToolError("project is an object or the path of a JSON file holding one")
         report = diagnose_project(text, fix=fix, text=True)
         project = _parsed(report.get("fixed", text))
-        answer = _diagnosed(report, summary=_summary(project if isinstance(project, dict) else {}))
+        described = project if isinstance(project, dict) else {}
+        answer = _diagnosed(report, summary=_summary(described, _end_ticks(described)))
         if "fixed" in report:
             answer["fixed"] = project if project is not None else report["fixed"]
         return _Diagnosed(answer)
 
-    def render_frame(self, arguments: dict[str, Any]) -> Any:
+    def render_frame(self, arguments: dict[str, Any], state: CallState) -> Any:
         output = arguments.get("output")
         if output is not None:
             if not isinstance(output, str) or not output.lower().endswith(".png"):
                 raise ToolError("output is the path of a .png file")
             output = self.writable(output)
-        compiled = self.renderable(arguments)
+        compiled = self.renderable(arguments, state)
         at = ticks(_ticks(arguments, "seconds") or 0)
         result = self.rendered(
             lambda: self.client().still(
@@ -632,6 +660,7 @@ class Server:
                 at,
                 output,
                 overwrite=arguments.get("overwrite", False),
+                cancel=state.cancel,
             )
         )
         still = result["stills"][0]
@@ -646,30 +675,32 @@ class Server:
             },
         )
 
-    def render_video(self, arguments: dict[str, Any]) -> Any:
+    def render_video(self, arguments: dict[str, Any], state: CallState) -> Any:
         if not isinstance(arguments["output"], str):
             raise ToolError("output is the path of a video file")
         output = self.writable(arguments["output"])
-        compiled = self.renderable(arguments)
-        options: dict[str, Any] = {"overwrite": arguments.get("overwrite", False)}
-        for name, option in (("start", "start_ticks"), ("end", "end_ticks")):
-            value = _ticks(arguments, name)
-            if value is not None:
-                options[option] = value
-        start = options.get("start_ticks", 0)
-        end = options.get("end_ticks")
+        compiled = self.renderable(arguments, state)
+        options: dict[str, Any] = {
+            "overwrite": arguments.get("overwrite", False),
+            "cancel": state.cancel,
+            "on_progress": state.on_progress,
+        }
+        whole_end = _end_ticks(compiled.project)
+        start = _ticks(arguments, "start") or 0
+        end = _ticks(arguments, "end")
         if end is None:
-            end = _native.project_end_ticks(json.dumps(compiled.project)) or 0
-        if (end - start) / TICKS_PER_SECOND > self.max_seconds:
+            end = whole_end
+        options["start_ticks"], options["end_ticks"] = start, end
+        seconds = ((end or 0) - start) / TICKS_PER_SECOND
+        if seconds > self.max_seconds:
             raise ToolError(
-                f"the range is {(end - start) / TICKS_PER_SECOND:g} s, more than --max-seconds "
-                f"{self.max_seconds:g}",
+                f"the range is {seconds:g} s, more than --max-seconds {self.max_seconds:g}",
                 {"limit": "max-seconds"},
             )
         result = self.rendered(lambda: self.client().export(compiled, output, **options))
         return {
             "output": result.get("output"),
-            "summary": _summary(compiled.project),
+            "summary": _summary(compiled.project, whole_end),
             "warnings": compiled.warnings,
             "renderer": result.get("renderer"),
         }
@@ -771,6 +802,7 @@ class Server:
                 "diagnostics, text first.",
                 _object(_SOURCE),
                 self.check,
+                takes_state=True,
             ),
             Tool(
                 "describe_project",
@@ -818,6 +850,7 @@ class Server:
                 ),
                 self.render_frame,
                 read_only=False,
+                takes_state=True,
             ),
             Tool(
                 "render_video",
@@ -840,6 +873,7 @@ class Server:
                 ),
                 self.render_video,
                 read_only=False,
+                takes_state=True,
             ),
         ]
 
@@ -932,10 +966,13 @@ def _check_arguments(tool: Tool, arguments: dict[str, Any]) -> None:
             raise ToolError(f"{name} is {' or '.join(_JSON_TYPES[kind][0] for kind in kinds)}")
 
 
-def _call(tool: Tool, arguments: dict[str, Any], structured: bool) -> dict[str, Any]:
+def _call(
+    tool: Tool, arguments: dict[str, Any], structured: bool, state: CallState
+) -> dict[str, Any]:
     try:
         _check_arguments(tool, arguments)
-        return _content(tool.run(arguments), structured)
+        result = tool.run(arguments, state) if tool.takes_state else tool.run(arguments)
+        return _content(result, structured)
     except ToolError as error:
         return _failure(str(error), error.details, structured)
     except Alpha2ComposeError as error:
@@ -948,26 +985,149 @@ def _call(tool: Tool, arguments: dict[str, Any], structured: bool) -> dict[str, 
         return _failure(f"missing argument {error}", {}, structured)
     except (ValueError, TypeError, OSError) as error:
         return _failure(str(error), {}, structured)
-    except (KeyboardInterrupt, SystemExit, GeneratorExit):
-        raise
     except BaseException as error:  # noqa: BLE001 - every tool call gets an answer
         return _failure(f"{type(error).__name__}: {error}", {"code": "INTERNAL"}, structured)
 
 
+class _Outbox:
+    """Writes one message per line for both threads, until a write fails."""
+
+    def __init__(self, writer: IO[bytes]) -> None:
+        self._writer = writer
+        self._lock = threading.Lock()
+        self.error: OSError | ValueError | None = None
+        self.on_failure: Callable[[], None] = lambda: None
+
+    def send(self, message: dict[str, Any]) -> None:
+        line = _encoded(message)
+        with self._lock:
+            if self.error is not None:
+                return
+            try:
+                self._writer.write(line)
+                self._writer.flush()
+                return
+            except (OSError, ValueError) as error:
+                self.error = error
+        self.on_failure()
+
+
+@dataclass(frozen=True, eq=False)
+class _ToolCall:
+    id: int | str
+    tool: Tool
+    arguments: dict[str, Any]
+    structured: bool
+    state: CallState
+
+
+class _Calls:
+    """The accepted tool calls, run by one thread in the order they came."""
+
+    def __init__(self, outbox: _Outbox) -> None:
+        self._outbox = outbox
+        outbox.on_failure = self.cancel_all
+        self._queue: queue.SimpleQueue[_ToolCall | None] = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._unanswered: dict[int | str, _ToolCall] = {}
+        self._worker = threading.Thread(target=self._work, daemon=True)
+        self._worker.start()
+
+    def accept(self, call: _ToolCall) -> bool:
+        """Whether ``call`` was queued: not while another call of its id waits for its answer."""
+        with self._lock:
+            if call.id in self._unanswered:
+                return False
+            self._unanswered[call.id] = call
+        self._queue.put(call)
+        return True
+
+    def cancel(self, request_id: object) -> None:
+        if not _is_request_id(request_id):
+            return
+        with self._lock:
+            call = self._unanswered.pop(request_id, None)
+        if call is not None:
+            call.state.cancel.set()
+
+    def cancel_all(self) -> None:
+        with self._lock:
+            calls = list(self._unanswered.values())
+            self._unanswered.clear()
+        for call in calls:
+            call.state.cancel.set()
+
+    def finish(self) -> None:
+        """Returns once every call accepted so far has ended."""
+        self._queue.put(None)
+        while self._worker.is_alive():
+            self._worker.join(_INTERRUPTIBLE_WAIT_SECONDS)
+
+    def _work(self) -> None:
+        while (call := self._queue.get()) is not None:
+            if call.state.cancel.is_set():
+                continue
+            answer = _call(call.tool, call.arguments, call.structured, call.state)
+            with self._lock:
+                answered = self._unanswered.get(call.id) is call
+                if answered:
+                    del self._unanswered[call.id]
+            if answered:
+                self._outbox.send(_result(call.id, answer))
+
+
+# CPython on Windows: Ctrl-C interrupts only a wait with a timeout.
+_INTERRUPTIBLE_WAIT_SECONDS = 0.1
+
+_PROGRESS_INTERVAL_SECONDS = 0.1
+
+
+def _is_request_id(value: object) -> TypeGuard[int | str]:
+    return isinstance(value, (int, str)) and not isinstance(value, bool)
+
+
+def _progress_sender(
+    outbox: _Outbox, token: object, cancel: threading.Event
+) -> Callable[[ExportProgress], None] | None:
+    """Sends ``notifications/progress`` for ``token``; MCP requires the value to rise."""
+    if not isinstance(token, (str, int, float)) or isinstance(token, bool):
+        return None
+    sent, sent_at = -1, -math.inf
+
+    def send(progress: ExportProgress) -> None:
+        nonlocal sent, sent_at
+        now = time.monotonic()
+        done, total = progress.completed, progress.total
+        if progress.phase != "frames" or done <= sent or cancel.is_set():
+            return
+        if done < total and now - sent_at < _PROGRESS_INTERVAL_SECONDS:
+            return
+        sent, sent_at = done, now
+        params = {"progressToken": token, "progress": done, "total": total}
+        outbox.send({"jsonrpc": "2.0", "method": "notifications/progress", "params": params})
+
+    return send
+
+
 class _Protocol:
-    def __init__(self, server: Server) -> None:
+    def __init__(self, server: Server, outbox: _Outbox, calls: _Calls) -> None:
         self.server = server
+        self.outbox = outbox
+        self.calls = calls
         self.tools = {tool.name: tool for tool in server.tools()}
         self.version = PROTOCOL_VERSIONS[0]
 
     def answer(self, message: Any) -> dict[str, Any] | None:
+        """The answer to ``message``; ``None`` for a notification or an accepted tool call."""
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return _error(None, -32600, "a message is a JSON-RPC 2.0 object")
         method = message.get("method")
+        params = message.get("params") or {}
         if "id" not in message:
+            if method == "notifications/cancelled" and isinstance(params, dict):
+                self.calls.cancel(params.get("requestId"))
             return None
         request_id = message["id"]
-        params = message.get("params") or {}
         if not isinstance(method, str) or not isinstance(params, dict):
             return _error(request_id, -32600, "a request has a method and object params")
         if method == "initialize":
@@ -996,8 +1156,15 @@ class _Protocol:
             arguments = params.get("arguments") or {}
             if not isinstance(arguments, dict):
                 return _error(request_id, -32602, "arguments is an object")
+            if not _is_request_id(request_id):
+                return _error(request_id, -32600, "the id of a tool call is a string or an integer")
+            cancel = threading.Event()
+            token = _get(params.get("_meta"), "progressToken", object)
+            state = CallState(cancel, _progress_sender(self.outbox, token, cancel))
             structured = self.version >= _STRUCTURED_SINCE
-            return _result(request_id, _call(tool, arguments, structured))
+            if self.calls.accept(_ToolCall(request_id, tool, arguments, structured, state)):
+                return None
+            return _error(request_id, -32600, "a call with this id has not been answered yet")
         return _error(request_id, -32601, f"unknown method {method!r}")
 
 
@@ -1022,15 +1189,24 @@ def serve(server: Server, reader: IO[bytes] | None = None, writer: IO[bytes] | N
     """Answers MCP messages, one JSON object per line, until the input ends."""
     reader = reader or sys.stdin.buffer
     writer = writer or sys.stdout.buffer
-    protocol = _Protocol(server)
+    outbox = _Outbox(writer)
+    calls = _Calls(outbox)
+    protocol = _Protocol(server, outbox, calls)
     try:
-        for line in reader:
-            if not line.strip():
-                continue
-            reply = _reply(protocol, line)
-            if reply is not None:
-                writer.write(_encoded(reply))
-                writer.flush()
+        try:
+            for line in reader:
+                reply = _reply(protocol, line) if line.strip() else None
+                if reply is not None:
+                    outbox.send(reply)
+                if outbox.error is not None:
+                    raise outbox.error
+            calls.finish()
+            if outbox.error is not None:
+                raise outbox.error
+        except BaseException:
+            calls.cancel_all()
+            calls.finish()
+            raise
     finally:
         server.close()
 

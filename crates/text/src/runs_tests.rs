@@ -713,7 +713,7 @@ fn a_run_background_covers_its_em_box_per_line() {
 }
 
 #[test]
-fn eight_strokes_stack_within_the_extent() {
+fn eight_strokes_stack_and_a_ninth_is_refused() {
     let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf"]);
     let band = |width: f32, shade: u8| TextStroke {
         color: [shade, shade, shade, 255],
@@ -745,20 +745,15 @@ fn eight_strokes_stack_within_the_extent() {
         "the outermost band reaches 64 pixels and a rim"
     );
     assert!(drawn.descriptor.layout_x >= 64.0);
-    for strokes in [
-        (0..9).map(|_| band(1.0, 0)).collect::<Vec<_>>(),
-        (0..8).map(|_| band(8.125, 0)).collect(),
-    ] {
-        let refused = TextRasterRequest {
-            strokes,
-            content_version: 2,
-            ..eight.clone()
-        };
-        assert_eq!(
-            rasterizer.rasterize(&refused),
-            Err(TextRasterError::InvalidRequest)
-        );
-    }
+    let nine = TextRasterRequest {
+        strokes: vec![band(1.0, 0); 9],
+        content_version: 2,
+        ..eight.clone()
+    };
+    assert_eq!(
+        rasterizer.rasterize(&nine),
+        Err(TextRasterError::InvalidRequest)
+    );
     let span = TextRasterRequest {
         spans: vec![TextSpan {
             strokes: eight.strokes.clone(),
@@ -1376,4 +1371,132 @@ fn an_underline_across_tracked_clusters_draws_inside_the_frame_and_into_the_marg
             );
         }
     }
+}
+
+fn face_of(typographic_family: &str, family: &str, weight: u16, width_class: u16) -> TextFont {
+    renamed(
+        "Alpha2FixtureStyles.ttf",
+        typographic_family,
+        family,
+        weight,
+        width_class,
+    )
+}
+
+fn renamed(
+    path: &str,
+    typographic_family: &str,
+    family: &str,
+    weight: u16,
+    width_class: u16,
+) -> TextFont {
+    let source = font(path);
+    let mut bytes = source.bytes.to_vec();
+    let record = |tag: &[u8]| {
+        (12..)
+            .step_by(16)
+            .take(usize::from(u16::from_be_bytes([bytes[4], bytes[5]])))
+            .find(|&at| &bytes[at..at + 4] == tag)
+            .expect("a table")
+    };
+    let (name, os2) = (record(b"name"), record(b"OS/2"));
+    let os2 = u32::from_be_bytes(bytes[os2 + 8..os2 + 12].try_into().expect("four bytes")) as usize;
+    bytes[os2 + 4..os2 + 6].copy_from_slice(&weight.to_be_bytes());
+    bytes[os2 + 6..os2 + 8].copy_from_slice(&width_class.to_be_bytes());
+    let mut table = Vec::new();
+    let mut text = Vec::new();
+    for value in [0, 2, 6 + 2 * 12] {
+        table.extend(u16::to_be_bytes(value));
+    }
+    for (id, value) in [(1_u16, family), (16, typographic_family)] {
+        let value: Vec<u8> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for field in [3, 1, 0x409, id, value.len() as u16, text.len() as u16] {
+            table.extend(field.to_be_bytes());
+        }
+        text.extend(value);
+    }
+    table.extend(text);
+    let at = bytes.len() as u32;
+    bytes[name + 8..name + 12].copy_from_slice(&at.to_be_bytes());
+    bytes[name + 12..name + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    bytes.extend(table);
+    TextFont {
+        family: family.into(),
+        bytes: bytes.into(),
+        ..source
+    }
+}
+
+#[test]
+fn a_condensed_face_is_drawn_for_its_own_name_and_the_normal_one_for_the_family() {
+    const CONDENSED: &str = "Alpha2 Fixture Styles Condensed";
+    let mut wrong = Vec::new();
+    for condensed_family in [STYLES, CONDENSED] {
+        for condensed_first in [false, true] {
+            let mut faces = vec![
+                face_of(STYLES, STYLES, 400, 5),
+                face_of(condensed_family, CONDENSED, 400, 3),
+            ];
+            if condensed_first {
+                faces.reverse();
+            }
+            let rasterizer = TextRasterizer::new(faces).expect("fonts");
+            for (asked, condensed) in [(STYLES, false), (CONDENSED, true)] {
+                let drawn = rasterizer.font_order(Some(asked), FontStyle::Normal, 400)[0];
+                let is_condensed = (drawn == 0) == condensed_first;
+                if is_condensed != condensed {
+                    wrong.push((condensed_family, condensed_first, asked));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_face_asked_for_by_its_own_family_name_is_drawn_beside_the_regular_one() {
+    const BLACK: &str = "Alpha2 Fixture Styles Black";
+    let black = || face_of(STYLES, BLACK, 900, 5);
+    let regular = || face_of(STYLES, STYLES, 400, 5);
+    for (what, faces, wanted) in [
+        ("alone", vec![black()], 0),
+        ("before the regular face", vec![black(), regular()], 0),
+        ("after the regular face", vec![regular(), black()], 1),
+    ] {
+        let rasterizer = TextRasterizer::new(faces).expect("fonts");
+        let order = rasterizer.font_order(Some(BLACK), FontStyle::Normal, 400);
+        assert_eq!(order[0], wanted, "{what}: {order:?}");
+    }
+}
+
+#[test]
+fn a_family_without_a_normal_width_draws_its_nearest_one_in_any_order() {
+    let faces = [(400, 1), (400, 3), (400, 7), (700, 3)];
+    let nearest_first = [1, 3, 2, 0];
+    for reversed in [false, true] {
+        let mut fonts = faces.map(|(weight, width)| face_of(STYLES, STYLES, weight, width));
+        if reversed {
+            fonts.reverse();
+        }
+        let rasterizer = TextRasterizer::new(fonts.into()).expect("fonts");
+        let wanted = nearest_first.map(|index| if reversed { 3 - index } else { index });
+        for family in [None, Some(STYLES)] {
+            assert_eq!(
+                rasterizer.font_order(family, FontStyle::Normal, 400),
+                wanted,
+                "{family:?}, reversed {reversed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn width_narrows_before_style_and_weight() {
+    let condensed_italic = renamed("Alpha2FixtureStylesItalic.ttf", STYLES, STYLES, 700, 3);
+    let rasterizer = TextRasterizer::new(vec![condensed_italic, face_of(STYLES, STYLES, 400, 5)])
+        .expect("fonts");
+    assert_eq!(
+        rasterizer.font_order(Some(STYLES), FontStyle::Italic, 700),
+        [1, 0]
+    );
 }

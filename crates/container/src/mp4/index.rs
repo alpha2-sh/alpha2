@@ -24,6 +24,7 @@ pub(crate) struct Entry {
     /// The `stts` delta and composition offset, when the tables cover the sample.
     pub tts: Option<(u32, i32)>,
     pub flags: u8,
+    pub description: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -40,6 +41,8 @@ pub(crate) struct Index {
     pub skip_samples: i64,
     /// Audio priming (`FFmpeg`'s `start_pad`).
     pub start_pad: i64,
+    /// Where the last edit ends in presentation time, when an edit list was applied.
+    pub edit_end: Option<i64>,
     pub time_offset: i64,
     /// The decode time after the last sample, where an untimed fragment continues.
     pub track_end: i64,
@@ -319,6 +322,7 @@ fn sample_entries(
     let mut entries = Vec::with_capacity(sample_count.min(1 << 16));
     let (mut stsc_index, mut sync_at, mut partial_at) = (0_usize, 0_usize, 0_usize);
     let (mut rap_index, mut rap_sample) = (0_usize, 0_u32);
+    let mut description = 0;
     let mut current_sample = 0_usize;
     let mut tts_index = 0_usize;
     for (chunk, &offset) in tables.chunks.iter().enumerate() {
@@ -331,6 +335,7 @@ fn sample_entries(
             stsc_index += 1;
         }
         let per_chunk = stsc[stsc_index].count;
+        description = named_entry(stsc[stsc_index].id, trak.entries.len()).unwrap_or(description);
         if next_offset > current_offset
             && sample_size > 0
             && sample_size < stsz_size
@@ -402,6 +407,7 @@ fn sample_entries(
                     size,
                     tts: tts.get(current_sample).copied(),
                     flags: if keyframe { KEY } else { 0 },
+                    description,
                 });
             }
             current_offset += i64::from(size);
@@ -415,6 +421,12 @@ fn sample_entries(
     }
     index.entries = entries;
     Ok(true)
+}
+
+pub(crate) fn named_entry(number: u32, entries: usize) -> Option<u32> {
+    number
+        .checked_sub(1)
+        .filter(|index| (*index as usize) < entries)
 }
 
 /// The index of PCM audio whose `stts` counts single samples: each chunk is cut into packets of
@@ -469,6 +481,7 @@ fn chunked_entries(
     }
     let tts = time_to_sample(&[], &tables.ctts, total, false);
     let mut entries = Vec::with_capacity(total.min(1 << 16));
+    let mut description = 0;
     let mut stsc_index = 0;
     for (chunk, &offset) in tables.chunks.iter().enumerate() {
         let mut current_offset = offset;
@@ -476,6 +489,7 @@ fn chunked_entries(
             stsc_index += 1;
         }
         let mut chunk_samples = stsc[stsc_index].count;
+        description = named_entry(stsc[stsc_index].id, trak.entries.len()).unwrap_or(description);
         while chunk_samples > 0 {
             if per_frame > 1 && audio.bytes_per_frame == 0 {
                 index.entries = entries;
@@ -504,6 +518,7 @@ fn chunked_entries(
                 size,
                 tts: tts.get(position).copied(),
                 flags: KEY,
+                description,
             });
             current_offset = current_offset.saturating_add(u64::from(size));
             *current_dts = current_dts.saturating_add(i64::from(samples));
@@ -611,6 +626,7 @@ fn fix_index(
     let most = old.len().saturating_mul(8).min(budget);
     let mut entry_end = -dts_shift;
     let start_dts = entry_end;
+    let mut presented_end = None;
     let mut min_corrected_pts: i64 = -1;
     let mut empty_edits: i64 = 0;
     let mut found_non_empty = false;
@@ -707,6 +723,12 @@ fn fix_index(
                     let packet_skip = media_time.saturating_sub(cts);
                     skip_samples = skip_samples.saturating_add(packet_skip);
                     counter = counter.saturating_sub(packet_skip);
+                    presented_end = Some(
+                        counter
+                            .saturating_add(composition)
+                            .saturating_add(dts_shift)
+                            .saturating_add(edit_end.saturating_sub(cts)),
+                    );
                     if !started {
                         started = true;
                         rewrite_discarded(&mut entries, counter, &discarded_begin);
@@ -725,6 +747,7 @@ fn fix_index(
                 let corrected = counter
                     .saturating_add(composition)
                     .saturating_add(dts_shift);
+                presented_end = Some(corrected.saturating_add(edit_end.saturating_sub(cts)));
                 min_corrected_pts = if min_corrected_pts < 0 {
                     corrected
                 } else {
@@ -759,10 +782,12 @@ fn fix_index(
     }
     min_corrected_pts = min_corrected_pts.saturating_sub(empty_edits);
     if layout.kind == TrackKind::Video && min_corrected_pts > 0 {
+        presented_end = presented_end.map(|end| end.saturating_sub(min_corrected_pts));
         for entry in &mut entries {
             entry.dts = entry.dts.saturating_sub(min_corrected_pts);
         }
     }
+    index.edit_end = presented_end;
     index.duration = index.duration.min(entry_end.saturating_sub(start_dts));
     index.skip_samples = skip_samples;
     index.start_pad = skip_samples;

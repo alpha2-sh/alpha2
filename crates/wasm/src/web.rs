@@ -65,7 +65,7 @@ pub(crate) fn working_set_refusal(refusal: WorkingSetOverBudget, source_id: &str
             refusal.needed(),
             refusal.held,
             refusal.requested,
-            refusal.budget,
+            refusal.limit,
         ),
     );
     let failure = web_sys::js_sys::Object::new();
@@ -2644,7 +2644,7 @@ impl WebEffectRegistry {
             .map_err(|error| typed_error(&alpha2_engine::TextError::Raster(error)))?;
         for face in faces {
             self.texts
-                .add_font(face.family, face.bytes, face.face_index)
+                .add_checked_font(face)
                 .map_err(|error| typed_error(&error))?;
         }
         Ok(())

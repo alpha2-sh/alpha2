@@ -172,7 +172,7 @@ export interface ComposeSpec {
    */
   readonly compose_version?: 1;
   /**
-   * The video's length in seconds. Default: the body's.
+   * The video's length in seconds. Default: to the end of the body.
    */
   readonly duration?: number | null;
   /**
@@ -257,7 +257,9 @@ export type BoxChild = PlacedChild | Node;
  * Text, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes
  * and colors take their place from their item fields and have no `inset` or `motion_blur`. Any
  * other child (a video, a group, a sequence) gets a place in the layout and is drawn there,
- * clipped to its rounded corners; such a place keeps still.
+ * clipped to its rounded corners and to the boxes around it that hide their overflow; such a
+ * place keeps still, and a box around one takes no `opacity`, transform, `blend_mode` or
+ * `clip_path`.
  */
 export interface BoxNode {
   /**
@@ -337,7 +339,8 @@ export interface CaptionsNode {
    */
   readonly font_size?: Size | null;
   /**
-   * The color `karaoke` and `pop` give the word being said. Default: the theme's accent.
+   * The color `karaoke` and `pop` give the word being said; only with one of these styles.
+   * Default: the theme's accent.
    */
   readonly highlight?: SolidColor | null;
   /**
@@ -345,8 +348,8 @@ export interface CaptionsNode {
    */
   readonly id?: string | null;
   /**
-   * The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42
-   * on a wide one.
+   * The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on
+   * a tall canvas, 42 on a wide one.
    */
   readonly max_chars?: number | null;
   /**
@@ -1915,15 +1918,15 @@ export type Geometry =
 export interface Gradient {
   /**
    * A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's
-   * start. Default 180 for linear (downward), 0 for conic.
+   * start. Default 180 for linear (downward), 0 for conic. A radial one takes none.
    */
   readonly angle?: number | null;
   /**
-   * A radial or conic gradient's center. Default `[0.5, 0.5]`.
+   * A radial or conic gradient's center. Default `[0.5, 0.5]`. A linear one takes none.
    */
   readonly center?: readonly [number, number] | null;
   /**
-   * A radial gradient's radius. Default 0.5.
+   * A radial gradient's radius. Default 0.5. Only a radial one takes it.
    */
   readonly radius?: number | null;
   /**
@@ -2382,7 +2385,7 @@ export type Node =
       /**
        * Seconds between the children's entrances. With it, the node's `enter` and `exit` move
        * each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-       * `i * stagger` after the child does.
+       * `i * stagger` after the child does. Only where one of them has a motion.
        */
       readonly stagger?: number | null;
       /**
@@ -2439,7 +2442,7 @@ export type Node =
       /**
        * Seconds between the children's entrances. With it, the node's `enter` and `exit` move
        * each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-       * `i * stagger` after the child does.
+       * `i * stagger` after the child does. Only where one of them has a motion.
        */
       readonly stagger?: number | null;
       /**
@@ -2503,10 +2506,6 @@ export type Node =
        */
       readonly kind?: FileKind | null;
       /**
-       * A label a comparison grid shows on the cell.
-       */
-      readonly label?: string | null;
-      /**
        * Plays a video again from its start while the node lasts. Its `speed` must be 1.
        */
       readonly loop?: boolean;
@@ -2559,7 +2558,8 @@ export type Node =
        */
       readonly speed_points?: readonly SpeedPoint[];
       /**
-       * Where in the file a video ends, in seconds. Default: its end.
+       * Where in the file a video ends, in seconds; past the end of the file it ends there.
+       * Default: its end.
        */
       readonly trim_end?: number | null;
       /**
@@ -2787,7 +2787,8 @@ export type Node =
        */
       readonly font_size?: Size | null;
       /**
-       * The color `karaoke` and `pop` give the word being said. Default: the theme's accent.
+       * The color `karaoke` and `pop` give the word being said; only with one of these styles.
+       * Default: the theme's accent.
        */
       readonly highlight?: SolidColor | null;
       /**
@@ -2795,8 +2796,8 @@ export type Node =
        */
       readonly id?: string | null;
       /**
-       * The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42
-       * on a wide one.
+       * The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on
+       * a tall canvas, 42 on a wide one.
        */
       readonly max_chars?: number | null;
       /**
@@ -2884,11 +2885,12 @@ export type Node =
        */
       readonly at?: number | null;
       /**
-       * How far ducking lowers it, in dB (negative). Default -12.
+       * How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.
        */
       readonly duck_depth_db?: number | null;
       /**
-       * The `id` of a node (or `body`) whose sound this ducks under.
+       * The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a
+       * group included.
        */
       readonly duck_under?: string | null;
       /**
@@ -2916,7 +2918,8 @@ export type Node =
        */
       readonly path: string;
       /**
-       * Where in the file it ends, in seconds. Default: its end.
+       * Where in the file it ends, in seconds; past the end of the file it ends there. Default:
+       * its end.
        */
       readonly trim_end?: number | null;
       /**
@@ -2982,8 +2985,8 @@ export type Node =
        */
       readonly ken_burns?: number | null;
       /**
-       * How long each slide shows, transitions included, in seconds. Default: `fit_to`'s length
-       * shared out, else the theme's still length.
+       * How long each slide shows, transitions included, in seconds; not with `fit_to`. Default:
+       * `fit_to`'s length shared out, else the theme's still length.
        */
       readonly seconds?: number | null;
       /**
@@ -2997,7 +3000,8 @@ export type Node =
     }
   | {
       /**
-       * When it starts in its parent; its length is the video's.
+       * When it starts in its parent; it ends with the video. A still or a looped video without a
+       * `duration` lasts as long as the captions.
        */
       readonly at?: number | null;
       /**
@@ -3027,11 +3031,12 @@ export type Node =
        */
       readonly at?: number | null;
       /**
-       * How far ducking lowers it, in dB (negative). Default -12.
+       * How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.
        */
       readonly duck_depth_db?: number | null;
       /**
-       * The `id` of a node (or `body`) whose sound it ducks under.
+       * The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a
+       * group included.
        */
       readonly duck_under?: string | null;
       /**
@@ -3299,7 +3304,7 @@ export type Node =
        */
       readonly content: Node;
       /**
-       * Length in seconds. Default: the content's.
+       * Length in seconds. Default: to the end of the content.
        */
       readonly duration?: number | null;
       /**
@@ -3333,7 +3338,7 @@ export type Node =
        */
       readonly content: Node;
       /**
-       * Length in seconds. Default: the content's.
+       * Length in seconds. Default: to the end of the content.
        */
       readonly duration?: number | null;
       /**
@@ -4208,6 +4213,11 @@ export interface PlacedChild {
   /**
    * Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
    * `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
+   *
+   * A child the layout does not draw itself (a video, a group, a sequence) takes `width`,
+   * `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,
+   * `flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`,
+   * `grid_row` and `border_radius`; any other field is refused.
    */
   readonly box: Readonly<Record<string, unknown>>;
   /**
@@ -4292,7 +4302,8 @@ export interface Reveal {
    */
   readonly distance?: number | null;
   /**
-   * Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.
+   * Seconds each unit takes. 0 shows the text at once. Default: a spring's settling time, else
+   * the theme's fade length.
    */
   readonly duration?: number | null;
   /**

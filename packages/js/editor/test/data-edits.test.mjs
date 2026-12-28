@@ -9,6 +9,7 @@ import {
   createDocument,
   createEditor,
   dataValue,
+  programEnd,
 } from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
@@ -472,7 +473,7 @@ test("a ripple that opens time keeps every moment outside the opening", () => {
   assert.deepEqual(data.get("face"), dataSets()[5]);
 });
 
-test("paste points a clip's bindings through itself at its new id", () => {
+test("paste points bindings through a copied clip at the pasted clip", () => {
   const session = createEditor({ document: createDocument(project()) });
   assert.ok(
     session.dispatch({
@@ -498,7 +499,17 @@ test("paste points a clip's bindings through itself at its new id", () => {
   assert.deepEqual(clips.get("copy1").clip.visual.position.via, {
     clip: "copy1",
   });
-  assert.deepEqual(clips.get("copy2").clip.visual.position.via, { clip: "c" });
+  assert.deepEqual(clips.get("copy2").clip.visual.position.via, {
+    clip: "copy1",
+  });
+
+  session.copy(["z"]);
+  const alone = session.paste(at(400), () => "copy3");
+  assert.ok(alone.ok, alone.error?.message);
+  assert.deepEqual(
+    session.query().clips.get("copy3").clip.visual.position.via,
+    { clip: "c" },
+  );
 });
 
 test("hiding the track of a clip a binding reads through keeps the binding valid", () => {
@@ -752,3 +763,269 @@ for (const [what, values] of [
       }
       assert.deepEqual(wrong, []);
     });
+
+function transcribed() {
+  const base = project();
+  base.data.push({
+    id: "speech",
+    kind: "words",
+    anchor: { type: "source", source_id: "s" },
+    words: [
+      { start: at(5), end: at(10), text: "first" },
+      { start: at(100), end: at(110), text: "second" },
+    ],
+  });
+  base.timeline.tracks.push({
+    id: "spoken",
+    name: "Spoken",
+    kind: "caption",
+    captions: { from_words: { data: "speech", track: "v1", max_chars: 32 } },
+  });
+  return base;
+}
+
+const enabled = (session, id, value) =>
+  session.dispatch({
+    type: "track.metadata",
+    id,
+    patch: { enabled: value },
+  });
+
+test("a caption track and the track it takes its words from can both be hidden", () => {
+  const session = createEditor({ document: createDocument(transcribed()) });
+  assert.deepEqual(compileEditorDocument(session.document).diagnostics, []);
+  assert.equal(enabled(session, "spoken", false).ok, true);
+  assert.equal(enabled(session, "v2", false).ok, true);
+  const both = enabled(session, "v1", false);
+  assert.equal(both.ok, true, both.error?.message);
+});
+
+test("hiding the track a caption track takes its words from is accepted", () => {
+  const session = createEditor({ document: createDocument(transcribed()) });
+  const hidden = enabled(session, "v1", false);
+  assert.equal(
+    hidden.ok,
+    true,
+    `${hidden.error?.code}: ${hidden.error?.message}`,
+  );
+  assert.deepEqual(compileEditorDocument(session.document).diagnostics, []);
+});
+
+test("captions keep every word when the hidden track keeps one clip as a matte", () => {
+  const session = createEditor({ document: createDocument(transcribed()) });
+  assert.ok(
+    session.dispatch({
+      type: "clip.update",
+      id: "z",
+      patch: { matte: { source: "c", mode: "alpha" } },
+    }).ok,
+  );
+  const hidden = enabled(session, "v1", false);
+  assert.equal(hidden.ok, true, hidden.error?.message);
+  const track = compileEditorDocument(
+    session.document,
+  ).project.timeline.tracks.find((t) => t.id === "v1");
+  assert.deepEqual(
+    track.clips.map((c) => c.id),
+    ["a", "b", "c"],
+    "the words of clip a are spoken on the timeline too",
+  );
+});
+
+function dissolved(readers) {
+  const base = project();
+  const [v1, v2] = base.timeline.tracks;
+  v1.clips[0] = clip("a", 0, 66);
+  v1.transitions = [
+    {
+      from_clip: "a",
+      to_clip: "b",
+      timeline_range: { start: at(60), end: at(66) },
+      easing: { type: "linear" },
+      effect: { id: "cross_dissolve", version: 1, params: {} },
+    },
+  ];
+  for (const [index, id] of readers.entries())
+    if (id) v2.clips[index].visual = { position: through(id) };
+  return base;
+}
+
+for (const [name, readers] of [
+  ["one of two joined clips is read through", ["a", null]],
+  ["clips no transition joins are read through", ["a", "c"]],
+  ["both clips a transition joins are read through", ["a", "b"]],
+])
+  test(`${name}, and their track can be hidden`, () => {
+    const session = createEditor({
+      document: createDocument(dissolved(readers)),
+    });
+    assert.deepEqual(compileEditorDocument(session.document).diagnostics, []);
+    hide(session, "v1");
+    const { project, diagnostics } = compileEditorDocument(session.document);
+    assert.deepEqual(diagnostics, []);
+    const joined = readers[0] === "a" && readers[1] === "b";
+    assert.deepEqual(
+      project.timeline.tracks
+        .find((track) => track.id === "v1")
+        .transitions?.map((t) => t.effect),
+      joined ? [{ id: "alpha2.transition.fade", version: 1 }] : undefined,
+    );
+  });
+
+test("a hidden track adds no length to the program, though a clip of it is read through", () => {
+  const session = createEditor({ document: createDocument(project()) });
+  assert.equal(
+    programEnd(session.document),
+    at(150),
+    "clip c ends the program",
+  );
+  hide(session, "v1");
+  assert.equal(programEnd(session.document), at(120));
+  assert.ok(session.undo());
+  assert.ok(
+    session.dispatch({
+      type: "clip.update",
+      id: "z",
+      patch: { visual: { position: through("c") } },
+    }).ok,
+  );
+  hide(session, "v1");
+  assert.equal(projectedClip(session, "c").visual.opacity.value, 0);
+  assert.equal(programEnd(session.document), at(120), "nothing shows after z");
+});
+
+test("a clip kept as a matte adds no length to the program", () => {
+  const session = createEditor({ document: createDocument(project()) });
+  assert.ok(
+    session.dispatch({
+      type: "clip.update",
+      id: "z",
+      patch: { matte: { source: "c", mode: "alpha" } },
+    }).ok,
+  );
+  hide(session, "v1");
+  assert.equal(programEnd(session.document), at(120), "nothing shows after z");
+});
+
+test("a hidden track whose words are shown as captions lasts as long as its clips", () => {
+  const base = transcribed();
+  base.timeline.tracks = base.timeline.tracks.filter((t) =>
+    ["v1", "spoken"].includes(t.id),
+  );
+  base.timeline.tracks[0].clips = [clip("a", 0, 120)];
+  const session = createEditor({ document: createDocument(base) });
+  hide(session, "v1");
+  assert.equal(programEnd(session.document), at(120));
+  hide(session, "spoken");
+  assert.equal(programEnd(session.document), 0);
+});
+
+test("a lock does not refuse a change of a clip on another track that the locked track reads", () => {
+  const F = 8000;
+  const cut = (id, extra = {}) => ({
+    id,
+    source_id: "s",
+    timeline_range: { start: 0, end: 60 * F },
+    source_range: { start: 0, end: 60 * F },
+    ...extra,
+  });
+  const reading = (extra, fromWords) =>
+    createEditor({
+      document: createDocument({
+        schema_version: 1,
+        id: "p",
+        name: "Locks",
+        settings: {
+          width: 64,
+          height: 48,
+          frame_rate: { num: 30, den: 1 },
+          sample_rate: 48000,
+        },
+        sources: [{ id: "s", kind: "video", locator: "test://s" }],
+        data: [
+          {
+            id: "path",
+            kind: "points",
+            anchor: { type: "source", source_id: "s" },
+            interpolation: "linear",
+            channels: ["a"],
+            times: [0, 200 * F],
+            values: [0.2, 0.2, 0.8, 0.8],
+          },
+          {
+            id: "speech",
+            kind: "words",
+            anchor: { type: "source", source_id: "s" },
+            words: [{ start: 5 * F, end: 10 * F, text: "first" }],
+          },
+        ],
+        timeline: {
+          tracks: [
+            { id: "v1", name: "V1", kind: "video", clips: [cut("c")] },
+            fromWords
+              ? {
+                  id: "reader",
+                  name: "Subtitles",
+                  kind: "caption",
+                  captions: {
+                    cues: [],
+                    from_words: { data: "speech", track: "v1", max_chars: 32 },
+                  },
+                }
+              : {
+                  id: "reader",
+                  name: "V2",
+                  kind: "video",
+                  clips: [cut("z", extra)],
+                },
+          ],
+        },
+      }),
+    });
+  const read = { data: "path", channel: "a", via: { clip: "c" } };
+  for (const [name, e] of Object.entries({
+    matte: reading({ matte: { source: "c", mode: "alpha" } }),
+    binding: reading({
+      visual: { position: { mode: "data", ...read, space: "picture" } },
+    }),
+    captions: reading({}, true),
+  })) {
+    const lock = { type: "track.metadata", id: "reader" };
+    assert.equal(e.dispatch({ ...lock, patch: { locked: true } }).ok, true);
+    const own =
+      name === "captions"
+        ? {
+            type: "track.update",
+            id: "reader",
+            patch: { captions: { cues: [] } },
+          }
+        : { type: "clip.move", id: "z", at: 10 * F };
+    assert.equal(e.dispatch(own).ok, false, name);
+    const other = e.dispatch({ type: "clip.move", id: "c", at: 10 * F });
+    assert.equal(other.ok, true, `${name}: ${other.error?.message}`);
+  }
+});
+
+test("a data set whose parameters hold half a character is refused", () => {
+  const e = createEditor();
+  const put = (prompt) =>
+    e.dispatch({
+      type: "data.put",
+      dataSet: {
+        id: "said",
+        kind: "words",
+        anchor: { type: "timeline" },
+        words: [],
+        made_by: {
+          extractor: "example.words",
+          version: 1,
+          params: { prompt },
+        },
+      },
+    });
+  const refused = put("cut \ud83d");
+  assert.equal(refused.ok, false);
+  assert.match(refused.error.message, /params\.prompt must be well-formed/);
+  const whole = put("cut \ud83d\ude00");
+  assert.equal(whole.ok, true, whole.error?.message);
+});

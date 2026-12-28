@@ -71,6 +71,8 @@ variant_codes! {
         "A data binding, correction or caption words reference is unusable where it sits.";
     EmptyIdentifier: MODEL_EMPTY_IDENTIFIER = "model.empty_identifier",
         "At least one ID was empty.";
+    IdentifierTooLong: MODEL_IDENTIFIER_TOO_LONG = "model.identifier_too_long",
+        "An ID is longer than an ID may be.";
     DuplicateSourceId: MODEL_DUPLICATE_SOURCE_ID = "model.duplicate_source_id",
         "Two sources share one ID.";
     DuplicateEffectResourceId: MODEL_DUPLICATE_EFFECT_RESOURCE_ID = "model.duplicate_effect_resource_id",
@@ -256,7 +258,7 @@ variant_codes! {
     ShortTransition: LINT_SHORT_TRANSITION = "lint.short_transition",
         "A transition no project frame shows as a mix.";
     OffFrameBoundary: LINT_OFF_FRAME_BOUNDARY = "lint.off_frame_boundary",
-        "A boundary that is not where a project frame starts, so the change shows at the next frame.";
+        "A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame.";
     UnusedSource: LINT_UNUSED_SOURCE = "lint.unused_source",
         "A source no render reads.";
     HdrSource: LINT_HDR_SOURCE = "lint.hdr_source",
@@ -276,7 +278,7 @@ variant_codes! {
     MotionBlurWithoutMotion: LINT_MOTION_BLUR_WITHOUT_MOTION = "lint.motion_blur_without_motion",
         "A clip or transform node marked for motion blur that does not move.";
     SubFrameClip: LINT_SUB_FRAME_CLIP = "lint.sub_frame_clip",
-        "A clip on the timeline for less than one project frame.";
+        "A clip of a video track on the timeline for less than one project frame.";
     HighlightWithoutTimedRuns: LINT_HIGHLIGHT_WITHOUT_TIMED_RUNS = "lint.highlight_without_timed_runs",
         "A highlight over a text with no timed run, which draws nothing.";
 }

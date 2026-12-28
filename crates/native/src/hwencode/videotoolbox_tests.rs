@@ -9,7 +9,9 @@ use alpha2_native_gpu::SharedMetalContext;
 use alpha2_test_support::{ScratchDir, scratch_dir};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
 
-use super::super::{HardwareEncodeDevice, HardwareEncodeOpenError, HardwareEncodeRequest};
+use super::super::{
+    FAILING_SEND, FailingSend, HardwareEncodeDevice, HardwareEncodeOpenError, HardwareEncodeRequest,
+};
 use super::*;
 use crate::OutputTarget;
 
@@ -280,6 +282,54 @@ fn a_surface_is_encoded_only_by_its_own_session_and_only_once_packed() {
         .map(|entry| entry.expect("entry").file_name())
         .collect::<Vec<_>>();
     assert!(left.is_empty(), "left behind: {left:?}");
+}
+
+#[test]
+fn a_refused_frame_on_a_working_device_is_a_rejection() {
+    let Some((metal, device)) = device() else {
+        return;
+    };
+    let directory = scratch("refusal");
+    for (refused, call, last_sent) in [
+        (FailingSend::Frame(2), "send_frame", 2),
+        (FailingSend::Flush, "the flush", 3),
+    ] {
+        let output = directory.join("out.mp4");
+        let (mut session, mut input) = open(&device, &output, variable());
+        FAILING_SEND.set(Some(refused));
+        let mut encoded = Ok(());
+        for index in 0..4 {
+            let mut surface = input.acquire_surface().expect("a surface");
+            let frame = input.begin_frame(&surface).expect("begin");
+            pack(&metal, &input, &frame, 128);
+            input.submit(frame, &mut surface).expect("submit");
+            input.set_time(
+                &mut surface,
+                MediaTime::from_ticks(index * TICKS_PER_SECOND / 30),
+            );
+            encoded = session.encode(&surface);
+            if encoded.is_err() {
+                break;
+            }
+        }
+        let refusal = encoded
+            .and_then(|()| session.finish(&alpha2_media::CancelToken::default()))
+            .expect_err("the refused call");
+        FAILING_SEND.set(None);
+        let EncodeError::EncoderRejected {
+            encoder,
+            frame,
+            message,
+        } = refusal
+        else {
+            panic!("a working device's refusal is a rejection: {refusal:?}");
+        };
+        assert_eq!((encoder.as_str(), frame), (ENCODER, last_sent));
+        assert!(message.contains(&format!("at {call}: ")), "{message}");
+        session.abort();
+        drop(session);
+        assert!(!output.exists());
+    }
 }
 
 #[test]

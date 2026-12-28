@@ -361,7 +361,7 @@ impl NativeExportSink {
             return Err(encode_error("native encode was cancelled"));
         }
         #[cfg(test)]
-        if let Some(error) = rejected_for_tests() {
+        if let Some(error) = rejected_for_tests(false) {
             return Err(encode_failure("writing media", error));
         }
         session
@@ -412,6 +412,10 @@ impl NativeExportSink {
             if cancel.is_cancelled() {
                 session.abort();
                 return Err(encode_error("native encode was cancelled"));
+            }
+            #[cfg(test)]
+            if let Some(error) = rejected_for_tests(true) {
+                return Err(encode_failure("finalizing output", error));
             }
             // Flush and close are one step: only a closed output renames the partial file.
             return session
@@ -1277,35 +1281,47 @@ pub fn drain_encode_worker(
 
 /// Process-wide because the encode worker runs on its own thread.
 #[cfg(all(test, feature = "hwencode"))]
-static REJECT_GPU_FRAME: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+static REJECT_GPU_CALL: std::sync::Mutex<Option<(GpuCall, u64)>> = std::sync::Mutex::new(None);
 
-/// Makes the GPU-resident encoder reject frame `frame` of the next export, as some D3D12VA
+#[cfg(all(test, feature = "hwencode"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GpuCall {
+    Frame(u64),
+    Flush,
+}
+
+/// Makes the GPU-resident encoder reject `call` of the next export, as some D3D12VA
 /// drivers intermittently do, until the guard drops.
 #[cfg(all(test, feature = "hwencode"))]
-pub(crate) fn reject_gpu_frame(frame: u64) -> impl Drop {
+pub(crate) fn reject_gpu_call(call: GpuCall) -> impl Drop {
     struct Stop;
     impl Drop for Stop {
         fn drop(&mut self) {
-            *REJECT_GPU_FRAME.lock().expect("injection") = None;
+            *REJECT_GPU_CALL.lock().expect("injection") = None;
         }
     }
-    *REJECT_GPU_FRAME.lock().expect("injection") = Some((frame, 0));
+    *REJECT_GPU_CALL.lock().expect("injection") = Some((call, 0));
     Stop
 }
 
 #[cfg(all(test, feature = "hwencode"))]
-fn rejected_for_tests() -> Option<alpha2_media::EncodeError> {
-    let mut injected = REJECT_GPU_FRAME.lock().expect("injection");
-    let (frame, sent) = injected.as_mut()?;
-    let index = *sent;
-    *sent += 1;
-    if index != *frame {
+fn rejected_for_tests(flush: bool) -> Option<alpha2_media::EncodeError> {
+    let mut injected = REJECT_GPU_CALL.lock().expect("injection");
+    let (rejected, sent) = injected.as_mut()?;
+    let call = if flush {
+        GpuCall::Flush
+    } else {
+        *sent += 1;
+        GpuCall::Frame(*sent - 1)
+    };
+    if call != *rejected {
         return None;
     }
+    let frame = sent.saturating_sub(1);
     // As the session's own rejection does, this leaves the session to the export's teardown.
     Some(alpha2_media::EncodeError::EncoderRejected {
         encoder: "injected".to_owned(),
-        frame: index,
-        message: format!("injected rejected frame {index}"),
+        frame,
+        message: format!("injected rejected frame {frame}"),
     })
 }

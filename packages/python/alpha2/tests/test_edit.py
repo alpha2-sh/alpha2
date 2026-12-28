@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -32,3 +33,25 @@ def test_an_invalid_project_is_refused() -> None:
     with pytest.raises(alpha2.Alpha2EditError) as raised:
         alpha2.edit.apply({"schema_version": 1}, {"op": "bake", "targets": []})
     assert raised.value.refusal == "invalid_project"
+
+
+@pytest.mark.parametrize("name", ["cycle", "decimal", "surrogate text"])
+def test_a_project_that_cannot_be_written_as_json_is_an_edit_error(name: str) -> None:
+    project = json.loads(json.dumps(next(iter(CORPUS["projects"].values()))))
+    if name == "cycle":
+        project["settings"]["self"] = project
+    elif name == "decimal":
+        project["settings"]["width"] = Decimal(16)
+    else:
+        project["name"] = "\udcff"
+        project = json.dumps(project, ensure_ascii=False)
+    with pytest.raises(alpha2.Alpha2EditError) as raised:
+        alpha2.edit.apply(project, CORPUS["edit"][0]["request"])
+    assert (raised.value.code, raised.value.refusal) == ("INVALID_INPUT", "invalid_project")
+
+
+def test_a_request_that_cannot_be_written_as_json_is_an_edit_error() -> None:
+    project = next(iter(CORPUS["projects"].values()))
+    with pytest.raises(alpha2.Alpha2EditError) as raised:
+        alpha2.edit.apply(project, {"op": "split_at", "times": {1, 2}})
+    assert (raised.value.code, raised.value.refusal) == ("INVALID_INPUT", "invalid_request")

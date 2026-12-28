@@ -112,6 +112,70 @@ fn each_range_shape_matches_its_hand_values() {
 }
 
 #[test]
+fn a_ramp_whose_ends_meet_is_the_step_it_narrows_to() {
+    let layout = row(5);
+    let at = |shape, start, end| {
+        selection(
+            &range(shape, RangeUnits::Percent, start, end),
+            &layout,
+            &[],
+            MediaTime::ZERO,
+        )
+    };
+    for (shape, start, end, step) in [
+        (RangeShape::RampUp, 0.0, 0.001, [1.0; 5]),
+        (RangeShape::RampUp, 0.0, 0.0, [1.0; 5]),
+        (RangeShape::RampDown, 99.999, 100.0, [1.0; 5]),
+        (RangeShape::RampDown, 100.0, 100.0, [1.0; 5]),
+    ] {
+        let selected = at(shape, start, end);
+        assert!(
+            selected.iter().zip(step).all(|(a, b)| (a - b).abs() < 1e-3),
+            "{shape:?} from {start} to {end}: {selected:?}"
+        );
+    }
+}
+
+#[test]
+fn ramps_whose_ends_meet_add_up_to_one_and_the_other_shapes_select_nothing() {
+    let layout = row(5);
+    let at = |shape, point| {
+        selection(
+            &range(shape, RangeUnits::Index, point, point),
+            &layout,
+            &[],
+            MediaTime::ZERO,
+        )
+    };
+    let on_a_boundary = 2.0;
+    let on_the_centre_of_the_third = 2.5;
+    close(
+        &at(RangeShape::RampUp, on_a_boundary),
+        &[0.0, 0.0, 1.0, 1.0, 1.0],
+    );
+    close(
+        &at(RangeShape::RampDown, on_a_boundary),
+        &[1.0, 1.0, 0.0, 0.0, 0.0],
+    );
+    close(
+        &at(RangeShape::RampUp, on_the_centre_of_the_third),
+        &[0.0, 0.0, 0.0, 1.0, 1.0],
+    );
+    close(
+        &at(RangeShape::RampDown, on_the_centre_of_the_third),
+        &[1.0, 1.0, 1.0, 0.0, 0.0],
+    );
+    for shape in [
+        RangeShape::Square,
+        RangeShape::Triangle,
+        RangeShape::Round,
+        RangeShape::Smooth,
+    ] {
+        close(&at(shape, on_the_centre_of_the_third), &[0.0; 5]);
+    }
+}
+
+#[test]
 fn percent_and_index_units_agree() {
     let layout = row(8);
     for shape in [RangeShape::Square, RangeShape::RampUp, RangeShape::Smooth] {

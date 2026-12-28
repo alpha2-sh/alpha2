@@ -392,6 +392,7 @@ impl CpuRenderer {
             return cached;
         }
         cached.clears = cache.clears();
+        cache.next_graph();
         let eligibility = graph.eligibility();
         let (mut hits, mut misses, mut ineligible) = (0, 0, 0);
         cached.needed = vec![false; count];

@@ -247,6 +247,83 @@ report({
 `;
 }
 
+export function editorDefaultAudioTrack() {
+  return `${prelude}
+const T = 120000;
+const heard = {};
+for (const name of ["audio-default-second.mov", "audio-two-defaults.mov"]) {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, waveforms: false, runtimeAssets });
+  const file = new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
+  const { assetIds: [id] } = await bridge.importFiles([file]);
+  const placed = editor.dispatch({ type: "track.add", track: { id: "t", kind: "audio", name: "T", clips: [
+    { id: "c", source_id: id, timeline_range: { start: 0, end: T }, source_range: { start: 0, end: T } }] } });
+  if (placed.ok === false) throw placed.error;
+  heard[name] = {
+    recorded: editor.document.assets[id].fingerprint?.streams?.audio?.sample_rate,
+  };
+  /** @type {["source" | "timeline", object][]} */
+  const inputs = [["source", { source_id: id }], ["timeline", {}]];
+  for (const [from, input] of inputs) {
+    let changes = 0;
+    let frames = 0;
+    let last = 0;
+    /** @type {import("/packages/js/alpha2/dist/extractor.js").Extractor} */
+    const extractor = {
+      describe: () => ({
+        id: "alpha2.test.tone", version: 1,
+        input: { media: "audio", from: ["source", "timeline"], format: "f32", block_frames: 1024, channels: "mono" },
+        params_schema: { type: "object" },
+        outputs: [{ name: "frames", kind: "scalars", channels: ["n"], interpolation: "hold" }],
+      }),
+      audio(block, out) {
+        for (const value of block.samples) {
+          if (value === 0) continue;
+          if (last !== 0 && value > 0 !== last > 0) changes += 1;
+          last = value;
+        }
+        frames += block.frames;
+        out.sample("frames", block.start, [block.frames]);
+      },
+    };
+    await bridge.extract({ extractor: "alpha2.test.tone", version: 1,
+      input: { from, range: { start: 0, end: T }, ...input }, outputs: { frames: "frames" } }, { extractor });
+    heard[name][from] = Math.round((changes * 48000) / frames / 20) * 10;
+  }
+  await bridge.dispose();
+  editor.dispose();
+}
+const expected = {
+  "audio-default-second.mov": { recorded: 12000, source: 880, timeline: 880 },
+  "audio-two-defaults.mov": { recorded: 8000, source: 440, timeline: 440 },
+};
+report({ ok: JSON.stringify(heard) === JSON.stringify(expected), heard });
+`;
+}
+
+export function editorImportFacts() {
+  return `${prelude}
+const recorded = {};
+const expected = {
+  "audio-he-aac-v2.aac": { channels: 2, sample_rate: 48000, ends: 256000 },
+  "audio-mp3-lame.mp3": { channels: 1, sample_rate: 44100, ends: 63007 },
+  "video-ima4.mov": { ends: 68000 },
+  "audio-pts-ahead.mkv": { channels: 1, sample_rate: 44100 },
+};
+for (const name of Object.keys(expected)) {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, waveforms: false, runtimeAssets });
+  const file = new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
+  const { assetIds: [id] } = await bridge.importFiles([file], { thumbnail: false });
+  const { streams, duration_ticks } = editor.document.assets[id].fingerprint;
+  recorded[name] = { ...streams.audio, ends: duration_ticks };
+  await bridge.dispose();
+  editor.dispose();
+}
+report({ ok: JSON.stringify(recorded) === JSON.stringify(expected), recorded });
+`;
+}
+
 // bridge.applyEdit called before the engine has loaded waits for it, then commits one step.
 export function editorApplyEdit() {
   return `${prelude}
@@ -822,6 +899,86 @@ report({
 `;
 }
 
+export function editorDragTitleLookups() {
+  return `${prelude}${workerPreview}
+const STEPS = 20;
+const { TEXT_DEFAULTS } = await import("/packages/js/editor/dist/index.js");
+const FRAME = 4000;
+const SECOND = 120000;
+const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+const clipBytes = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).arrayBuffer();
+const fontBytes = await (await fetch("/tests/fonts/Alpha2Fixture.ttf")).arrayBuffer();
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [media, titles] of [[40, 15], [120, 50]]) {
+  /** @type {string[]} */
+  const errors = [];
+  requests.length = 0;
+  replies.length = 0;
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, resourceLimit: 256, runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker },
+    onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+  const canvas = document.createElement("canvas");
+  document.body.replaceChildren(canvas);
+  await bridge.importFiles(["Brand", "Inter"].map((name) => new File([fontBytes], name + ".ttf")));
+  const { assetIds } = await bridge.importFiles(Array.from({ length: media }, (_, index) =>
+    new File([clipBytes], "clip " + index + ".mp4", { type: "video/mp4" })), { contentHash: false, thumbnail: false });
+  const clip = (/** @type {string} */ id, /** @type {string} */ source, /** @type {number} */ at) => ({ id, source_id: source,
+    timeline_range: { start: at * SECOND, end: at * SECOND + SECOND }, source_range: { start: 0, end: SECOND } });
+  const texts = Array.from({ length: titles }, (_, index) => "title" + index);
+  const made = editor.dispatch({ type: "transaction", commands: /** @type {any} */ ([
+    ...texts.map((id, index) => ({ type: "asset.put",
+      asset: { id, kind: "text", name: "Title " + index, contentRevision: 0,
+        authoring: { text: { ...TEXT_DEFAULTS, content: "Title number " + index, fontSize: 60 } } },
+      source: { id, kind: "image", locator: "browser://" + id } })),
+    { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: assetIds.map((id, index) => clip("v" + index, id, index)) } },
+    { type: "track.add", track: { id: "t", kind: "video", name: "T", clips: texts.map((id, index) => clip("t" + index, id, index)) } },
+  ]) });
+  if (made.ok === false) throw made.error;
+  await bridge.bindPreview(canvas);
+  await bridge.seek(0);
+  const drag = async () => {
+    const gesture = editor.beginGesture();
+    for (let step = 1; step <= STEPS; step += 1) {
+      const moved = gesture.update({ type: "clip.move", id: "v" + (media - 1), at: media * SECOND + step * FRAME });
+      if (moved.ok === false) throw moved.error;
+      await frame();
+    }
+    gesture.cancel();
+    await bridge.seek(0);
+  };
+  await drag();
+  const lists = [Object.keys(editor.document.assets).length, editor.document.project.sources.length];
+  const walks = { searches: 0, visited: 0 };
+  const find = Array.prototype.find;
+  Array.prototype.find = /** @type {any} */ (function (/** @type {any} */ matches, /** @type {any} */ self) {
+    if (!lists.includes(this.length)) return find.call(this, matches, self);
+    walks.searches += 1;
+    return find.call(this, (/** @type {any} */ ...values) => {
+      walks.visited += 1;
+      return matches.apply(self, values);
+    });
+  });
+  const counted = requests.length;
+  await drag();
+  const refreshes = (requests.length - counted) / 2;
+  const dragged = { ...walks };
+  Object.assign(walks, { searches: 0, visited: 0 });
+  for (let step = 1; step <= 20; step += 1) await bridge.seek(step * FRAME);
+  Array.prototype.find = find;
+  seen[media + " media, " + titles + " titles"] = {
+    assets: lists[0], refreshes,
+    walksPerRefresh: { searches: Math.round(dragged.searches / refreshes), visited: Math.round(dragged.visited / refreshes) },
+    walksPerSeek: { searches: Math.round(walks.searches / 20), visited: Math.round(walks.visited / 20) },
+    errors: errors.slice(0, 2),
+  };
+  await bridge.dispose();
+  editor.dispose();
+}
+report({ ok: Object.values(seen).every(({ walksPerRefresh, assets, errors }) => walksPerRefresh.visited <= 10 * assets && errors.length === 0), steps: STEPS, seen });
+`;
+}
+
 export function editorRangeCacheAndCancel() {
   return `${prelude}${workerPreview}
 const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
@@ -1055,5 +1212,115 @@ report({
 });
 await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
 await bridge.dispose();
+`;
+}
+
+export function editorGeneratorResource() {
+  return `${prelude}
+const { CanvasSink } = await import("mediabunny");
+const invertingCube = "LUT_3D_SIZE 2\\n1 1 1\\n0 1 1\\n1 0 1\\n0 0 1\\n1 1 0\\n0 1 0\\n1 0 0\\n0 0 0\\n";
+const drawn = async (/** @type {boolean} */ named) => {
+  const editor = createEditor({ document: createDocument({
+    schema_version: 1, id: "p", name: "P",
+    settings: { width: 64, height: 64, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+    sources: [], timeline: { tracks: [] },
+  }) });
+  /** @type {string[]} */
+  const reported = [];
+  const bridge = createBrowserBridge({
+    editor, runtimeAssets, audio: false, renderer: "gpu",
+    onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+  });
+  const { assetIds: [lut] } = await bridge.importFiles([new File([invertingCube], "inverted.cube")]);
+  await bridge.registerEffects([{
+    id: "test.graded-generator", version: 1, kind: "generator",
+    resources: [{ name: "grade", kind: "lut3d" }],
+    wgslBody: "fn generate(uv: vec2f) -> vec4f { return vec4f(sample_grade(vec3f(0.2, 0.4, 0.8)), 1.0); }",
+  }]);
+  const generator = { type: "effect", effect: { id: "test.graded-generator", version: 1, resources: { grade: lut } } };
+  const span = { start: 0, end: 120000 };
+  const run = (/** @type {any} */ command) => {
+    const result = editor.dispatch(command);
+    if (result.ok === false) throw result.error;
+  };
+  run({ type: "asset.put", asset: { id: "g", kind: "generated", name: "Painted", contentRevision: 0 },
+    source: { id: "g", kind: "generated", generator } });
+  run({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: "g", timeline_range: span, source_range: span }] } });
+  if (named) {
+    run({ type: "composition.add", composition: { id: "graded", nodes: [
+      { id: "clip", op: { type: "clip" } },
+      { id: "grade", op: { type: "effect", input: "clip", effect: { id: "alpha2.effect.lut-3d", version: 1, resources: { lut } } } },
+    ], output: "grade" } });
+    run({ type: "asset.put", asset: { id: "fill", kind: "generated", name: "Fill", contentRevision: 0 },
+      source: { id: "fill", kind: "generated", generator: { type: "fill", paint: { type: "solid", color: { red: 0, green: 0, blue: 0, alpha: 1 } } } } });
+    run({ type: "track.add", track: { id: "w", kind: "video", name: "W",
+      clips: [{ id: "d", source_id: "fill", timeline_range: { start: 0, end: 4000 }, source_range: { start: 0, end: 4000 }, composition: { id: "graded" } }] } });
+  }
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  const failure = (/** @type {any} */ error) => String(error?.code) + ": " + error?.message;
+  /** @type {any} */
+  const result = {};
+  result.bound = await bridge.bindPreview(canvas).then(() => "ok", failure);
+  result.sought = await bridge.seek(60000).then(String, failure);
+  result.exported = await bridge.startExport({ output: { kind: "memory" } }).result
+    .then(async (/** @type {any} */ artifact) => {
+      const input = new Input({ source: new BlobSource(artifact.blob ?? artifact.file), formats: ALL_FORMATS });
+      const track = /** @type {any} */ (await input.getPrimaryVideoTrack());
+      const picture = await new CanvasSink(track).getCanvas(0.5);
+      const context = /** @type {any} */ (picture?.canvas.getContext("2d"));
+      result.pixel = [...context.getImageData(32, 32, 1, 1).data];
+      input.dispose();
+      await artifact.release?.();
+      return "ok";
+    }, failure);
+  result.reported = reported;
+  canvas.remove();
+  await bridge.dispose();
+  return result;
+};
+const control = await drawn(true);
+const alone = await drawn(false);
+const inverted = (/** @type {number[] | undefined} */ pixel) => [204, 153, 51].every((value, i) => Math.abs((pixel?.[i] ?? -99) - value) <= 6);
+report({
+  ok: [control, alone].every((run) => run.sought === "true" && run.exported === "ok" && inverted(run.pixel)),
+  control, alone,
+});
+`;
+}
+
+export function editorHiddenTrackLength() {
+  return `${prelude}
+const { programEnd } = await import("/packages/js/editor/dist/index.js");
+const fill = (/** @type {string} */ id) => /** @type {any} */ ({ id, kind: "generated",
+  generator: { type: "fill", paint: { type: "solid", color: { red: 1, green: 1, blue: 1, alpha: 1 } } } });
+const clip = (/** @type {string} */ id, /** @type {string} */ source, /** @type {number} */ end, extra = {}) => ({
+  id, source_id: source, timeline_range: { start: 0, end }, source_range: { start: 0, end }, ...extra });
+const exported = async (/** @type {any} */ z) => {
+  const editor = createEditor({ document: createDocument({
+    schema_version: 1, id: "p", name: "P",
+    settings: { width: 64, height: 64, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+    sources: [fill("m"), fill("t")],
+    timeline: { tracks: [
+      { id: "v1", name: "V1", kind: "video", clips: [clip("c", "m", 480000)] },
+      { id: "v2", name: "V2", kind: "video", clips: [clip("z", "t", 120000, z)] },
+    ] },
+  }) });
+  const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+  const hidden = editor.dispatch({ type: "track.metadata", id: "v1", patch: { enabled: false } });
+  if (hidden.ok === false) throw hidden.error;
+  await bridge.conform("export_original");
+  const artifact = /** @type {any} */ (await bridge.startExport({ output: { kind: "memory" } }).result);
+  const input = new Input({ source: new BlobSource(artifact.blob ?? artifact.file), formats: ALL_FORMATS });
+  const frames = (await (await input.getPrimaryVideoTrack())?.computePacketStats())?.packetCount ?? 0;
+  input.dispose();
+  await artifact.release?.();
+  await bridge.dispose();
+  return { frames, programEnd: programEnd(editor.document) };
+};
+const control = await exported({});
+const matte = await exported({ matte: { source: "c", mode: "alpha" } });
+report({ ok: control.frames === 30 && matte.frames === 30, control, matte });
 `;
 }

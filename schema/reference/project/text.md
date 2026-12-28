@@ -71,7 +71,7 @@ strokes (outermost lowest), fill, then color glyphs.
 | `background` | [`TextBackground`](#textbackground)` \| null` | default `null` |  | A box behind each line. |
 | `embolden` | `number` | optional |  | How far each glyph's outline is grown on every side, as a fraction of its font size, in `[0, 0.1]`, on top of a synthesized bold. Advances and line breaks do not change; color and bitmap glyphs are drawn as they are. Not animated. Default 0. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`>` | default `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}` |  | What paints the glyphs; a color reads as a solid paint. Gradient positions are in the text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a fraction of the box's shorter side. Default solid white. Keyframes interpolate as an animated paint does. |
-| `font_family` | `string \| null` | optional |  | The family, as the font's name table gives it (typographic family, else family), matched ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most `MAX_FONT_FAMILY_BYTES` (256) bytes. |
+| `font_family` | `string \| null` | optional |  | The family, as the font's name table gives it (typographic family, else family), matched ASCII case-insensitively. Among the faces of the family, those that carry this name themselves come first (`Foo Condensed` in the family `Foo`), then those nearest to the normal width, then the style and the weight decide. Missing glyphs and unknown families fall back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most `MAX_FONT_FAMILY_BYTES` (256) bytes. |
 | `font_size` | `number` | default `0.05` |  | Font size as a fraction of the canvas's shorter side: positive, at most `MAX_CAPTION_FONT_SIZE` (0.25) on a caption track and `MAX_TEXT_GENERATOR_FONT_SIZE` (1) in a text generator. |
 | `font_size_fit` | [`FontSizeFit`](#fontsizefit)` \| null` | optional |  | The range the font size is fitted in so the text fits its box. `None` draws at the font size as set. |
 | `font_style` | [`FontStyle`](#fontstyle) | optional |  | The face style matched before weight, as CSS Fonts 4 matches `font-style`. A face that is neither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay upright. Default `normal`. |
@@ -86,7 +86,7 @@ strokes (outermost lowest), fill, then color glyphs.
 | `max_width` | `number` | default `0.9` |  | Width text wraps at, as a fraction of the canvas width, in `(0, 1]`. |
 | `position` | [`Vec2`](animation.md#vec2) | default `{"x":0.5,"y":0.92}` |  | Where on the canvas the text's anchor lies, `(0, 0)` top-left to `(1, 1)` bottom-right; each coordinate within `MAX_TEXT_POSITION` (1024). |
 | `shadows` | [`TextShadow`](#textshadow)`[]` | optional | items <= 4 | Shadows of the glyphs and strokes, the first on top, as CSS `text-shadow` lists them. At most `MAX_TEXT_SHADOWS` (4). |
-| `strokes` | [`TextStroke`](#textstroke)`[]` | optional | items <= 8 | Bands around the glyphs, innermost first, each outside the one before. At most `MAX_TEXT_STROKES` (8), widths summing to at most `MAX_TEXT_STROKE_EXTENT` (0.5). A band whose outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's raster (of each character's, in an animated text); a frame whose bands take more than 2^29 taps fails. |
+| `strokes` | [`TextStroke`](#textstroke)`[]` | optional | items <= 8 | Bands around the glyphs, innermost first, each outside the one before. At most `MAX_TEXT_STROKES` (8), widths summing to at most `MAX_TEXT_STROKE_EXTENT` (0.5). A band takes 5 steps per pixel of the text's raster (of each character's, in an animated text), whatever its width; a frame with a text of more than 2^29 steps, those of its letters included, fails. |
 | `underline` | `boolean` | optional |  | A line under the glyphs, as CSS `text-decoration-line: underline`, placed by the font. |
 
 ## TextStylePatch
@@ -485,8 +485,8 @@ How selection rises and falls across a Range selector's range.
 | Value | Text |
 |---|---|
 | `"square"` | Fully selected inside the range, partly at fractional ends. |
-| `"ramp_up"` | Rising from the start to the end. |
-| `"ramp_down"` | Falling from the start to the end. |
+| `"ramp_up"` | Rising from the start to the end. Where the two meet, all after that point is selected. |
+| `"ramp_down"` | Falling from the start to the end. Where the two meet, all before that point is selected. |
 | `"triangle"` | Rising to the middle, falling after it. |
 | `"round"` | A half circle over the range. |
 | `"smooth"` | The triangle eased by smoothstep. |

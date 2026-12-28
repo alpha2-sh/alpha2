@@ -227,7 +227,7 @@ impl<'de> Deserialize<'de> for Paint {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         // Only the presence of a tag tells the two forms apart.
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let value = crate::bounded::unique_value(deserializer)?;
         if value.get("type").is_some() {
             Self::deserialize(value).map_err(D::Error::custom)
         } else {

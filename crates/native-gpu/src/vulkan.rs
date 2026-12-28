@@ -922,6 +922,8 @@ fn activated_validation_layer(
 /// The Vulkan-only HAL instance the shared device is made on, built through `wgpu-hal`
 /// directly because it shares no DX12 compiler and has its own flags.
 fn hal_instance() -> Result<wgpu_hal::vulkan::Instance, SharedVulkanError> {
+    #[cfg(test)]
+    HAL_INSTANCES.with(|made| made.set(made.get() + 1));
     let hal_desc = wgpu_hal::InstanceDescriptor {
         name: "alpha2 shared Vulkan decode",
         flags: wgpu::InstanceFlags::from_env_or_default(),
@@ -934,6 +936,73 @@ fn hal_instance() -> Result<wgpu_hal::vulkan::Instance, SharedVulkanError> {
     unsafe {
         wgpu_hal::vulkan::Instance::init(&hal_desc)
             .map_err(|error| SharedVulkanError(format!("Vulkan instance: {error}")))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static HAL_INSTANCES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+type ExposedVulkanAdapter = wgpu_hal::ExposedAdapter<wgpu_hal::api::Vulkan>;
+
+struct VulkanAdapters {
+    exposed: Vec<ExposedVulkanAdapter>,
+    instance: Option<wgpu_hal::vulkan::Instance>,
+    _turn: alpha2_gpu::AcquisitionGuard,
+}
+
+impl VulkanAdapters {
+    fn unlisted() -> Self {
+        Self {
+            exposed: Vec::new(),
+            instance: None,
+            _turn: alpha2_gpu::serialize_acquisition(),
+        }
+    }
+
+    fn listed(&mut self) -> Result<&mut Vec<ExposedVulkanAdapter>, SharedVulkanError> {
+        if self.exposed.is_empty() {
+            let instance = match self.instance.take() {
+                Some(instance) => instance,
+                None => hal_instance()?,
+            };
+            // SAFETY: adapter enumeration does not require a surface.
+            self.exposed = unsafe { instance.enumerate_adapters(None) };
+            self.instance = Some(instance);
+        }
+        Ok(&mut self.exposed)
+    }
+
+    fn take(&mut self, index: usize) -> Result<ExposedVulkanAdapter, SharedVulkanError> {
+        let exposed = self.listed()?;
+        let count = exposed.len();
+        if index >= count {
+            return Err(SharedVulkanError(format!(
+                "there is no Vulkan adapter {index}; there are {count}"
+            )));
+        }
+        let taken = exposed.swap_remove(index);
+        exposed.clear();
+        Ok(taken)
+    }
+
+    fn take_wgpu_instance(&mut self) -> Result<wgpu::Instance, SharedVulkanError> {
+        let instance = self
+            .instance
+            .take()
+            .ok_or_else(|| SharedVulkanError("the Vulkan instance is gone".to_owned()))?;
+        // SAFETY: the HAL instance owns its loader and Vulkan instance.
+        Ok(unsafe { wgpu::Instance::from_hal::<wgpu_hal::api::Vulkan>(instance) })
+    }
+
+    fn candidates(&mut self) -> Result<Vec<VulkanCandidate>, SharedVulkanError> {
+        Ok(self
+            .listed()?
+            .iter()
+            .enumerate()
+            .map(|(index, exposed)| VulkanCandidate::of(index, exposed))
+            .collect())
     }
 }
 
@@ -1750,7 +1819,11 @@ impl SharedVulkanContext {
     /// Returns why the adapter cannot carry the shared device, or the failing initialization
     /// step.
     pub fn create_on(index: usize) -> Result<Self, SharedVulkanError> {
-        Self::create_adopting(index, |_, open, _, _| Ok(open))
+        Self::create_from(&mut VulkanAdapters::unlisted(), index)
+    }
+
+    fn create_from(adapters: &mut VulkanAdapters, index: usize) -> Result<Self, SharedVulkanError> {
+        Self::create_adopting(adapters, index, |_, open, _, _| Ok(open))
     }
 
     /// [`Self::create_on`] for tests, with the switch that loses the device as `wgpu` sees it.
@@ -1763,19 +1836,22 @@ impl SharedVulkanContext {
         index: usize,
     ) -> Result<(Self, alpha2_gpu::lossy::LossSwitch), SharedVulkanError> {
         let mut switch = None;
-        let context = Self::create_adopting(index, |adapter, open, features, limits| {
-            // SAFETY: `create_adopting` opens the device from this adapter with these features and
-            // limits, and wgpu's queue is queue 0 of family 0.
-            let (open, made) =
-                unsafe { alpha2_gpu::lossy::make_lossy(adapter, open, features, limits) }?;
-            switch = Some(made);
-            Ok(open)
-        })?;
+        let mut adapters = VulkanAdapters::unlisted();
+        let context =
+            Self::create_adopting(&mut adapters, index, |adapter, open, features, limits| {
+                // SAFETY: `create_adopting` opens the device from this adapter with these features
+                // and limits, and wgpu's queue is queue 0 of family 0.
+                let (open, made) =
+                    unsafe { alpha2_gpu::lossy::make_lossy(adapter, open, features, limits) }?;
+                switch = Some(made);
+                Ok(open)
+            })?;
         Ok((context, switch.expect("the device was adopted")))
     }
 
     #[allow(clippy::too_many_lines)]
     fn create_adopting(
+        adapters: &mut VulkanAdapters,
         index: usize,
         adopt: impl FnOnce(
             &wgpu_hal::vulkan::Adapter,
@@ -1785,17 +1861,7 @@ impl SharedVulkanContext {
         )
             -> Result<wgpu_hal::OpenDevice<wgpu_hal::api::Vulkan>, wgpu_hal::DeviceError>,
     ) -> Result<Self, SharedVulkanError> {
-        let _turn = alpha2_gpu::serialize_acquisition();
-        let hal_instance = hal_instance()?;
-        // SAFETY: adapter enumeration does not require a surface.
-        let mut adapters = unsafe { hal_instance.enumerate_adapters(None) };
-        if index >= adapters.len() {
-            return Err(SharedVulkanError(format!(
-                "there is no Vulkan adapter {index}; there are {}",
-                adapters.len()
-            )));
-        }
-        let exposed = adapters.swap_remove(index);
+        let exposed = adapters.take(index)?;
         let physical = exposed.adapter.raw_physical_device();
         let shared_instance = exposed.adapter.shared_instance();
         let raw_instance = shared_instance.raw_instance().handle();
@@ -1903,9 +1969,7 @@ impl SharedVulkanContext {
             .iter()
             .map(|name| name.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        // SAFETY: the adapter and instance originate from the same HAL object.
-        let wgpu_instance =
-            unsafe { wgpu::Instance::from_hal::<wgpu_hal::api::Vulkan>(hal_instance) };
+        let wgpu_instance = adapters.take_wgpu_instance()?;
         // SAFETY: `exposed` was enumerated from the HAL instance `wgpu_instance` now wraps.
         let adapter = unsafe { wgpu_instance.create_adapter_from_hal(exposed) };
         let descriptor = wgpu::DeviceDescriptor {
@@ -2017,6 +2081,16 @@ impl SharedVulkanContext {
     #[must_use]
     pub const fn validation_layer(&self) -> Option<VulkanLayerVersion> {
         self.validation_layer
+    }
+
+    /// Whether the device is lost, asked of the driver: `FFmpeg` reports a call on a lost device like
+    /// any refused one.
+    #[must_use]
+    pub fn device_lost(&self) -> bool {
+        matches!(
+            self.gpu.poll(wgpu::PollType::Poll),
+            Err(alpha2_gpu::GpuPollError::DeviceLost)
+        )
     }
 
     /// Why `FFmpeg` must not open a video session on this device, or `None` when it may.
@@ -2416,7 +2490,7 @@ impl VideoPlan {
 /// [`video_plan`] for `exposed`, read from its instance.
 fn adapter_video_plan(
     instance: &ash::Instance,
-    exposed: &wgpu_hal::ExposedAdapter<wgpu_hal::api::Vulkan>,
+    exposed: &ExposedVulkanAdapter,
 ) -> Result<VideoPlan, String> {
     let physical = exposed.adapter.raw_physical_device();
     // SAFETY: `physical` was enumerated from this instance.
@@ -2467,43 +2541,39 @@ pub struct VulkanCandidate {
     pub encode_codecs: Vec<&'static str>,
 }
 
+impl VulkanCandidate {
+    fn of(index: usize, exposed: &ExposedVulkanAdapter) -> Self {
+        let instance = exposed.adapter.shared_instance().raw_instance();
+        let physical = exposed.adapter.raw_physical_device();
+        // SAFETY: the instance is alive for the call; enumeration has no other precondition.
+        let loader_index = unsafe { instance.enumerate_physical_devices() }
+            .ok()
+            .and_then(|order| order.iter().position(|device| *device == physical));
+        let plan = adapter_video_plan(instance, exposed);
+        Self {
+            index,
+            loader_index,
+            name: exposed.info.name.clone(),
+            device_type: exposed.info.device_type,
+            decode_codecs: plan
+                .as_ref()
+                .map(|plan| plan.decode_codecs.clone())
+                .unwrap_or_default(),
+            encode_codecs: plan
+                .as_ref()
+                .map(|plan| plan.encode_codecs.clone())
+                .unwrap_or_default(),
+            shares: plan.map(|_| ()),
+        }
+    }
+}
+
 /// Every Vulkan adapter, in enumeration order, with what it offers the shared device.
 ///
 /// # Errors
 /// Returns why there is no Vulkan instance.
 pub fn vulkan_candidates() -> Result<Vec<VulkanCandidate>, SharedVulkanError> {
-    let _turn = alpha2_gpu::serialize_acquisition();
-    let hal_instance = hal_instance()?;
-    // SAFETY: adapter enumeration does not require a surface.
-    let adapters = unsafe { hal_instance.enumerate_adapters(None) };
-    Ok(adapters
-        .iter()
-        .enumerate()
-        .map(|(index, exposed)| {
-            let instance = exposed.adapter.shared_instance().raw_instance();
-            let physical = exposed.adapter.raw_physical_device();
-            // SAFETY: the instance is alive for the call; enumeration has no other precondition.
-            let loader_index = unsafe { instance.enumerate_physical_devices() }
-                .ok()
-                .and_then(|order| order.iter().position(|device| *device == physical));
-            let plan = adapter_video_plan(instance, exposed);
-            VulkanCandidate {
-                index,
-                loader_index,
-                name: exposed.info.name.clone(),
-                device_type: exposed.info.device_type,
-                decode_codecs: plan
-                    .as_ref()
-                    .map(|plan| plan.decode_codecs.clone())
-                    .unwrap_or_default(),
-                encode_codecs: plan
-                    .as_ref()
-                    .map(|plan| plan.encode_codecs.clone())
-                    .unwrap_or_default(),
-                shares: plan.map(|_| ()),
-            }
-        })
-        .collect())
+    VulkanAdapters::unlisted().candidates()
 }
 
 /// The record the adapter choice ranks `candidate` by. GPU decode and encode both need the
@@ -2567,13 +2637,17 @@ pub fn choose_shared_vulkan(
     decode_allowed: bool,
     wanted: bool,
 ) -> Result<SharedVulkanChoice, SharedVulkanError> {
-    let candidates = vulkan_candidates()?;
+    let mut adapters = VulkanAdapters::unlisted();
+    let candidates = adapters.candidates()?;
     Ok(choose_over(
         candidates,
         policy,
         decode_allowed,
         wanted,
-        |index| SharedVulkanContext::create_on(index).map_err(|error| error.to_string()),
+        |index| {
+            SharedVulkanContext::create_from(&mut adapters, index)
+                .map_err(|error| error.to_string())
+        },
     ))
 }
 

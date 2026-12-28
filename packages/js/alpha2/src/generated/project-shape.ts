@@ -622,7 +622,7 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
-    BusId: { minLength: 1, type: "string" },
+    BusId: { maxLength: 256, minLength: 1, type: "string" },
     CacheIntent: {
       oneOf: [
         { const: "auto", type: "string" },
@@ -835,7 +835,7 @@ export const PROJECT_SHAPE: unknown = {
       required: ["id", "version"],
       type: "object",
     },
-    ClipId: { minLength: 1, type: "string" },
+    ClipId: { maxLength: 256, minLength: 1, type: "string" },
     ClipTransition: {
       additionalProperties: false,
       properties: {
@@ -930,7 +930,7 @@ export const PROJECT_SHAPE: unknown = {
       required: ["name", "node", "param"],
       type: "object",
     },
-    CompositionId: { minLength: 1, type: "string" },
+    CompositionId: { maxLength: 256, minLength: 1, type: "string" },
     CompositionNode: {
       additionalProperties: false,
       properties: {
@@ -1194,7 +1194,7 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
-    DataSetId: { minLength: 1, type: "string" },
+    DataSetId: { maxLength: 256, minLength: 1, type: "string" },
     DataSpace: {
       oneOf: [
         { const: "picture", type: "string" },
@@ -1325,7 +1325,7 @@ export const PROJECT_SHAPE: unknown = {
       required: ["id", "kind", "locator"],
       type: "object",
     },
-    EffectResourceId: { minLength: 1, type: "string" },
+    EffectResourceId: { maxLength: 256, minLength: 1, type: "string" },
     EffectResourceKind: { oneOf: [{ const: "lut3d", type: "string" }] },
     EffectValue: {
       oneOf: [
@@ -2635,7 +2635,12 @@ export const PROJECT_SHAPE: unknown = {
         { const: "blank", type: "string" },
       ],
     },
-    NodeId: { minLength: 1, pattern: "^[^/]*$", type: "string" },
+    NodeId: {
+      maxLength: 256,
+      minLength: 1,
+      pattern: "^[^/]*$",
+      type: "string",
+    },
     NodeOp: {
       oneOf: [
         {
@@ -2997,7 +3002,7 @@ export const PROJECT_SHAPE: unknown = {
         { const: "absolute", type: "string" },
       ],
     },
-    ProjectId: { minLength: 1, type: "string" },
+    ProjectId: { maxLength: 256, minLength: 1, type: "string" },
     ProjectSettings: {
       additionalProperties: false,
       properties: {
@@ -3480,7 +3485,7 @@ export const PROJECT_SHAPE: unknown = {
       },
       type: "object",
     },
-    SourceId: { minLength: 1, type: "string" },
+    SourceId: { maxLength: 256, minLength: 1, type: "string" },
     SourceMadeBy: {
       additionalProperties: false,
       properties: {
@@ -4330,7 +4335,7 @@ export const PROJECT_SHAPE: unknown = {
       },
       type: "object",
     },
-    TrackId: { minLength: 1, type: "string" },
+    TrackId: { maxLength: 256, minLength: 1, type: "string" },
     TrackKind: {
       oneOf: [
         { const: "video", type: "string" },

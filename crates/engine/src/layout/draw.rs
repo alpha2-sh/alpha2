@@ -2,7 +2,7 @@
 
 use super::paint::{PaintItem, Placement};
 use crate::TextTexture;
-use alpha2_geometry::IRect;
+use alpha2_geometry::{IRect, kurbo};
 use alpha2_layout::ShadowPixels;
 use alpha2_render::{
     BlendMode, GraphError, GraphLayer, LayerTransform, RenderError, RenderGraph, RenderNodeId,
@@ -69,7 +69,11 @@ impl<'t> LaidOut<'t> {
                     let vector = graph.add_vector(Arc::clone(scene));
                     (vector, *place, scene.bounds, BlendMode::Normal)
                 }
-                PaintItem::Text { index, place } => {
+                PaintItem::Text {
+                    index,
+                    place,
+                    layered,
+                } => {
                     let texture = self
                         .texts
                         .get(*index)
@@ -78,8 +82,13 @@ impl<'t> LaidOut<'t> {
                         .ok_or(RenderError::MissingText)?;
                     let extent = [texture.width, texture.height];
                     let visual = layer_transform(*place, extent, size);
-                    let reach = text_bounds(*place, extent, texture.every_shadow());
-                    let mut layer = crate::frame::text_layer(graph, texture, visual)?;
+                    #[expect(clippy::cast_possible_truncation, reason = "a window's scale")]
+                    let shadow_scale = if *layered { place.scale[0] as f32 } else { 1.0 };
+                    let shadows = texture
+                        .every_shadow()
+                        .map(|shadow| shadow.scaled(shadow_scale));
+                    let reach = text_bounds(*place, extent, shadows);
+                    let mut layer = crate::frame::text_layer(graph, texture, visual, shadow_scale)?;
                     if graph.node_kind(layer.source) != Some(RenderNodeKind::Source) {
                         layer.source = graph
                             .add_bounded(layer.source, reach)
@@ -92,6 +101,7 @@ impl<'t> LaidOut<'t> {
                     input,
                     rect,
                     share,
+                    place,
                     clip,
                 } => {
                     let source = inputs
@@ -99,7 +109,7 @@ impl<'t> LaidOut<'t> {
                         .find(|(name, _)| name == input)
                         .map(|(_, node)| *node)
                         .ok_or(RenderError::InvalidGraph)?;
-                    layers.extend(image_layer(graph, source, (*rect, *share), *clip)?);
+                    layers.extend(image_layer(graph, source, (*rect, *share, *place), *clip)?);
                     continue;
                 }
                 PaintItem::Group {
@@ -128,12 +138,12 @@ impl<'t> LaidOut<'t> {
                 }
             };
             let kept = sampled_bounds(reach, place, size);
-            if kept.is_empty() {
-                continue;
-            }
             let source = graph
                 .add_bounded(source, kept)
                 .map_err(GraphError::into_render_error)?;
+            if kept.is_empty() {
+                continue;
+            }
             layers.push((
                 GraphLayer {
                     source,
@@ -150,24 +160,30 @@ impl<'t> LaidOut<'t> {
 fn image_layer(
     graph: &mut RenderGraph<'_>,
     source: RenderNodeId,
-    (rect, share): ([f64; 4], [f64; 2]),
+    (rect, share, place): ([f64; 4], [f64; 2], Placement),
     clip: IRect,
 ) -> Result<Option<(GraphLayer, IRect)>, RenderError> {
     let size = graph.size();
-    let kept = clip.intersect(outward(rect)).intersect(canvas_rect(size));
-    if kept.is_empty() {
-        return Ok(None);
-    }
+    let [x0, y0, x1, y1] = rect;
+    let shown = place
+        .affine()
+        .transform_rect_bbox(kurbo::Rect::new(x0, y0, x1, y1));
+    let kept = clip
+        .intersect(outward([shown.x0, shown.y0, shown.x1, shown.y1]))
+        .intersect(canvas_rect(size));
     let placed = graph
         .add_composite(vec![GraphLayer {
             source,
-            visual: image_transform(rect, share, size),
+            visual: image_transform((rect, share, place), size),
             blend_mode: BlendMode::Normal,
         }])
         .map_err(GraphError::into_render_error)?;
     let source = graph
         .add_bounded(placed, kept)
         .map_err(GraphError::into_render_error)?;
+    if kept.is_empty() {
+        return Ok(None);
+    }
     let layer = GraphLayer {
         source,
         visual: layer_transform(Placement::IDENTITY, [size.width, size.height], size),
@@ -217,10 +233,10 @@ fn placed_corners(place: Placement, [left, top, right, bottom]: [f64; 4]) -> IRe
     ])
 }
 
-fn text_bounds<'s>(
+fn text_bounds(
     place: Placement,
     extent: [u32; 2],
-    shadows: impl Iterator<Item = &'s ShadowPixels>,
+    shadows: impl Iterator<Item = ShadowPixels>,
 ) -> IRect {
     let glyphs = placed_corners(
         place,
@@ -238,7 +254,7 @@ fn text_bounds<'s>(
     })
 }
 
-fn canvas_rect(size: RenderSize) -> IRect {
+pub(super) fn canvas_rect(size: RenderSize) -> IRect {
     IRect::new(
         0,
         0,
@@ -251,14 +267,18 @@ fn canvas_rect(size: RenderSize) -> IRect {
     clippy::cast_possible_truncation,
     reason = "fractions of the output size"
 )]
-fn image_transform(rect: [f64; 4], share: [f64; 2], size: RenderSize) -> LayerTransform {
+fn image_transform(
+    (rect, share, place): ([f64; 4], [f64; 2], Placement),
+    size: RenderSize,
+) -> LayerTransform {
     let output = [f64::from(size.width), f64::from(size.height)];
+    let corner = place.affine() * kurbo::Point::new(rect[0], rect[1]);
     let axis = |index: usize| {
-        let (start, end) = (rect[index], rect[index + 2]);
+        let shown = (rect[index + 2] - rect[index]) * place.scale[index];
         (
-            (start / output[index]) as f32,
+            ([corner.x, corner.y][index] / output[index]) as f32,
             (0.5 - share[index] / 2.0) as f32,
-            ((end - start) / (output[index] * share[index])) as f32,
+            (shown / (output[index] * share[index])) as f32,
         )
     };
     let ((x, u, width), (y, v, height)) = (axis(0), axis(1));
@@ -266,7 +286,7 @@ fn image_transform(rect: [f64; 4], share: [f64; 2], size: RenderSize) -> LayerTr
         position: [x, y],
         anchor: [u, v],
         scale: [width, height],
-        rotation_degrees: 0.0,
+        rotation_degrees: place.rotation_degrees as f32,
         opacity: 1.0,
     }
 }
@@ -289,7 +309,7 @@ fn sampled_bounds(bounds: IRect, place: Placement, size: RenderSize) -> IRect {
 }
 
 #[expect(clippy::cast_possible_truncation, reason = "clamped to the i32 range")]
-fn outward([left, top, right, bottom]: [f64; 4]) -> IRect {
+pub(super) fn outward([left, top, right, bottom]: [f64; 4]) -> IRect {
     let edge = |value: f64| value.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
     IRect::new(
         edge(left.floor()),
