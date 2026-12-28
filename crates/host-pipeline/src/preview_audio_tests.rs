@@ -566,3 +566,40 @@ fn levels_off_measures_nothing() {
     drop(mix);
     let _ = std::fs::remove_file(wav);
 }
+
+#[test]
+fn the_heard_position_is_behind_what_the_output_took_by_its_delay() {
+    let path = std::env::temp_dir().join(format!("alpha2-heard-behind-{}.wav", std::process::id()));
+    write_wav_of(&path, 20, |_| 0);
+    let started = PreviewAudio::start(hour_project(), windowed(&path, 1 << 20), 0, None, false);
+    let mut preview = match started {
+        Ok(preview) => preview,
+        Err(error) => {
+            alpha2_test_support::skip!(alpha2_test_support::Capability::AudioOutput, "{error}");
+            return;
+        }
+    };
+    wait_for("the output says its delay", || {
+        preview.host.output_delay().is_some()
+    });
+    let behind = |preview: &PreviewAudio<_>| {
+        let taken = preview.taken_run_sample();
+        taken - preview.heard_run_sample()
+    };
+    let delay = preview.host.output_delay().expect("known");
+    let wanted = samples_in(delay, RATE);
+    assert!(wanted > 0);
+    let measured = behind(&preview);
+    assert!(
+        (measured - wanted).abs() <= 2_400,
+        "{measured}, not {wanted}"
+    );
+    preview.set_offset(100);
+    let shifted = behind(&preview);
+    assert!(
+        (shifted - wanted - 4_800).abs() <= 2_400,
+        "{shifted}, not {wanted} and 4800"
+    );
+    drop(preview);
+    let _ = std::fs::remove_file(path);
+}

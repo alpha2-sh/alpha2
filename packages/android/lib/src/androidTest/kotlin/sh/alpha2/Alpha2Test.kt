@@ -618,4 +618,29 @@ class Alpha2Test {
             automation.dropShellPermissionIdentity()
         }
     }
+
+    @Test
+    fun aPlayShowsItsFirstFrameUntilItsSoundIsHeard() = onSurface(longRequest(60, sound = true)) { player ->
+        val sounding = LinkedBlockingQueue<Long>()
+        val token = player.setListener(
+            object : PlayerListener {
+                override fun onEvent(event: PlayerEvent) {
+                    if (event is PlayerEvent.Playing && event.sounding) sounding.add(System.nanoTime())
+                }
+
+                override fun onEnd() {}
+            },
+        )
+        player.play()
+        val started = sounding.poll(5, TimeUnit.SECONDS)
+        assumeTrue("skipped: no sound plays here", started != null)
+        val until = System.currentTimeMillis() + 5_000
+        while (player.positionTicks() == 0L && System.currentTimeMillis() < until) Thread.sleep(1)
+        val millis = (System.nanoTime() - started!!) / 1_000_000
+        assertTrue("the first frame stayed for $millis ms", millis in 60..400)
+        assertThrows(Alpha2Exception.InvalidInput::class.java) { player.setAudioOffset(2_001) }
+        player.setAudioOffset(-2_000)
+        player.pause()
+        player.clearListener(token)
+    }
 }

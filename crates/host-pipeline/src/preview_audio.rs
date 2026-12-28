@@ -32,6 +32,8 @@ const RING_FRAMES: usize = 1 << 13;
 /// Frames mixed at a time.
 const MIX_BLOCK: usize = 1024;
 
+const OUTPUT_SAYS_ITS_DELAY_WITHIN: Duration = Duration::from_millis(250);
+
 /// The levels of one mixed block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockLevels {
@@ -519,6 +521,7 @@ pub struct PreviewAudio<S> {
     looped: Option<(i64, i64)>,
     start_sample: i64,
     origin: u64,
+    offset_ms: i32,
 }
 
 impl<S> std::fmt::Debug for PreviewAudio<S> {
@@ -562,6 +565,7 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
             looped,
             start_sample,
             origin: 0,
+            offset_ms: 0,
         };
         audio.begin()?;
         Ok(audio)
@@ -623,20 +627,46 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         self.mix.set_loop(self.looped);
     }
 
-    /// The project sample the listener hears now: where playing started, plus what the device
-    /// took since, less the output's latency, taken round the loop if one is set.
-    #[must_use]
-    pub fn heard_sample(&self) -> i64 {
-        looped_sample(self.heard_run_sample(), self.looped)
+    /// Counts the sound as heard `ms` milliseconds later than the system says (earlier when
+    /// negative), for a delay it does not report, such as a wireless headset's.
+    pub fn set_offset(&mut self, ms: i32) {
+        self.offset_ms = ms;
     }
 
-    /// The sample [`Self::heard_sample`] would be if the loop did not wrap: it only grows while
-    /// playing, by what the device took.
+    /// The project sample the listener hears now: [`Self::heard_run_sample`], not before where
+    /// playing started, and taken round the loop if one is set.
+    #[must_use]
+    pub fn heard_sample(&self) -> i64 {
+        looped_sample(self.heard_run_sample().max(self.start_sample), self.looped)
+    }
+
+    /// What the listener hears now if the loop did not wrap: [`Self::taken_run_sample`] less the
+    /// output's delay. Until the first sample is heard it is before where playing started.
     #[must_use]
     pub fn heard_run_sample(&self) -> i64 {
+        self.taken_run_sample() - self.behind_taken()
+    }
+
+    /// The sample the device takes next if the loop did not wrap. It only grows while playing.
+    #[must_use]
+    pub fn taken_run_sample(&self) -> i64 {
+        self.start_sample + self.taken()
+    }
+
+    fn taken(&self) -> i64 {
         let read = self.mix.ring.read.load(Ordering::Acquire);
-        let taken = i64::try_from(read.saturating_sub(self.origin)).unwrap_or(i64::MAX);
-        self.start_sample + taken - i64::from(self.host.latency_samples())
+        i64::try_from(read.saturating_sub(self.origin)).unwrap_or(i64::MAX)
+    }
+
+    fn behind_taken(&self) -> i64 {
+        let rate = self.host.sample_rate();
+        let output = match self.host.output_delay() {
+            Some(delay) => samples_in(delay, rate),
+            None if self.taken() < samples_in(OUTPUT_SAYS_ITS_DELAY_WITHIN, rate) => self.taken(),
+            None => 0,
+        };
+        let offset = i64::from(self.offset_ms) * i64::from(rate) / 1_000;
+        output + i64::from(self.host.latency_samples()) + offset
     }
 
     /// Whether the ring holds mixed samples the device has not taken.
@@ -701,8 +731,13 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     pub fn levels_heard(&self) -> Vec<BlockLevels> {
         let read = self.mix.ring.read.load(Ordering::Acquire);
         self.mix
-            .levels_before(read.saturating_sub(u64::from(self.host.latency_samples())))
+            .levels_before(read.saturating_add_signed(-self.behind_taken()))
     }
+}
+
+fn samples_in(time: Duration, sample_rate: u32) -> i64 {
+    let samples = time.as_micros() * u128::from(sample_rate) / 1_000_000;
+    i64::try_from(samples).unwrap_or(i64::MAX)
 }
 
 /// Where `sample`, counted on as if `looped` did not wrap, falls within the loop.

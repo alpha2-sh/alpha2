@@ -52,9 +52,11 @@ const LONGEST_REOPEN: Duration = Duration::from_secs(8);
 // Below Android's 5 s main-thread ANR limit during SurfaceHolder.surfaceDestroyed.
 const DETACH_WAIT: Duration = Duration::from_secs(4);
 
-/// How long the heard audio may stand still, with samples waiting for the device, before the
-/// preview takes the output for stopped and keeps time by the wall clock.
+/// How long the device may take no sample, with samples waiting for it, before the preview takes
+/// the output for stopped and keeps time by the wall clock.
 const AUDIO_STALL: Duration = Duration::from_millis(500);
+
+const MOST_AUDIO_OFFSET_MS: i32 = 2_000;
 
 /// Most bytes of decoded audio a preview's mix holds at once.
 const PREVIEW_AUDIO_BYTES: u64 = 64 << 20;
@@ -204,6 +206,7 @@ enum Command {
     Play(PlayOptions),
     Pause,
     AudioLevels(bool),
+    AudioOffset(i32),
     PreviewScale(f32),
 }
 
@@ -238,6 +241,7 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
     let last_resize = last(|command| matches!(command, Command::Resize { .. }));
     let last_update = last(|command| matches!(command, Command::Update(..)));
     let last_levels = last(|command| matches!(command, Command::AudioLevels(..)));
+    let last_offset = last(|command| matches!(command, Command::AudioOffset(..)));
     let last_scale = last(|command| matches!(command, Command::PreviewScale(..)));
     commands
         .into_iter()
@@ -259,6 +263,7 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
                 Command::Resize { .. } => Some(*index) == last_resize,
                 Command::Update(..) => Some(*index) == last_update,
                 Command::AudioLevels(..) => Some(*index) == last_levels,
+                Command::AudioOffset(..) => Some(*index) == last_offset,
                 Command::PreviewScale(..) => Some(*index) == last_scale,
                 _ => true,
             }
@@ -565,6 +570,22 @@ impl Player {
     /// [`PlayerEvent::AudioLevels`] for each block as it is heard, or stops. Off at first.
     pub fn set_audio_levels(&self, enabled: bool) {
         self.send(Command::AudioLevels(enabled));
+    }
+
+    /// Shifts the picture against its sound by `ms` milliseconds (positive shows it later), for
+    /// output delay the system does not report, such as a wireless headset's. 0 at first.
+    ///
+    /// # Errors
+    /// [`Alpha2Error::InvalidInput`] beyond 2000 ms either way.
+    pub fn set_audio_offset(&self, ms: i32) -> Result<(), Alpha2Error> {
+        if !(-MOST_AUDIO_OFFSET_MS..=MOST_AUDIO_OFFSET_MS).contains(&ms) {
+            return Err(Alpha2Error::invalid(format!(
+                "the audio offset {ms} ms is not between -{MOST_AUDIO_OFFSET_MS} and \
+                 {MOST_AUDIO_OFFSET_MS} ms"
+            )));
+        }
+        self.send(Command::AudioOffset(ms));
+        Ok(())
     }
 
     /// Hands the player's events to `listener` from now on, or to none, as
@@ -1345,8 +1366,8 @@ struct State {
     deferred: Option<Deferred>,
     held: Option<PlayOptions>,
     levels: bool,
-    /// When the heard audio last moved.
-    heard: HeardClock,
+    audio_offset_ms: i32,
+    taken: TakenClock,
     /// Sources whose dropped layer a diagnostic line already named.
     dropped_named: HashSet<SourceId>,
     resources: HashMap<String, String>,
@@ -1357,14 +1378,12 @@ struct State {
 
 /// Tells an audio output that stopped taking samples from one that is playing.
 #[derive(Clone, Copy, Debug, Default)]
-struct HeardClock {
+struct TakenClock {
     sample: i64,
     since: Duration,
 }
 
-impl HeardClock {
-    /// Whether the output stopped: the heard `sample` has not moved for [`AUDIO_STALL`] up to
-    /// `now` while the ring held samples (`buffered`).
+impl TakenClock {
     fn stalled(&mut self, sample: i64, now: Duration, buffered: bool) -> bool {
         if sample != self.sample || !buffered {
             *self = Self { sample, since: now };
@@ -1510,7 +1529,8 @@ impl State {
             deferred: None,
             held: None,
             levels: false,
-            heard: HeardClock::default(),
+            audio_offset_ms: 0,
+            taken: TakenClock::default(),
             dropped_named: HashSet::new(),
             resources: HashMap::new(),
             effects: RuntimeEffects::default(),
@@ -1575,12 +1595,10 @@ impl State {
             return;
         };
         let options = run.options;
-        let proven = audio
-            .heard_run_sample()
-            .saturating_sub(i64::from(self.rate));
+        let taken = audio.taken_run_sample();
+        let proven = taken.saturating_sub(i64::from(self.rate));
         self.replacement_from.take_if(|from| *from <= proven);
         let at = run.epoch;
-        let heard = audio.heard_sample();
         if let Some(error) = audio.take_replacement_error() {
             record(shared, error);
         }
@@ -1596,8 +1614,8 @@ impl State {
             self.audio = None;
         } else {
             let reason = audio.stream_error().or_else(|| {
-                self.heard
-                    .stalled(heard, at.elapsed(), audio.buffered())
+                self.taken
+                    .stalled(taken, at.elapsed(), audio.buffered())
                     .then(|| format!("it took no sample for {} ms", AUDIO_STALL.as_millis()))
             });
             let Some(reason) = reason else {
@@ -1647,7 +1665,10 @@ impl State {
             }
         }
         match open_audio(session, &self.showing, sample, looped, self.levels) {
-            Ok(audio) => self.audio = audio,
+            Ok(audio) => {
+                self.audio = audio;
+                self.offset_audio();
+            }
             Err(error) => alpha2_os::diagnostic!("alpha2 preview: no audio: {error}"),
         }
     }
@@ -1819,35 +1840,32 @@ impl State {
     }
 
     fn clock_time_of(&self, run: &Run) -> MediaTime {
-        self.heard_ticks(run, false)
-            .map_or_else(|| run.wall(run.now_ms()), MediaTime::from_ticks)
+        let audio = self.audio.as_ref().filter(|_| run.options.audible());
+        audio
+            .map_or_else(
+                || run.wall(run.now_ms()),
+                |audio| {
+                    let (start, _) = run.options.range(self.showing.end, self.showing.frame_rate);
+                    let first = if run.gapless { start } else { run.from };
+                    MediaTime::from_ticks(self.ticks_at(audio.heard_sample())).max(first)
+                },
+            )
             .max(MediaTime::ZERO)
     }
 
-    fn heard_ticks(&self, run: &Run, unwrapped: bool) -> Option<i64> {
-        let audio = self.audio.as_ref().filter(|_| run.options.audible())?;
-        let sample = if unwrapped {
-            audio.heard_run_sample()
-        } else {
-            audio.heard_sample()
-        };
+    fn ticks_at(&self, sample: i64) -> i64 {
         let ticks = i128::from(sample) * i128::from(alpha2_time::TICKS_PER_SECOND)
             / i128::from(self.rate.max(1));
-        let floor = if run.gapless && !unwrapped {
-            run.options
-                .range(self.showing.end, self.showing.frame_rate)
-                .0
-        } else {
-            run.from
-        };
-        Some(i64::try_from(ticks).unwrap_or(0).max(floor.ticks()))
+        i64::try_from(ticks).unwrap_or(0)
     }
 
     fn turn(&mut self) -> Option<Turn> {
+        let audible = self.run.as_ref()?.options.audible();
         let heard = self
-            .run
+            .audio
             .as_ref()
-            .and_then(|run| self.heard_ticks(run, true));
+            .filter(|_| audible)
+            .map(|audio| self.ticks_at(audio.heard_run_sample()));
         let end = self.showing.end;
         let run = self.run.as_mut()?;
         let now = run.now_ms();
@@ -1872,6 +1890,12 @@ impl State {
         Duration::from_secs_f64(
             (f64::from(ticks) / TICKS_PER_SECOND_F64 / run.options.rate.abs()).min(0.1),
         )
+    }
+
+    fn offset_audio(&mut self) {
+        if let Some(audio) = self.audio.as_mut() {
+            audio.set_offset(self.audio_offset_ms);
+        }
     }
 
     fn restart_clock(&mut self, from: MediaTime) {
@@ -2032,6 +2056,10 @@ impl State {
                     self.show(session, shared, &token);
                 }
             }
+            Command::AudioOffset(ms) => {
+                self.audio_offset_ms = ms;
+                self.offset_audio();
+            }
             Command::AudioLevels(enabled) => {
                 self.levels = enabled;
                 if let Some(audio) = self.audio.as_ref() {
@@ -2074,7 +2102,7 @@ impl State {
         // starts a little in) is dropped like any other.
         let step = if options.forward() { -1 } else { 1 };
         self.played_frame = Some(frame_index(self.showing.frame_rate, from) + step);
-        self.heard = HeardClock::default();
+        self.taken = TakenClock::default();
         self.run = Some(Run::new(from, options, self.showing.frame_rate));
         if !options.audible() {
             self.quiet_output();
@@ -2626,6 +2654,7 @@ mod tests {
                 Command::Play(_) => "play".into(),
                 Command::Pause => "pause".into(),
                 Command::AudioLevels(enabled) => format!("levels {enabled}"),
+                Command::AudioOffset(ms) => format!("offset {ms}"),
                 Command::PreviewScale(scale) => format!("scale {scale}"),
             })
             .collect()
@@ -2790,10 +2819,12 @@ mod tests {
         assert_eq!(
             names(&coalesce(vec![
                 Command::AudioLevels(true),
+                Command::AudioOffset(1),
                 Command::Pause,
+                Command::AudioOffset(2),
                 Command::AudioLevels(false)
             ])),
-            ["pause", "levels false"]
+            ["pause", "offset 2", "levels false"]
         );
     }
 
@@ -3744,9 +3775,9 @@ mod tests {
     }
 
     #[test]
-    fn the_output_counts_as_stopped_when_the_heard_sample_stands_still_with_samples_waiting() {
+    fn the_output_counts_as_stopped_when_it_takes_no_sample_with_samples_waiting() {
         let ms = Duration::from_millis;
-        let mut clock = HeardClock::default();
+        let mut clock = TakenClock::default();
         let moving = [(100, 0), (900, 20), (1_700, 40), (2_500, 60)];
         assert!(
             moving
@@ -3758,7 +3789,7 @@ mod tests {
         assert!(clock.stalled(2_500, ms(560), true), "500 ms still");
         assert!(!clock.stalled(3_300, ms(580), true), "it moved again");
 
-        let mut starved = HeardClock::default();
+        let mut starved = TakenClock::default();
         assert!(!starved.stalled(0, ms(0), false));
         assert!(
             !starved.stalled(0, ms(2_000), false),

@@ -246,6 +246,7 @@ dependencies = [
  "bytes",
  "cpal",
  "image-webp",
+ "ndk",
  "png",
  "serde",
  "serde_json",
@@ -418,6 +419,7 @@ name = "alpha2-os"
 version = "0.14.0"
 dependencies = [
  "libc",
+ "objc2-avf-audio",
  "windows-sys 0.61.2",
 ]
 

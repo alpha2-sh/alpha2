@@ -353,3 +353,74 @@ fn an_update_that_stops_the_sound_says_so() {
         );
     }
 }
+
+fn behind_what_it_took(preview: &Preview) -> i64 {
+    let audio = preview.state.audio.as_ref().expect("an output");
+    let taken = audio.taken_run_sample();
+    taken - audio.heard_run_sample()
+}
+
+#[test]
+fn an_audio_offset_moves_the_heard_position() {
+    let wav = Wav::new("offset");
+    if !an_output_opens(&wav) {
+        return;
+    }
+    let mut preview = Preview::new(sound_showing(&[&wav.0], 30, 0));
+    preview.apply(Command::AudioOffset(500));
+    preview.play();
+    let later = behind_what_it_took(&preview);
+    preview.apply(Command::AudioOffset(-500));
+    let earlier = behind_what_it_took(&preview);
+    assert!((24_000..=72_000).contains(&later), "{later}");
+    assert!((-24_000..=24_000).contains(&earlier), "{earlier}");
+}
+
+#[test]
+fn an_audio_offset_beyond_two_seconds_is_refused() {
+    let engine = Alpha2::new(crate::EngineConfig::default());
+    let player = Player::new(engine, sound_showing(&[], 30, 0).request).expect("player");
+    for ms in [-2_001, 2_001, i32::MIN, i32::MAX] {
+        assert!(matches!(
+            player.set_audio_offset(ms),
+            Err(Alpha2Error::InvalidInput { .. })
+        ));
+    }
+    for ms in [-2_000, 0, 2_000] {
+        player.set_audio_offset(ms).expect("within the range");
+    }
+    player.end();
+}
+
+#[test]
+fn a_play_stays_on_its_start_until_it_is_heard() {
+    let wav = Wav::new("first-frame");
+    if !an_output_opens(&wav) {
+        return;
+    }
+    let mut preview = Preview::new(sound_showing(&[&wav.0], 30, 0));
+    preview.apply(Command::AudioOffset(2_000));
+    preview.play();
+    let until = Instant::now() + Duration::from_secs(60);
+    while preview
+        .state
+        .audio
+        .as_ref()
+        .is_some_and(|audio| audio.taken_run_sample() < 40_000)
+        && Instant::now() < until
+    {
+        preview.watch();
+        assert_eq!(
+            preview.state.turn(),
+            Some(Turn::Show(MediaTime::ZERO)),
+            "taken {:?}",
+            preview
+                .state
+                .audio
+                .as_ref()
+                .map(PreviewAudio::taken_run_sample)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(preview.sounds());
+}

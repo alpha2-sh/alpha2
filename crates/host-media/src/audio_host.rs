@@ -311,13 +311,17 @@ pub fn render_offline(
 }
 
 #[cfg(feature = "cpal-host")]
+mod delay;
+#[cfg(feature = "cpal-host")]
 mod realtime {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{SampleFormat, Stream, StreamConfig, StreamError};
 
+    use super::delay::SmoothedDelay;
     use super::{
         HostAudioConfig, HostSampleFormat, MediaTime, ProcessCtx, TICKS_PER_SECOND, TransportState,
         negotiate_output_config,
@@ -378,7 +382,15 @@ mod realtime {
         sample_rate: u32,
         channels: u16,
         latency_samples: u32,
+        delay: Mutex<SmoothedDelay>,
+        #[cfg(target_os = "android")]
+        playing_since: Mutex<Duration>,
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        callback_delay: Arc<AtomicU64>,
     }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    const NO_CALLBACK: u64 = u64::MAX;
 
     impl CpalOutputHost {
         /// Opens the default output at the exact project rate in `f32`, with the
@@ -439,10 +451,25 @@ mod realtime {
             let error_text = Arc::clone(&stream_error);
             let mut sample_position = 0_i64;
             let latency_samples = source.latency_samples();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let callback_delay = Arc::new(AtomicU64::new(NO_CALLBACK));
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let reported_delay = Arc::clone(&callback_delay);
             let stream = device
                 .build_output_stream(
                     &config,
-                    move |data: &mut [f32], _| {
+                    move |data: &mut [f32], info| {
+                        #[cfg(any(target_os = "android", target_os = "ios"))]
+                        let _ = info;
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        {
+                            let stamp = info.timestamp();
+                            if let Some(delay) = stamp.playback.duration_since(&stamp.callback) {
+                                let micros = u64::try_from(delay.as_micros());
+                                reported_delay
+                                    .store(micros.unwrap_or(NO_CALLBACK), Ordering::Relaxed);
+                            }
+                        }
                         if !fill_device_buffer(
                             &mut source,
                             &mut planar,
@@ -474,6 +501,11 @@ mod realtime {
                 sample_rate: device_rate,
                 channels: config.channels,
                 latency_samples,
+                delay: Mutex::default(),
+                #[cfg(target_os = "android")]
+                playing_since: Mutex::default(),
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                callback_delay,
             })
         }
         /// Starts callback delivery.
@@ -484,6 +516,13 @@ mod realtime {
             #[cfg(feature = "test-hooks")]
             if self.disconnected.load(Ordering::Acquire) {
                 return Err(CpalHostError::Device("the stream is disconnected".into()));
+            }
+            #[cfg(target_os = "android")]
+            {
+                *self
+                    .playing_since
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = alpha2_os::monotonic_time();
             }
             self.stream
                 .play()
@@ -523,6 +562,36 @@ mod realtime {
                 .unwrap_or_else(PoisonError::into_inner) =
                 Some(StreamError::DeviceNotAvailable.to_string());
             self.disconnected.store(disconnected, Ordering::Release);
+        }
+        /// How long after the source rendered a sample it is heard, averaged while the stream
+        /// plays: up to a second, over Bluetooth for one. `None` until the system says.
+        #[must_use]
+        pub fn output_delay(&self) -> Option<Duration> {
+            self.delay
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .at(Instant::now(), || self.reported_delay())
+        }
+
+        #[cfg(target_os = "android")]
+        fn reported_delay(&self) -> Option<Duration> {
+            let since = *self
+                .playing_since
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            super::delay::of_stream(&self.stream, since, self.sample_rate)
+        }
+
+        #[cfg(target_os = "ios")]
+        #[expect(clippy::unused_self, reason = "the delay is the session's on iOS")]
+        fn reported_delay(&self) -> Option<Duration> {
+            alpha2_os::audio_session_output_delay()
+        }
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        fn reported_delay(&self) -> Option<Duration> {
+            let micros = self.callback_delay.load(Ordering::Relaxed);
+            (micros != NO_CALLBACK).then(|| Duration::from_micros(micros))
         }
         /// Negotiated device sample rate.
         #[must_use]

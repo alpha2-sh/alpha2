@@ -667,6 +667,26 @@ pub fn process_cpu_time() -> Option<std::time::Duration> {
     }
 }
 
+/// The system's monotonic clock (`CLOCK_MONOTONIC`), which `AAudio` stamps its frames with.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[must_use]
+pub fn monotonic_time() -> Duration {
+    platform::monotonic_time()
+}
+
+/// How long after an app hands sound to its audio unit the sound is heard: the output latency and
+/// one I/O buffer of the shared `AVAudioSession`. `None` when the session gives no usable numbers.
+#[cfg(target_os = "ios")]
+#[must_use]
+pub fn audio_session_output_delay() -> Option<Duration> {
+    // SAFETY: the shared session lives as long as the process, and the getters take no arguments.
+    let seconds = unsafe {
+        let session = objc2_avf_audio::AVAudioSession::sharedInstance();
+        session.outputLatency() + session.IOBufferDuration()
+    };
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
 /// The host's cache directory, as the Node and Python clients name it, or `None` without a home.
 ///
 /// That is `ALPHA2_HOST_CACHE_DIR` (relative to the working directory), else `alpha2` under
