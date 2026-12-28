@@ -418,6 +418,104 @@ fn capabilities_name_the_reader_policy() {
 }
 
 #[test]
+fn an_export_through_readers_is_byte_identical() {
+    const SHOWN: i64 = 24_000;
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/extensions");
+    let sources = [
+        (
+            "shapes",
+            "image",
+            json!({"format": "svg"}),
+            Some("shapes.svg"),
+        ),
+        (
+            "label",
+            "image",
+            json!({"format": "svg"}),
+            Some("label.svg"),
+        ),
+        (
+            "page",
+            "image",
+            json!({"format": "pdf", "page": 2}),
+            Some("pages.pdf"),
+        ),
+        (
+            "moving",
+            "video",
+            json!({"format": "lottie"}),
+            Some("moving.json"),
+        ),
+        (
+            "formula",
+            "image",
+            json!({"format": "latex", "latex": "x^2", "font_size": 24, "color": "#ff0000"}),
+            None,
+        ),
+    ];
+    let mut project = project();
+    let mut clips = Vec::new();
+    let mut declared = Vec::new();
+    let mut assets = serde_json::Map::new();
+    let mut end = 0;
+    for (id, kind, provider, file) in sources {
+        let start = end;
+        end += SHOWN;
+        clips.push(json!({
+            "id": format!("clip-{id}"), "source_id": id,
+            "timeline_range": {"start": start, "end": end},
+            "source_range": {"start": 0, "end": SHOWN},
+        }));
+        let locator = file.map_or_else(String::new, |_| format!("asset://{id}"));
+        declared.push(json!({"id": id, "locator": locator, "kind": kind, "provider": provider}));
+        if let Some(file) = file {
+            assets.insert(id.to_owned(), json!(corpus.join(file)));
+        }
+    }
+    project["sources"] = json!(declared);
+    project["timeline"]["tracks"] = json!([
+        {"id": "v1", "name": "V1", "kind": "video", "clips": clips},
+        {"id": "subs", "name": "Subtitles", "kind": "caption", "captions": {"cues": [
+            {"timeline_range": {"start": 0, "end": end}, "text": "Ag"},
+        ]}},
+    ]);
+    let directory = scratch_directory("readers-identical");
+    let exported = |isolation: &str| {
+        let output = directory.join(format!("{isolation}.mp4"));
+        let mut serving = ServeChild::start(
+            SERVE_CHILD,
+            &[
+                ("ALPHA2_RENDERER", "cpu"),
+                (
+                    "ALPHA2_TEST_SERVE_ARGS",
+                    &format!("--reader-isolation {isolation}"),
+                ),
+            ],
+        );
+        serving.write(
+            &json!({
+                "protocolVersion": 2, "requestId": isolation, "operation": "export",
+                "project": project, "assets": assets,
+                "fonts": [corpus.join("../../fonts/Alpha2Fixture.ttf")],
+                "startTicks": 0, "endTicks": end,
+                "frameRate": {"num": 10, "den": 1},
+                "videoCodec": "mpeg4-part2",
+                "output": output,
+            })
+            .to_string(),
+        );
+        let answered = answer(&serving, isolation);
+        assert_eq!(answered["ok"], true, "{answered}");
+        assert_eq!(serving.finish(), Some(0));
+        std::fs::read(output).expect("the export")
+    };
+    let elsewhere = exported("process");
+    let here = exported("in-process");
+    assert_eq!(elsewhere.len(), here.len());
+    assert!(elsewhere == here, "the exports differ");
+}
+
+#[test]
 fn a_cancel_ends_the_reader_of_a_conform() {
     let directory = scratch_directory("readers-conform-cancel");
     let mut serving = serve("");
