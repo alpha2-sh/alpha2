@@ -269,12 +269,29 @@ Typed as `NativeExportResult` (or `NativeAudioExportResult` when `includeVideo: 
 | `stems` | Per-stem results in request order: `[{ "node", "tap", "output", "container", "audioCodec", "audioEncoder", "audioRateControl", "publish" }]`. |
 | `unmatchedFontFamilies` | Sorted font families named by project text that matched no supplied font (matching checks all font name table entries after NFC + lowercase; unmatched text uses fallback order). Also present on `still`. |
 | `media` | Media sources read during export. |
+| `providerDiagnostics` | What a source drawn by a provider (SVG, Lottie, PDF, LaTeX, image sequence, HDR image and others) could not draw as asked, once per source and distinct note, in the order seen: `[{ "source", "kind", ... }]`. The kinds are listed under [Provider diagnostics](#provider-diagnostics). Also present on `still`. |
+| `providerDiagnosticsOmitted` | How many notes past the first 256 `providerDiagnostics` leaves out. Also present on `still`. |
 | `decodeDiagnostics` | Per-source damaged-input counts, `decoderSessionsShort`, and `{ "type": "layerDropped", "code": "alpha-dropped" \| "extra-layers-dropped", "source", "reason" }` for sources decoded opaque. |
 | `memoryPolicy` | Budget source per field (`request`, `env`, `default`, `machine`, or `gpu`) and `machine: { "effective", "source", "available" }`. |
 | `renderMs`, `fps` | Total export duration and overall frame rate. |
 | `encoderTeardownFailure` | Teardown stall or panic after the output was published (`null` otherwise; stuck threads drain the host with `threads-abandoned`). |
 
 For audio-only exports (`includeVideo: false`), `videoPipeline`, `videoCodec`, `videoEncoder`, `videoRateControl`, `renderer`, and `adapter` are `null`, and failure reports omit `adapter`.
+
+### Provider diagnostics
+
+| `kind` | Other fields | Meaning |
+| --- | --- | --- |
+| `missing_font` | `families` | Text names a font that was not given; it is not drawn. |
+| `substituted_font` | `families` | Fonts the document names but does not embed; the nearest standard font is drawn. |
+| `missing_image` | `href` | A referenced image was not given in `resources` or is too large; it is not drawn. |
+| `unreadable_image` | `href`, `reason` | A referenced image cannot be decoded; it is not drawn. |
+| `unreadable_item` | `item`, `reason` | A page or item of the file that does not open. |
+| `unsupported_feature` | `feature`, `path`, `count` | A feature that is left out, the JSON pointer of its first use, and how many places use it. |
+| `normalized_delay` | `first_frame`, `frames`, `declared_ms` | Frames whose declared delay is too short to keep are shown longer. |
+| `non_finite_samples` | `count` | Samples that were NaN or infinite, drawn as `0`. |
+| `out_of_half_range` | `count` | Samples outside the half-float range, clamped to it. |
+| `reduced_precision` | | 32-bit float channels drawn at half-float precision. |
 
 ### Performance counters
 
@@ -350,7 +367,7 @@ Renders 1 to 256 project frames to 8-bit sRGB RGBA PNGs (straight alpha, SDR BT.
 | `proxies`, `frames`, `media`, `resources`, `effectAssets`, `fonts`, `effects`, `remoteContentHash` | as for `export` | | Shared with `export`. |
 
 - File outputs use the same partial-file, atomic-publish, and `OUTPUT_PUBLISH_FAILED` rules as `export`. Each still is published as it is rendered; a request that fails or is cancelled after publishing some leaves them in place and names them in its error message (`; already in place: <paths>`) and in `details.outputsInPlace` (absolute paths). An output matching any input fails with `INVALID_REQUEST`. Empty lists, > 256 entries, negative times, or out-of-range sizes fail with `INVALID_INPUT` before rendering.
-- Result: `{ "stills": [{ "output", "frameTime", "width", "height", "publish" }], "renderer", "renderMs", "timings": { "decodeMs", "renderMs", "writeMs" }, "media", "decodeDiagnostics", "unmatchedFontFamilies" }` in request order.
+- Result: `{ "stills": [{ "output", "frameTime", "width", "height", "publish" }], "renderer", "renderMs", "timings": { "decodeMs", "renderMs", "writeMs" }, "media", "providerDiagnostics", "providerDiagnosticsOmitted", "decodeDiagnostics", "unmatchedFontFamilies" }` in request order.
 - Stills without `output` have `"output": null`, no `publish`, and `"attachment": <index>` pointing to an `image/png` attachment. Total attachment PNG bytes are capped at 4 GiB (`RESOURCE_LIMIT`). Attached PNGs stay in the host's memory until the answer is written, so give a large batch an `output`. Stills emit no progress frames.
 
 ## `compose`

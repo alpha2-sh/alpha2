@@ -274,6 +274,8 @@ class StillResult(TypedDict):
     timings: StillTimings
     media: dict[str, Any]
     """What each source read, by source id."""
+    providerDiagnostics: list[dict[str, Any]]
+    providerDiagnosticsOmitted: int
     decodeDiagnostics: list[Any]
     unmatchedFontFamilies: list[str]
     """As :attr:`ExportResult.unmatchedFontFamilies`."""

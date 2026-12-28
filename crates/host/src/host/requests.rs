@@ -436,6 +436,9 @@ impl Host {
             .map(|mut result| {
                 result["media"] = Value::Object(selections);
                 result["idleBytesReleasedAtStart"] = json!(released);
+                let (diagnostics, omitted) = self.failure.provider_diagnostics();
+                result["providerDiagnostics"] = diagnostics;
+                result["providerDiagnosticsOmitted"] = json!(omitted);
                 result["decodeDiagnostics"] = self.failure.decode_diagnostics();
                 result
             });

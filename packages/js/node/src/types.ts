@@ -676,9 +676,9 @@ export interface GpuEncodeBudget {
 }
 
 /**
- * One extension provider report. `kind` is `missing_font`, `missing_image`, `unreadable_image`,
- * `unsupported_feature`, `unreadable_item`, `normalized_delay`, `non_finite_samples`,
- * `out_of_half_range` or `reduced_precision`; other fields depend on the kind.
+ * One extension provider report. `kind` is `missing_font`, `substituted_font`, `missing_image`,
+ * `unreadable_image`, `unsupported_feature`, `unreadable_item`, `normalized_delay`,
+ * `non_finite_samples`, `out_of_half_range` or `reduced_precision`; other fields depend on the kind.
  */
 export interface ProviderDiagnostic {
   readonly source: string;
@@ -1398,7 +1398,12 @@ export interface StillResult {
     readonly writeMs: number;
   };
   readonly media: Readonly<Record<string, Selection>>;
-  readonly decodeDiagnostics: readonly unknown[];
+  /** As {@link NativeExportResult.providerDiagnostics}. */
+  readonly providerDiagnostics: readonly ProviderDiagnostic[];
+  /** As {@link NativeExportResult.providerDiagnosticsOmitted}. */
+  readonly providerDiagnosticsOmitted: number;
+  /** As {@link NativeExportResult.decodeDiagnostics}. */
+  readonly decodeDiagnostics: NativeExportResult["decodeDiagnostics"];
   /** As {@link NativeExportResult.unmatchedFontFamilies}. */
   readonly unmatchedFontFamilies: readonly string[];
   readonly [metadata: string]: unknown;
