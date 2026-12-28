@@ -1143,12 +1143,15 @@ function pluginOf(
           ? {}
           : { supplied: reader.supplied() }),
       }),
-      async begin(context: ExtractContext) {
+      async begin(
+        context: ExtractContext,
+        { signal }: { readonly signal?: AbortSignal } = {},
+      ) {
         const runParams = params ?? contextParams(context) ?? {};
         const matchedLazy = await ensureLazyResources(
           parts,
           runParams,
-          options,
+          signal === undefined ? options : { signal, ...options },
         );
         const visibleResources = resourcesForRun(parts, matchedLazy);
         await reader.prepare();

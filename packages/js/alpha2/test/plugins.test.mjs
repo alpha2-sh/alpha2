@@ -12,6 +12,7 @@ import {
   loadPlugin,
 } from "../dist/plugins.js";
 import { EmitCollector } from "../dist/plugin-emits.js";
+import { runExtractor } from "../dist/extract.js";
 import {
   missingCapability,
   recordSkip,
@@ -1241,5 +1242,68 @@ test(
       code,
       "PLUGIN_LIMIT: the plugin needed more than 16777216 bytes of memory",
     );
+  },
+);
+
+async function abortedInDownload(options) {
+  const controller = new AbortController();
+  const plugin = await hostedPlugin({
+    resources: [
+      {
+        name: "model",
+        url: "model.bin",
+        sha256: "0".repeat(64),
+        bytes: 4,
+        lazy: true,
+      },
+    ],
+    serve: (body) => {
+      if (body !== undefined) return new Response(body);
+      setImmediate(() => controller.abort(new Error("closed")));
+      return new Promise(() => {});
+    },
+  });
+  return codeOf(
+    runExtractor(
+      {
+        binding: await binding(),
+        project: {
+          schema_version: 1,
+          id: "p",
+          name: "P",
+          settings: {
+            width: 64,
+            height: 36,
+            frame_rate: { num: 30, den: 1 },
+            sample_rate: 48_000,
+          },
+          sources: [{ id: "v", kind: "video", locator: "v.mp4" }],
+          timeline: { tracks: [] },
+        },
+        media: { v: new Blob([]) },
+        signal: controller.signal,
+        request: {
+          extractor: DESCRIPTOR.id,
+          version: 1,
+          input: {
+            from: "source",
+            source_id: "v",
+            range: { start: 0, end: 8_000 },
+          },
+          outputs: { levels: "d" },
+        },
+      },
+      plugin.extractor({}, options?.(controller.signal)),
+    ),
+  );
+}
+
+test(
+  "an abort during a lazy download ends runExtractor with ABORTED",
+  { skip },
+  async () => {
+    const cancelled = "ABORTED: the extraction was cancelled";
+    assert.equal(await abortedInDownload(), cancelled);
+    assert.equal(await abortedInDownload((signal) => ({ signal })), cancelled);
   },
 );

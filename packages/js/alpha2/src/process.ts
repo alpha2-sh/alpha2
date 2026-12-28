@@ -38,6 +38,7 @@ import {
   packLuma8ToI420,
 } from "./process-media.js";
 import { Sha256 } from "./sha256.js";
+import { beginStep, endingAborted, step } from "./run-steps.js";
 import type { SourceAudio } from "./source-audio.js";
 import type { SourceFrames } from "./source-frames.js";
 
@@ -559,41 +560,28 @@ function requireUint32(value: number, what: string): number {
   return value;
 }
 
-async function runStep<T>(
-  call: () => T | Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  try {
-    return await call();
-  } catch (cause) {
-    if (signal?.aborted === true)
-      throw coded("ABORTED", "the processor run was cancelled", cause);
-    if (
-      cause instanceof Error &&
-      typeof (cause as { code?: unknown }).code === "string"
-    )
-      throw cause;
-    const message = cause instanceof Error ? cause.message : String(cause);
-    throw coded("EXTRACTOR_FAILED", `the processor failed: ${message}`, cause);
-  }
-}
-
 /**
  * Runs a loaded `kind: "processor"` plugin (or custom {@link Processor}) over `request.request` in
  * the browser, validating emits through the engine's `ProcessSession` and routing `AudioBlock`
  * emits to 32-bit float WAV `Blob`s and `MaskFrame` emits to full-range BT.709 `luma8` matte MP4
  * `Blob`s.
  */
-export async function runProcessor(
+export function runProcessor(
+  request: RunProcessorRequest,
+  target: Processor | LoadedPlugin,
+): Promise<ProcessResult> {
+  return endingAborted(request.signal, "the processor run was cancelled", () =>
+    processing(request, target),
+  );
+}
+
+async function processing(
   request: RunProcessorRequest,
   target: Processor | LoadedPlugin,
 ): Promise<ProcessResult> {
   const started = performance.now();
   const processor = isLoadedPlugin(target)
-    ? target.processor(
-        request.request.params,
-        request.signal === undefined ? undefined : { signal: request.signal },
-      )
+    ? target.processor(request.request.params)
     : target;
   const descriptor = processor.describe();
   if (
@@ -736,7 +724,7 @@ export async function runProcessor(
     };
     report();
     stopIfAborted();
-    await runStep(() => processor.begin?.(context), request.signal);
+    await beginStep("processor", processor, context, request.signal);
     for (;;) {
       stopIfAborted();
       const next = JSON.parse(session.next()) as {
@@ -769,54 +757,48 @@ export async function runProcessor(
       if (next.step === "pass") {
         report();
         const pass = next.pass ?? 0;
-        await runStep(
-          () =>
-            processor.pass?.({
-              pass,
-              direction: next.direction === "backward" ? "backward" : "forward",
-            }),
-          request.signal,
+        await step("processor", () =>
+          processor.pass?.({
+            pass,
+            direction: next.direction === "backward" ? "backward" : "forward",
+          }),
         );
       } else if (next.step === "video") {
         const data = session.videoBytes();
-        await runStep(
-          () =>
-            processor.video?.(
-              {
-                time: next.time ?? 0,
-                width: next.width ?? 0,
-                height: next.height ?? 0,
-                format: next.format === "luma8" ? "luma8" : "rgba8",
-                data,
-              },
-              out,
-            ),
-          request.signal,
+        await step("processor", () =>
+          processor.video?.(
+            {
+              time: next.time ?? 0,
+              width: next.width ?? 0,
+              height: next.height ?? 0,
+              format: next.format === "luma8" ? "luma8" : "rgba8",
+              data,
+            },
+            out,
+          ),
         );
         await flushMatteWrites();
       } else {
         const samples = session.audioSamples();
-        await runStep(
-          () =>
-            processor.audio?.(
-              {
-                start: next.start ?? 0,
-                startSample: next.startSample ?? 0,
-                frames: next.frames ?? 0,
-                rate: next.rate ?? 0,
-                channels: next.channels ?? 0,
-                samples,
-              },
-              out,
-            ),
-          request.signal,
+        await step("processor", () =>
+          processor.audio?.(
+            {
+              start: next.start ?? 0,
+              startSample: next.startSample ?? 0,
+              frames: next.frames ?? 0,
+              rate: next.rate ?? 0,
+              channels: next.channels ?? 0,
+              samples,
+            },
+            out,
+          ),
         );
         await flushMatteWrites();
       }
       if (next.step !== "pass") report();
     }
     report();
-    await runStep(() => processor.end?.(out), request.signal);
+    await step("processor", () => processor.end?.(out));
     await flushMatteWrites();
     session.finish();
     const outputs: Record<string, BrowserProcessOutput> = {};

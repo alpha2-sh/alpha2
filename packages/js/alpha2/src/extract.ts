@@ -33,6 +33,7 @@ import {
   TICKS_PER_SECOND,
 } from "./generated/project-schema.js";
 import { MediabunnyAudioDecoder } from "./mediabunny.js";
+import { beginStep, endingAborted, step } from "./run-steps.js";
 import type { SourceAudio } from "./source-audio.js";
 import type { SourceFrames } from "./source-frames.js";
 
@@ -141,22 +142,6 @@ export interface RunExtractorRequest {
   readonly madeFrom?: unknown;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: ExtractProgress) => void;
-}
-
-/** Calls an extractor step, turning its failure into `EXTRACTOR_FAILED`. */
-async function step<T>(call: () => T | Promise<T>): Promise<T> {
-  try {
-    return await call();
-  } catch (cause) {
-    // A plugin's failure already carries the code every surface reports it with.
-    if (
-      cause instanceof Error &&
-      typeof (cause as { code?: unknown }).code === "string"
-    )
-      throw cause;
-    const message = cause instanceof Error ? cause.message : String(cause);
-    throw coded("EXTRACTOR_FAILED", `the extractor failed: ${message}`, cause);
-  }
 }
 
 /** The engine calls {@link engineTimelineAudio} mixes with. */
@@ -384,7 +369,16 @@ export function mediaAudioSupply(
  * planes, `FRAME_UNREADABLE` for planes that cannot be read back, and `ABORTED` on
  * `request.signal`. A decoder failure after the first frame rejects with the browser's error.
  */
-export async function runExtractor(
+export function runExtractor(
+  request: RunExtractorRequest,
+  extractor: Extractor,
+): Promise<ExtractResult> {
+  return endingAborted(request.signal, "the extraction was cancelled", () =>
+    extraction(request, extractor),
+  );
+}
+
+async function extraction(
   request: RunExtractorRequest,
   extractor: Extractor,
 ): Promise<ExtractResult> {
@@ -428,7 +422,7 @@ export async function runExtractor(
   try {
     const context = JSON.parse(session.context()) as ExtractContext;
     report();
-    await step(() => extractor.begin?.(context));
+    await beginStep("extractor", extractor, context, request.signal);
     for (;;) {
       stopIfAborted();
       const next = JSON.parse(session.next()) as {
@@ -462,7 +456,7 @@ export async function runExtractor(
       if (next.step === "pass") {
         report();
         const pass = next.pass ?? 0;
-        await step(() =>
+        await step("extractor", () =>
           extractor.pass?.({
             pass,
             direction: next.direction === "backward" ? "backward" : "forward",
@@ -470,7 +464,7 @@ export async function runExtractor(
         );
       } else if (next.step === "video") {
         const data = session.videoBytes();
-        await step(() =>
+        await step("extractor", () =>
           extractor.video?.(
             {
               time: next.time ?? 0,
@@ -484,7 +478,7 @@ export async function runExtractor(
         );
       } else {
         const samples = session.audioSamples();
-        await step(() =>
+        await step("extractor", () =>
           extractor.audio?.(
             {
               start: next.start ?? 0,
@@ -503,7 +497,7 @@ export async function runExtractor(
     }
     report();
     const { emits, out } = collectEmits();
-    await step(() => extractor.end?.(out));
+    await step("extractor", () => extractor.end?.(out));
     session.emit(JSON.stringify(emits));
     const dataSets = JSON.parse(
       session.finish(
