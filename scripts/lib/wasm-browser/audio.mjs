@@ -902,12 +902,6 @@ prototype._read = function (/** @type {any[]} */ ...range) {
   inputs.add(this);
   return read.apply(this, range);
 };
-let slices = 0;
-const slice = Blob.prototype.slice;
-Blob.prototype.slice = function (...range) {
-  slices += 1;
-  return slice.apply(this, range);
-};
 let open = 0;
 let opened = 0;
 const openDecoder = MediabunnyAudioDecoder.open;
@@ -956,26 +950,29 @@ engine.loadProject(JSON.stringify(project));
 const errors = [];
 const supplier = new AudioWindowSupplier({ get: (id) => assets.get(id) }, { onError: (error) => errors.push(String(error)) });
 supplier.configure(engine, project);
-let quietest = 1;
+const CACHE_LIMIT = 1024 * 1024;
+const LONGEST_READ = 2 * 65536;
+const cachedBytes = () => [...inputs].map((input) =>
+  input._orchestrator.cache.reduce((/** @type {number} */ held, /** @type {any} */ entry) => held + entry.bytes.length, 0));
+let quietest = 1, mostOfOneFile = 0, mostOfAll = 0;
 const play = async (/** @type {number} */ from, /** @type {number} */ to) => {
   for (let start = from; start < to; start += BLOCK) {
     await supplier.supply(start, BLOCK);
     const mix = engine.renderAudio(BigInt(start), BLOCK, true);
     quietest = Math.min(quietest, Math.abs(mix[BLOCK / 2]));
+    const cached = cachedBytes();
+    mostOfOneFile = Math.max(mostOfOneFile, ...cached);
+    mostOfAll = Math.max(mostOfAll, cached.reduce((sum, bytes) => sum + bytes, 0));
   }
 };
-const cachedBytes = () => [...inputs].reduce((sum, input) => sum
-  + input._orchestrator.cache.reduce((/** @type {number} */ held, /** @type {any} */ entry) => held + entry.bytes.length, 0), 0);
 const heldSeconds = () => ids.flatMap((id) => JSON.parse(engine.audioRetainedWindows(id, undefined)))
   .reduce((sum, { startSample, endSample }) => sum + (endSample - startSample) / RATE, 0);
 await play(0, frames);
-const oneFile = { slices, cachedMb: cachedBytes() / 1e6 };
-let mostOpen = 0, mostSeconds = 0, mostCachedMb = 0;
+let mostOpen = 0, mostSeconds = 0;
 for (let index = 1; index < FILES; index += 1) {
   await play(index * frames, index * frames + RATE);
   mostOpen = Math.max(mostOpen, open);
   mostSeconds = Math.max(mostSeconds, heldSeconds());
-  mostCachedMb = Math.max(mostCachedMb, cachedBytes() / 1e6);
 }
 const openedFiles = opened;
 await supplier.close();
@@ -983,8 +980,8 @@ await new Promise((resolve) => setTimeout(resolve));
 engine.free();
 report({
   ok: errors.length === 0 && quietest > 0.1 && openedFiles === FILES && mostOpen <= 5 && open === 0
-    && mostCachedMb < 40 && oneFile.cachedMb < 4 && mostSeconds < 30,
-  errors, quietest, openedFiles, mostOpen, leftOpen: open, oneFile, mostCachedMb, mostSeconds,
+    && mostOfOneFile > 0 && mostOfOneFile <= CACHE_LIMIT + LONGEST_READ && mostOfAll <= 5 * (CACHE_LIMIT + LONGEST_READ) && mostSeconds < 30,
+  errors, quietest, openedFiles, mostOpen, leftOpen: open, fileBytes: header.byteLength + samples.byteLength, mostOfOneFile, mostOfAll, mostSeconds,
 });
 `;
 }

@@ -12,7 +12,11 @@ export function mediaSource(
   { cacheBytes }: { readonly cacheBytes?: number } = {},
 ): Source {
   const cache = cacheBytes === undefined ? {} : { maxCacheSize: cacheBytes };
-  if (resource instanceof Blob) return new BlobSource(resource, cache);
+  if (resource instanceof Blob)
+    return new BlobSource(resource, {
+      ...cache,
+      useStreamReader: cacheBytes === undefined,
+    });
   if (isRangeReader(resource))
     return new CustomSource({
       getSize: () => resource.size,
