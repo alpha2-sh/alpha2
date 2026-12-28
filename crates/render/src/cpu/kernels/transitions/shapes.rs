@@ -1,12 +1,11 @@
 //! The "Shapes" group's kernels.
 
 use super::{
-    KernelContext, PI, Rgba, Transition, Vec2, atan2f, builtin_aa_ramp, builtin_aa_step,
-    builtin_premultiply, cosf, dot, fract, fwidth_fine, gl_uv, length, mix, mix4, quad, select,
-    sinf, sub, transition_row,
+    KernelContext, PI, Rgba, Transition, Vec2, atan2f, builtin_aa_ramp, builtin_premultiply, cosf,
+    dot, fract, fwidth_fine, gl_aa_step, gl_aa_steps, gl_uv, length, mix, mix4, quad, select, sinf,
+    sub, transition_row,
 };
-use crate::RenderSize;
-use crate::cpu::kernels::{builtin_floor_mod, pixel_uv};
+use crate::cpu::kernels::builtin_floor_mod;
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
     ("box", Transition::within_inputs(box_transition)),
@@ -28,21 +27,6 @@ pub(super) static KERNELS: &[(&str, Transition)] = &[
     ("shape-wipe", Transition::within_inputs(shape_wipe)),
 ];
 
-/// `builtin_aa_step(edge, value)` at `(x, y)`, with `field` giving both from gl-transitions uv.
-pub(super) fn gl_aa_step(
-    size: RenderSize,
-    x: u32,
-    y: u32,
-    field: impl Fn(Vec2) -> (f32, f32),
-) -> f32 {
-    let width = fwidth_fine(size, x, y, |uv| {
-        let (edge, value) = field(gl_uv(uv));
-        value - edge
-    });
-    let (edge, value) = field(gl_uv(pixel_uv(size, x, y)));
-    builtin_aa_step(edge, value, width)
-}
-
 fn box_transition(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let rect_in = context.boolean("rect_in");
@@ -56,12 +40,11 @@ fn box_transition(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let y1 = select(select(0.0, 1.0 - p, top), inset, centered);
     let x2 = select(select(1.0, p, left), 1.0 - inset, centered);
     let y2 = select(select(p, 1.0, top), 1.0 - inset, centered);
-    let size = context.size;
     transition_row(context, y, x0, out, |x, _| {
-        let in_rect = gl_aa_step(size, x, y, |uv| (x1, uv[0]))
-            * gl_aa_step(size, x, y, |uv| (uv[0], x2))
-            * gl_aa_step(size, x, y, |uv| (y1, uv[1]))
-            * gl_aa_step(size, x, y, |uv| (uv[1], y2));
+        let in_rect = gl_aa_step(context, x, y, |uv| (x1, uv[0]))
+            * gl_aa_step(context, x, y, |uv| (uv[0], x2))
+            * gl_aa_step(context, x, y, |uv| (y1, uv[1]))
+            * gl_aa_step(context, x, y, |uv| (uv[1], y2));
         mix4(
             context.from_here(x, y),
             context.to_here(x, y),
@@ -122,9 +105,8 @@ fn bow_tie_shapes(
     out: &mut [Rgba],
     incoming: impl Fn(Vec2) -> f32,
 ) {
-    let size = context.size;
     transition_row(context, y, x0, out, |x, _| {
-        let shown = gl_aa_step(size, x, y, |uv| (0.0, incoming(uv)));
+        let shown = gl_aa_step(context, x, y, |uv| (0.0, incoming(uv)));
         mix4(context.from_here(x, y), context.to_here(x, y), shown)
     });
 }
@@ -245,9 +227,8 @@ fn fragment(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
 fn polar_function(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let segments = context.float("segments").round_ties_even();
-    let size = context.size;
     transition_row(context, y, x0, out, |x, _| {
-        let outside = gl_aa_step(size, x, y, |uv| {
+        let outside = gl_aa_step(context, x, y, |uv| {
             let angle = atan2f(uv[1] - 0.5, uv[0] - 0.5) - 0.5 * PI;
             let radius = (cosf(segments * angle) + 4.0) / 4.0;
             (radius * progress, length(sub(uv, [0.5, 0.5])))
@@ -258,11 +239,11 @@ fn polar_function(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
 
 /// `rectangle` and `rectangle-crop`: coverage of the box from `t - 0.25` to `1.25 - t` on both
 /// axes.
-fn box_coverage(size: RenderSize, x: u32, y: u32, t: f32) -> f32 {
-    let box_x = gl_aa_step(size, x, y, |uv| (t, uv[0] + 0.25))
-        * gl_aa_step(size, x, y, |uv| (t, 1.25 - uv[0]));
-    let box_y = gl_aa_step(size, x, y, |uv| (t, uv[1] + 0.25))
-        * gl_aa_step(size, x, y, |uv| (t, 1.25 - uv[1]));
+fn box_coverage(context: &KernelContext<'_>, x: u32, y: u32, t: f32) -> f32 {
+    let box_x = gl_aa_step(context, x, y, |uv| (t, uv[0] + 0.25))
+        * gl_aa_step(context, x, y, |uv| (t, 1.25 - uv[0]));
+    let box_y = gl_aa_step(context, x, y, |uv| (t, uv[1] + 0.25))
+        * gl_aa_step(context, x, y, |uv| (t, 1.25 - uv[1]));
     box_x * box_y
 }
 
@@ -271,7 +252,7 @@ fn rectangle(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let bg_color = builtin_premultiply(context.vec4("bg_color"));
     let t = (1.0 - 2.0 * progress).abs();
     transition_row(context, y, x0, out, |x, _| {
-        let coverage = box_coverage(context.size, x, y, t);
+        let coverage = box_coverage(context, x, y, t);
         let image = if progress < 0.5 {
             context.from_here(x, y)
         } else {
@@ -286,7 +267,7 @@ fn rectangle_crop(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let bg_color = builtin_premultiply(context.vec4("bg_color"));
     let t = 1.0 - 2.0 * (progress - 0.5).abs();
     transition_row(context, y, x0, out, |x, _| {
-        let coverage = box_coverage(context.size, x, y, t);
+        let coverage = box_coverage(context, x, y, t);
         let image = if progress < 0.5 {
             context.from_here(x, y)
         } else {
@@ -296,10 +277,12 @@ fn rectangle_crop(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     });
 }
 
+fn star_turn(theta: f32) -> Vec2 {
+    [cosf(theta), sinf(theta)]
+}
+
 /// `star_rotate`.
-fn star_rotate(v: Vec2, theta: f32) -> Vec2 {
-    let cos_theta = cosf(theta);
-    let sin_theta = sinf(theta);
+fn star_rotate(v: Vec2, [cos_theta, sin_theta]: Vec2) -> Vec2 {
     [
         cos_theta * v[0] - sin_theta * v[1],
         sin_theta * v[0] + cos_theta * v[1],
@@ -315,16 +298,19 @@ fn star_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let border_color = builtin_premultiply(context.vec4("border_color"));
     let center = context.vec2("star_center");
     let scaled = (2.0 * thickness + 1.0) * progress - thickness;
+    let edges = [-scaled, -(scaled + thickness)];
+    let turn = star_turn(rotation * star_angle);
     let star_value = |uv: Vec2| {
-        let centered = star_rotate(sub(uv, center), rotation * star_angle);
+        let centered = star_rotate(sub(uv, center), turn);
         let theta = atan2f(centered[1], centered[0]) + PI;
-        let rotated = star_rotate(centered, -star_angle * ((theta / star_angle).floor() + 0.5));
+        let rotated = star_rotate(
+            centered,
+            star_turn(-star_angle * ((theta / star_angle).floor() + 0.5)),
+        );
         rotated[0] * 0.3 - rotated[1].abs()
     };
-    let size = context.size;
     transition_row(context, y, x0, out, |x, _| {
-        let inner = gl_aa_step(size, x, y, |uv| (-scaled, star_value(uv)));
-        let outer = gl_aa_step(size, x, y, |uv| (-(scaled + thickness), star_value(uv)));
+        let [inner, outer] = gl_aa_steps(context, x, y, edges, star_value);
         let bordered = mix4(context.from_here(x, y), border_color, outer);
         mix4(bordered, context.to_here(x, y), inner)
     });

@@ -18,7 +18,7 @@ use libm::{atan2f, cosf, powf, sinf};
 use crate::cpu::image::{CpuImage, PixelBox};
 
 use super::{
-    CpuKernel, KernelContext, builtin_aa_pulse, builtin_aa_ramp, builtin_aa_smoothstep,
+    CpuKernel, KernelContext, QuadValue, builtin_aa_pulse, builtin_aa_ramp, builtin_aa_smoothstep,
     builtin_aa_step, builtin_angle_width, builtin_interval_coverage, builtin_premultiply,
     builtin_smoothstep, builtin_smoothstep4, builtin_straight, fract, fwidth_fine, gl_from_color,
     gl_to_color, gl_uv, mix, mix4, pcg, quad, smoothstep, step, transition_row,
@@ -94,6 +94,48 @@ pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
         .flat_map(|kernels| kernels.iter())
         .find(|(kernel, _)| *kernel == name)
         .map(|(_, kernel)| kernel as &dyn CpuKernel)
+}
+
+/// [`quad`] over gl-transitions coordinates.
+#[inline]
+fn gl_quad<T: QuadValue>(
+    context: &KernelContext<'_>,
+    x: u32,
+    y: u32,
+    field: impl Fn(Vec2) -> T,
+) -> (T, T) {
+    quad(context.size, x, y, |uv| field(gl_uv(uv)))
+}
+
+/// `builtin_aa_step(edge, value)` at `(x, y)`, with `field` giving both from gl-transitions uv.
+#[inline]
+fn gl_aa_step(
+    context: &KernelContext<'_>,
+    x: u32,
+    y: u32,
+    field: impl Fn(Vec2) -> (f32, f32),
+) -> f32 {
+    let ([edge, value, _], [_, _, width]) = gl_quad(context, x, y, |uv| {
+        let (edge, value) = field(uv);
+        [edge, value, value - edge]
+    });
+    builtin_aa_step(edge, value, width)
+}
+
+/// `value` at `(x, y)` and its `builtin_aa_step` past each of `edges`.
+#[inline]
+fn gl_aa_steps<const N: usize>(
+    context: &KernelContext<'_>,
+    x: u32,
+    y: u32,
+    edges: [f32; N],
+    value: impl Fn(Vec2) -> f32,
+) -> [f32; N] {
+    let ((value, _), (_, widths)) = gl_quad(context, x, y, |uv| {
+        let value = value(uv);
+        (value, edges.map(|edge| value - edge))
+    });
+    std::array::from_fn(|index| builtin_aa_step(edges[index], value, widths[index]))
 }
 
 #[inline]

@@ -4,8 +4,9 @@ use libm::asinf;
 
 use super::{
     KernelContext, PI, Rgba, Transition, Vec2, builtin_aa_step, builtin_interval_coverage,
-    builtin_premultiply, builtin_smoothstep, cosf, dot, fract, fwidth_fine, gl_from_color,
-    gl_to_color, gl_uv, mix, mix4, powf, select, sinf, transition_row,
+    builtin_premultiply, builtin_smoothstep, cosf, dot, fract, fwidth_fine, gl_aa_step,
+    gl_from_color, gl_quad, gl_to_color, gl_uv, mix, mix4, powf, quad, select, sinf,
+    transition_row,
 };
 use crate::cpu::kernels::{builtin_cell, builtin_hash3, builtin_over, builtin_unit, builtin_valid};
 
@@ -23,14 +24,6 @@ pub(super) static KERNELS: &[(&str, Transition)] = &[
 #[inline]
 fn scale4(color: Rgba, s: f32) -> Rgba {
     color.map(|channel| channel * s)
-}
-
-/// `fwidthFine` of each component of a vector field over the shader's uv.
-fn vector_width(context: &KernelContext<'_>, x: u32, y: u32, field: impl Fn(Vec2) -> Vec2) -> Vec2 {
-    [
-        fwidth_fine(context.size, x, y, |uv| field(uv)[0]),
-        fwidth_fine(context.size, x, y, |uv| field(uv)[1]),
-    ]
 }
 
 /// `builtin_interval_coverage` of both components of `p`.
@@ -77,10 +70,8 @@ fn cube(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             skew(to_q, to_persp, 1.0 - to_q[0]),
         )
     };
-    transition_row(context, y, x0, out, |x, uv| {
-        let from_w = vector_width(context, x, y, |uv| points(gl_uv(uv)).0);
-        let to_w = vector_width(context, x, y, |uv| points(gl_uv(uv)).1);
-        let (from_p, to_p) = points(gl_uv(uv));
+    transition_row(context, y, x0, out, |x, _| {
+        let ((from_p, to_p), (from_w, to_w)) = gl_quad(context, x, y, points);
         let from_r = project(from_p, lift);
         let to_r = project(to_p, lift);
         let from_in = inside(from_p, from_w);
@@ -116,15 +107,10 @@ fn doorway(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         door
     };
     let next = |p: Vec2| -> Vec2 { [(p[0] + -0.5) * size + 0.5, (p[1] + -0.5) * size + 0.5] };
-    transition_row(context, y, x0, out, |x, uv| {
-        let p = gl_uv(uv);
-        let slit = middle_slit(p);
-        let door_point = door(p);
-        let next_point = next(p);
+    transition_row(context, y, x0, out, |x, _| {
+        let ((slit, [door_point, next_point]), (slit_w, [door_w, next_w])) =
+            gl_quad(context, x, y, |p| (middle_slit(p), [door(p), next(p)]));
         let floor_point = project(next_point, -0.02);
-        let door_w = vector_width(context, x, y, |uv| door(gl_uv(uv)));
-        let next_w = vector_width(context, x, y, |uv| next(gl_uv(uv)));
-        let slit_w = fwidth_fine(context.size, x, y, |uv| middle_slit(gl_uv(uv)) - 0.0);
         let door_in = builtin_aa_step(0.0, slit, slit_w)
             * builtin_interval_coverage(door_point[0], door_w[0])
             * builtin_interval_coverage(door_point[1], door_w[1]);
@@ -168,10 +154,8 @@ fn swap(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         ];
         (from_p, to_p)
     };
-    transition_row(context, y, x0, out, |x, uv| {
-        let from_w = vector_width(context, x, y, |uv| points(gl_uv(uv)).0);
-        let to_w = vector_width(context, x, y, |uv| points(gl_uv(uv)).1);
-        let (from_p, to_p) = points(gl_uv(uv));
+    transition_row(context, y, x0, out, |x, _| {
+        let ((from_p, to_p), (from_w, to_w)) = gl_quad(context, x, y, points);
         let from_r = project(from_p, -0.02);
         let to_r = project(to_p, -0.02);
         let from_in = inside(from_p, from_w);
@@ -218,7 +202,7 @@ fn grid_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let flip = (progress - pause) / (1.0 - pause * 2.0);
     let tile = 1.0 / size[0];
     // The card's half width and its signed distance to the card's edge.
-    let card = |p: Vec2| -> (f32, f32, f32) {
+    let card = |p: Vec2| -> [f32; 3] {
         let position = [(size[0] * p[0]).floor(), (size[1] * p[1]).floor()];
         let r = builtin_unit(builtin_hash3(
             builtin_cell(position[0]),
@@ -228,26 +212,19 @@ fn grid_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let cp = builtin_smoothstep(0.0, 1.0 - r, flip);
         let delta = position[0] * tile;
         let half_width = (cp - 0.5).abs();
-        (
+        [
             cp,
             half_width,
             half_width - (size[0] * (p[0] - delta) - 0.5).abs(),
-        )
+        ]
     };
     transition_row(context, y, x0, out, |x, uv| {
         let p = gl_uv(uv);
-        let delta = grid_flip_delta(p, size);
         let off_divider = if divider > 0.0 {
-            let width = fwidth_fine(context.size, x, y, |uv| {
-                grid_flip_delta(gl_uv(uv), size) - divider
-            });
-            builtin_aa_step(divider, delta, width)
+            gl_aa_step(context, x, y, |uv| (divider, grid_flip_delta(uv, size)))
         } else {
             1.0
         };
-        let (cp, half_width, edge) = card(p);
-        let edge_width = fwidth_fine(context.size, x, y, |uv| card(gl_uv(uv)).2);
-        let on_card = builtin_aa_step(0.0, edge, edge_width);
         if progress < pause {
             let fading = progress / pause;
             return mix4(
@@ -257,6 +234,8 @@ fn grid_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             );
         }
         if progress < 1.0 - pause {
+            let ([cp, half_width, edge], [_, _, edge_width]) = gl_quad(context, x, y, card);
+            let on_card = builtin_aa_step(0.0, edge, edge_width);
             let offset = tile / 2.0 + (size[0] * p[0]).floor() * tile;
             let flipped = [
                 (p[0] - offset) / half_width.max(0.0001) * 0.5 + offset,
@@ -291,14 +270,10 @@ fn tiles_wave(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let flips = [context.boolean("flip_x"), context.boolean("flip_y")];
     let tile_size = [1.0 / count[0], 1.0 / count[1]];
     let tiles = count[0] * count[1];
-    transition_row(context, y, x0, out, |x, uv| {
-        let footprint = vector_width(context, x, y, |uv| {
-            let uv = gl_uv(uv);
-            [uv[0] * count[0], uv[1] * count[1]]
-        });
-        let uv = gl_uv(uv);
-        let in_tile = [fract(uv[0] * count[0]), fract(uv[1] * count[1])];
-        let tile = [(uv[0] * count[0]).floor(), (uv[1] * count[1]).floor()];
+    transition_row(context, y, x0, out, |x, _| {
+        let (grid, footprint) = gl_quad(context, x, y, |uv| [uv[0] * count[0], uv[1] * count[1]]);
+        let in_tile = grid.map(fract);
+        let tile = grid.map(f32::floor);
         let offset = (tile[1] + tile[0] * count[1]) / tiles;
         let time_offset = ((progress - offset) * tiles).clamp(0.0, 0.5);
         let sin_time = 1.0 - cosf(fract(time_offset) * PI).abs();
@@ -376,9 +351,6 @@ fn simple_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let back = builtin_premultiply(context.vec4("back_color"));
     let half_width = (progress - 0.5).abs();
     transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| {
-            half_width - (gl_uv(uv)[0] - 0.5).abs()
-        });
         let uv = gl_uv(uv);
         let card_uv = [(uv[0] - 0.5) / half_width.max(0.0001) * 0.5 + 0.5, uv[1]];
         let card = if progress >= 0.5 {
@@ -386,7 +358,7 @@ fn simple_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         } else {
             gl_from_color(context, card_uv)
         };
-        let coverage = builtin_aa_step((uv[0] - 0.5).abs(), half_width, width);
+        let coverage = gl_aa_step(context, x, y, |uv| ((uv[0] - 0.5).abs(), half_width));
         mix4(back, card, coverage)
     });
 }
@@ -410,7 +382,7 @@ fn page_peel(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let fold = mix(start, end, progress);
     // The signed distance ahead of the fold, the turn on the cylinder, and
     // the sheet points seen face up and face down.
-    let sheet = |uv: Vec2| -> (f32, f32, Vec2, Vec2) {
+    let sheet = |uv: Vec2| -> ([f32; 3], [Vec2; 2]) {
         let p = [uv[0] * aspect[0], uv[1] * aspect[1]];
         let x = dot(p, d) - fold;
         let turn = asinf((-x / radius).clamp(0.0, 1.0));
@@ -424,15 +396,13 @@ fn page_peel(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             (p[0] - d[0] * (x + back_arc)) / aspect[0],
             (p[1] - d[1] * (x + back_arc)) / aspect[1],
         ];
-        (x, turn, front_uv, back_uv)
+        ([x, turn, x - -radius], [front_uv, back_uv])
     };
-    transition_row(context, y, x0, out, |px, uv| {
-        let (x, turn, front_uv, back_uv) = sheet(uv);
-        let front_w = vector_width(context, px, y, |uv| sheet(uv).2);
-        let back_w = vector_width(context, px, y, |uv| sheet(uv).3);
+    transition_row(context, y, x0, out, |px, _| {
+        let (([x, turn, _], [front_uv, back_uv]), ([_, _, sheet_width], [front_w, back_w])) =
+            quad(context.size, px, y, sheet);
         let front_in = inside(front_uv, front_w);
         let back_in = inside(back_uv, back_w);
-        let sheet_width = fwidth_fine(context.size, px, y, |uv| sheet(uv).0 - -radius);
         let on_sheet = builtin_aa_step(-radius, x, sheet_width);
         let light = select(1.0, 0.6 + 0.4 * cosf(turn).abs(), x < 0.0);
         let front = context.from_color(front_uv);

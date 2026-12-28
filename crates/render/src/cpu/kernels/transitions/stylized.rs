@@ -7,7 +7,7 @@ use libm::{atan2f, cosf, expf};
 use super::{
     FRAC_PI_2, KernelContext, Rgba, Transition, Vec2, add, add4, builtin_aa_step,
     builtin_interval_coverage, builtin_premultiply, builtin_smoothstep, builtin_smoothstep4,
-    builtin_straight, distance, dot, fract, fwidth_fine, gl_from_color, gl_to_color, gl_uv,
+    builtin_straight, distance, dot, fract, gl_aa_step, gl_from_color, gl_quad, gl_to_color, gl_uv,
     l1_direction, length, mix, mix4, polynomial_sin, powf, scale, select, sinf, smoothstep, sub,
     transition_row,
 };
@@ -191,9 +191,8 @@ fn squeeze(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let squeezed = |uv: Vec2| 0.5 + (uv[1] - 0.5) / (1.0 - progress);
     let offset = [0.0, progress * color_separation];
     transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| squeezed(gl_uv(uv)));
         let uv = gl_uv(uv);
-        let squeezed_y = squeezed(uv);
+        let (squeezed_y, width) = gl_quad(context, x, y, squeezed);
         let coverage = builtin_interval_coverage(squeezed_y, width);
         if coverage <= 0.0 {
             return context.to_here(x, y);
@@ -237,18 +236,14 @@ fn circle_crop(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let centered = sub(uv, [0.5, 0.5]);
         length([centered[0] * ratio_scale[0], centered[1] * ratio_scale[1]])
     };
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| {
-            distance_from_center(gl_uv(uv)) - radius
-        });
-        let uv = gl_uv(uv);
+    transition_row(context, y, x0, out, |x, _| {
         let image = if progress >= 0.5 {
             context.to_here(x, y)
         } else {
             context.from_here(x, y)
         };
-        let coverage = (1.0 - builtin_aa_step(radius, distance_from_center(uv), width))
-            * select(0.0, 1.0, radius > 0.0);
+        let outside = gl_aa_step(context, x, y, |uv| (radius, distance_from_center(uv)));
+        let coverage = (1.0 - outside) * select(0.0, 1.0, radius > 0.0);
         mix4(back_color, image, coverage)
     });
 }
@@ -293,14 +288,8 @@ fn polka_dots_curtain(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [R
         let center_distance = distance(uv, center).max(0.000_001);
         (progress / center_distance, cell_distance)
     };
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| {
-            let (edge, value) = terms(gl_uv(uv));
-            value - edge
-        });
-        let uv = gl_uv(uv);
-        let (edge, value) = terms(uv);
-        let mask = 1.0 - builtin_aa_step(edge, value, width);
+    transition_row(context, y, x0, out, |x, _| {
+        let mask = 1.0 - gl_aa_step(context, x, y, terms);
         mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
@@ -400,10 +389,9 @@ fn perlin(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let seed = context.float("seed").to_bits();
     let noise = |uv: Vec2| builtin_value_noise(scale(uv, noise_scale), seed);
     let p = mix(-smoothness, 1.0 + smoothness, progress);
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| noise(gl_uv(uv)));
-        let uv = gl_uv(uv);
-        let q = builtin_aa_smoothstep(p - smoothness, p + smoothness, noise(uv), width);
+    transition_row(context, y, x0, out, |x, _| {
+        let (value, width) = gl_quad(context, x, y, noise);
+        let q = builtin_aa_smoothstep(p - smoothness, p + smoothness, value, width);
         mix4(context.from_here(x, y), context.to_here(x, y), 1.0 - q)
     });
 }
@@ -1032,19 +1020,14 @@ fn undulating_burn_out(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [
             * 0.261_799_4;
         progress + quadratic_in_out(sinf(degs)) * magnitude * sinf(progress * offset)
     };
-    // The distance inside the ring.
-    let inside = |p: Vec2| wave(p) - distance(center, p);
-    transition_row(context, y, x0, out, |x, uv| {
-        let step_at = |edge: f32| {
-            let width = fwidth_fine(context.size, x, y, |uv| inside(gl_uv(uv)) - edge);
-            builtin_aa_step(edge, inside(gl_uv(uv)), width)
-        };
-        let past_glow = step_at(-0.005);
-        let past_burn = step_at(0.005);
-        let past_band = step_at(0.01);
-        let uv = gl_uv(uv);
-        let r = wave(uv);
-        let dist = distance(center, uv);
+    let edges = [-0.005, 0.005, 0.01];
+    transition_row(context, y, x0, out, |x, _| {
+        let (([r, dist], _), (_, widths)) = gl_quad(context, x, y, |p| {
+            let (r, dist) = (wave(p), distance(center, p));
+            ([r, dist], edges.map(|edge| r - dist - edge))
+        });
+        let [past_glow, past_burn, past_band] =
+            [0, 1, 2].map(|index| builtin_aa_step(edges[index], r - dist, widths[index]));
         let source = context.from_here(x, y);
         let target = context.to_here(x, y);
         let smooth = mix4(
@@ -1070,13 +1053,10 @@ fn water_drop(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let amplitude = context.float("amplitude");
     let speed = context.float("speed");
     transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| {
-            length(sub(gl_uv(uv), [0.5, 0.5])) - progress
-        });
         let uv = gl_uv(uv);
         let direction = sub(uv, [0.5, 0.5]);
         let dist = length(direction);
-        let outside = builtin_aa_step(progress, dist, width);
+        let outside = gl_aa_step(context, x, y, |uv| (progress, length(sub(uv, [0.5, 0.5]))));
         let offset = scale(direction, sinf(dist * amplitude - progress * speed));
         let target = context.to_here(x, y);
         let still = mix4(context.from_here(x, y), target, progress);

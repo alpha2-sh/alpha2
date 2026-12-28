@@ -4,8 +4,9 @@ use super::{
     KernelContext, PI, Rgba, SQRT_2, TAU, Transition, Vec2, add, add4, atan2f, builtin_aa_pulse,
     builtin_aa_ramp, builtin_aa_smoothstep, builtin_aa_step, builtin_angle_width,
     builtin_interval_coverage, builtin_premultiply, builtin_smoothstep, builtin_straight, cosf,
-    distance, dot, fract, fwidth_fine, gl_from_color, gl_to_color, gl_uv, l1_direction, length,
-    mix4, polynomial_sin, scale, select, sign, sinf, smoothstep, step, sub, transition_row,
+    distance, dot, fract, fwidth_fine, gl_aa_step, gl_from_color, gl_quad, gl_to_color, gl_uv,
+    l1_direction, length, mix4, polynomial_sin, scale, select, sign, sinf, smoothstep, step, sub,
+    transition_row,
 };
 use crate::cpu::kernels::{builtin_hsv_to_rgb, builtin_over, builtin_rgb_to_hsv, mix};
 
@@ -106,10 +107,9 @@ fn circle_open(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let opening = context.boolean("opening");
     let phase = select(1.0 - progress, progress, opening);
     let value = |uv: Vec2| SQRT_2 * distance([0.5, 0.5], uv) - phase * (1.0 + smoothness);
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| value(gl_uv(uv)));
-        let uv = gl_uv(uv);
-        let mask = builtin_aa_smoothstep(-smoothness, 0.0, value(uv), width);
+    transition_row(context, y, x0, out, |x, _| {
+        let (outside, width) = gl_quad(context, x, y, value);
+        let mask = builtin_aa_smoothstep(-smoothness, 0.0, outside, width);
         mix4(
             context.from_here(x, y),
             context.to_here(x, y),
@@ -169,10 +169,9 @@ fn directional_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgb
     let edge = dot(vector, [0.5, 0.5]);
     let value = |uv: Vec2| dot(vector, uv) - (edge - 0.5 + progress * (1.0 + smoothness));
     let started = 1.0 - step(progress, 0.0);
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| value(gl_uv(uv)));
-        let uv = gl_uv(uv);
-        let mask = started * (1.0 - builtin_aa_smoothstep(-smoothness, 0.0, value(uv), width));
+    transition_row(context, y, x0, out, |x, _| {
+        let (ahead, width) = gl_quad(context, x, y, value);
+        let mask = started * (1.0 - builtin_aa_smoothstep(-smoothness, 0.0, ahead, width));
         mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
@@ -182,12 +181,8 @@ fn circle(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let center = context.vec2("center");
     let back_color = builtin_premultiply(context.vec4("back_color"));
     let radius = 8.0_f32.sqrt() * (progress - 0.5).abs();
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| {
-            distance(gl_uv(uv), center) - radius
-        });
-        let uv = gl_uv(uv);
-        let coverage = (1.0 - builtin_aa_step(radius, distance(uv, center), width))
+    transition_row(context, y, x0, out, |x, _| {
+        let coverage = (1.0 - gl_aa_step(context, x, y, |uv| (radius, distance(uv, center))))
             * select(0.0, 1.0, radius > 0.0);
         let image = if progress >= 0.5 {
             context.to_here(x, y)
