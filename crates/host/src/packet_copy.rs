@@ -20,8 +20,8 @@ use alpha2_engine::{AudioRenderer, EngineProject, PassthroughAudio};
 use alpha2_media::{AudioBlock, CancelToken, SpeakerLayout, YuvEncoding};
 use alpha2_model::Project;
 use alpha2_native::{
-    AudioBlockFeed, AudioStreamConfig, CopyAudio, NativeAudioCodec, NativeVideoCodec, PacketCopy,
-    PacketCopyAudio, PacketCopyPlanner, PacketCopyRequest,
+    AudioBlockFeed, AudioStreamConfig, CopyAudio, CopyError, NativeAudioCodec, NativeVideoCodec,
+    PacketCopy, PacketCopyAudio, PacketCopyPlanner, PacketCopyRequest, PlanError,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde_json::{Value, json};
@@ -73,8 +73,9 @@ fn copy_worker_watch(stage: &str) -> (Arc<WorkerHeartbeat>, Duration) {
 }
 
 /// # Errors
-/// The outer error is a failure no fallback to rendering can get past (a stalled source read, a
-/// worker that panicked or could not start); the inner error is the plan's reason not to copy.
+/// The outer error is a failure no fallback to rendering can get past (a source that cannot be read
+/// or a stalled read of it, a worker that panicked or could not start); the inner error is the
+/// plan's reason not to copy.
 pub(crate) fn watched_packet_copy_plan(
     request: CopyRequest,
 ) -> Result<Result<CopyPlan, String>, HostPipelineError> {
@@ -101,7 +102,7 @@ pub(crate) fn watched_packet_copy_plan(
             ))
             .with_phase(ExportPhase::Decode, None)
         },
-    )
+    )?
 }
 
 pub(crate) struct CopyPlan {
@@ -127,15 +128,30 @@ impl CopyPlan {
 }
 
 /// # Errors
-/// The first reason it cannot, from the request, the project, or the file.
-pub(crate) fn packet_copy_plan(request: &CopyRequest) -> Result<CopyPlan, String> {
+/// As [`watched_packet_copy_plan`]; the inner error is the first reason, from the request, the
+/// project, or the file.
+pub(crate) fn packet_copy_plan(
+    request: &CopyRequest,
+) -> Result<Result<CopyPlan, String>, HostPipelineError> {
+    match plan_runs(request) {
+        Ok(plan) => Ok(Ok(plan)),
+        Err(PlanError::Read(error)) => {
+            Err(HostPipelineError::from_error(error).with_phase(ExportPhase::Decode, None))
+        }
+        Err(ineligible) => Ok(Err(ineligible.to_string())),
+    }
+}
+
+fn plan_runs(request: &CopyRequest) -> Result<CopyPlan, PlanError> {
     if let Some(name) = &request.pinned_encoder {
-        return Err(format!(
-            "the request pins the encoder {name}, and a copy encodes no video"
-        ));
+        return Err(
+            format!("the request pins the encoder {name}, and a copy encodes no video").into(),
+        );
     }
     if crate::config::configured_frame_capture().is_some() {
-        return Err("ALPHA2_EXPORT_FRAMES_Y4M captures rendered frames".to_owned());
+        return Err("ALPHA2_EXPORT_FRAMES_Y4M captures rendered frames"
+            .to_owned()
+            .into());
     }
     let plan = alpha2_engine::passthrough_plan(
         &request.project,
@@ -194,12 +210,11 @@ pub(crate) fn packet_copy_plan(request: &CopyRequest) -> Result<CopyPlan, String
                 channels: 2,
             }),
         });
-        runs.push(run.map_err(|reason| {
-            if plan.segments.len() == 1 {
-                reason
-            } else {
-                format!("clip {}: {reason}", segment.clip_id)
+        runs.push(run.map_err(|error| match error {
+            PlanError::Ineligible(reason) if plan.segments.len() > 1 => {
+                PlanError::Ineligible(format!("clip {}: {reason}", segment.clip_id))
             }
+            error => error,
         })?);
     }
     Ok(CopyPlan {
@@ -361,6 +376,10 @@ fn copy_with_audio(
     let result = match (copied, feed_error) {
         (Ok(report), _) => Ok(report),
         (Err(_), Some(error)) => Err(error),
+        (Err(CopyError::Read(error)), None) => {
+            Err(HostPipelineError::from_error(error).with_phase(ExportPhase::Decode, None))
+        }
+        (Err(CopyError::Write(error)), None) => Err(HostPipelineError::from_error(error)),
         (Err(error), None) => Err(HostPipelineError::from_error(error)),
     };
     (result, feed.map(|feed| feed.renderer))

@@ -612,7 +612,7 @@ impl NativeAudioDecoder {
                     timestamp,
                     i32::try_from(ffi::AVSEEK_FLAG_BACKWARD).expect("seek flag fits i32"),
                 )
-                .map_err(|error| seek_failure(&self.input, error, cancel))?;
+                .map_err(|error| fatal_demux_failure(&self.input, error, cancel))?;
         }
         self.decoder.flush_buffers();
         self.restart(Some(target));
@@ -1754,7 +1754,7 @@ impl NativeDecoder {
         );
         self.stages.seek = self.stages.seek.saturating_add(seek_started.elapsed());
         self.stages.seeks = self.stages.seeks.saturating_add(1);
-        sought.map_err(|error| seek_failure(&self.input, error, cancel))?;
+        sought.map_err(|error| fatal_demux_failure(&self.input, error, cancel))?;
         self.flush_video();
         Ok(())
     }
@@ -2541,8 +2541,12 @@ pub(crate) fn demux_failure(
     }
 }
 
-/// A seek failure on `input`, as [`demux_failure`] reads it.
-fn seek_failure(input: &DemuxInput, error: RsmpegError, cancel: &CancelToken) -> DecodeError {
+/// A failure on `input` nothing may skip, as [`demux_failure`] reads it.
+pub(crate) fn fatal_demux_failure(
+    input: &DemuxInput,
+    error: RsmpegError,
+    cancel: &CancelToken,
+) -> DecodeError {
     demux_failure(input, error, cancel).map_or_else(|failure| failure, adapter_error)
 }
 

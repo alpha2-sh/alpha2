@@ -4,7 +4,7 @@ use alpha2_host_media::remote::SourceLocation;
 
 use alpha2_ffmpeg_bridge::DemuxInput;
 use alpha2_media::{
-    CancelToken, ChromaLocation, ColorMetadata, EncodeError, StreamKind, YuvEncoding,
+    CancelToken, ChromaLocation, ColorMetadata, DecodeError, EncodeError, StreamKind, YuvEncoding,
 };
 use alpha2_time::MediaTime;
 use rsmpeg::avutil::{AVRational, av_rescale_q};
@@ -12,7 +12,8 @@ use rsmpeg::ffi;
 
 use crate::NativeVideoCodec;
 use crate::capabilities::FfmpegCodec;
-use crate::convert::{encode_adapter_error, encode_adapter_error_at, tick_base};
+use crate::convert::tick_base;
+use crate::decode::fatal_demux_failure;
 use crate::mux::{AudioStream, Muxer, VideoStream};
 
 /// The stream an export copies from and what it must match.
@@ -216,6 +217,100 @@ pub struct PacketCopyReport {
     pub publish: Option<crate::PublishReport>,
 }
 
+/// Why there is no plan.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum PlanError {
+    /// The range cannot be copied, and why; a render can still make it.
+    Ineligible(String),
+    /// The source's bytes could not be read, or the plan was cancelled: [`DecodeError::Source`] or
+    /// [`DecodeError::Cancelled`]. A render would read the same source.
+    Read(DecodeError),
+}
+
+impl PlanError {
+    fn of(error: DecodeError, what: &str) -> Self {
+        match error {
+            DecodeError::Source(_) | DecodeError::Cancelled => Self::Read(error),
+            error => Self::Ineligible(format!("{what}: {error}")),
+        }
+    }
+}
+
+impl From<String> for PlanError {
+    fn from(reason: String) -> Self {
+        Self::Ineligible(reason)
+    }
+}
+
+impl std::fmt::Display for PlanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ineligible(reason) => formatter.write_str(reason),
+            Self::Read(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Ineligible(_) => None,
+            Self::Read(error) => Some(error),
+        }
+    }
+}
+
+/// How a copy failed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum CopyError {
+    /// The copy was cancelled.
+    Cancelled,
+    /// A source could not be opened or read.
+    Read(DecodeError),
+    /// The output, or the mix encoded into it, failed.
+    Write(EncodeError),
+}
+
+impl From<DecodeError> for CopyError {
+    fn from(error: DecodeError) -> Self {
+        match error {
+            DecodeError::Cancelled => Self::Cancelled,
+            error => Self::Read(error),
+        }
+    }
+}
+
+impl From<EncodeError> for CopyError {
+    fn from(error: EncodeError) -> Self {
+        match error {
+            EncodeError::Cancelled => Self::Cancelled,
+            error => Self::Write(error),
+        }
+    }
+}
+
+impl std::fmt::Display for CopyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => EncodeError::Cancelled.fmt(formatter),
+            Self::Read(error) => error.fmt(formatter),
+            Self::Write(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for CopyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Cancelled => None,
+            Self::Read(error) => Some(error),
+            Self::Write(error) => Some(error),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ScannedPacket {
     pts: i64,
@@ -230,9 +325,10 @@ struct ScannedPacket {
 /// Hosts planning several runs use one [`PacketCopyPlanner`], which reads each source once.
 ///
 /// # Errors
-/// Names the container, codec, size, color or frame timing a copy would not reproduce, or a run
-/// that does not start at an IDR picture.
-pub fn plan_packet_copy(request: &PacketCopyRequest<'_>) -> Result<PacketCopyPlan, String> {
+/// [`PlanError::Ineligible`] names the container, codec, size, color or frame timing a copy would
+/// not reproduce, or a run that does not start at an IDR picture; [`PlanError::Read`] is a source
+/// that could not be read.
+pub fn plan_packet_copy(request: &PacketCopyRequest<'_>) -> Result<PacketCopyPlan, PlanError> {
     PacketCopyPlanner::new(CancelToken::default()).plan(request)
 }
 
@@ -245,9 +341,9 @@ pub struct PacketCopyPlanner {
 /// What a plan learns of one source file, each part read on first use.
 #[derive(Default)]
 struct SourceFacts {
-    probe: Option<Result<crate::ProbeResult, String>>,
-    video: Option<Result<VideoParameters, String>>,
-    scan: Option<Result<std::rc::Rc<Scan>, String>>,
+    probe: Option<Result<crate::ProbeResult, PlanError>>,
+    video: Option<Result<VideoParameters, PlanError>>,
+    scan: Option<Result<std::rc::Rc<Scan>, PlanError>>,
 }
 
 /// The selected video stream's codec parameters a copy depends on.
@@ -283,9 +379,9 @@ impl PacketCopyPlanner {
     ///
     /// # Errors
     /// As [`plan_packet_copy`], and a cancel.
-    pub fn plan(&mut self, request: &PacketCopyRequest<'_>) -> Result<PacketCopyPlan, String> {
+    pub fn plan(&mut self, request: &PacketCopyRequest<'_>) -> Result<PacketCopyPlan, PlanError> {
         if request.frame_times.is_empty() {
-            return Err("the range has no frames".to_owned());
+            return Err("the range has no frames".to_owned().into());
         }
         let probed = self.probe(request.source)?;
         let (video_index, audio_stream) = check_metadata(&probed, request)?;
@@ -304,9 +400,9 @@ impl PacketCopyPlanner {
             .zip(request.frame_times)
             .any(|(pts, time)| av_rescale_q(*pts, time_base, tick_base()) != time.ticks())
         {
-            return Err(
+            return Err(PlanError::Ineligible(
                 "the export's frame times do not land on the source's time base".to_owned(),
-            );
+            ));
         }
         let scanned = self.scan(
             request.source,
@@ -323,22 +419,27 @@ impl PacketCopyPlanner {
             audio_stream,
             contract,
         )
+        .map_err(PlanError::Ineligible)
     }
 
     fn facts(&mut self, source: &SourceLocation) -> &mut SourceFacts {
         self.sources.entry(source.clone()).or_default()
     }
 
-    fn probe(&mut self, source: &SourceLocation) -> Result<crate::ProbeResult, String> {
+    fn probe(&mut self, source: &SourceLocation) -> Result<crate::ProbeResult, PlanError> {
         self.facts(source)
             .probe
             .get_or_insert_with(|| {
-                crate::probe(source).map_err(|error| format!("probe failed: {error}"))
+                crate::probe(source).map_err(|error| PlanError::of(error, "probe failed"))
             })
             .clone()
     }
 
-    fn video(&mut self, source: &SourceLocation, index: usize) -> Result<VideoParameters, String> {
+    fn video(
+        &mut self,
+        source: &SourceLocation,
+        index: usize,
+    ) -> Result<VideoParameters, PlanError> {
         self.facts(source)
             .video
             .get_or_insert_with(|| video_parameters(source, index))
@@ -352,7 +453,7 @@ impl PacketCopyPlanner {
         audio: Option<usize>,
         codec: NativeVideoCodec,
         length_size: usize,
-    ) -> Result<std::rc::Rc<Scan>, String> {
+    ) -> Result<std::rc::Rc<Scan>, PlanError> {
         let cancel = self.cancel.clone();
         self.facts(source)
             .scan
@@ -634,7 +735,7 @@ pub fn same_chroma_siting(source: ChromaLocation, output: ChromaLocation) -> boo
     centred(source) == centred(output)
 }
 
-fn video_parameters(source: &SourceLocation, index: usize) -> Result<VideoParameters, String> {
+fn video_parameters(source: &SourceLocation, index: usize) -> Result<VideoParameters, PlanError> {
     let input = open(source)?;
     let stream = input
         .streams()
@@ -748,8 +849,9 @@ fn copyable_audio(
     Ok(index)
 }
 
-fn open(source: &SourceLocation) -> Result<DemuxInput, String> {
-    crate::decode::open_input(source).map_err(|error| format!("cannot open the source: {error}"))
+fn open(source: &SourceLocation) -> Result<DemuxInput, PlanError> {
+    crate::decode::open_input(source)
+        .map_err(|error| PlanError::of(error, "cannot open the source"))
 }
 
 /// The byte width of each NAL length prefix. Only length-prefixed (MP4) streams are copied; Annex B
@@ -823,7 +925,7 @@ fn scan(
     length_size: usize,
     audio: Option<usize>,
     cancel: &CancelToken,
-) -> Result<Scan, String> {
+) -> Result<Scan, PlanError> {
     let mut input = open(path)?;
     crate::decode::interrupt_on_cancel(&input, cancel);
     input.keep_only(
@@ -836,16 +938,17 @@ fn scan(
         audio.and_then(|audio| input.streams().get(audio).map(|stream| stream.time_base));
     let mut packets = Vec::new();
     let mut audio_span: Option<(i64, i64, i64, i64)> = None;
-    let cancelled = || "the export was cancelled while its copy was planned".to_owned();
     loop {
         if cancel.is_cancelled() {
-            return Err(cancelled());
+            return Err(PlanError::Read(DecodeError::Cancelled));
         }
         let packet = match input.read_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
-            Err(_) if cancel.is_cancelled() => return Err(cancelled()),
-            Err(error) => return Err(format!("cannot read the source: {error}")),
+            Err(error) => {
+                let error = fatal_demux_failure(&input, error, cancel);
+                return Err(PlanError::of(error, "cannot read the source"));
+            }
         };
         // Lets a host's watchdog see the scan progressing.
         crate::recovery::report_decode_progress();
@@ -873,7 +976,9 @@ fn scan(
             continue;
         }
         if packet.pts == ffi::AV_NOPTS_VALUE {
-            return Err("a source video packet has no presentation time".to_owned());
+            return Err(PlanError::Ineligible(
+                "a source video packet has no presentation time".to_owned(),
+            ));
         }
         let key = packet.flags & i32::try_from(ffi::AV_PKT_FLAG_KEY).unwrap_or(0) != 0;
         packets.push(ScannedPacket {
@@ -984,8 +1089,9 @@ fn check_audio_span(
 /// receives the video packets written.
 ///
 /// # Errors
-/// Returns an adapter failure for an existing output, a partial a running export holds, a read
-/// or write failure, a failed mix, audio the plan does not copy, or a cancel.
+/// [`CopyError::Read`] for a source that cannot be opened or read, [`CopyError::Write`] for an
+/// existing output, a partial a running export holds, a write failure, a failed mix or audio the
+/// plan does not copy, or a cancel.
 pub fn copy_packets(
     copy: &PacketCopy,
     output: impl Into<crate::OutputTarget>,
@@ -993,9 +1099,9 @@ pub fn copy_packets(
     audio: CopyAudio<'_>,
     cancel: &CancelToken,
     progress: &mut dyn FnMut(u64),
-) -> Result<PacketCopyReport, EncodeError> {
+) -> Result<PacketCopyReport, CopyError> {
     let first = &copy.segments[0];
-    let input = crate::decode::open_input(&first.source).map_err(encode_adapter_error)?;
+    let input = crate::decode::open_input(&first.source)?;
     let video_stream = {
         let source = &input.streams()[first.video_stream];
         VideoStream {
@@ -1008,7 +1114,7 @@ pub fn copy_packets(
         CopyAudio::None => None,
         CopyAudio::Source => {
             if !copy.copies_audio() {
-                return Err(EncodeError::Adapter("the plan copies no audio".into()));
+                return Err(EncodeError::Adapter("the plan copies no audio".into()).into());
             }
             let index = first.audio_stream.unwrap_or(0);
             let source = &input.streams()[index];
@@ -1042,7 +1148,8 @@ pub fn copy_packets(
             "the copy wrote {} video packets of the planned {}",
             writer.report.video_packets,
             copy.video_packets()
-        )));
+        ))
+        .into());
     }
     let RunWriter {
         mut muxer,
@@ -1076,8 +1183,8 @@ impl RunWriter<'_> {
         copied_audio: bool,
         cancel: &CancelToken,
         progress: &mut dyn FnMut(u64),
-    ) -> Result<(), EncodeError> {
-        let mut input = crate::decode::open_input(&run.source).map_err(encode_adapter_error)?;
+    ) -> Result<(), CopyError> {
+        let mut input = crate::decode::open_input(&run.source)?;
         crate::decode::interrupt_on_cancel(&input, cancel);
         let audio_stream = copied_audio.then_some(run.audio_stream).flatten();
         input.keep_only(
@@ -1098,26 +1205,17 @@ impl RunWriter<'_> {
                     run.first_timestamps.1,
                     i32::try_from(ffi::AVSEEK_FLAG_BACKWARD).unwrap_or(0),
                 )
-                .map_err(|error| {
-                    if cancel.is_cancelled() {
-                        EncodeError::Cancelled
-                    } else {
-                        encode_adapter_error_at("seeking to the run", error)
-                    }
-                })?;
+                .map_err(|error| fatal_demux_failure(&input, error, cancel))?;
             None
         } else {
             Some(0_u64)
         };
-        while let Some(mut packet) = input.read_packet().map_err(|error| {
+        while let Some(mut packet) = input
+            .read_packet()
+            .map_err(|error| fatal_demux_failure(&input, error, cancel))?
+        {
             if cancel.is_cancelled() {
-                EncodeError::Cancelled
-            } else {
-                encode_adapter_error(error)
-            }
-        })? {
-            if cancel.is_cancelled() {
-                return Err(EncodeError::Cancelled);
+                return Err(CopyError::Cancelled);
             }
             let stream = usize::try_from(packet.stream_index).ok();
             if stream == Some(run.video_stream) {

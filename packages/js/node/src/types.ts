@@ -831,6 +831,8 @@ export interface ExportProjectRequest {
    *   size, BT.709 limited 8-bit 4:2:0, square pixels, grid-aligned); falls back to render with
    *   `copyIneligible` if ineligible. Untouched full-file audio is copied; otherwise mixed.
    * - `require-copy`: like `prefer-copy`, but fails with `COPY_INELIGIBLE` instead of rendering.
+   *
+   * A source that cannot be read fails the export with its own code (`MEDIA_*`) under both.
    */
   readonly strategy?: ExportStrategy;
   /** Output video quality. Defaults to `high`. */

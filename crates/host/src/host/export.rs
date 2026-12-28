@@ -375,7 +375,6 @@ impl Host {
         } else if !pixels.is_yuv420p() {
             Some("alpha and 10-bit pictures are rendered".to_owned())
         } else {
-            // A stalled plan fails the export: rendering would read the same sources.
             let plan =
                 crate::packet_copy::watched_packet_copy_plan(crate::packet_copy::CopyRequest {
                     project: project.clone(),

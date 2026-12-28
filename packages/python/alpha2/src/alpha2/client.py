@@ -1156,6 +1156,9 @@ class HostClient:
           ``bit_depth=10`` supports HEVC, AV1, VP9, and ProRes.
         - ``stems``: up to 32 per-track/bus audio files (requires ``include_audio``), moved into
           place atomically with ``output``.
+        - ``strategy``: ``prefer-copy`` copies the source's packets where they are the rendered
+          frames and else renders, ``require-copy`` fails with ``COPY_INELIGIBLE``; a source that
+          cannot be read fails with its own code (``MEDIA_*``) under both.
         - ``overwrite``: required to replace an existing ``output``; overwriting an input is
           always refused.
         - ``on_progress`` / ``cancel``: progress runs on the calling thread (callback exceptions

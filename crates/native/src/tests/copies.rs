@@ -22,6 +22,7 @@ fn a_copy_refuses_a_source_whose_carried_display_a_render_would_not_show() {
             audio: None,
             container: alpha2_media::Container::Mp4,
         })
+        .map_err(|error| error.to_string())
     };
     plan("h264-bt709-copy.mp4").expect("the stream these are made from is copied");
     for (name, expected) in [
@@ -261,6 +262,7 @@ fn copy_plan(
         }),
         container: alpha2_media::Container::Mp4,
     })
+    .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -309,6 +311,7 @@ fn a_copy_takes_only_a_source_whose_container_and_stream_are_tagged_as_the_outpu
             audio: None,
             container: alpha2_media::Container::Mp4,
         })
+        .map_err(|error| error.to_string())
     };
     plan("h264-bt709-transcode.mp4").expect("the stream the next is made from is copied");
     let reason = plan("h264-bt709-transcode-vui-bt601.mp4")
@@ -342,7 +345,8 @@ fn a_copy_names_each_refusal_its_correctness_rests_on() {
         audio: None,
         container: alpha2_media::Container::Mp4,
     })
-    .expect_err("25 fps of a 30 fps source");
+    .expect_err("25 fps of a 30 fps source")
+    .to_string();
     assert!(
         reason.contains("time base") || reason.contains("not exactly its frames"),
         "{reason}"
@@ -387,7 +391,7 @@ fn a_cancelled_copy_leaves_nothing() {
         &mut progress,
     )
     .expect_err("cancelled");
-    assert_eq!(error, EncodeError::Cancelled);
+    assert_eq!(error, crate::CopyError::Cancelled);
     assert!(!output.exists() && !partial_beside(&output).exists());
 }
 
@@ -425,8 +429,8 @@ fn a_planner_reads_each_source_once_and_stops_when_cancelled() {
     assert_eq!(opened() - before, one, "the second run reads nothing again");
     let cancel = CancelToken::default();
     cancel.cancel();
-    let reason = crate::PacketCopyPlanner::new(cancel)
+    let error = crate::PacketCopyPlanner::new(cancel)
         .plan(&request(&source, 0, &early))
         .expect_err("cancelled");
-    assert!(reason.contains("cancelled"), "{reason}");
+    assert_eq!(error, crate::PlanError::Read(DecodeError::Cancelled));
 }
