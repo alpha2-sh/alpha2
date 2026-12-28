@@ -1080,9 +1080,18 @@ report({
 }
 
 // A frame rejected for a validation error fails with that error, and the binding renders on.
-export function webgpuRejectedFrame() {
+export function webgpuRejectedFrame(lateMs = 0) {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+if (${lateMs} > 0) {
+  const own = Object.getOwnPropertyDescriptor(GPUDevice.prototype, "onuncapturederror");
+  Object.defineProperty(GPUDevice.prototype, "onuncapturederror", {
+    ...own,
+    set(handler) {
+      own.set.call(this, handler && ((event) => setTimeout(() => handler.call(this, event), ${lateMs})));
+    },
+  });
+}
 const requestDevice = GPUAdapter.prototype.requestDevice;
 /** @type {GPUDevice | null} */
 let device = null;

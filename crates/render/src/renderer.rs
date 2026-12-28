@@ -396,6 +396,26 @@ pub(crate) struct MeasuredSubmit {
     pub(crate) queue_idle: bool,
     pub(crate) timings: SubmitTimings,
     pub(crate) lease_retire: Duration,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) errors: crate::gpu_errors::PendingErrors,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type ReadbackSubmission = crate::submission_clock::ClockedSubmission;
+#[cfg(target_arch = "wasm32")]
+pub(crate) type ReadbackSubmission = crate::gpu_errors::PendingErrors;
+
+impl MeasuredSubmit {
+    pub(crate) fn into_readback(self) -> ReadbackSubmission {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.submission
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.errors
+        }
+    }
 }
 
 /// Quality controls consumed by pass execution.
@@ -805,6 +825,18 @@ impl Renderer {
     ///
     /// Open it before acquiring the frame's targets so a failed allocation is the frame's error.
     pub(crate) fn command_encoder(&self, label: &'static str) -> RenderEncoder {
+        self.open_encoder(label, crate::gpu_errors::FrameErrorsTo::Submission)
+    }
+
+    pub(crate) fn readback_encoder(&self, label: &'static str) -> RenderEncoder {
+        self.open_encoder(label, crate::gpu_errors::FrameErrorsTo::Readback)
+    }
+
+    fn open_encoder(
+        &self,
+        label: &'static str,
+        errors_to: crate::gpu_errors::FrameErrorsTo,
+    ) -> RenderEncoder {
         self.forget_after_reported_errors();
         // Wait for other frames before opening any scope of this one.
         let frame = self.frame_lock.hold();
@@ -813,6 +845,7 @@ impl Renderer {
         let errors = crate::gpu_errors::FrameErrorScope::open(
             self.gpu.device(),
             crate::Shared::clone(&self.retirement),
+            errors_to,
         );
         #[allow(clippy::disallowed_methods)] // The one place a renderer encoder is created.
         let encoder = self
@@ -907,7 +940,20 @@ impl Renderer {
         } = submitted;
         let queue_idle = first.queue_idle;
         // Scopes close after the submit, in reverse order.
+        #[cfg(target_arch = "wasm32")]
+        let (caught, pending) = (
+            None,
+            crate::gpu_errors::PendingErrors(
+                errors
+                    .into_iter()
+                    .rev()
+                    .filter_map(crate::gpu_errors::FrameErrorScope::close)
+                    .collect(),
+            ),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
         let mut caught = None;
+        #[cfg(not(target_arch = "wasm32"))]
         for scope in errors.into_iter().rev() {
             caught = match (caught, scope.close()) {
                 (Some(alpha2_gpu::GpuErrorKind::OutOfMemory), _) | (_, None) => caught,
@@ -937,6 +983,8 @@ impl Renderer {
             queue_idle,
             timings,
             lease_retire: drain_started.map_or(Duration::ZERO, |started| started.elapsed()),
+            #[cfg(target_arch = "wasm32")]
+            errors: pending,
         })
     }
 

@@ -590,7 +590,7 @@ pub(crate) struct ReadbackFrame {
 /// submission caused it (`DEVICE_HUNG`).
 #[allow(clippy::too_many_lines)]
 pub(crate) fn export_readback_promise(
-    readback: alpha2_render::Yuv420pReadback,
+    mut readback: alpha2_render::Yuv420pReadback,
     health: DeviceHealth,
     loss: alpha2_render::LossClassifier,
     browser_webgpu: bool,
@@ -604,13 +604,30 @@ pub(crate) fn export_readback_promise(
     let size = readback.size();
     let completion = crate::completion::Completion::default();
     let mapped = Arc::new(Mutex::new(None::<Result<(), RenderError>>));
-    let signal = completion.clone();
+    let unsettled = Arc::new(std::sync::atomic::AtomicU8::new(2));
+    let settle = {
+        let signal = completion.clone();
+        move || {
+            if unsettled.fetch_sub(1, Ordering::AcqRel) == 1 {
+                signal.finish();
+            }
+        }
+    };
+    let mapping_settled = settle.clone();
     let outcome = Arc::clone(&mapped);
     readback.map_async(move |result| {
         *outcome
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-        signal.finish();
+        mapping_settled();
+    });
+    let errors = readback.take_errors();
+    let errors_to = health.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        for error in errors.await {
+            errors_to.report(&error);
+        }
+        settle();
     });
     let promise = wasm_bindgen_futures::future_to_promise(async move {
         let failure = |code: &str, stage: &str, message: &str| {
@@ -938,6 +955,11 @@ pub(crate) struct DeviceHealth {
 }
 
 impl DeviceHealth {
+    pub(crate) fn report(&self, error: &wgpu::Error) {
+        self.log.push(GpuDiagnostic::uncaptured(error));
+        self.reports.report(alpha2_gpu::GpuErrorKind::of(error));
+    }
+
     /// Records a loss reported outside wgpu, such as a WebGL context loss event.
     pub(crate) fn mark_lost(&self, reason: &str, message: &str) {
         self.lost_at.get_or_init(web_sys::js_sys::Date::now);
@@ -959,13 +981,11 @@ pub(crate) fn watch_device(device: &wgpu::Device) -> DeviceHealth {
         log: Arc::new(GpuDiagnosticLog::default()),
         reports: alpha2_render::GpuErrorReports::default(),
     };
-    let log = Arc::clone(&health.log);
-    let reports = health.reports.clone();
+    let errors_to = health.clone();
     // Browser WebGPU validation is asynchronous, so a successful `renderAt` does not prove the
     // frame passed; the renderer is told so it stops trusting what it kept.
     device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-        log.push(GpuDiagnostic::uncaptured(&error));
-        reports.report(alpha2_gpu::GpuErrorKind::of(&error));
+        errors_to.report(&error);
     }));
     let lost = health.clone();
     device.set_device_lost_callback(move |reason, message| {
