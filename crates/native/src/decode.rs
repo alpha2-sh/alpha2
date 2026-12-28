@@ -1241,7 +1241,7 @@ impl NativeDecoder {
     /// The color `frame` is shown with: the declaration, else the frame's tags, else the stream's.
     pub(crate) fn picture_color(&self, frame: &AVFrame) -> Option<ColorMetadata> {
         self.declared_color
-            .or_else(|| frame_color_metadata(frame))
+            .or_else(|| frame_color_metadata(self.decoder.codec_id, frame))
             .or(self.color)
     }
 
