@@ -587,6 +587,22 @@ class Alpha2Test {
     }
 
     @Test
+    fun aPlayAtAnotherRateAfterASoundingOneStaysSilent() {
+        onSurface(longRequest(60, sound = true)) { player ->
+            player.play()
+            Thread.sleep(1500)
+            assumeTrue("skipped: no sound plays here", player.isSounding())
+            for (rate in listOf(2.0, -1.0)) {
+                player.playWith(PlayOptions(startTicks = 1_200_000, rate = rate))
+                Thread.sleep(1500)
+                assertTrue("plays at $rate", player.isPlaying())
+                assertFalse("silent at $rate", player.isSounding())
+                assertNull(player.lastError())
+            }
+        }
+    }
+
+    @Test
     fun aPlayAfterTheSoundMovedToAnotherOutputWhilePausedSounds() {
         val audio = instrumentation.targetContext.getSystemService(AudioManager::class.java)
         val automation = instrumentation.uiAutomation
