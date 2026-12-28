@@ -395,42 +395,99 @@ fn a_cancelled_copy_leaves_nothing() {
     assert!(!output.exists() && !partial_beside(&output).exists());
 }
 
+fn picture_run<'a>(
+    source: &'a alpha2_host_media::remote::SourceLocation,
+    first: i64,
+    times: &'a [MediaTime],
+) -> crate::PacketCopyRequest<'a> {
+    crate::PacketCopyRequest {
+        source,
+        frame_times: times,
+        width: 128,
+        height: 96,
+        codec: NativeVideoCodec::H264,
+        color: alpha2_media::ColorMetadata::EXPORT,
+        output_start: MediaTime::from_ticks(first * alpha2_time::TICKS_PER_SECOND / 30),
+        audio: None,
+        container: alpha2_media::Container::Mp4,
+    }
+}
+
 #[test]
 fn a_planner_reads_each_source_once_and_stops_when_cancelled() {
-    fn request<'a>(
-        source: &'a alpha2_host_media::remote::SourceLocation,
-        first: i64,
-        times: &'a [MediaTime],
-    ) -> crate::PacketCopyRequest<'a> {
-        crate::PacketCopyRequest {
-            source,
-            frame_times: times,
-            width: 128,
-            height: 96,
-            codec: NativeVideoCodec::H264,
-            color: alpha2_media::ColorMetadata::EXPORT,
-            output_start: MediaTime::from_ticks(first * alpha2_time::TICKS_PER_SECOND / 30),
-            audio: None,
-            container: alpha2_media::Container::Mp4,
-        }
-    }
     let opened = || crate::decode::INPUTS_OPENED.with(std::cell::Cell::get);
     let source = alpha2_host_media::remote::SourceLocation::from(corpus("h264-bt709-copy.mp4"));
     let (early, late) = (copy_frame_times(0..30), copy_frame_times(30..60));
     let mut planner = crate::PacketCopyPlanner::new(CancelToken::default());
     let before = opened();
     planner
-        .plan(&request(&source, 0, &early))
+        .plan(&picture_run(&source, 0, &early))
         .expect("first run");
     let one = opened() - before;
     planner
-        .plan(&request(&source, 30, &late))
+        .plan(&picture_run(&source, 30, &late))
         .expect("second run");
     assert_eq!(opened() - before, one, "the second run reads nothing again");
     let cancel = CancelToken::default();
     cancel.cancel();
     let error = crate::PacketCopyPlanner::new(cancel)
-        .plan(&request(&source, 0, &early))
+        .plan(&picture_run(&source, 0, &early))
         .expect_err("cancelled");
     assert_eq!(error, crate::PlanError::Read(DecodeError::Cancelled));
+}
+
+#[test]
+fn a_later_run_of_a_source_reads_on_from_the_earlier_one() {
+    let source = alpha2_host_media::remote::SourceLocation::from(corpus("h264-bt709-copy.mp4"));
+    let times = [0..30, 30..60, 0..60].map(copy_frame_times);
+    let packets_read = |planner: &mut crate::PacketCopyPlanner, first, times: &[MediaTime]| {
+        let read = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let counter = std::rc::Rc::clone(&read);
+        let _watch = crate::watch_decode_progress(move || counter.set(counter.get() + 1));
+        planner
+            .plan(&picture_run(&source, first, times))
+            .expect("a run");
+        read.get()
+    };
+    let whole = packets_read(
+        &mut crate::PacketCopyPlanner::new(CancelToken::default()),
+        0,
+        &times[2],
+    );
+    let mut planner = crate::PacketCopyPlanner::new(CancelToken::default());
+    let early = packets_read(&mut planner, 0, &times[0]);
+    assert!(
+        early < whole,
+        "{early} of {whole} packets for half the video"
+    );
+    let late = packets_read(&mut planner, 30, &times[1]);
+    assert_eq!(early + late, whole);
+    assert_eq!(packets_read(&mut planner, 0, &times[0]), 0);
+    planner.release(&source);
+    assert_eq!(packets_read(&mut planner, 0, &times[0]), early);
+}
+
+#[test]
+fn a_run_that_ends_with_the_video_still_copies_its_sound() {
+    let source = alpha2_host_media::remote::SourceLocation::from(corpus("h264-bt709-copy.mp4"));
+    let mut planner = crate::PacketCopyPlanner::new(CancelToken::default());
+    for (frames, copied) in [(0..30, false), (0..60, true)] {
+        let times = copy_frame_times(frames);
+        let plan = planner
+            .plan(&crate::PacketCopyRequest {
+                audio: Some(crate::PacketCopyAudio {
+                    sample_rate: 48_000,
+                    channels: 2,
+                }),
+                ..picture_run(&source, 0, &times)
+            })
+            .expect("a run");
+        assert_eq!(
+            plan.copies_audio(),
+            copied,
+            "{} frames: {:?}",
+            times.len(),
+            plan.audio_copy_refusal()
+        );
+    }
 }

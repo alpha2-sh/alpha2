@@ -332,7 +332,8 @@ pub fn plan_packet_copy(request: &PacketCopyRequest<'_>) -> Result<PacketCopyPla
     PacketCopyPlanner::new(CancelToken::default()).plan(request)
 }
 
-/// Plans the runs of one export, reading each source once and stopping on cancel.
+/// Plans the runs of one export, reading each source once, no further than its runs need, and
+/// stopping on cancel.
 pub struct PacketCopyPlanner {
     cancel: CancelToken,
     sources: std::collections::HashMap<SourceLocation, SourceFacts>,
@@ -343,7 +344,7 @@ pub struct PacketCopyPlanner {
 struct SourceFacts {
     probe: Option<Result<crate::ProbeResult, PlanError>>,
     video: Option<Result<VideoParameters, PlanError>>,
-    scan: Option<Result<std::rc::Rc<Scan>, PlanError>>,
+    scan: Option<Result<Scanner, PlanError>>,
 }
 
 /// The selected video stream's codec parameters a copy depends on.
@@ -404,22 +405,43 @@ impl PacketCopyPlanner {
                 "the export's frame times do not land on the source's time base".to_owned(),
             ));
         }
-        let scanned = self.scan(
-            request.source,
-            video_index,
-            probed.selected_audio,
-            request.codec,
-            length_size,
-        )?;
+        let cancel = self.cancel.clone();
+        let last_shown = expected.iter().copied().max().unwrap_or(i64::MAX);
+        let scan = self.facts(request.source).scan.get_or_insert_with(|| {
+            Scanner::open(
+                request.source,
+                video_index,
+                probed.selected_audio,
+                request.codec,
+                length_size,
+                cancel,
+            )
+        });
+        let read = match scan {
+            Ok(scanner) => scanner.read_through(last_shown),
+            Err(error) => Err(error.clone()),
+        };
+        if let Err(error) = read {
+            *scan = Err(error.clone());
+            return Err(error);
+        }
+        let Ok(scanner) = scan else {
+            unreachable!("a failed scan returned above");
+        };
         plan_run(
             request,
-            &scanned,
+            scanner,
             &expected,
             video_index,
             audio_stream,
             contract,
         )
         .map_err(PlanError::Ineligible)
+    }
+
+    /// Forgets what was read of `source` and closes it, once no later run is taken from it.
+    pub fn release(&mut self, source: &SourceLocation) {
+        self.sources.remove(source);
     }
 
     fn facts(&mut self, source: &SourceLocation) -> &mut SourceFacts {
@@ -445,28 +467,13 @@ impl PacketCopyPlanner {
             .get_or_insert_with(|| video_parameters(source, index))
             .clone()
     }
-
-    fn scan(
-        &mut self,
-        source: &SourceLocation,
-        index: usize,
-        audio: Option<usize>,
-        codec: NativeVideoCodec,
-        length_size: usize,
-    ) -> Result<std::rc::Rc<Scan>, PlanError> {
-        let cancel = self.cancel.clone();
-        self.facts(source)
-            .scan
-            .get_or_insert_with(|| {
-                scan(source, index, codec, length_size, audio, &cancel).map(std::rc::Rc::new)
-            })
-            .clone()
-    }
 }
+
+const NOT_EXACTLY_ITS_FRAMES: &str = "the packets under the range are not exactly its frames: the source is off the export's frame grid, or a picture in it depends on one outside it";
 
 fn plan_run(
     request: &PacketCopyRequest<'_>,
-    scanned: &Scan,
+    scanned: &Scanner,
     expected: &[i64],
     video_index: usize,
     audio_stream: Option<Result<usize, String>>,
@@ -482,9 +489,14 @@ fn plan_run(
         .position(|packet| packet.pts == expected[0])
         .ok_or_else(|| "no source frame is at the range's first frame time".to_owned())?;
     let last = first + expected.len() - 1;
-    let run = packets
-        .get(first..=last)
-        .ok_or_else(|| "the source ends before the range does".to_owned())?;
+    let run = packets.get(first..=last).ok_or_else(|| {
+        if scanned.is_whole() {
+            "the source ends before the range does"
+        } else {
+            NOT_EXACTLY_ITS_FRAMES
+        }
+        .to_owned()
+    })?;
     if !run[0].idr {
         return Err(
             "the range does not start at an IDR picture, so its first frames may refer to earlier ones"
@@ -505,15 +517,12 @@ fn plan_run(
     let mut presented = run.iter().map(|packet| packet.pts).collect::<Vec<_>>();
     presented.sort_unstable();
     if presented != expected {
-        return Err(
-            "the packets under the range are not exactly its frames: the source is off the export's frame grid, or a picture in it depends on one outside it"
-                .to_owned(),
-        );
+        return Err(NOT_EXACTLY_ITS_FRAMES.to_owned());
     }
     // Except over the whole file, boundary audio packets straddle the range, and
     // cutting them is not a copy.
     let (audio_stream, audio_refusal) = match audio_stream {
-        Some(Ok(_)) if first != 0 || last + 1 != packets.len() => (
+        Some(Ok(_)) if first != 0 || last + 1 != packets.len() || !scanned.is_whole() => (
             None,
             Some("audio is copied only with the whole of its video".to_owned()),
         ),
@@ -898,11 +907,19 @@ pub(crate) fn is_idr(codec: NativeVideoCodec, length_size: usize, data: &[u8]) -
     false
 }
 
-struct Scan {
-    /// Every video packet, in decode order.
+/// Reads a source's packets in file order, video stream `index` and the timestamps of audio stream
+/// `audio`, and goes on from where it stopped.
+struct Scanner {
+    /// `None` once the end was read.
+    input: Option<DemuxInput>,
+    index: usize,
+    audio_stream: Option<usize>,
+    codec: NativeVideoCodec,
+    length_size: usize,
+    cancel: CancelToken,
+    /// The video packets read, in decode order.
     video: Vec<ScannedPacket>,
-    /// The span of audio packets a copy would carry, with their time base; `None` without a
-    /// timestamped audio stream.
+    /// The span of the audio packets read; `None` without a timestamped audio stream.
     audio: Option<AudioSpan>,
 }
 
@@ -916,72 +933,122 @@ struct AudioSpan {
     time_base: AVRational,
 }
 
-/// Reads the source once: every packet of video stream `index` and the timestamps of audio stream
-/// `audio`. Other streams are discarded, and `cancel` is checked between packets.
-fn scan(
-    path: &SourceLocation,
-    index: usize,
-    codec: NativeVideoCodec,
-    length_size: usize,
-    audio: Option<usize>,
-    cancel: &CancelToken,
-) -> Result<Scan, PlanError> {
-    let mut input = open(path)?;
-    crate::decode::interrupt_on_cancel(&input, cancel);
-    input.keep_only(
-        &[Some(index), audio]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>(),
-    );
-    let audio_time_base =
-        audio.and_then(|audio| input.streams().get(audio).map(|stream| stream.time_base));
-    let mut packets = Vec::new();
-    let mut audio_span: Option<(i64, i64, i64, i64)> = None;
-    loop {
-        if cancel.is_cancelled() {
-            return Err(PlanError::Read(DecodeError::Cancelled));
-        }
-        let packet = match input.read_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) => break,
-            Err(error) => {
-                let error = fatal_demux_failure(&input, error, cancel);
-                return Err(PlanError::of(error, "cannot read the source"));
+impl AudioSpan {
+    fn extend(span: &mut Option<Self>, packet: &rsmpeg::avcodec::AVPacket, time_base: AVRational) {
+        for time in [packet.pts, packet.dts] {
+            if time != ffi::AV_NOPTS_VALUE {
+                let span = span.get_or_insert(Self {
+                    first: time,
+                    last: time,
+                    end: time,
+                    last_duration: 0,
+                    time_base,
+                });
+                span.first = span.first.min(time);
+                span.last = span.last.max(time);
             }
-        };
-        // Lets a host's watchdog see the scan progressing.
-        crate::recovery::report_decode_progress();
-        let stream = usize::try_from(packet.stream_index).ok();
-        if stream.is_some() && stream == audio {
-            for time in [packet.pts, packet.dts] {
-                if time != ffi::AV_NOPTS_VALUE {
-                    let span = audio_span.get_or_insert((time, time, time, 0));
-                    span.0 = span.0.min(time);
-                    span.1 = span.1.max(time);
+        }
+        if packet.pts != ffi::AV_NOPTS_VALUE {
+            let duration = packet.duration.max(0);
+            let end = packet.pts.saturating_add(duration);
+            if let Some(span) = span.as_mut()
+                && end >= span.end
+            {
+                span.end = end;
+                span.last_duration = duration;
+            }
+        }
+    }
+}
+
+impl Scanner {
+    fn open(
+        source: &SourceLocation,
+        index: usize,
+        audio_stream: Option<usize>,
+        codec: NativeVideoCodec,
+        length_size: usize,
+        cancel: CancelToken,
+    ) -> Result<Self, PlanError> {
+        let mut input = open(source)?;
+        crate::decode::interrupt_on_cancel(&input, &cancel);
+        input.keep_only(
+            &[Some(index), audio_stream]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+        );
+        Ok(Self {
+            input: Some(input),
+            index,
+            audio_stream,
+            codec,
+            length_size,
+            cancel,
+            video: Vec::new(),
+            audio: None,
+        })
+    }
+
+    const fn is_whole(&self) -> bool {
+        self.input.is_none()
+    }
+
+    /// Reads up to and with the first video packet decoded after `last_shown`: no picture is shown
+    /// before it is decoded, so none shown by then comes later.
+    fn read_through(&mut self, last_shown: i64) -> Result<(), PlanError> {
+        while self
+            .video
+            .last()
+            .is_none_or(|packet| packet.dts <= last_shown)
+        {
+            let Some(input) = self.input.as_mut() else {
+                return Ok(());
+            };
+            if self.cancel.is_cancelled() {
+                return Err(PlanError::Read(DecodeError::Cancelled));
+            }
+            let packet = match input.read_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => {
+                    self.input = None;
+                    return Ok(());
                 }
-            }
-            if packet.pts != ffi::AV_NOPTS_VALUE {
-                let end = packet.pts.saturating_add(packet.duration.max(0));
-                if let Some(span) = audio_span.as_mut()
-                    && end >= span.2
-                {
-                    span.2 = end;
-                    span.3 = packet.duration.max(0);
+                Err(error) => {
+                    let error = fatal_demux_failure(input, error, &self.cancel);
+                    return Err(PlanError::of(error, "cannot read the source"));
                 }
+            };
+            // Lets a host's watchdog see the scan progressing.
+            crate::recovery::report_decode_progress();
+            let Ok(stream) = usize::try_from(packet.stream_index) else {
+                continue;
+            };
+            if Some(stream) == self.audio_stream {
+                let time_base = input.streams()[stream].time_base;
+                AudioSpan::extend(&mut self.audio, &packet, time_base);
+            } else if stream == self.index {
+                let packet = ScannedPacket::of(&packet, self.codec, self.length_size)?;
+                self.video.push(packet);
             }
-            continue;
         }
-        if stream != Some(index) {
-            continue;
-        }
+        Ok(())
+    }
+}
+
+impl ScannedPacket {
+    fn of(
+        packet: &rsmpeg::avcodec::AVPacket,
+        codec: NativeVideoCodec,
+        length_size: usize,
+    ) -> Result<Self, PlanError> {
         if packet.pts == ffi::AV_NOPTS_VALUE {
             return Err(PlanError::Ineligible(
                 "a source video packet has no presentation time".to_owned(),
             ));
         }
         let key = packet.flags & i32::try_from(ffi::AV_PKT_FLAG_KEY).unwrap_or(0) != 0;
-        packets.push(ScannedPacket {
+        Ok(Self {
             pts: packet.pts,
             dts: if packet.dts == ffi::AV_NOPTS_VALUE {
                 packet.pts
@@ -992,26 +1059,14 @@ fn scan(
                 && is_idr(
                     codec,
                     length_size,
-                    &alpha2_ffmpeg_bridge::packet_bytes(&packet),
+                    &alpha2_ffmpeg_bridge::packet_bytes(packet),
                 ),
             new_description: alpha2_ffmpeg_bridge::packet_has_side_data(
-                &packet,
+                packet,
                 ffi::AV_PKT_DATA_NEW_EXTRADATA,
             ),
-        });
+        })
     }
-    Ok(Scan {
-        video: packets,
-        audio: audio_span.zip(audio_time_base).map(
-            |((first, last, end, last_duration), time_base)| AudioSpan {
-                first,
-                last,
-                end,
-                last_duration,
-                time_base,
-            },
-        ),
-    })
 }
 
 /// How far outside the copied video's span copied audio may reach, in ticks: AAC priming before

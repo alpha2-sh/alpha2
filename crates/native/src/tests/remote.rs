@@ -180,3 +180,53 @@ fn a_source_that_changes_while_it_is_read_fails_the_decode() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn a_copy_plan_reads_no_further_than_its_range() {
+    const RUNS: i64 = 400;
+    crate::require_pinned_ffmpeg_for_tests();
+    let times = |frames: std::ops::Range<i64>| {
+        frames
+            .map(|frame| MediaTime::from_ticks(frame * alpha2_time::TICKS_PER_SECOND / 30))
+            .collect::<Vec<_>>()
+    };
+    let plan = |source: &SourceLocation, frames: &[MediaTime], start: i64| {
+        let request = crate::PacketCopyRequest {
+            source,
+            frame_times: frames,
+            width: 128,
+            height: 96,
+            codec: NativeVideoCodec::H264,
+            container: alpha2_media::Container::Mp4,
+            color: ColorMetadata::EXPORT,
+            output_start: MediaTime::from_ticks(start),
+            audio: None,
+        };
+        crate::plan_packet_copy(&request).expect("a run")
+    };
+    let short = SourceLocation::from(corpus("h264-bt709-copy.mp4"));
+    let frames = times(0..60);
+    let runs = (0..RUNS)
+        .map(|run| plan(&short, &frames, run * 2 * alpha2_time::TICKS_PER_SECOND))
+        .collect();
+    let directory = alpha2_test_support::scratch_dir("remote-copy-plan");
+    let long = directory.join("long.mp4");
+    crate::copy_packets(
+        &crate::PacketCopy::join(runs).expect("joined runs"),
+        &long,
+        alpha2_media::Container::Mp4,
+        crate::CopyAudio::None,
+        &CancelToken::default(),
+        &mut |_| {},
+    )
+    .expect("a long source");
+    let length = fs::metadata(&long).expect("the source").len();
+    let (_transport, session, location) = remote(&long);
+    plan(&location, &times(0..30), 0);
+    let read = session.counts().bytes;
+    assert!(
+        read < length / 2,
+        "{read} of {length} bytes read for the first second of {} s",
+        2 * RUNS
+    );
+}

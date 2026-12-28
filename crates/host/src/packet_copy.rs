@@ -173,7 +173,15 @@ fn plan_runs(request: &CopyRequest) -> Result<CopyPlan, PlanError> {
     let offer_audio = plan.audio == PassthroughAudio::Untouched && !request.loudness;
     let mut runs = Vec::with_capacity(plan.segments.len());
     let mut planner = PacketCopyPlanner::new(request.cancel.clone());
-    for segment in &plan.segments {
+    let last_segment_of_asset = plan
+        .segments
+        .iter()
+        .enumerate()
+        .filter_map(|(index, segment)| {
+            Some((request.assets.get(segment.source_id.as_str())?, index))
+        })
+        .collect::<HashMap<_, _>>();
+    for (index, segment) in plan.segments.iter().enumerate() {
         // A clip shorter than a frame shows none and copies nothing.
         let shown = timeline_times
             .iter()
@@ -189,13 +197,12 @@ fn plan_runs(request: &CopyRequest) -> Result<CopyPlan, PlanError> {
             .assets
             .get(segment.source_id.as_str())
             .ok_or_else(|| format!("source {} has no file", segment.source_id))?;
-        let source = alpha2_host_media::remote::SourceLocation::from(source);
         let frame_times = shown
             .iter()
             .map(|time| segment.source_time(*time))
             .collect::<Vec<_>>();
         let run = planner.plan(&PacketCopyRequest {
-            source: &source,
+            source,
             frame_times: &frame_times,
             width: request.project.settings.width,
             height: request.project.settings.height,
@@ -216,6 +223,9 @@ fn plan_runs(request: &CopyRequest) -> Result<CopyPlan, PlanError> {
             }
             error => error,
         })?);
+        if last_segment_of_asset.get(source) == Some(&index) {
+            planner.release(source);
+        }
     }
     Ok(CopyPlan {
         video: PacketCopy::join(runs)?,
