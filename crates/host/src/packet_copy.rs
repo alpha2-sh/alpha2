@@ -514,7 +514,7 @@ impl Host {
                     self.failure.enter(ExportPhase::Mux, None);
                     // The last packet is written and the publish follows; a progress message
                     // that cannot be written must not stop it.
-                    let _ = progress(crate::protocol::Progress::frames(copied, total));
+                    let _ = progress(crate::protocol::Progress::finalizing(copied, total));
                     return Ok(());
                 }
                 self.failure.enter(ExportPhase::Encode, Some(copied));
