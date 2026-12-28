@@ -13,7 +13,7 @@ Hosts draw SVG, PDF and LaTeX sources once, at the size that fits the output. `a
 
 ## Source limits
 
-Every provider refuses a source past a limit with a typed error before it does the work: `Budget` (shown as `too large: ...`, naming the limit), `Malformed` or `Unsupported`. Native hosts and the browser module run the same code, so they refuse the same files. The limits model the exact converter versions this crate requires.
+Every provider refuses a source past a limit with a typed error before it does the work: `Budget` (shown as `too large: ...`, naming the limit), `Malformed` or `Unsupported`. Native hosts and the browser module run the same code, so they refuse the same files. `alpha2-host` opens SVG, PDF, Lottie and LaTeX sources in a process of its own, which adds a limit of memory and one of time to each ([Security: Readers](https://github.com/alpha2-sh/alpha2/blob/main/docs/security.md#readers)); that refusal is `ExtensionError::Reader`. A caller of this crate applies such limits itself, through its own `SourceOpener`. The limits model the exact converter versions this crate requires.
 
 | Applies to | Limit | Refusal |
 | --- | --- | --- |

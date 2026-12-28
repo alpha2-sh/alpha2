@@ -810,3 +810,82 @@ mod faults {
         assert!(processes(&policy).is_disjoint(&first));
     }
 }
+
+#[cfg(target_os = "linux")]
+fn private_bytes(process: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{process}/status")).expect("a status");
+    let kibibytes = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"))
+        .and_then(|value| value.trim().trim_end_matches(" kB").parse::<u64>().ok())
+        .expect("a size");
+    kibibytes << 10
+}
+
+const TIMED_HOST: &str = "ALPHA2_TIMED_HOST";
+
+fn timed_policy() -> ReaderPolicy {
+    let mut policy = policy();
+    if let Some(program) = std::env::var_os(TIMED_HOST) {
+        policy.command.program = program.into();
+        policy.command.args = vec!["source-reader".into()];
+    }
+    policy
+}
+
+fn median(mut times: Vec<Duration>) -> Duration {
+    times.sort_unstable();
+    times[times.len() / 2]
+}
+
+#[test]
+#[ignore = "a measurement; ALPHA2_TIMED_HOST names the host whose reader starts"]
+fn time_reader_starts() {
+    let mut fresh = timed_policy();
+    fresh.max_idle = 0;
+    let document = square("red");
+    let opened = |client: &ReaderClient| {
+        let started = std::time::Instant::now();
+        drop(open_svg(client, &document).expect("open"));
+        started.elapsed()
+    };
+    let fresh = ReaderClient::new(fresh);
+    let starts = (0..21).map(|_| opened(&fresh)).collect();
+    println!("open in a new reader: {:?}", median(starts));
+    let kept = timed_policy();
+    let client = ReaderClient::new(kept.clone());
+    opened(&client);
+    let reuses = (0..21).map(|_| opened(&client)).collect();
+    println!("open in a kept reader: {:?}", median(reuses));
+    #[cfg(target_os = "linux")]
+    for process in processes(&kept) {
+        println!("a kept reader holds {} bytes", private_bytes(process));
+    }
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn time_animation_frames() {
+    const PICTURES: i64 = 10;
+    let client = ReaderClient::new(timed_policy());
+    let source = ProviderSource::Lottie { animation: None };
+    let bytes = corpus("moving.json");
+    let mut here = Registry::with_defaults()
+        .open(&source, Some(Arc::clone(&bytes)), fonts())
+        .expect("open");
+    let mut there = open(&client, &source, Some(bytes), fonts()).expect("open");
+    let length = here.report().timing.duration().expect("a length").ticks();
+    for size in [(1920, 1080), (3840, 2160)] {
+        let mut taken = [Vec::new(), Vec::new()];
+        for picture in (0..PICTURES).cycle().take(120) {
+            let time = MediaTime::from_ticks(length * picture / PICTURES);
+            for (source, taken) in [&mut here, &mut there].into_iter().zip(&mut taken) {
+                let started = std::time::Instant::now();
+                source.render(time, size).expect("a frame");
+                taken.push(started.elapsed());
+            }
+        }
+        let [here, there] = taken.map(median);
+        println!("{size:?}: {here:?} here, {there:?} through a reader");
+    }
+}

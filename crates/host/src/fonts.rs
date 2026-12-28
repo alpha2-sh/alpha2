@@ -39,9 +39,7 @@ fn admit(path: &Path, bytes: &Arc<[u8]>) -> Result<(), HostPipelineError> {
     {
         return Ok(());
     }
-    let cancel = crate::termination::export_cancel();
-    let token = (*cancel).clone();
-    let _watch = alpha2_extensions::watch_cancel(Arc::new(move || token.is_cancelled()));
+    let _watched = crate::termination::watch_provider_calls();
     crate::reader_policy::read_font(bytes).map_err(|error| {
         let message = format!("font {}: {error}", path.display());
         match error {

@@ -326,6 +326,11 @@ with alpha2.HostClient() as client:
   every host it starts (`"none"` by default), and `"private_addresses": "allow"` lets it reach a
   loopback or private address. Such values, and `http:` ones the host refuses, are sent unchanged;
   every other value is a path resolved against the working directory.
+- The host reads documents (SVG, PDF, Lottie, LaTeX) and font files in processes of their own, so a
+  file that crashes, hangs or takes memory without end fails its request, with
+  `error.details["reader"]`, and not the host. `HostClient(readers={...})` sets the policy:
+  `"isolation"` (`"process"` by default, or `"in-process"`), `"memory_limit_bytes"` (one reader's
+  memory, from 64 MiB; 2 GiB by default) and `"call_timeout"` (one call's seconds; 30 by default).
 
 ## Apply data with edit operations
 
