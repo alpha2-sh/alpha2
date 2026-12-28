@@ -103,6 +103,7 @@ fn file_identity(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
 struct Slot {
     renderer: Option<KeptRenderer>,
     busy: bool,
+    waiting: usize,
     discard: bool,
 }
 
@@ -143,6 +144,10 @@ impl KeptSlot {
         outcome
     }
 
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.lock().waiting > 0
+    }
+
     pub(crate) fn discard(&self) {
         let idle = {
             let mut slot = self.lock();
@@ -163,6 +168,11 @@ impl KeptSlot {
     }
 
     #[cfg(test)]
+    pub(crate) fn jobs(&self) -> Option<u64> {
+        self.lock().renderer.as_ref().map(|renderer| renderer.jobs)
+    }
+
+    #[cfg(test)]
     pub(crate) fn lose_device(&self) {
         if let Some(renderer) = &self.lock().renderer {
             renderer.log.push(alpha2_gpu::GpuDiagnostic::DeviceLost {
@@ -178,11 +188,13 @@ impl KeptSlot {
             if cancel.is_cancelled() {
                 return Err(Alpha2Error::Aborted);
             }
+            slot.waiting += 1;
             slot = self
                 .freed
                 .wait_timeout(slot, CANCEL_POLL)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+            slot.waiting -= 1;
         }
         slot.busy = true;
         slot.discard = false;
@@ -258,6 +270,7 @@ mod tests {
     use std::sync::Barrier;
 
     use super::*;
+    use crate::handover::Put;
     use crate::session::{Alpha2, FontFile, RendererMode, StillEntry, StillsRequest};
 
     fn cpu() -> EngineConfig {
@@ -577,14 +590,14 @@ mod tests {
                     (engine.video_backends(), engine.decode_preference()),
                     &budget,
                     [(0, 0), (1, 4_000)],
-                    |index, frame| {
+                    |index, frame, _| {
                         frame?;
                         seen.push(index);
                         if index == 0 {
                             engine.pause();
                             let _ = paused_tx.send(());
                         }
-                        Ok(())
+                        Ok(Put::Taken)
                     },
                 )
                 .expect("stills");

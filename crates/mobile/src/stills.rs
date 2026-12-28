@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
 use crate::export::{Drawing, failed, files_of, source_opener};
+use crate::handover::Put;
 use crate::inputs::Reads;
 use crate::kept::KeptSlot;
 use crate::session::{EngineConfig, LoadedFont, PauseGate, StillsRequest};
@@ -54,7 +55,7 @@ pub(crate) fn render(
         (video, preference),
         budget,
         times,
-        |index, frame| {
+        |index, frame, _| {
             let (frame_time, size, pixels) = frame?;
             let still = &request.stills[index];
             alpha2_host_media::write_png(
@@ -73,7 +74,7 @@ pub(crate) fn render(
                 "width": size.width,
                 "height": size.height,
             });
-            Ok(())
+            Ok(Put::Taken)
         },
     )?;
     Ok(json!({
@@ -91,14 +92,21 @@ pub(crate) struct Drawn {
 
 pub(crate) type Frame = Result<(MediaTime, alpha2_render::RenderSize, Vec<u8>), Alpha2Error>;
 
+fn paths(files: &HashMap<String, String>) -> HashMap<String, PathBuf> {
+    files
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect()
+}
+
 pub(crate) fn render_each(
     request: &StillsRequest,
     (gate, cancel): (&PauseGate, &CancelToken),
-    (kept, config, fonts): (&KeptSlot, &EngineConfig, &[LoadedFont]),
+    (kept_slot, config, fonts): (&KeptSlot, &EngineConfig, &[LoadedFont]),
     (video, preference): (Option<Arc<dyn VideoBackends>>, DecodePreference),
     budget: &FrameBudget,
     times: impl IntoIterator<Item = (usize, i64)>,
-    mut sink: impl FnMut(usize, Frame) -> Result<(), Alpha2Error>,
+    mut sink: impl FnMut(usize, Frame, &dyn Fn() -> bool) -> Result<Put<Frame>, Alpha2Error>,
 ) -> Result<Drawn, Alpha2Error> {
     let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
     let mut project = Project::from_json(&request.project_json)
@@ -121,22 +129,15 @@ pub(crate) fn render_each(
         .render_size(settings)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let color = alpha2_engine::color_policy(&settings.color);
-    let assets = request
-        .assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect::<HashMap<_, _>>();
-    let effect_assets = request
-        .effect_assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect::<HashMap<_, _>>();
+    let assets = paths(&request.assets);
+    let effect_assets = paths(&request.effect_assets);
     let mut pending = times.into_iter();
     let mut retry = None;
+    let mut undelivered = None;
     let mut step = 0u64;
     let mut opened_in = None;
     loop {
-        let drawn = kept.with((gate, cancel), config, |kept| {
+        let drawn = kept_slot.with((gate, cancel), config, |kept| {
             kept.prepare((&project, &snapshot), &effect_assets, effects.clone())?;
             if opened_in.is_none() {
                 opened_in = kept.opened_for_this_job();
@@ -182,7 +183,11 @@ pub(crate) fn render_each(
                 if frame.is_err() && cancel.is_cancelled() {
                     return Err(Alpha2Error::Aborted);
                 }
-                sink(key, frame)?;
+                let gives_way = || gate.is_paused() || kept_slot.is_wanted();
+                if let Put::Back(frame) = sink(key, frame, &gives_way)? {
+                    undelivered = Some((key, frame));
+                    return Ok(None);
+                }
             }
             Ok(Some(Drawn {
                 renderer: drawing.name(),
@@ -192,6 +197,9 @@ pub(crate) fn render_each(
         })?;
         if let Some(drawn) = drawn {
             return Ok(drawn);
+        }
+        if let Some((key, frame)) = undelivered.take() {
+            sink(key, frame, &|| false)?;
         }
     }
 }

@@ -10,12 +10,13 @@ use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
 use alpha2_host_media::probe::ProbeError;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaKind, Project};
-use alpha2_time::MediaTime;
 
 use crate::diagnostics::ListenerFailure;
 use crate::error::Alpha2Error;
+use crate::handover::{Handover, Put};
 use crate::job::Job;
 use crate::session::{Alpha2, StillSize, StillsRequest, project_problems};
+use crate::stills::Frame;
 
 /// One picture [`Alpha2::frames`] makes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
@@ -111,7 +112,10 @@ pub struct FramesSummary {
     pub elapsed_ms: f64,
 }
 
-/// Receives the pictures of [`Alpha2::frames`] on its library thread, as each is made.
+/// Receives the pictures of [`Alpha2::frames`] on a library thread of its own, one at a time and
+/// in order, while the next picture is drawn. A callback may use the session and wait for its
+/// answer, another [`Alpha2::frames`] included, but not for the outcome of its own run, which
+/// ends after the callback.
 #[uniffi::export(with_foreign)]
 pub trait FramesListener: Send + Sync {
     /// One picture.
@@ -136,7 +140,7 @@ pub struct FramesHandle {
 
 #[uniffi::export]
 impl FramesHandle {
-    /// Stops after the picture in hand; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
+    /// Stops after the callback that is running, if one is; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
     pub fn cancel(&self) {
         self.job.cancel_token().cancel();
         self.gate.wake();
@@ -287,8 +291,6 @@ fn check(request: &FramesRequest) -> Result<Pictured, Alpha2Error> {
     }
 }
 
-type Picture = Result<(MediaTime, (u32, u32), Vec<u8>), Alpha2Error>;
-
 struct Delivery<'a> {
     request: &'a FramesRequest,
     listener: &'a dyn FramesListener,
@@ -297,7 +299,7 @@ struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
-    fn deliver(&mut self, index: usize, picture: Picture) {
+    fn deliver(&mut self, index: usize, picture: Frame) {
         let entry = &self.request.entries[index];
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         let existing = if self.request.overwrite {
@@ -305,7 +307,9 @@ impl Delivery<'_> {
         } else {
             ExistingOutput::Refuse
         };
-        let made = picture.and_then(|(frame_time, (width, height), pixels)| {
+        let made = picture.and_then(|(frame_time, size, pixels)| {
+            let (width, height) = (size.width, size.height);
+            let pixels = alpha2_host_media::tools::unpremultiplied(pixels);
             let pixels = match &entry.path {
                 Some(path) => {
                     alpha2_host_media::write_png(
@@ -397,27 +401,48 @@ fn draw(
         made: 0,
         failed: 0,
     };
-    let drawn = crate::stills::render_each(
-        stills,
-        (&session.gate, cancel),
-        (&session.kept, &session.config, &session.fonts),
-        (session.video.clone(), session.preference),
-        &session.budget,
-        times,
-        |index, frame| {
-            delivery.deliver(
-                index,
-                frame.map(|(frame_time, size, pixels)| {
-                    (
-                        frame_time,
-                        (size.width, size.height),
-                        alpha2_host_media::tools::unpremultiplied(pixels),
-                    )
-                }),
-            );
-            Ok(())
-        },
-    )?;
+    let handover = Handover::new();
+    let drawn = std::thread::scope(|scope| {
+        let delivering = std::thread::Builder::new()
+            .name("alpha2-frames-out".into())
+            .spawn_scoped(scope, || {
+                handover.each(|(index, picture)| {
+                    if !cancel.is_cancelled() {
+                        delivery.deliver(index, picture);
+                    }
+                });
+            })
+            .map_err(|error| {
+                crate::export::failed(
+                    "RESOURCE_LIMIT",
+                    format!("cannot start the delivery thread: {error}"),
+                )
+            })?;
+        let sender = handover.sender();
+        let drawn = crate::stills::render_each(
+            stills,
+            (&session.gate, cancel),
+            (&session.kept, &session.config, &session.fonts),
+            (session.video.clone(), session.preference),
+            &session.budget,
+            times,
+            |index, picture, gives_way| {
+                let put = handover.put((index, picture), gives_way, cancel)?;
+                Ok(match put {
+                    Put::Taken => Put::Taken,
+                    Put::Back((_, picture)) => Put::Back(picture),
+                })
+            },
+        );
+        drop(sender);
+        if let Err(panic) = delivering.join() {
+            std::panic::resume_unwind(panic);
+        }
+        if cancel.is_cancelled() {
+            return Err(Alpha2Error::Aborted);
+        }
+        drawn
+    })?;
     Ok(FramesSummary {
         made: delivery.made,
         failed: delivery.failed,

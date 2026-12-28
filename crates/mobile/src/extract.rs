@@ -20,6 +20,7 @@ use alpha2_render::CpuRenderer;
 use alpha2_time::MediaTime;
 
 use crate::error::Alpha2Error;
+use crate::handover::Put;
 use crate::inputs::{Reads, RequestInputs};
 use crate::job::Job;
 use crate::run_progress::{ProgressReporter, RunProgress};
@@ -269,7 +270,7 @@ impl TimelineFrames {
                 (video, preference),
                 &budget,
                 times,
-                sink,
+                |index, frame, _| sink(index, frame).map(|()| Put::Taken),
             )
             .map(drop)
         })
