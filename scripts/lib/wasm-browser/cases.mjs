@@ -67,6 +67,7 @@ import {
   fixedAudioMix,
   loudnessUnderLimiter,
   stemsAreWrittenFromTaps,
+  editorAudioOpenFiles,
 } from "./audio.mjs";
 import {
   audioClockTracking,
@@ -276,6 +277,7 @@ export const cases = {
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
+  "editor-audio-open-files": editorAudioOpenFiles,
   "decoder-damaged-packet": decoderDamagedPacket,
   "webcodecs-decoder-queue": webcodecsDecoderQueue,
   "hdr-hevc-source": hdrHevcSource,

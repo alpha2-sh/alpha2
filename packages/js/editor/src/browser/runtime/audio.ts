@@ -24,6 +24,7 @@ import {
   useAudioRing,
 } from "alpha2/audio-worklet";
 import { raceAbort } from "alpha2/abort";
+import { ActiveStopwatch, type ActiveClock } from "alpha2/active-clock";
 import type { AudioStreamFacts } from "alpha2/assets";
 import { MediabunnyAudioDecoder } from "alpha2/mediabunny";
 import type { AudioSpeaker, BrowserAudioBlock } from "alpha2/media";
@@ -41,6 +42,8 @@ const PREFETCH_TICKS = 2n * TICKS_PER_SECOND;
 const KEEP_BEHIND_TICKS = PREFETCH_TICKS;
 /** How far that point moves forward before the source is trimmed again. */
 const TRIM_STEP_TICKS = PREFETCH_TICKS;
+const MAX_IDLE_SOURCES = 4;
+const IDLE_CLOSE_MS = 10_000;
 
 export interface AudioProjectLike {
   readonly settings: { readonly sample_rate: number };
@@ -67,6 +70,7 @@ export interface AudioSupplyEngine {
   audioNeeds(startSample: bigint, frames: number): string;
   audioRetainedWindows(sourceId: string, stream?: number): string;
   trimAudioBefore(sourceId: string, beforeTicks: bigint): void;
+  releaseAudioSource(sourceId: string): boolean;
   uploadAudioBlock(
     sourceId: string,
     startSample: bigint,
@@ -94,6 +98,7 @@ export interface AudioMixEngine extends AudioSupplyEngine {
 
 export interface AudioWindowSupplierOptions {
   readonly onError?: (error: unknown) => void;
+  readonly clock?: ActiveClock;
 }
 
 export interface AudioSupplyOptions {
@@ -214,13 +219,18 @@ export class AudioWindowSupplier {
   #assetsAtLoad = new Map<string, AudioAssetLike>();
   /** The earliest tick each running `supply` needs, per source. */
   #inFlight = new Set<Map<string, bigint>>();
+  readonly #clock: ActiveClock | undefined;
+  #idleWatch: ActiveStopwatch | null = null;
+  #unheardSince = new Map<string, number>();
+  #heard = new Set<string>();
 
   constructor(
     library: AudioAssetLookup,
-    { onError }: AudioWindowSupplierOptions = {},
+    { onError, clock }: AudioWindowSupplierOptions = {},
   ) {
     this.#library = library;
     this.#onError = onError ?? null;
+    this.#clock = clock;
   }
 
   configure(engine: AudioSupplyEngine, project: AudioProjectLike): void {
@@ -376,6 +386,56 @@ export class AudioWindowSupplier {
       if (running) this.#inFlight.delete(running);
       combined.dispose();
     }
+    if (generation === this.#generation)
+      this.#nowHeard(new Set(running.keys()));
+  }
+
+  #nowHeard(sources: Set<string>): void {
+    for (const sourceId of sources) this.#unheardSince.delete(sourceId);
+    for (const sourceId of this.#heard) {
+      if (sources.has(sourceId)) continue;
+      this.#idleWatch ??= this.#watchIdle();
+      this.#unheardSince.set(sourceId, this.#idleWatch.elapsed());
+    }
+    this.#heard = sources;
+    this.#releaseIdle();
+  }
+
+  #watchIdle(): ActiveStopwatch {
+    const watch = new ActiveStopwatch(this.#clock);
+    watch.onTick(() => this.#releaseIdle());
+    return watch;
+  }
+
+  #releaseIdle(): void {
+    const now = this.#idleWatch?.elapsed() ?? 0;
+    let extra = this.#unheardSince.size - MAX_IDLE_SOURCES;
+    for (const [sourceId, since] of this.#unheardSince) {
+      if (extra <= 0 && now - since < IDLE_CLOSE_MS) break;
+      extra -= 1;
+      if ([...this.#inFlight].some((running) => running.has(sourceId)))
+        continue;
+      this.#unheardSince.delete(sourceId);
+      this.#release(sourceId);
+    }
+    if (this.#unheardSince.size === 0) this.#forgetIdle();
+  }
+
+  #forgetIdle(): void {
+    this.#idleWatch?.dispose();
+    this.#idleWatch = null;
+    this.#unheardSince.clear();
+  }
+
+  #release(sourceId: string): void {
+    for (const [lane, entry] of this.#decoders)
+      if (entry.sourceId === sourceId) {
+        closeDecoder(entry.promise);
+        this.#decoders.delete(lane);
+        this.#lastStarts.delete(lane);
+      }
+    this.#trimmed.delete(sourceId);
+    this.#engine?.releaseAudioSource(sourceId);
   }
 
   /**
@@ -558,6 +618,7 @@ export class AudioWindowSupplier {
     this.#controller.abort();
     this.#opening.abort();
     this.#generation += 1;
+    this.#forgetIdle();
     const closing = [...this.#decoders.values()].map((entry) =>
       entry.promise.then((decoder) => decoder.close()).catch(() => {}),
     );

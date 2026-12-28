@@ -52,6 +52,7 @@ function storeEngine(needsAt) {
       );
       windows.set(sourceId, [{ start: from, end: to }, ...kept]);
     },
+    releaseAudioSource: (sourceId) => windows.delete(sourceId),
     trimAudioBefore(sourceId, tick) {
       trims.push({ sourceId, tick });
       const cut = sampleAt(tick);
@@ -376,5 +377,99 @@ test("a source the document has dropped is read until the engine loads the docum
   assert.equal(engine.windows.size, 1);
   supplier.update(engine, assets.project());
   await assert.rejects(supplier.supply(10 * RATE, BLOCK), /unavailable/);
+  await supplier.close();
+});
+
+function manualClock() {
+  const ticks = new Set();
+  let now = 0;
+  return {
+    now: () => now,
+    every(ms, tick) {
+      ticks.add(tick);
+      return () => ticks.delete(tick);
+    },
+    get running() {
+      return ticks.size > 0;
+    },
+    async pass(ms) {
+      for (const end = now + ms; now < end;) {
+        now += 1_000;
+        for (const tick of [...ticks]) tick();
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+  };
+}
+
+const oneAfterTheOther = (seconds) =>
+  storeEngine((start, frames) => [
+    {
+      sourceId: `s${Math.floor(start / (seconds * RATE))}`,
+      start: start % (seconds * RATE),
+      end: (start % (seconds * RATE)) + frames,
+    },
+  ]);
+const stillOpen = ({ opened }) =>
+  opened.filter(({ closed }) => !closed).map(({ name }) => name);
+
+test("a source that is no longer heard gives its sound back", async (t) => {
+  const ids = Array.from({ length: 10 }, (_, index) => `s${index}`);
+  const assets = recordedDecoders(t, ...ids);
+  const engine = oneAfterTheOther(1);
+  const clock = manualClock();
+  const supplier = new AudioWindowSupplier(assets, { clock });
+  supplier.configure(engine, assets.project());
+  for (let index = 0; index < 10; index += 1)
+    await supplier.supply(index * RATE, BLOCK);
+  await clock.pass(0);
+  assert.deepEqual(stillOpen(assets), ["s5", "s6", "s7", "s8", "s9"]);
+  assert.deepEqual([...engine.windows.keys()].sort(), stillOpen(assets));
+  await supplier.supply(0, BLOCK);
+  await clock.pass(0);
+  assert.deepEqual(stillOpen(assets), ["s6", "s7", "s8", "s9", "s0"]);
+  await supplier.close();
+  assert.deepEqual(stillOpen(assets), []);
+  assert.equal(clock.running, false);
+});
+
+test("an idle decoder closes after ten seconds", async (t) => {
+  const assets = recordedDecoders(t, "s0", "s1");
+  const engine = oneAfterTheOther(1);
+  const clock = manualClock();
+  const supplier = new AudioWindowSupplier(assets, { clock });
+  supplier.configure(engine, assets.project());
+  await supplier.supply(0, BLOCK);
+  await supplier.supply(RATE, BLOCK);
+  await clock.pass(9_000);
+  assert.deepEqual(stillOpen(assets), ["s0", "s1"]);
+  await clock.pass(1_000);
+  assert.deepEqual(stillOpen(assets), ["s1"]);
+  assert.deepEqual([...engine.windows.keys()], ["s1"]);
+  assert.equal(clock.running, false);
+  await clock.pass(60_000);
+  assert.deepEqual(stillOpen(assets), ["s1"], "what plays next is kept");
+  await supplier.close();
+});
+
+test("a decoder that is being read is not closed", async (t) => {
+  const assets = recordedDecoders(t, "s0", "s1");
+  const engine = oneAfterTheOther(10);
+  const clock = manualClock();
+  const supplier = new AudioWindowSupplier(assets, { clock });
+  supplier.configure(engine, assets.project());
+  await supplier.supply(0, BLOCK);
+  const [decoder] = assets.opened;
+  let release;
+  decoder.gate = new Promise((resolve) => (release = resolve));
+  const reading = supplier.supply(5 * RATE, BLOCK);
+  while (decoder.refills < 2)
+    await new Promise((resolve) => setImmediate(resolve));
+  await supplier.supply(10 * RATE, BLOCK);
+  await clock.pass(20_000);
+  assert.equal(decoder.closed, false);
+  release();
+  await reading;
+  assert.ok(held(engine, "s0") > 0);
   await supplier.close();
 });
