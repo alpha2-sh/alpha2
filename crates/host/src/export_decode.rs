@@ -212,7 +212,7 @@ impl Host {
             kept_peak,
             reads,
             source_reads,
-        } = alpha2_host_pipeline::cursor::visual_decode_reads(project, range);
+        } = alpha2_host_pipeline::cursor::visual_decode_reads(snapshot, range);
         let probe_started = Instant::now();
         let frames = video_source_frames(
             project,

@@ -2,7 +2,8 @@
 
 use core::f64::consts::PI;
 
-use crate::{ProcessCtx, Processor, StateBlob, StateError};
+use crate::processor::settling_samples;
+use crate::{ProcessCtx, Processor, SettlingHorizon, StateBlob, StateError};
 
 /// Lowest frequency a filter renders, in hertz.
 pub const MIN_FREQUENCY_HZ: f32 = 10.0;
@@ -282,7 +283,7 @@ impl Biquad {
 }
 
 impl Processor for Biquad {
-    fn history_samples(&self) -> u32 {
+    fn history_samples(&self, horizon: SettlingHorizon) -> u32 {
         let a1 = self.coefficients[3];
         let a2 = self.coefficients[4];
         let discriminant = a1 * a1 - 4.0 * a2;
@@ -292,7 +293,7 @@ impl Processor for Biquad {
             a1.abs().midpoint(libm::sqrt(discriminant))
         };
         // Extra margin for the polynomial term of a repeated pole.
-        crate::processor::settling_samples(radius).saturating_mul(2)
+        settling_samples(radius, horizon).saturating_mul(2)
     }
 
     fn prepare(&mut self, sample_rate: u32, _max_block: usize) {
@@ -547,7 +548,8 @@ mod tests {
     }
 
     fn settled_gain_db_at_a_48th_of_the_rate(filter: &mut Biquad, rate: u32) -> f64 {
-        let settle = (filter.history_samples() as usize).div_ceil(48) * 48;
+        let settle =
+            (filter.history_samples(crate::SettlingHorizon::Exact) as usize).div_ceil(48) * 48;
         let input: Vec<f32> = (0..settle + 4_800)
             .map(|index| {
                 let phase = core::f64::consts::TAU * (index % 48) as f64 / 48.0;
@@ -655,7 +657,7 @@ mod tests {
                     .collect()
             };
             let level_db = |filter: &mut Biquad, hertz: f64| {
-                let settle = filter.history_samples() as usize;
+                let settle = filter.history_samples(crate::SettlingHorizon::Exact) as usize;
                 let input = tone(hertz, settle + rate as usize);
                 let output = run(filter, rate, &input);
                 let energy = |samples: &[f32]| {

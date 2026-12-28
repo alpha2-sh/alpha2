@@ -40,6 +40,7 @@ impl GraphKey {
                 let clips = track
                     .clips
                     .iter()
+                    .filter(|clip| !clip.audio.effects.is_empty())
                     .map(|clip| (clip.id.clone(), clip.audio.effects.clone()))
                     .collect();
                 TrackKey {
