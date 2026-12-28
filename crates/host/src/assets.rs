@@ -302,8 +302,15 @@ fn offline(path: &Path) -> OriginalState {
     }
 }
 
-/// One line per blocking issue, for a person: the path an offline source was looked up at (with a
-/// same-name sibling in another Unicode normalization), and why a source is unsupported.
+fn serialized_name(value: impl serde::Serialize) -> String {
+    let value = serde_json::to_value(value).unwrap_or_default();
+    let name = value.get("kind").unwrap_or(&value);
+    name.as_str().unwrap_or_default().replace('_', " ")
+}
+
+/// One line per blocking issue, for a person: the parts of a fingerprint that differ, the path an
+/// offline source was looked up at (with a same-name sibling in another Unicode normalization), and
+/// why a source is unsupported.
 pub fn blocking_summary(report: &ConformReport) -> String {
     let issues = report
         .blocking()
@@ -323,13 +330,11 @@ pub fn blocking_summary(report: &ConformReport) -> String {
             ConformIssue::AudioSelection { clip, reason } => {
                 format!("{source}: clip {clip} plays missing audio ({reason})")
             }
-            _ => {
-                let kind = serde_json::to_value(issue)
-                    .ok()
-                    .and_then(|value| value.get("kind")?.as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                format!("{source}: {}", kind.replace('_', " "))
+            ConformIssue::FingerprintMismatch { fields, .. } => {
+                let fields = fields.iter().map(serialized_name).collect::<Vec<_>>();
+                format!("{source}: fingerprint mismatch ({})", fields.join(", "))
             }
+            _ => format!("{source}: {}", serialized_name(issue)),
         })
         .collect::<Vec<_>>();
     format!("the project's media is not ready: {}", issues.join("; "))

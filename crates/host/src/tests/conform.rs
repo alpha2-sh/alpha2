@@ -62,7 +62,8 @@ fn media_is_resolved_hashed_and_selected_before_anything_renders() {
     );
     assert!(!refused.report.ready);
     assert!(
-        crate::assets::blocking_summary(&refused.report).contains("video: fingerprint mismatch"),
+        crate::assets::blocking_summary(&refused.report)
+            .contains("video: fingerprint mismatch (content)"),
         "{}",
         crate::assets::blocking_summary(&refused.report)
     );
