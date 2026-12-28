@@ -4,7 +4,7 @@ use super::TileCoverage;
 use crate::{IRect, StableHash};
 use alpha2_model::FillRule;
 use kurbo::BezPath;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// The key of `path`'s coverage under `rule` in `clip`, hashed from exact bits.
@@ -30,6 +30,7 @@ pub struct CoverageCache {
     bytes: usize,
     clock: u64,
     entries: HashMap<u128, (Arc<TileCoverage>, u64)>,
+    by_use: BTreeMap<u64, u128>,
     hits: u64,
     misses: u64,
 }
@@ -52,6 +53,7 @@ impl CoverageCache {
             bytes: 0,
             clock: 0,
             entries: HashMap::new(),
+            by_use: BTreeMap::new(),
             hits: 0,
             misses: 0,
         }
@@ -62,6 +64,8 @@ impl CoverageCache {
         self.clock += 1;
         let clock = self.clock;
         if let Some((coverage, used)) = self.entries.get_mut(&key) {
+            self.by_use.remove(used);
+            self.by_use.insert(clock, key);
             *used = clock;
             self.hits += 1;
             Some(Arc::clone(coverage))
@@ -79,17 +83,14 @@ impl CoverageCache {
             return;
         }
         self.clock += 1;
-        if let Some((old, _)) = self.entries.insert(key, (coverage, self.clock)) {
+        self.by_use.insert(self.clock, key);
+        if let Some((old, used)) = self.entries.insert(key, (coverage, self.clock)) {
+            self.by_use.remove(&used);
             self.bytes -= old.heap_bytes() + size_of::<TileCoverage>();
         }
         self.bytes += size;
         while self.bytes > self.budget {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, used))| *used)
-                .map(|(key, _)| *key)
-            else {
+            let Some((_, oldest)) = self.by_use.pop_first() else {
                 break;
             };
             if let Some((evicted, _)) = self.entries.remove(&oldest) {
@@ -101,6 +102,7 @@ impl CoverageCache {
     /// Drops everything kept.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.by_use.clear();
         self.bytes = 0;
     }
 
@@ -126,5 +128,88 @@ impl CoverageCache {
     #[must_use]
     pub const fn hit_counts(&self) -> (u64, u64) {
         (self.hits, self.misses)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raster::{RasterScratch, rasterize};
+    use kurbo::{Circle, Shape as _};
+
+    #[test]
+    fn the_least_recently_used_shapes_leave_first() {
+        let clip = IRect {
+            x0: 0,
+            y0: 0,
+            x1: 64,
+            y1: 64,
+        };
+        let shapes = (0..5_u8)
+            .map(|step| {
+                let path = Circle::new((32.0, 32.0), 6.0 + 5.0 * f64::from(step)).to_path(0.1);
+                let coverage = rasterize(
+                    &path,
+                    FillRule::Nonzero,
+                    clip,
+                    &mut RasterScratch::default(),
+                );
+                Arc::new(coverage)
+            })
+            .collect::<Vec<_>>();
+        let size = |shape: usize| shapes[shape].heap_bytes() + size_of::<TileCoverage>();
+        let budget = 8 * size(2);
+        let mut cache = CoverageCache::new(budget);
+        let mut oldest_first: Vec<(u128, usize)> = Vec::new();
+        let mut state = 7_u32;
+        let mut random = |below: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % below
+        };
+        let (mut evicted, mut replaced) = (0, 0);
+        for _ in 0..2_000 {
+            let key = u128::from(random(24));
+            let held = oldest_first.iter().position(|(kept, _)| *kept == key);
+            if random(3) == 0 {
+                assert_eq!(cache.get(key).is_some(), held.is_some());
+                if let Some(index) = held {
+                    let entry = oldest_first.remove(index);
+                    oldest_first.push(entry);
+                }
+            } else {
+                let shape = random(5) as usize;
+                cache.insert(key, Arc::clone(&shapes[shape]));
+                if let Some(index) = held {
+                    oldest_first.remove(index);
+                    replaced += 1;
+                }
+                oldest_first.push((key, shape));
+                while oldest_first
+                    .iter()
+                    .map(|(_, shape)| size(*shape))
+                    .sum::<usize>()
+                    > budget
+                {
+                    oldest_first.remove(0);
+                    evicted += 1;
+                }
+            }
+            let kept = cache.by_use.values().copied().collect::<Vec<_>>();
+            assert_eq!(
+                kept,
+                oldest_first.iter().map(|(key, _)| *key).collect::<Vec<_>>()
+            );
+            assert_eq!(cache.len(), oldest_first.len());
+            assert_eq!(
+                cache.bytes(),
+                oldest_first
+                    .iter()
+                    .map(|(_, shape)| size(*shape))
+                    .sum::<usize>()
+            );
+        }
+        assert!(evicted > 100 && replaced > 100, "{evicted} {replaced}");
+        cache.clear();
+        assert!(cache.is_empty() && cache.by_use.is_empty());
     }
 }

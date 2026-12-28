@@ -68,6 +68,9 @@ const SUBNORMAL_STEPS: f32 = 16_777_216.0;
 #[must_use]
 #[inline]
 pub(crate) fn nearest(value: f32) -> f32 {
+    if value == 0.0 {
+        return value;
+    }
     if value.abs() >= SMALLEST_NORMAL {
         let bits = value.to_bits();
         f32::from_bits(bits.wrapping_add(0x0fff + ((bits >> 13) & 1)) & 0xffff_e000)

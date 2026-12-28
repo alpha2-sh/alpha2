@@ -4,71 +4,79 @@ use super::{
     KernelContext, PI, Rgba, SQRT_2, TAU, Transition, Vec2, add, add4, atan2f, builtin_aa_pulse,
     builtin_aa_ramp, builtin_aa_smoothstep, builtin_aa_step, builtin_angle_width,
     builtin_interval_coverage, builtin_premultiply, builtin_smoothstep, builtin_straight, cosf,
-    distance, dot, fract, fwidth_fine, gl_from_color, gl_to_color, gl_uv, l1_direction, length,
-    mix4, polynomial_sin, scale, select, sign, sinf, smoothstep, step, sub, transition_row,
+    distance, dot, fract, fwidth_fine, gl_aa_step, gl_from_color, gl_quad, gl_to_color, gl_uv,
+    l1_direction, length, mix4, polynomial_sin, scale, select, sign, sinf, smoothstep, step, sub,
+    transition_row,
 };
 use crate::cpu::kernels::{builtin_hsv_to_rgb, builtin_over, builtin_rgb_to_hsv, mix};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
-    ("fade", Transition(fade)),
-    ("directional", Transition(directional)),
-    ("circle-open", Transition(circle_open)),
-    ("angular", Transition(angular)),
-    ("pixelize", Transition(pixelize)),
-    ("directional-wipe", Transition(directional_wipe)),
-    ("circle", Transition(circle)),
-    ("cross-warp", Transition(cross_warp)),
-    ("dreamy", Transition(dreamy)),
-    ("radial", Transition(radial)),
-    ("bounce", Transition(bounce)),
-    ("directional-scaled", Transition(directional_scaled)),
-    ("slides", Transition(slides)),
-    ("fold", Transition(fold)),
-    ("directional-easing", Transition(directional_easing)),
-    ("hsv-fade", Transition(hsv_fade)),
-    ("left-right", Transition(left_right)),
-    ("top-bottom", Transition(top_bottom)),
-    ("multiply-blend", Transition(multiply_blend)),
-    ("rolls", Transition(rolls)),
+    ("fade", Transition::within_inputs(fade)),
+    ("directional", Transition::anywhere(directional)),
+    ("circle-open", Transition::within_inputs(circle_open)),
+    ("angular", Transition::within_inputs(angular)),
+    ("pixelize", Transition::anywhere(pixelize)),
+    (
+        "directional-wipe",
+        Transition::within_inputs(directional_wipe),
+    ),
+    ("circle", Transition::anywhere(circle)),
+    ("cross-warp", Transition::anywhere(cross_warp)),
+    ("dreamy", Transition::anywhere(dreamy)),
+    ("radial", Transition::within_inputs(radial)),
+    ("bounce", Transition::anywhere(bounce)),
+    (
+        "directional-scaled",
+        Transition::anywhere(directional_scaled),
+    ),
+    ("slides", Transition::anywhere(slides)),
+    ("fold", Transition::anywhere(fold)),
+    (
+        "directional-easing",
+        Transition::anywhere(directional_easing),
+    ),
+    ("hsv-fade", Transition::within_inputs(hsv_fade)),
+    ("left-right", Transition::anywhere(left_right)),
+    ("top-bottom", Transition::anywhere(top_bottom)),
+    ("multiply-blend", Transition::within_inputs(multiply_blend)),
+    ("rolls", Transition::anywhere(rolls)),
     (
         "split-slide-in-horizontal",
-        Transition(split_slide_in_horizontal),
+        Transition::anywhere(split_slide_in_horizontal),
     ),
     (
         "split-slide-in-vertical",
-        Transition(split_slide_in_vertical),
+        Transition::anywhere(split_slide_in_vertical),
     ),
     (
         "split-slide-out-horizontal",
-        Transition(split_slide_out_horizontal),
+        Transition::anywhere(split_slide_out_horizontal),
     ),
     (
         "split-slide-out-vertical",
-        Transition(split_slide_out_vertical),
+        Transition::anywhere(split_slide_out_vertical),
     ),
     (
         "split-slide-in-out-horizontal",
-        Transition(split_slide_in_out_horizontal),
+        Transition::anywhere(split_slide_in_out_horizontal),
     ),
     (
         "split-slide-in-out-vertical",
-        Transition(split_slide_in_out_vertical),
+        Transition::anywhere(split_slide_in_out_vertical),
     ),
-    ("rotate", Transition(rotate)),
-    ("x-axis-translation", Transition(x_axis_translation)),
-    ("cover", Transition(cover)),
-    ("uncover", Transition(uncover)),
+    ("rotate", Transition::anywhere(rotate)),
+    (
+        "x-axis-translation",
+        Transition::anywhere(x_axis_translation),
+    ),
+    ("cover", Transition::anywhere(cover)),
+    ("uncover", Transition::anywhere(uncover)),
 ];
 
 fn fade(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        mix4(
-            gl_from_color(context, uv),
-            gl_to_color(context, uv),
-            progress,
-        )
+    transition_row(context, y, x0, out, |x, _| {
+        mix4(context.from_here(x, y), context.to_here(x, y), progress)
     });
 }
 
@@ -99,13 +107,12 @@ fn circle_open(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let opening = context.boolean("opening");
     let phase = select(1.0 - progress, progress, opening);
     let value = |uv: Vec2| SQRT_2 * distance([0.5, 0.5], uv) - phase * (1.0 + smoothness);
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| value(gl_uv(uv)));
-        let uv = gl_uv(uv);
-        let mask = builtin_aa_smoothstep(-smoothness, 0.0, value(uv), width);
+    transition_row(context, y, x0, out, |x, _| {
+        let (outside, width) = gl_quad(context, x, y, value);
+        let mask = builtin_aa_smoothstep(-smoothness, 0.0, outside, width);
         mix4(
-            gl_from_color(context, uv),
-            gl_to_color(context, uv),
+            context.from_here(x, y),
+            context.to_here(x, y),
             select(mask, 1.0 - mask, opening),
         )
     });
@@ -115,13 +122,13 @@ fn angular(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let offset = context.float("starting_angle") * PI / 180.0;
     let resolution = context.resolution();
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let angle = atan2f(uv[1] - 0.5, uv[0] - 0.5) + offset;
         let normalized_angle = fract((angle + PI) / (2.0 * PI));
         let width = builtin_angle_width(sub(uv, [0.5, 0.5]), resolution) / (2.0 * PI);
         let mask = builtin_aa_pulse(normalized_angle, progress, width);
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -162,11 +169,10 @@ fn directional_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgb
     let edge = dot(vector, [0.5, 0.5]);
     let value = |uv: Vec2| dot(vector, uv) - (edge - 0.5 + progress * (1.0 + smoothness));
     let started = 1.0 - step(progress, 0.0);
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| value(gl_uv(uv)));
-        let uv = gl_uv(uv);
-        let mask = started * (1.0 - builtin_aa_smoothstep(-smoothness, 0.0, value(uv), width));
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+    transition_row(context, y, x0, out, |x, _| {
+        let (ahead, width) = gl_quad(context, x, y, value);
+        let mask = started * (1.0 - builtin_aa_smoothstep(-smoothness, 0.0, ahead, width));
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -175,17 +181,13 @@ fn circle(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let center = context.vec2("center");
     let back_color = builtin_premultiply(context.vec4("back_color"));
     let radius = 8.0_f32.sqrt() * (progress - 0.5).abs();
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| {
-            distance(gl_uv(uv), center) - radius
-        });
-        let uv = gl_uv(uv);
-        let coverage = (1.0 - builtin_aa_step(radius, distance(uv, center), width))
+    transition_row(context, y, x0, out, |x, _| {
+        let coverage = (1.0 - gl_aa_step(context, x, y, |uv| (radius, distance(uv, center))))
             * select(0.0, 1.0, radius > 0.0);
         let image = if progress >= 0.5 {
-            gl_to_color(context, uv)
+            context.to_here(x, y)
         } else {
-            gl_from_color(context, uv)
+            context.from_here(x, y)
         };
         mix4(back_color, image, coverage)
     });
@@ -227,13 +229,13 @@ fn radial(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let smoothness = context.float("smoothness");
     let resolution = context.resolution();
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let centered = [uv[0] * 2.0 - 1.0, uv[1] * 2.0 - 1.0];
         let edge = atan2f(centered[1], centered[0]) - (progress - 0.5) * PI * 2.5;
         mix4(
-            gl_to_color(context, uv),
-            gl_from_color(context, uv),
+            context.to_here(x, y),
+            context.from_here(x, y),
             builtin_aa_ramp(
                 0.0,
                 smoothness,
@@ -272,7 +274,7 @@ fn bounce(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             shadow_color[2] * shadow,
             shadow,
         ];
-        let shaded = builtin_over(top, gl_to_color(context, uv));
+        let shaded = builtin_over(top, context.to_here(x, y));
         mix4(
             shaded,
             gl_from_color(context, [uv[0], uv[1] + (1.0 - height)]),
@@ -370,7 +372,7 @@ fn slides(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     };
     let resolution = context.resolution();
     let width = [1.0 / (resolution[0] * rad), 1.0 / (resolution[1] * rad)];
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let down = [uv[0], 1.0 - uv[1]];
         let local = [(down[0] - corner[0]) / rad, (down[1] - corner[1]) / rad];
@@ -378,9 +380,9 @@ fn slides(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             * builtin_interval_coverage(local[1], width[1]);
         let uv2 = [local[0], 1.0 - local[1]];
         let (moving, still) = if slide_in {
-            (gl_to_color(context, uv2), gl_from_color(context, uv))
+            (gl_to_color(context, uv2), context.from_here(x, y))
         } else {
-            (gl_from_color(context, uv2), gl_to_color(context, uv))
+            (gl_from_color(context, uv2), context.to_here(x, y))
         };
         mix4(still, moving, inside)
     });
@@ -431,10 +433,9 @@ fn hsv_fade_hsv(color: Rgba) -> [f32; 3] {
 
 fn hsv_fade(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        let outgoing = gl_from_color(context, uv);
-        let incoming = gl_to_color(context, uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let outgoing = context.from_here(x, y);
+        let incoming = context.to_here(x, y);
         let a = hsv_fade_hsv(outgoing);
         let b = hsv_fade_hsv(incoming);
         let chroma_a = [a[1] * cosf(a[0] * TAU), a[1] * sinf(a[0] * TAU)];
@@ -500,10 +501,9 @@ fn top_bottom(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
 /// `multiply-blend.wgsl`.
 fn multiply_blend(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
-    transition_row(context, y, x0, out, |_, uv| {
-        let uv = gl_uv(uv);
-        let outgoing = gl_from_color(context, uv);
-        let incoming = gl_to_color(context, uv);
+    transition_row(context, y, x0, out, |x, _| {
+        let outgoing = context.from_here(x, y);
+        let incoming = context.to_here(x, y);
         let blended = [
             outgoing[0] * incoming[0],
             outgoing[1] * incoming[1],
@@ -541,7 +541,7 @@ fn rolls(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             select(v[1], 1.0 - v[1], flip_y),
         ]
     };
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let uvi = flip(uv);
         let uv2 = [
@@ -551,7 +551,7 @@ fn rolls(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let inside = builtin_interval_coverage(uv2[0], width[0])
             * builtin_interval_coverage(uv2[1], width[1]);
         mix4(
-            gl_to_color(context, uv),
+            context.to_here(x, y),
             gl_from_color(context, flip(uv2)),
             inside,
         )
@@ -589,7 +589,7 @@ fn split_slide(
         moved[along] = position;
         moved
     };
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let upper = uv[across] > 0.5;
         let position = uv[along];
@@ -603,7 +603,7 @@ fn split_slide(
                 };
                 let arrived = builtin_interval_coverage(to_position, width);
                 mix4(
-                    gl_from_color(context, uv),
+                    context.from_here(x, y),
                     gl_to_color(context, moved(uv, to_position)),
                     arrived,
                 )
@@ -675,11 +675,7 @@ fn x_axis_translation(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [R
         let uv = gl_uv(uv);
         let shifted = builtin_aa_step(progress, uv[0], width);
         let new_uv = [uv[0] - progress, uv[1]];
-        let faded = mix4(
-            gl_from_color(context, uv),
-            gl_to_color(context, uv),
-            progress,
-        );
+        let faded = mix4(context.from_here(x, y), context.to_here(x, y), progress);
         mix4(faded, gl_from_color(context, new_uv), shifted)
     });
 }
@@ -700,12 +696,12 @@ fn cover(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let d = original_direction(context.choice("direction"));
     let resolution = context.resolution();
     let width = [1.0 / resolution[0], 1.0 / resolution[1]];
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let q = add(uv, scale(d, 1.0 - progress));
         let inside =
             builtin_interval_coverage(q[0], width[0]) * builtin_interval_coverage(q[1], width[1]);
         let top = context.to_color(q).map(|channel| channel * inside);
-        builtin_over(top, context.from_color(uv))
+        builtin_over(top, context.from_here(x, y))
     });
 }
 
@@ -715,11 +711,11 @@ fn uncover(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let d = original_direction(context.choice("direction"));
     let resolution = context.resolution();
     let width = [1.0 / resolution[0], 1.0 / resolution[1]];
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let q = sub(uv, scale(d, progress));
         let inside =
             builtin_interval_coverage(q[0], width[0]) * builtin_interval_coverage(q[1], width[1]);
         let top = context.from_color(q).map(|channel| channel * inside);
-        builtin_over(top, context.to_color(uv))
+        builtin_over(top, context.to_here(x, y))
     });
 }

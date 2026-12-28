@@ -393,7 +393,7 @@ impl RenderGraph<'_> {
         let mut node = source;
         for pair in 0..pairs {
             let radians = (angle + pair as f32 * 180.0 / pairs as f32).to_radians();
-            let direction = [libm::cosf(radians), -libm::sinf(radians)];
+            let direction = screen_direction(radians);
             let streak = self.add_gaussian_axis(bright, sigma_pixels, direction, runtime)?;
             node = self.add_transition(
                 EffectId::from_static(GLOW_COMBINE_ID, 1),
@@ -422,7 +422,7 @@ impl RenderGraph<'_> {
         let [length, angle] = checked_params(&DIRECTIONAL_BLUR, params, ["length", "angle"])?;
         // libm keeps the CPU renderer's graph identical on every target.
         let radians = angle.to_radians();
-        let direction = [libm::cosf(radians), -libm::sinf(radians)];
+        let direction = screen_direction(radians);
         let sigma_pixels = length * 0.5 * self.unit_pixels();
         self.add_gaussian_axis(source, sigma_pixels, direction, runtime)
     }
@@ -767,10 +767,62 @@ pub(crate) fn checked_params<const N: usize>(
     Ok(values)
 }
 
+// `f32` turns in degrees miss the axes by at most a few units in the last place.
+fn screen_direction(radians: f32) -> [f32; 2] {
+    [libm::cosf(radians), -libm::sinf(radians)]
+        .map(|part| if part.abs() < 1.0e-6 { 0.0 } else { part })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::checked_values;
-    use crate::{EffectParams, ParamValue, chroma_key_definition};
+    use super::{DIRECTIONAL_BLUR_ID, RenderGraph, checked_values};
+    use crate::graph::RenderNode;
+    use crate::{
+        EffectId, EffectParams, EffectRuntime, ParamValue, RenderSize, chroma_key_definition,
+    };
+
+    fn blur_steps(angle: f32) -> Vec<[f32; 2]> {
+        let mut graph = RenderGraph::new(RenderSize::new(1920, 1080).expect("size"));
+        let solid = EffectId::from_static("alpha2.generator.solid", 1);
+        let source = graph.add_generator(solid, EffectParams::new(), EffectRuntime::default());
+        let params = EffectParams::new()
+            .with("length", ParamValue::Float(0.05))
+            .with("angle", ParamValue::Float(angle));
+        let blur = EffectId::from_static(DIRECTIONAL_BLUR_ID, 1);
+        graph
+            .add_effect(blur, source, params, EffectRuntime::default())
+            .expect("blur");
+        let steps = graph.nodes.iter().filter_map(|node| match node {
+            RenderNode::Effect { params, .. } => match params.get("step") {
+                Some(ParamValue::Vec2(step)) => Some(*step),
+                _ => None,
+            },
+            _ => None,
+        });
+        steps.collect()
+    }
+
+    #[test]
+    fn right_angles_blur_along_one_axis() {
+        for (angle, across) in [
+            (0.0, 1),
+            (90.0, 0),
+            (180.0, 1),
+            (270.0, 0),
+            (-90.0, 0),
+            (360.0, 1),
+        ] {
+            let steps = blur_steps(angle);
+            assert!(steps.len() > 1);
+            for step in steps {
+                assert!(step[across].to_bits() << 1 == 0, "{angle}: {step:?}");
+                assert!(step[1 - across].abs() > 0.0, "{angle}: {step:?}");
+            }
+        }
+        for step in blur_steps(0.01) {
+            assert!(step.iter().all(|part| part.abs() > 0.0), "{step:?}");
+        }
+    }
 
     #[test]
     fn checked_values_fill_defaults_and_refuse_a_wrong_type() {

@@ -10,7 +10,7 @@ use crate::{
     RenderSize, SourcePresentation, SourceView,
 };
 
-const LUT: &str = "finite-sweep-lut";
+pub(super) const LUT: &str = "finite-sweep-lut";
 
 const EDGE_PROGRESS: [f32; 9] = [
     0.0,
@@ -24,7 +24,7 @@ const EDGE_PROGRESS: [f32; 9] = [
     1.0,
 ];
 
-type Values = Vec<(String, ParamValue)>;
+pub(super) type Values = Vec<(String, ParamValue)>;
 
 fn bound_values(spec: &ParamSpec) -> Vec<ParamValue> {
     let ends = || spec.min.into_iter().chain(spec.max);
@@ -42,7 +42,7 @@ fn bound_values(spec: &ParamSpec) -> Vec<ParamValue> {
     }
 }
 
-fn bound_cases(definition: &EffectDef) -> Vec<Values> {
+pub(super) fn bound_cases(definition: &EffectDef) -> Vec<Values> {
     std::iter::once(Vec::new())
         .chain(definition.params.iter().flat_map(|spec| {
             bound_values(spec)
@@ -68,7 +68,7 @@ fn choice_cases(definition: &EffectDef) -> Vec<Values> {
         .collect()
 }
 
-fn params(values: &Values) -> EffectParams<'static> {
+pub(super) fn params(values: &Values) -> EffectParams<'static> {
     values
         .iter()
         .fold(EffectParams::new(), |params, (name, value)| {
@@ -76,7 +76,7 @@ fn params(values: &Values) -> EffectParams<'static> {
         })
 }
 
-fn resources(definition: &EffectDef) -> EffectResources {
+pub(super) fn resources(definition: &EffectDef) -> EffectResources {
     definition
         .resources
         .iter()
@@ -85,7 +85,7 @@ fn resources(definition: &EffectDef) -> EffectResources {
         })
 }
 
-fn edge_two_lut() -> Lut3dData {
+pub(super) fn edge_two_lut() -> Lut3dData {
     let values = (0..8_u8)
         .map(|corner| [corner & 1, (corner >> 1) & 1, corner >> 2].map(f32::from))
         .collect();
