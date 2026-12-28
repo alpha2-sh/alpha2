@@ -230,7 +230,8 @@ pub fn downscale_frame(
 /// its size is left untouched.
 ///
 /// # Errors
-/// Returns a message for an empty size or a buffer that is not `width` x `height` pixels.
+/// Returns a message for an empty size, a new size past [`alpha2_media::MAX_FRAME_PIXELS`] or
+/// [`alpha2_media::MAX_FRAME_DIMENSION`], or a buffer that is not `width` x `height` pixels.
 pub fn resize_rgba(
     pixels: &[u8],
     (width, height): (u32, u32),
@@ -239,6 +240,11 @@ pub fn resize_rgba(
     let (columns, rows) = (width as usize, height as usize);
     if width == 0 || height == 0 || new_width == 0 || new_height == 0 {
         return Err("cannot resize an empty picture".to_owned());
+    }
+    if !alpha2_media::frame_size_supported(new_width, new_height) {
+        return Err(format!(
+            "a picture of {new_width}x{new_height} is larger than alpha2 draws"
+        ));
     }
     if columns
         .checked_mul(rows)

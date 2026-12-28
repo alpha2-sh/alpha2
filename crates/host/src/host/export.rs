@@ -15,7 +15,7 @@ use crate::encode::{
     PooledFrame, drain_encode_worker, encode_event_bytes, handle_encode_worker_event,
 };
 use crate::error::HostPipelineError;
-use crate::export_decode::ExportDecodePlan;
+use crate::export_decode::{DecodeSourcePlan, ExportDecodePlan};
 use crate::frames::NativeFrames;
 #[cfg(feature = "hwencode")]
 use crate::gpu_export::GpuEncodeOutcome;
@@ -39,7 +39,7 @@ use alpha2_engine::{
 use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
 use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_media::{CancelToken, EncodeEvent, SpeakerLayout};
-use alpha2_model::{MediaKind, Project};
+use alpha2_model::Project;
 use alpha2_native::{
     AvEncodeConfig, ExistingOutput, NativeAvEncodeSink, NativeVideoEncodeSink, OutputTarget,
     VideoEncodeConfig, codec_capabilities,
@@ -74,22 +74,13 @@ fn fallback_summary(metrics: &ExportMetrics) -> String {
 
 impl Host {
     /// Refuses a render whose least working set exceeds what the machine can give now
-    /// ([`crate::memory::admit`]), and keeps the largest video frames so the decode plan need not
-    /// reopen the files.
+    /// ([`crate::memory::admit`]).
     pub(crate) fn admit_render(
         &self,
-        project: &Project,
-        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
+        sources: &DecodeSourcePlan,
         (size, pixels): (RenderSize, alpha2_media::PixelLayout),
-        range: TimeRange,
     ) -> Result<(), HostPipelineError> {
-        let largest =
-            max_video_source_frames(project, assets, self.conformed_video_frames.as_ref());
-        *self
-            .largest_video_frames
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(largest);
-        let videos = alpha2_host_pipeline::cursor::visual_decode_reads(project, range).decoder_peak;
+        let (largest, videos) = (sources.largest, sources.decoder_peak);
         // The threads a software session runs once fitted to its budget.
         let mut threads =
             alpha2_native::codec_thread_allocation(alpha2_native::CodecThreadRequest {
@@ -430,7 +421,15 @@ impl Host {
             }
         };
         // Refused before any output opens rather than killed by the kernel part way through.
-        self.admit_render(&project, assets, (size, pixels), exporter.effective_range())?;
+        let mut upcoming = exporter.clone();
+        let decode_sources = self.decode_sources(
+            &snapshot,
+            assets,
+            exporter.effective_range(),
+            pipeline_enabled,
+            std::iter::from_fn(|| upcoming.take_next().ok().flatten().map(|(_, time)| time)),
+        )?;
+        self.admit_render(&decode_sources, (size, pixels))?;
         // On Linux the hardware encoder is not in `codec_capabilities` (the software sinks cannot
         // feed it), so the GPU path is decided here.
         let input_policy = self.input_policy;
@@ -488,6 +487,7 @@ impl Host {
                             &project,
                             &snapshot,
                             assets,
+                            &decode_sources,
                             range,
                             rate,
                             has_audio,
@@ -770,9 +770,7 @@ impl Host {
         // needs a software encoder's share of the CPU.
         let software_split = std::cell::OnceCell::new();
         let decide_software_split = |fixed: Option<usize>| {
-            software_split.get_or_init(|| {
-                self.export_codec_split(&project, assets, range, pipeline_enabled, (true, fixed))
-            })
+            software_split.get_or_init(|| self.export_codec_split(&decode_sources, (true, fixed)))
         };
         let software_encoder_threads =
             |fixed| decide_software_split(fixed).codec_threads.encoder_threads;
@@ -829,7 +827,7 @@ impl Host {
         let encoder_open = open_started.elapsed();
         let video_encoder_hardware = sink.video_selection().hardware_accelerated;
         let split = if video_encoder_hardware {
-            self.export_codec_split(&project, assets, range, pipeline_enabled, (false, None))
+            self.export_codec_split(&decode_sources, (false, None))
         } else {
             decide_software_split(None).clone()
         };
@@ -961,6 +959,7 @@ impl Host {
             encoder_threads: codec_threads.encoder_threads,
             source_frame_pixels: plan.source_frame_pixels,
             source_probe: plan.source_probe,
+            hardware_fallbacks: plan.hardware_fallbacks.clone(),
             trace: ExportTrace::from_env(started),
             phases: crate::metrics::PhaseTimings {
                 encoder_probe: Some(encoder_probe),
@@ -1218,10 +1217,17 @@ impl Host {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(time) = exporter.pending_time() {
                         texts
-                            .prepare_at(self.renderer.text_upload(), &snapshot, time, size)
+                            .prepare_at_until(
+                                self.renderer.text_upload(),
+                                &snapshot,
+                                time,
+                                size,
+                                &cancel,
+                            )
                             .map_err(HostPipelineError::from_error)?;
                     }
-                    let frame_provider = FramesWithText::new(frame_provider, &texts);
+                    let frame_provider =
+                        FramesWithText::new(frame_provider, &texts).with_stop(&cancel);
                     let render_started = Instant::now();
                     let mut step_timings = ExportStepTimings::default();
                     if let RendererBackend::Cpu(renderer) = &self.renderer {
@@ -1887,46 +1893,6 @@ impl Drop for ParkedLeaseGuard<'_> {
             );
         }
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Source files a decode plan reopened to read their frame size, on this thread.
-    pub(crate) static SOURCE_REPROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// The most luma samples and, separately, the most decoded bytes (a smaller 10-bit stream may hold
-/// more than a larger 8-bit one).
-///
-/// `conformed` saves reopening every file before the first frame; without it each container is
-/// probed here. A source with no size is skipped: its decoder reports the real error later, and the
-/// missing size only costs that session the minimum worker count.
-pub(crate) fn max_video_source_frames(
-    project: &Project,
-    assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
-    conformed: Option<&HashMap<String, crate::assets::VideoFrameSize>>,
-) -> crate::assets::VideoFrameSize {
-    project
-        .sources
-        .iter()
-        .filter(|source| source.kind == MediaKind::Video)
-        .filter_map(|source| {
-            if let Some(conformed) = conformed {
-                return conformed.get(source.id.as_str()).copied();
-            }
-            let path = assets.get(source.id.as_str())?;
-            #[cfg(test)]
-            SOURCE_REPROBES.with(|count| count.set(count.get() + 1));
-            let probed = alpha2_native::probe(path).ok()?;
-            crate::assets::VideoFrameSize::of(probed.selected_video_stream()?)
-        })
-        .fold(
-            crate::assets::VideoFrameSize::default(),
-            |largest, frames| crate::assets::VideoFrameSize {
-                pixels: largest.pixels.max(frames.pixels),
-                bytes: largest.bytes.max(frames.bytes),
-            },
-        )
 }
 
 /// The project uses no audible source; the caller's input, like `loudness` without `includeAudio`.

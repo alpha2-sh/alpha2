@@ -159,6 +159,7 @@ impl Renderer {
     ) -> Result<FrameStart, GraphError> {
         self.forget_after_reported_errors();
         self.validate_size(graph.size)?;
+        graph.check_stop()?;
         let plan = graph.compile()?;
         if matches!(graph.nodes[plan.output.index], RenderNode::Source(_)) {
             return Err(GraphError::SourceOutput);
@@ -172,6 +173,7 @@ impl Renderer {
                 .filter(|node| cached.hits[node.index].is_none() && cached.needed[node.index])
         };
         prepared.prepare_vectors(self, graph, drawn());
+        graph.check_stop()?;
         let uniforms = self.uniform_buffers.acquire(
             self.gpu.device(),
             prepared.uniform_capacity(sources, &plan.order, pack, self.uniform_alignment()),

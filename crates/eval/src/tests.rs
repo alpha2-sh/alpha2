@@ -1725,6 +1725,24 @@ fn mixing_track(id: &str, source: &str, rest: &str) -> String {
     )
 }
 
+fn needs_match_pictures(project: &Project, ticks: i64) {
+    let index = ActiveIndex::build(project).expect("indexes");
+    let range = TimeRange::new(MediaTime(0), MediaTime(120_000)).expect("ordered");
+    let reads = index.source_reads(range, |_| true);
+    for need in frame_needs(project, &index, MediaTime(ticks)).expect("needs") {
+        let pictures = reads
+            .iter()
+            .filter(|read| read.source_id == need.source_id && read.span.contains(MediaTime(ticks)))
+            .map(|read| read.pictures)
+            .max();
+        assert_eq!(
+            pictures,
+            Some(if need.following { 2 } else { 1 }),
+            "{need:?}"
+        );
+    }
+}
+
 fn needs_at(project: &Project, ticks: i64) -> Vec<(String, Option<String>, String, i64, bool)> {
     let index = ActiveIndex::build(project).expect("indexes");
     frame_needs(project, &index, MediaTime(ticks))
@@ -1754,6 +1772,7 @@ fn a_mixing_clip_asks_for_the_following_frame() {
     let shown = r#", "composition": { "id": "look" }"#;
     for (rest, following) in [(format!("{MIXES}{shown}"), true), (shown.to_owned(), false)] {
         let project = mixing_document(&mixing_track("v", "video", &rest), echo);
+        needs_match_pictures(&project, 30_000);
         let mut needs = needs_at(&project, 30_000);
         needs.sort();
         assert_eq!(
@@ -1783,6 +1802,7 @@ fn a_mixing_clip_asks_for_the_following_frame() {
             mixing_track("above", "video", above),
         ]
         .join(",");
+        needs_match_pictures(&mixing_document(&tracks, ""), 30_000);
         assert_eq!(
             needs_at(&mixing_document(&tracks, ""), 30_000),
             [(
@@ -1796,6 +1816,7 @@ fn a_mixing_clip_asks_for_the_following_frame() {
     }
 
     let still = mixing_document(&mixing_track("v", "still", MIXES), "");
+    needs_match_pictures(&still, 30_000);
     assert_eq!(
         needs_at(&still, 30_000),
         [("v-clip".to_owned(), None, "still".to_owned(), 30_000, false)]
@@ -1818,6 +1839,7 @@ fn a_media_node_that_mixes_asks_with_its_step_as_reader() {
         ("still", MIXES, false),
     ] {
         let project = mixing_document(&mixing_track("v", "video", shown), &look(source, rest));
+        needs_match_pictures(&project, 30_000);
         assert_eq!(
             needs_at(&project, 30_000),
             [(

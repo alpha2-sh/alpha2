@@ -242,3 +242,26 @@ fn measuring_again_is_not_moved_by_the_gain_already_set() {
     }
     assert!((gains[0] - gains[1]).abs() < 1.0e-9, "{gains:?}");
 }
+
+#[test]
+fn a_broken_sample_does_not_set_the_loudness_gain() {
+    let seconds = MediaTime::from_seconds(4).ticks();
+    let base = project(
+        vec![track("a1", vec![audio_clip("c1", "tone", 0, seconds)])],
+        vec!["tone"],
+    );
+    let snapshot = EngineProject::new(base).expect("valid project");
+    let end = i64::from(RATE) * 4;
+    let gain = |provider: &Sine| {
+        let mut renderer = AudioRenderer::new(&snapshot, 2, 4_096).expect("renderer");
+        let report = meter(&mut renderer, &snapshot, provider, (0, end), None);
+        alpha2_audio::LoudnessNormalization::plan(&report, -14.0, -1.0, None)
+            .expect("plan")
+            .gain_db
+    };
+    let clean = Sine::new(0.1, 4);
+    let mut broken = Sine::new(0.1, 4);
+    broken.0[0].1.channels[0][RATE as usize] = 1e30;
+    let (clean, broken) = (gain(&clean), gain(&broken));
+    assert!((clean - broken).abs() < 0.1, "{clean} dB, {broken} dB");
+}

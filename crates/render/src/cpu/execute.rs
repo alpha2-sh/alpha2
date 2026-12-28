@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use alpha2_media::YuvEncoding;
+use alpha2_media::{CancelToken, YuvEncoding};
 use web_time::Instant;
 
 use super::CpuRenderer;
@@ -63,6 +63,7 @@ impl CpuRenderer {
                 release_inputs(graph, &plan.last_use, &mut outputs, node, position);
                 continue;
             }
+            graph.check_stop()?;
             let node_started = Instant::now();
             let image = match &graph.nodes[node.index] {
                 RenderNode::Source(view) => {
@@ -130,14 +131,18 @@ impl CpuRenderer {
                         runtime: *runtime,
                     },
                 )?),
-                RenderNode::Vector { scene } => Arc::new(super::vector::draw(
-                    &self.workers,
-                    &self.frame_pool,
-                    &self.coverage,
-                    scene,
-                    graph.size,
-                    blend_space,
-                )?),
+                RenderNode::Vector { scene } => {
+                    let stop = graph.stop.as_ref();
+                    Arc::new(super::vector::draw(
+                        &self.workers,
+                        &self.frame_pool,
+                        &self.coverage,
+                        scene,
+                        graph.size,
+                        blend_space,
+                        &|| stop.is_some_and(CancelToken::is_cancelled),
+                    )?)
+                }
                 RenderNode::Composite { layers, background } => {
                     let inputs = layers
                         .iter()

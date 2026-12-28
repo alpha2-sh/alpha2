@@ -213,12 +213,8 @@ fn warm<S: ProjectAudioSources>(
     let mut mixer = Mixer::over(snapshot, sources)?;
     let mut at = lock(control).place(ring);
     let mut pace = Pace::default();
-    let mut continues_at = None;
     loop {
-        if continues_at != Some(at.sample) {
-            mixer.settle(at.sample, &cancel)?;
-            continues_at = Some(at.sample);
-        }
+        mixer.settle_unless_mixed_to(at.sample, &cancel)?;
         let behind = {
             let mut state = lock(control);
             if cancel.is_cancelled() {
@@ -260,7 +256,6 @@ fn warm<S: ProjectAudioSources>(
         }
         let frames = at.block_frames();
         mixer.block(at.sample, frames, &cancel)?;
-        continues_at = Some(at.sample + i64::try_from(frames).unwrap_or(0));
         let (next, wrapped) = at.after(frames);
         at = next;
         pace.rounds += u32::from(wrapped);

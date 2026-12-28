@@ -4,6 +4,7 @@ import { FrameSupply } from "alpha2/frame-supply";
 import { lossReportFromJson } from "alpha2/gpu-recovery";
 import { createRenderer } from "alpha2/renderer-choice";
 import { secondsToTicks } from "alpha2/project";
+import { wasmTrapCode } from "alpha2/worker-error";
 import { registerCaptionFonts } from "./caption-fonts.js";
 import { drawnEffectResources } from "../../core/compositions.js";
 import { EditorError } from "../../core/document.js";
@@ -26,6 +27,7 @@ const effectKey = (definition) => `${definition.id}@${definition.version}`;
  */
 export class Engine {
   #registry = null;
+  #crashed = false;
   #project = null;
   #supply = null;
   #revision = 0;
@@ -197,9 +199,8 @@ export class Engine {
 
   /** The `GpuLossReport` after a GPU loss; undefined before a loss and on the CPU renderer. */
   lossReport() {
-    const registry = this.#registry;
-    if (!registry?.deviceLost) return undefined;
-    return lossReportFromJson(registry.lossReport);
+    if (!this.deviceLost) return undefined;
+    return lossReportFromJson(this.#registry.lossReport);
   }
 
   /** A clock for one run of playback; see the engine's `PlaybackPolicy`. */
@@ -223,7 +224,23 @@ export class Engine {
   }
 
   get deviceLost() {
-    return this.#registry?.deviceLost ?? false;
+    if (this.#crashed) return false;
+    try {
+      return this.#registry?.deviceLost ?? false;
+    } catch {
+      this.#crashed = true;
+      return false;
+    }
+  }
+
+  /** Whether the wasm module trapped in this engine, which draws nothing after it. */
+  get crashed() {
+    return this.#crashed;
+  }
+
+  #noteCrash(error) {
+    for (const reason of [error, error?.cause])
+      if (wasmTrapCode(reason) !== undefined) this.#crashed = true;
   }
 
   /**
@@ -274,6 +291,15 @@ export class Engine {
    */
   loadProject(project, operation = "preview") {
     if (!this.#registry) throw new Error("the renderer is not initialized");
+    try {
+      this.#load(project, operation);
+    } catch (error) {
+      this.#noteCrash(error);
+      throw error;
+    }
+  }
+
+  #load(project, operation) {
     const drawn = project.effect_resources?.length
       ? drawnEffectResources(project)
       : new Set();
@@ -386,7 +412,7 @@ export class Engine {
   }
 
   resize(width, height) {
-    if (!this.#registry) return;
+    if (!this.#registry || this.#crashed) return;
     // Assigning `canvas.width` resets the drawing buffer and surface, so skip an unchanged size.
     if (this.canvas.width === width && this.canvas.height === height) return;
     this.canvas.width = width;
@@ -527,6 +553,7 @@ export class Engine {
           const rendered = await this.#renderOnce(request);
           request.waiters.forEach(({ resolve }) => resolve(rendered));
         } catch (error) {
+          this.#noteCrash(error);
           request.waiters.forEach(({ reject }) => reject(error));
         }
       }
@@ -675,7 +702,12 @@ export class Engine {
   }
 
   free() {
-    this.#registry?.free();
+    const registry = this.#registry;
     this.#registry = null;
+    try {
+      registry?.free();
+    } catch (error) {
+      if (!this.#crashed) throw error;
+    }
   }
 }

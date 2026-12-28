@@ -5,7 +5,10 @@
 
 use crate::{EvalError, IndexedCaptions, IndexedClip, IndexedTransition, IntervalNode, build_tree};
 use alpha2_media::SourceId;
-use alpha2_model::{Animated, ClipId, CompositionId, Project, ProjectId, TimeMap, TrackKind, Vec2};
+use alpha2_model::{
+    Animated, ClipId, CompositionId, FrameInterpolation, Project, ProjectId, TimeMap, TrackKind,
+    Vec2,
+};
 use alpha2_time::TimeRange;
 
 /// A precomputed interval index for a validated project snapshot.
@@ -498,14 +501,16 @@ impl ActiveIndex {
             else {
                 continue;
             };
-            let read = |source_id: &SourceId, reader| SourceRead {
-                source_id: source_id.clone(),
-                clip_id: entry.clip_id.clone(),
-                reader,
-                span,
-            };
+            let read =
+                |source_id: &SourceId, reader, interpolation: FrameInterpolation| SourceRead {
+                    source_id: source_id.clone(),
+                    clip_id: entry.clip_id.clone(),
+                    reader,
+                    span,
+                    pictures: if interpolation.is_hold() { 1 } else { 2 },
+                };
             if draws_own_source(entry) && counted(&entry.source_id) {
-                reads.push(read(&entry.source_id, None));
+                reads.push(read(&entry.source_id, None, entry.frame_interpolation));
             }
             let [composition, source_composition] = clip_plans(entry);
             for (slot, of_source) in [(composition, false), (source_composition, true)] {
@@ -513,12 +518,16 @@ impl ActiveIndex {
                     continue;
                 };
                 for step in &plan.steps {
-                    let source_id = match &step.op {
-                        crate::StepOp::Media { source_id, .. } => source_id,
+                    let (source_id, interpolation) = match &step.op {
+                        crate::StepOp::Media {
+                            source_id,
+                            frame_interpolation,
+                            ..
+                        } => (source_id, *frame_interpolation),
                         crate::StepOp::ShiftedClip { .. }
                             if !of_source && has_host_picture(entry) =>
                         {
-                            &entry.source_id
+                            (&entry.source_id, entry.frame_interpolation)
                         }
                         _ => continue,
                     };
@@ -530,7 +539,7 @@ impl ActiveIndex {
                     } else {
                         Some(step.node.clone())
                     };
-                    reads.push(read(source_id, reader));
+                    reads.push(read(source_id, reader, interpolation));
                 }
             }
         }
@@ -549,6 +558,9 @@ pub struct SourceRead {
     pub reader: Option<alpha2_model::NodeId>,
     /// Where on the timeline it may read.
     pub span: TimeRange,
+    /// How many pictures it reads for one frame: 2 where it mixes neighboring frames
+    /// ([`crate::FrameNeed::following`]).
+    pub pictures: usize,
 }
 
 fn drawn_generator_effect(entry: &IndexedClip) -> Option<&alpha2_model::ClipEffect> {

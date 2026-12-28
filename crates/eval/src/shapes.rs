@@ -7,7 +7,8 @@ use crate::SampleContext;
 use crate::animation::{sample_paint, sample_path, sample_point, sample_scalar, sample_vec2};
 use alpha2_geometry::kurbo::{Point, Vec2};
 use alpha2_geometry::{
-    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedTransform, VectorScene, build_scene,
+    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedTransform, Stopped, VectorScene,
+    build_scene_until,
 };
 use alpha2_model::{
     Animated, AnimatedPoint, EllipseGeometry, PathGeometry, PolystarGeometry, RectangleGeometry,
@@ -42,18 +43,18 @@ impl KeptScenes {
     fn get_or_build(
         &self,
         size: CanvasSize,
-        build: impl FnOnce() -> VectorScene,
-    ) -> Arc<VectorScene> {
+        build: impl FnOnce() -> Result<VectorScene, Stopped>,
+    ) -> Result<Arc<VectorScene>, Stopped> {
         let mut scenes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let found = scenes.iter().position(|(held, _)| *held == size);
         let kept = match found {
             Some(at) => scenes.remove(at),
-            None => (size, Arc::new(build())),
+            None => (size, Arc::new(build()?)),
         };
         let scene = Arc::clone(&kept.1);
         scenes.insert(0, kept);
         scenes.truncate(Self::SIZES);
-        scene
+        Ok(scene)
     }
 }
 
@@ -91,15 +92,24 @@ impl ShapesPlan {
         evaluate_planned(&self.items, time, aspect)
     }
 
-    /// The scene the tree draws at `time` on a canvas of `size`. A tree that does not animate keeps
-    /// it for the last two sizes.
-    #[must_use]
-    pub fn scene(&self, time: MediaTime, size: CanvasSize) -> Arc<VectorScene> {
+    /// The scene the tree draws at `time` on a canvas of `size`, asking `stop` before each item
+    /// whether to end. A tree that does not animate keeps it for the last two sizes.
+    ///
+    /// # Errors
+    /// [`Stopped`] once `stop` answers true.
+    pub fn scene(
+        &self,
+        time: MediaTime,
+        size: CanvasSize,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Arc<VectorScene>, Stopped> {
         if let Some(fixed) = &self.fixed {
-            return self.scenes.get_or_build(size, || build_scene(fixed, size));
+            return self
+                .scenes
+                .get_or_build(size, || build_scene_until(fixed, size, stop));
         }
         let aspect = f64::from(size.width) / f64::from(size.height);
-        Arc::new(build_scene(&self.evaluate(time, aspect), size))
+        build_scene_until(&self.evaluate(time, aspect), size, stop).map(Arc::new)
     }
 
     /// Whether anything in the tree animates.

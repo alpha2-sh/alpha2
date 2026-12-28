@@ -231,8 +231,8 @@ impl HostPipelineError {
             _ => {}
         }
         match alpha2_engine::ErrorCode::of(&error) {
+            Some(alpha2_engine::ErrorCode::Cancelled) | None => Self::new(error.to_string()),
             Some(code) => Self::coded(code.as_str(), error.to_string()),
-            None => Self::new(error.to_string()),
         }
     }
 

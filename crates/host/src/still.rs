@@ -75,8 +75,17 @@ impl Host {
         let first = exporters[order[0]].effective_range().start();
         let last = exporters[order[order.len() - 1]].effective_range().end();
         let range = TimeRange::new(first, last).map_err(HostPipelineError::from_error)?;
+        let decode_sources = self.decode_sources(
+            &snapshot,
+            assets,
+            range,
+            true,
+            order
+                .iter()
+                .filter_map(|&index| exporters[index].pending_time()),
+        )?;
         let plan = ExportDecodePlan::new(
-            self.export_codec_split(&project, assets, range, true, (false, None)),
+            self.export_codec_split(&decode_sources, (false, None)),
             providers,
         );
         let failure = PipelineFailure::default();
@@ -91,7 +100,10 @@ impl Host {
         let mut cpu_frames = crate::cpu_frames::NativeCpuFrames::new(size, self.cache_scope);
         cpu_frames.color = gpu_frames.color;
         cpu_frames.reductions = gpu_frames.reductions.clone();
-        let mut metrics = ExportMetrics::default();
+        let mut metrics = ExportMetrics {
+            hardware_fallbacks: plan.hardware_fallbacks.clone(),
+            ..ExportMetrics::default()
+        };
         let mut timings = StillTimings::default();
         let mut answers = vec![Value::Null; stills.len()];
         let mut pngs: Vec<(usize, Vec<u8>)> = Vec::new();
@@ -139,14 +151,20 @@ impl Host {
             let pixels = {
                 let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
                 texts
-                    .prepare_at(self.renderer.text_upload(), &snapshot, frame_time, size)
+                    .prepare_at_until(
+                        self.renderer.text_upload(),
+                        &snapshot,
+                        frame_time,
+                        size,
+                        &cancel,
+                    )
                     .map_err(HostPipelineError::from_error)?;
                 let supply: &dyn FrameProvider = if self.renderer.cpu().is_some() {
                     &cpu_frames
                 } else {
                     &gpu_frames
                 };
-                let frames = FramesWithText::new(supply, &texts);
+                let frames = FramesWithText::new(supply, &texts).with_stop(&cancel);
                 match &self.renderer {
                     RendererBackend::Gpu(renderer) => {
                         let texture = rendered(exporter.render_next_texture(

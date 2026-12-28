@@ -17,6 +17,9 @@ const MOMENTARY_STEPS: usize = 4;
 const SHORT_TERM_STEPS: usize = 30;
 /// Interpolator taps per phase in the true-peak oversampler.
 const TRUE_PEAK_TAPS: usize = 12;
+const HISTORY: usize = TRUE_PEAK_TAPS - 1;
+const PHASES: usize = 4;
+const CHUNK: usize = 32;
 /// Histogram bins per LU.
 const BINS_PER_LU: f64 = 100.0;
 /// Histogram bins from the absolute gate to +30 LUFS; louder values count in the top bin.
@@ -71,7 +74,7 @@ struct Channel {
     weight: f64,
     shelf: Biquad64,
     high_pass: Biquad64,
-    history: [f64; TRUE_PEAK_TAPS],
+    history: [f64; HISTORY],
 }
 
 /// A direct-form-I biquad in `f64` with the meter's own fixed coefficients.
@@ -257,8 +260,9 @@ impl Histogram {
 pub struct LoudnessMeter {
     sample_rate: u32,
     channels: Vec<Channel>,
-    /// Polyphase true-peak interpolator: `phases[p][tap]`.
-    phases: Vec<[f64; TRUE_PEAK_TAPS]>,
+    /// Polyphase true-peak interpolator: `taps[tap][phase]`, zero for a phase the rate leaves out.
+    taps: [[f64; PHASES]; TRUE_PEAK_TAPS],
+    largest_phase_sum: f64,
     open: Step,
     step_index: u64,
     /// The most recent steps, newest last, at most a short-term window.
@@ -343,7 +347,15 @@ impl LoudnessMeter {
         {
             return Err(LoudnessError::InvalidShape);
         }
-        let factor = if sample_rate < 96_000 { 4 } else { 2 };
+        let phases = interpolator(if sample_rate < 96_000 { PHASES } else { 2 });
+        let taps = std::array::from_fn(|tap| {
+            std::array::from_fn(|phase| phases.get(phase).map_or(0.0, |taps| taps[tap]))
+        });
+        let rounding = 1.0 + 1.0e-9;
+        let largest_phase_sum = phases
+            .iter()
+            .map(|phase| phase.iter().map(|tap| tap.abs()).sum::<f64>() * rounding)
+            .fold(0.0, f64::max);
         Ok(Self {
             sample_rate,
             channels: weights
@@ -352,10 +364,11 @@ impl LoudnessMeter {
                     weight,
                     shelf: shelf(sample_rate),
                     high_pass: high_pass(sample_rate),
-                    history: [0.0; TRUE_PEAK_TAPS],
+                    history: [0.0; HISTORY],
                 })
                 .collect(),
-            phases: interpolator(factor),
+            taps,
+            largest_phase_sum,
             open: Step::default(),
             step_index: 0,
             recent: Vec::with_capacity(SHORT_TERM_STEPS),
@@ -380,35 +393,48 @@ impl LoudnessMeter {
         if planes.len() != self.channels.len() || planes.iter().any(|plane| plane.len() != frames) {
             return Err(LoudnessError::MismatchedBlock);
         }
-        for index in 0..frames {
-            let mut energy = 0.0;
+        for start in (0..frames).step_by(CHUNK) {
+            let count = CHUNK.min(frames - start);
+            let mut energies = [0.0_f64; CHUNK];
             for (channel, plane) in self.channels.iter_mut().zip(planes) {
-                // Non-finite samples would poison the recursive filters; treat them as silence,
-                // as the limiter does.
-                let sample = plane[index];
-                let sample = if sample.is_finite() {
-                    f64::from(sample)
-                } else {
-                    0.0
-                };
-                let weighted = channel.high_pass.process(channel.shelf.process(sample));
-                energy += channel.weight * weighted * weighted;
-                self.sample_peak = self.sample_peak.max(sample.abs());
-                channel.history.copy_within(1.., 0);
-                channel.history[TRUE_PEAK_TAPS - 1] = sample;
-                for phase in &self.phases {
-                    let interpolated = phase
-                        .iter()
-                        .zip(channel.history.iter().rev())
-                        .fold(0.0, |sum, (tap, value)| sum + tap * value);
-                    self.true_peak = self.true_peak.max(interpolated.abs());
+                let mut line = [0.0_f64; HISTORY + CHUNK];
+                line[..HISTORY].copy_from_slice(&channel.history);
+                for (slot, &sample) in line[HISTORY..].iter_mut().zip(&plane[start..start + count])
+                {
+                    // Non-finite samples would poison the recursive filters; treat them as silence,
+                    // as the limiter does.
+                    *slot = if sample.is_finite() {
+                        f64::from(sample)
+                    } else {
+                        0.0
+                    };
                 }
+                let line = &line[..HISTORY + count];
+                for (energy, &sample) in energies.iter_mut().zip(&line[HISTORY..]) {
+                    let weighted = channel.high_pass.process(channel.shelf.process(sample));
+                    *energy += channel.weight * weighted * weighted;
+                }
+                let loudest = |samples: &[f64]| {
+                    samples
+                        .iter()
+                        .fold(0.0_f64, |loudest, sample| loudest.max(sample.abs()))
+                };
+                self.sample_peak = self.sample_peak.max(loudest(&line[HISTORY..]));
+                if loudest(line) * self.largest_phase_sum > self.true_peak {
+                    for window in line.array_windows::<TRUE_PEAK_TAPS>() {
+                        let peak = interpolated_peak(&self.taps, window);
+                        self.true_peak = self.true_peak.max(peak);
+                    }
+                }
+                channel.history.copy_from_slice(&line[count..]);
             }
-            self.open.energy += energy;
-            self.open.samples += 1;
-            self.frames += 1;
-            if self.frames == self.step_end() {
-                self.close_step();
+            for energy in &energies[..count] {
+                self.open.energy += energy;
+                self.open.samples += 1;
+                self.frames += 1;
+                if self.frames == self.step_end() {
+                    self.close_step();
+                }
             }
         }
         Ok(())
@@ -605,6 +631,19 @@ impl LoudnessNormalization {
     pub fn linear_gain(&self) -> f64 {
         pow(10.0, self.gain_db / 20.0)
     }
+}
+
+fn interpolated_peak(
+    taps: &[[f64; PHASES]; TRUE_PEAK_TAPS],
+    window: &[f64; TRUE_PEAK_TAPS],
+) -> f64 {
+    let mut sums = [0.0_f64; PHASES];
+    for (taps, value) in taps.iter().zip(window.iter().rev()) {
+        for (sum, tap) in sums.iter_mut().zip(taps) {
+            *sum += tap * value;
+        }
+    }
+    sums.iter().fold(0.0, |peak, sum| peak.max(sum.abs()))
 }
 
 #[cfg(test)]

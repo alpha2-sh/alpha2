@@ -508,7 +508,11 @@ impl Renderer {
         Ok(())
     }
 
-    fn scene_coverage(&self, scene: &VectorScene) -> Vec<Option<Arc<TileCoverage>>> {
+    fn scene_coverage(
+        &self,
+        scene: &VectorScene,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Vec<Option<Arc<TileCoverage>>>, RenderError> {
         let mut state = self
             .vector_state
             .lock()
@@ -522,17 +526,20 @@ impl Renderer {
                     path, rule, bounds, ..
                 } = op
                 else {
-                    return None;
+                    return Ok(None);
                 };
+                if stopped() {
+                    return Err(RenderError::Stopped);
+                }
                 let key = alpha2_geometry::raster::coverage_key(path, *rule, *bounds);
                 if let Some(coverage) = cache.get(key) {
-                    return Some(coverage);
+                    return Ok(Some(coverage));
                 }
                 let coverage = Arc::new(alpha2_geometry::raster::rasterize(
                     path, *rule, *bounds, scratch,
                 ));
                 cache.insert(key, Arc::clone(&coverage));
-                Some(coverage)
+                Ok(Some(coverage))
             })
             .collect()
     }
@@ -542,6 +549,7 @@ impl Renderer {
         scene: &VectorScene,
         size: RenderSize,
         blend_space: crate::BlendSpace,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<PreparedVector, RenderError> {
         let linear = self.vector_linear(blend_space);
         let page_rows = (self.limits.max_texture_dimension_2d.min(ATLAS_WIDTH) / 16).max(1);
@@ -574,7 +582,7 @@ impl Renderer {
         let raster_started = self
             .pass_timing_epoch()
             .map(|epoch| (epoch, web_time::Instant::now()));
-        let coverage = self.scene_coverage(scene);
+        let coverage = self.scene_coverage(scene, stopped)?;
         if let Some((epoch, started)) = raster_started {
             crate::diagnostics::record_pass(
                 &self.diagnostics,

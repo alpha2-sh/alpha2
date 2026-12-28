@@ -126,6 +126,7 @@ pub struct RenderGraph<'a> {
     pub(crate) blend_space: Option<crate::BlendSpace>,
     pub(crate) blurs_at_full_size: bool,
     pub(crate) longest_side: u32,
+    pub(crate) stop: Option<alpha2_media::CancelToken>,
     pub(crate) extents: Vec<RenderSize>,
     pub(crate) content_regions: Vec<crate::composite::PixelRect>,
 }
@@ -283,6 +284,7 @@ impl<'a> RenderGraph<'a> {
             blend_space: None,
             blurs_at_full_size: false,
             longest_side: RenderSize::MAX_DIMENSION,
+            stop: None,
             extents: Vec::new(),
             content_regions: Vec::new(),
         }
@@ -312,6 +314,29 @@ impl<'a> RenderGraph<'a> {
     /// export match.
     pub fn set_blend_space(&mut self, space: crate::BlendSpace) {
         self.blend_space = Some(space);
+    }
+
+    /// Ends the drawing of this graph between its steps once `stop` is cancelled.
+    pub fn set_stop(&mut self, stop: Option<alpha2_media::CancelToken>) {
+        self.stop = stop;
+    }
+
+    /// Whether the graph may still be drawn.
+    ///
+    /// # Errors
+    /// [`RenderError::Stopped`] once the token of [`Self::set_stop`] is cancelled.
+    pub fn check_stop(&self) -> Result<(), RenderError> {
+        if self.is_stopped() {
+            Err(RenderError::Stopped)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(alpha2_media::CancelToken::is_cancelled)
     }
 
     /// Adds an externally owned source texture.

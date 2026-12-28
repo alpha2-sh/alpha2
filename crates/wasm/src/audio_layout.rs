@@ -1,6 +1,8 @@
 //! Audio speaker layout bindings backed by `alpha2-container`.
 
-use alpha2_container::{AacLayout, AudioCodec, CodecLayout, Mp3Edges, ParametricStereo, PcmFormat};
+use alpha2_container::{
+    AacLayout, AudioCodec, CodecLayout, FourCc, Mp3Edges, ParametricStereo, PcmFormat,
+};
 use alpha2_media::{Speaker, SpeakerLayout};
 use wasm_bindgen::prelude::*;
 
@@ -132,6 +134,30 @@ pub fn aac_parametric_stereo(config: Option<Vec<u8>>) -> String {
         ParametricStereo::Absent => "absent",
     }
     .to_owned()
+}
+
+/// Seconds of sound a decoder decodes before a seek target so that the samples from the target on
+/// are those of a straight decode. `codec` is a short name as `codecAudioSpeakers` takes, `config`
+/// an AAC track's `AudioSpecificConfig` and `rate` the coded sample rate.
+#[wasm_bindgen(js_name = audioSeekPreroll)]
+#[must_use]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes optional strings and byte arrays by value."
+)]
+pub fn audio_seek_preroll(codec: Option<String>, config: Option<Vec<u8>>, rate: u32) -> f64 {
+    let codec = match codec.as_deref() {
+        Some("aac") => AudioCodec::Aac,
+        Some("mp3") => AudioCodec::Mp3,
+        Some("opus") => AudioCodec::Opus,
+        Some("vorbis") => AudioCodec::Vorbis,
+        Some("ac3") => AudioCodec::Ac3,
+        Some("eac3") => AudioCodec::Eac3,
+        Some("dts") => AudioCodec::Dts,
+        _ => AudioCodec::Other(FourCc([0; 4])),
+    };
+    let preroll = alpha2_container::audio_seek_preroll(&codec, config.as_deref(), rate);
+    f64::from(preroll.samples) / f64::from(preroll.rate)
 }
 
 /// Speakers `FFmpeg`'s AC-3 or E-AC-3 decoder produces for a packet.

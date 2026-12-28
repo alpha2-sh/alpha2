@@ -289,6 +289,7 @@ interface PreviewEngine {
   readonly canvas: HTMLCanvasElement | OffscreenCanvas;
   readonly generation: number;
   readonly deviceLost: boolean;
+  readonly crashed: boolean;
   readonly rendererChoice: RendererChoice | null;
   readonly previewSize: readonly [number, number] | null;
   readonly wasm: WasmCanvasRenderer;
@@ -986,6 +987,7 @@ export function createBrowserBridge(
   let failedProxies = new Map<string, unknown>();
   const discovering = new Map<string, Promise<void>>();
   const replacingProxies = new Set<string>();
+  const removingProxies = new Map<string, number>();
   function discoverProxy(id: string, hash: string): Promise<void> {
     const discovery = adoptKeptProxy(hash)
       .then(
@@ -1026,6 +1028,7 @@ export function createBrowserBridge(
       const hash = hashOf(descriptor);
       if (
         !hash ||
+        removingProxies.has(hash) ||
         proxies.has(hash) ||
         absentProxies.has(hash) ||
         failedProxies.has(hash) ||
@@ -1612,11 +1615,14 @@ export function createBrowserBridge(
       Object.values(document.assets).map((a) => ownerKey(document, a)),
     );
   async function loaded(): Promise<Project> {
-    try {
-      return await loadDraft();
-    } finally {
-      loadingDocument = null;
-    }
+    for (;;)
+      try {
+        return await loadDraft();
+      } catch (error) {
+        if (!crashedOn(error) || !(await rebuildAfterCrash(error))) throw error;
+      } finally {
+        loadingDocument = null;
+      }
   }
   async function loadDraft(): Promise<Project> {
     let document = (loadingDocument = editor.draft);
@@ -2003,7 +2009,8 @@ export function createBrowserBridge(
       : setTimeout(fn, 16);
   function refresh(): void {
     refreshFrame = 0;
-    if ((!engine && !recoveryPending) || disposed) return;
+    if ((!engine && !recoveryPending && crashedKey === null) || disposed)
+      return;
     const current = loadingDocument
       ? loadingDocument === editor.draft
       : engine && renderKeyOf(editor.draft) === renderKey;
@@ -2076,6 +2083,7 @@ export function createBrowserBridge(
   /** All recovery rungs failed; nothing draws until the preview is bound again. */
   let previewUnavailable = false;
   let previewRecoveries = 0;
+  let crashedKey: string | null = null;
   const previewListeners = new Set<() => void>();
   const setPreviewIssue = (issue: string | null): void => {
     if (issue === previewIssue) return;
@@ -2097,6 +2105,10 @@ export function createBrowserBridge(
       setPreviewIssue(degradedShown.length > 0 ? DEGRADED_PREVIEW_ISSUE : null);
       return rendered;
     } catch (error) {
+      if (crashedOn(error)) {
+        if (!(await rebuildAfterCrash(error))) return false;
+        return renderAt(at, await loaded());
+      }
       const deviceLost = engine?.deviceLost === true;
       const failed = classifyDrawError(error, { worker: false, deviceLost });
       if (failed === "composition") {
@@ -2722,7 +2734,7 @@ export function createBrowserBridge(
     let attempt = step;
     recoveryPending = true;
     pendingStep = step;
-    const resume = playing ? playRequest : null;
+    const resume = playing;
     const stalled = stalledAudio;
     for (;;) {
       try {
@@ -2763,18 +2775,42 @@ export function createBrowserBridge(
     recoveryPending = false;
     pendingStep = null;
     previewRecoveries += 1;
-    if (resume) {
-      // Queued behind the recovering render, which draws the frame first.
-      const stopped = playGeneration;
-      void Promise.resolve()
-        .then(() =>
-          disposed || playing || playGeneration !== stopped
-            ? undefined
-            : play(resume.rate, { loop: resume.loop, policy: resume.policy }),
-        )
-        .catch(onError);
-    }
+    if (resume) resumePlayback(playGeneration);
     return true;
+  }
+  function crashedOn(error: unknown): boolean {
+    return (
+      engine !== null &&
+      boundCanvas !== null &&
+      !disposed &&
+      (engine.crashed ||
+        classifyDrawError(error, { worker: false }) === "engine")
+    );
+  }
+  async function rebuildAfterCrash(error: unknown): Promise<boolean> {
+    if (!boundCanvas) return false;
+    const key = renderKey ?? renderKeyOf(editor.draft);
+    const again = crashedKey === key;
+    crashedKey = key;
+    const resumes = playing;
+    if (!again) {
+      if (!(await buildPreview(boundCanvas, binding))) return false;
+      if (resumes) resumePlayback(playGeneration);
+      return true;
+    }
+    stopPreview();
+    await workerPreview?.dispose();
+    leaveWorker();
+    await engine?.dispose();
+    engine = null;
+    throw new EditorError(
+      "preview_crashed",
+      `The preview's engine crashed twice on this project (${errorMessageOf(error)}); it draws again once the project changes or the preview is bound again`,
+      "preview",
+      undefined,
+      true,
+      { cause: error },
+    );
   }
   /** Whether the main renderer draws on the CPU, where projects drawing runtime effects fail. */
   function onCpu(): boolean {
@@ -2874,6 +2910,11 @@ export function createBrowserBridge(
   /** Whether a renderer is ready, rebuilding it first if GPU loss left none. */
   async function previewReady(): Promise<boolean> {
     if (engine) return true;
+    if (crashedKey !== null && boundCanvas && !disposed) {
+      if (crashedKey === renderKeyOf(editor.draft)) return false;
+      crashedKey = null;
+      return buildPreview(boundCanvas, binding);
+    }
     if (
       previewUnavailable ||
       !recoveryPending ||
@@ -2936,6 +2977,7 @@ export function createBrowserBridge(
       pendingStep = null;
       previewLadder = new GpuRecoveryLadder();
       previewUnavailable = false;
+      crashedKey = null;
       workerGivenUp = false;
       skippedRequests = 0;
       bitmapTransfers = 0;
@@ -2975,6 +3017,7 @@ export function createBrowserBridge(
           boundCanvas = null;
           recoveryPending = false;
           pendingStep = null;
+          crashedKey = null;
           renderKey = null;
           shownTick = null;
           workerSent = new Map();
@@ -4015,8 +4058,8 @@ export function createBrowserBridge(
             pageGpuLosses.add(renderer.lossReport()?.lostAt);
           throw error;
         } finally {
-          await audio.close();
-          await renderer.dispose();
+          await Promise.allSettled([audio.close()]);
+          await Promise.allSettled([renderer.dispose()]);
           await pixels.dispose();
         }
       },
@@ -4612,7 +4655,11 @@ export function createBrowserBridge(
           replacingProxies.add(hash);
           try {
             await discovering.get(hash);
-            if (!proxies.has(hash) && standsInForOffline(hash))
+            if (
+              !proxies.has(hash) &&
+              !removingProxies.has(hash) &&
+              standsInForOffline(hash)
+            )
               await adoptKeptProxy(hash).catch(() => {});
             if (adoptedFits()) break;
             replaced = proxies.get(hash);
@@ -4655,7 +4702,8 @@ export function createBrowserBridge(
             await hold?.release();
             hold = null;
             if (replaced && !disposed && readsMedia(hash)) {
-              await adoptKeptProxy(hash).catch(() => {});
+              if (!removingProxies.has(hash))
+                await adoptKeptProxy(hash).catch(() => {});
               if (engine && !playingOrStarting()) refreshPreview();
             }
             if (!turn.signal.aborted || stop.aborted) throw error;
@@ -4719,20 +4767,37 @@ export function createBrowserBridge(
     listProxies: () => proxyStore.list(),
     async removeProxies(hashes) {
       const wanted = new Set(hashes);
-      const unlocked: Promise<void>[] = [];
-      for (const hash of wanted) failedProxies.delete(hash);
-      for (const [hash, proxy] of proxies)
-        if (wanted.has(hash)) {
+      for (const hash of wanted)
+        removingProxies.set(hash, (removingProxies.get(hash) ?? 0) + 1);
+      try {
+        await Promise.allSettled(
+          [...wanted].map(async (hash) => {
+            await discovering.get(hash);
+            await adopting.get(hash);
+          }),
+        );
+        const unlocked: Promise<void>[] = [];
+        for (const hash of wanted) {
+          failedProxies.delete(hash);
+          const proxy = proxies.get(hash);
+          if (!proxy) continue;
           proxies.delete(hash);
           proxy.lease?.release();
           if (proxy.unlocked) unlocked.push(Promise.resolve(proxy.unlocked));
         }
-      await Promise.all(unlocked);
-      notifyAssets();
-      renderKey = null;
-      if (engine) await seek(tick).catch(onError);
-      const result = await proxyStore.remove([...wanted]);
-      return result;
+        await Promise.all(unlocked);
+        notifyAssets();
+        renderKey = null;
+        if (engine) await seek(tick).catch(onError);
+        return await proxyStore.remove([...wanted]);
+      } finally {
+        for (const hash of wanted) {
+          const left = removingProxies.get(hash)! - 1;
+          if (left > 0) removingProxies.set(hash, left);
+          else removingProxies.delete(hash);
+        }
+        notifyAssets();
+      }
     },
     async nativeAssets(snapshot = editor.document, options = {}) {
       const compiled = compileEditorDocument(snapshot);

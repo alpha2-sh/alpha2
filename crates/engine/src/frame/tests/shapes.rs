@@ -137,7 +137,12 @@ fn a_static_shape_is_built_once() {
         clip.plan
             .and_then(alpha2_eval::GeneratorPlan::shapes)
             .expect("shapes")
-            .scene(clip.source_time, alpha2_geometry::CanvasSize::new(W, H))
+            .scene(
+                clip.source_time,
+                alpha2_geometry::CanvasSize::new(W, H),
+                &|| false,
+            )
+            .expect("not stopped")
     };
     assert!(Arc::ptr_eq(&scene(60_000), &scene(120_000)));
 }

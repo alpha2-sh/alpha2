@@ -277,7 +277,9 @@ fn credits() -> Vec<VectorOp> {
         Vec2::ZERO,
         None,
         &mut DashBudget::default(),
+        &|| false,
     )
+    .expect("never stopped")
 }
 
 fn scrolled_credits(frame: u32) -> Arc<VectorScene> {
