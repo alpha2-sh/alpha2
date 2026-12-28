@@ -2,12 +2,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use alpha2_extensions::{
-    ExtensionError, OpenSource, ProbeReport, ReaderEnd, Registry, SourceOpener, VisualFrame,
-    VisualSource,
+    ExtensionError, OpenSource, ProbeReport, ReaderEnd, Registry, SourceOpener, VisualSource,
 };
 use alpha2_host_readers::{ReaderClient, ReaderCommand, ReaderPolicy};
 use alpha2_model::ProviderSource;
-use alpha2_time::MediaTime;
 
 pub const SOURCE_READER: &str = "source-reader";
 
@@ -258,7 +256,6 @@ pub fn read_font(bytes: &Arc<[u8]>) -> Result<(), ExtensionError> {
     };
     #[cfg(test)]
     FONTS_READ.with(|read| read.set(read.get() + 1));
-    let _idle = crate::heartbeat::request_idle();
     client?.check_font(bytes).map(drop)
 }
 
@@ -302,56 +299,17 @@ impl SourceOpener for Readers {
         let Some(client) = self.client() else {
             return SourceOpener::probe(&Registry::with_defaults(), bytes);
         };
-        SourceOpener::probe(&Registry::rasters(), bytes).or_else(|| {
-            let _idle = crate::heartbeat::request_idle();
-            match client {
-                Ok(client) => client.probe(bytes),
-                Err(error) => Some(Err(error)),
-            }
+        SourceOpener::probe(&Registry::rasters(), bytes).or_else(|| match client {
+            Ok(client) => client.probe(bytes),
+            Err(error) => Some(Err(error)),
         })
     }
 
     fn open(&self, open: OpenSource<'_>) -> Result<Box<dyn VisualSource>, ExtensionError> {
         match self.client() {
-            Some(client) if is_document(open.source) => {
-                let _idle = crate::heartbeat::request_idle();
-                Ok(Box::new(Elsewhere(client?.open(open)?)))
-            }
+            Some(client) if is_document(open.source) => client?.open(open),
             _ => SourceOpener::open(&Registry::with_defaults(), open),
         }
-    }
-
-    fn limits_its_calls(&self, source: &ProviderSource) -> bool {
-        self.client.is_some() && is_document(source)
-    }
-}
-
-struct Elsewhere(Box<dyn VisualSource>);
-
-impl VisualSource for Elsewhere {
-    fn report(&self) -> &ProbeReport {
-        self.0.report()
-    }
-
-    fn render(&mut self, time: MediaTime, fit: (u32, u32)) -> Result<VisualFrame, ExtensionError> {
-        let _idle = crate::heartbeat::request_idle();
-        self.0.render(time, fit)
-    }
-
-    fn needs(&self, time: MediaTime) -> Vec<String> {
-        self.0.needs(time)
-    }
-
-    fn resident_bytes(&self) -> usize {
-        self.0.resident_bytes()
-    }
-
-    fn reader(&self) -> Option<Box<dyn VisualSource>> {
-        self.0.reader()
-    }
-
-    fn shared_bytes(&self) -> usize {
-        self.0.shared_bytes()
     }
 }
 

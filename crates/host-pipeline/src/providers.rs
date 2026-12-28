@@ -397,11 +397,6 @@ impl ProviderMedia {
             let cancelled = cancel.clone();
             let _cancel =
                 alpha2_extensions::watch_cancel(Arc::new(move || cancelled.is_cancelled()));
-            let limited = self
-                .specs
-                .get(source)
-                .is_some_and(|spec| self.opener.limits_its_calls(spec));
-            let _limited = heartbeat.filter(|_| limited).map(ProviderWatch::waiting);
             if visual.is_none() {
                 let opened = match &slot.readers {
                     Some(readers) => self.open_reader(source, readers, heartbeat),
@@ -774,6 +769,9 @@ pub fn read_source(
     use std::io::Read as _;
     let failed = |error: std::io::Error| unreadable(location, &error);
     check_regular(location).map_err(failed)?;
+    if let SourceLocation::File(path) = location {
+        hooks::before_read(path);
+    }
     let length = location.byte_length().map_err(failed)?;
     let mut head = Vec::with_capacity(4);
     let head_reader: Box<dyn std::io::Read> = match location {
@@ -836,7 +834,7 @@ pub mod hooks {
     /// What [`BEFORE_READ`] calls.
     pub type BeforeRead = Arc<dyn Fn(&Path) + Send + Sync>;
 
-    /// Called on every thread with each local resource or frame file before it is opened.
+    /// Called on every thread with each local file a provider source reads before it is opened.
     pub static BEFORE_READ: Mutex<Option<BeforeRead>> = Mutex::new(None);
 
     pub(super) fn before_read(path: &Path) {

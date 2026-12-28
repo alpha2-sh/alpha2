@@ -689,6 +689,7 @@ pub fn watch_request(
         _work: work,
         _core: core,
         _bands: bands,
+        _waits: alpha2_extensions::watch_bounded_waits(request_idle),
     }
 }
 
@@ -697,6 +698,7 @@ pub struct RequestWatchGuard {
     _work: HeartbeatWork,
     _core: alpha2_host_media::request_watch::RequestWatchGuard,
     _bands: alpha2_render::BandProgress,
+    _waits: alpha2_extensions::BoundedWaitWatch,
 }
 
 impl std::ops::Deref for RequestWatchGuard {

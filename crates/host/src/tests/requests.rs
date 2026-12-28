@@ -2037,6 +2037,22 @@ fn serve_standard_input() {
             std::sync::atomic::Ordering::Relaxed,
         );
     }
+    #[cfg(feature = "extensions")]
+    if let Some(name) = std::env::var_os("ALPHA2_TEST_READ_HANGS") {
+        let thread = std::env::var("ALPHA2_TEST_READ_HANGS_ON").unwrap_or_default();
+        *alpha2_host_pipeline::providers::hooks::BEFORE_READ
+            .lock()
+            .expect("hook") = Some(Arc::new(move |path: &Path| {
+            let current = std::thread::current();
+            if path.file_name() == Some(&name)
+                && current.name().unwrap_or_default().starts_with(&thread)
+            {
+                loop {
+                    std::thread::park();
+                }
+            }
+        }));
+    }
     if let Some(root) = std::env::var_os("ALPHA2_TEST_TRUST_ROOT") {
         crate::media_fetch::trust_test_root(&std::fs::read(root).expect("the test root"));
     }

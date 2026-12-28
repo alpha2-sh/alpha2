@@ -163,6 +163,7 @@ impl Lease {
             }
             let places = pool.places();
             if places.taken >= MAX_READERS {
+                let _waiting = alpha2_extensions::bounded_wait();
                 drop(
                     pool.freed
                         .wait_timeout(places, WAIT_INTERVAL)

@@ -44,12 +44,6 @@ pub trait SourceOpener: Send + Sync {
     /// # Errors
     /// As [`Registry::open`], and [`ExtensionError::Reader`] from an opener that uses a process.
     fn open(&self, open: OpenSource<'_>) -> Result<Box<dyn VisualSource>, ExtensionError>;
-
-    /// Whether each call for `source` ends by itself within a limit, so that a watchdog need not
-    /// watch it.
-    fn limits_its_calls(&self, _source: &ProviderSource) -> bool {
-        false
-    }
 }
 
 impl SourceOpener for Registry {

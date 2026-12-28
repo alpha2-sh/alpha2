@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use alpha2_extensions::{
-    ExtensionError, NoResources, OpenSource, ProbeReport, Registry, ResourceResolver, SourceOpener,
-    VisualSource,
+    BoundedWait, ExtensionError, NoResources, OpenSource, ProbeReport, Registry, ResourceResolver,
+    SourceOpener, VisualSource, bounded_wait,
 };
 use alpha2_host_worker::{CancelCheck, LiveWorker, Parked, WireError, WorkerKind};
 use alpha2_model::ProviderSource;
@@ -118,6 +118,7 @@ struct Request<'a> {
 struct Clock {
     left: Duration,
     since: Instant,
+    waiting: Option<BoundedWait>,
 }
 
 impl Clock {
@@ -126,11 +127,13 @@ impl Clock {
         Self {
             left,
             since: Instant::now(),
+            waiting: Some(bounded_wait()),
         }
     }
 
     fn stop(&mut self, live: &LiveWorker) {
         live.disarm();
+        self.waiting = None;
         self.left = self.left.saturating_sub(self.since.elapsed());
     }
 }
@@ -197,12 +200,12 @@ impl LiveReader {
     }
 
     fn read_hello(&mut self) -> Result<(), NotStarted> {
-        self.live.arm(START_LIMIT);
+        let mut clock = Clock::start(&self.live, START_LIMIT);
         let hello = self
             .live
             .read_magic(&protocol::MAGIC)
             .and_then(|()| self.read_message());
-        self.live.disarm();
+        clock.stop(&self.live);
         let error = match hello {
             Ok(ReaderMessage::Hello {
                 wire,
@@ -553,9 +556,5 @@ impl SourceOpener for ReaderClient {
 
     fn open(&self, open: OpenSource<'_>) -> Result<Box<dyn VisualSource>, ExtensionError> {
         ReaderSource::open(&self.pool, open).map(|source| Box::new(source) as Box<dyn VisualSource>)
-    }
-
-    fn limits_its_calls(&self, _source: &ProviderSource) -> bool {
-        true
     }
 }

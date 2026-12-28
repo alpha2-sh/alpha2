@@ -2353,6 +2353,9 @@ pub fn decode_pool_loop(
                 let heartbeat = Arc::clone(&state.heartbeat);
                 let _provider_watch =
                     alpha2_extensions::watch_progress(move || heartbeat.progressed());
+                let heartbeat = Arc::clone(&state.heartbeat);
+                let _reader_waits =
+                    alpha2_extensions::watch_bounded_waits(move || heartbeat.idle());
                 // A panic is this shard's result like any error, so the pool fails the export at
                 // once.
                 while let Ok(command) = receiver.recv() {

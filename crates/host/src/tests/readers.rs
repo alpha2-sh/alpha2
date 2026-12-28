@@ -166,6 +166,52 @@ fn a_slow_reader_outlasts_the_request_stall_limit() {
 }
 
 #[test]
+#[cfg(feature = "extensions")]
+fn a_file_of_a_document_that_stops_answering_is_a_decode_stall() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("readers-hanging-file");
+    let logo = directory.join("logo.svg");
+    std::fs::write(
+        &logo,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><image href="picture.png" width="64" height="48"/></svg>"#,
+    )
+    .expect("svg");
+    let picture = corpus("cross_topology_parity.png");
+    let copy = directory.join("picture.png");
+    std::fs::copy(picture, &copy).expect("picture");
+    for (name, thread, request) in [
+        (
+            "logo.svg",
+            "alpha2-decode",
+            export as fn(&str, &Path) -> String,
+        ),
+        ("picture.png", "alpha2-decode", export),
+        ("picture.png", "", still),
+    ] {
+        let mut serving = ServeChild::start(
+            SERVE_CHILD,
+            &[
+                ("ALPHA2_GPU_TIMEOUT_MS", "2000"),
+                ("ALPHA2_TEST_READ_HANGS", name),
+                ("ALPHA2_TEST_READ_HANGS_ON", thread),
+                ("ALPHA2_TEST_REQUEST_STALL_MS", "6000"),
+                ("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000"),
+            ],
+        );
+        let mut request: Value = serde_json::from_str(&request("hangs", &logo)).expect("a request");
+        request["resources"] = json!({"logo": {"picture.png": copy}});
+        serving.write(&request.to_string());
+        let answered = answer(&serving, "hangs");
+        assert_eq!(
+            answered["error"]["code"], "DECODE_STALLED",
+            "{name}: {answered}"
+        );
+        assert_eq!(answered["hostState"], "draining", "{name}: {answered}");
+        assert_eq!(serving.finish(), Some(1), "{name}");
+    }
+}
+
+#[test]
 fn a_cancel_ends_the_reader_of_its_request() {
     let _gpu = gpu_test_lock();
     let directory = scratch_directory("readers-cancel");
