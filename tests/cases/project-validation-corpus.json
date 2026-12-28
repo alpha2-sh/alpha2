@@ -46204,6 +46204,42 @@
     "json": "{\"schema_version\":1,\"id\":\"p1\",\"name\":\"P\",\"settings\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30,\"den\":1},\"sample_rate\":48000},\"sources\":[{\"id\":\"v1\",\"kind\":\"video\",\"locator\":\"a.mp4\"},{\"id\":\"g1\",\"kind\":\"generated\",\"generator\":{\"type\":\"layout\",\"root\":{\"children\":[{\"translate\":{\"mode\":\"constant\",\"value\":{\"x\":0.1,\"x\":0.2,\"y\":0}}}]}}}],\"timeline\":{\"tracks\":[{\"id\":\"t1\",\"name\":\"T1\",\"kind\":\"video\",\"clips\":[{\"id\":\"c1\",\"source_id\":\"v1\",\"timeline_range\":{\"start\":0,\"end\":120000},\"source_range\":{\"start\":0,\"end\":120000}},{\"id\":\"c2\",\"source_id\":\"g1\",\"timeline_range\":{\"start\":120000,\"end\":240000},\"source_range\":{\"start\":0,\"end\":120000}}],\"transitions\":[]}]}}"
   },
   {
+    "name": "text-duplicate-field-in-a-box-background",
+    "valid": false,
+    "rejected_by": "parser",
+    "problems": [
+      "project.sources[1].generator.root.children[0].background.value.color has duplicate field \"red\""
+    ],
+    "json": "{\"schema_version\":1,\"id\":\"p1\",\"name\":\"P\",\"settings\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30,\"den\":1},\"sample_rate\":48000},\"sources\":[{\"id\":\"v1\",\"kind\":\"video\",\"locator\":\"a.mp4\"},{\"id\":\"g1\",\"kind\":\"generated\",\"generator\":{\"type\":\"layout\",\"root\":{\"children\":[{\"background\":{\"mode\":\"constant\",\"value\":{\"type\":\"solid\",\"color\":{\"red\":1,\"red\":0.5,\"green\":0,\"blue\":0,\"alpha\":1}}}}]}}}],\"timeline\":{\"tracks\":[{\"id\":\"t1\",\"name\":\"T1\",\"kind\":\"video\",\"clips\":[{\"id\":\"c1\",\"source_id\":\"v1\",\"timeline_range\":{\"start\":0,\"end\":120000},\"source_range\":{\"start\":0,\"end\":120000}},{\"id\":\"c2\",\"source_id\":\"g1\",\"timeline_range\":{\"start\":120000,\"end\":240000},\"source_range\":{\"start\":0,\"end\":120000}}],\"transitions\":[]}]}}"
+  },
+  {
+    "name": "text-duplicate-field-in-a-solid-fill",
+    "valid": false,
+    "rejected_by": "parser",
+    "problems": [
+      "project.sources[1].generator.root.children[0].background.value has duplicate field \"red\""
+    ],
+    "json": "{\"schema_version\":1,\"id\":\"p1\",\"name\":\"P\",\"settings\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30,\"den\":1},\"sample_rate\":48000},\"sources\":[{\"id\":\"v1\",\"kind\":\"video\",\"locator\":\"a.mp4\"},{\"id\":\"g1\",\"kind\":\"generated\",\"generator\":{\"type\":\"layout\",\"root\":{\"children\":[{\"background\":{\"mode\":\"constant\",\"value\":{\"red\":1,\"red\":0.5,\"green\":0,\"blue\":0,\"alpha\":1}}}]}}}],\"timeline\":{\"tracks\":[{\"id\":\"t1\",\"name\":\"T1\",\"kind\":\"video\",\"clips\":[{\"id\":\"c1\",\"source_id\":\"v1\",\"timeline_range\":{\"start\":0,\"end\":120000},\"source_range\":{\"start\":0,\"end\":120000}},{\"id\":\"c2\",\"source_id\":\"g1\",\"timeline_range\":{\"start\":120000,\"end\":240000},\"source_range\":{\"start\":0,\"end\":120000}}],\"transitions\":[]}]}}"
+  },
+  {
+    "name": "text-duplicate-field-in-a-shape-path",
+    "valid": false,
+    "rejected_by": "parser",
+    "problems": [
+      "project.timeline.tracks[0].clips[0].masks[0].shape.path.keyframes[0].value.subpaths[0] has duplicate field \"closed\""
+    ],
+    "json": "{\"schema_version\":1,\"id\":\"p1\",\"name\":\"P\",\"settings\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30,\"den\":1},\"sample_rate\":48000},\"sources\":[{\"id\":\"v1\",\"kind\":\"video\",\"locator\":\"a.mp4\"},{\"id\":\"v2\",\"kind\":\"video\",\"locator\":\"b.mp4\"},{\"id\":\"a1\",\"kind\":\"audio\",\"locator\":\"c.m4a\"},{\"id\":\"i1\",\"kind\":\"image\",\"locator\":\"d.png\"}],\"timeline\":{\"tracks\":[{\"id\":\"t1\",\"name\":\"T1\",\"kind\":\"video\",\"clips\":[{\"id\":\"c1\",\"source_id\":\"v1\",\"timeline_range\":{\"start\":0,\"end\":120000},\"source_range\":{\"start\":0,\"end\":120000},\"masks\":[{\"shape\":{\"type\":\"path\",\"path\":{\"mode\":\"keyframes\",\"keyframes\":[{\"time\":0,\"interpolation\":{\"type\":\"linear\"},\"value\":{\"subpaths\":[{\"closed\":false,\"closed\":true,\"vertices\":[{\"point\":{\"x\":0.2,\"y\":0.0}},{\"point\":{\"x\":0.0,\"y\":0.2}},{\"point\":{\"x\":-0.2,\"y\":0.0}},{\"point\":{\"x\":-0.0,\"y\":-0.2}}]},{\"closed\":true,\"vertices\":[{\"point\":{\"x\":0.3,\"y\":0.0}},{\"point\":{\"x\":0.1,\"y\":0.2}},{\"point\":{\"x\":-0.1,\"y\":0.0}},{\"point\":{\"x\":0.1,\"y\":-0.2}}]}]}},{\"time\":60000,\"interpolation\":{\"type\":\"linear\"},\"value\":{\"subpaths\":[{\"closed\":true,\"vertices\":[{\"point\":{\"x\":0.22,\"y\":0.0}},{\"point\":{\"x\":0.02,\"y\":0.2}},{\"point\":{\"x\":-0.18,\"y\":0.0}},{\"point\":{\"x\":0.02,\"y\":-0.2}}]},{\"closed\":true,\"vertices\":[{\"point\":{\"x\":0.32,\"y\":0.0}},{\"point\":{\"x\":0.12,\"y\":0.2}},{\"point\":{\"x\":-0.08,\"y\":0.0}},{\"point\":{\"x\":0.12,\"y\":-0.2}}]}]}}]}},\"fill_rule\":\"evenodd\",\"feather\":{\"mode\":\"constant\",\"value\":0.02},\"mode\":\"subtract\"},{\"shape\":{\"type\":\"polystar\",\"kind\":\"star\",\"center\":{\"mode\":\"constant\",\"value\":{\"x\":0.5,\"y\":0.5}},\"points\":{\"mode\":\"constant\",\"value\":6},\"outer_radius\":{\"mode\":\"constant\",\"value\":0.3},\"inner_radius\":{\"mode\":\"constant\",\"value\":0.15}},\"invert\":true}]},{\"id\":\"c2\",\"source_id\":\"v2\",\"timeline_range\":{\"start\":120000,\"end\":240000},\"source_range\":{\"start\":0,\"end\":120000}}],\"transitions\":[]},{\"id\":\"t2\",\"name\":\"T2\",\"kind\":\"audio\",\"clips\":[{\"id\":\"c3\",\"source_id\":\"a1\",\"timeline_range\":{\"start\":0,\"end\":120000},\"source_range\":{\"start\":0,\"end\":120000}}],\"transitions\":[]}]}}"
+  },
+  {
+    "name": "text-duplicate-field-in-a-keyed-shadow-blur",
+    "valid": false,
+    "rejected_by": "parser",
+    "problems": [
+      "project.timeline.tracks[1].captions.styles.Ann.shadows[0].blur matches none of its allowed forms"
+    ],
+    "json": "{\"schema_version\":1,\"id\":\"p1\",\"name\":\"P\",\"settings\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30,\"den\":1},\"sample_rate\":48000},\"sources\":[{\"id\":\"v1\",\"kind\":\"video\",\"locator\":\"a.mp4\"}],\"timeline\":{\"tracks\":[{\"id\":\"t1\",\"name\":\"T1\",\"kind\":\"video\",\"clips\":[{\"id\":\"c1\",\"source_id\":\"v1\",\"timeline_range\":{\"start\":0,\"end\":120000},\"source_range\":{\"start\":0,\"end\":120000}}],\"transitions\":[]},{\"id\":\"subs\",\"name\":\"Subtitles\",\"kind\":\"caption\",\"captions\":{\"style\":{\"strokes\":[{\"color\":\"#000000\",\"width\":{\"mode\":\"keyframes\",\"keyframes\":[{\"time\":0,\"value\":0.05,\"interpolation\":{\"type\":\"linear\"}},{\"time\":60000,\"value\":0.1,\"interpolation\":{\"type\":\"linear\"}}]}}],\"highlight\":{\"color\":\"#ffcc00\",\"border\":{\"width\":{\"mode\":\"keyframes\",\"keyframes\":[{\"time\":0,\"value\":0.02,\"interpolation\":{\"type\":\"linear\"}},{\"time\":60000,\"value\":0.05,\"interpolation\":{\"type\":\"linear\"}}]},\"color\":\"#000000\"}}},\"styles\":{\"Ann\":{\"fill\":{\"mode\":\"keyframes\",\"keyframes\":[{\"time\":0,\"value\":\"#ffffff\",\"interpolation\":{\"type\":\"linear\"}},{\"time\":60000,\"value\":\"#ff0000\",\"interpolation\":{\"type\":\"linear\"}}]},\"shadows\":[{\"color\":\"#000000\",\"blur\":{\"mode\":\"keyframes\",\"keyframes\":[{\"time\":0,\"time\":0,\"value\":0.1,\"interpolation\":{\"type\":\"linear\"}},{\"time\":60000,\"value\":0.3,\"interpolation\":{\"type\":\"linear\"}}]}}]}},\"cues\":[{\"timeline_range\":{\"start\":0,\"end\":1000},\"text\":\"Hi\",\"speaker\":\"Ann\"}]}}]}}"
+  },
+  {
     "name": "text-lone-surrogate-in-made-by-params",
     "valid": false,
     "rejected_by": "parser",
