@@ -488,23 +488,25 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_device_lost_between_two_jobs_is_replaced_before_the_second() {
-        let directory = scratch("lost-between");
-        let engine = session(EngineConfig {
-            renderer: RendererMode::Gpu,
-            ..EngineConfig::default()
+        crate::own_process::in_own_process(|| {
+            let directory = scratch("lost-between");
+            let engine = session(EngineConfig {
+                renderer: RendererMode::Gpu,
+                ..EngineConfig::default()
+            });
+            engine.kept().lossy.enable();
+            still(&engine, &directory);
+            let Some(switch) = engine.kept().lossy.newest() else {
+                alpha2_test_support::skip!(
+                    alpha2_test_support::Capability::Vulkan,
+                    "no Vulkan 1.2 device"
+                );
+                return;
+            };
+            switch.lose_now();
+            still(&engine, &directory);
+            assert_eq!(engine.kept().opened(), 2);
         });
-        engine.kept().lossy.enable();
-        still(&engine, &directory);
-        let Some(switch) = engine.kept().lossy.newest() else {
-            alpha2_test_support::skip!(
-                alpha2_test_support::Capability::Vulkan,
-                "no Vulkan 1.2 device"
-            );
-            return;
-        };
-        switch.lose_now();
-        still(&engine, &directory);
-        assert_eq!(engine.kept().opened(), 2);
     }
 
     #[test]
