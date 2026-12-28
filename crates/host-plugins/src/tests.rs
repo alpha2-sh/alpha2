@@ -1880,6 +1880,14 @@ fn a_cancel_during_a_compile_answers_at_once_and_the_module_is_kept() {
 }
 
 fn load_as_a_new_process(module: &[u8], cache: &Path) {
+    load_unless_cancelled(module, cache, CancelToken::default()).expect("loads");
+}
+
+fn load_unless_cancelled(
+    module: &[u8],
+    cache: &Path,
+    cancel: CancelToken,
+) -> Result<(), PluginError> {
     let sha256 = sha256_hex(module);
     wasm::test_hooks::forget(&sha256);
     wasm::WasmTransport::new(
@@ -1892,9 +1900,9 @@ fn load_as_a_new_process(module: &[u8], cache: &Path) {
             module_cache: Some(cache.to_owned()),
             ..Policy::default()
         },
-        CancelToken::default(),
+        cancel,
     )
-    .expect("loads");
+    .map(drop)
 }
 
 fn wait_for_the_stored_module(file: &module_cache::ModuleFile) {
@@ -1913,6 +1921,22 @@ fn a_module_compiled_by_another_process_is_loaded_from_disk() {
     load_as_a_new_process(&module, &cache);
     wait_for_the_stored_module(&file);
     load_as_a_new_process(&module, &cache);
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
+}
+
+#[test]
+fn a_panic_while_a_stored_module_loads_compiles_it_instead() {
+    let module = module_that_pushes(7_050);
+    let sha256 = sha256_hex(&module);
+    let cache = scratch("module-cache-panic").join("compiled");
+    wasm::test_hooks::panic_in_loads_of(&sha256);
+    let cancel = CancelToken::default();
+    let late = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(20));
+        late.cancel();
+    });
+    load_unless_cancelled(&module, &cache, cancel).expect("loads");
     assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
 }
 

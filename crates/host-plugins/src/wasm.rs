@@ -3,6 +3,7 @@
 //! deadline or a cancel, checked at every epoch deadline, and NaNs are canonicalized so results do
 //! not depend on the CPU.
 
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -204,10 +205,14 @@ fn start_compile(
     std::thread::Builder::new()
         .name("alpha2-plugin-compile".to_owned())
         .spawn(move || {
-            let stored = file
-                .as_ref()
-                .zip(engine().ok())
-                .and_then(|(file, engine)| file.load(engine));
+            let stored = file.as_ref().zip(engine().ok()).and_then(|(file, engine)| {
+                std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    test_hooks::loading(&sha256);
+                    file.load(engine)
+                }))
+                .unwrap_or_default()
+            });
             let to_store = file.filter(|_| stored.is_none());
             let outcome = stored.map_or_else(
                 || {
@@ -266,6 +271,7 @@ pub(super) mod test_hooks {
     static HELD: Mutex<Option<HashMap<String, Receiver<()>>>> = Mutex::new(None);
     static TICKS: AtomicU64 = AtomicU64::new(0);
     static COMPILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     pub(in super::super) fn hold_next_compile_until_dropped(sha256: &str) -> Sender<()> {
         let (release, held) = channel();
@@ -292,6 +298,15 @@ pub(super) mod test_hooks {
 
     pub(in super::super) fn forget(sha256: &str) {
         super::locked(&super::MODULES).retain(|(hash, _)| hash != sha256);
+    }
+
+    pub(in super::super) fn panic_in_loads_of(sha256: &str) {
+        super::locked(&PANICS).push(sha256.to_owned());
+    }
+
+    pub(super) fn loading(sha256: &str) {
+        let panics = super::locked(&PANICS).iter().any(|hash| hash == sha256);
+        assert!(!panics, "injected into the load");
     }
 
     pub(super) fn compiling(sha256: &str) {
