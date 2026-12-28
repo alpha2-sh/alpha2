@@ -116,6 +116,26 @@ impl core::fmt::Display for StateError {
 
 impl std::error::Error for StateError {}
 
+/// How much of an initial state a recursive processor may still hold after its history
+/// ([`Processor::history_samples`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SettlingHorizon {
+    /// e^-32, below the rounding of the samples: for exports and whatever must repeat.
+    #[default]
+    Exact,
+    /// e^-14, 122 dB down: for live preview, with less than half of the history.
+    Live,
+}
+
+impl SettlingHorizon {
+    pub(crate) const fn time_constants(self) -> f64 {
+        match self {
+            Self::Exact => 32.0,
+            Self::Live => 14.0,
+        }
+    }
+}
+
 /// Stateful DSP unit whose process method performs no allocation or locking.
 pub trait Processor: Send {
     /// Configures non-real-time state before processing begins.
@@ -154,8 +174,9 @@ pub trait Processor: Send {
     }
 
     /// Additional source history for a cold seek, excluding algorithmic delay. For recursive
-    /// processors this approximates uninterrupted playback rather than matching it bit for bit.
-    fn history_samples(&self) -> u32 {
+    /// processors this approximates uninterrupted playback, as closely as `horizon` says, rather
+    /// than matching it bit for bit.
+    fn history_samples(&self, _horizon: SettlingHorizon) -> u32 {
         0
     }
 
@@ -172,15 +193,13 @@ pub trait Processor: Send {
     fn load_state(&mut self, state: &StateBlob) -> Result<(), StateError>;
 }
 
-/// Thirty-two exponential time constants leave e^-32 of an initial state in
-/// exact arithmetic. Floating-point rounding and cascaded gain remain separate.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub(crate) fn settling_samples(coefficient: f64) -> u32 {
+pub(crate) fn settling_samples(coefficient: f64, horizon: SettlingHorizon) -> u32 {
     if coefficient <= 0.0 {
         0
     } else if coefficient >= 1.0 || !coefficient.is_finite() {
         u32::MAX
     } else {
-        libm::ceil(-32.0 / libm::log(coefficient)) as u32
+        libm::ceil(-horizon.time_constants() / libm::log(coefficient)) as u32
     }
 }

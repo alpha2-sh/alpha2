@@ -474,9 +474,10 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * How `renderAudio` handles a block that does not continue the previous one, outside an export.
    * `"exact"` (default) replays up to 30 s of settling history, matching a fresh renderer.
    * `"continue-small-gaps"` (live preview) continues across steps of up to {@link audioMaxBlock}
-   * samples and replays only on larger jumps or after {@link resetAudio}, and {@link loadProject}
-   * keeps the state of an unchanged audio graph. Exports are always exact. Changing the policy
-   * resets the audio; an unknown name throws `INVALID_INPUT`.
+   * samples, replays less than half of that history on larger jumps or after {@link resetAudio}
+   * (what is left out is 122 dB down), and {@link loadProject} keeps the state of an unchanged
+   * audio graph. Exports are always exact. Changing the policy resets the audio; an unknown name
+   * throws `INVALID_INPUT`.
    */
   setAudioContinuity(policy: AudioContinuity): void;
   /**

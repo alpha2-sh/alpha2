@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use alpha2_audio::{ProcessCtx, TransportState};
+use alpha2_audio::{ProcessCtx, SettlingHorizon, TransportState};
 use alpha2_engine::{AudioCheckpoint, AudioRenderer, EngineProject, NodeLevels};
 use alpha2_media::{AudioBlock, CancelToken};
 
@@ -142,6 +142,13 @@ pub struct Mixer<S> {
     loop_start_is_of_an_older_project: bool,
 }
 
+fn live_renderer(snapshot: &EngineProject) -> Result<AudioRenderer, String> {
+    let mut renderer =
+        AudioRenderer::new(snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+    renderer.set_settling_horizon(SettlingHorizon::Live);
+    Ok(renderer)
+}
+
 impl<S: ProjectAudioSources> Mixer<S> {
     /// A stereo mix of `snapshot` reading `sources`.
     ///
@@ -152,8 +159,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
     }
 
     fn over(snapshot: Arc<EngineProject>, sources: S) -> Result<Self, String> {
-        let renderer =
-            AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+        let renderer = live_renderer(&snapshot)?;
         Ok(Self {
             snapshot,
             renderer,
@@ -209,8 +215,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
         if self.renderer.follow(&snapshot) {
             self.loop_start_is_of_an_older_project = true;
         } else {
-            let mut renderer =
-                AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+            let mut renderer = live_renderer(&snapshot)?;
             renderer.set_levels(self.levels);
             self.renderer = renderer;
             self.mixed_to = None;

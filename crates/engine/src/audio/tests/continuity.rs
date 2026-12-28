@@ -666,3 +666,154 @@ fn edits_of_clips_without_effects_are_followed() {
         assert_eq!(followed.blocks_mixed - mixed, 24, "{name}");
     }
 }
+
+fn with_effects(effects: Vec<alpha2_model::AudioEffect>) -> EngineProject {
+    let seconds = MediaTime::from_seconds(44).ticks();
+    let mut music = track("music", vec![audio_clip("c1", "bursts", 0, seconds)]);
+    music.audio.effects = effects;
+    let key = track("key", vec![audio_clip("c2", "bursts", 0, seconds)]);
+    let mut project = project(vec![music, key], vec!["bursts"]);
+    project.settings = ProjectSettings::new(16, 16, FrameRate::new(30, 1).expect("rate"), RATE_LOW)
+        .expect("settings");
+    project.audio.limiter = Some(Limiter {
+        threshold: 0.3,
+        release_ms: 50.0,
+    });
+    EngineProject::new(project).expect("project")
+}
+
+fn effects_with_a_history() -> Vec<(&'static str, Vec<alpha2_model::AudioEffect>)> {
+    use alpha2_model::AudioEffect;
+
+    let compressor = AudioEffect::Compressor {
+        threshold_db: (-24.0).into(),
+        ratio: 8.0.into(),
+        knee_db: 6.0.into(),
+        makeup_db: 0.0.into(),
+        attack_ms: 10.0,
+        release_ms: 500.0,
+        lookahead_ms: 0.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
+        sidechain: None,
+    };
+    let expander = AudioEffect::Expander {
+        threshold_db: (-20.0).into(),
+        ratio: 4.0.into(),
+        range_db: 40.0.into(),
+        attack_ms: 5.0,
+        hold_ms: 50.0,
+        release_ms: 300.0,
+        lookahead_ms: 0.0,
+        detector_filter: None,
+        sidechain: None,
+    };
+    let reverb = AudioEffect::Reverb {
+        room_size: 0.7,
+        damping: 0.2,
+        mix: 0.5.into(),
+    };
+    let delay = AudioEffect::Delay {
+        time_ms: 500.0,
+        feedback: 0.5.into(),
+        mix: 0.5.into(),
+    };
+    let equalizer = AudioEffect::Eq {
+        bands: vec![alpha2_model::EqBand {
+            kind: alpha2_model::EqBandKind::Peaking,
+            frequency_hz: 100.0.into(),
+            q: 8.0.into(),
+            gain_db: 6.0.into(),
+        }],
+    };
+    vec![
+        ("the limiter alone", vec![]),
+        ("a compressor", vec![compressor.clone()]),
+        ("an expander", vec![expander]),
+        ("a reverb", vec![reverb.clone()]),
+        ("an echo", vec![delay]),
+        ("an equalizer", vec![equalizer]),
+        ("a ducker", vec![ducker("key", -12.0, 10.0, 400.0)]),
+        ("a reverb into a compressor", vec![reverb, compressor]),
+    ]
+}
+
+#[test]
+fn a_live_seek_sounds_as_playing_on_does() {
+    let total = RATE_LOW as usize * 44;
+    let sources = settling_sources(total);
+    let whole = low_rate_window(&sources, 0, total);
+    let at = 40 * i64::from(RATE_LOW) + 100;
+    for (name, effects) in effects_with_a_history() {
+        let snapshot = with_effects(effects);
+        let live = || {
+            let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+            renderer.set_settling_horizon(SettlingHorizon::Live);
+            renderer
+        };
+        let (mut played, mut sought) = (live(), live());
+        let block = |renderer: &mut AudioRenderer, start: i64, frames: usize| {
+            renderer
+                .render(&snapshot, start, frames, &whole, TransportState::Playing)
+                .expect("render");
+        };
+        let mut start = 0;
+        while start < at {
+            let frames = usize::try_from((at - start).min(512)).expect("small");
+            block(&mut played, start, frames);
+            start += 512;
+        }
+        let mut furthest = 0.0_f32;
+        for index in 0..32 {
+            for renderer in [&mut played, &mut sought] {
+                block(renderer, at + 512 * index, 512);
+            }
+            for (played, sought) in played.channel(0)[..512]
+                .iter()
+                .zip(&sought.channel(0)[..512])
+            {
+                furthest = furthest.max((played - sought).abs());
+            }
+        }
+        assert!(furthest < 1e-6, "{name}: {furthest:e}");
+    }
+}
+
+#[test]
+fn a_live_horizon_reads_less_than_half_of_the_exact_history() {
+    for (name, effects) in effects_with_a_history() {
+        let snapshot = with_effects(effects);
+        let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+        assert_eq!(renderer.settling_horizon(), SettlingHorizon::Exact);
+        let exact = renderer.required_history_samples();
+        renderer.set_settling_horizon(SettlingHorizon::Live);
+        let live = renderer.required_history_samples();
+        assert!(live > 0 && live * 2 < exact, "{name}: {live} of {exact}");
+        renderer.set_settling_horizon(SettlingHorizon::Exact);
+        assert_eq!(renderer.required_history_samples(), exact, "{name}");
+    }
+}
+
+#[test]
+fn another_horizon_settles_again_and_stays_across_new_taps() {
+    let total = RATE_LOW as usize * 14;
+    let sources = settling_sources(total);
+    let whole = low_rate_window(&sources, 0, total);
+    let snapshot = settling_project();
+    let at = 12 * i64::from(RATE_LOW);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    let block = |renderer: &mut AudioRenderer| {
+        renderer
+            .render(&snapshot, at, 512, &whole, TransportState::Playing)
+            .expect("render");
+        bits(&renderer.channel(0)[..512])
+    };
+    let exact = block(&mut renderer);
+    renderer.set_settling_horizon(SettlingHorizon::Live);
+    let live = block(&mut renderer);
+    renderer.set_taps(&snapshot, &[]).expect("taps");
+    assert_eq!(renderer.settling_horizon(), SettlingHorizon::Live);
+    assert_eq!(block(&mut renderer), live);
+    renderer.set_settling_horizon(SettlingHorizon::Exact);
+    assert_eq!(block(&mut renderer), exact);
+}

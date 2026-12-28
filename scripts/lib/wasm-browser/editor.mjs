@@ -597,6 +597,105 @@ report({
 `;
 }
 
+export function editorPlayAfterHistory() {
+  return `
+const { WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+const seen = { decodedSeconds: 0, longestMix: 0 };
+const { renderAudio, uploadAudioBlock } = WebEffectRegistry.prototype;
+Object.assign(WebEffectRegistry.prototype, {
+  renderAudio(...args) {
+    const started = performance.now();
+    try {
+      return renderAudio.apply(this, args);
+    } finally {
+      seen.longestMix = Math.max(seen.longestMix, performance.now() - started);
+    }
+  },
+  uploadAudioBlock(source, start, rate, layout, samples, ends, stream) {
+    seen.decodedSeconds += samples.length / 2 / rate;
+    return uploadAudioBlock.call(this, source, start, rate, layout, samples, ends, stream);
+  },
+});
+${prelude}
+const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");
+const { AudioBufferSource, BufferTarget, canEncodeAudio, Mp4OutputFormat, Output } = await import("mediabunny");
+const RATE = 48000;
+const SECONDS = 50;
+const AT = 40 * 120000;
+const noise = new AudioBuffer({ numberOfChannels: 2, length: SECONDS * RATE, sampleRate: RATE });
+for (const channel of [0, 1])
+  noise.getChannelData(channel).forEach((_, index, samples) => { samples[index] = 0.02 * (Math.random() - 0.5); });
+const codec = (await canEncodeAudio("aac")) ? "aac" : "opus";
+const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+const encoding = new AudioBufferSource({ codec, bitrate: 128000 });
+output.addAudioTrack(encoding);
+await output.start();
+await encoding.add(noise);
+await output.finalize();
+const recording = /** @type {ArrayBuffer} */ (output.target.buffer);
+
+/** @type {any[]} */
+const errors = [];
+const editor = createEditor({ document: createEmptyDocument({ width: 64, height: 36 }) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, onError: (error) => errors.push(error) });
+const NAMES = ["music", "voice", "room"];
+const { assetIds } = await bridge.importFiles(NAMES.map((name) => new File([recording], name + ".m4a", { type: "audio/mp4" })));
+/** @type {(value: number) => { mode: "constant", value: number }} */
+const constant = (value) => ({ mode: "constant", value });
+/** @type {(release: number) => any} */
+const compressor = (release) => ({ type: "compressor", threshold_db: constant(-18), ratio: constant(4), attack_ms: 10, release_ms: release, lookahead_ms: 0 });
+const dispatch = (/** @type {any} */ command) => {
+  const result = editor.dispatch(command);
+  if (result.ok === false) throw result.error;
+};
+const span = { start: 0, end: (SECONDS - 1) * 120000 };
+dispatch({ type: "transaction", commands: [
+  { type: "asset.put", asset: { id: "color", kind: "generated", name: "Color", contentRevision: 0 },
+    source: { id: "color", kind: "generated", generator: { type: "fill",
+      paint: { type: "solid", color: { red: 0.2, green: 0.4, blue: 0.8, alpha: 1 } } } } },
+  { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: [
+    { id: "picture", source_id: "color", timeline_range: span, source_range: span }] } },
+  ...NAMES.map((name, index) => ({ type: "track.add", track: { id: name, kind: "audio", name, clips: [
+    { id: name + "-clip", source_id: assetIds[index], timeline_range: span, source_range: span }] } })),
+] });
+const wait = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+await bridge.bindPreview(document.createElement("canvas"));
+const latencySource = () =>
+  /** @type {{ host: { audioLatencySource?: string } } | null} */ (bridge.diagnostics)?.host.audioLatencySource ?? null;
+
+const playedFromFortySeconds = async (/** @type {any[]} */ effects) => {
+  dispatch({ type: "track.update", id: "music", patch: { audio: { gain: constant(1), effects } } });
+  const found = { ms: Infinity, decodedSeconds: 0, longestMix: 0, sounding: false };
+  for (let round = 0; round < 3; round += 1) {
+    bridge.pause();
+    await bridge.seek(AT);
+    await wait(100);
+    Object.assign(seen, { decodedSeconds: 0, longestMix: 0 });
+    const started = performance.now();
+    await bridge.play();
+    while (bridge.tick <= AT && performance.now() - started < 5000) await new Promise(requestAnimationFrame);
+    const ms = performance.now() - started;
+    if (ms < found.ms) Object.assign(found, seen, { ms });
+    await wait(200);
+    found.sounding = latencySource() !== null;
+  }
+  return found;
+};
+const plain = await playedFromFortySeconds([]);
+if (!plain.sounding || /did not start|could not start/.test(errors[0]?.message ?? ""))
+  skip("audio-autostart", "audio output did not start in this browser: " + (errors[0]?.message ?? "no audio clock"));
+const compressed = await playedFromFortySeconds([compressor(500)]);
+const echoed = await playedFromFortySeconds([{ type: "delay", time_ms: 500, feedback: constant(0.5), mix: constant(0.3) }]);
+bridge.pause();
+await bridge.dispose();
+report({
+  ok: errors.length === 0 && compressed.decodedSeconds - plain.decodedSeconds < 11
+    && echoed.decodedSeconds - plain.decodedSeconds < 15,
+  codec, plain, compressed, echoed, errors: errors.map((error) => String(error?.message ?? error)),
+});
+`;
+}
+
 // An export holding audio this browser cannot decode is refused naming it; with undecodableAudio
 // "silence" it runs, keeps the other clip's sound and lists the source as written silent.
 export function editorExportUndecodableAudio() {

@@ -416,7 +416,7 @@ fn recursive_processors_settle_from_their_reported_seek_history() {
     ];
     for (index, processor) in processors.iter_mut().enumerate() {
         processor.prepare(8_000, 128);
-        let history = processor.history_samples() as usize;
+        let history = processor.history_samples(SettlingHorizon::Exact) as usize;
         let target = history * 2 + 13;
         let signal: Vec<_> = (0..target + 128)
             .map(|sample| {
