@@ -97,7 +97,7 @@ All calls below return JSON strings. `conform()` matches the desktop host shape;
 - **Text and layout**: `engine.measureText`, `engine.textLayout` (`TextUnit`: `UTF16`/`.utf16`, `CODE_POINTS`/`.codePoints`, `UTF8`/`.utf8`), and `engine.measureLayout` (matching browser `TextMeasurer` JSON).
 - **Layer evaluation**: `evaluateLayers(projectJson, ticks)` and `player.layersAt(ticks)` return `{time, canvas, layers}` in composition order (`clip`, `track`, `source`, `draws`, `opacity`, `transform`, canvas `corners`, contained `picture` corners `[x, y]` TL/TR/BL/BR, `adjustment`, `matte`). Unconnected compositions throw `Failed` (`INCOMPLETE_COMPOSITION`).
 - **Extraction**: `engine.extract(request, extractor)` runs an app-implemented `Extractor` via `ExtractionHandle`. A video source is decoded in software, whose pixels are the same on every phone, and by the hardware decoder from the picture on where the software decoder cannot read it (HEVC Main 10 on many Android phones); `VideoDecodeMode` does not apply. For packaged plugins and processors, see [Derived media and bundled plugins](#derived-media-and-bundled-plugins).
-- **Waveforms**: `engine.waveform(WaveformRequest(path, stream, baseBucket, levels))` (`levels`: `1`-`16`, each 4x coarser) returns a `WaveformHandle` producing `Waveform` (`frames`, `sampleRate`, `levels` of `bucketSamples` and per-channel `[min, max, rms]`).
+- **Waveforms**: `engine.waveform(WaveformRequest(path, stream, baseBucket, levels))` (`levels`: `1`-`16`, each 4x coarser) returns a `WaveformHandle` producing `Waveform` (`frames`, `sampleRate`, `startSample`, `levels` of `bucketSamples` and per-channel `[min, max, rms]`). The first bucket starts at `startSample` on the file's timeline, in samples of `sampleRate`.
 - **Diagnostics**: `setDiagnosticListener(listener)` receives GPU errors, CPU fallback reasons, preview errors, and panics with locations on the emitting library thread.
 
 ## Derived media and bundled plugins
@@ -123,7 +123,7 @@ Plugin loading and processor runs are gated on the `plugins` Cargo feature (`--p
 ## App lifecycle
 
 - `engine.pause()` suspends exports, stills, extractions, and previews before their next GPU work (silencing a playing preview while preserving position) and releases the shared renderer; `engine.resume()` continues work.
-- `engine.memoryWarning()` halves decoded frame caches for active work and releases the shared renderer (call from Android `onTrimMemory` at `TRIM_MEMORY_RUNNING_LOW`+ or iOS `didReceiveMemoryWarning`).
+- `engine.memoryWarning()` halves decoded frame caches and the finished pictures kept for later frames for active work, and releases the shared renderer (call from Android `onTrimMemory` at `TRIM_MEMORY_RUNNING_LOW`+ or iOS `didReceiveMemoryWarning`).
 - **Backgrounding**: on iOS, apps cannot run GPU work in the background and must pause when backgrounding and resume on return. On Android, background exports require a foreground service (`dataSync` on API 29+, `mediaProcessing` on API 35+; must start while visible on API 31+), otherwise pause when leaving the foreground.
 
 ## Errors

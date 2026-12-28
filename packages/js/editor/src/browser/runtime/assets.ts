@@ -13,6 +13,8 @@ import type { TrackDecodeFacts } from "alpha2/hdr-frames";
 import { raceAbort } from "alpha2/abort";
 import type { AudioStreamFacts } from "alpha2/assets";
 import {
+  defaultAudioTrack,
+  defaultVideoTrack,
   MediabunnyVideoDecoder,
   probeAudioSource,
   probeAudioStreams,
@@ -42,6 +44,8 @@ import { readUserText } from "./text.js";
 import { EditorError } from "../../core/document.js";
 import { TEXT_DEFAULTS } from "../../core/text.js";
 import { displaySize } from "./fingerprint.js";
+import type { SoundShape } from "./fingerprint.js";
+import { engineLoader, mediaEndTicks } from "./media-end.js";
 import type { RangeFile, ThumbnailOption } from "../types.js";
 
 const uid = (prefix: string): string => `${prefix}-${crypto.randomUUID()}`;
@@ -81,6 +85,7 @@ export interface VideoProbe {
   hasAudio: boolean;
   audioDecodable: boolean;
   audioDecodeFacts?: TrackDecodeFacts;
+  decodedAudio?: SoundShape;
   audioStreams?: AudioStreamFacts[];
 }
 
@@ -112,6 +117,7 @@ export interface VideoAsset {
   hasAudio: boolean;
   audioDecodable: boolean;
   audioDecodeFacts?: TrackDecodeFacts;
+  decodedAudio?: SoundShape;
   audioStreams?: AudioStreamFacts[];
   colorMetadata: ColorMetadata | null;
   planarDecode: "available" | "unavailable";
@@ -130,6 +136,7 @@ export interface AudioAsset {
   hasAudio: boolean;
   audioDecodable?: boolean;
   audioDecodeFacts?: TrackDecodeFacts;
+  decodedAudio?: SoundShape;
   audioStreams?: AudioStreamFacts[];
   audioBuffer?: AudioBuffer;
   peaks: Float32Array | null;
@@ -179,6 +186,12 @@ export interface ProjectManifestEntry {
 export type LibraryAsset =
   ImageAsset | VideoAsset | AudioAsset | TextAsset | Lut3dAsset;
 
+export interface AudioDecoding {
+  decodable: boolean;
+  facts: TrackDecodeFacts | null;
+  decoded: SoundShape | null;
+}
+
 export interface AssetLibraryOptions {
   hdrWithoutPlanes?: HdrWithoutPlanesPolicy;
   wasmUrl?: string | URL;
@@ -188,6 +201,7 @@ export interface AssetLibraryOptions {
 
 export interface StreamPeaksOptions {
   signal?: AbortSignal;
+  wasmUrl?: string | URL;
   bucketsPerSecond?: number;
   maxBuckets?: number;
 }
@@ -489,7 +503,7 @@ export class AssetLibrary {
     const duration =
       !decodable && Number.isFinite(video.duration)
         ? video.duration
-        : ((await containerDuration(file)) ?? 0);
+        : ((await containerDuration(file, this.#wasmUrl)) ?? 0);
     const asset: VideoAsset = {
       id: uid("src"),
       kind: "video",
@@ -508,6 +522,7 @@ export class AssetLibrary {
       ...(probe?.audioDecodeFacts
         ? { audioDecodeFacts: probe.audioDecodeFacts }
         : {}),
+      ...(probe?.decodedAudio ? { decodedAudio: probe.decodedAudio } : {}),
       ...(probe?.audioStreams ? { audioStreams: probe.audioStreams } : {}),
       colorMetadata: read.colorMetadata,
       // Whether this browser hands frames over as planes (a session fact). "unavailable" previews
@@ -526,7 +541,7 @@ export class AssetLibrary {
   }
 
   async #importAudio(file: MediaFile): Promise<AudioAsset> {
-    const { duration, decodable, facts } = await probeAudio(
+    const { duration, decodable, facts, decoded } = await probeAudio(
       file,
       this.#wasmUrl,
     );
@@ -541,6 +556,7 @@ export class AssetLibrary {
       hasAudio: true,
       audioDecodable: decodable,
       ...(facts ? { audioDecodeFacts: facts } : {}),
+      ...(decoded ? { decodedAudio: decoded } : {}),
       ...(audioStreams ? { audioStreams } : {}),
       peaks: null,
       thumbnail: null,
@@ -683,8 +699,8 @@ async function readVideoProbe(
     formats: ALL_FORMATS,
   });
   try {
-    const track = await input.getPrimaryVideoTrack();
-    const audio = await input.getPrimaryAudioTrack();
+    const track = await defaultVideoTrack(input);
+    const audio = await defaultAudioTrack(input);
     const [video, audioDecode, audioStreams] = await allRead([
       track ? readVideoTrack(file, track) : Promise.resolve(null),
       audio ? audioDecoding(file, wasmUrl) : Promise.resolve(null),
@@ -697,6 +713,7 @@ async function readVideoProbe(
       hasAudio: audio !== null,
       audioDecodable: audioDecode?.decodable ?? false,
       ...(audioDecode?.facts ? { audioDecodeFacts: audioDecode.facts } : {}),
+      ...(audioDecode?.decoded ? { decodedAudio: audioDecode.decoded } : {}),
       ...(audioStreams ? { audioStreams } : {}),
     };
   } finally {
@@ -778,73 +795,77 @@ export function importFailureReason(
   }`;
 }
 
-/** A container's length in seconds, as its last packet ends; null when it cannot be read. */
-async function containerDuration(file: MediaFile): Promise<number | null> {
+/** A container's length in seconds, as its last packet ends; null when it cannot be measured. */
+async function containerDuration(
+  file: MediaFile,
+  wasmUrl?: string | URL,
+): Promise<number | null> {
   const input = new Input({
     source: mediaSource(file),
     formats: ALL_FORMATS,
   });
   try {
-    const seconds = await input.computeDuration();
-    return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
-  } catch {
-    return null;
+    return await mediaSeconds(input, file, wasmUrl);
   } finally {
     input.dispose();
   }
 }
 
+async function mediaSeconds(
+  input: Input,
+  file: MediaFile,
+  wasmUrl?: string | URL,
+): Promise<number | null> {
+  const ticks = await mediaEndTicks(input, file, engineLoader(wasmUrl));
+  return ticks === null ? null : ticks / TICKS_PER_SECOND;
+}
+
 /**
- * Whether this browser decodes a file's primary audio, using the preview decoder's trial decode
- * (`probeAudioSource`), and the refusal facts when not.
+ * Whether this browser decodes a file's default audio track, using the preview decoder's trial decode
+ * (`probeAudioSource`), with the sound it gave, or the refusal facts when not.
  */
 export async function audioDecoding(
   file: MediaFile,
   wasmUrl?: string | URL,
-): Promise<{ decodable: boolean; facts: TrackDecodeFacts | null }> {
+): Promise<AudioDecoding> {
   const { loadEngineWasm } = await import("./wasm.js");
   const binding = await loadEngineWasm(wasmUrl);
   try {
-    await probeAudioSource(file.name, file, binding);
-    return { decodable: true, facts: null };
+    const { trial } = await probeAudioSource(file.name, file, binding);
+    const decoded = { channels: trial.channels, sample_rate: trial.sampleRate };
+    return { decodable: true, facts: null, decoded };
   } catch (error) {
     if (error instanceof DecodeUnavailableError)
-      return { decodable: false, facts: error.facts };
+      return { decodable: false, facts: error.facts, decoded: null };
     throw error;
   }
 }
 
 /**
- * An audio file's duration and whether this browser can decode it (with facts when not). Files it
+ * An audio file's duration and whether this browser can decode it (see {@link audioDecoding}). Files it
  * cannot decode still import; the document records the audio for native hosts and other browsers.
  */
 async function probeAudio(
   file: MediaFile,
   wasmUrl?: string | URL,
-): Promise<{
-  duration: number;
-  decodable: boolean;
-  facts: TrackDecodeFacts | null;
-}> {
+): Promise<AudioDecoding & { duration: number }> {
   const input = new Input({
     source: mediaSource(file),
     formats: ALL_FORMATS,
   });
   try {
-    const track = await input.getPrimaryAudioTrack();
+    const track = await defaultAudioTrack(input);
     if (!track) throw new Error("media has no audio track");
-    const { decodable, facts } = await audioDecoding(file, wasmUrl);
-    const duration =
-      (await track.getDurationFromMetadata().catch(() => null)) ??
-      (decodable ? await track.computeDuration() : 0);
-    return { duration, decodable, facts };
+    const decoding = await audioDecoding(file, wasmUrl);
+    const duration = (await mediaSeconds(input, file, wasmUrl)) ?? 0;
+    return { duration, ...decoding };
   } finally {
     input.dispose();
   }
 }
 
 /**
- * Streams a file's primary audio track into per-bucket peak magnitudes (`bucketsPerSecond`, capped
+ * Streams a file's default audio track into per-bucket peak magnitudes (`bucketsPerSecond`, capped
  * at `maxBuckets`) with bounded memory. A bucket's peak is its loudest sample in any channel,
  * since decoders order channels differently. `null` without audio.
  */
@@ -852,6 +873,7 @@ export async function streamPeaks(
   file: MediaFile,
   {
     signal,
+    wasmUrl,
     bucketsPerSecond = 100,
     maxBuckets = 360_000,
   }: StreamPeaksOptions = {},
@@ -861,12 +883,10 @@ export async function streamPeaks(
     formats: ALL_FORMATS,
   });
   try {
-    const track = await input.getPrimaryAudioTrack();
+    const track = await defaultAudioTrack(input);
     if (!track || !(await track.canDecode())) return null;
-    const duration =
-      (await track.getDurationFromMetadata().catch(() => null)) ??
-      (await track.computeDuration());
-    if (!duration) return null;
+    const duration = await mediaSeconds(input, file, wasmUrl);
+    if (duration === null) return null;
     const buckets = Math.max(
       1,
       Math.min(maxBuckets, Math.ceil(duration * bucketsPerSecond)),

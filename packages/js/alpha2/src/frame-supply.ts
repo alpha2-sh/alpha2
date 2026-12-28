@@ -199,6 +199,15 @@ export interface FrameSupplyDecodeOptions {
   readonly onNearest?: (nearest: FrameSupplyFrame) => void;
 }
 
+/** The displayed shape of a source whose pictures have no alpha. */
+export interface OpaquePicture {
+  /** Picture size in pixels, after its rotation and before its pixel aspect ratio. */
+  readonly width: number;
+  readonly height: number;
+  /** Width to height of one pixel after the rotation, in whole numbers. Square when left out. */
+  readonly pixelAspect?: readonly [width: number, height: number];
+}
+
 /** Host callbacks and frame geometry for one `supply` call. */
 export interface FrameSupplyOptions {
   /** Output size; RGBA pixels must match it. */
@@ -212,6 +221,12 @@ export interface FrameSupplyOptions {
   readonly contentOf?: (sourceId: string) => unknown;
   /** Sources still in the project; others have their uploads retired. */
   readonly liveSourceIds: ReadonlySet<string>;
+  /**
+   * What is known of a source whose pictures are certainly opaque, given on to the engine's
+   * `setOpaqueSources` so that nothing is decoded for what they cover. Answer from the frames'
+   * file (for a proxy, its own), and `null` while it is not read or may have alpha.
+   */
+  readonly opaqueOf?: (sourceId: string) => OpaquePicture | null | undefined;
   // `supply` destructures these, so bind object methods before passing them.
   /** A missing layer makes `supply` reject. */
   readonly getLayer: (sourceId: string) => FrameSupplyLayer | null | undefined;
@@ -513,6 +528,8 @@ export interface FrameSupplyEngine {
    * is held. Throws `RESOURCE_LIMIT` when they do not fit the engine's limit for one frame.
    */
   holdFrame(timeTicks: bigint): string;
+  /** A JSON object of {@link OpaquePicture} by source ID, replacing the last one. */
+  setOpaqueSources?(sourcesJson: string): void;
   uploadRgbaImage(
     sourceId: string,
     width: number,
@@ -689,6 +706,7 @@ export class FrameSupply {
   #imageUse = 0n;
   readonly #contents = new Map<string, SourceContent>();
   #nextEpoch = 0;
+  #statesOpaque = false;
   /**
    * Replaced or evicted still uploads, retired at the next {@link FrameSupply.retire}. Retiring
    * immediately could release a generation that an alias just served before the engine renders it.
@@ -880,6 +898,22 @@ export class FrameSupply {
     return this.#supplyNeeds(timeTicks, options);
   }
 
+  #stateOpaque(
+    liveSourceIds: ReadonlySet<string>,
+    opaqueOf: FrameSupplyOptions["opaqueOf"],
+  ): void {
+    const known: Record<string, OpaquePicture> = {};
+    if (opaqueOf !== undefined)
+      for (const id of liveSourceIds) {
+        const picture = opaqueOf(id);
+        if (picture) known[id] = picture;
+      }
+    const some = Object.keys(known).length > 0;
+    if (some || this.#statesOpaque)
+      this.#engine.setOpaqueSources?.(JSON.stringify(known));
+    this.#statesOpaque = some;
+  }
+
   async #supplyNeeds(
     timeTicks: bigint,
     {
@@ -887,6 +921,7 @@ export class FrameSupply {
       height,
       contentOf,
       liveSourceIds,
+      opaqueOf,
       getLayer,
       pixelsFor,
       retainVideoConsumers,
@@ -905,6 +940,7 @@ export class FrameSupply {
       error.fatal = true;
       throw error;
     }
+    this.#stateOpaque(liveSourceIds, opaqueOf);
     const needs = JSON.parse(this.#engine.holdFrame(timeTicks)) as FrameNeed[];
     await retainVideoConsumers?.(new Set(needs.map(consumerOf)));
     if (!isCurrent()) return null;

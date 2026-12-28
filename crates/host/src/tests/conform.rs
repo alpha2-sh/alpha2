@@ -1,4 +1,114 @@
+use super::requests::{SERVE_CHILD, ServeChild};
 use super::*;
+
+const SLOW_HASH: &[(&str, &str)] = &[("ALPHA2_TEST_HASH_CHUNK_DELAY_MS", "50")];
+const SLOW_HASH_MIB: u32 = 64;
+
+fn slowly_hashed_wav(directory: &Path) -> PathBuf {
+    let path = directory.join("long.wav");
+    let data = SLOW_HASH_MIB << 20;
+    write_float_wav(&path, 48_000, &[]);
+    let mut header = std::fs::read(&path).expect("header");
+    header[4..8].copy_from_slice(&(36 + data).to_le_bytes());
+    header[40..44].copy_from_slice(&data.to_le_bytes());
+    std::fs::write(&path, &header).expect("header");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_len(44 + u64::from(data)))
+        .expect("length");
+    path
+}
+
+fn conform_request(id: &str, tone: &Path, content_sha256: &str) -> String {
+    let mut project = image_and_tone_project(alpha2_time::TICKS_PER_SECOND, 48_000);
+    project["sources"][1]["fingerprint"] = json!({"content_sha256": content_sha256});
+    json!({
+        "protocolVersion": 2, "requestId": id, "operation": "conform", "project": project,
+        "assets": {"image": corpus("cross_topology_parity.png"), "tone": tone},
+    })
+    .to_string()
+}
+
+#[test]
+fn a_host_hashes_an_unchanged_original_once() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let directory = scratch_directory("hashed-once");
+    let path = slowly_hashed_wav(&directory);
+    let recorded = sha256_hex(&path);
+    std::thread::sleep(Duration::from_millis(3_100));
+    let mut serving = ServeChild::start(SERVE_CHILD, SLOW_HASH);
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    let mut conform = |id: &str| {
+        let started = Instant::now();
+        serving.write(&conform_request(id, &path, &recorded));
+        let answer = serving.message(Duration::from_secs(60));
+        (
+            answer["result"]["report"]["ready"].clone(),
+            started.elapsed(),
+        )
+    };
+    let (first, second) = (conform("first"), conform("second"));
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|mut file| {
+            file.seek(SeekFrom::Start(44))?;
+            file.write_all(&[1; 64])
+        })
+        .expect("rewrite");
+    let changed = conform("changed");
+    assert_eq!(serving.finish(), Some(0));
+    assert_eq!(
+        (first.0, second.0, changed.0),
+        (json!(true), json!(true), json!(false))
+    );
+    assert!(first.1 > Duration::from_secs(3), "{:?}", first.1);
+    assert!(second.1 < Duration::from_secs(1), "{:?}", second.1);
+}
+
+fn sound_export_request(id: &str, tone: &Path, content_sha256: &str) -> String {
+    let mut request: Value =
+        serde_json::from_str(&conform_request(id, tone, content_sha256)).expect("request");
+    request["operation"] = json!("export");
+    request["includeVideo"] = json!(false);
+    request["startTicks"] = json!(0);
+    request["endTicks"] = json!(alpha2_time::TICKS_PER_SECOND);
+    request["frameRate"] = json!({"num": 30, "den": 1});
+    request["output"] = json!(tone.with_file_name("mix.wav"));
+    request.to_string()
+}
+
+#[test]
+fn a_cancel_stops_the_hash_of_a_local_original() {
+    let directory = scratch_directory("cancel-hash");
+    let path = slowly_hashed_wav(&directory);
+    let mut serving = ServeChild::start(SERVE_CHILD, SLOW_HASH);
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    let wrong_hash = "0".repeat(64);
+    for request in [conform_request, sound_export_request] {
+        serving.write(&request("read", &path, &wrong_hash));
+        std::thread::sleep(Duration::from_millis(300));
+        let cancelled = Instant::now();
+        serving.write(
+            &json!({
+                "protocolVersion": 2, "requestId": "stop", "operation": "cancel", "target": "read"
+            })
+            .to_string(),
+        );
+        let stop = serving.message(Duration::from_secs(30));
+        assert_eq!(stop["result"]["state"], "running", "{stop}");
+        let answer = serving.message(Duration::from_secs(60));
+        let took = cancelled.elapsed();
+        assert_eq!(answer["error"]["code"], "CANCELLED", "{answer}");
+        assert!(took < Duration::from_secs(1), "answered after {took:?}");
+    }
+    serving.write(&sound_export_request("whole", &path, &wrong_hash));
+    let answer = serving.message(Duration::from_secs(60));
+    assert_eq!(answer["error"]["code"], "CONFORM_FAILED", "{answer}");
+    assert_eq!(serving.finish(), Some(0));
+}
 
 #[test]
 #[allow(clippy::too_many_lines)]
@@ -62,7 +172,8 @@ fn media_is_resolved_hashed_and_selected_before_anything_renders() {
     );
     assert!(!refused.report.ready);
     assert!(
-        crate::assets::blocking_summary(&refused.report).contains("video: fingerprint mismatch"),
+        crate::assets::blocking_summary(&refused.report)
+            .contains("video: fingerprint mismatch (content)"),
         "{}",
         crate::assets::blocking_summary(&refused.report)
     );
@@ -560,59 +671,74 @@ fn a_fingerprint_records_the_evidence_every_host_records() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases/media-evidence-corpus.json");
     let corpus_cases: Value =
         serde_json::from_str(&std::fs::read_to_string(path).expect("corpus")).expect("JSON");
-    for case in corpus_cases["files"].as_array().expect("files") {
-        let name = case["file"].as_str().expect("file");
-        let found = fingerprint(&corpus(name), false, false, &HardwareVideoDecode::None)
-            .unwrap_or_else(|reason| panic!("{name}: {reason}"));
-        let rate = found
-            .streams
-            .as_ref()
-            .and_then(|streams| streams.video.as_ref()?.frame_rate);
-        let expected = case["frame_rate"].as_object().map(|rate| {
-            alpha2_time::FrameRate::new(
-                u32::try_from(rate["num"].as_u64().expect("num")).expect("u32"),
-                u32::try_from(rate["den"].as_u64().expect("den")).expect("u32"),
-            )
-            .expect("rate")
-        });
-        assert_eq!(rate, expected, "{name}: frame rate");
-        assert_eq!(
-            found.duration_ticks.map(MediaTime::ticks),
-            case["duration_ticks"].as_i64(),
-            "{name}: duration"
-        );
-        let shown = found
-            .streams
-            .as_ref()
-            .and_then(|streams| streams.video.as_ref())
-            .map(|video| (u64::from(video.width), u64::from(video.height)));
-        let size = case["size"].as_object().map(|size| {
-            (
-                size["width"].as_u64().expect("width"),
-                size["height"].as_u64().expect("height"),
-            )
-        });
-        assert_eq!(shown, size, "{name}: size");
-    }
-    let lengths = corpus_cases["lengths"].as_array().expect("lengths");
-    assert!(lengths.len() > 100, "{} lengths", lengths.len());
+    let files = corpus_cases["files"].as_array().expect("files");
+    assert!(files.len() > 150, "{} files", files.len());
     let mut wrong = Vec::new();
-    for case in lengths {
-        let name = case["file"].as_str().expect("file");
-        let facts = alpha2_native::file_facts(corpus(name), false, &CancelToken::default());
-        let end = facts.map(|facts| facts.end.map(MediaTime::ticks));
-        if end != Ok(case["duration_ticks"].as_i64()) {
-            wrong.push(format!("{name}: {end:?}, not {}", case["duration_ticks"]));
+    for case in files {
+        let mut expected = case.as_object().expect("a file's evidence").clone();
+        let name = expected.remove("file").expect("file");
+        let name = name.as_str().expect("file");
+        let found = match fingerprint(&corpus(name), false, false, &HardwareVideoDecode::None) {
+            Ok(found) => serde_json::to_value(alpha2_model::MediaFingerprint {
+                byte_length: None,
+                modified_ms: None,
+                ..found
+            })
+            .expect("evidence"),
+            Err(reason) => json!(reason),
+        };
+        if found != Value::Object(expected) {
+            wrong.push(format!("{name}: {found}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-const AUDIO_SHAPE_EXCEPTIONS: &[(&str, &str)] = &[(
-    "audio-he-aac-v2.aac",
-    "raw ADTS signals SBR and parametric stereo only inside the frames: FFmpeg decodes them and \
-     reports 48 kHz stereo, the probe reads no frames and reports the headers' 24 kHz mono core",
-)];
+#[test]
+fn every_host_names_the_same_default_track() {
+    use alpha2_container::TrackKind;
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../tests/cases/media-evidence-corpus.json"
+    ))
+    .expect("JSON");
+    for case in cases["default_tracks"].as_array().expect("default tracks") {
+        let name = case["file"].as_str().expect("file");
+        let expected = ["video", "audio"].map(|kind| case[kind].as_u64());
+
+        let desktop = alpha2_native::probe(corpus(name)).expect(name);
+        let pictures = desktop
+            .streams
+            .iter()
+            .filter(|stream| stream.kind == alpha2_media::StreamKind::Video)
+            .position(|stream| Some(stream.index) == desktop.selected_video);
+        let sound = desktop.selected_audio_ordinal();
+        assert_eq!(
+            [pictures.map(|at| at as u64), sound.map(u64::from)],
+            expected,
+            "{name}: desktop"
+        );
+
+        let reader = alpha2_container::open(&corpus(name)).expect(name);
+        let ordinal = |kind: TrackKind, index: usize| {
+            reader.tracks()[..index]
+                .iter()
+                .filter(|track| track.kind == kind)
+                .count() as u64
+        };
+        assert_eq!(
+            [
+                reader
+                    .default_video()
+                    .map(|index| ordinal(TrackKind::Video, index)),
+                reader
+                    .default_audio()
+                    .map(|index| ordinal(TrackKind::Audio, index)),
+            ],
+            expected,
+            "{name}: phone"
+        );
+    }
+}
 
 #[test]
 fn the_mobile_probe_agrees_with_the_hosts() {
@@ -628,7 +754,6 @@ fn the_mobile_probe_agrees_with_the_hosts() {
     names.sort();
     let mut compared = 0;
     let mut disagreements = Vec::new();
-    let mut shape_excepted = Vec::new();
     for path in names {
         let name = path
             .file_name()
@@ -644,13 +769,7 @@ fn the_mobile_probe_agrees_with_the_hosts() {
             continue;
         };
         compared += 1;
-        let mut probed = mobile.fingerprint;
-        if AUDIO_SHAPE_EXCEPTIONS.iter().any(|(file, _)| *file == name) {
-            shape_excepted.push(name.clone());
-            if let (Some(probed), Some(desktop)) = (&mut probed.streams, &desktop.streams) {
-                probed.audio.clone_from(&desktop.audio);
-            }
-        }
+        let probed = mobile.fingerprint;
         let verdict = compare(&desktop, &probed);
         if verdict != FingerprintMatch::Consistent {
             disagreements.push(format!(
@@ -662,14 +781,6 @@ fn the_mobile_probe_agrees_with_the_hosts() {
     }
     assert!(compared > 100, "{compared} files compared");
     assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
-    assert_eq!(
-        shape_excepted,
-        AUDIO_SHAPE_EXCEPTIONS
-            .iter()
-            .map(|(file, _)| (*file).to_owned())
-            .collect::<Vec<_>>(),
-        "every audio exception names a file both hosts read"
-    );
 }
 
 #[test]
@@ -720,7 +831,7 @@ fn a_native_host_reads_the_proxy_a_browser_made_from_the_evidence_it_recorded() 
             .expect("video");
         json!({
             "streams": {"video": {
-                "width": shown.width, "height": shown.height, "frame_rate": case["frame_rate"]
+                "width": shown.width, "height": shown.height, "frame_rate": case["streams"]["video"]["frame_rate"]
             }},
             "duration_ticks": case["duration_ticks"]
         })

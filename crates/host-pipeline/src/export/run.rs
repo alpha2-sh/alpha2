@@ -41,6 +41,20 @@ pub enum ExportRenderer<'a> {
     Cpu(&'a CpuRenderer),
 }
 
+impl ExportRenderer<'_> {
+    /// Keeps finished pictures for later frames of `size`, as many bytes as `budget` allows now.
+    pub fn keep_pictures(self, budget: &FrameBudget, size: RenderSize) {
+        match self {
+            Self::Gpu(renderer) => renderer.set_result_cache_budget(
+                budget.result_cache_bytes(size, renderer.intermediate_format()),
+            ),
+            Self::Cpu(renderer) => renderer.set_result_cache_budget(
+                budget.result_cache_bytes(size, wgpu::TextureFormat::Rgba16Float),
+            ),
+        }
+    }
+}
+
 /// A decoded source frame: planes in memory, or a platform surface the GPU renderer imports.
 #[derive(Clone, Debug)]
 pub enum SourceFrame {
@@ -948,6 +962,7 @@ pub fn export_video(
         sources.release_finished(frame.time);
         let held = sources.held_bytes();
         store.follow(budget, held);
+        renderer.keep_pictures(budget, size);
         store.keep_passed_backward(
             &frame.needs,
             budget

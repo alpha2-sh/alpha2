@@ -2029,3 +2029,434 @@ fn a_project_that_derives_too_many_words_in_all_is_refused() {
         )) if track.as_str() == "s2"
     ));
 }
+
+fn matted_project() -> Project {
+    let mut project = project();
+    project.sources.push(MediaSource::new(
+        id(SourceId::new, "matte"),
+        "asset://matte",
+        MediaKind::Video,
+    ));
+    let mut track = Track::new(id(TrackId::new, "v2"), "matte", TrackKind::Video);
+    track.clips.push(Clip::new(
+        id(ClipId::new, "matte-clip"),
+        id(SourceId::new, "matte"),
+        range(0, 400),
+        range(0, 400),
+    ));
+    project.timeline.tracks.push(track);
+    project.timeline.tracks[0].clips[0].matte = Some(alpha2_model::Matte {
+        source: id(ClipId::new, "matte-clip"),
+        mode: alpha2_model::MatteMode::Alpha,
+    });
+    project
+}
+
+fn needed_sources(project: &Project, time: i64) -> Vec<String> {
+    let index = ActiveIndex::build(project).expect("valid project");
+    frame_needs(project, &index, MediaTime(time))
+        .expect("needs")
+        .into_iter()
+        .map(|need| need.source_id.as_str().to_owned())
+        .collect()
+}
+
+const fn constant<T>(value: T) -> Animated<T> {
+    Animated::Constant { value }
+}
+
+type Change<'a> = &'a dyn Fn(&mut Clip);
+
+#[test]
+fn a_clip_that_draws_no_pixel_needs_no_source() {
+    let faded = keyframes([
+        (0, 1.0, Interpolation::Linear),
+        (20, 0.0, Interpolation::Hold),
+    ]);
+    let rows: [(&str, Change<'_>, usize); 7] = [
+        ("as it is", &|_| {}, 1),
+        (
+            "half opaque",
+            &|clip| clip.visual.opacity = constant(0.5),
+            1,
+        ),
+        (
+            "mirrored",
+            &|clip| clip.visual.scale = constant(Vec2::new(-1.0, 1.0)),
+            1,
+        ),
+        ("opacity 0", &|clip| clip.visual.opacity = constant(0.0), 0),
+        (
+            "scale 0",
+            &|clip| clip.visual.scale = constant(Vec2::new(0.0, 0.0)),
+            0,
+        ),
+        (
+            "one axis 0",
+            &|clip| clip.visual.scale = constant(Vec2::new(1.0, 0.0)),
+            0,
+        ),
+        (
+            "after its fade",
+            &|clip| clip.visual.opacity = faded.clone(),
+            0,
+        ),
+    ];
+    for (what, change, count) in rows {
+        let mut project = project();
+        change(&mut project.timeline.tracks[0].clips[0]);
+        assert_eq!(needed_sources(&project, 150).len(), count, "{what}");
+    }
+}
+
+#[test]
+fn a_matte_is_needed_by_a_drawn_clip_only() {
+    let mut project = matted_project();
+    project.timeline.tracks[2].clips[0].visual.opacity = constant(0.0);
+    assert_eq!(needed_sources(&project, 150), ["video", "matte"]);
+    project.timeline.tracks[0].clips[0].visual.opacity = constant(0.0);
+    assert_eq!(needed_sources(&project, 150), [] as [&str; 0]);
+}
+
+#[test]
+fn both_sides_of_a_transition_are_needed_at_any_opacity() {
+    let (mut project, start) = transition_project(FrameRate::new(30, 1).expect("rate"), 20);
+    for clip in &mut project.timeline.tracks[0].clips {
+        clip.visual.opacity = constant(0.0);
+    }
+    let index = ActiveIndex::build(&project).expect("valid project");
+    let frame = evaluate(&project, &index, MediaTime(start)).expect("frame");
+    assert_eq!(
+        frame
+            .visual
+            .iter()
+            .map(|clip| clip.drawn)
+            .collect::<Vec<_>>(),
+        [true, true]
+    );
+    let before = evaluate(&project, &index, MediaTime(start - 1)).expect("frame");
+    assert!(before.visual.iter().all(|clip| !clip.drawn));
+}
+
+#[test]
+fn a_motion_blurred_clip_is_needed_while_any_shutter_sample_shows_it() {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let needed = |motion_blur: bool, time: i64| {
+        let mut project = project();
+        let clip = &mut project.timeline.tracks[0].clips[0];
+        clip.timeline_range = range(0, 2 * second);
+        clip.source_range = range(0, 2 * second);
+        clip.motion_blur = motion_blur;
+        clip.visual.scale = keyframes([
+            (0, Vec2::new(-1.0, 1.0), Interpolation::Linear),
+            (2 * second, Vec2::new(1.0, 1.0), Interpolation::Linear),
+        ]);
+        needed_sources(&project, time).len()
+    };
+    assert_eq!(needed(false, second), 0, "control: the scale passes 0 here");
+    assert_eq!(needed(true, second), 1);
+}
+
+#[test]
+fn a_clip_that_is_never_visible_opens_no_decoder() {
+    let reads = |project: &Project| {
+        let index = ActiveIndex::build(project).expect("valid project");
+        let all = range(0, 1_000);
+        (
+            index.peak_source_reads(all, |source| source.as_str() != "audio"),
+            index
+                .source_reads(all, |source| source.as_str() != "audio")
+                .len(),
+        )
+    };
+    let mut project = matted_project();
+    assert_eq!(reads(&project), (2, 2));
+    project.timeline.tracks[0].clips[0].visual.opacity = constant(0.0);
+    assert_eq!(reads(&project), (1, 1), "a matte counts whatever it mattes");
+    let (mut mixed, _) = transition_project(FrameRate::new(30, 1).expect("rate"), 20);
+    let shown = reads(&mixed);
+    for clip in &mut mixed.timeline.tracks[0].clips {
+        clip.visual.opacity = constant(0.0);
+    }
+    assert_eq!(reads(&mixed), shown, "a transition mixes its sides");
+}
+
+fn stacked_project(tracks: &[&str]) -> Project {
+    let mut project = project();
+    project.settings =
+        ProjectSettings::new(160, 90, FrameRate::new(24, 1).expect("rate"), 48_000).expect("valid");
+    project.timeline.tracks.clear();
+    project.sources.clear();
+    for name in tracks {
+        project.sources.push(MediaSource::new(
+            id(SourceId::new, name),
+            format!("asset://{name}"),
+            MediaKind::Video,
+        ));
+        let mut track = Track::new(id(TrackId::new, name), *name, TrackKind::Video);
+        track.clips.push(Clip::new(
+            id(ClipId::new, name),
+            id(SourceId::new, name),
+            range(0, 1_000),
+            range(0, 1_000),
+        ));
+        project.timeline.tracks.push(track);
+    }
+    project
+}
+
+const FILLS: crate::OpaqueSource = crate::OpaqueSource {
+    size: (640, 360),
+    pixel_aspect: (1, 1),
+};
+
+fn drawn_clips(project: &Project, opaque: &[(&str, crate::OpaqueSource)]) -> Vec<String> {
+    let mut index = ActiveIndex::build(project).expect("valid project");
+    index.set_opaque_sources(
+        opaque
+            .iter()
+            .map(|(source, shape)| (id(SourceId::new, source), *shape))
+            .collect(),
+    );
+    let drawn = evaluate(project, &index, MediaTime(500))
+        .expect("frame")
+        .visual
+        .iter()
+        .filter(|clip| clip.drawn)
+        .map(|clip| clip.clip_id.as_str().to_owned())
+        .collect::<Vec<_>>();
+    let needed = frame_needs(project, &index, MediaTime(500))
+        .expect("needs")
+        .iter()
+        .map(|need| need.clip_id.as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(needed, drawn);
+    drawn
+}
+
+#[test]
+fn a_clip_under_an_opaque_cover_needs_no_source() {
+    let project = stacked_project(&["under", "cover", "over"]);
+    assert_eq!(drawn_clips(&project, &[]), ["under", "cover", "over"]);
+    assert_eq!(
+        drawn_clips(&project, &[("cover", FILLS)]),
+        ["cover", "over"]
+    );
+    assert_eq!(
+        drawn_clips(&project, &[("under", FILLS), ("over", FILLS)]),
+        ["over"]
+    );
+    let rows: [(&str, Change<'_>); 9] = [
+        ("opacity", &|clip| clip.visual.opacity = constant(0.99)),
+        ("scale", &|clip| {
+            clip.visual.scale = constant(Vec2::new(1.0, 0.999));
+        }),
+        ("blend mode", &|clip| {
+            clip.blend_mode = alpha2_model::ClipBlendMode::Multiply;
+        }),
+        ("mask", &|clip| {
+            clip.masks = serde_json::from_value(serde_json::json!([{
+                "shape": { "type": "rectangle",
+                    "center": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } },
+                    "size": { "mode": "constant", "value": { "x": 1.0, "y": 1.0 } } }
+            }]))
+            .expect("a mask");
+        }),
+        ("matte", &|clip| {
+            clip.matte = Some(alpha2_model::Matte {
+                source: id(ClipId::new, "over"),
+                mode: alpha2_model::MatteMode::Alpha,
+            });
+        }),
+        ("composition", &|clip| {
+            clip.composition = Some(
+                serde_json::from_value(serde_json::json!({ "id": "plain" })).expect("a reference"),
+            );
+        }),
+        ("correction", &|clip| {
+            clip.visual.correction = Some(alpha2_model::CorrectionRef {
+                data: id(alpha2_model::DataSetId::new, "stab"),
+            });
+        }),
+        ("motion blur", &|clip| clip.motion_blur = true),
+        ("frame mix", &|clip| {
+            clip.frame_interpolation = alpha2_model::FrameInterpolation::Mix;
+        }),
+    ];
+    for (what, change) in rows {
+        let mut project = stacked_project(&["under", "cover", "over"]);
+        project.compositions = serde_json::from_value(serde_json::json!([{
+            "id": "plain", "nodes": [{ "id": "clip", "op": { "type": "clip" } }],
+            "output": "clip" }]))
+        .expect("a composition");
+        project.data = serde_json::from_value(serde_json::json!([{
+            "id": "stab", "anchor": { "type": "source", "source_id": "cover" },
+            "kind": "similarity", "interpolation": "hold", "times": [0], "values": [0.1, -0.2, 30.0, 0.8] }]))
+        .expect("a data set");
+        change(&mut project.timeline.tracks[1].clips[0]);
+        assert_eq!(
+            drawn_clips(&project, &[("cover", FILLS)]),
+            ["under", "cover", "over"],
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn only_a_picture_of_the_canvas_shape_covers() {
+    let project = stacked_project(&["under", "cover"]);
+    let covers = |size, pixel_aspect| {
+        let shape = crate::OpaqueSource { size, pixel_aspect };
+        drawn_clips(&project, &[("cover", shape)]).len() == 1
+    };
+    assert!(covers((640, 360), (1, 1)));
+    assert!(covers((480, 360), (4, 3)), "wide pixels");
+    assert!(!covers((640, 361), (1, 1)));
+    assert!(!covers((639, 360), (1, 1)));
+    assert!(!covers((360, 640), (1, 1)));
+    assert!(!covers((0, 0), (1, 1)));
+}
+
+#[test]
+fn a_generated_opaque_fill_covers_without_being_told() {
+    let mut project = stacked_project(&["under", "cover"]);
+    let fill = |alpha: f32| {
+        serde_json::from_value(serde_json::json!({ "id": "cover", "kind": "generated",
+            "generator": { "type": "fill", "paint": { "type": "solid",
+                "color": { "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": alpha } } } }))
+        .expect("a fill")
+    };
+    let drawn = |project: &Project| {
+        let index = ActiveIndex::build(project).expect("valid project");
+        let frame = evaluate(project, &index, MediaTime(500)).expect("frame");
+        frame
+            .visual
+            .iter()
+            .map(|clip| clip.drawn)
+            .collect::<Vec<_>>()
+    };
+    project.sources[1] = fill(1.0);
+    assert_eq!(drawn(&project), [false, true]);
+    project.sources[1] = fill(0.9);
+    assert_eq!(drawn(&project), [true, true]);
+}
+
+#[test]
+fn a_cover_hides_transitions_and_captions_under_it_but_not_mattes() {
+    let mut project = stacked_project(&["matte", "under", "cover", "over"]);
+    project.timeline.tracks[3].clips[0].matte = Some(alpha2_model::Matte {
+        source: id(ClipId::new, "matte"),
+        mode: alpha2_model::MatteMode::Alpha,
+    });
+    let mut next = project.timeline.tracks[1].clips[0].clone();
+    next.id = id(ClipId::new, "next");
+    next.timeline_range = range(400, 1_400);
+    project.timeline.tracks[1].clips.push(next);
+    project.timeline.tracks[1].transitions = vec![alpha2_model::ClipTransition {
+        from_clip: id(ClipId::new, "under"),
+        to_clip: id(ClipId::new, "next"),
+        timeline_range: range(400, 1_000),
+        easing: alpha2_model::Easing::Linear,
+        effect: alpha2_model::ClipEffect {
+            id: "alpha2.transition.fade".into(),
+            version: 1,
+            resources: BTreeMap::new(),
+            params: BTreeMap::new(),
+        },
+    }];
+    let captions = |name: &str| {
+        let mut track = Track::new(id(TrackId::new, name), name, TrackKind::Caption);
+        track.captions = Some(
+            serde_json::from_value(serde_json::json!({ "style": {},
+                "cues": [{ "timeline_range": { "start": 0, "end": 1_000 }, "text": name }] }))
+            .expect("captions"),
+        );
+        track
+    };
+    project.timeline.tracks.insert(2, captions("low"));
+    project.timeline.tracks.insert(4, captions("high"));
+
+    let mut index = ActiveIndex::build(&project).expect("valid project");
+    let shown = |index: &ActiveIndex| {
+        let frame = evaluate(&project, index, MediaTime(500)).expect("frame");
+        (
+            frame
+                .visual
+                .iter()
+                .filter(|clip| clip.drawn)
+                .map(|clip| clip.clip_id.to_string())
+                .collect::<Vec<_>>(),
+            frame.transitions.len(),
+            frame
+                .captions
+                .iter()
+                .map(|caption| (caption.track_id.to_string(), caption.layers_below))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let named = |name: &str, below: usize| (name.to_owned(), below);
+    assert_eq!(
+        shown(&index),
+        (
+            ["matte", "under", "next", "cover", "over"]
+                .map(str::to_owned)
+                .to_vec(),
+            1,
+            vec![named("low", 3), named("high", 4)]
+        )
+    );
+    index.set_opaque_sources([(id(SourceId::new, "cover"), FILLS)].into());
+    assert_eq!(
+        shown(&index),
+        (
+            ["matte", "cover", "over"].map(str::to_owned).to_vec(),
+            0,
+            vec![named("high", 4)]
+        )
+    );
+}
+
+#[test]
+fn a_side_of_a_transition_covers_nothing() {
+    let mut project = stacked_project(&["under", "cover"]);
+    let mut next = project.timeline.tracks[1].clips[0].clone();
+    next.id = id(ClipId::new, "next");
+    next.timeline_range = range(400, 1_400);
+    project.timeline.tracks[1].clips.push(next);
+    project.timeline.tracks[1].transitions = vec![alpha2_model::ClipTransition {
+        from_clip: id(ClipId::new, "cover"),
+        to_clip: id(ClipId::new, "next"),
+        timeline_range: range(400, 1_000),
+        easing: alpha2_model::Easing::Linear,
+        effect: alpha2_model::ClipEffect {
+            id: "alpha2.transition.fade".into(),
+            version: 1,
+            resources: BTreeMap::new(),
+            params: BTreeMap::new(),
+        },
+    }];
+    assert_eq!(
+        drawn_clips(&project, &[("cover", FILLS)]),
+        ["under", "cover", "next"]
+    );
+}
+
+#[test]
+fn a_host_looks_only_at_files_that_might_cover_something() {
+    let covers = |project: &Project, span: TimeRange| {
+        ActiveIndex::build(project)
+            .expect("valid project")
+            .possible_covers(span)
+            .into_iter()
+            .map(|source| source.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let all = range(0, 1_000);
+    let mut project = stacked_project(&["low", "middle", "high"]);
+    assert_eq!(covers(&project, all), ["high", "middle"]);
+    assert_eq!(covers(&stacked_project(&["alone"]), all), [] as [&str; 0]);
+    project.timeline.tracks[1].clips[0].visual.scale = constant(Vec2::new(0.5, 0.5));
+    project.timeline.tracks[2].clips[0].timeline_range = range(500, 1_500);
+    assert_eq!(covers(&project, all), ["high"]);
+    assert_eq!(covers(&project, range(0, 100)), [] as [&str; 0]);
+}

@@ -10,6 +10,7 @@ use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 use alpha2_engine::{ExportTextureStep, Exporter, FrameProvider, FramesWithText, QualityProfile};
+use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
 use alpha2_native::{ExistingOutput, OutputTarget};
@@ -22,7 +23,7 @@ use crate::decode::{DecodeScheduler, DecodeWorker};
 use crate::encode::PipelineFailure;
 use crate::error::HostPipelineError;
 use crate::export_decode::ExportDecodePlan;
-use crate::host::{Host, result_cache_budget, written_path};
+use crate::host::{Host, written_path};
 use crate::metrics::ExportMetrics;
 use crate::protocol::EffectRequest;
 use crate::protocol::StillEntry;
@@ -65,7 +66,7 @@ impl Host {
                 .map_err(HostPipelineError::from_error)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.reserve_result_cache(result_cache_budget(
+        self.reserve_result_cache(result_cache_bytes(
             size,
             self.renderer.intermediate_format(),
         ));
@@ -78,12 +79,13 @@ impl Host {
             self.export_codec_split(&project, assets, range, true, (false, None)),
             providers,
         );
+        let failure = PipelineFailure::default();
         let mut worker = DecodeWorker::spawn(
             &project,
             assets,
             &self.decode_worker_config(&plan),
             cancel.clone(),
-            PipelineFailure::default(),
+            failure.clone(),
         )?;
         let mut gpu_frames = self.export_gpu_frames(size, &snapshot);
         let mut cpu_frames = crate::cpu_frames::NativeCpuFrames::new(size, self.cache_scope);
@@ -106,9 +108,7 @@ impl Host {
                 if let Some(decoded) = worker.result_timeout(WORKER_RETRY_INTERVAL)? {
                     break decoded;
                 }
-                if cancel.is_cancelled() {
-                    return Err(HostPipelineError::new("the still was cancelled"));
-                }
+                check_cancel(&cancel, &failure)?;
             };
             let bytes = decoded.bytes;
             if let Err(error) = scheduler.accept(&decoded, 0) {
@@ -216,7 +216,7 @@ impl Host {
             }
             timings.write += write_started.elapsed();
             answers[index] = answer;
-            check_cancel(&cancel)?;
+            check_cancel(&cancel, &failure)?;
         }
         worker.finish()?;
         // Attached in request order, which is the order their indices were given in.
@@ -271,9 +271,9 @@ fn rendered<I>(
     }
 }
 
-fn check_cancel(cancel: &CancelToken) -> Result<(), HostPipelineError> {
+fn check_cancel(cancel: &CancelToken, failure: &PipelineFailure) -> Result<(), HostPipelineError> {
     if cancel.is_cancelled() {
-        Err(HostPipelineError::new("the still was cancelled"))
+        Err(failure.cause_or(HostPipelineError::new("the still was cancelled")))
     } else {
         Ok(())
     }

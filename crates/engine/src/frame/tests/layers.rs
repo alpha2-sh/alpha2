@@ -1,6 +1,7 @@
 //! Layers: blend spaces, track mattes, masks, stacked clips, and intermediates they must not share.
 
 use super::*;
+use alpha2_render::{CpuImage, CpuRenderer, CpuSource};
 
 /// Answers each source with its own texture, so a mixed-up binding shows as a wrong colour.
 struct DistinctSources<'a> {
@@ -45,6 +46,7 @@ fn the_project_blend_space_decides_how_a_frame_blends() {
         masks: &[],
         matte: None,
         is_matte: false,
+        drawn: true,
         generator: None,
         plan: None,
         source_composition: None,
@@ -128,6 +130,7 @@ fn a_track_matte_keeps_its_clip_where_the_matte_says_and_is_never_drawn() {
             masks: &[],
             matte,
             is_matte,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -238,6 +241,7 @@ fn clip_masks_are_applied_after_its_effects_in_source_space() {
             masks,
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -326,6 +330,7 @@ fn stacked_clips_keep_their_own_source_across_repeated_frames() {
                 masks: &[],
                 matte: None,
                 is_matte: false,
+                drawn: true,
                 generator: None,
                 plan: None,
                 source_composition: None,
@@ -419,6 +424,7 @@ fn a_transformed_top_layer_never_samples_another_track_across_many_frames() {
         masks: &[],
         matte: None,
         is_matte: false,
+        drawn: true,
         generator: None,
         plan: None,
         source_composition: None,
@@ -539,6 +545,7 @@ fn two_effected_clips_do_not_share_an_intermediate_texture() {
         masks: &[],
         matte: None,
         is_matte: false,
+        drawn: true,
         generator: None,
         plan: None,
         source_composition: None,
@@ -632,6 +639,7 @@ fn stacked_effect_frame(sources: &[SourceId]) -> FrameDesc<'static> {
         masks: &[],
         matte: None,
         is_matte: false,
+        drawn: true,
         generator: None,
         plan: None,
         source_composition: None,
@@ -805,6 +813,7 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
             })
         }),
         is_matte,
+        drawn: true,
         generator: None,
         plan: None,
         source_composition: None,
@@ -862,7 +871,16 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
     };
     let (picture, _) = render(
         &renderer,
-        &frame(0, vec![clip("a", 0, None, false), clip("m", 2, None, true)]),
+        &frame(
+            0,
+            vec![
+                clip("a", 0, None, false),
+                ActiveClip {
+                    drawn: false,
+                    ..clip("m", 2, None, true)
+                },
+            ],
+        ),
         &without_matte_source,
     );
     assert_eq!(picture, Some([255, 0, 0, 255, 255, 0, 0, 255].to_vec()));
@@ -935,6 +953,7 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
             masks: &[],
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -971,5 +990,111 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
             .zip(pixels.as_chunks::<4>().0)
             .position(|(drawn, source)| drawn != source);
         assert_eq!(wrong, None, "{width} wide: the first differing pixel");
+    }
+}
+
+#[test]
+fn the_picture_is_the_same_with_and_without_the_facts() {
+    let _lock = gpu_test_lock();
+    let covering = caption_project_with(
+        r#"{ "id": "v", "kind": "video", "locator": "v.mp4" },"#,
+        CaptionExtraTracks {
+            over_captions: r#"
+            { "id": "cover", "name": "Cover", "kind": "video", "clips": [
+              { "id": "c3", "source_id": "v", "timeline_range": { "start": 0, "end": 360000 },
+                "source_range": { "start": 0, "end": 360000 } } ] },"#,
+            ..CaptionExtraTracks::default()
+        },
+    );
+    let mut told = covering.clone();
+    told.set_opaque_sources(
+        [(
+            SourceId::new("v").expect("id"),
+            alpha2_eval::OpaqueSource {
+                size: (1920, 1080),
+                pixel_aspect: (1, 1),
+            },
+        )]
+        .into(),
+    );
+    assert_eq!(told.generation(), covering.generation());
+
+    let size = RenderSize::new(160, 90).expect("size");
+    let pixels = (0..160 * 90)
+        .flat_map(|index: u32| {
+            let [low, high, ..] = (index * 37).to_le_bytes();
+            [low, high, low ^ 0x5a, 255]
+        })
+        .collect::<Vec<_>>();
+    let mut renderer = Renderer::new(gpu());
+    renderer.register_builtins().expect("built-ins compile");
+    let texture = rgba_image_texture(&renderer, size, &pixels);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let picture = CpuSource::image(std::sync::Arc::new(
+        CpuImage::from_premultiplied_rgba8(size, &pixels).expect("picture"),
+    ));
+    let texts = || {
+        let mut texts = crate::TextTextures::new();
+        texts
+            .add_font(
+                "Alpha2 Fixture",
+                std::fs::read("../../tests/fonts/Alpha2Fixture.ttf").expect("fixture font"),
+                0,
+            )
+            .expect("font");
+        texts
+    };
+    let draw = |project: &crate::EngineProject| {
+        let frame = project.evaluate(MediaTime(6_000)).expect("frame");
+        let mut gpu_texts = texts();
+        gpu_texts.prepare(&renderer, &frame, size).expect("texts");
+        let hardware = renderer
+            .render_frame(
+                size,
+                &frame,
+                &WithTexts {
+                    texts: &gpu_texts,
+                    picture: SourceView::from_wgpu(&view),
+                },
+            )
+            .expect("renders");
+        let software = CpuRenderer::new(2);
+        let mut cpu_texts = texts();
+        cpu_texts.prepare(&software, &frame, size).expect("texts");
+        let drawn = software
+            .render_frame(
+                size,
+                &frame,
+                &WithTexts {
+                    texts: &cpu_texts,
+                    picture: SourceView::cpu(&picture),
+                },
+            )
+            .expect("renders");
+        (
+            read_rgba8(&renderer, &hardware.texture.expect("complete")),
+            drawn.texture.expect("complete").read_rgba8(),
+            frame.visual.iter().filter(|clip| clip.drawn).count(),
+        )
+    };
+    let (gpu_all, cpu_all, layers_all) = draw(&covering);
+    let (gpu_told, cpu_told, layers_told) = draw(&told);
+    assert_eq!((layers_all, layers_told), (3, 2));
+    assert!(gpu_all == gpu_told, "the GPU's picture changed");
+    assert!(cpu_all == cpu_told, "the CPU's picture changed");
+}
+
+struct WithTexts<'a> {
+    texts: &'a crate::TextTextures,
+    picture: SourceView<'a>,
+}
+
+impl FrameProvider for WithTexts<'_> {
+    fn texture_for(&self, _: &SourceId, _: MediaTime) -> Option<SourceView<'_>> {
+        Some(self.picture)
+    }
+
+    fn text(&self, key: u64) -> Option<crate::TextTexture<'_>> {
+        self.texts.get(key)
     }
 }

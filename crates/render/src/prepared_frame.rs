@@ -3,7 +3,7 @@
 use crate::composite::{LayerTier, PixelRect};
 use crate::graph::{RenderGraph, RenderNode, RenderNodeId};
 use crate::registry::RegisteredEffect;
-use crate::sum::{PreparedSum, SUM_UNIFORM_FLOATS, is_identity_placement, sum_bounds};
+use crate::sum::{PreparedSum, SUM_UNIFORM_FLOATS, is_identity_placement};
 use crate::uniform::{
     BATCH_UNIFORM_FLOATS, RUNTIME_UNIFORM_WORDS, aligned_uniform_end, float_uniform_bytes,
     param_uniform_bytes,
@@ -385,12 +385,9 @@ fn within_bounds(
 }
 
 fn layer_content(graph: &RenderGraph<'_>, layer: &crate::GraphLayer) -> Option<PixelRect> {
-    match &graph.nodes[layer.source.index] {
-        RenderNode::Sum { placements, .. } if is_identity_placement(layer.visual) => {
-            Some(sum_bounds(placements, graph.size).unwrap_or(PixelRect::EMPTY))
-        }
-        _ => None,
-    }
+    is_identity_placement(layer.visual)
+        .then(|| graph.drawn_region(layer.source))
+        .flatten()
 }
 
 fn layer_texture_size(graph: &RenderGraph<'_>, node: RenderNodeId) -> RenderSize {
@@ -399,7 +396,7 @@ fn layer_texture_size(graph: &RenderGraph<'_>, node: RenderNodeId) -> RenderSize
             width: view.texture().width(),
             height: view.texture().height(),
         }),
-        _ => graph.size,
+        _ => graph.extent(node),
     }
 }
 

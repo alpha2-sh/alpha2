@@ -9,16 +9,17 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use alpha2_geometry::kurbo::{Point, Vec2};
+use alpha2_geometry::kurbo::{Affine, Point, Vec2};
 use alpha2_geometry::{
-    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedTransform, VectorScene, build_scene,
+    CanvasSize, DashBudget, EvaluatedGeometry, EvaluatedItem, EvaluatedTransform, VectorOp,
+    VectorScene, build_scene, build_scene_in, place_ops,
 };
 use alpha2_media::{
     BitDepth, Chroma, ChromaLocation, ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange,
     DynamicRange, Orientation, PixelLayout, PlaneLayout, Rotation, TransferFunction, VideoCodec,
     YuvEncoding, YuvFormat,
 };
-use alpha2_model::{LineCap, LineJoin, Paint, Rgba};
+use alpha2_model::{FillRule, LineCap, LineJoin, Paint, Rgba};
 use alpha2_render::{
     BlendMode, ColorPolicy, CpuImage, CpuRenderStats, CpuRenderer, CpuSource, EffectId,
     EffectParams, EffectRuntime, GAUSSIAN_BLUR_ID, GraphLayer, LayerTransform, ParamValue,
@@ -28,7 +29,7 @@ use alpha2_render::{
 
 const FRAMES: u32 = 20;
 
-const CASES: [&str; 20] = [
+const CASES: [&str; 21] = [
     "grid",
     "clip",
     "portrait",
@@ -48,6 +49,7 @@ const CASES: [&str; 20] = [
     "grade",
     "vector",
     "vector-moving",
+    "vector-scroll",
     "pack422p10",
 ];
 
@@ -246,6 +248,44 @@ fn shapes(moved: f64) -> Arc<VectorScene> {
         })
         .collect::<Vec<_>>();
     Arc::new(build_scene(&items, CanvasSize::new(1_920, 1_080)))
+}
+
+fn credits() -> Vec<VectorOp> {
+    let rows = (0..240_u32)
+        .map(|index| EvaluatedItem::Group {
+            items: Arc::from(vec![
+                EvaluatedItem::Geometry(EvaluatedGeometry::Rectangle {
+                    center: Point::new(0.5, 0.05 + f64::from(index) * 0.1),
+                    size: Vec2::new(0.6, 0.08),
+                    corner_radius: 0.02,
+                    rotation_degrees: 0.0,
+                }),
+                EvaluatedItem::Fill {
+                    paint: Paint::Solid {
+                        color: Rgba::new(0.2, 0.6, 0.9, 0.9),
+                    },
+                    rule: FillRule::Nonzero,
+                    opacity: 1.0,
+                },
+            ]),
+            transform: EvaluatedTransform::default(),
+        })
+        .collect::<Vec<_>>();
+    build_scene_in(
+        &rows,
+        CanvasSize::new(1_920, 1_080),
+        Vec2::ZERO,
+        None,
+        &mut DashBudget::default(),
+    )
+}
+
+fn scrolled_credits(frame: u32) -> Arc<VectorScene> {
+    static OPS: std::sync::OnceLock<Vec<VectorOp>> = std::sync::OnceLock::new();
+    let ops = OPS.get_or_init(credits).clone();
+    let at = Affine::translate((0.0, -7.3 * f64::from(frame)));
+    let ops = place_ops(ops, at, CanvasSize::new(1_920, 1_080));
+    Arc::new(VectorScene::new(ops, 1_920, 1_080))
 }
 
 type GraphFn = fn(&mut RenderGraph<'_>, &[RenderNodeId], u32) -> RenderNodeId;
@@ -494,6 +534,10 @@ fn case(name: &str) -> Case {
         "vector-moving" => Case::yuv(hd, Vec::new()).with_graph(|graph, _, frame| {
             let shapes = graph.add_vector(shapes(f64::from(frame % 50) * 0.001));
             over_black(graph, vec![whole(shapes, 1.0, 0.0)])
+        }),
+        "vector-scroll" => Case::yuv(hd, Vec::new()).with_graph(|graph, _, frame| {
+            let column = graph.add_vector(scrolled_credits(frame));
+            over_black(graph, vec![whole(column, 1.0, 0.0)])
         }),
         "pack422p10" => {
             let mut case = Case::yuv(hd, vec![i420(1)]);

@@ -245,6 +245,14 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    */
   loadProject(projectJson: string): void;
   /**
+   * States which sources have only pictures without alpha, as a JSON object of `OpaquePicture` by
+   * source ID, replacing the last one: `{"a": {"width": 1920, "height": 1080}}`. Clips, transitions
+   * and captions under a clip that shows such a source over the whole canvas are then neither
+   * needed nor drawn; no picture changes. Kept over {@link loadProject} for sources that did not
+   * change, and may be called during an export. Throws `INVALID_INPUT` for anything else.
+   */
+  setOpaqueSources(sourcesJson: string): void;
+  /**
    * Supplies the frame of a source the loaded project declares at `mediaTimeTicks`, as
    * `frameNeeds` names it; every `upload*` method shares this contract. Determinism and the result
    * cache hold for frames that are the source's decoded media, not for pixels the application

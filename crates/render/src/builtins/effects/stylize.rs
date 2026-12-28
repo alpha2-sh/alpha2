@@ -124,6 +124,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                     .describe("Picks a different random pattern; rounded to a whole number."),
             ],
         )
+        .with_time_scale("speed")
         .describe(
             "Makes random horizontal rows of the picture jump sideways with their red and blue \
              channels split apart, changing pattern over time like a damaged digital signal.",
@@ -258,6 +259,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                     .describe("Picks a different drift path; rounded to a whole number."),
             ],
         )
+        .with_time_scale("speed")
         .describe(
             "Screens two soft blobs of colored light over the picture that drift slowly over \
              time, like light leaking into a film camera. Alpha is kept, so transparent pixels \
@@ -415,6 +417,7 @@ fn vhs_definition() -> EffectDef {
                 .describe("Picks a different random pattern; rounded to a whole number."),
         ],
     )
+    .with_time_scale("speed")
     .describe(
         "Makes the picture look like worn video tape: wobbling rows, a rolling tracking band \
          that tears rows, color bleeding to the right and flickering grain, all moving over \
@@ -496,7 +499,8 @@ pub(crate) fn glint_definition() -> EffectDef {
                 ),
                 float("knee", 0.1, 0.0, 1.0).describe(
                     "Width of brightness over which the streaks fade in around `threshold`, \
-                     starting half of it below; 0 is a hard threshold.",
+                     starting half of it below; 0 is a hard threshold. It counts up to twice \
+                     `threshold`, so black never streaks.",
                 ),
                 choice("arms", 1, &["two", "four", "six", "eight"]).describe(
                     "Number of streaks from each bright point, in opposite pairs spaced evenly \

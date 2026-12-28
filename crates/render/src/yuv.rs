@@ -1536,6 +1536,8 @@ fn displayed_extent(presentation: SourcePresentation) -> (u32, u32) {
     }
 }
 
+pub(crate) const ONE_SAMPLE_REDUCTION: f32 = 1.4;
+
 /// Mirrors `filter_grid` in yuv-to-linear.wesl and rgba-present.wesl.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn filter_samples(presentation: SourcePresentation, max_filter_samples: f32) -> u64 {
@@ -1543,7 +1545,7 @@ fn filter_samples(presentation: SourcePresentation, max_filter_samples: f32) -> 
     let [_, _, draw_width, draw_height] = draw_rect(presentation);
     let wanted = |extent: u32, drawn: f64| {
         let footprint = f64::from(extent) / drawn;
-        if footprint > 2.0 {
+        if footprint > f64::from(ONE_SAMPLE_REDUCTION) {
             (footprint - 0.0001).ceil().clamp(1.0, MAX_FILTER_TAPS)
         } else {
             1.0

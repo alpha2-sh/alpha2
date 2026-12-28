@@ -416,6 +416,7 @@ export class Engine {
         height: context.height,
         contentOf: this.#contentOf,
         liveSourceIds: context.liveSourceIds,
+        opaqueOf: this.#opaqueOf,
         getLayer: context.getLayer,
         pixelsFor: this.sources.pixelsFor,
         retainVideoConsumers: this.sources.retainConsumers,
@@ -463,6 +464,11 @@ export class Engine {
   #contentOf = (id) => {
     const asset = this.library.get(id) ?? null;
     return this.sources.contentOf ? this.sources.contentOf(asset) : asset;
+  };
+
+  #opaqueOf = (id) => {
+    const asset = this.library.get(id);
+    return asset ? this.sources.opaqueOf?.(asset) : null;
   };
 
   /** Invalidates outstanding playback renders, for example on seek or pause. */
@@ -539,6 +545,7 @@ export class Engine {
         height: context.height,
         contentOf: this.#contentOf,
         liveSourceIds: context.liveSourceIds,
+        opaqueOf: this.#opaqueOf,
         getLayer: context.getLayer,
         pixelsFor: this.sources.pixelsFor,
         retainVideoConsumers: this.sources.retainConsumers,

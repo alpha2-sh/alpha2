@@ -128,9 +128,15 @@ fn need_json(need: &Need, canvas: (u32, u32)) -> Value {
             frames,
             rate,
             channels,
-        } => json!({ "need": "source_audio", "source": source.as_str(), "stream": stream,
-                     "startSample": start_sample, "frames": frames, "rate": rate,
-                     "channels": channels }),
+        } => {
+            let mut need = json!({ "need": "source_audio", "source": source.as_str(),
+                                   "startSample": start_sample, "frames": frames, "rate": rate,
+                                   "channels": channels });
+            if let Some(stream) = stream {
+                need["stream"] = json!(stream);
+            }
+            need
+        }
         Need::TimelineAudio {
             start_sample,
             frames,

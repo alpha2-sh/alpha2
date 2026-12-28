@@ -222,7 +222,7 @@ test(
       ["text over 64 KiB", { text: "a".repeat(64 * 1024 + 1), maxWidth: 0 }],
       ["text over 64 KiB as UTF-8", { text: "\u00e9".repeat(32 * 1024 + 1) }],
       ["line height over 10", { lineHeight: 10.5 }],
-      ["font size over 2048", { fontSize: 2049 }],
+      ["font size over 16384", { fontSize: 16_385 }],
       ["wrap width over 16384", { maxWidth: 16_385 }],
       ["no font family", { fontFamilies: [] }],
       ["a zero content version", { contentVersion: 0n }],

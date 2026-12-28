@@ -572,7 +572,7 @@ fn widened(mix: Option<StrokeWidthMix>, reach: f32, weight: f32) -> StrokeWidthM
     });
     StrokeWidthMix {
         keep: mix.keep * (1.0 - weight),
-        add: mix.add * (1.0 - weight) + reach.min(crate::MAX_STROKE_PIXELS) * weight,
+        add: mix.add * (1.0 - weight) + reach * weight,
     }
 }
 

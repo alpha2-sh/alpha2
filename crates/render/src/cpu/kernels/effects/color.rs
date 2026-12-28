@@ -366,11 +366,11 @@ impl CpuKernel for Levels {
         grade_row(context, y, x0, out, |rgb| {
             let mut leveled = [0.0_f32; 3];
             for channel in 0..3 {
-                let x = saturate((rgb[channel] - input_black) / range).max(1.0e-10);
-                let curved = if unit_gamma {
+                let x = saturate((rgb[channel] - input_black) / range);
+                let curved = if unit_gamma || x <= 0.0 {
                     x
                 } else {
-                    table_pow(tables, x, exponent)
+                    table_pow(tables, x.max(1.0e-10), exponent)
                 };
                 leveled[channel] = mix(
                     rgb[channel],

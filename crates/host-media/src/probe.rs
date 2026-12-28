@@ -228,6 +228,56 @@ pub fn probe_file(path: &Path, hash: bool, cancel: &CancelToken) -> Result<Media
     Ok(probe)
 }
 
+/// The displayed shape of a file whose pictures have no alpha.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OpaquePicture {
+    /// Picture size, after its orientation.
+    pub size: (u32, u32),
+    /// Width to height of one pixel, after the picture's orientation.
+    pub pixel_aspect: (u32, u32),
+}
+
+/// What the headers of the file at `path` say of its pictures: their shape when they are certainly
+/// opaque, else `None`, as for a file that cannot be read. Reads no packet.
+#[must_use]
+pub fn opaque_picture(path: &Path, cancel: &CancelToken) -> Option<OpaquePicture> {
+    let mut file = File::open(path).ok()?;
+    let mut head = Vec::new();
+    (&mut file).take(SNIFF_BYTES).read_to_end(&mut head).ok()?;
+    if let Some(format) = still_format(&head) {
+        if format != crate::stills::StillFormat::Jpeg {
+            return None;
+        }
+        let info = probe_still_file(&mut file).ok()?;
+        return Some(OpaquePicture {
+            size: info.orientation.displayed_size(info.width, info.height),
+            pixel_aspect: (1, 1),
+        });
+    }
+    drop(file);
+    let reader = crate::ends::open_cancellable(&path.into(), cancel).ok()?;
+    let video = reader.tracks()[reader.default_video()?].video.as_ref()?;
+    let without_alpha = matches!(
+        video.codec,
+        VideoCodec::H264
+            | VideoCodec::Hevc
+            | VideoCodec::Vp8
+            | VideoCodec::Vp9
+            | VideoCodec::Av1
+            | VideoCodec::Mpeg4Part2
+    );
+    if video.alpha || !without_alpha {
+        return None;
+    }
+    let sequence = sequence_of(video);
+    let (width, height) = visible_size(video, sequence.as_ref());
+    let aspect = sample_aspect_ratio(video, sequence.as_ref()).unwrap_or_default();
+    Some(OpaquePicture {
+        size: video.orientation.displayed_size(width, height),
+        pixel_aspect: video.orientation.displayed_size(aspect.num, aspect.den),
+    })
+}
+
 /// The SHA-256 of every byte of the file at `path`, as 64 lowercase hexadecimal digits.
 ///
 /// # Errors
@@ -312,9 +362,7 @@ fn probe_container(
 ) -> Result<MediaProbe, ProbeError> {
     let tracks = reader.tracks().to_vec();
     let video_index = reader.default_video();
-    let audio_index = reader
-        .default_audio()
-        .filter(|&index| tracks[index].audio.as_ref().is_some_and(decodable));
+    let audio_index = reader.default_audio();
     let mut video_shape = None;
     let mut color = None;
     if let Some(track) = video_index.map(|index| &tracks[index]) {
@@ -412,10 +460,6 @@ fn measured_rate(
         }
     }
     Ok(evidence.rate())
-}
-
-const fn decodable(audio: &alpha2_container::AudioTrack) -> bool {
-    !matches!(audio.codec, AudioCodec::Other(_))
 }
 
 fn sequence_of(video: &VideoTrack) -> Option<SequenceFacts> {
@@ -522,6 +566,7 @@ fn track_codec(track: &TrackInfo) -> String {
     };
     match audio.codec {
         AudioCodec::Aac => "aac".into(),
+        AudioCodec::Mp2 => "mp2".into(),
         AudioCodec::Mp3 => "mp3".into(),
         AudioCodec::Opus => "opus".into(),
         AudioCodec::Vorbis => "vorbis".into(),

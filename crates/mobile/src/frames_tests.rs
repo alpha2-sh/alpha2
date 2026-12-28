@@ -507,7 +507,7 @@ fn a_source_is_one_clip_filling_a_canvas_of_its_displayed_shape() {
         project_problems(&clip.to_json().expect("json")),
         Vec::<String>::new()
     );
-    let duration = wide.duration_ticks.expect("duration");
+    let duration = wide.end_ticks.expect("end");
     assert_eq!(clip_time(MediaKind::Video, wide, 4_000), 4_000);
     assert_eq!(
         clip_time(MediaKind::Video, wide, duration + 9),
@@ -650,6 +650,23 @@ fn two_stills_at_two_times_to_two_files_render() {
     assert!(directory.join("second.png").is_file());
 }
 
+#[test]
+fn a_time_before_the_last_picture_of_a_late_track_is_not_clamped() {
+    let late = shown(
+        &tests_file("corpus/late-video.mp4"),
+        &CancelToken::default(),
+    )
+    .expect("probe");
+    for (asked, read) in [
+        (239_999, 239_999),
+        (288_000, 288_000),
+        (299_999, 299_999),
+        (300_000, 299_999),
+    ] {
+        assert_eq!(clip_time(MediaKind::Video, late, asked), read);
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn peak_memory() -> u64 {
     std::fs::read_to_string("/proc/self/status")
@@ -661,6 +678,7 @@ fn peak_memory() -> u64 {
         * 1024
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn gif_of_40_one_pixel_frames_on_a_1080p_canvas() -> Vec<u8> {
     let mut bytes = b"GIF89a\x80\x07\x38\x04\x80\0\0\x10\x20\x30\xff\xff\xff".to_vec();
     for frame in 0..40_u8 {

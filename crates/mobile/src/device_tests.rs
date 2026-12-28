@@ -3358,6 +3358,24 @@ fn source_pictures(
 }
 
 #[test]
+fn a_source_whose_picture_starts_late_is_drawn_to_its_last_picture() {
+    let times = [
+        180_000, 232_000, 236_000, 240_000, 264_000, 288_000, 296_000,
+    ];
+    let clip = tests_dir().join("corpus/late-video.mp4");
+    let Some(pictures) = source_pictures(&clip, 192, &times) else {
+        return;
+    };
+    let repeated = pictures
+        .windows(2)
+        .filter(|pair| pair[0].pixels == pair[1].pixels)
+        .map(|pair| times[pair[1].index as usize])
+        .collect::<Vec<_>>();
+    assert_eq!(pictures.len(), times.len());
+    assert_eq!(repeated, Vec::<i64>::new());
+}
+
+#[test]
 fn a_source_frame_is_close_to_the_picture_an_extractor_is_given() {
     use crate::extract_cases::{case, request, settled, table};
     let table = table();

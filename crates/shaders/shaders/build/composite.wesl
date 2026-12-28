@@ -240,13 +240,17 @@ fn composite(backdrop_encoded: vec4f, source_encoded: vec4f, mode: f32) -> vec4f
     return vec4f(output_color * output_alpha, output_alpha);
 }
 
+// WGSL 15.7.4: a division may be off by 2.5 ulp.
+const EDGE_ROUNDING: f32 = 0.001;
+
 // Integrates the rectangular source boundary over a pixel footprint, keeping fractional
 // coverage. The separable footprint is approximate at rotated corners.
 fn rectangle_coverage(uv: vec2f, footprint: vec2f) -> f32 {
     let width = max(footprint, vec2f(0.0000001));
     let half_width = width * 0.5;
     let cut = max(uv + half_width - 1.0, vec2f(0.0)) + max(half_width - uv, vec2f(0.0));
-    let coverage = clamp(1.0 - cut / width, vec2f(0.0), vec2f(1.0));
+    let share = cut / width;
+    let coverage = select(clamp(1.0 - share, vec2f(0.0), vec2f(1.0)), vec2f(1.0), share < vec2f(EDGE_ROUNDING));
     return coverage.x * coverage.y;
 }
 

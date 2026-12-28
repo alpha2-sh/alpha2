@@ -8,6 +8,7 @@ pub(crate) const BITMAP_PIXEL: u64 = 4;
 pub(crate) const RESAMPLED_PIXEL: u64 = 4;
 pub(crate) const REVEALED_PIXEL: u64 = 4;
 pub(crate) const SEGMENT: u64 = 4;
+const BAND_PIXEL: u64 = 5;
 pub(crate) const EDGE_PIXEL: f32 = 2.0;
 
 #[derive(Default)]
@@ -20,5 +21,17 @@ impl Work {
             return Err(TextRasterError::TooLarge);
         }
         Ok(())
+    }
+
+    pub(crate) fn charge_bands(
+        &mut self,
+        pixels: u64,
+        strokes: usize,
+    ) -> Result<(), TextRasterError> {
+        self.charge(
+            pixels
+                .saturating_mul(BAND_PIXEL)
+                .saturating_mul(strokes as u64),
+        )
     }
 }

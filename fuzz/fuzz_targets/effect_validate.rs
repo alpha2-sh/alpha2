@@ -102,6 +102,7 @@ fuzz_target!(|data: &[u8]| {
         params,
         resources: Vec::new(),
         wgsl_body: body.into(),
+        time_scale: None,
         tier_min: alpha2_gpu::CapabilityTier::TierB,
         license: None,
         description: None,

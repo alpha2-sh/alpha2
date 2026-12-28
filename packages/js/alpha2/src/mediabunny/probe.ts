@@ -39,6 +39,8 @@ import {
   bufferBytes,
   byteLength,
   byteReader,
+  defaultAudioTrack,
+  defaultVideoTrack,
   type MediabunnyInput,
 } from "./shared.js";
 
@@ -211,7 +213,7 @@ export async function probePlanarDecode(
   const source: Source = mediaSource(resource);
   const input = new Input({ source, formats: ALL_FORMATS });
   try {
-    const track = await input.getPrimaryVideoTrack();
+    const track = await defaultVideoTrack(input);
     if (track === null) {
       const facts: TrackDecodeFacts = { kind: "video", codec: null };
       throw new DecodeUnavailableError(`${name} has no video track`, facts);
@@ -444,14 +446,14 @@ export async function probeAudioStreams(
   });
   try {
     const tracks = await input.getAudioTracks();
-    const primary = await input.getPrimaryAudioTrack();
+    const read = await defaultAudioTrack(input);
     return await Promise.all(
       tracks.map(async (track) => {
         const language = await track.getLanguageCode();
         const title = await track.getName();
         return {
           channels: track.numberOfChannels,
-          default: track === primary,
+          default: track === read,
           ...(track.codec === null ? {} : { codec: track.codec }),
           ...(language === "und" ? {} : { language }),
           ...(title ? { title } : {}),
@@ -464,7 +466,7 @@ export async function probeAudioStreams(
 }
 
 /**
- * {@link probeAudioDecode} on the primary audio track, using the loaded `alpha2/wasm` exports in
+ * {@link probeAudioDecode} on the default audio track, using the loaded `alpha2/wasm` exports in
  * `binding`; rejects with `Error` when there is none.
  */
 export async function probeAudioSource(
@@ -477,7 +479,7 @@ export async function probeAudioSource(
     formats: ALL_FORMATS,
   });
   try {
-    const track = await input.getPrimaryAudioTrack();
+    const track = await defaultAudioTrack(input);
     if (track === null) throw new Error("mediabunny input has no audio track");
     const config = await track.getDecoderConfig();
     const description = bufferBytes(config?.description);
