@@ -43,6 +43,8 @@ The macOS archive is ad-hoc signed and not notarized. Applications shipping the 
 
 Sign the enclosing app bundle afterward, keeping `bin/` and `lib/` together (for example under `Contents/Resources` or `Contents/Helpers`; binaries resolve libraries via `@executable_path/../lib`).
 
+[Reader processes](host-protocol.md#readers) are `bin/alpha2-host` started again, so they need no signature or entitlement of their own.
+
 Two entitlement sets are provided in `release/macos/` (neither needs JIT or unsigned-executable-memory entitlements):
 
 - `library-validation.entitlements` (empty, same as passing none): keeps library validation enabled. Replaced FFmpeg libraries must be signed with the app's team identity, and Cisco's OpenH264 (signed by Cisco) cannot load; use Apple's hardware H.264 encoder instead. Fetched native plugins cannot load either, since the plugin cache signs them ad hoc; a load answers `PLUGIN_LOAD_FAILED` with the loader's error and names the other entitlement set. Native plugins signed with the app's team identity still load.
@@ -72,7 +74,7 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
   alpha2-host export --project project.json --asset image-1=image.png --out tutorial.mp4
   ```
 
-- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Takes `--project`, `--asset`, `--proxy`, `--frames`, `--video-decode`, `--purpose` and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)) plus the media policy flags. Each command refuses the other's flags with `INVALID_INPUT` (`export` does not take `--purpose`; `conform` takes none of the output, encode or render flags).
+- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Takes `--project`, `--asset`, `--proxy`, `--frames`, `--video-decode`, `--purpose` and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)) plus the media policy flags and the [reader flags](security.md#readers). Each command refuses the other's flags with `INVALID_INPUT` (`export` does not take `--purpose`; `conform` takes none of the output, encode or render flags).
 - `alpha2-host probe-gpu-encode [<width> [<height>]]`: diagnostic checking whether the GPU-resident encode path opens and encodes a test frame (default `1920x1080`; tests every adapter on Windows).
 - `alpha2-host serve`: runs the length-prefixed stdio [host protocol](host-protocol.md). On Linux with glibc, caps the allocator at 2 arenas unless `MALLOC_ARENA_MAX` is set. The CPU renderer reuses frame buffers within a request and frees them when the request ends.
 
@@ -124,7 +126,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 
 ### `serve` flags
 
-`alpha2-host serve` accepts soft-limit flags (documented in [Host protocol: Host state](host-protocol.md#host-state)), containment flags (documented in [Security: Network and plugin policy flags](security.md#network-and-plugin-policy-flags)), and the plugin execution flags below:
+`alpha2-host serve` accepts soft-limit flags (documented in [Host protocol: Host state](host-protocol.md#host-state)), containment flags (documented in [Security: Network and plugin policy flags](security.md#network-and-plugin-policy-flags)), the limits of its reader processes (`--reader-isolation`, `--reader-memory-limit`, `--reader-call-timeout`; documented in [Security: Readers](security.md#readers)), and the plugin execution flags below:
 
 | Flag | Values | Default | Behavior |
 | --- | --- | --- | --- |

@@ -45,7 +45,7 @@ The host answers each request with one response carrying its `requestId` and `ho
 - **Progress frames**: during `export`, the host emits `{"protocolVersion":2,"type":"progress","requestId":"...","phase":"frames","completed":12,"total":30}`. `phase` is `frames` while encoding video, `finalizing` during drain/mux/publish, or `samples` (samples per channel) when `includeVideo: false`. A video export with `stems` reports `samples` while the stems are mixed, then `frames` from 0. An export with a `loudness` target reports `loudness` (samples per channel) while it measures the mix, before the phases that write. A frame with `"restarted": true` and `completed: 0` indicates fallback from GPU-resident encode to readback (`gpuOutputPathFallback` in the result). An export finishes only when its response arrives.
 - **Fatal startup errors**: if the host cannot initialize its GPU device (or hardware decode device under `hardware-required`) on the first request needing it, or receives an invalid setting (`ALPHA2_VIDEO_DECODE` after `ready`, `ALPHA2_RENDERER`, or an unmatched `ALPHA2_GPU_ADAPTER` at first GPU request), it emits `{"protocolVersion":2,"type":"fatal","error":{...}}` and exits without answering pending requests. Making the device is bounded by the single-step stall limit: a device not made within it is `fatal` `GPU_INIT_FAILED`. `conform`, `compose`, `edit`, `diagnose`, and audio-only `export` (`includeVideo: false`) do not need a GPU, and neither does refusing a request the host cannot read (`INVALID_REQUEST`).
 - **Device loss and stuck threads**: on `device-lost` or `threads-abandoned`, the host enters `draining`, answers queued unstarted requests with `HOST_RETIRING`, stops running requests (`details.hostRetiring`, see [Stopped requests](#stopped-requests)), and exits once every request is answered, at the latest after the stall limit + 5 seconds.
-- **Single-step stalls**: if a request thread stays in one step for 3x the stall limit, `3 * (10 s + ALPHA2_GPU_TIMEOUT_MS)` (120 seconds by default), the host answers with the step's code (`DECODE_STALLED` for media/conform/audio/loudness reads, `GPU_TIMEOUT` for render/readback, `ENCODE_STALLED` for encoder probe/open/encode/publish, `PLUGIN_LIMIT` for in-process native plugins, `INTERNAL` otherwise), includes a `failure` report for exports, and retires as `threads-abandoned`. Client waits (`extract`, or a client that does not read) and bounded plugin calls (wasm or worker-isolated native) do not count.
+- **Single-step stalls**: if a request thread stays in one step for 3x the stall limit, `3 * (10 s + ALPHA2_GPU_TIMEOUT_MS)` (120 seconds by default), the host answers with the step's code (`DECODE_STALLED` for media/conform/audio/loudness reads, `GPU_TIMEOUT` for render/readback, `ENCODE_STALLED` for encoder probe/open/encode/publish, `PLUGIN_LIMIT` for in-process native plugins, `INTERNAL` otherwise), includes a `failure` report for exports, and retires as `threads-abandoned`. Client waits (`extract`, or a client that does not read), bounded plugin calls (wasm or worker-isolated native) and calls into a [reader](#readers), which has its own limit, do not count.
 - **Standard input close/error**: stdin EOF finishes all read requests and exits cleanly. A stdin read error emits `fatal` (`IO_ERROR`) once running requests finish; requests written after the error receive no response. Clients that may cancel keep stdin open until the response arrives.
 
 | Exit code | Meaning |
@@ -78,6 +78,7 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 
 - Soft limits are checked between requests; during an export, the memory watchdog still enforces memory exhaustion.
 - Plugin worker memory is outside host limits and export budgets and returns to the OS when the worker exits. Shared video-frame memory (one frame per video plugin run, e.g. 8 MiB at 1920x1080 RGBA) counts toward host RSS (and Linux `RssShmem`) until the run ends.
+- Reader memory is outside host limits and export budgets too, bounded by `--reader-memory-limit` for each [reader](#readers).
 - The response that triggers draining carries `"hostState": "draining"` after the `state` frame (concurrent responses may carry `"hostState": "draining"` before the `state` frame arrives). Requests read while `draining`, or queued when draining starts, are answered `HOST_RETIRING` without running.
 - A host that lost a capability since its last `state` frame (a hardware encoder whose test did not end in time, or a render cache directory with a stuck filesystem) sends `{"state":"ready","reason":"degraded"}` before its next answer, with every loss so far in `details.degradations`. It stays `ready` and never drains for a loss: only a client knows whether a new host already lost the same ([Keeping hosts](#keeping-hosts)).
 - A draining host waits indefinitely for running requests, then exits once idle and either stdin closes or 5 seconds elapse. For `device-lost` and `threads-abandoned`, it answers queued requests, stops running ones (`details.hostRetiring`), and exits once every request is answered, at the latest after the stall limit + 5 seconds.
@@ -313,10 +314,25 @@ The `performance` object splits `renderMs` and reports pipeline timings and reso
 - On the GPU-resident path, `inFlightBytes` covers the renderer's plane ring and the least encoder surfaces (about 500 MB for 8-bit 4:2:0 at 7680x4320). Defaults raise to that minimum when the readback path has no hardware encoder for the export, `inputPolicy` is `gpu-required`, or the pinned encoder takes GPU frames only, and never above `capabilities.gpu.memory.budgetBytes`. Otherwise a smaller budget falls back to the readback path, or fails with `GPU_OUTPUT_UNAVAILABLE` when nothing else may serve the export.
 - A decoded frame set larger than unscaled `decodeQueueBytes` waits for the queue to drain and runs alone (`decodeQueueOversizedSets`).
 - `decoderSessionBytes` caps concurrent video decoder sessions (scaling decoder threads down to 1 or rotating sessions; never fails an export itself; see [`native.md`](native.md#decoder-sessions)).
-- `providerSourceBytes` covers open extension sources. The animated images and image sequences an export shows at the same time each keep an equal share of it in decoded frames, at most 256 MiB; a share too small for a frame decodes more often, with the same output.
+- `providerSourceBytes` covers open extension sources. The animated images and image sequences an export shows at the same time each keep an equal share of it in decoded frames, at most 256 MiB; a share too small for a frame decodes more often, with the same output. For a source a [reader](#readers) holds, what the reader says it holds counts.
 - On memory-constrained hosts/containers, default budgets shrink proportionally to half of usable memory, and default `inFlightBytes` is capped at a quarter of `capabilities.gpu.memory.budgetBytes`.
 - **Pre-render admission**: before opening outputs, if the minimum working set (1 frame in flight, 1 software decoder session per concurrent video at 1-6 threads, 1 decoded frame set at largest source size, and system-memory renderer images) exceeds available memory (lower of OS available memory and remaining cgroup/job limit excluding file cache), the export fails with `RESOURCE_LIMIT` (`failure.stage: "machine-memory"`).
 - **Linux cgroup watchdog**: every 50 ms during rendering (every 5 ms once past 85% of the limit), if cgroup working set (charge minus `inactive_file` and `active_file`) reaches 95% of the lowest cgroup limit (v1 or v2), the host stops the newest running export first, between two steps of the frame it draws, with `RESOURCE_LIMIT` (`failure.stage: "memory-limit-reached"`). Uncaught kernel OOM kills report `HOST_OOM_KILLED` (`OUT_OF_MEMORY`) in clients.
+
+### Readers
+
+The host reads SVG, PDF, Lottie and LaTeX sources in reader processes (`alpha2-host source-reader`), and has a reader read each font file of a request once before it draws with it. `--reader-isolation`, `--reader-memory-limit` and `--reader-call-timeout` on `serve`, `export` and `conform` set the policy ([Security: Readers](security.md#readers)); Node and Python clients pass them through their `readers` option (`isolation`, `memoryLimitBytes`/`memory_limit_bytes`, `callTimeoutMs`/`call_timeout`), and `capabilities.readers` shows what is in force. No request can change it.
+
+A request whose file ends its reader fails, the message names the source or the font file, and the host stays `ready`:
+
+| `details.reader` | Code | Meaning |
+| --- | --- | --- |
+| `{ "ended": "crashed", "signal" }` or `{ "ended": "crashed", "exit" }` | `INVALID_INPUT` | The file ended the process that read it, by a signal or with an exit code (neither where the system names none), and does so again. |
+| `{ "ended": "memory-limit", "limitBytes" }` | `RESOURCE_LIMIT` | It needed more memory than one reader may use. |
+| `{ "ended": "time-limit", "limitMs" }` | `RESOURCE_LIMIT` | One call took longer than it may. |
+| `{ "ended": "not-started" }` | `INTERNAL` | The reader did not start. Says nothing about the file. |
+
+`conform` reports the first three as `unsupported` with the reason and goes on with the next source.
 
 ## `still`
 
@@ -519,7 +535,7 @@ Send a `cancel` request naming the target `requestId` in `target`:
 
 Answered immediately upon receipt (without waiting for running requests) with `{"protocolVersion":2,"requestId":"1:cancel","ok":true,"result":{"target":"1","state":"running"},"hostState":"ready"}`:
 
-- `running`: stops the active export, still, extraction, processor run, or `conform`, also while it reads or hashes its media or decodes an animated image, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. `capabilities` finishes normally.
+- `running`: stops the active export, still, extraction, processor run, or `conform`, also while it reads or hashes its media, decodes an animated image or waits for a reader, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. `capabilities` finishes normally.
 - `pending`: records the cancel (retaining the latest 1,024 entries); if a matching request arrives or starts later, it is answered `CANCELLED` without running.
 
 Additional control and signal rules:
@@ -535,7 +551,7 @@ Additional control and signal rules:
 | --- | --- |
 | `UNSUPPORTED_PROTOCOL` | `protocolVersion` is missing or not `2`. |
 | `INVALID_REQUEST` | Malformed frame, invalid UTF-8/JSON, frame too large, mismatched attachments, missing/unknown `operation`, missing/mistyped field, empty `requestId`, `cancel` without `target`, or output matching a request input. |
-| `INVALID_INPUT` | Rejected value: invalid project, range, rate, setting, or incompatible options. |
+| `INVALID_INPUT` | Rejected value: invalid project, range, rate, setting, or incompatible options. With `details.reader`, a file crashed its [reader](#readers). |
 | `CONFORM_FAILED` | Export media not ready; `details` holds the conform report. |
 | `MISSING_INPUT` | Required asset, effect resource, font, or frame file was not supplied. |
 | `INCOMPLETE_COMPOSITION` | Composition graph has an unconnected input or output in the rendered range (refused before frame 0). |
@@ -555,7 +571,7 @@ Additional control and signal rules:
 | `OUTPUT_IN_USE` | Another running export is writing the same `output`. |
 | `OUTPUT_PUBLISH_FAILED` | Render completed but move into place failed; `details.keptPath` is the kept file's absolute path. |
 | `CANCELLED` | Request canceled via `cancel` or a termination signal. |
-| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory), or the system let the host start no thread for the request. The host keeps serving, so the request may be sent again. |
+| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory), or the system let the host start no thread for the request. The host keeps serving, so the request may be sent again. With `details.reader`, a file passed a limit of its [reader](#readers), and will again. |
 | `INVALID_EMIT` | Extractor or processor emitted a value or media record refused by the session (`details`: `{ "index", "reason" }`). |
 | `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted no blocks for a requested `audio` output or no frames for a `video_matte` output, or failed client-side emit checks. |
 | `EXTRACTOR_TIMEOUT` | Client did not acknowledge a step within `--extract-step-timeout`. |
