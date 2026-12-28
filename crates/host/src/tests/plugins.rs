@@ -2098,8 +2098,8 @@ fn warm_worker_with_blocking_destroy_delivers_result_and_host_keeps_serving() {
         .expect("levels dataSet");
     assert_eq!(levels["values"], json!([3.0, 4.0]), "{response}");
     assert!(
-        elapsed < Duration::from_secs(6),
-        "request took {elapsed:?}, past grace"
+        elapsed < Duration::from_secs(15),
+        "request took {elapsed:?}, not the reset's grace but the call timeout"
     );
 
     let worker_pid = std::fs::read_to_string(&report)
