@@ -138,7 +138,7 @@ test(
   },
 );
 
-function remoteFileFailingOnce(t, blob) {
+function remoteFileRefusedOnce(t, blob) {
   let failed = false;
   t.mock.method(globalThis, "fetch", async (_url, { headers }) => {
     const [first, last] = headers.range.match(/\d+/g).map(Number);
@@ -187,7 +187,7 @@ test(
     assert.ok(whole > 0);
     for (const file of [
       localFileFailingOnce(mp3),
-      remoteFileFailingOnce(t, mp3),
+      remoteFileRefusedOnce(t, mp3),
     ]) {
       await assert.rejects(measured(file), /The file changed|status 404/);
       assert.equal(await measured(file), whole);

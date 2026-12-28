@@ -419,6 +419,11 @@ fn attempt(
         },
     )?;
 
+    let window = exporter
+        .audio_window(settings.sample_rate)
+        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
+    export_audio::check_stem_lengths(&stems, settings.sample_rate, window.frames)?;
+
     hold(job)?;
     let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames, None)?;
     export_options::check_intermediate(pixels, drawing.intermediate_format())?;
@@ -521,9 +526,6 @@ fn attempt(
     )
     .map_err(encode)?;
 
-    let window = exporter
-        .audio_window(settings.sample_rate)
-        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
     let count = SoundCount::new(
         audio_sources
             .as_ref()
@@ -567,7 +569,7 @@ fn attempt(
 
     let preference = crate::session::decode_preference(job.config.video_decode);
     let providers = Arc::new(ProviderMedia::new(
-        &project,
+        &snapshot,
         provider_files(job),
         (size.width, size.height),
         PROVIDER_SOURCE_BYTES,
@@ -1902,34 +1904,36 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn an_export_whose_device_is_lost_says_so() {
-        for submissions in [1, 5] {
-            let devices = crate::lossy::LossyDevices::default();
-            devices.lose_next_after(submissions);
-            let export = || {
-                export_generated(
-                    &format!("lost-{submissions}"),
-                    "alpha2.generator.grid",
-                    None,
-                    crate::RendererMode::Gpu,
-                )
-            };
-            let Some((outcome, written)) = on_a_gpu(devices.during(export)) else {
-                return;
-            };
-            if devices.count() == 0 {
-                alpha2_test_support::skip!(
-                    alpha2_test_support::Capability::Vulkan,
-                    "no Vulkan 1.2 device"
-                );
-                return;
-            }
-            assert!(
-                matches!(&outcome, Err(Alpha2Error::Failed { code, .. })
+        crate::own_process::in_own_process(|| {
+            for submissions in [1, 5] {
+                let devices = crate::lossy::LossyDevices::default();
+                devices.lose_next_after(submissions);
+                let export = || {
+                    export_generated(
+                        &format!("lost-{submissions}"),
+                        "alpha2.generator.grid",
+                        None,
+                        crate::RendererMode::Gpu,
+                    )
+                };
+                let Some((outcome, written)) = on_a_gpu(devices.during(export)) else {
+                    return;
+                };
+                if devices.count() == 0 {
+                    alpha2_test_support::skip!(
+                        alpha2_test_support::Capability::Vulkan,
+                        "no Vulkan 1.2 device"
+                    );
+                    return;
+                }
+                assert!(
+                    matches!(&outcome, Err(Alpha2Error::Failed { code, .. })
                     if code == "GPU_DEVICE_LOST"),
-                "lost after {submissions} submissions: {outcome:?}"
-            );
-            assert!(!written);
-        }
+                    "lost after {submissions} submissions: {outcome:?}"
+                );
+                assert!(!written);
+            }
+        });
     }
 
     #[test]

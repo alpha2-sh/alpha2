@@ -5,7 +5,8 @@ use alpha2_time::TICKS_PER_SECOND;
 
 use super::stretch_read::{CurveRun, stretched_requests, stretches};
 use super::{
-    AudioRenderer, Fill, SourceMap, filtered_sample, sample_at_or_after, ticks_at, wrap_fade,
+    AudioRenderer, Fill, SourceMap, SourcePlanes, filtered_sample, sample_at_or_after, ticks_at,
+    wrap_fade,
 };
 use crate::EngineProject;
 
@@ -386,7 +387,7 @@ impl AudioRenderer {
             self.samples_read += span.length;
         }
         let (low, high) = source_ticks(clip);
-        let planes = source.channels.as_slice();
+        let planes = SourcePlanes::of(source, from, to);
         let mut weights = std::mem::take(&mut self.weights);
         for (index, sample) in (span.sample..).take(span.length).enumerate() {
             let (value, speed) = curve.position(time_of(sample, rate));

@@ -103,8 +103,6 @@ pub struct PlaybackClock {
     /// Wall time and tick the wall clock counts from.
     origin_ms: f64,
     origin_tick: i64,
-    /// The tick playback started at; neither clock runs before it.
-    start_tick: i64,
     /// Whether the audio clock leads.
     following_audio: bool,
     last_audio: Option<i64>,
@@ -142,7 +140,6 @@ impl PlaybackClock {
             frame_rate,
             origin_ms: now_ms,
             origin_tick: tick,
-            start_tick: tick,
             following_audio: true,
             last_audio: None,
             last_audio_ms: now_ms,
@@ -163,7 +160,8 @@ impl PlaybackClock {
     }
 
     /// The time to show at wall time `now_ms`. `heard` is the audio output position in ticks
-    /// while it runs; `presented` says whether the last requested frame has been shown.
+    /// while it runs, before the start as long as the start is not heard yet; `presented` says
+    /// whether the last requested frame has been shown.
     pub fn step(&mut self, now_ms: f64, heard: Option<i64>, presented: bool) -> ClockStep {
         let audible = self.policy.audible(self.rate);
         match self.policy {
@@ -207,8 +205,6 @@ impl PlaybackClock {
     /// wall clock and moves only when the reports' averaged error leaves a dead band, so it cannot
     /// drift from the device either.
     fn follow_audio(&mut self, now_ms: f64, heard: Option<i64>) -> i64 {
-        // Audio a tick before the start (host sample rounding) still shows the start frame.
-        let heard = heard.map(|position| position.max(self.start_tick));
         match heard {
             Some(position) if Some(position) != self.last_audio => {
                 self.heard_report(now_ms, position);
@@ -274,13 +270,9 @@ impl PlaybackClock {
     }
 
     fn center_heard_bias(&mut self, now_ms: f64) {
-        let time = self.heard_estimate(now_ms);
-        // Within any timeline length.
-        #[allow(clippy::cast_possible_truncation)]
-        let start = self.frame_start_at(time.floor() as i64);
-        #[allow(clippy::cast_precision_loss)]
-        let (start, end) = (start as f64, self.frame_end_after(start) as f64);
-        self.heard_bias = f64::midpoint(start, end) - time;
+        let period = 1000.0 * TICKS_PER_MS * f64::from(self.frame_rate.denominator())
+            / f64::from(self.frame_rate.numerator());
+        self.heard_bias = period / 2.0 - self.heard_estimate(now_ms).rem_euclid(period);
     }
 
     fn wall_tick(&self, now_ms: f64) -> i64 {
@@ -298,14 +290,6 @@ impl PlaybackClock {
             .frame_at_or_before(alpha2_time::MediaTime(tick.max(0)))
             .and_then(|frame| self.frame_rate.frame_start(frame))
             .map_or(0, alpha2_time::MediaTime::ticks)
-    }
-
-    /// The end of the frame starting at `start`.
-    fn frame_end_after(&self, start: i64) -> i64 {
-        self.frame_rate
-            .frame_at_or_before(alpha2_time::MediaTime(start.max(0)))
-            .and_then(|frame| self.frame_rate.frame_start(frame + 1))
-            .map_or(start, alpha2_time::MediaTime::ticks)
     }
 
     fn frame_tick(&self) -> i64 {
@@ -367,8 +351,28 @@ mod tests {
             PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, ntsc, 1.0, 8_008, 0.0);
         stalled.step(1.0, Some(8_007), false);
         assert_eq!(stalled.step(300.0, Some(8_007), true).tick, 8_008);
-        // Picked mid-frame, the held time is 8,508; 12,000 ticks later is inside frame 5.
-        assert_eq!(stalled.step(400.0, Some(8_007), true).tick, 20_020);
+        // 12,000 ticks after the start is inside frame 4.
+        assert_eq!(stalled.step(400.0, Some(8_007), true).tick, 16_016);
+    }
+
+    #[test]
+    fn a_report_before_the_start_is_movement_not_a_stall() {
+        let start = 240_000;
+        let mut clock =
+            PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, rate(), 1.0, start, 0.0);
+        for now in (0..400).step_by(10) {
+            let heard = start - (400 - i64::from(now)) * 120;
+            let tick = clock.step(f64::from(now), Some(heard), true).tick;
+            assert_eq!(tick, start, "at {now} ms");
+        }
+        for now in (400..1_000).step_by(10) {
+            let heard = start + (i64::from(now) - 400) * 120;
+            let tick = clock.step(f64::from(now), Some(heard), true).tick;
+            assert!(
+                (tick - heard).abs() <= 4_800,
+                "{tick} for {heard} at {now} ms"
+            );
+        }
     }
 
     #[test]

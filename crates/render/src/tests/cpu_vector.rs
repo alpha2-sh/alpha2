@@ -3,15 +3,17 @@
 use std::sync::Arc;
 
 use alpha2_geometry::kurbo::{Point, Vec2};
+use alpha2_geometry::raster::coverage_key;
 use alpha2_geometry::{
-    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedTransform, VectorScene, build_scene,
+    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedTransform, VectorOp, VectorScene,
+    build_scene,
 };
 use alpha2_model::{FillRule, GradientStop, Paint, Rgba, Spread};
 
 use super::cpu_parity::{Parity, Tolerance};
 use crate::{
     BlendSpace, CpuRenderer, EffectId, EffectParams, EffectRuntime, GENERATOR_EFFECT_ID,
-    ParamValue, RenderGraph, RenderSize,
+    GraphError, ParamValue, RenderError, RenderGraph, RenderSize,
 };
 
 /// Not square, and not whole tiles across or down.
@@ -466,4 +468,56 @@ fn any_thread_count_draws_the_same() {
             );
         }
     }
+}
+
+#[test]
+fn a_stopped_frame_leaves_nothing_in_a_cache() {
+    let scene = scene(&[
+        rectangle([0.3, 0.4], [0.37, 0.5], 0.2, 0.0),
+        fill(solid(0.9, 0.3, 0.2, 1.0), 1.0),
+        ellipse([0.7, 0.55], [0.4, 0.6]),
+        fill(solid(0.1, 0.8, 0.4, 1.0), 0.8),
+    ]);
+    let stop = alpha2_media::CancelToken::default();
+    let mut graph = RenderGraph::new(size());
+    graph.set_stop(Some(stop.clone()));
+    let node = graph.add_vector(Arc::clone(&scene));
+    graph.set_output(node).expect("known output");
+    let renderer = CpuRenderer::new(1);
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let drawn = crate::cpu::draw_vector(
+        &renderer.workers,
+        &renderer.frame_pool,
+        &renderer.coverage,
+        &scene,
+        size(),
+        BlendSpace::LinearLight,
+        &|| looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1,
+    );
+    assert_eq!(drawn.err(), Some(RenderError::Stopped));
+    let held = |renderer: &CpuRenderer| {
+        let mut coverage = renderer.coverage.lock().expect("coverage");
+        scene
+            .ops
+            .iter()
+            .filter(|op| match op {
+                VectorOp::Fill {
+                    path, rule, bounds, ..
+                } => coverage.get(coverage_key(path, *rule, *bounds)).is_some(),
+                _ => false,
+            })
+            .count()
+    };
+    assert_eq!(held(&renderer), 0, "one outline of two was drawn");
+    stop.cancel();
+    assert_eq!(
+        renderer.execute_graph(&graph).err(),
+        Some(GraphError::Render(RenderError::Stopped))
+    );
+    assert_eq!(held(&renderer), 0);
+    graph.set_stop(None);
+    let fresh = CpuRenderer::new(1).execute_graph(&graph).expect("drawn");
+    let after = renderer.execute_graph(&graph).expect("drawn");
+    assert_eq!(held(&renderer), 2);
+    assert_eq!(after.read_rgba8(), fresh.read_rgba8());
 }

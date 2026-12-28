@@ -1104,3 +1104,39 @@ fn a_video_export_reports_progress_while_its_stems_are_written() {
         "samples progress before the video frames: {phases:?}"
     );
 }
+
+#[test]
+fn a_wav_that_cannot_fit_is_refused_before_its_file_exists() {
+    let directory = scratch_directory("wav-too-long");
+    let hour = 3_600 * alpha2_time::TICKS_PER_SECOND;
+    let project = image_and_tone_project(4 * hour, RATE);
+    let mut assets = stem_assets(&directory, 1);
+    assets.insert("tone".to_owned(), assets["voice"].clone());
+    let mix = directory.join("mix.wav");
+    let stem = directory.join("stem.wav");
+    let refused = |output: &Path, more: &Value| {
+        let mut options = json!({ "endTicks": 4 * hour });
+        for (name, value) in more.as_object().expect("options") {
+            options[name] = value.clone();
+        }
+        let error = export_audio(&export_request(&project, &assets, output, &options))
+            .expect_err("over four gibibytes");
+        assert!(!output.exists());
+        assert_eq!(error.code, "INVALID_INPUT", "{error:?}");
+        error.message
+    };
+    let message = refused(&mix, &json!({}));
+    assert!(message.starts_with("output: 4.00 hours"), "{message}");
+    let stems = json!([{ "node": { "track": "audio" }, "output": stem }]);
+    let message = refused(&directory.join("mix.m4a"), &json!({ "stems": stems }));
+    assert!(
+        message.starts_with("stems[0].output: 4.00 hours"),
+        "{message}"
+    );
+    assert!(
+        std::fs::read_dir(&directory)
+            .expect("the directory")
+            .all(|entry| entry.expect("an entry").path().extension() != Some("part".as_ref())),
+        "a partial file is left"
+    );
+}

@@ -32,6 +32,8 @@ const RING_FRAMES: usize = 1 << 13;
 /// Frames mixed at a time.
 const MIX_BLOCK: usize = 1024;
 
+const OUTPUT_SAYS_ITS_DELAY_WITHIN: Duration = Duration::from_millis(250);
+
 /// The levels of one mixed block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockLevels {
@@ -106,9 +108,9 @@ impl Ring {
 struct RingSource(Arc<Ring>);
 
 impl RealtimeAudioSource for RingSource {
-    fn render(&mut self, _ctx: &ProcessCtx, output: &mut [&mut [f32]]) {
+    fn render(&mut self, _ctx: &ProcessCtx, [left, right]: [&mut [f32]; 2]) {
         let ring = &self.0;
-        let frames = output.first().map_or(0, |plane| plane.len());
+        let frames = left.len();
         let read = ring
             .read
             .load(Ordering::Acquire)
@@ -116,14 +118,10 @@ impl RealtimeAudioSource for RingSource {
         let available = ring.written.load(Ordering::Acquire) - read;
         let taken = usize::try_from(available).unwrap_or(usize::MAX).min(frames);
         for index in 0..taken {
-            let frame = ring.get(read + index as u64);
-            for (channel, plane) in output.iter_mut().enumerate() {
-                plane[index] = frame[channel.min(1)];
-            }
+            [left[index], right[index]] = ring.get(read + index as u64);
         }
-        for plane in output.iter_mut() {
-            plane[taken..].fill(0.0);
-        }
+        left[taken..].fill(0.0);
+        right[taken..].fill(0.0);
         ring.read.store(read + taken as u64, Ordering::Release);
         if taken < frames {
             ring.short
@@ -138,6 +136,7 @@ pub struct Mixer<S> {
     renderer: AudioRenderer,
     sources: S,
     levels: bool,
+    mixed_to: Option<i64>,
 }
 
 impl<S: ProjectAudioSources> Mixer<S> {
@@ -157,6 +156,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
             renderer,
             sources,
             levels: false,
+            mixed_to: None,
         })
     }
 
@@ -204,6 +204,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
                 AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
             renderer.set_levels(self.levels);
             self.renderer = renderer;
+            self.mixed_to = None;
         }
         self.snapshot = snapshot;
         rebind(&mut self.sources);
@@ -227,7 +228,17 @@ impl<S: ProjectAudioSources> Mixer<S> {
         })
     }
 
-    /// The mix of `frames` frames, at most 1,024, from project sample `at`.
+    fn settle_unless_mixed_to(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
+        if self.mixed_to != Some(at) {
+            self.mixed_to = None;
+            self.settle(at, cancel)?;
+            self.mixed_to = Some(at);
+        }
+        Ok(())
+    }
+
+    /// The mix of `frames` frames, at most 1,024, from project sample `at`. A block that does not
+    /// start where the last one ended settles the effects first, one block of history at a time.
     ///
     /// # Errors
     /// What making the sources ready or rendering met, or a cancel by `cancel`.
@@ -238,6 +249,8 @@ impl<S: ProjectAudioSources> Mixer<S> {
         cancel: &CancelToken,
     ) -> Result<AudioBlock, String> {
         let frames = frames.min(MIX_BLOCK);
+        self.settle_unless_mixed_to(at, cancel)?;
+        self.mixed_to = None;
         let needs = self
             .renderer
             .audio_needs(&self.snapshot, at, frames)
@@ -255,6 +268,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
                 TransportState::Playing,
             )
             .map_err(|error| error.to_string())?;
+        self.mixed_to = i64::try_from(frames).ok().map(|frames| at + frames);
         Ok(self.renderer.block(&status))
     }
 }
@@ -503,6 +517,7 @@ pub struct PreviewAudio<S> {
     looped: Option<(i64, i64)>,
     start_sample: i64,
     origin: u64,
+    offset_ms: i32,
 }
 
 impl<S> std::fmt::Debug for PreviewAudio<S> {
@@ -546,6 +561,7 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
             looped,
             start_sample,
             origin: 0,
+            offset_ms: 0,
         };
         audio.begin()?;
         Ok(audio)
@@ -555,7 +571,10 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     fn begin(&self) -> Result<(), CpalHostError> {
         let until = Instant::now() + Duration::from_millis(200);
         let wanted = self.origin + (MIX_BLOCK * 2) as u64;
-        while self.mix.ring.written.load(Ordering::Acquire) < wanted && Instant::now() < until {
+        while self.mix.ring.written.load(Ordering::Acquire) < wanted
+            && self.stopped().is_none()
+            && Instant::now() < until
+        {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.host.play()
@@ -604,20 +623,46 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         self.mix.set_loop(self.looped);
     }
 
-    /// The project sample the listener hears now: where playing started, plus what the device
-    /// took since, less the output's latency, taken round the loop if one is set.
-    #[must_use]
-    pub fn heard_sample(&self) -> i64 {
-        looped_sample(self.heard_run_sample(), self.looped)
+    /// Counts the sound as heard `ms` milliseconds later than the system says (earlier when
+    /// negative), for a delay it does not report, such as a wireless headset's.
+    pub fn set_offset(&mut self, ms: i32) {
+        self.offset_ms = ms;
     }
 
-    /// The sample [`Self::heard_sample`] would be if the loop did not wrap: it only grows while
-    /// playing, by what the device took.
+    /// The project sample the listener hears now: [`Self::heard_run_sample`], not before where
+    /// playing started, and taken round the loop if one is set.
+    #[must_use]
+    pub fn heard_sample(&self) -> i64 {
+        looped_sample(self.heard_run_sample().max(self.start_sample), self.looped)
+    }
+
+    /// What the listener hears now if the loop did not wrap: [`Self::taken_run_sample`] less the
+    /// output's delay. Until the first sample is heard it is before where playing started.
     #[must_use]
     pub fn heard_run_sample(&self) -> i64 {
+        self.taken_run_sample() - self.behind_taken()
+    }
+
+    /// The sample the device takes next if the loop did not wrap. It only grows while playing.
+    #[must_use]
+    pub fn taken_run_sample(&self) -> i64 {
+        self.start_sample + self.taken()
+    }
+
+    fn taken(&self) -> i64 {
         let read = self.mix.ring.read.load(Ordering::Acquire);
-        let taken = i64::try_from(read.saturating_sub(self.origin)).unwrap_or(i64::MAX);
-        self.start_sample + taken - i64::from(self.host.latency_samples())
+        i64::try_from(read.saturating_sub(self.origin)).unwrap_or(i64::MAX)
+    }
+
+    fn behind_taken(&self) -> i64 {
+        let rate = self.host.sample_rate();
+        let output = match self.host.output_delay() {
+            Some(delay) => samples_in(delay, rate),
+            None if self.taken() < samples_in(OUTPUT_SAYS_ITS_DELAY_WITHIN, rate) => self.taken(),
+            None => 0,
+        };
+        let offset = i64::from(self.offset_ms) * i64::from(rate) / 1_000;
+        output + i64::from(self.host.latency_samples()) + offset
     }
 
     /// Whether the ring holds mixed samples the device has not taken.
@@ -657,6 +702,19 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         lock(&self.mix.failure).clone()
     }
 
+    /// The failure the mix gave up on, `None` while it goes on. A mix that gave up stays silent
+    /// at every place.
+    #[must_use]
+    pub fn stopped(&self) -> Option<MixFailure> {
+        self.last_error().filter(|failure| failure.stopped)
+    }
+
+    /// Ends the output as a device that went away does; see [`CpalOutputHost::lose_output`].
+    #[cfg(feature = "test-hooks")]
+    pub fn lose_output(&self, disconnected: bool) {
+        self.host.lose_output(disconnected);
+    }
+
     /// Measures the levels of every track, bus and the master in each block mixed from now on,
     /// or stops and drops the levels not handed out.
     pub fn set_levels(&self, enabled: bool) {
@@ -669,8 +727,13 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     pub fn levels_heard(&self) -> Vec<BlockLevels> {
         let read = self.mix.ring.read.load(Ordering::Acquire);
         self.mix
-            .levels_before(read.saturating_sub(u64::from(self.host.latency_samples())))
+            .levels_before(read.saturating_add_signed(-self.behind_taken()))
     }
+}
+
+fn samples_in(time: Duration, sample_rate: u32) -> i64 {
+    let samples = time.as_micros() * u128::from(sample_rate) / 1_000_000;
+    i64::try_from(samples).unwrap_or(i64::MAX)
 }
 
 /// Where `sample`, counted on as if `looped` did not wrap, falls within the loop.

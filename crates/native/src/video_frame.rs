@@ -64,6 +64,8 @@ pub enum HardwareDecodeFallback {
     /// The stream carries alpha, which a hardware session would drop (VP9 block additions, an HEVC
     /// auxiliary layer, or an alpha plane).
     AlphaChannel,
+    /// The decoder surfaces of one frame would not fit the host's surface budget.
+    SurfaceBudget,
 }
 
 impl HardwareDecodeFallback {
@@ -82,6 +84,7 @@ impl HardwareDecodeFallback {
             Self::UnsupportedCrop => "unsupportedCrop",
             Self::ImportFailed => "importFailed",
             Self::AlphaChannel => "alphaChannel",
+            Self::SurfaceBudget => "surfaceBudget",
         }
     }
 }
@@ -963,8 +966,11 @@ impl NativeExportDecoder {
                 )))
             }
             Err(DecodeError::Unsupported(message)) => {
-                self.hardware_failure
-                    .get_or_insert(HardwareDecodeFallback::UnsupportedSurfaceFormat);
+                let reason = self
+                    .decoder()
+                    .entry_refusal
+                    .unwrap_or(HardwareDecodeFallback::UnsupportedSurfaceFormat);
+                self.hardware_failure.get_or_insert(reason);
                 Err(DecodeError::Unsupported(message))
             }
             Err(error) => Err(error),

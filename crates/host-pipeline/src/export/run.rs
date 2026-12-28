@@ -1015,10 +1015,10 @@ pub fn export_video(
                 ExportRenderer::Cpu(renderer) => renderer,
             };
             texts
-                .prepare_at(upload, snapshot, time, size)
-                .map_err(ExportError::Engine)?;
+                .prepare_at_until(upload, snapshot, time, size, cancel)
+                .map_err(engine_failure)?;
         }
-        let provider = FramesWithText::new(store.provider(), texts);
+        let provider = FramesWithText::new(store.provider(), texts).with_stop(cancel);
         match output.draw(snapshot, exporter, &provider)? {
             DrawStep::Drawn(drawn) => {
                 refills = 0;
@@ -1034,6 +1034,13 @@ pub fn export_video(
             DrawStep::Complete => return output.end(host),
         }
     }
+}
+
+fn engine_failure(error: EngineError) -> ExportError {
+    if error.code() == ErrorCode::Cancelled {
+        return ExportError::Cancelled;
+    }
+    ExportError::Engine(error)
 }
 
 enum DrawStep {
@@ -1126,7 +1133,7 @@ impl Output<'_, '_> {
                 }
                 let step = exporter
                     .render_next(snapshot, renderer, provider)
-                    .map_err(ExportError::Engine)?;
+                    .map_err(engine_failure)?;
                 Ok(match step {
                     ExportStep::Rendered {
                         index,
@@ -1149,7 +1156,7 @@ impl Output<'_, '_> {
                 let mut targets = plane_targets(&mut self.planes);
                 let step = exporter
                     .render_next_into_planes(snapshot, renderer, provider, &mut targets, None)
-                    .map_err(ExportError::Engine)?;
+                    .map_err(engine_failure)?;
                 Ok(match step {
                     ExportPlaneStep::Rendered { index, time } => DrawStep::Drawn(Drawn {
                         index,
@@ -1196,7 +1203,7 @@ impl Output<'_, '_> {
                 },
                 &mut ExportStepTimings::default(),
             )
-            .map_err(ExportError::Engine)?;
+            .map_err(engine_failure)?;
         Ok(Some(match step {
             ExportPlaneStep::Rendered { index, time } => {
                 self.lent = true;

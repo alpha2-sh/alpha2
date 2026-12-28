@@ -2318,7 +2318,7 @@ fn measured_play(player: &crate::Player, wait: Wait<'_>, updating: bool) {
         percent(skipped, drawn + skipped)
     ));
     assert!(!player.is_playing(), "still playing after {elapsed:?}");
-    assert_eq!(player.last_error(), None);
+    assert_eq!(picture_error(player), None);
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -4063,7 +4063,7 @@ fn a_preview_of_a_long_recording_ends_at_once_and_plays_from_windows() {
         before.map(|bytes| bytes >> 20),
         after.map(|bytes| bytes >> 20)
     );
-    assert_eq!(player.last_error(), None);
+    assert_eq!(picture_error(&player), None);
     if let (Some(before), Some(after)) = (before, after) {
         assert!(
             after.saturating_sub(before) < 128 << 20,
@@ -4113,6 +4113,45 @@ fn silent_wav_request(
             ),
         ]),
         ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn picture_error(player: &crate::Player) -> Option<String> {
+    player
+        .last_error()
+        .filter(|error| !error.starts_with(crate::player::WITHOUT_SOUND))
+}
+
+#[cfg(target_os = "ios")]
+#[test]
+fn a_preview_sounds_whatever_the_projects_rate() {
+    use std::time::{Duration, Instant};
+
+    for rate in [48_000_u32, 44_100, 96_000] {
+        let wav = std::env::temp_dir().join(format!("alpha2-rate-{rate}.wav"));
+        write_pcm(&wav, rate, rate * 8, |_| 0);
+        let mut request = silent_wav_request(&wav, 8, &serde_json::json!([]));
+        let mut project: Value = serde_json::from_str(&request.project_json).expect("JSON");
+        project["settings"]["sample_rate"] = rate.into();
+        request.project_json = project.to_string();
+        let player =
+            crate::Player::new(Alpha2::new(EngineConfig::default()), request).expect("player");
+        player.play();
+        let until = Instant::now() + Duration::from_secs(5);
+        while player.position_ticks() < alpha2_time::TICKS_PER_SECOND && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(player.is_sounding(), "{rate} Hz: {:?}", player.last_error());
+        let (started, from) = (Instant::now(), player.position_ticks());
+        std::thread::sleep(Duration::from_secs(4));
+        #[expect(clippy::cast_precision_loss, reason = "a few seconds of ticks")]
+        let seconds = (player.position_ticks() - from) as f64 / 120_000.0;
+        let ratio = seconds / started.elapsed().as_secs_f64();
+        measured(&format!("{rate} Hz: plays at {ratio:.3} times real time"));
+        player.end();
+        let _ = std::fs::remove_file(wav);
+        assert!((ratio - 1.0).abs() < 0.03, "{rate} Hz: {ratio:.3}");
     }
 }
 
