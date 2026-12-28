@@ -301,6 +301,29 @@ report({ ok: JSON.stringify(heard) === JSON.stringify(expected), heard });
 `;
 }
 
+export function editorImportFacts() {
+  return `${prelude}
+const recorded = {};
+const expected = {
+  "audio-he-aac-v2.aac": { channels: 2, sample_rate: 48000, ends: 256000 },
+  "audio-mp3-lame.mp3": { channels: 1, sample_rate: 44100, ends: 63007 },
+  "video-ima4.mov": { ends: 68000 },
+  "audio-pts-ahead.mkv": { channels: 1, sample_rate: 44100 },
+};
+for (const name of Object.keys(expected)) {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, waveforms: false, runtimeAssets });
+  const file = new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
+  const { assetIds: [id] } = await bridge.importFiles([file], { thumbnail: false });
+  const { streams, duration_ticks } = editor.document.assets[id].fingerprint;
+  recorded[name] = { ...streams.audio, ends: duration_ticks };
+  await bridge.dispose();
+  editor.dispose();
+}
+report({ ok: JSON.stringify(recorded) === JSON.stringify(expected), recorded });
+`;
+}
+
 // bridge.applyEdit called before the engine has loaded waits for it, then commits one step.
 export function editorApplyEdit() {
   return `${prelude}

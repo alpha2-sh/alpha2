@@ -509,6 +509,14 @@ PATCH
   # Audio that outlasts the video.
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2.5 \
     -map 0:v -map 1:a -c:v copy -c:a aac -ac 2 -b:a 96k -flags:a +bitexact h264-bt709-audio-longer.mp4
+  # The first half second under sound in a codec alpha2 does not play.
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=0.6" -map 0:v -map 1:a -t 0.5 \
+    -c:v copy -c:a adpcm_ima_qt -fflags +bitexact -flags:a +bitexact video-ima4.mov
+  # The same pictures 0.5 s after the start of a longer sound.
+  "${FFMPEG[@]}" -itsoffset 0.5 -i h264-bt709-copy.mp4 \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2.5" -map 0:v -map 1:a \
+    -c:v copy -c:a aac -b:a 32k -fflags +bitexact -flags:a +bitexact late-video.mp4
   # The same pictures at another level, then two sample descriptions (`two-stsd.py`).
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=level=4.1 h264-bt709-level.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .first.mp4

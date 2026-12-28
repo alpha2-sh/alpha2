@@ -936,47 +936,7 @@ fn audio_track(entry: &Entry) -> AudioParts {
         );
         u32::try_from(samples.max(0)).unwrap_or(u32::MAX)
     });
-    let timing = match codec {
-        AudioCodec::Aac => {
-            let (frame, rate) = aac_frame.unwrap_or((1_024, sample_rate));
-            Timing::Aac {
-                frame: i64::from(frame),
-                rate,
-            }
-        }
-        AudioCodec::Pcm(format) => Timing::Pcm {
-            bytes: u32::from(format.bits / 8).saturating_mul(channels),
-            rate: sample_rate,
-        },
-        AudioCodec::Opus => Timing::Parsed {
-            parser: Parser::Opus,
-            rate: 48_000,
-        },
-        AudioCodec::Vorbis => match vorbis_modes(&private) {
-            Some(modes) => Timing::Parsed {
-                parser: Parser::Vorbis(Box::new(modes)),
-                rate: sample_rate,
-            },
-            None => Timing::Plain,
-        },
-        AudioCodec::Flac => Timing::Parsed {
-            parser: Parser::Flac,
-            rate: sample_rate,
-        },
-        AudioCodec::Ac3 | AudioCodec::Eac3 => Timing::Parsed {
-            parser: Parser::Ac3,
-            rate: sample_rate,
-        },
-        AudioCodec::Dts => Timing::Parsed {
-            parser: Parser::Dts,
-            rate: sample_rate,
-        },
-        AudioCodec::Mp2 | AudioCodec::Mp3 => Timing::Parsed {
-            parser: Parser::Mpeg,
-            rate: sample_rate,
-        },
-        AudioCodec::Alac | AudioCodec::Other(_) => Timing::Plain,
-    };
+    let timing = audio_timing(codec, &private, aac_frame, sample_rate, channels);
     let intra = !matches!(codec, AudioCodec::Other(_));
     (
         AudioTrack {
@@ -1082,6 +1042,71 @@ pub(crate) fn xiph_headers(private: &[u8]) -> Option<Vec<&[u8]>> {
     }
     packets.push(private.get(at..)?);
     Some(packets)
+}
+
+fn audio_timing(
+    codec: AudioCodec,
+    private: &[u8],
+    aac_frame: Option<(u32, u32)>,
+    sample_rate: u32,
+    channels: u32,
+) -> Timing {
+    match codec {
+        AudioCodec::Aac => {
+            let (frame, rate) = aac_frame.unwrap_or((1_024, sample_rate));
+            Timing::Aac {
+                frame: i64::from(frame),
+                rate,
+            }
+        }
+        AudioCodec::Pcm(format) => Timing::Pcm {
+            bytes: u32::from(format.bits / 8).saturating_mul(channels),
+            rate: sample_rate,
+        },
+        AudioCodec::Opus => Timing::Parsed {
+            parser: Parser::Opus,
+            rate: 48_000,
+        },
+        AudioCodec::Vorbis => match vorbis_modes(private) {
+            Some(modes) => Timing::Parsed {
+                parser: Parser::Vorbis(Box::new(modes)),
+                rate: sample_rate,
+            },
+            None => Timing::Plain,
+        },
+        AudioCodec::Flac => Timing::Parsed {
+            parser: Parser::Flac,
+            rate: sample_rate,
+        },
+        AudioCodec::Ac3 | AudioCodec::Eac3 => Timing::Parsed {
+            parser: Parser::Ac3,
+            rate: sample_rate,
+        },
+        AudioCodec::Dts => Timing::Parsed {
+            parser: Parser::Dts,
+            rate: sample_rate,
+        },
+        AudioCodec::Mp2 | AudioCodec::Mp3 => Timing::Parsed {
+            parser: Parser::Mpeg,
+            rate: sample_rate,
+        },
+        AudioCodec::Alac | AudioCodec::Other(_) => Timing::Plain,
+    }
+}
+
+/// How long `packet` lasts in seconds by its codec's framing; `None` when the codec has none or
+/// the packet does not parse. `config` is what the codec's `codec_private` holds; `sample_rate`
+/// and `channels` are the track's.
+#[must_use]
+pub fn audio_packet_seconds(
+    codec: AudioCodec,
+    config: &[u8],
+    sample_rate: u32,
+    channels: u32,
+    packet: &[u8],
+) -> Option<f64> {
+    let aac_frame = aac_config(config).map(|config| (config.core_frame, config.core_rate));
+    audio_timing(codec, config, aac_frame, sample_rate, channels).packet_seconds(packet)
 }
 
 fn vorbis_modes(private: &[u8]) -> Option<VorbisModes> {

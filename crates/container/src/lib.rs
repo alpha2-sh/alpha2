@@ -26,9 +26,11 @@ pub use audio::layout::{
     decoder_order_key, dts_speakers, flac_comment_speakers, flac_description_speakers,
     opus_mapping_family, speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
 };
-pub use audio::{WavWriter, vorbis_order, wave_channel_layout};
+pub use audio::{
+    MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavWriter, vorbis_order, wave_channel_layout,
+};
 pub use error::{DemuxError, MuxError};
-pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter};
+pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds};
 pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
 pub use mp4::{Mp4Flavor, Mp4Reader, Mp4Writer};
 

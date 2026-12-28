@@ -86,6 +86,8 @@ import {
 } from "./runtime/sources.js";
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
+import type { SoundShape } from "./runtime/fingerprint.js";
+import { engineLoader } from "./runtime/media-end.js";
 import {
   DEFAULT_RANGE_CACHE_BYTES,
   dropRangeBlocks,
@@ -171,6 +173,11 @@ export interface MediaAdapterOptions {
   readonly hdrWithoutPlanes?: HdrWithoutPlanesPolicy;
 }
 
+interface MeasuredMedia {
+  readonly size?: { readonly width: number; readonly height: number };
+  readonly audio?: SoundShape;
+}
+
 interface BridgeRuntime {
   id: string;
   kind: string;
@@ -183,6 +190,7 @@ interface BridgeRuntime {
   hasAudio?: boolean;
   audioDecodable?: boolean;
   audioDecodeFacts?: TrackDecodeFacts;
+  decodedAudio?: SoundShape;
   audioStreams?: readonly AudioStreamFacts[];
   planarDecode?: "available" | "unavailable";
   peaks?: Float32Array | null;
@@ -523,12 +531,13 @@ export function createMediaAdapter({
       /** Skipped when the caller does not need it (a proxy being adopted). */
       const fingerprintOf = (
         kind: string,
-        options?: { size?: { width: number; height: number } },
+        options?: MeasuredMedia,
       ): Promise<MediaFingerprint> | undefined =>
         wanted
           ? fingerprintFile(file as File, kind, {
               signal,
               hash: started ? () => started : null,
+              engine: engineLoader(wasmUrl),
               ...options,
             })
           : undefined;
@@ -548,7 +557,7 @@ export function createMediaAdapter({
     signal: AbortSignal,
     fingerprintOf: (
       kind: string,
-      options?: { size?: { width: number; height: number } },
+      options?: MeasuredMedia,
     ) => Promise<MediaFingerprint> | undefined,
     thumbnail: ThumbnailOption,
   ): Promise<StagedAsset> {
@@ -663,6 +672,7 @@ export function createMediaAdapter({
           width !== undefined && height !== undefined
             ? { width, height }
             : undefined,
+        audio: "decodedAudio" in runtime ? runtime.decodedAudio : undefined,
       });
       signal.throwIfAborted();
       return {
@@ -1160,6 +1170,7 @@ export function createBrowserBridge(
         try {
           const peaks = await streamPeaks(file, {
             signal: controller.signal,
+            wasmUrl: runtimeAssets.wasmUrl,
           });
           if (peaks && !disposed && held(runtime)) {
             runtime.peaks = peaks;

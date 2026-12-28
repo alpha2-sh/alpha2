@@ -333,3 +333,45 @@ fn a_layer_two_track_is_mp2() {
     let audio = reader.tracks()[0].audio.as_ref().expect("audio");
     assert_eq!(audio.codec, AudioCodec::Mp2);
 }
+
+#[test]
+fn a_packet_alone_says_how_long_it_lasts() {
+    let sources = [
+        (corpus_dir(), "audio-dts-5.1.mkv"),
+        (corpus_dir(), "audio-flac-4.0.mkv"),
+        (corpus_dir(), "audio-opus-5.1.webm"),
+        (corpus_dir(), "audio-seek-aac-44100.mkv"),
+        (corpus_dir(), "audio-pts-behind.mkv"),
+        (cases_dir(), "container-matroska-ac3.mkv"),
+        (cases_dir(), "container-matroska-vorbis.webm"),
+    ];
+    for (folder, name) in sources {
+        let mut reader = MatroskaReader::open(&folder.join(name)).expect(name);
+        let track = reader
+            .tracks()
+            .iter()
+            .find(|track| track.audio.is_some())
+            .expect(name)
+            .clone();
+        let audio = track.audio.expect(name);
+        let mut last = None;
+        while let Some(packet) = reader.next_packet(track.id).expect(name) {
+            last = Some(packet);
+        }
+        let last = last.expect(name);
+        let alone = crate::audio_packet_seconds(
+            audio.codec,
+            &audio.codec_private,
+            audio.sample_rate,
+            audio.channels,
+            &last.data,
+        )
+        .expect(name);
+        let read =
+            f64::from(i32::try_from(last.duration).expect(name)) / f64::from(track.timescale);
+        assert!(
+            (alone - read).abs() < 0.001,
+            "{name}: {alone} s for {read} s"
+        );
+    }
+}

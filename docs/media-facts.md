@@ -16,7 +16,7 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 | --- | --- |
 | MP4, MOV | Sample tables and movie fragments |
 | WAV | Bytes of sound the file holds |
-| FLAC | The sample count of `STREAMINFO`; without one, the last frame |
+| FLAC | The last frame |
 | Ogg | The last page of each stream |
 | Matroska, WebM | The last clusters |
 | MPEG-TS | The last packets |

@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { compareFingerprints } from "alpha2/assets";
 import { validateProject } from "alpha2/project";
 
 import {
@@ -8,6 +10,20 @@ import {
   probeEvidence,
   rationalRate,
 } from "../dist/browser/runtime/fingerprint.js";
+import { RangeFile } from "../dist/browser/runtime/range-file.js";
+import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
+
+const skip = wasmSkip(import.meta.url);
+const wasm = skip ? null : await import("alpha2/wasm");
+if (wasm)
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+const engine = async () => wasm;
+
+const corpusPath = (name) =>
+  new URL(`../../../../tests/corpus/${name}`, import.meta.url);
+const corpusFile = (name) => new File([readFileSync(corpusPath(name))], name);
 
 test("a measured rate is the rational a stream declares", () => {
   assert.deepEqual(rationalRate(29.97003), { num: 30000, den: 1001 });
@@ -50,29 +66,96 @@ test("a measured rate rounds as the engine rounds it", () => {
     assert.deepEqual(rationalRate(measured), expected, String(measured));
 });
 
-test("the evidence recorded of the same bytes is what every host records", async () => {
-  // The native host is checked against the same file (crates/host/src/tests.rs).
-  for (const { file, size, frame_rate, duration_ticks } of evidence.files) {
-    const bytes = readFileSync(
-      new URL(`../../../../tests/corpus/${file}`, import.meta.url),
-    );
-    const found = await probeEvidence(new File([bytes], file));
-    const rate = found.streams?.video?.frame_rate ?? null;
-    assert.equal(
-      rate && frame_rate ? rate.num * frame_rate.den : rate,
-      rate && frame_rate ? frame_rate.num * rate.den : frame_rate,
-      `${file}: frame rate ${JSON.stringify(rate)}`,
-    );
-    assert.equal(found.duration_ticks, duration_ticks, `${file}: duration`);
-    // An MP4 whose stretch only its parameter sets signal (no `pasp`) shows at 171x96, as natively.
-    const shown = found.streams?.video;
-    assert.deepEqual(
-      shown ? { width: shown.width, height: shown.height } : undefined,
-      size,
-      `${file}: size`,
-    );
+const UNLIKE_THE_ENGINE = {
+  "audio-flac.ogg": "mediabunny does not read FLAC in Ogg",
+  "h264-two-edits.mp4": "mediabunny applies the first edit alone",
+};
+
+test("an import records what every host measures", { skip }, async () => {
+  const differing = [];
+  for (const { file, ...recorded } of evidence.files) {
+    const found = await probeEvidence(corpusFile(file), { engine });
+    const match = compareFingerprints(wasm, recorded, found);
+    const measured =
+      (found.duration_ticks === undefined) ===
+      (recorded.duration_ticks === undefined);
+    if (match.kind !== "consistent" || !measured) differing.push(file);
   }
+  assert.deepEqual(differing.sort(), Object.keys(UNLIKE_THE_ENGINE));
 });
+
+test(
+  "a file without a stated end is as long as its packets",
+  { skip },
+  async () => {
+    const end = async (file) =>
+      (await probeEvidence(file, { engine })).duration_ticks;
+    assert.equal(await end(corpusFile("audio-mp3-lame.mp3")), 63_007);
+    assert.equal(await end(corpusFile("audio-opus-pages.ogg")), 72_000);
+    assert.equal(await end(corpusFile("audio-flac-4.0.mkv")), 36_000);
+    const lame = corpusFile("audio-mp3-lame.mp3");
+    const cut = lame.slice(0, lame.size / 2);
+    assert.ok((await end(new File([cut], "cut.mp3"))) < 40_000);
+  },
+);
+
+test(
+  "a remote file only its frames measure is read up to 64 MiB",
+  { skip },
+  async (t) => {
+    const limit = 64 * 1024 * 1024;
+    const frames = readFileSync(corpusPath("audio-adts.aac"));
+    const adts = (copies) =>
+      new Blob(Array.from({ length: copies }, () => frames));
+    const over = Math.floor(limit / frames.length) + 1;
+    for (const [blob, ticks] of [
+      [adts(3), 3 * 51_200],
+      [adts(over), undefined],
+    ]) {
+      let read = 0;
+      t.mock.method(globalThis, "fetch", async (_url, { headers }) => {
+        const [first, last] = headers.range.match(/\d+/g).map(Number);
+        read += last - first + 1;
+        return new Response(blob.slice(first, last + 1), {
+          status: 206,
+          headers: { "content-range": `bytes ${first}-${last}/${blob.size}` },
+        });
+      });
+      const file = new RangeFile({
+        url: `https://media.test/${blob.size}.aac`,
+        name: "sound.aac",
+        size: blob.size,
+      });
+      const found = await probeEvidence(file, { engine });
+      assert.deepEqual(found.streams?.audio, {
+        channels: 1,
+        sample_rate: 48_000,
+      });
+      assert.equal(found.duration_ticks, ticks);
+      if (ticks === undefined)
+        assert.ok(read < limit / 8, `${read} bytes read`);
+    }
+  },
+);
+
+test(
+  "a fingerprint records the sound an import decoded",
+  { skip },
+  async () => {
+    const file = corpusFile("audio-he-aac-v2.aac");
+    const record = async (audio) =>
+      (await fingerprintFile(file, "audio", { hash: null, audio, engine }))
+        .streams.audio;
+    assert.deepEqual(await record(undefined), {
+      channels: 1,
+      sample_rate: 24_000,
+    });
+    assert.deepEqual(await record({ channels: 2, sample_rate: 48_000 }), {
+      channels: 2,
+      sample_rate: 48_000,
+    });
+  },
+);
 
 test("a fingerprint without a hash records the file's size and date and reads none of it", async () => {
   const file = new File([new Uint8Array(8)], "still.bin", {

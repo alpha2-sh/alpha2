@@ -22,6 +22,7 @@ pub(crate) mod ogg;
 mod wav;
 mod wav_write;
 
+pub use mpeg::{MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges};
 pub use wav_write::{WavWriter, wave_channel_layout};
 
 #[cfg(test)]

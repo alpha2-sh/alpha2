@@ -561,49 +561,24 @@ fn a_fingerprint_records_the_evidence_every_host_records() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases/media-evidence-corpus.json");
     let corpus_cases: Value =
         serde_json::from_str(&std::fs::read_to_string(path).expect("corpus")).expect("JSON");
-    for case in corpus_cases["files"].as_array().expect("files") {
-        let name = case["file"].as_str().expect("file");
-        let found = fingerprint(&corpus(name), false, false, &HardwareVideoDecode::None)
-            .unwrap_or_else(|reason| panic!("{name}: {reason}"));
-        let rate = found
-            .streams
-            .as_ref()
-            .and_then(|streams| streams.video.as_ref()?.frame_rate);
-        let expected = case["frame_rate"].as_object().map(|rate| {
-            alpha2_time::FrameRate::new(
-                u32::try_from(rate["num"].as_u64().expect("num")).expect("u32"),
-                u32::try_from(rate["den"].as_u64().expect("den")).expect("u32"),
-            )
-            .expect("rate")
-        });
-        assert_eq!(rate, expected, "{name}: frame rate");
-        assert_eq!(
-            found.duration_ticks.map(MediaTime::ticks),
-            case["duration_ticks"].as_i64(),
-            "{name}: duration"
-        );
-        let shown = found
-            .streams
-            .as_ref()
-            .and_then(|streams| streams.video.as_ref())
-            .map(|video| (u64::from(video.width), u64::from(video.height)));
-        let size = case["size"].as_object().map(|size| {
-            (
-                size["width"].as_u64().expect("width"),
-                size["height"].as_u64().expect("height"),
-            )
-        });
-        assert_eq!(shown, size, "{name}: size");
-    }
-    let lengths = corpus_cases["lengths"].as_array().expect("lengths");
-    assert!(lengths.len() > 100, "{} lengths", lengths.len());
+    let files = corpus_cases["files"].as_array().expect("files");
+    assert!(files.len() > 150, "{} files", files.len());
     let mut wrong = Vec::new();
-    for case in lengths {
-        let name = case["file"].as_str().expect("file");
-        let facts = alpha2_native::file_facts(corpus(name), false, &CancelToken::default());
-        let end = facts.map(|facts| facts.end.map(MediaTime::ticks));
-        if end != Ok(case["duration_ticks"].as_i64()) {
-            wrong.push(format!("{name}: {end:?}, not {}", case["duration_ticks"]));
+    for case in files {
+        let mut expected = case.as_object().expect("a file's evidence").clone();
+        let name = expected.remove("file").expect("file");
+        let name = name.as_str().expect("file");
+        let found = match fingerprint(&corpus(name), false, false, &HardwareVideoDecode::None) {
+            Ok(found) => serde_json::to_value(alpha2_model::MediaFingerprint {
+                byte_length: None,
+                modified_ms: None,
+                ..found
+            })
+            .expect("evidence"),
+            Err(reason) => json!(reason),
+        };
+        if found != Value::Object(expected) {
+            wrong.push(format!("{name}: {found}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -655,12 +630,6 @@ fn every_host_names_the_same_default_track() {
     }
 }
 
-const AUDIO_SHAPE_EXCEPTIONS: &[(&str, &str)] = &[(
-    "audio-he-aac-v2.aac",
-    "raw ADTS signals SBR and parametric stereo only inside the frames: FFmpeg decodes them and \
-     reports 48 kHz stereo, the probe reads no frames and reports the headers' 24 kHz mono core",
-)];
-
 #[test]
 fn the_mobile_probe_agrees_with_the_hosts() {
     use crate::assets::{HardwareVideoDecode, fingerprint};
@@ -675,7 +644,6 @@ fn the_mobile_probe_agrees_with_the_hosts() {
     names.sort();
     let mut compared = 0;
     let mut disagreements = Vec::new();
-    let mut shape_excepted = Vec::new();
     for path in names {
         let name = path
             .file_name()
@@ -691,13 +659,7 @@ fn the_mobile_probe_agrees_with_the_hosts() {
             continue;
         };
         compared += 1;
-        let mut probed = mobile.fingerprint;
-        if AUDIO_SHAPE_EXCEPTIONS.iter().any(|(file, _)| *file == name) {
-            shape_excepted.push(name.clone());
-            if let (Some(probed), Some(desktop)) = (&mut probed.streams, &desktop.streams) {
-                probed.audio.clone_from(&desktop.audio);
-            }
-        }
+        let probed = mobile.fingerprint;
         let verdict = compare(&desktop, &probed);
         if verdict != FingerprintMatch::Consistent {
             disagreements.push(format!(
@@ -709,14 +671,6 @@ fn the_mobile_probe_agrees_with_the_hosts() {
     }
     assert!(compared > 100, "{compared} files compared");
     assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
-    assert_eq!(
-        shape_excepted,
-        AUDIO_SHAPE_EXCEPTIONS
-            .iter()
-            .map(|(file, _)| (*file).to_owned())
-            .collect::<Vec<_>>(),
-        "every audio exception names a file both hosts read"
-    );
 }
 
 #[test]
@@ -767,7 +721,7 @@ fn a_native_host_reads_the_proxy_a_browser_made_from_the_evidence_it_recorded() 
             .expect("video");
         json!({
             "streams": {"video": {
-                "width": shown.width, "height": shown.height, "frame_rate": case["frame_rate"]
+                "width": shown.width, "height": shown.height, "frame_rate": case["streams"]["video"]["frame_rate"]
             }},
             "duration_ticks": case["duration_ticks"]
         })
