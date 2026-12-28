@@ -42,6 +42,16 @@ const projectPath = join(root, "tests", "cases", "host-parity-project.json");
 const assetPath = join(root, "tests", "corpus", "cross_topology_parity.png");
 
 const client = new Alpha2NodeClient({ hostPath });
+const clientWith = (variables) => {
+  const before = { ...process.env };
+  Object.assign(process.env, variables);
+  try {
+    return new Alpha2NodeClient({ hostPath });
+  } finally {
+    for (const name of Object.keys(variables)) delete process.env[name];
+    Object.assign(process.env, before);
+  }
+};
 const project = JSON.parse(await readFile(projectPath, "utf8"));
 
 // The pinned LGPL FFmpeg has no software H.264 encoder, so H.264 tests skip without a platform
@@ -708,12 +718,11 @@ test(
   async (t) => {
     const scratch = await mkdtemp(join(tmpdir(), "alpha2-node-e2e-failure-"));
     const output = join(scratch, "failed.mp4");
-    const previous = process.env.ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME;
-    process.env.ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME = "1";
+    const failing = clientWith({ ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME: "1" });
     try {
       let error;
       try {
-        await client.exportProject({
+        await failing.exportProject({
           project,
           assets: { "image-source": assetPath },
           startTicks: 0,
@@ -757,9 +766,7 @@ test(
       assert.equal(typeof diagnostics.environment.adapter.name, "string");
       assert.equal(typeof error.stderr, "string");
     } finally {
-      if (previous === undefined)
-        delete process.env.ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME;
-      else process.env.ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME = previous;
+      await failing.close();
       await rm(scratch, { recursive: true, force: true });
     }
   },
@@ -828,10 +835,10 @@ test(
   async (t) => {
     const scratch = await mkdtemp(join(tmpdir(), "alpha2-node-e2e-resume-"));
     const frames = 12;
-    const exportTo = async (name, renderCache) => {
+    const exportTo = async (name, renderCache, by = client) => {
       let result;
       const output = join(scratch, name);
-      await client.exportProject({
+      await by.exportProject({
         project,
         assets: { "image-source": assetPath },
         startTicks: 0,
@@ -856,15 +863,14 @@ test(
           quotaBytes: 64 * 1024 * 1024,
           backlog: "wait",
         };
-        process.env.ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME = String(failAt);
-        process.env.ALPHA2_EXPORT_FAIL_ONCE_MARKER = join(
-          scratch,
-          `failed-${failAt}`,
-        );
+        const failing = clientWith({
+          ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME: String(failAt),
+          ALPHA2_EXPORT_FAIL_ONCE_MARKER: join(scratch, `failed-${failAt}`),
+        });
         try {
           let error;
           try {
-            await exportTo(`interrupted-${failAt}.mp4`, renderCache);
+            await exportTo(`interrupted-${failAt}.mp4`, renderCache, failing);
           } catch (caught) {
             error = caught;
           }
@@ -881,14 +887,17 @@ test(
           }
           assert.equal(error.failure?.code, "READBACK_FAILED", error.message);
           assert.equal(error.failure.frameIndex, failAt);
-          const resumed = await exportTo(`resumed-${failAt}.mp4`, renderCache);
+          const resumed = await exportTo(
+            `resumed-${failAt}.mp4`,
+            renderCache,
+            failing,
+          );
           assert.equal(resumed.result.renderCache.hits, failAt);
           assert.equal(resumed.result.renderCache.writes, frames - failAt);
           assert.equal(resumed.result.frames, clean.result.frames);
           assert.ok(resumed.bytes.equals(clean.bytes), `resumed at ${failAt}`);
         } finally {
-          delete process.env.ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME;
-          delete process.env.ALPHA2_EXPORT_FAIL_ONCE_MARKER;
+          await failing.close();
         }
       }
     } finally {

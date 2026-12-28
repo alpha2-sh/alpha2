@@ -77,5 +77,11 @@ run(
   {
     ...process.env,
     ALPHA2_HOST_BINARY: host ?? executable("alpha2-host", profile),
+    ALPHA2_REQUIRE: [
+      process.env.ALPHA2_REQUIRE,
+      ...(host === undefined ? ["host-test-hooks"] : []),
+    ]
+      .filter(Boolean)
+      .join(","),
   },
 );
