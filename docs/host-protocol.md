@@ -244,6 +244,7 @@ Each container supports only codecs decoded by mainstream players (first listed 
 
 - Unknown containers, mismatched extensions, unsupported container/codec combinations, video in `wav`, or codecs unavailable in the host's FFmpeg fail with `INVALID_INPUT` before opening outputs.
 - `capabilities.encode.containers` reports the same table (`id`, `extensions`, `audioOnlyExtensions`, `video`, `audio`, `defaultVideoCodec`, `defaultAudioCodec`), alongside `encode.video`, `encode.audio`, and `encode.output` (`{ "alpha", "tenBit" }`).
+- `mp4` and `mov` files have their index (`moov`) before the media data, so a player can start one from a plain link before it has the whole file. The host moves it there while `finalizing`, which writes the media data a second time in place.
 - Matroska and WebM store millisecond timestamps, so frames align to the frame grid within 0.5 ms.
 - Every export is SDR tagged BT.709 (primaries, transfer, matrix, limited range) in container and bitstream where supported (not MPEG-4 Part 2). Pixels are stored sRGB-encoded. Sources tagged BT.709 or sRGB produce identical codes; other matrices/ranges are converted, BT.2020 and Display P3 primaries convert to BT.709, and PQ/HLG sources are tone-mapped.
 

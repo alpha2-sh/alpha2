@@ -397,6 +397,7 @@ pub struct ReaderSupplier<'a, V, A> {
     renderer: &'a CpuRenderer,
     video: Option<VideoReader<V>>,
     audio: Option<AudioReader<A>>,
+    failure: Option<DecodeError>,
 }
 
 impl<'a, V: Decoder, A: Decoder> ReaderSupplier<'a, V, A> {
@@ -410,7 +411,13 @@ impl<'a, V: Decoder, A: Decoder> ReaderSupplier<'a, V, A> {
             renderer,
             video,
             audio,
+            failure: None,
         }
+    }
+
+    /// The decode error behind the last text a need was answered with, taken once.
+    pub const fn take_failure(&mut self) -> Option<DecodeError> {
+        self.failure.take()
     }
 }
 
@@ -443,7 +450,7 @@ impl<V: Decoder, A: Decoder> Supplier for ReaderSupplier<'_, V, A> {
             .ok_or_else(|| "no audio reader".to_owned())?;
         reader
             .block(*start_sample, *frames, *channels)
-            .map_err(|error| error.to_string())
+            .map_err(|error| self.failure.insert(error).to_string())
     }
 }
 
@@ -469,7 +476,7 @@ impl<V: Decoder, A: Decoder> ReaderSupplier<'_, V, A> {
         let slack = reader.slack;
         reader
             .frame(*from, *direction)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| self.failure.insert(error).to_string())?
             .map(|frame| match place {
                 Some(place) => {
                     present_for_extraction_into(self.renderer, frame, slack, *size, place)

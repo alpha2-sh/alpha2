@@ -62,7 +62,7 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
 
 ## `alpha2-host`
 
-`alpha2-host` renders projects on the GPU (or CPU) to MP4, MOV, Matroska, WebM, or audio-only WAVE. Run `alpha2-host` with no arguments to print all flags.
+`alpha2-host` renders projects on the GPU (or CPU) to MP4, MOV, Matroska, WebM, or audio-only WAVE. MP4 and MOV files have their index first ([Containers, codecs, and color](host-protocol.md#containers-codecs-and-color)). Run `alpha2-host` with no arguments to print all flags.
 
 ### Subcommands
 

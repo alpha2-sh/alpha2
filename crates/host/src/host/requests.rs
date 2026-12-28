@@ -294,6 +294,9 @@ impl Host {
             .map(|mut result| {
                 result["media"] = Value::Object(selections);
                 result["memoryPolicy"] = self.memory.to_json();
+                if let Some(remote) = &self.remote {
+                    remote.add_performance(&mut result);
+                }
                 result["idleBytesReleasedAtStart"] = json!(released);
                 let (diagnostics, omitted) = self.failure.provider_diagnostics();
                 result["providerDiagnostics"] = diagnostics;
@@ -435,10 +438,9 @@ impl Host {
             });
         self.end_export();
         rendered.map_err(|error| {
-            HostError::from(
-                crate::termination::cancelled_by_request_or_termination(error)
-                    .already_in_place(&written),
-            )
+            let error = crate::termination::cancelled_by_request_or_termination(error)
+                .already_in_place(&written);
+            crate::remote_media::name_source(HostError::from(error), &assets)
         })
     }
 

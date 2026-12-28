@@ -11,8 +11,7 @@ use crate::audio_input::{AudioStreamConfig, EncoderAudioInput, open_audio_encode
 use crate::capabilities::NativeAudioCodec;
 use crate::convert::{encode_adapter_error, encode_adapter_error_at};
 use crate::encode::{
-    AudioEncoderConfig, EncodeStageTimings, NativeWavEncodeSink, beat_encode_call,
-    encode_audio_block, timed,
+    AudioEncoderConfig, EncodeStageTimings, NativeWavEncodeSink, encode_audio_block, timed,
 };
 use crate::partial::{OutputTarget, PartialOutput, PublishReport, SeekNeed};
 
@@ -209,19 +208,7 @@ impl NativeAudioEncodeSink {
             self.encode(Some(&frame), Some(cancel))?;
         }
         self.encode(None, Some(cancel))?;
-        beat_encode_call();
-        self.output
-            .as_mut()
-            .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?
-            .write_trailer()
-            .map_err(encode_adapter_error)?;
-        if let Some(output) = self.output.take() {
-            beat_encode_call();
-            output
-                .close()
-                .map_err(|error| encode_adapter_error_at("closing the output", error))?;
-        }
-        Ok(())
+        crate::partial::close_muxer(&mut self.output, &mut self.partial, cancel)
     }
 
     /// Flushes the encoder, writes the trailer and closes the file, which stays a partial file

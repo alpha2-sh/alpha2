@@ -28,7 +28,7 @@ use alpha2_host_protocol::requests::MediaLocation;
 pub use alpha2_host_protocol::requests::ProxyRequest;
 
 use crate::protocol::HostError;
-use crate::remote_media::{Located, RemoteInputs};
+use crate::remote_media::{Located, RemoteInputs, with_source};
 
 /// A stream only a hardware session decodes (AV1 without libdav1d) is reported `unsupported` by
 /// conform on a software-decode host, rather than failing the export at its first frame.
@@ -225,14 +225,16 @@ pub fn resolve_sources(
             .fingerprint
             .as_ref()
             .is_some_and(|fingerprint| fingerprint.content_sha256.is_some());
-        let original = resolver.original(&source.id).transpose()?;
+        let named = |error| with_source(error, source.id.as_str());
+        let original = resolver.original(&source.id).transpose().map_err(named)?;
         if let Some(Located::Found(location)) = &original {
             originals.insert(source.id.clone(), location.clone());
         }
         if let Some(provider) = &source.provider {
             let hash = hash_recorded;
             if let Some(original) =
-                provider_original(provider, &source.id, original, resolver, hash, hardware)?
+                provider_original(provider, &source.id, original, resolver, hash, hardware)
+                    .map_err(named)?
             {
                 assets.push(AssetEntry::new(source.id.clone(), 0, original));
             }
@@ -254,7 +256,7 @@ pub fn resolve_sources(
             },
             Some(Located::Found(location)) => {
                 let hash = hash_recorded && (location.path().is_some() || resolver.hashes_remote());
-                match original_media(location, hash, still, hardware)? {
+                match original_media(location, hash, still, hardware).map_err(named)? {
                     Ok(media) => {
                         frames.extend(media.frames.map(|found| (location.clone(), found)));
                         let fingerprint = media.fingerprint.clone();
@@ -285,18 +287,7 @@ pub fn resolve_sources(
         &catalog,
         purpose,
     );
-    let paths = report
-        .sources
-        .iter()
-        .filter_map(|source| {
-            let path = match &source.selection {
-                Selection::Original => originals.get(&source.source_id)?.clone(),
-                Selection::Proxy { id } => proxy_paths.get(id)?.clone(),
-                _ => return None,
-            };
-            Some((source.source_id.as_str().to_owned(), path))
-        })
-        .collect::<HashMap<_, _>>();
+    let paths = selected_paths(&report, &originals, &proxy_paths);
     Ok(ResolvedMedia {
         catalog,
         report,
@@ -323,6 +314,25 @@ fn cancelled() -> HostError {
         "CANCELLED",
         "the request was cancelled while it read its media",
     )
+}
+
+fn selected_paths(
+    report: &ConformReport,
+    originals: &HashMap<SourceId, SourceLocation>,
+    proxy_paths: &HashMap<String, SourceLocation>,
+) -> HashMap<String, SourceLocation> {
+    report
+        .sources
+        .iter()
+        .filter_map(|source| {
+            let path = match &source.selection {
+                Selection::Original => originals.get(&source.source_id)?.clone(),
+                Selection::Proxy { id } => proxy_paths.get(id)?.clone(),
+                _ => return None,
+            };
+            Some((source.source_id.as_str().to_owned(), path))
+        })
+        .collect()
 }
 
 fn selected_videos<K: Eq + std::hash::Hash, V>(
