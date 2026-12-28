@@ -10,7 +10,7 @@ It runs locally inside the engine, with the schemas built in. It makes no networ
 | --- | --- | --- |
 | JavaScript (`alpha2`) | `diagnoseProject(binding, projectOrText, options?)` in `alpha2/project` | `diagnoseSpec`, `diagnoseTemplate` in `alpha2/compose`; `diagnosePluginManifest`, `diagnose` in `alpha2/diagnostics` |
 | Python (`alpha2`) | `alpha2.diagnose_project(project_or_text, ...)` | `alpha2.compose.diagnose(document, kind=..., ...)`; `alpha2.diagnose_plugin_manifest(manifest_or_text, ...)` |
-| Command line | `python -m alpha2 diagnose FILE`, `alpha2-node diagnose FILE` | the same, `--kind spec`, `--kind template` or `--kind plugin_manifest` |
+| Command line | `python -m alpha2 diagnose FILE`, `alpha2-node diagnose FILE` | the same, `--kind spec`, `--kind template` or `--kind plugin_manifest`; a spec also takes `--facts FILE` and `--font FILE` |
 | Host protocol | the `diagnose` operation, `document: "project"` | `document: "spec"`, `"template"`, `"plugin_manifest"` |
 | Swift, Kotlin | `diagnoseProject` | `diagnoseSpec`, `diagnoseTemplate`, `diagnosePluginManifest` |
 | Rust | `alpha2_model::diagnose_project` | `alpha2_compose::diagnose_spec`, `diagnose_template`; `alpha2_engine::extract::diagnose_manifest` |

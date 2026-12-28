@@ -302,27 +302,7 @@ impl From<RemoteError> for std::io::Error {
     }
 }
 
-/// `url` as a message shows it: scheme, host, port and path, without user info, query or
-/// fragment, which may carry credentials (a signed URL's signature). A path is shown whole.
-#[must_use]
-pub fn shown_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    if scheme.is_empty()
-        || !scheme
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte))
-    {
-        return url.to_owned();
-    }
-    let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    format!("{scheme}://{host}{path}")
-}
+pub use alpha2_media::shown_url;
 
 pub(crate) trait Clock: Send + Sync {
     fn now(&self) -> Duration;

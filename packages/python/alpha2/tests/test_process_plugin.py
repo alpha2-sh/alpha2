@@ -269,3 +269,46 @@ def test_process_plugin_validates_inputs_before_starting_host(
         assert not log.exists()
     finally:
         client.close()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        *({name: value} for name in ("allow_native", "force_wasm") for value in ("false", 1, None)),
+        {"allowNative": True},
+    ],
+    ids=str,
+)
+def test_a_plugin_flag_that_is_not_a_boolean_or_not_known_is_refused_before_a_host_starts(
+    fields: dict[str, Any], tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log.jsonl"
+    source = _process_host(log, {"outputs": {}, "madeBy": {}}, [])
+    plugin: Any = {"manifest": "https://plugins.test/m.json", "sha256": "e" * 64, **fields}
+    with HostClient(host_path=fake_host(tmp_path / "host", source)) as client:
+        with pytest.raises(Alpha2HostError) as caught:
+            client.process_plugin(
+                project_document(),
+                plugin,
+                {"from": "source", "source_id": "clip-a", "range": {"start": 0, "end": 1}},
+                {"audio": tmp_path / "out.wav"},
+            )
+    assert caught.value.code == "INVALID_INPUT"
+    assert next(iter(fields)) in caught.value.message
+    assert not log.exists()
+
+
+def test_native_code_is_allowed_only_by_true(tmp_path: Path, fake_host: FakeHost) -> None:
+    log = tmp_path / "log.jsonl"
+    source = _process_host(log, {"outputs": {}, "madeBy": {}}, [])
+    plugin: Any = {"manifest": "https://plugins.test/m.json", "sha256": "e" * 64}
+    with HostClient(host_path=fake_host(tmp_path / "host", source)) as client:
+        for allowed in ({}, {"allow_native": True}):
+            client.process_plugin(
+                project_document(),
+                {**plugin, **allowed},
+                {"from": "source", "source_id": "clip-a", "range": {"start": 0, "end": 1}},
+                {"audio": tmp_path / "out.wav"},
+            )
+    sent = [json.loads(line)["request"]["plugin"]["allow_native"] for line in lines_in(log)]
+    assert sent == [False, True]

@@ -46,18 +46,24 @@ def _json_default(value: object) -> object:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
-def encode(message: dict[str, Any]) -> bytes:
-    """The message's header, counted against :data:`MAX_REQUEST_BYTES`.
+def encode(message: dict[str, Any], project: str | None = None) -> bytes:
+    """The message's header, counted against :data:`MAX_REQUEST_BYTES`, with the JSON text
+    ``project`` as its ``project`` when given.
 
     Raises ``TypeError`` or ``ValueError`` for a message that cannot be written as JSON.
     """
-    return json.dumps(
+    header = json.dumps(
         message,
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
         default=_json_default,
     ).encode("utf-8")
+    if project is None:
+        return header
+    if not message or "project" in message:
+        raise ValueError("a project goes into a message that has other fields and no project")
+    return b'{"project":' + project.encode("utf-8") + b"," + header[1:]
 
 
 def frame(header: bytes) -> bytes:
