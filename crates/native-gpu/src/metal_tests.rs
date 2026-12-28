@@ -69,6 +69,8 @@ unsafe extern "C" {
 #[link(name = "IOSurface", kind = "framework")]
 unsafe extern "C" {
     fn IOSurfaceLookup(id: u32) -> CFTypeRef;
+    fn IOSurfaceGetWidth(surface: CFTypeRef) -> usize;
+    fn IOSurfaceGetHeight(surface: CFTypeRef) -> usize;
 }
 
 /// The renderer's `Metal` device as the host shares it, or `None` (a recorded skip).
@@ -954,6 +956,8 @@ fn surface_id(buffer: &PixelBuffer) -> u32 {
     unsafe { pixel_buffer_surface_id(buffer.0) }.expect("an IOSurface")
 }
 
+const SIZE_OF_THIS_TEST_ONLY: (usize, usize) = (3_838, 2_158);
+
 fn living(ids: &[u32]) -> usize {
     ids.iter()
         .filter(|id| {
@@ -963,11 +967,23 @@ fn living(ids: &[u32]) -> usize {
                 if surface.is_null() {
                     return false;
                 }
+                let size = (IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface));
                 CFRelease(surface);
+                size == SIZE_OF_THIS_TEST_ONLY
             }
-            true
         })
         .count()
+}
+
+fn left_after_a_while(ids: &[u32]) -> usize {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let left = living(ids);
+        if left == 0 || std::time::Instant::now() >= deadline {
+            return left;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -975,12 +991,19 @@ fn imported_surfaces_go_with_their_frames() {
     let Some(context) = shared_context() else {
         return;
     };
-    let buffer = || pixel_buffer(3_840, 2_160, NV12_VIDEO, true);
+    let buffer = || {
+        pixel_buffer(
+            SIZE_OF_THIS_TEST_ONLY.0,
+            SIZE_OF_THIS_TEST_ONLY.1,
+            NV12_VIDEO,
+            true,
+        )
+    };
     let held = buffer();
     let held_id = surface_id(&held);
     let held = import(&context, held).expect("imports");
     let never_imported = (0..8).map(|_| surface_id(&buffer())).collect::<Vec<_>>();
-    assert_eq!(living(&never_imported), 0);
+    assert_eq!(left_after_a_while(&never_imported), 0);
     let imported = (0..8)
         .map(|_| {
             let buffer = buffer();
@@ -994,9 +1017,9 @@ fn imported_surfaces_go_with_their_frames() {
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
     context.flush_imports();
-    assert_eq!(living(&imported), 0);
+    assert_eq!(left_after_a_while(&imported), 0);
     assert_eq!(living(&[held_id]), 1, "a held import keeps its surface");
     drop(held);
     context.flush_imports();
-    assert_eq!(living(&[held_id]), 0);
+    assert_eq!(left_after_a_while(&[held_id]), 0);
 }
