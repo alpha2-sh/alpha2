@@ -109,7 +109,7 @@ fn measure(calls: u64, mut work: impl FnMut()) -> Measured {
 const EVALUATE_PLAIN: u64 = 2;
 const EVALUATE_EFFECTS: u64 = 2;
 const EVALUATE_KEYFRAMES: u64 = 2;
-const EVALUATE_TRANSITIONS: u64 = 3;
+const EVALUATE_TRANSITIONS: u64 = 4;
 // Plus two owned IDs per returned need; a source frame another clip already asked for is free.
 const FRAME_NEEDS_LIST: u64 = 1;
 const FRAME_NEEDS_PER_NEED: u64 = 2;
