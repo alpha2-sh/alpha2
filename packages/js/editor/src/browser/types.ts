@@ -942,10 +942,13 @@ export interface BrowserBridge {
    *   default 960. Edges are rounded to even numbers and an original is never enlarged.
    * - One proxy is kept per original. A kept proxy of the size asked for is used as it is; one of
    *   another size is made again and replaced, and is not read meanwhile.
-   * - Rejects with `unsupported_media`, `missing_asset`, `invalid_proxy_long_edge`, `proxy_busy`,
-   *   `proxy_in_use` (a proxy of another size is held by another page, an export, a running
-   *   `nativeAssets` call or playback, or stands in for an offline source with the same media; it
-   *   stays as it was), `proxy_stalled` (30 s without progress), `signal` abort, or `disposed`.
+   * - A browser that refuses to store files (Firefox in a private window) keeps proxies in the
+   *   page's memory until the page closes, at most 512 MiB together.
+   * - Rejects with `resource_limit` (that memory is full), `unsupported_media`, `missing_asset`,
+   *   `invalid_proxy_long_edge`, `proxy_busy`, `proxy_in_use` (a proxy of another size is held by
+   *   another page, an export, a running `nativeAssets` call or playback, or stands in for an
+   *   offline source with the same media; it stays as it was), `proxy_stalled` (30 s without
+   *   progress), `signal` abort, or `disposed`.
    */
   generateProxy(
     id: string,
