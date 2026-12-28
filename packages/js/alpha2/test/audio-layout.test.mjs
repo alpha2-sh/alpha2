@@ -747,6 +747,35 @@ test(
 );
 
 test(
+  "a FLAC comment block with an impossible length has no speakers",
+  { skip },
+  () => {
+    for (const vendor of [
+      0, 1, 0x7fffffff, 0xfffffff7, 0xfffffff8, 0xfffffffb, 0xfffffffc,
+      0xffffffff,
+    ]) {
+      const block = new Uint8Array(8);
+      new DataView(block.buffer).setUint32(0, vendor, true);
+      const description = flacHead([]).slice(0, 42);
+      const whole = Uint8Array.of(
+        ...description,
+        ...[0x84, 0, 0, block.length],
+        ...block,
+      );
+      assert.equal(wasm.flacCommentAudioSpeakers(block, 4), undefined);
+      assert.equal(wasm.flacDescriptionAudioSpeakers(whole, 4), undefined);
+    }
+    const masked = flacHead(["WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x107"]);
+    assert.deepEqual(wasm.flacDescriptionAudioSpeakers(masked, 4), [
+      "FL",
+      "FR",
+      "FC",
+      "BC",
+    ]);
+  },
+);
+
+test(
   "a codec whose decoder sets the layout is not laid out by its container",
   { skip },
   async () => {
