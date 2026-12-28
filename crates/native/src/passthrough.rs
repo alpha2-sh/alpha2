@@ -934,19 +934,14 @@ pub(crate) fn is_idr(codec: NativeVideoCodec, length_size: usize, data: &[u8]) -
     false
 }
 
-/// Reads a source's packets in file order, video stream `index` and the timestamps of audio stream
-/// `audio`, and goes on from where it stopped.
 struct Scanner {
-    /// `None` once the end was read.
     input: Option<DemuxInput>,
     index: usize,
     audio_stream: Option<usize>,
     codec: NativeVideoCodec,
     length_size: usize,
     cancel: CancelToken,
-    /// The video packets read, in decode order.
     video: Vec<ScannedPacket>,
-    /// The span of the audio packets read; `None` without a timestamped audio stream.
     audio: Option<AudioSpan>,
 }
 

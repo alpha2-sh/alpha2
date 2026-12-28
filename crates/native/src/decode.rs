@@ -2546,7 +2546,6 @@ pub(crate) fn demux_failure(
     }
 }
 
-/// A failure on `input` nothing may skip, as [`demux_failure`] reads it.
 pub(crate) fn fatal_demux_failure(
     input: &DemuxInput,
     error: RsmpegError,
