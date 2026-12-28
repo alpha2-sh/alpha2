@@ -7,14 +7,8 @@ import {
 } from "mediabunny";
 
 import type { AudioDecoderBinding, MediabunnyInput } from "./audio-binding.js";
-
-import {
-  coded,
-  type SessionNeed,
-  type SourceFrames,
-  supplySessionNeed,
-  TICKS_PER_SECOND,
-} from "./extract-io.js";
+import { coded } from "./coded-error.js";
+import { type SessionNeed, supplySessionNeed } from "./extract-io.js";
 import type {
   TimelineAudio,
   TimelineFrame,
@@ -29,7 +23,11 @@ import {
   type ProcessRun,
   schemaProblem,
 } from "./extractor.js";
-import type { MadeByPlugin, Project } from "./generated/project-schema.js";
+import {
+  type MadeByPlugin,
+  type Project,
+  TICKS_PER_SECOND,
+} from "./generated/project-schema.js";
 import type { MediabunnyAudioDecoder } from "./mediabunny.js";
 import { PluginError } from "./plugin-manifest.js";
 import { type LoadedPlugin } from "./plugins.js";
@@ -41,6 +39,7 @@ import {
   packLuma8ToI420,
 } from "./process-media.js";
 import { Sha256 } from "./sha256.js";
+import type { SourceFrames } from "./source-frames.js";
 
 export {
   type AudioWavBlock,

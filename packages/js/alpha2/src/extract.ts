@@ -1,14 +1,9 @@
 // `runExtractor` drives the engine's session in wasm over media the page or a worker decodes.
 // Re-exports the shared contract from `alpha2/extractor`.
 
+import { coded } from "./coded-error.js";
 import type { AudioTap, WasmCanvasRenderer } from "./effects.js";
-import {
-  coded,
-  type SessionNeed,
-  type SourceFrames,
-  supplySessionNeed,
-  TICKS_PER_SECOND,
-} from "./extract-io.js";
+import { type SessionNeed, supplySessionNeed } from "./extract-io.js";
 import {
   collectEmits,
   type ExtractContext,
@@ -32,8 +27,13 @@ export type {
 } from "./extractor.js";
 export { collectEmits, schemaProblem } from "./extractor.js";
 import type { AudioDecoderBinding, MediabunnyInput } from "./audio-binding.js";
-import type { DataSet, Project } from "./generated/project-schema.js";
+import {
+  type DataSet,
+  type Project,
+  TICKS_PER_SECOND,
+} from "./generated/project-schema.js";
 import { MediabunnyAudioDecoder } from "./mediabunny.js";
+import type { SourceFrames } from "./source-frames.js";
 
 /** Stepping and input-supply methods shared by wasm `ExtractSession` and `ProcessSession`. */
 export interface WasmStepSession {
