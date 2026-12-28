@@ -2,7 +2,7 @@
 //! once.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use alpha2_media::{EncoderRefusal, OpenFailureKind};
 
@@ -228,6 +228,11 @@ impl<K: PartialEq, V: Clone> KeptAnswers<K, V> {
             .and_then(|(_, answer, _)| answer.clone())
     }
 
+    /// Drops what is kept for `key`.
+    pub fn forget(&mut self, key: &K) {
+        self.entries.retain(|(known, _, _)| known != key);
+    }
+
     /// Records `answer` for `key` as `keep` says, unless an answer is already kept.
     pub fn record(&mut self, key: K, answer: &V, keep: Keep) {
         let index = if let Some(index) = self.entries.iter().position(|(known, _, _)| *known == key)
@@ -251,6 +256,118 @@ impl<K: PartialEq, V: Clone> KeptAnswers<K, V> {
                 }
             }
         }
+    }
+}
+
+/// [`KeptAnswers`] for several threads: a question waits for the probe of its own key and for no
+/// other.
+#[derive(Debug)]
+pub struct SharedAnswers<K, V> {
+    state: Mutex<AnswerState<K, V>>,
+    ended: Condvar,
+}
+
+#[derive(Debug)]
+struct AnswerState<K, V> {
+    kept: KeptAnswers<K, V>,
+    running: Vec<K>,
+}
+
+impl<K, V> Default for SharedAnswers<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K, V> SharedAnswers<K, V> {
+    /// No answers.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: Mutex::new(AnswerState {
+                kept: KeptAnswers::new(),
+                running: Vec::new(),
+            }),
+            ended: Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, AnswerState<K, V>> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl<K: Clone + PartialEq, V: Clone> SharedAnswers<K, V> {
+    /// The kept answer for `key`, without waiting for a probe that runs.
+    #[must_use]
+    pub fn kept(&self, key: &K) -> Option<V> {
+        self.state().kept.get(key)
+    }
+
+    /// Drops what is kept for `key`, so it is asked again.
+    pub fn forget(&self, key: &K) {
+        self.state().kept.forget(key);
+    }
+
+    /// Announces a probe of `key`; `None` when an answer is kept or a probe already runs.
+    #[must_use]
+    pub fn begin(&self, key: K) -> Option<RunningProbe<'_, K, V>> {
+        let mut state = self.state();
+        if state.kept.get(&key).is_some() || state.running.contains(&key) {
+            return None;
+        }
+        state.running.push(key.clone());
+        drop(state);
+        Some(RunningProbe { answers: self, key })
+    }
+
+    /// The kept answer for `key`, once no probe of it runs, else the answer of `probe`.
+    pub fn ask(&self, key: &K, probe: impl FnOnce() -> (V, Keep)) -> V {
+        let running = loop {
+            if let Some(running) = self.begin(key.clone()) {
+                break running;
+            }
+            let mut state = self.state();
+            while state.running.contains(key) {
+                state = self
+                    .ended
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if let Some(answer) = state.kept.get(key) {
+                return answer;
+            }
+        };
+        let (answer, keep) = probe();
+        running.answer(&answer, keep);
+        answer
+    }
+}
+
+/// A probe that [`SharedAnswers::begin`] announced. Dropping it without an answer lets the next
+/// question probe again.
+#[derive(Debug)]
+pub struct RunningProbe<'a, K: Clone + PartialEq, V: Clone> {
+    answers: &'a SharedAnswers<K, V>,
+    key: K,
+}
+
+impl<K: Clone + PartialEq, V: Clone> RunningProbe<'_, K, V> {
+    /// Keeps `answer` as `keep` says and wakes the questions that wait for it.
+    pub fn answer(self, answer: &V, keep: Keep) {
+        self.answers
+            .state()
+            .kept
+            .record(self.key.clone(), answer, keep);
+    }
+}
+
+impl<K: Clone + PartialEq, V: Clone> Drop for RunningProbe<'_, K, V> {
+    fn drop(&mut self) {
+        self.answers.state().running.retain(|key| *key != self.key);
+        self.answers.ended.notify_all();
     }
 }
 
@@ -320,6 +437,49 @@ pub const fn mode_label(on_hardware: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_waits_for_its_own_codec_only() {
+        let answers = SharedAnswers::new();
+        let slow = answers.begin("hevc").expect("nothing runs");
+        assert!(answers.begin("hevc").is_none(), "it runs already");
+        assert_eq!(
+            answers.ask(&"h264", || ("encodes", Keep::Process)),
+            "encodes"
+        );
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| answers.ask(&"hevc", || ("asked twice", Keep::Process)));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            while std::time::Instant::now() < deadline {
+                assert!(!waiting.is_finished(), "its probe still runs");
+                std::thread::yield_now();
+            }
+            slow.answer(&"slow", Keep::Process);
+            assert_eq!(waiting.join().expect("the question"), "slow");
+        });
+        assert_eq!(answers.kept(&"hevc"), Some("slow"));
+    }
+
+    #[test]
+    fn a_probe_that_keeps_nothing_or_dies_is_asked_again() {
+        let answers = SharedAnswers::new();
+        let busy = answers.begin("h264").expect("nothing runs");
+        busy.answer(&"busy", Keep::Never);
+        drop(answers.begin("h264").expect("nothing is kept"));
+        assert_eq!(
+            answers.ask(&"h264", || ("encodes", Keep::Process)),
+            "encodes"
+        );
+        assert_eq!(
+            answers.ask(&"h264", || ("not asked", Keep::Process)),
+            "encodes"
+        );
+        answers.forget(&"h264");
+        assert_eq!(
+            answers.ask(&"h264", || ("refuses", Keep::Process)),
+            "refuses"
+        );
+    }
 
     #[test]
     fn a_busy_or_lost_probe_is_asked_again_and_a_timeout_or_refusal_is_kept() {

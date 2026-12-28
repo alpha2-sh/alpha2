@@ -64,7 +64,9 @@ fn mime(codec: AudioCodec) -> Option<&'static str> {
         AudioCodec::Alac => "audio/alac",
         AudioCodec::Ac3 => "audio/ac3",
         AudioCodec::Eac3 => "audio/eac3",
-        AudioCodec::Pcm(_) | AudioCodec::Dts | AudioCodec::Other(_) => return None,
+        AudioCodec::Mp2 | AudioCodec::Pcm(_) | AudioCodec::Dts | AudioCodec::Other(_) => {
+            return None;
+        }
     })
 }
 

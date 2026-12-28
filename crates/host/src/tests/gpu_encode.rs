@@ -562,14 +562,22 @@ fn rejection_request(directory: &std::path::Path, policy: &str) -> Value {
 
 #[cfg(feature = "hwencode")]
 #[test]
-fn a_rejected_gpu_frame_restarts_the_export_on_the_readback_path() {
+fn a_rejected_gpu_frame_or_flush_restarts_the_export_on_the_readback_path() {
+    use crate::encode::GpuCall;
     let _gpu = gpu_test_lock();
     let Some((mut host, _)) = gpu_output_host(VideoDecodePolicy::Software) else {
         return;
     };
+    for (rejected, frame) in [(GpuCall::Frame(5), 5), (GpuCall::Flush, 11)] {
+        restarts_on_the_readback_path(&mut host, rejected, frame);
+    }
+}
+
+#[cfg(feature = "hwencode")]
+fn restarts_on_the_readback_path(host: &mut Host, rejected: crate::encode::GpuCall, frame: u64) {
     let directory = scratch_directory("rejected-restart");
     let request = rejection_request(&directory, "auto");
-    let _rejecting = crate::encode::reject_gpu_frame(5);
+    let _rejecting = crate::encode::reject_gpu_call(rejected);
     let mut events = Vec::new();
     let result = host
         .handle(
@@ -582,11 +590,11 @@ fn a_rejected_gpu_frame_restarts_the_export_on_the_readback_path() {
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     assert_eq!(result["videoPipeline"], "readback", "{result}");
     let fallback = &result["gpuOutputPathFallback"];
-    assert_eq!(fallback["frame"], 5, "{result}");
+    assert_eq!(fallback["frame"], frame, "{result}");
     assert!(
         fallback["reason"]
             .as_str()
-            .is_some_and(|reason| reason.contains("injected rejected frame 5")),
+            .is_some_and(|reason| reason.contains(&format!("injected rejected frame {frame}"))),
         "{result}"
     );
     assert!(
@@ -600,7 +608,11 @@ fn a_rejected_gpu_frame_restarts_the_export_on_the_readback_path() {
     let last = events.last().expect("progress");
     assert_eq!(last.completed, last.total, "{events:?}");
     assert_eq!(decoded_luma(&directory.join("out.mp4")).len(), 12);
-    std::fs::remove_dir_all(&directory).ok();
+    let left: Vec<_> = std::fs::read_dir(&directory)
+        .expect("directory")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["out.mp4"], "{rejected:?}");
 }
 
 #[cfg(feature = "hwencode")]
@@ -612,7 +624,7 @@ fn gpu_required_does_not_restart_after_a_rejected_frame() {
     };
     let directory = scratch_directory("rejected-required");
     let request = rejection_request(&directory, "gpu-required");
-    let _rejecting = crate::encode::reject_gpu_frame(5);
+    let _rejecting = crate::encode::reject_gpu_call(crate::encode::GpuCall::Frame(5));
     let error = host
         .handle(
             parse_request(&request.to_string()).expect("request"),

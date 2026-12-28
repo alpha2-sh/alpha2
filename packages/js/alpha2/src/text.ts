@@ -49,7 +49,7 @@ export interface BrowserTextRequest {
   readonly contentVersion: bigint;
   /** Font families in fallback order, at least one. CSS generic family names stay keywords. */
   readonly fontFamilies: readonly string[];
-  /** Font size in pixels, above zero and at most {@link MAX_TEXT_FONT_SIZE}. */
+  /** Font size in pixels, above zero and at most {@link MAX_TEXT_DIMENSION}. */
   readonly fontSize: number;
   /** Wrap width in pixels, at most {@link MAX_TEXT_DIMENSION}; zero or absent disables wrapping. */
   readonly maxWidth?: number;
@@ -130,7 +130,7 @@ export interface WasmTextRequest {
    */
   readonly runs?: readonly WasmTextRun[];
   readonly contentVersion: bigint;
-  /** Logical font size in pixels, up to 2048. */
+  /** Logical font size in pixels. */
   readonly fontSize: number;
   /** Layout width; zero or absent disables wrapping. */
   readonly maxWidth?: number;
@@ -165,18 +165,18 @@ export interface WasmTextRequest {
    * draws outlines in the fill, `replace` draws one U+FFFD per emoji grapheme.
    */
   readonly emojiPolicy?: "color" | "monochrome" | "replace";
-  /** Outline bands, innermost first: at most 8, with widths summing to at most 64 pixels. */
+  /** Outline bands, innermost first: at most 8. */
   readonly strokes?: readonly {
     readonly color: WasmTextColor;
     readonly width: number;
   }[];
   /**
-   * A box behind each line, grown by `padding` pixels (at most 256): one number for every side or
+   * A box behind each line, grown by `padding` pixels: one number for every side or
    * `[top, right, bottom, left]`. `radius` rounds its corners, capped at half its shorter side; a
    * `border` lies inside it, dashed by `dash` from the end of the top-left corner clockwise, and is
    * hidden where another line's box covers it. `extent` (default `line`) is `revealed` for a box
    * from the first to the last revealed cluster of each line, or `block` for one box over the
-   * layout box. `offset` (each axis within 256) moves every box and not the glyphs; a padded box
+   * layout box. `offset` moves every box and not the glyphs; a padded box
    * smaller than `minSize` (width, height) grows evenly about its centre. Edges named in `bleed`
    * run on to the page's frame: the boxes are then left out of the raster and returned in
    * {@link BrowserTextTexture.bleed} (not with `extent` `revealed`). `follow` `units` cuts each
@@ -405,7 +405,7 @@ export class WasmTextRasterizer {
    * Shapes and rasterizes `request`, cached by content version (LRU, up to 64 MiB).
    *
    * @throws RangeError when `contentVersion` is not positive; the engine throws for an invalid
-   *   style, such as a font size over {@link MAX_TEXT_FONT_SIZE}.
+   *   style and for a text over {@link MAX_TEXT_DIMENSION} on a side.
    */
   rasterize(request: WasmTextRequest): BrowserTextTexture {
     const { contentVersion, ...style } = request;
@@ -701,8 +701,6 @@ export class OffscreenTextRasterizer {
   }
 }
 
-/** The largest font size, in pixels, either text host draws. */
-export const MAX_TEXT_FONT_SIZE = 2_048;
 /** The largest text texture side and wrap width, in pixels. */
 export const MAX_TEXT_DIMENSION = 16_384;
 /** The longest text either text host draws, in UTF-8 bytes. */
@@ -727,7 +725,7 @@ function validateRequest(request: BrowserTextRequest): void {
     request.fontFamilies.length === 0 ||
     !Number.isFinite(request.fontSize) ||
     request.fontSize <= 0 ||
-    request.fontSize > MAX_TEXT_FONT_SIZE ||
+    request.fontSize > MAX_TEXT_DIMENSION ||
     (request.maxWidth !== undefined &&
       (!Number.isFinite(request.maxWidth) ||
         request.maxWidth > MAX_TEXT_DIMENSION)) ||

@@ -44,7 +44,11 @@ fn request(path: &Path, base_bucket: u32, levels: u32) -> WaveformRequest {
 }
 
 fn pcm_summary(request: &WaveformRequest) -> Result<Waveform, Alpha2Error> {
-    summarize(request, &WithPcm(PcmOnly), &CancelToken::default())
+    summarize(
+        request,
+        std::sync::Arc::new(WithPcm(PcmOnly)),
+        &CancelToken::default(),
+    )
 }
 
 fn within<R: Send + 'static>(seconds: u64, body: impl FnOnce() -> R + Send + 'static) -> R {
@@ -79,6 +83,22 @@ fn a_waveform_of_a_tone_has_its_peaks_and_rms() {
                 assert_eq!(bucket, [-amplitude, amplitude, amplitude]);
             }
         }
+    }
+}
+
+#[test]
+fn a_waveform_says_where_its_sound_starts() {
+    for (name, start_sample, frames) in [
+        ("audio-surround-offset.mov", 2_400, 4_800),
+        ("audio-quad.wav", 0, 4_800),
+    ] {
+        let summary = pcm_summary(&request(&alpha2_test_support::corpus(name), 480, 1));
+        let summary = summary.expect(name);
+        assert_eq!(
+            (summary.start_sample, summary.frames),
+            (start_sample, frames),
+            "{name}"
+        );
     }
 }
 
@@ -181,7 +201,11 @@ fn a_cancel_settles_the_job() {
     let cancelled = CancelToken::default();
     cancelled.cancel();
     assert!(matches!(
-        summarize(&request(&path, 1_000, 2), &WithPcm(PcmOnly), &cancelled),
+        summarize(
+            &request(&path, 1_000, 2),
+            std::sync::Arc::new(WithPcm(PcmOnly)),
+            &cancelled
+        ),
         Err(Alpha2Error::Aborted)
     ));
 }

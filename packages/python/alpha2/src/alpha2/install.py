@@ -7,10 +7,13 @@ The layout matches ``@alpha2-sh/node``: archives unpack into
 
 from __future__ import annotations
 
+import base64
 import bz2
+import contextlib
 import functools
 import glob
 import hashlib
+import http.client
 import importlib.resources
 import json
 import os
@@ -27,10 +30,11 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import warnings
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -333,31 +337,29 @@ def install_host(
     from_environment = os.environ.get("ALPHA2_HOST_DOWNLOAD_URL", "")
     url = download_url or (from_environment if from_environment.strip() else HOST_DOWNLOAD_URL)
     release_url = f"{url.rstrip('/')}/v{version}"
+    source = _Source("host", _address_name(download_url, "ALPHA2_HOST_DOWNLOAD_URL"))
 
-    cache.mkdir(parents=True, exist_ok=True)
-    _remove_stale(cache, base)
-    # Stage inside the cache so one rename publishes it.
-    staging = Path(tempfile.mkdtemp(prefix=".install-", dir=cache))
+    staging = _staging_directory(cache, base)
     try:
         expected = pinned
         if expected is None:
-            listing = _download_text(f"{release_url}/checksums.sha256", "host", cancel)
+            listing = _download_text(f"{release_url}/checksums.sha256", source, cancel)
             expected = _checksum_of(listing, archive)
             if expected is None:
-                raise Alpha2HostInstallError(
-                    "DOWNLOAD_FAILED", f"{release_url}/checksums.sha256 lists no {archive}"
-                )
+                listed = _shown_url(f"{release_url}/checksums.sha256", source.name)
+                raise Alpha2HostInstallError("DOWNLOAD_FAILED", f"{listed} lists no {archive}")
         archive_path = staging / archive
         actual = _download_file(
-            f"{release_url}/{archive}", archive_path, "host", on_progress, cancel
+            f"{release_url}/{archive}", archive_path, cache, source, on_progress, cancel
         )
         if actual != expected:
-            source = "checksums.sha256 says" if pinned is None else "the release pins"
+            expects = "checksums.sha256 says" if pinned is None else "the release pins"
             raise Alpha2HostInstallError(
-                "CHECKSUM_MISMATCH", f"{archive} has SHA-256 {actual}; {source} {expected}"
+                "CHECKSUM_MISMATCH", f"{archive} has SHA-256 {actual}; {expects} {expected}"
             )
         unpacked = staging / "unpacked"
-        unpacked.mkdir()
+        with _in_cache(cache):
+            unpacked.mkdir()
         _extract(archive_path, unpacked)
         staged = unpacked / base
         if not (staged / "bin" / host_executable_name()).is_file():
@@ -493,15 +495,13 @@ def install_openh264(
     from_environment = os.environ.get("ALPHA2_OPENH264_DOWNLOAD_URL", "")
     url = download_url or (from_environment if from_environment.strip() else OPENH264_DOWNLOAD_URL)
     url = f"{url.rstrip('/')}/{entry.archive}"
+    source = _Source("openh264", _address_name(download_url, "ALPHA2_OPENH264_DOWNLOAD_URL"))
 
-    cache.mkdir(parents=True, exist_ok=True)
-    _remove_stale(cache, base)
-    # Stage inside the cache so one rename publishes it.
-    staging = Path(tempfile.mkdtemp(prefix=".install-", dir=cache))
+    staging = _staging_directory(cache, base)
     try:
         archive_path = staging / entry.archive
         actual = _download_file(
-            url, archive_path, "openh264", on_progress, cancel, f"; {entry.archive} is not there"
+            url, archive_path, cache, source, on_progress, cancel, f"; {entry.archive} is not there"
         )
         if actual != entry.archive_sha256:
             raise Alpha2HostInstallError(
@@ -524,8 +524,9 @@ def install_openh264(
                 f"OpenH264 {OPENH264_VERSION} has {entry.library_sha256}",
             )
         staged = staging / base
-        staged.mkdir()
-        (staged / entry.library).write_bytes(library)
+        with _in_cache(cache):
+            staged.mkdir()
+            (staged / entry.library).write_bytes(library)
 
         downloaded = _replace_directory(staged, directory, force=force, is_installed=installed)
         if downloaded:
@@ -550,6 +551,27 @@ def _checksum_of(listing: str, file: str) -> str | None:
         if match and match.group(2) == file:
             return match.group(1).lower()
     return None
+
+
+@contextlib.contextmanager
+def _in_cache(cache: Path) -> Iterator[None]:
+    """Around work on the cache's files, whose failures are ``CACHE_NOT_WRITABLE``."""
+    try:
+        yield
+    except OSError as error:
+        raise Alpha2HostInstallError(
+            "CACHE_NOT_WRITABLE",
+            f"cannot write to the cache directory {cache}: {error}; "
+            "set ALPHA2_HOST_CACHE_DIR to a directory with room that can be written to",
+        ) from error
+
+
+def _staging_directory(cache: Path, base: str) -> Path:
+    """Inside the cache, so one rename publishes what is staged."""
+    with _in_cache(cache):
+        cache.mkdir(parents=True, exist_ok=True)
+        _remove_stale(cache, base)
+        return Path(tempfile.mkdtemp(prefix=".install-", dir=cache))
 
 
 _DAY_SECONDS = 24 * 60 * 60
@@ -671,6 +693,59 @@ def _non_empty_directory(path: str) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class _Source:
+    kind: Literal["host", "openh264"]
+    name: str
+    """What a message calls the address when it cannot show it."""
+
+
+def _address_name(option: str | None, variable: str) -> str:
+    if option:
+        return "a file from the download address given"
+    return f"a file from the address in {variable}"
+
+
+def _split_url(address: str) -> urllib.parse.SplitResult | None:
+    """``None`` for an address that is not a URL."""
+    try:
+        parts = urllib.parse.urlsplit(address)
+        parts.port  # noqa: B018 - raises for a port that is not a number
+    except ValueError:
+        return None
+    if not parts.scheme or re.search(r"[\x00-\x20\x7f]", address):
+        return None
+    return parts
+
+
+def _shown_url(address: str, name: str) -> str:
+    """``address`` as a message shows it: scheme, host, port and path, without user info, query or
+    fragment, which may carry credentials. A path with an ``@`` may be the rest of a password with
+    an unescaped ``/``, so it is left out. An address that does not parse is not repeated; ``name``
+    says where it came from.
+    """
+    parts = _split_url(address)
+    if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
+        return name
+    path = "/..." if "@" in parts.path else parts.path
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{path}"
+
+
+def _request(address: str) -> urllib.request.Request:
+    """A login in the address becomes a header that a redirect does not carry on."""
+    parts = _split_url(address)
+    if parts is None:
+        raise urllib.error.URLError("it is not a valid URL")
+    login, has_login, host = parts.netloc.rpartition("@")
+    request = urllib.request.Request(urllib.parse.urlunsplit(parts._replace(netloc=host)))
+    if has_login:
+        user, _, password = login.partition(":")
+        pair = f"{urllib.parse.unquote(user)}:{urllib.parse.unquote(password)}"
+        encoded = base64.b64encode(pair.encode()).decode("ascii")
+        request.add_unredirected_header("Authorization", f"Basic {encoded}")
+    return request
+
+
 def _remedy(kind: str) -> str:
     base, variable = (
         (HOST_DOWNLOAD_URL, "ALPHA2_HOST_DOWNLOAD_URL")
@@ -684,63 +759,82 @@ def _remedy(kind: str) -> str:
     )
 
 
-def _failure(url: str, kind: str, error: BaseException) -> Alpha2HostInstallError:
+def _failure(url: str, source: _Source, error: object) -> Alpha2HostInstallError:
     reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(error, http.client.InvalidURL):
+        reason = "it is not a valid URL"
+    elif isinstance(error, http.client.HTTPException):
+        reason = f"{type(error).__name__}: {error}"
     return Alpha2HostInstallError(
-        "DOWNLOAD_FAILED", f"cannot download {url}: {reason}\n{_remedy(kind)}"
+        "DOWNLOAD_FAILED",
+        f"cannot download {_shown_url(url, source.name)}: {reason}\n{_remedy(source.kind)}",
     )
 
 
 def _open(  # type: ignore[no-untyped-def]
-    url: str, kind: str, cancel: threading.Event | None, not_found: str = _RELEASE_NOT_FOUND
+    url: str, source: _Source, cancel: threading.Event | None, not_found: str = _RELEASE_NOT_FOUND
 ):
     _check_cancel(cancel)
     try:
-        return urllib.request.urlopen(url, timeout=_TIMEOUT_SECONDS, context=_ssl_context())
+        return urllib.request.urlopen(
+            _request(url), timeout=_TIMEOUT_SECONDS, context=_ssl_context()
+        )
     except urllib.error.HTTPError as error:
-        hint = not_found if error.code == 404 else f"\n{_remedy(kind)}"
+        hint = not_found if error.code == 404 else f"\n{_remedy(source.kind)}"
         raise Alpha2HostInstallError(
-            "DOWNLOAD_FAILED", f"{url} answered {error.code}{hint}"
-        ) from error
-    except (urllib.error.URLError, OSError) as error:
-        raise _failure(url, kind, error) from error
+            "DOWNLOAD_FAILED", f"{_shown_url(url, source.name)} answered {error.code}{hint}"
+        ) from None
+    except (OSError, http.client.HTTPException) as error:
+        raise _failure(url, source, error) from None
 
 
-def _download_text(url: str, kind: str, cancel: threading.Event | None) -> str:
-    with _open(url, kind, cancel) as response:
+def _download_text(url: str, source: _Source, cancel: threading.Event | None) -> str:
+    with _open(url, source, cancel) as response:
         try:
             data: bytes = response.read()
-        except OSError as error:
-            raise _failure(url, kind, error) from error
+        except (OSError, http.client.HTTPException) as error:
+            raise _failure(url, source, error) from None
     return data.decode("utf-8", errors="replace")
 
 
 def _download_file(
     url: str,
     path: Path,
-    kind: str,
+    cache: Path,
+    source: _Source,
     on_progress: Callable[[int, int | None], None] | None,
     cancel: threading.Event | None,
     not_found: str = _RELEASE_NOT_FOUND,
 ) -> str:
     digest = hashlib.sha256()
-    with _open(url, kind, cancel, not_found) as response, path.open("wb") as file:
+    with _open(url, source, cancel, not_found) as response:
         length = response.headers.get("Content-Length")
         total = int(length) if length and length.isdigit() and int(length) > 0 else None
         received = 0
-        while True:
-            _check_cancel(cancel)
-            try:
-                chunk = response.read(_CHUNK)
-            except OSError as error:
-                raise _failure(url, kind, error) from error
-            if not chunk:
-                break
-            digest.update(chunk)
-            file.write(chunk)
-            received += len(chunk)
-            if on_progress is not None:
-                on_progress(received, total)
+        with _in_cache(cache):
+            file = path.open("wb")
+        try:
+            while True:
+                _check_cancel(cancel)
+                try:
+                    chunk = response.read(_CHUNK)
+                except (OSError, http.client.HTTPException) as error:
+                    raise _failure(url, source, error) from None
+                if not chunk:
+                    break
+                digest.update(chunk)
+                with _in_cache(cache):
+                    file.write(chunk)
+                received += len(chunk)
+                if on_progress is not None:
+                    on_progress(received, total)
+            with _in_cache(cache):
+                file.close()
+        finally:
+            with contextlib.suppress(OSError):
+                file.close()
+        if total is not None and received != total:
+            raise _failure(url, source, f"the connection closed after {received} of {total} bytes")
     return digest.hexdigest()
 
 

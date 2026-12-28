@@ -842,7 +842,7 @@ struct PlacedText<'t> {
 
 impl<'t> PlacedText<'t> {
     fn add_to(self, graph: &mut RenderGraph<'t>) -> Result<RenderNodeId, RenderError> {
-        let layer = text_layer(graph, self.texture, self.visual)?;
+        let layer = text_layer(graph, self.texture, self.visual, 1.0)?;
         graph
             .add_composite(vec![layer])
             .map_err(GraphError::into_render_error)
@@ -863,13 +863,14 @@ fn keyed_source<'t>(
 /// A prepared text placed on the graph's picture by `visual`, as one layer.
 ///
 /// Without shadows or bleeding boxes the layer is the keyed texture itself. Otherwise it is a
-/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
-/// placed glyphs, so offset and blur are in picture pixels; with caster planes each plane casts
-/// its own list, the first plane's lowest.
+/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs.
+/// Shadows are cast by the placed glyphs, their offset and blur in picture pixels times
+/// `shadow_scale`; with caster planes each plane casts its own list, the first plane's lowest.
 pub(crate) fn text_layer<'t>(
     graph: &mut RenderGraph<'t>,
     texture: TextTexture<'t>,
     visual: LayerTransform,
+    shadow_scale: f32,
 ) -> Result<GraphLayer, RenderError> {
     let glyphs = keyed_source(graph, texture.texture, texture.cache_key);
     let casters = texture
@@ -913,6 +914,7 @@ pub(crate) fn text_layer<'t>(
     }
     if texture.casters.is_empty() {
         for shadow in texture.shadows.iter().rev() {
+            let shadow = shadow.scaled(shadow_scale);
             let cast = graph
                 .add_shadow(placed, shadow.offset, shadow.sigma, shadow.color)
                 .map_err(GraphError::into_render_error)?;
@@ -929,6 +931,7 @@ pub(crate) fn text_layer<'t>(
             }])
             .map_err(GraphError::into_render_error)?;
         for shadow in caster.shadows.iter().rev() {
+            let shadow = shadow.scaled(shadow_scale);
             let cast = graph
                 .add_shadow(plane, shadow.offset, shadow.sigma, shadow.color)
                 .map_err(GraphError::into_render_error)?;
@@ -1153,7 +1156,7 @@ fn caption_graph_layer<'a>(
     graph: &mut RenderGraph<'a>,
     caption: &CaptionLayer<'a>,
 ) -> Result<GraphLayer, RenderError> {
-    let layer = text_layer(graph, caption.texture, caption.visual)?;
+    let layer = text_layer(graph, caption.texture, caption.visual, 1.0)?;
     if graph.node_kind(layer.source) != Some(RenderNodeKind::Source) {
         graph
             .set_cache_intent(layer.source, CacheIntent::Auto)

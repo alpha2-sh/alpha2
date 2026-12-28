@@ -939,3 +939,42 @@ test("an MP4 top-level walk for moov stops after a bounded number of boxes", asy
   );
   assert.ok(reads < 10_000, `${reads} reads`);
 });
+
+test(
+  "a track without a layout box declares nothing although another has one",
+  { skip },
+  async () => {
+    const mpeg51D = (124 << 16) | 6;
+    const filmOrder = chan(mpeg51D);
+    const trak = (id, ...layout) => {
+      const tkhd = box("tkhd", new Uint8Array(84));
+      new DataView(tkhd.buffer).setUint32(8 + 12, id);
+      const entry = box("sowt", new Uint8Array(28), ...layout);
+      const stsdHeader = Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 1]);
+      return box(
+        "trak",
+        tkhd,
+        box("mdia", box("minf", box("stbl", box("stsd", stsdHeader, entry)))),
+      );
+    };
+    const file = box(
+      "moov",
+      trak(1, box("chan", new Uint8Array(4), filmOrder)),
+      trak(2),
+    );
+    const speakers = (id) =>
+      readAudioSpeakers(
+        wasm,
+        blobReader(file),
+        file.length,
+        { id, codec: "pcm-s16", numberOfChannels: 6 },
+        null,
+      );
+    assert.deepEqual(
+      await speakers(1),
+      movChanSpeakers(wasm, filmOrder, 6),
+      "the declared track",
+    );
+    assert.equal(await speakers(2), null, "the undeclared track");
+  },
+);

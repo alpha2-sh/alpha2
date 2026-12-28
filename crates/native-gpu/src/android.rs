@@ -38,6 +38,8 @@ pub const MAX_CONVERSIONS_IN_FLIGHT: usize = 3;
 /// per plane.
 const DESCRIPTORS_PER_SET: u32 = 4;
 
+const MAX_IDLE_PLANES: usize = 2 * 4;
+
 static WAIT_TIMEOUT_NS: AtomicU64 = AtomicU64::new(30_000_000_000);
 
 pub(crate) fn set_wait_timeout(timeout: Duration) {
@@ -431,8 +433,6 @@ struct Frame {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
-    framebuffers: [vk::Framebuffer; 2],
-    target_views: [vk::ImageView; 2],
     /// The plane textures, held so wgpu cannot free them while the conversion writes them.
     targets: Vec<wgpu::Texture>,
 }
@@ -459,6 +459,7 @@ struct State {
 pub struct AhbImporter {
     state: Mutex<State>,
     raw: Raw,
+    planes: Arc<PlanePool>,
     queue_lock: Arc<QueueLock>,
     ten_bit: bool,
     gpu: GpuContext,
@@ -511,6 +512,7 @@ pub struct ImportedAhbFrame {
 }
 
 /// The two planes of a buffer: Vulkan and wgpu formats, and extent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PlaneTarget {
     format: vk::Format,
     texture_format: wgpu::TextureFormat,
@@ -544,6 +546,81 @@ fn plane_targets(width: u32, height: u32, ten_bit: bool) -> [PlaneTarget; 2] {
             height: height.div_ceil(2),
         },
     ]
+}
+
+struct Plane {
+    target: PlaneTarget,
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+    framebuffer: vk::Framebuffer,
+}
+
+struct IdlePlanes {
+    planes: VecDeque<Plane>,
+    closed: bool,
+    #[cfg(test)]
+    made: usize,
+}
+
+struct PlanePool {
+    device: ash::Device,
+    idle: Mutex<IdlePlanes>,
+}
+
+impl PlanePool {
+    fn new(device: ash::Device) -> Arc<Self> {
+        Arc::new(Self {
+            device,
+            idle: Mutex::new(IdlePlanes {
+                planes: VecDeque::new(),
+                closed: false,
+                #[cfg(test)]
+                made: 0,
+            }),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, IdlePlanes> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self, target: &PlaneTarget) -> Option<Plane> {
+        let mut idle = self.lock();
+        let newest = idle
+            .planes
+            .iter()
+            .rposition(|plane| plane.target == *target)?;
+        idle.planes.remove(newest)
+    }
+
+    fn put(&self, plane: Plane) {
+        let surplus = {
+            let mut idle = self.lock();
+            if idle.closed {
+                Some(plane)
+            } else {
+                idle.planes.push_back(plane);
+                (idle.planes.len() > MAX_IDLE_PLANES)
+                    .then(|| idle.planes.pop_front())
+                    .flatten()
+            }
+        };
+        if let Some(surplus) = surplus {
+            destroy_plane(&self.device, &surplus);
+        }
+    }
+
+    fn close(&self) {
+        let planes = {
+            let mut idle = self.lock();
+            idle.closed = true;
+            std::mem::take(&mut idle.planes)
+        };
+        for plane in planes {
+            destroy_plane(&self.device, &plane);
+        }
+    }
 }
 
 /// The viewport covering `target`; plane extents are far below where `f32` loses integers.
@@ -637,6 +714,7 @@ impl AhbImporter {
         }
         Ok(Self {
             state: Mutex::new(state),
+            planes: PlanePool::new(raw.device.clone()),
             raw,
             queue_lock,
             ten_bit,
@@ -1077,21 +1155,38 @@ impl AhbImporter {
         Ok(pipelines[0])
     }
 
-    /// Makes a plane texture wgpu owns, and the view the conversion renders into.
-    #[allow(clippy::too_many_lines)]
-    fn make_target(
-        &self,
-        frame: &mut Frame,
-        target: &PlaneTarget,
-    ) -> Result<vk::ImageView, AhbImportError> {
+    fn plane(&self, pass: vk::RenderPass, target: &PlaneTarget) -> Result<Plane, AhbImportError> {
+        if let Some(plane) = self.planes.take(target) {
+            return Ok(plane);
+        }
+        let mut plane = Plane {
+            target: *target,
+            image: vk::Image::null(),
+            memory: vk::DeviceMemory::null(),
+            view: vk::ImageView::null(),
+            framebuffer: vk::Framebuffer::null(),
+        };
+        if let Err(error) = self.make_plane(pass, &mut plane) {
+            destroy_plane(&self.raw.device, &plane);
+            return Err(error);
+        }
+        #[cfg(test)]
+        {
+            self.planes.lock().made += 1;
+        }
+        Ok(plane)
+    }
+
+    fn make_plane(&self, pass: vk::RenderPass, plane: &mut Plane) -> Result<(), AhbImportError> {
         let device = &self.raw.device;
+        let target = plane.target;
         let extent = vk::Extent3D {
             width: target.width,
             height: target.height,
             depth: 1,
         };
         // SAFETY: plain object creation on this device.
-        let image = unsafe {
+        plane.image = unsafe {
             device.create_image(
                 &vk::ImageCreateInfo::default()
                     .image_type(vk::ImageType::TYPE_2D)
@@ -1112,43 +1207,58 @@ impl AhbImporter {
         }
         .map_err(|error| failed("vkCreateImage", error))?;
         // SAFETY: the image was just made on this device.
-        let requirements = unsafe { device.get_image_memory_requirements(image) };
-        let memory = self
+        let requirements = unsafe { device.get_image_memory_requirements(plane.image) };
+        let memory_type = self
             .raw
             .memory_type(
                 requirements.memory_type_bits,
                 vk::MemoryPropertyFlags::DEVICE_LOCAL,
             )
-            .ok_or_else(|| AhbImportError::Other("no memory type holds a plane".into()))
-            .and_then(|index| {
-                // SAFETY: a plain allocation of a type the image allows.
-                unsafe {
-                    device.allocate_memory(
-                        &vk::MemoryAllocateInfo::default()
-                            .allocation_size(requirements.size)
-                            .memory_type_index(index),
-                        None,
-                    )
-                }
-                .map_err(|error| failed("vkAllocateMemory", error))
-            });
-        let memory = match memory {
-            Ok(memory) => memory,
-            Err(error) => {
-                // SAFETY: the image is unused.
-                unsafe { device.destroy_image(image, None) };
-                return Err(error);
-            }
-        };
-        // SAFETY: the memory was allocated for this image's requirements.
-        if let Err(error) = unsafe { device.bind_image_memory(image, memory, 0) } {
-            // SAFETY: both are unused.
-            unsafe {
-                device.destroy_image(image, None);
-                device.free_memory(memory, None);
-            }
-            return Err(failed("vkBindImageMemory", error));
+            .ok_or_else(|| AhbImportError::Other("no memory type holds a plane".into()))?;
+        // SAFETY: a plain allocation of a type the image allows.
+        plane.memory = unsafe {
+            device.allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(requirements.size)
+                    .memory_type_index(memory_type),
+                None,
+            )
         }
+        .map_err(|error| failed("vkAllocateMemory", error))?;
+        // SAFETY: the memory was allocated for this image's requirements.
+        unsafe { device.bind_image_memory(plane.image, plane.memory, 0) }
+            .map_err(|error| failed("vkBindImageMemory", error))?;
+        // SAFETY: a view of the whole image in its own format.
+        plane.view = unsafe {
+            device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(plane.image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(target.format)
+                    .subresource_range(whole_image()),
+                None,
+            )
+        }
+        .map_err(|error| failed("vkCreateImageView", error))?;
+        let attachments = [plane.view];
+        // SAFETY: the view's format matches the pass, and it lives as long as the framebuffer.
+        plane.framebuffer = unsafe {
+            device.create_framebuffer(
+                &vk::FramebufferCreateInfo::default()
+                    .render_pass(pass)
+                    .attachments(&attachments)
+                    .width(target.width)
+                    .height(target.height)
+                    .layers(1),
+                None,
+            )
+        }
+        .map_err(|error| failed("vkCreateFramebuffer", error))?;
+        Ok(())
+    }
+
+    fn lend(&self, plane: Plane) -> Result<wgpu::Texture, AhbImportError> {
+        let target = plane.target;
         let size = wgpu::Extent3d {
             width: target.width,
             height: target.height,
@@ -1156,10 +1266,15 @@ impl AhbImporter {
         };
         let texture = {
             // SAFETY: the context is Vulkan, checked when the importer was made.
-            let hal = unsafe { self.gpu.device().as_hal::<wgpu_hal::api::Vulkan>() }
-                .ok_or_else(|| AhbImportError::Other("the GPU device is not Vulkan".into()))?;
-            // SAFETY: the image and its dedicated memory were made on this device with the
-            // descriptor's format and size; wgpu-hal takes ownership of both.
+            let Some(hal) = (unsafe { self.gpu.device().as_hal::<wgpu_hal::api::Vulkan>() }) else {
+                self.planes.put(plane);
+                return Err(AhbImportError::Other("the GPU device is not Vulkan".into()));
+            };
+            let image = plane.image;
+            let pool = Arc::clone(&self.planes);
+            let put_back = Box::new(move || pool.put(plane));
+            // SAFETY: the image was made on this device with the descriptor's format and size, and
+            // lives until the callback, which wgpu-hal calls when it destroys the texture.
             unsafe {
                 hal.texture_from_raw(
                     image,
@@ -1174,14 +1289,14 @@ impl AhbImporter {
                         memory_flags: wgpu_hal::MemoryFlags::empty(),
                         view_formats: Vec::new(),
                     },
-                    None,
-                    wgpu_hal::vulkan::TextureMemory::Dedicated(memory),
+                    Some(put_back),
+                    wgpu_hal::vulkan::TextureMemory::External,
                 )
             }
         };
         // SAFETY: the conversion leaves the image in the shader-read layout before any wgpu
         // submission can use it, and the texture is this device's.
-        let texture = unsafe {
+        Ok(unsafe {
             self.gpu
                 .device()
                 .create_texture_from_hal::<wgpu_hal::api::Vulkan>(
@@ -1198,20 +1313,7 @@ impl AhbImporter {
                     },
                     wgpu::TextureUses::RESOURCE,
                 )
-        };
-        frame.targets.push(texture);
-        // SAFETY: the image lives while `frame` holds its texture.
-        unsafe {
-            device.create_image_view(
-                &vk::ImageViewCreateInfo::default()
-                    .image(image)
-                    .view_type(vk::ImageViewType::TYPE_2D)
-                    .format(target.format)
-                    .subresource_range(whole_image()),
-                None,
-            )
-        }
-        .map_err(|error| failed("vkCreateImageView", error))
+        })
     }
 
     /// Imports `buffer`, makes its planes, and records and submits the conversion.
@@ -1323,23 +1425,12 @@ impl AhbImporter {
             );
         }
         let mut passes = [vk::RenderPass::null(); 2];
-        for (plane, target) in targets.iter().enumerate() {
-            frame.target_views[plane] = self.make_target(frame, target)?;
-            passes[plane] = self.render_pass(state, target.format)?;
-            let attachments = [frame.target_views[plane]];
-            // SAFETY: the view's format matches the pass, and it lives as long as the frame.
-            frame.framebuffers[plane] = unsafe {
-                device.create_framebuffer(
-                    &vk::FramebufferCreateInfo::default()
-                        .render_pass(passes[plane])
-                        .attachments(&attachments)
-                        .width(target.width)
-                        .height(target.height)
-                        .layers(1),
-                    None,
-                )
-            }
-            .map_err(|error| failed("vkCreateFramebuffer", error))?;
+        let mut framebuffers = [vk::Framebuffer::null(); 2];
+        for (index, target) in targets.iter().enumerate() {
+            passes[index] = self.render_pass(state, target.format)?;
+            let plane = self.plane(passes[index], target)?;
+            framebuffers[index] = plane.framebuffer;
+            frame.targets.push(self.lend(plane)?);
         }
         let command = slot.command;
         // SAFETY: the slot's command buffer is idle; its pool allows resetting on begin.
@@ -1385,7 +1476,7 @@ impl AhbImporter {
                     command,
                     &vk::RenderPassBeginInfo::default()
                         .render_pass(passes[plane])
-                        .framebuffer(frame.framebuffers[plane])
+                        .framebuffer(framebuffers[plane])
                         .render_area(area),
                     vk::SubpassContents::INLINE,
                 );
@@ -1450,6 +1541,7 @@ impl AhbImporter {
 
 impl Drop for AhbImporter {
     fn drop(&mut self) {
+        self.planes.close();
         let device = self.raw.device.clone();
         let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         while let Some(oldest) = state.in_flight.pop_front() {
@@ -1530,15 +1622,19 @@ fn destroy_frame(device: &ash::Device, frame: &Frame) {
     // SAFETY: no submitted work uses the frame any more; its plane textures belong to wgpu and
     // drop with it.
     unsafe {
-        for framebuffer in frame.framebuffers {
-            device.destroy_framebuffer(framebuffer, None);
-        }
-        for view in frame.target_views {
-            device.destroy_image_view(view, None);
-        }
         device.destroy_image_view(frame.view, None);
         device.destroy_image(frame.image, None);
         device.free_memory(frame.memory, None);
+    }
+}
+
+fn destroy_plane(device: &ash::Device, plane: &Plane) {
+    // SAFETY: no submitted work uses the plane any more, and wgpu holds no texture of it.
+    unsafe {
+        device.destroy_framebuffer(plane.framebuffer, None);
+        device.destroy_image_view(plane.view, None);
+        device.destroy_image(plane.image, None);
+        device.free_memory(plane.memory, None);
     }
 }
 
@@ -1655,9 +1751,13 @@ mod tests {
     }
 
     fn buffer() -> Arc<Buffer> {
+        buffer_of(64, 64)
+    }
+
+    fn buffer_of(width: u32, height: u32) -> Arc<Buffer> {
         let description = ndk_sys::AHardwareBuffer_Desc {
-            width: 64,
-            height: 64,
+            width,
+            height,
             layers: 1,
             format: ndk_sys::AHardwareBuffer_Format::AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420.0,
             usage: ndk_sys::AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE.0,
@@ -1880,5 +1980,80 @@ mod tests {
             .expect_err("the device is lost");
         assert_eq!(error.fault(), Some(GpuFault::DeviceLost));
         assert_eq!(still_held(&held), 0);
+    }
+
+    fn pairs_made(importer: &AhbImporter) -> usize {
+        importer.planes.lock().made / 2
+    }
+
+    fn finish_and_release(importer: &AhbImporter) {
+        importer
+            .reclaim(&mut importer.lock(), 0)
+            .expect("the conversions finish");
+        importer
+            .gpu
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the device is idle");
+    }
+
+    #[test]
+    fn plane_targets_are_reused() {
+        let Some(importer) = importer() else {
+            return;
+        };
+        for _ in 0..10 {
+            import_and_finish(&importer, buffer()).expect("an import");
+            finish_and_release(&importer);
+        }
+        assert_eq!(pairs_made(&importer), 1);
+        let frames = [(); 3].map(|()| submit(&importer, buffer()).expect("an import"));
+        assert_eq!(pairs_made(&importer), 3, "a pair in use is not lent again");
+        drop(frames);
+        finish_and_release(&importer);
+        assert_eq!(importer.planes.lock().planes.len(), 6);
+    }
+
+    #[test]
+    fn a_plane_texture_may_outlive_its_importer() {
+        let Some(importer) = importer() else {
+            return;
+        };
+        let gpu = importer.gpu().clone();
+        let frame = submit(&importer, buffer()).expect("an import");
+        let pool = Arc::downgrade(&importer.planes);
+        drop(importer);
+        let pool = pool.upgrade().expect("the textures keep the pool");
+        assert!(pool.lock().closed);
+        drop(frame);
+        gpu.poll(wgpu::PollType::wait_indefinitely())
+            .expect("the device is idle");
+        assert!(pool.lock().planes.is_empty());
+        assert_eq!(Arc::strong_count(&pool), 1, "both planes came back");
+    }
+
+    #[test]
+    fn another_size_pushes_out_the_idle_targets() {
+        let Some(importer) = importer() else {
+            return;
+        };
+        import_and_finish(&importer, buffer()).expect("an import");
+        finish_and_release(&importer);
+        let frames = [(); 4].map(|()| {
+            let frame = submit(&importer, buffer_of(128, 64)).expect("an import");
+            importer
+                .reclaim(&mut importer.lock(), 0)
+                .expect("the conversion finishes");
+            frame
+        });
+        assert_eq!(importer.planes.lock().planes.len(), 2);
+        drop(frames);
+        finish_and_release(&importer);
+        let idle = importer.planes.lock();
+        assert_eq!(idle.planes.len(), MAX_IDLE_PLANES);
+        assert!(
+            idle.planes
+                .iter()
+                .all(|plane| plane.target.width == 2 * plane.target.height)
+        );
     }
 }

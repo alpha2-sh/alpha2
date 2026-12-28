@@ -347,7 +347,7 @@ fn channel_rms(path: &std::path::Path, (from, to): (f64, f64)) -> Vec<f64> {
         .expect("this platform has audio decoders");
     let mut stream = alpha2_host_media::audio_stream::AudioStream::open_file(
         path,
-        decoders.as_ref(),
+        decoders,
         48_000,
         None,
         alpha2_host_media::DecodePolicy::default(),
@@ -3355,6 +3355,24 @@ fn source_pictures(
         .collect::<Vec<_>>();
     pictures.sort_by_key(|frame| frame.index);
     Some(pictures)
+}
+
+#[test]
+fn a_source_whose_picture_starts_late_is_drawn_to_its_last_picture() {
+    let times = [
+        180_000, 232_000, 236_000, 240_000, 264_000, 288_000, 296_000,
+    ];
+    let clip = tests_dir().join("corpus/late-video.mp4");
+    let Some(pictures) = source_pictures(&clip, 192, &times) else {
+        return;
+    };
+    let repeated = pictures
+        .windows(2)
+        .filter(|pair| pair[0].pixels == pair[1].pixels)
+        .map(|pair| times[pair[1].index as usize])
+        .collect::<Vec<_>>();
+    assert_eq!(pictures.len(), times.len());
+    assert_eq!(repeated, Vec::<i64>::new());
 }
 
 #[test]

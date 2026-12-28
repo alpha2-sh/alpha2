@@ -3490,9 +3490,13 @@ fn export_and_conform_refuse_the_flags_of_the_other_command() {
         &["--out", "unused.mp4"][..],
         &["--media", "proxies"],
         &["--video-codec", "av1"],
+        &["--resource", "v", "lut", "l.cube"],
     ] {
         refused(crate::cli::conform_cli(args(flag)), flag[0]);
     }
+    let resource = ["--out", "unused.mp4", "--resource", "v", "lut", "l.cube"];
+    let taken = crate::cli::parse_export_args(args(&resource)).expect("export takes a resource");
+    assert!(taken.resources["v"].contains_key("lut"));
 }
 
 #[test]
@@ -3504,10 +3508,6 @@ fn conform_takes_its_media_flags_and_a_purpose() {
         "v=v.mp4",
         "--frames",
         "s=a.png,,b.png",
-        "--resource",
-        "v",
-        "lut",
-        "l.cube",
         "--purpose",
         "thumbnail",
         "--video-decode",

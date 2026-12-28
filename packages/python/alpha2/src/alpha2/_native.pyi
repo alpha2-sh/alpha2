@@ -17,9 +17,10 @@ class InternalError(RuntimeError):
     code: str
     """Always ``INTERNAL``."""
 
-def validate_project_json(json: str) -> list[str]:
+def check_project_json(json: str) -> tuple[list[str], int | None]:
     """Why the engine refuses a project document (JSON text), one ``path: message`` line per
-    error: empty when it is valid."""
+    error: empty when it is valid. And where a whole-project export ends, in ticks: None for a
+    timeline that shows nothing or a document that is not valid."""
 
 def diagnose_project_json(json: str, options: str) -> str:
     """Every problem in a project document given as text, as the diagnostics report's JSON.
@@ -33,12 +34,6 @@ def diagnose_plugin_manifest_json(json: str, options: str = "{}") -> str:
     ``options`` is JSON ``{fix?, text?, excerpt?, limit?}``.
 
     Raises ValueError for options that do not parse.
-    """
-
-def project_end_ticks(json: str) -> int | None:
-    """Where a whole-project export ends, in ticks, or None for a timeline that shows nothing.
-
-    Raises ValueError for a document that is not a valid project.
     """
 
 def lint_project_json(json: str) -> str:

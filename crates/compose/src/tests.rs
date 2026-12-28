@@ -2605,6 +2605,68 @@ fn times_past_what_a_project_holds_are_refused_with_a_path() {
     );
 }
 
+fn compile_without_a_length(file: &str, spec: &Value) -> Result<String, String> {
+    let mut facts = facts();
+    facts["media"][file]
+        .as_object_mut()
+        .expect("facts")
+        .remove("duration_ticks");
+    compile_json(&spec.to_string(), &facts.to_string(), &[]).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_trimmed_video_needs_no_length() {
+    for (file, body) in [
+        ("wide.mp4", json!({"type": "media", "path": "wide.mp4"})),
+        (
+            "music.m4a",
+            json!({"type": "stack", "children": [
+                {"type": "color", "duration": 1},
+                {"type": "audio", "path": "music.m4a"},
+            ]}),
+        ),
+    ] {
+        let mut spec = json!({"body": body});
+        let error = compile_without_a_length(file, &spec).expect_err("an open end");
+        assert!(
+            error.ends_with(&format!(
+                "\"{file}\" has no length that can be measured; give trim_end"
+            )),
+            "{error}"
+        );
+        let node = match file {
+            "wide.mp4" => &mut spec["body"],
+            _ => &mut spec["body"]["children"][1],
+        };
+        node["trim_end"] = json!(1);
+        compile_without_a_length(file, &spec).expect("a trimmed file compiles");
+    }
+}
+
+#[test]
+fn a_fitted_slideshow_needs_the_length() {
+    let mut spec = slideshow();
+    spec["body"]
+        .as_object_mut()
+        .expect("body")
+        .remove("seconds");
+    spec["body"]["fit_to"] = json!("music.m4a");
+    spec["audio"] = json!([{"type": "audio", "path": "music.m4a", "trim_end": 4}]);
+    let error = compile_without_a_length("music.m4a", &spec).expect_err("no length to fit");
+    assert_eq!(
+        error,
+        "spec.body.fit_to: \"music.m4a\" has no length that can be measured; give seconds"
+    );
+    compile(&spec);
+    let error =
+        compile_without_a_length("music.m4a", &slideshow()).expect_err("a bed plays it all");
+    assert_eq!(
+        error,
+        "spec.audio[0].path: \"music.m4a\" has no length that can be measured; give it to an \
+         audio node with trim_end"
+    );
+}
+
 #[test]
 fn canvas_presets_give_their_size_at_30_fps() {
     let settings = |canvas: Option<Value>| {

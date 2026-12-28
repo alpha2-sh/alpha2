@@ -38,6 +38,38 @@
       "title": {
         "type": "string"
       },
+      "level": {
+        "enum": [
+          1,
+          2.5
+        ]
+      },
+      "gain": {
+        "const": 1.0
+      },
+      "one": {
+        "const": 1
+      },
+      "pair": {
+        "enum": [
+          [
+            0,
+            1.0
+          ],
+          {
+            "a": 1,
+            "b": 2.0
+          }
+        ]
+      },
+      "bits": {
+        "enum": [
+          [
+            0,
+            1
+          ]
+        ]
+      },
       "region": {
         "type": "object",
         "required": [
@@ -157,6 +189,43 @@
         "type": "string",
         "title": "Title",
         "description": "A param named like an annotation keyword."
+      },
+      "level": {
+        "title": "Level",
+        "enum": [
+          1,
+          2.5
+        ]
+      },
+      "gain": {
+        "title": "Gain",
+        "const": 1.0
+      },
+      "one": {
+        "title": "One",
+        "const": 1
+      },
+      "pair": {
+        "title": "Pair",
+        "enum": [
+          [
+            0,
+            1.0
+          ],
+          {
+            "a": 1,
+            "b": 2.0
+          }
+        ]
+      },
+      "bits": {
+        "title": "Bits",
+        "enum": [
+          [
+            0,
+            1
+          ]
+        ]
       },
       "region": {
         "type": "object",
@@ -407,6 +476,83 @@
         "constructor": 1
       },
       "problem": "params.constructor is not allowed"
+    },
+    {
+      "name": "enum-integer-written-with-a-fraction",
+      "params": {
+        "mode": "fast",
+        "level": 1.0
+      },
+      "problem": null
+    },
+    {
+      "name": "const-with-a-fraction-written-as-an-integer",
+      "params": {
+        "mode": "fast",
+        "gain": 1
+      },
+      "problem": null
+    },
+    {
+      "name": "enum-list-compares-its-numbers-by-value",
+      "params": {
+        "mode": "fast",
+        "pair": [
+          0.0,
+          1
+        ]
+      },
+      "problem": null
+    },
+    {
+      "name": "enum-object-compares-its-numbers-by-value-in-any-order",
+      "params": {
+        "mode": "fast",
+        "pair": {
+          "b": 2,
+          "a": 1.0
+        }
+      },
+      "problem": null
+    },
+    {
+      "name": "enum-boolean-is-no-number",
+      "params": {
+        "mode": "fast",
+        "level": true
+      },
+      "problem": "params.level must be one of [1,2.5]"
+    },
+    {
+      "name": "const-boolean-is-no-number",
+      "params": {
+        "mode": "fast",
+        "one": true
+      },
+      "problem": "params.one must be 1"
+    },
+    {
+      "name": "enum-boolean-in-a-list-is-no-number",
+      "params": {
+        "mode": "fast",
+        "bits": [
+          false,
+          true
+        ]
+      },
+      "problem": "params.bits must be one of [[0,1]]"
+    },
+    {
+      "name": "enum-longer-list-differs",
+      "params": {
+        "mode": "fast",
+        "bits": [
+          0,
+          1,
+          1
+        ]
+      },
+      "problem": "params.bits must be one of [[0,1]]"
     }
   ]
 }

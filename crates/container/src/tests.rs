@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
+use crate::mp4::tests::cut::packets_to_the_cut;
 
 /// A file in memory that counts the bytes read of it.
 pub(crate) struct CountedReads {
@@ -35,7 +36,7 @@ impl Seek for CountedReads {
     }
 }
 
-fn track(kind: TrackKind, enabled: bool, default: bool) -> TrackInfo {
+fn track(kind: TrackKind, codec: AudioCodec, default: bool) -> TrackInfo {
     TrackInfo {
         id: TrackId(1),
         kind,
@@ -44,23 +45,36 @@ fn track(kind: TrackKind, enabled: bool, default: bool) -> TrackInfo {
         language: None,
         title: None,
         default,
-        enabled,
+        enabled: false,
         video: None,
-        audio: None,
+        audio: (kind == TrackKind::Audio).then(|| AudioTrack {
+            codec,
+            codec_private: Bytes::new(),
+            sample_rate: 48_000,
+            channels: 1,
+            speakers: None,
+            bits_per_sample: None,
+            priming: 0,
+            seek_preroll: None,
+        }),
     }
 }
 
 #[test]
-fn the_default_track_is_the_first_enabled_default_else_the_first() {
+fn the_default_track_is_the_first_flagged_one_else_the_first_that_plays() {
+    let other = AudioCodec::Other(FourCc(*b"ima4"));
+    assert!(AudioCodec::Other(FourCc(*b"alaw")).is_source_sound());
     let tracks = [
-        track(TrackKind::Video, true, false),
-        track(TrackKind::Audio, true, false),
-        track(TrackKind::Audio, false, true),
-        track(TrackKind::Audio, true, true),
+        track(TrackKind::Video, other, false),
+        track(TrackKind::Audio, other, true),
+        track(TrackKind::Audio, AudioCodec::Dts, false),
+        track(TrackKind::Audio, AudioCodec::Mp2, true),
+        track(TrackKind::Audio, AudioCodec::Aac, true),
     ];
     assert_eq!(default_track(&tracks, TrackKind::Audio), Some(3));
+    assert_eq!(default_track(&tracks[..3], TrackKind::Audio), Some(2));
+    assert_eq!(default_track(&tracks[..2], TrackKind::Audio), None);
     assert_eq!(default_track(&tracks, TrackKind::Video), Some(0));
-    assert_eq!(default_track(&tracks[..2], TrackKind::Audio), Some(1));
     assert_eq!(default_track(&tracks, TrackKind::Other), None);
 }
 
@@ -119,7 +133,7 @@ pub(crate) fn end_of_packets(
     reader.seek(track.id, i64::MIN).expect("seek");
     let rate = track.audio.as_ref().map_or(1, |audio| audio.sample_rate);
     let mut latest = None;
-    while let Some(packet) = reader.next_packet(track.id).expect(name) {
+    for packet in packets_to_the_cut(reader, track.id).0 {
         if packet.hidden {
             continue;
         }

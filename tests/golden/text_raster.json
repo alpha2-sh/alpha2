@@ -101,7 +101,7 @@
         "layoutX": 6.0,
         "layoutY": 6.0,
         "lineCount": 3,
-        "pixelsFnv1a": "1adf789c60fa1cd5",
+        "pixelsFnv1a": "fe0c5042c08de1ea",
         "width": 162
       },
       "name": "caption-outline-and-boxes",
@@ -151,7 +151,7 @@
         "layoutX": 2.0,
         "layoutY": 2.0,
         "lineCount": 1,
-        "pixelsFnv1a": "bad2715e346faeab",
+        "pixelsFnv1a": "d803e00ae48dc71e",
         "width": 50
       },
       "name": "outline-only-fraction",
@@ -310,7 +310,7 @@
         "layoutX": 0.0,
         "layoutY": 1.0,
         "lineCount": 1,
-        "pixelsFnv1a": "404c47bad14e7ce6",
+        "pixelsFnv1a": "3a394924fed94a75",
         "width": 339
       },
       "name": "emoji-colr-sequences",
@@ -420,7 +420,7 @@
         "layoutX": 0.0,
         "layoutY": 1.0,
         "lineCount": 2,
-        "pixelsFnv1a": "f2018f4b38e76776",
+        "pixelsFnv1a": "7eaf1ed77f3a7726",
         "width": 160
       },
       "name": "emoji-in-right-to-left",
@@ -449,7 +449,7 @@
         "layoutX": 4.0,
         "layoutY": 4.0,
         "lineCount": 1,
-        "pixelsFnv1a": "03717b0ccff1ab54",
+        "pixelsFnv1a": "58a175d1dcd87f0c",
         "width": 296
       },
       "name": "color-paintings-outlined",
@@ -524,7 +524,7 @@
         "layoutX": 7.0,
         "layoutY": 6.0,
         "lineCount": 1,
-        "pixelsFnv1a": "aea11d315d0ab9e5",
+        "pixelsFnv1a": "848715b3b590809d",
         "width": 200
       },
       "name": "two-strokes",
@@ -692,7 +692,7 @@
         "layoutX": 6.0,
         "layoutY": 6.0,
         "lineCount": 2,
-        "pixelsFnv1a": "471e5aaa0d1bebb1",
+        "pixelsFnv1a": "78c2e7c9cdf3a1d6",
         "width": 162
       },
       "name": "split-background",
@@ -743,7 +743,7 @@
         "layoutX": 4.0,
         "layoutY": 6.0,
         "lineCount": 2,
-        "pixelsFnv1a": "092cd0f4065d0cdf",
+        "pixelsFnv1a": "840b077e6f8abcd8",
         "width": 268
       },
       "name": "animated-scale-rotate",
@@ -951,7 +951,7 @@
         "layoutX": 3.0,
         "layoutY": 3.0,
         "lineCount": 1,
-        "pixelsFnv1a": "4f95053c533d2a7b",
+        "pixelsFnv1a": "875c74f90d506f15",
         "width": 325
       },
       "name": "rich-decorations",
@@ -1081,7 +1081,7 @@
         "layoutX": 3.0,
         "layoutY": 11.0,
         "lineCount": 2,
-        "pixelsFnv1a": "28e350fd84dac1db",
+        "pixelsFnv1a": "dd2efbbecbf041a7",
         "width": 306
       },
       "name": "animated-push-word",
@@ -1207,7 +1207,7 @@
         "layoutX": 4.0,
         "layoutY": 4.0,
         "lineCount": 1,
-        "pixelsFnv1a": "39cbf3adbfa7d5b6",
+        "pixelsFnv1a": "70927bd0b3ee7569",
         "width": 308
       },
       "name": "animated-reveal-characters",
@@ -1434,7 +1434,7 @@
         "layoutX": 3.0,
         "layoutY": 3.0,
         "lineCount": 3,
-        "pixelsFnv1a": "286664ebf6de0624",
+        "pixelsFnv1a": "c6662e0b91c6e77a",
         "width": 186
       },
       "name": "embolden-outlined-wrapped",

@@ -28,6 +28,7 @@ from alpha2 import (
     Alpha2HostError,
     Alpha2ProjectValidationError,
     HostClient,
+    _native,
 )
 from alpha2.client import _HOST_SHUTDOWN_TIMEOUT, resolve_host_binary
 from alpha2.errors import failure_class_of_code
@@ -157,6 +158,10 @@ def test_the_plugins_option_becomes_the_serve_flags_and_a_malformed_one_starts_n
     assert flags({"origins": "none", "root": "none"}) == [
         ["--plugin-origins", "none", "--plugin-root", "none"]
     ]
+    assert flags({"origins": "manifest"}) == [["--plugin-origins", "manifest"]]
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=sys.executable, remote_media={"origins": "manifest"})  # type: ignore[typeddict-item]
+    assert caught.value.code == "INVALID_INPUT"
     assert flags({"isolation": "in-process", "resource_root": "models"}) == [
         [
             "--plugin-isolation",
@@ -3823,3 +3828,90 @@ def test_malformed_plugin_limits_are_refused(field: str, value: object, tmp_path
         HostClient(host_path=tmp_path / "unused", plugins={field: value})  # type: ignore[misc]
     assert caught.value.code == "INVALID_INPUT"
     assert caught.value.message.startswith(f"plugins.{field}")
+
+
+def nested_past_the_recursion_limit() -> list[Any]:
+    value: list[Any] = []
+    for _ in range(sys.getrecursionlimit() * 2):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [Decimal(16), Path("clip.mp4"), {16}, nested_past_the_recursion_limit()],
+    ids=["decimal", "path", "set", "too-deep"],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda client, project, out: client.export(**export_args(out, project=project)),
+        lambda client, project, out: client.export_audio(project, out.with_suffix(".wav")),
+        lambda client, project, out: client.still(project, 0),
+        lambda client, project, out: client.conform(project),
+    ],
+    ids=["export", "export_audio", "still", "conform"],
+)
+def test_a_project_value_json_cannot_write_is_refused_before_a_host_starts(
+    call: Callable[[HostClient, Any, Path], Any],
+    value: object,
+    tmp_path: Path,
+    fake_host: FakeHost,
+) -> None:
+    starts = tmp_path / "starts"
+    client = HostClient(host_path=fake_host(tmp_path, started_host(starts)))
+    project = project_document()
+    project["settings"]["width"] = value
+    with pytest.raises(Alpha2ProjectValidationError) as caught:
+        call(client, project, tmp_path / "out.mp4")
+    assert caught.value.code == "INVALID_INPUT"
+    [problem] = caught.value.problems
+    assert problem.startswith("project cannot be written as JSON: ")
+    assert lines_in(starts) == []
+
+
+def test_a_request_writes_and_reads_its_project_once(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "log"
+    span = {"start": 0, "end": 12_000}
+    clip = {"id": "c", "source_id": "a", "timeline_range": span, "source_range": span}
+    project = {
+        **project_document(),
+        "name": "\u00e9\u4e2d\U0001f600",
+        "sources": [{"id": "a", "kind": "audio", "locator": "tone.wav"}],
+        "timeline": {"tracks": [{"id": "m", "name": "m", "kind": "audio", "clips": [clip]}]},
+    }
+    dumps = json.dumps
+    writes: list[object] = []
+    reads: list[str] = []
+
+    def counted_dumps(value: Any, **options: Any) -> str:
+        if value is project or (isinstance(value, dict) and value.get("project") is project):
+            writes.append(value)
+        return dumps(value, **options)
+
+    class CountedNative:
+        def __getattr__(self, name: str) -> Any:
+            if name.endswith("_project_json"):
+                reads.append(name)
+            return getattr(_native, name)
+
+    monkeypatch.setattr(json, "dumps", counted_dumps)
+    monkeypatch.setattr(alpha2._project, "_native", CountedNative())
+    with HostClient(host_path=fake_host(tmp_path, paths_host(log))) as client:
+        out = export_args(tmp_path / "out.webm", project=project, assets={"a": "tone.wav"})
+        del out["end_ticks"]
+        calls: list[Callable[[], Any]] = [
+            lambda: client.export(**out),
+            lambda: client.export_audio(project, tmp_path / "out.wav", assets={"a": "tone.wav"}),
+            lambda: client.stills(project, [(0, None)]),
+            lambda: client.conform(project),
+        ]
+        for call in calls:
+            writes.clear()
+            reads.clear()
+            call()
+            assert (len(writes), len(reads)) == (1, 1)
+    sent = [json.loads(line).get("request") for line in lines_in(log)]
+    assert [request["project"] for request in sent if request is not None] == [project] * 4

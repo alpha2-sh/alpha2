@@ -4,18 +4,18 @@
 //! The engine asks only for a source's media for a purpose; an [`AssetResolver`] answers for
 //! originals and a [`DerivativeProvider`] for proxies.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use alpha2_assets::{
     AssetCatalog, AssetEntry, AudioStreamFacts, ConformIssue, ConformReport, MediaPurpose,
     OriginalState, ProxyState, ProxyVariant, Selection, conform_sources,
 };
 use alpha2_extensions::Registry;
-use alpha2_media::{CancelToken, SourceId, StreamKind};
+use alpha2_media::{SourceId, StreamKind};
 use alpha2_model::{
     AudioStreamShape, MediaFingerprint, MediaKind, Project, ProviderSource, StreamTopology,
     VideoStreamShape,
@@ -187,11 +187,12 @@ pub fn resolve_sources(
     let wanted = sources
         .iter()
         .map(|source| source.id.clone())
-        .collect::<Vec<_>>();
+        .collect::<HashSet<_>>();
     for source in sources
         .into_iter()
         .filter(|source| source.is_host_supplied())
     {
+        stop_check()?;
         let hash_recorded = source
             .fingerprint
             .as_ref()
@@ -244,6 +245,7 @@ pub fn resolve_sources(
         add_proxies(&mut entry, proxies, hardware, &mut frames, &mut proxy_paths);
         assets.push(entry);
     }
+    stop_check()?;
     let catalog = AssetCatalog::new(assets);
     let report = conform_sources(
         project,
@@ -279,6 +281,21 @@ pub fn resolve_sources(
     })
 }
 
+fn stop_check() -> Result<(), HostError> {
+    crate::heartbeat::beat_request();
+    if crate::termination::request_stopped() {
+        return Err(cancelled());
+    }
+    Ok(())
+}
+
+fn cancelled() -> HostError {
+    HostError::new(
+        "CANCELLED",
+        "the request was cancelled while it read its media",
+    )
+}
+
 fn add_proxies(
     entry: &mut AssetEntry,
     proxies: &[ProxyRequest],
@@ -302,8 +319,15 @@ fn offline(path: &Path) -> OriginalState {
     }
 }
 
-/// One line per blocking issue, for a person: the path an offline source was looked up at (with a
-/// same-name sibling in another Unicode normalization), and why a source is unsupported.
+fn serialized_name(value: impl serde::Serialize) -> String {
+    let value = serde_json::to_value(value).unwrap_or_default();
+    let name = value.get("kind").unwrap_or(&value);
+    name.as_str().unwrap_or_default().replace('_', " ")
+}
+
+/// One line per blocking issue, for a person: the parts of a fingerprint that differ, the path an
+/// offline source was looked up at (with a same-name sibling in another Unicode normalization), and
+/// why a source is unsupported.
 pub fn blocking_summary(report: &ConformReport) -> String {
     let issues = report
         .blocking()
@@ -323,13 +347,11 @@ pub fn blocking_summary(report: &ConformReport) -> String {
             ConformIssue::AudioSelection { clip, reason } => {
                 format!("{source}: clip {clip} plays missing audio ({reason})")
             }
-            _ => {
-                let kind = serde_json::to_value(issue)
-                    .ok()
-                    .and_then(|value| value.get("kind")?.as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                format!("{source}: {}", kind.replace('_', " "))
+            ConformIssue::FingerprintMismatch { fields, .. } => {
+                let fields = fields.iter().map(serialized_name).collect::<Vec<_>>();
+                format!("{source}: fingerprint mismatch ({})", fields.join(", "))
             }
+            _ => format!("{source}: {}", serialized_name(issue)),
         })
         .collect::<Vec<_>>();
     format!("the project's media is not ready: {}", issues.join("; "))
@@ -552,7 +574,7 @@ fn original_media(
 
 /// Why a probe found no media: the source is not usable, or the request failed (a remote source
 /// that changed or could not be read, a cancel).
-enum ProbeFailure {
+pub enum ProbeFailure {
     Unsupported(String),
     Request(HostError),
 }
@@ -560,10 +582,7 @@ enum ProbeFailure {
 impl ProbeFailure {
     fn of(error: alpha2_media::DecodeError) -> Self {
         match error {
-            alpha2_media::DecodeError::Cancelled => Self::Request(HostError::new(
-                "CANCELLED",
-                "the request was cancelled while it read its media",
-            )),
+            alpha2_media::DecodeError::Cancelled => Self::Request(cancelled()),
             alpha2_media::DecodeError::Source(failure) => {
                 Self::Request(crate::media_policy::source_error(&failure))
             }
@@ -670,8 +689,21 @@ fn probe_media(
     hardware: &HardwareVideoDecode,
 ) -> Result<ProbedMedia, ProbeFailure> {
     crate::heartbeat::request_step(crate::heartbeat::RequestSide::Input, "conform");
-    let facts = alpha2_native::file_facts(location, still, &CancelToken::default())
-        .map_err(ProbeFailure::of)?;
+    let cancel = crate::termination::export_cancel();
+    let measure = || alpha2_native::file_facts(location, still, &cancel).map_err(ProbeFailure::of);
+    let kept = location
+        .path()
+        .and_then(|path| crate::evidence::store().read(path, still, SystemTime::now()));
+    let (facts, content_sha256) = if let Some(mut read) = kept {
+        let facts = read.facts(measure)?;
+        let hashed = hash.then(|| read.sha256(|file| sha256(file))).transpose();
+        read.keep();
+        (facts, hashed?)
+    } else {
+        let facts = std::sync::Arc::new(measure()?);
+        let hashed = hash.then(|| content_hash(location)).transpose()?;
+        (facts, hashed)
+    };
     let probe = &facts.probe;
     let stored_frames = probe.selected_video_stream().and_then(VideoFrameSize::of);
     let video = probe
@@ -695,7 +727,7 @@ fn probe_media(
     let audio_shape =
         audio.and_then(|audio| Some(AudioStreamShape::new(audio.channels?, audio.sample_rate?)));
     let fingerprint = MediaFingerprint {
-        content_sha256: hash.then(|| sha256(location)).transpose()?,
+        content_sha256,
         byte_length: Some(facts.byte_length),
         modified_ms: modified_ms(location),
         streams: (video_shape.is_some() || audio_shape.is_some()).then_some(StreamTopology {
@@ -718,24 +750,32 @@ fn probe_media(
 pub static INJECT_HASH_CHUNK_DELAY_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-fn sha256(location: &SourceLocation) -> Result<String, ProbeFailure> {
-    let failed = |error: std::io::Error| match alpha2_host_media::remote::decode_error(&error) {
+fn unread(error: &std::io::Error) -> ProbeFailure {
+    match alpha2_host_media::remote::decode_error(error) {
         Some(error) => ProbeFailure::of(error),
         None => ProbeFailure::Unsupported(error.to_string()),
-    };
-    let mut file: Box<dyn Read> = match location {
-        SourceLocation::File(path) => Box::new(File::open(path).map_err(failed)?),
-        SourceLocation::Remote(object) => Box::new(object.stream()),
-    };
+    }
+}
+
+fn content_hash(location: &SourceLocation) -> Result<String, ProbeFailure> {
+    match location {
+        SourceLocation::File(path) => {
+            sha256(&mut File::open(path).map_err(|error| unread(&error))?)
+        }
+        SourceLocation::Remote(object) => sha256(&mut object.stream()),
+    }
+}
+
+pub fn sha256(file: &mut dyn Read) -> Result<String, ProbeFailure> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 20];
     loop {
-        crate::heartbeat::beat_request();
+        stop_check().map_err(ProbeFailure::Request)?;
         #[cfg(test)]
         std::thread::sleep(std::time::Duration::from_millis(
             INJECT_HASH_CHUNK_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed),
         ));
-        let read = file.read(&mut buffer).map_err(failed)?;
+        let read = file.read(&mut buffer).map_err(|error| unread(&error))?;
         if read == 0 {
             break;
         }

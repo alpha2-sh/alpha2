@@ -1,6 +1,6 @@
 //! Whether media a host found is the media a project recorded.
 
-use alpha2_model::{MediaFingerprint, StreamTopology, VideoStreamShape};
+use alpha2_model::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
 use alpha2_time::{FrameRate, TICKS_PER_SECOND};
 use serde::Serialize;
 
@@ -54,8 +54,9 @@ pub enum FingerprintField {
 /// Compares `found` with `recorded`.
 ///
 /// When both sides have a content hash, the hashes alone decide. Otherwise every field both
-/// recorded is compared with demuxer tolerances: frame rates within 0.05 % and durations within
-/// [`duration_tolerance`]. The modification time is never compared.
+/// recorded is compared with demuxer tolerances: frame rates within 0.05 %, durations within
+/// [`duration_tolerance`], and the sound an AAC header states with the sound it decodes to. The
+/// modification time is never compared.
 #[must_use]
 pub fn compare(recorded: &MediaFingerprint, found: &MediaFingerprint) -> FingerprintMatch {
     if let (Some(recorded), Some(found)) = (&recorded.content_sha256, &found.content_sha256) {
@@ -124,8 +125,18 @@ fn compare_streams(
         check(FingerprintField::Video, Some(same_video(a, b)));
     }
     if let (Some(a), Some(b)) = (&recorded.audio, &found.audio) {
-        check(FingerprintField::Audio, Some(a == b));
+        check(
+            FingerprintField::Audio,
+            Some(a == b || decodes_to(a, b) || decodes_to(b, a)),
+        );
     }
+}
+
+/// Spectral band replication doubles the rate an AAC header states and parametric stereo makes one
+/// channel two (ISO/IEC 14496-3 4.6.18 and 8.6.4); an ADTS header signals neither.
+fn decodes_to(header: &AudioStreamShape, decoded: &AudioStreamShape) -> bool {
+    header.sample_rate.checked_mul(2) == Some(decoded.sample_rate)
+        && (header.channels == decoded.channels || (header.channels == 1 && decoded.channels == 2))
 }
 
 fn same_video(a: &VideoStreamShape, b: &VideoStreamShape) -> bool {
@@ -147,8 +158,8 @@ pub fn rates_agree(a: FrameRate, b: FrameRate) -> bool {
 
 /// How far two demuxers' durations of the same media may differ, in ticks.
 ///
-/// One video frame, else one 1024-sample audio frame (encoder priming), else a millisecond. The
-/// longest frame among the given rates is used, so the result is symmetric.
+/// The longer of one video frame and one audio packet of 2,048 samples (HE-AAC's at its output
+/// rate), else a millisecond. The slowest of the given rates counts, so the result is symmetric.
 #[must_use]
 pub fn duration_tolerance(video_rates: &[Option<FrameRate>], audio_rates: &[Option<u32>]) -> u64 {
     let ticks = u64::try_from(TICKS_PER_SECOND).unwrap_or(u64::MAX);
@@ -160,9 +171,9 @@ pub fn duration_tolerance(video_rates: &[Option<FrameRate>], audio_rates: &[Opti
     let audio = audio_rates
         .iter()
         .flatten()
-        .map(|&rate| (ticks * 1_024).div_ceil(u64::from(rate.max(1))))
+        .map(|&rate| (ticks * 2_048).div_ceil(u64::from(rate.max(1))))
         .max();
-    video.or(audio).unwrap_or(ticks / 1_000)
+    video.max(audio).unwrap_or(ticks / 1_000)
 }
 
 fn stream_rates(streams: Option<&StreamTopology>) -> (Option<FrameRate>, Option<u32>) {

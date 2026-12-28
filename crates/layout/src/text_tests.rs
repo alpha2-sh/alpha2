@@ -1179,3 +1179,101 @@ fn shaping_refuses_a_highlight_step_past_the_text_as_rasterizing_does() {
         Some(alpha2_text::TextRasterError::InvalidRequest)
     );
 }
+
+fn near(got: f32, expected: f32) -> bool {
+    (got - expected).abs() < 1.0e-3
+}
+
+const HEIGHTS: [u32; 4] = [360, 1_080, 2_160, 4_320];
+
+fn at_height(text: &TextAt, style: &serde_json::Value, height: u32) -> TextRasterRequest {
+    let style: TextStyle = serde_json::from_value(style.clone()).expect("a style");
+    let size = PictureSize::new(height * 16 / 9, height).expect("size");
+    text_request(text, &style, size, 1)
+}
+
+#[test]
+fn strokes_keep_their_share_of_the_font_at_every_render_size() {
+    for (font, widths) in [
+        (0.05, vec![0.1]),
+        (0.12, vec![0.5]),
+        (0.25, vec![0.25, 0.25]),
+    ] {
+        let strokes = widths
+            .iter()
+            .map(|width| serde_json::json!({ "color": "#ff0000", "width": width }))
+            .collect::<Vec<_>>();
+        let style = serde_json::json!({ "font_size": font, "strokes": strokes });
+        for height in HEIGHTS {
+            let request = at_height(&TextAt::from("Hello"), &style, height);
+            let shares = request
+                .strokes
+                .iter()
+                .map(|stroke| stroke.width / request.font_size)
+                .collect::<Vec<_>>();
+            assert!(
+                shares.len() == widths.len()
+                    && shares.iter().zip(&widths).all(|(a, b)| near(*a, *b)),
+                "{shares:?} for {widths:?} of {font} at {height}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_box_keeps_its_share_of_the_font_at_every_render_size() {
+    for share in [0.3, 1.2, 2.0] {
+        let style = serde_json::json!({
+            "font_size": 0.2,
+            "background": {
+                "color": "#000000",
+                "padding": share,
+                "offset": { "x": -share, "y": share },
+                "min_size": { "x": 16.0 * share, "y": share },
+            },
+        });
+        for height in HEIGHTS {
+            let request = at_height(&TextAt::from("Hello"), &style, height);
+            let background = request.background.expect("a box");
+            let expected = [(background.padding.to_vec(), vec![share; 4])]
+                .into_iter()
+                .chain([
+                    (background.offset.to_vec(), vec![-share, share]),
+                    (background.min_size.to_vec(), vec![16.0 * share, share]),
+                ]);
+            for (pixels, shares) in expected {
+                assert!(
+                    pixels
+                        .iter()
+                        .zip(&shares)
+                        .all(|(side, share)| near(side / request.font_size, *share)),
+                    "{pixels:?} for {shares:?} at {height}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_run_keeps_its_scale_at_every_render_size() {
+    let content = runs(serde_json::json!([
+        { "text": "one " },
+        { "text": "two", "style": {
+            "font_scale": { "mode": "constant", "value": 4.0 },
+            "strokes": [{ "color": "#ff0000", "width": 0.5 }],
+        } },
+    ]));
+    let style = serde_json::json!({ "font_size": 0.25 });
+    for height in HEIGHTS {
+        let text = TextAt::new(&content, MediaTime::ZERO);
+        let request = at_height(&text, &style, height);
+        let [_, span] = &request.spans[..] else {
+            panic!("two spans: {:?}", request.spans);
+        };
+        assert!(near(span.font_size / request.font_size, 4.0), "{height}");
+        assert!(
+            near(span.strokes[0].width / span.font_size, 0.5),
+            "{height}"
+        );
+    }
+}

@@ -8,7 +8,6 @@ import { MAX_PROJECT_JSON_BYTES } from "alpha2/project";
 import {
   Alpha2AbortError,
   Alpha2HostError,
-  Alpha2ProjectValidationError,
   recordDecodeStall,
 } from "./errors.js";
 import {
@@ -33,6 +32,7 @@ import {
   absolutePath,
   checkHostStartTimeout,
   checkOverwrite,
+  checkedProject,
   checkRenderer,
   checkVideoDecode,
   extractStepTimeoutFlags,
@@ -41,7 +41,6 @@ import {
   mediaRecord,
   nonEmptyString,
   pluginFlags,
-  projectProblems,
   proxiesPayload,
   remoteMediaFlags,
   renderInputsPayload,
@@ -210,14 +209,12 @@ export class Alpha2NodeClient {
    * {@link Alpha2ProjectValidationError} for an invalid project.
    */
   async conform(request: ConformRequest): Promise<ConformResult> {
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     validateMediaPaths(request, false);
     return (
       await this.#request(
         "conform",
         {
-          project: request.project,
           assets: mediaRecord(request.assets),
           proxies: proxiesPayload(request.proxies),
           frames: framesPayload(request.frames),
@@ -228,6 +225,7 @@ export class Alpha2NodeClient {
         },
         { videoDecode: this.#videoDecode, renderer: this.#renderer },
         request.signal,
+        project,
       )
     ).result as ConformResult;
   }
@@ -331,8 +329,7 @@ export class Alpha2NodeClient {
   async exportProject(
     request: ExportProjectRequest | AudioExportProjectRequest,
   ): Promise<string> {
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     validateExportRequest(request);
     const videoDecode = request.videoDecode ?? this.#videoDecode;
     const renderer = request.renderer ?? this.#renderer;
@@ -401,6 +398,7 @@ export class Alpha2NodeClient {
         },
         { videoDecode: mode, renderer },
         request.signal,
+        project,
         onProgress,
       );
     let result: NativeExportResult | NativeAudioExportResult;
@@ -443,8 +441,7 @@ export class Alpha2NodeClient {
    * Rejects as {@link exportProject} does, without the decode retry.
    */
   async stills(request: StillsRequest): Promise<StillResult> {
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     validateStillsRequest(request);
     const answer = await this.#request(
       "still",
@@ -471,6 +468,7 @@ export class Alpha2NodeClient {
         renderer: request.renderer ?? this.#renderer,
       },
       request.signal,
+      project,
     );
     return withStillImages(answer);
   }
@@ -513,8 +511,7 @@ export class Alpha2NodeClient {
         "INVALID_INPUT",
         "extract runs either a client-side extractor or request.plugin",
       );
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     // A source input draws nothing, so only a timeline input needs the effect resources.
     validateRenderInputs(request, {
       assetsRequired: false,
@@ -546,6 +543,7 @@ export class Alpha2NodeClient {
       },
       { videoDecode: this.#videoDecode, renderer: this.#renderer },
       request.signal,
+      project,
       undefined,
       {
         step: (message, attachments) =>
@@ -573,8 +571,7 @@ export class Alpha2NodeClient {
   async processPlugin(
     request: ProcessPluginRequest,
   ): Promise<ProcessPluginResult> {
-    const problems = projectProblems(request.project);
-    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    const project = checkedProject(request.project);
     if (
       typeof request.input !== "object" ||
       request.input === null ||
@@ -621,6 +618,7 @@ export class Alpha2NodeClient {
       },
       { videoDecode: this.#videoDecode, renderer: this.#renderer },
       request.signal,
+      project,
       undefined,
       undefined,
       request.onProgress,
@@ -642,6 +640,7 @@ export class Alpha2NodeClient {
     payload: Readonly<Record<string, unknown>>,
     modes: HostModes,
     signal?: AbortSignal,
+    project?: string,
     onProgress?: ExportProgressCallback,
     extraction?: Extraction,
     onProcessProgress?: (progress: ProcessProgress) => void | Promise<void>,
@@ -651,7 +650,10 @@ export class Alpha2NodeClient {
     // Serialize before a host is taken so unserializable values (BigInt, cycles) start nothing.
     let frame: Frame;
     try {
-      frame = encodeMessage(createRequest(operation, requestId, payload));
+      frame = encodeMessage(
+        createRequest(operation, requestId, payload),
+        project,
+      );
     } catch (cause) {
       throw new Alpha2HostError(
         "INVALID_INPUT",
@@ -677,11 +679,27 @@ export class Alpha2NodeClient {
   }
 }
 
+const PLUGIN_KEYS = [
+  "manifest",
+  "sha256",
+  "allowNative",
+  "forceWasm",
+  "supplied",
+];
+
 function pluginPayload(
   plugin: ExtractPlugin | undefined,
 ): Readonly<Record<string, unknown>> {
   if (!nonEmptyString(plugin?.manifest) || !nonEmptyString(plugin?.sha256))
     invalidShape("request.plugin needs its manifest and the manifest's sha256");
+  const unknown = Object.keys(plugin).filter(
+    (key) => !PLUGIN_KEYS.includes(key),
+  );
+  if (unknown.length > 0)
+    invalidShape(`request.plugin has unknown keys: ${unknown.join(", ")}`);
+  for (const key of ["allowNative", "forceWasm"] as const)
+    if (plugin[key] !== undefined && typeof plugin[key] !== "boolean")
+      invalidShape(`request.plugin.${key} must be true or false`);
   const supplied = plugin.supplied ?? {};
   if (
     typeof supplied !== "object" ||

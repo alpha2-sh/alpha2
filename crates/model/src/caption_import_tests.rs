@@ -392,7 +392,7 @@ fn a_line_of_ampersands_is_read_in_time_linear_in_its_length() {
         ),
         (
             "&#1114112; &#xD800; &#99999999999;",
-            "&#1114112; &#xD800; &#99999999999;",
+            "\u{fffd} \u{fffd} \u{fffd}",
         ),
         ("tail &", "tail &"),
         ("&ä; &amp", "&ä; &amp"),
@@ -783,4 +783,188 @@ fn srt_bold_italic_underline_become_styles_and_keep_classes() {
             ),
         ])
     );
+}
+
+#[test]
+fn a_cue_ends_at_the_times_of_the_next_cue() {
+    type Cues = (Vec<(i64, i64, String)>, usize);
+    let cues = |imported: ImportedCaptions| -> Cues {
+        let cues = imported
+            .cues
+            .iter()
+            .map(|cue| {
+                let range = cue.timeline_range;
+                (
+                    range.start().ticks() / 120,
+                    range.end().ticks() / 120,
+                    cue.text.text().into_owned(),
+                )
+            })
+            .collect();
+        (cues, imported.skipped)
+    };
+    let expected = |cues: &[(i64, i64, &str)]| -> Cues {
+        let cues = cues
+            .iter()
+            .map(|&(start, end, text)| (start, end, text.to_owned()));
+        (cues.collect(), 0)
+    };
+    let three = [
+        (1000, 2000, "First"),
+        (2000, 3000, "Second"),
+        (3000, 4000, "Third"),
+    ];
+    let srt = |text: &str| cues(parse_srt(text).expect("an SRT file"));
+    let vtt = |text: &str| cues(parse_webvtt(text).expect("a WebVTT file"));
+    let cases = [
+        (
+            "control: SRT with its blank lines",
+            srt(
+                "1\n00:00:01,000 --> 00:00:02,000\nFirst\n\n2\n00:00:02,000 --> 00:00:03,000\nSecond\n\n3\n00:00:03,000 --> 00:00:04,000\nThird\n",
+            ),
+            expected(&three),
+        ),
+        (
+            "control: an arrow in the words of an SRT cue",
+            srt("1\n00:00:01,000 --> 00:00:02,000\nA --> B\n"),
+            expected(&[(1000, 2000, "A --> B")]),
+        ),
+        (
+            "control: WebVTT with its blank lines",
+            vtt("WEBVTT\n\n00:01.000 --> 00:02.000\nFirst\n\n00:02.000 --> 00:03.000\nSecond\n"),
+            expected(&three[..2]),
+        ),
+        (
+            "SRT, one blank line missing",
+            srt(
+                "1\n00:00:01,000 --> 00:00:02,000\nFirst\n2\n00:00:02,000 --> 00:00:03,000\nSecond\n\n3\n00:00:03,000 --> 00:00:04,000\nThird\n",
+            ),
+            expected(&three),
+        ),
+        (
+            "WebVTT, one blank line missing",
+            vtt("WEBVTT\n\n00:01.000 --> 00:02.000\nFirst\n00:02.000 --> 00:03.000\nSecond\n"),
+            expected(&three[..2]),
+        ),
+        (
+            "SRT without numbers, a cue that ends in a digit",
+            srt("00:00:01,000 --> 00:00:02,000\nFirst\n3\n00:00:02,000 --> 00:00:03,000\nSecond\n"),
+            expected(&[(1000, 2000, "First\n3"), (2000, 3000, "Second")]),
+        ),
+        (
+            "WebVTT, a line of digits above a time that ends a cue",
+            vtt(
+                "WEBVTT\n\n1\n00:01.000 --> 00:02.000\nFirst\n2\n00:02.000 --> 00:03.000\nSecond\n",
+            ),
+            expected(&[(1000, 2000, "First\n2"), (2000, 3000, "Second")]),
+        ),
+        (
+            "WebVTT, a STYLE block of three lines right above a time",
+            vtt(
+                "WEBVTT\n\nSTYLE\n::cue {\n}\n00:01.000 --> 00:02.000\nFirst\n\nNOTE two\nlines\n00:02.000 --> 00:03.000\nSecond\n",
+            ),
+            expected(&three[..2]),
+        ),
+        (
+            "WebVTT, a NOTE with an arrow that is no time",
+            vtt("WEBVTT\n\nNOTE from\na --> b\n\n00:01.000 --> 00:02.000\nFirst\n"),
+            expected(&three[..1]),
+        ),
+        (
+            "WebVTT, a NOTE line right above a time",
+            vtt(
+                "WEBVTT\n\nNOTE by Ann\n00:01.000 --> 00:02.000\nFirst\n\n00:02.000 --> 00:03.000\nSecond\n",
+            ),
+            expected(&three[..2]),
+        ),
+    ];
+    for (name, got, expected) in &cases {
+        assert_eq!(got, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_time_after_a_block_that_is_no_cue_starts_a_cue() {
+    let read = |text: &str| {
+        let imported = parse_srt(text).expect("an SRT file");
+        let texts = imported
+            .cues
+            .iter()
+            .map(|cue| cue.text.text().into_owned())
+            .collect::<Vec<_>>();
+        (texts, imported.skipped)
+    };
+    let cue = |number: usize, start: usize, end: usize, text: &str| {
+        format!("{number}\n00:00:{start:02},000 --> 00:00:{end:02},000\n{text}\n")
+    };
+    let backwards = cue(1, 1, 2, "First") + &cue(2, 3, 2, "Back") + &cue(3, 3, 4, "Third");
+    assert_eq!(
+        read(&backwards),
+        (vec!["First".to_owned(), "Third".to_owned()], 1)
+    );
+    let long = "x".repeat(MAX_CUE_BLOCK_BYTES);
+    let after_long = cue(1, 1, 2, &long) + &cue(2, 2, 3, "Second") + &cue(3, 3, 4, "Third");
+    assert_eq!(
+        read(&after_long),
+        (vec!["Second".to_owned(), "Third".to_owned()], 1)
+    );
+    let after_words = format!(
+        "some\nwords\n{}{}",
+        cue(1, 1, 2, "First"),
+        cue(2, 2, 3, "Second")
+    );
+    assert_eq!(
+        read(&after_words),
+        (vec!["First".to_owned(), "Second".to_owned()], 1)
+    );
+}
+
+#[test]
+fn a_file_without_a_blank_line_is_read_whole() {
+    let text = srt(1_000, 1_000, 1_000).replace("\n\n", "\n");
+    let imported = parse_srt(&text).unwrap();
+    assert_eq!((imported.cues.len(), imported.skipped), (1_000, 0));
+}
+
+#[test]
+fn webvtt_decodes_html_character_references_in_text_and_in_a_name() {
+    let cues = [
+        (
+            "control",
+            "<v Tom>&#34;yes&#x22; &amp; &lt;left&gt;</v>",
+            "Tom",
+            "\"yes\" & <left>",
+        ),
+        (
+            "text",
+            "<v Tom>She said &quot;yes&quot; &amp; left</v>",
+            "Tom",
+            "She said \"yes\" & left",
+        ),
+        (
+            "name",
+            "<v Tom &amp; Jerry>Hello</v>",
+            "Tom & Jerry",
+            "Hello",
+        ),
+        (
+            "names and numbers",
+            "<v Ann>&copy; &eacute;&Eacute; &frac12; &apos;a&#146; &#0;&#xD800;&#x110000; &bogus;</v>",
+            "Ann",
+            "\u{a9} \u{e9}\u{c9} \u{bd} 'a\u{2019} \u{fffd}\u{fffd}\u{fffd} &bogus;",
+        ),
+        (
+            "a name over the length limit only as it is written",
+            "<v &eacute;&eacute;&eacute;&eacute;&eacute;&eacute;&eacute;&eacute;&eacute;>Hello</v>",
+            "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+            "Hello",
+        ),
+    ];
+    for (name, body, speaker, text) in cues {
+        let imported = parse_webvtt(&format!("WEBVTT\n\n00:01.000 --> 00:02.000\n{body}\n"))
+            .expect("a WebVTT file");
+        let cue = &imported.cues[0];
+        assert_eq!(cue.speaker.as_deref(), Some(speaker), "{name}");
+        assert_eq!(cue.text.text(), text, "{name}");
+    }
 }

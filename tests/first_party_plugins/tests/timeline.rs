@@ -44,8 +44,14 @@ fn write_wav(path: &Path, format: u16, channels: u16, rate: u32, bits: u16, data
 }
 
 fn pcm_at(path: &Path, rate: u32) -> AudioStream {
-    AudioStream::open_file(path, &WithPcm(PcmOnly), rate, None, DecodePolicy::default())
-        .expect("a PCM file")
+    AudioStream::open_file(
+        path,
+        std::sync::Arc::new(WithPcm(PcmOnly)),
+        rate,
+        None,
+        DecodePolicy::default(),
+    )
+    .expect("a PCM file")
 }
 
 fn windows_over(path: &Path) -> WindowedAudioSources<AudioStream> {
@@ -56,7 +62,7 @@ fn windows_over(path: &Path) -> WindowedAudioSources<AudioStream> {
         std::sync::Arc::new(move |_, stream| {
             AudioStream::open_file(
                 &path,
-                &WithPcm(PcmOnly),
+                std::sync::Arc::new(WithPcm(PcmOnly)),
                 PROJECT_RATE,
                 stream,
                 DecodePolicy::default(),

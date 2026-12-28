@@ -3,6 +3,7 @@ use std::ops::Range;
 use crate::animated;
 use crate::boxes;
 use crate::coverage::Window;
+use crate::distance;
 use crate::gradient;
 use crate::paint;
 use crate::row_spans::RowSpans;
@@ -97,16 +98,17 @@ pub(crate) fn stroke_radius(strokes: &[TextStroke]) -> Option<f32> {
     radius
 }
 
-pub(crate) fn dilation_taps(width: u64, height: u64, strokes: &[TextStroke]) -> u64 {
-    let pixels = width.saturating_mul(height);
+pub(crate) fn band_radii(strokes: &[TextStroke]) -> Vec<f32> {
     let mut radius = 0.0;
-    strokes.iter().fold(0, |taps: u64, stroke| {
-        radius += stroke.width;
-        taps.saturating_add(pixels.saturating_mul(2 * u64::from(disc_extent(radius)) + 1))
-    })
+    strokes
+        .iter()
+        .map(|stroke| {
+            radius += stroke.width;
+            radius
+        })
+        .collect()
 }
 
-/// Integer radius of the disc a band of radius `width` dilates by.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(crate) fn disc_extent(width: f32) -> u32 {
     (width + 0.5).ceil() as u32
@@ -211,7 +213,6 @@ pub(crate) fn stroke_bands(
     if request.strokes.is_empty() {
         return Vec::new();
     }
-    let height = u32::try_from(coverage.len() / width.max(1) as usize).unwrap_or(0);
     let ink = colors.map(|colors| {
         coverage
             .iter()
@@ -220,15 +221,7 @@ pub(crate) fn stroke_bands(
             .collect::<Vec<_>>()
     });
     let ink = ink.as_deref().unwrap_or(coverage);
-    let mut radius = 0.0;
-    request
-        .strokes
-        .iter()
-        .map(|stroke| {
-            radius += stroke.width;
-            dilate(ink, width, height, radius)
-        })
-        .collect()
+    distance::bands(ink, width, &band_radii(&request.strokes))
 }
 
 /// Boxes in raster pixels with the look they are painted in and each one's gradient.
@@ -691,235 +684,4 @@ pub(crate) fn run_cover(
         }
     }
     (best > 0.0).then(|| premultiplied(color, (best * 255.0).round() as u8))
-}
-
-/// Dilates coverage by a disc of radius `width` (max over the disc, rim pixels weighted).
-///
-/// Only the ink bounds grown by the disc are visited. Each disc row's fully weighted taps form one
-/// run, computed as a van Herk/Gil-Werman sliding maximum. Rim taps of one weight are weighted
-/// once, at their maximum, as the weighting never decreases. The result is byte-identical to a
-/// tap-by-tap pass.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    clippy::cast_possible_wrap
-)]
-pub(crate) fn dilate(coverage: &[u8], width: u32, height: u32, radius: f32) -> Vec<u8> {
-    let (width, height) = (width as usize, height as usize);
-    let mut band = vec![0_u8; coverage.len()];
-    let Some(ink) = ink_bounds(coverage, width, height) else {
-        return band;
-    };
-    let disc = Disc::new(radius);
-    let extent = disc.extent;
-    let reach = Bounds {
-        left: ink.left.saturating_sub(extent),
-        top: ink.top.saturating_sub(extent),
-        right: (ink.right + extent).min(width),
-        bottom: (ink.bottom + extent).min(height),
-    };
-    // Compute each run half-width once per source row and apply it to every output row using it.
-    let span = reach.right - reach.left;
-    let mut window = WindowMax::default();
-    let mut maxima = vec![0_u8; span];
-    for (half, offsets) in &disc.runs {
-        for source_y in ink.top..ink.bottom {
-            let row = &coverage[source_y * width..(source_y + 1) * width];
-            window.of(row, reach.left, span, *half, &mut maxima);
-            for &offset in offsets {
-                let Some(y) = source_y.checked_add_signed(-offset) else {
-                    continue;
-                };
-                if y < reach.top || y >= reach.bottom {
-                    continue;
-                }
-                let out = &mut band[y * width + reach.left..y * width + reach.right];
-                for (pixel, highest) in out.iter_mut().zip(&maxima) {
-                    *pixel = (*pixel).max(*highest);
-                }
-            }
-        }
-    }
-    let mut highest = vec![0_u8; span];
-    for (weight, taps) in &disc.rim {
-        for y in reach.top..reach.bottom {
-            highest.fill(0);
-            let mut touched = false;
-            for &(dx, dy) in taps {
-                let Some(source_y) = y.checked_add_signed(dy) else {
-                    continue;
-                };
-                if source_y < ink.top || source_y >= ink.bottom {
-                    continue;
-                }
-                let first = reach
-                    .left
-                    .max(usize::try_from(ink.left as isize - dx).unwrap_or(0));
-                let last = reach
-                    .right
-                    .min(usize::try_from(ink.right as isize - dx).unwrap_or(0));
-                if first >= last {
-                    continue;
-                }
-                touched = true;
-                let from = (source_y * width + first) as isize + dx;
-                let source = &coverage[from as usize..from as usize + (last - first)];
-                for (held, value) in highest[first - reach.left..last - reach.left]
-                    .iter_mut()
-                    .zip(source)
-                {
-                    *held = (*held).max(*value);
-                }
-            }
-            if !touched {
-                continue;
-            }
-            let out = &mut band[y * width + reach.left..y * width + reach.right];
-            for (pixel, value) in out.iter_mut().zip(&highest) {
-                *pixel = (*pixel).max((u32::from(*value) * weight / 255) as u8);
-            }
-        }
-    }
-    band
-}
-
-/// A rectangle of pixels, right and bottom exclusive.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-struct Bounds {
-    left: usize,
-    top: usize,
-    right: usize,
-    bottom: usize,
-}
-
-fn ink_bounds(coverage: &[u8], width: usize, height: usize) -> Option<Bounds> {
-    let mut bounds: Option<Bounds> = None;
-    for y in 0..height {
-        let row = &coverage[y * width..(y + 1) * width];
-        let Some(left) = row.iter().position(|&value| value > 0) else {
-            continue;
-        };
-        let right = row.iter().rposition(|&value| value > 0).unwrap_or(left) + 1;
-        bounds = Some(bounds.map_or(
-            Bounds {
-                left,
-                top: y,
-                right,
-                bottom: y + 1,
-            },
-            |bounds| Bounds {
-                left: bounds.left.min(left),
-                top: bounds.top,
-                right: bounds.right.max(right),
-                bottom: y + 1,
-            },
-        ));
-    }
-    bounds
-}
-
-/// Disc taps split into full-weight row runs and partially weighted rim taps.
-struct Disc {
-    extent: usize,
-    /// Run half-width and the row offsets whose full taps are exactly `-half..=half`.
-    runs: Vec<(usize, Vec<isize>)>,
-    /// Taps weighted strictly between 0 and 255, `(dx, dy)` by weight.
-    rim: Vec<(u32, Vec<(isize, isize)>)>,
-}
-
-impl Disc {
-    /// A tap's weight is its area within `radius + 0.5` of the center, in 255ths.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss,
-        clippy::cast_possible_wrap
-    )]
-    fn new(radius: f32) -> Self {
-        let extent = disc_extent(radius) as isize;
-        let mut runs: Vec<(usize, Vec<isize>)> = Vec::new();
-        let mut rim: Vec<(u32, Vec<(isize, isize)>)> = Vec::new();
-        for dy in -extent..=extent {
-            let mut half = None;
-            for dx in -extent..=extent {
-                let distance = ((dx * dx + dy * dy) as f32).sqrt();
-                let weight = ((radius + 0.5 - distance).clamp(0.0, 1.0) * 255.0).round() as u32;
-                match weight {
-                    0 => {}
-                    // Weight falls with distance, so a row's full taps form one centered run.
-                    255 => half = Some(dx.unsigned_abs()),
-                    _ => match rim.iter_mut().find(|(held, _)| *held == weight) {
-                        Some((_, taps)) => taps.push((dx, dy)),
-                        None => rim.push((weight, vec![(dx, dy)])),
-                    },
-                }
-            }
-            if let Some(half) = half {
-                match runs.iter_mut().find(|(run, _)| *run == half) {
-                    Some((_, offsets)) => offsets.push(dy),
-                    None => runs.push((half, vec![dy])),
-                }
-            }
-        }
-        Self {
-            extent: extent as usize,
-            runs,
-            rim,
-        }
-    }
-}
-
-/// Scratch for van Herk/Gil-Werman sliding-window maxima.
-#[derive(Default)]
-struct WindowMax {
-    padded: Vec<u8>,
-    from_start: Vec<u8>,
-    to_end: Vec<u8>,
-}
-
-impl WindowMax {
-    /// `out[i]` = max of `row` over `left + i - half ..= left + i + half`, 0 outside the row.
-    fn of(&mut self, row: &[u8], left: usize, count: usize, half: usize, out: &mut [u8]) {
-        let window = 2 * half + 1;
-        let length = count + 2 * half;
-        self.padded.clear();
-        self.padded.resize(length, 0);
-        // Padded index i is column left - half + i.
-        let first_column = left.saturating_sub(half);
-        let last_column = (left + count + half).min(row.len());
-        if first_column < last_column {
-            let at = first_column + half - left;
-            self.padded[at..at + last_column - first_column]
-                .copy_from_slice(&row[first_column..last_column]);
-        }
-        self.from_start.clear();
-        self.from_start.resize(length, 0);
-        self.to_end.clear();
-        self.to_end.resize(length, 0);
-        for ((block, from_start), to_end) in self
-            .padded
-            .chunks(window)
-            .zip(self.from_start.chunks_mut(window))
-            .zip(self.to_end.chunks_mut(window))
-        {
-            let mut highest = 0;
-            for (value, held) in block.iter().zip(from_start) {
-                highest = highest.max(*value);
-                *held = highest;
-            }
-            highest = 0;
-            for (value, held) in block.iter().zip(to_end).rev() {
-                highest = highest.max(*value);
-                *held = highest;
-            }
-        }
-        for ((value, end), start) in out[..count]
-            .iter_mut()
-            .zip(&self.to_end)
-            .zip(&self.from_start[window - 1..])
-        {
-            *value = (*end).max(*start);
-        }
-    }
 }

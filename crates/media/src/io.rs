@@ -1061,18 +1061,34 @@ pub enum DecodeEvent {
 
 /// Cancellation flag shared across adapter operations.
 #[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<CancelFlag>);
+
+#[derive(Debug, Default)]
+struct CancelFlag {
+    set: AtomicBool,
+    parent: Option<CancelToken>,
+}
 
 impl CancelToken {
+    /// A token that is cancelled when this one is, and that can be cancelled without cancelling
+    /// this one.
+    #[must_use]
+    pub fn linked(&self) -> Self {
+        Self(Arc::new(CancelFlag {
+            set: AtomicBool::new(false),
+            parent: Some(self.clone()),
+        }))
+    }
+
     /// Requests cancellation. The operation must stop at its next adapter boundary.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.set.store(true, Ordering::Release);
     }
 
     /// Returns whether cancellation was requested.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.set.load(Ordering::Acquire) || self.0.parent.as_ref().is_some_and(Self::is_cancelled)
     }
 }
 
@@ -1371,7 +1387,8 @@ pub enum EncodeError {
     EncoderRejected {
         /// The encoder that refused, as `FFmpeg` names it (`h264_d3d12va`).
         encoder: String,
-        /// The frame it refused, counted from 0 in the order frames were sent.
+        /// The last frame sent, counted from 0. The refused picture is it or one the encoder still
+        /// held.
         frame: u64,
         /// The encoder's message and session state.
         message: String,
@@ -1519,6 +1536,17 @@ mod tests {
         assert!(!other.is_cancelled());
         token.cancel();
         assert!(other.is_cancelled());
+    }
+
+    #[test]
+    fn a_linked_token_follows_its_parent_and_not_the_reverse() {
+        let parent = CancelToken::default();
+        let (one, other) = (parent.linked(), parent.linked());
+        one.cancel();
+        assert!(one.is_cancelled() && !other.is_cancelled() && !parent.is_cancelled());
+        let below = other.linked();
+        parent.cancel();
+        assert!(other.is_cancelled() && below.is_cancelled());
     }
 
     #[test]

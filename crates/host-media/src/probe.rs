@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::ends::reader_ends;
 use crate::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};
 use crate::stills::{probe_still_file, still_format};
-use crate::video_stream::to_media_time;
+use crate::video_stream::{packet_or_end, to_media_time};
 
 /// What a probe found in one file.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -312,9 +312,7 @@ fn probe_container(
 ) -> Result<MediaProbe, ProbeError> {
     let tracks = reader.tracks().to_vec();
     let video_index = reader.default_video();
-    let audio_index = reader
-        .default_audio()
-        .filter(|&index| tracks[index].audio.as_ref().is_some_and(decodable));
+    let audio_index = reader.default_audio();
     let mut video_shape = None;
     let mut color = None;
     if let Some(track) = video_index.map(|index| &tracks[index]) {
@@ -395,7 +393,7 @@ fn measured_rate(
     reader.seek(track.id, i64::MIN)?;
     let timescale = f64::from(track.timescale.max(1));
     let mut evidence = FrameRateEvidence::new();
-    while let Some(packet) = reader.next_packet(track.id)? {
+    while let Some(packet) = packet_or_end(reader, track.id)? {
         if cancel.is_cancelled() {
             return Err(ProbeError::Cancelled);
         }
@@ -412,10 +410,6 @@ fn measured_rate(
         }
     }
     Ok(evidence.rate())
-}
-
-const fn decodable(audio: &alpha2_container::AudioTrack) -> bool {
-    !matches!(audio.codec, AudioCodec::Other(_))
 }
 
 fn sequence_of(video: &VideoTrack) -> Option<SequenceFacts> {
@@ -522,6 +516,7 @@ fn track_codec(track: &TrackInfo) -> String {
     };
     match audio.codec {
         AudioCodec::Aac => "aac".into(),
+        AudioCodec::Mp2 => "mp2".into(),
         AudioCodec::Mp3 => "mp3".into(),
         AudioCodec::Opus => "opus".into(),
         AudioCodec::Vorbis => "vorbis".into(),

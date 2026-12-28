@@ -12,7 +12,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use alpha2_container::{ContainerReader, Packet, TrackInfo, TrackKind, VideoCodec};
+use alpha2_container::{
+    ContainerReader, DemuxError, Packet, TrackId, TrackInfo, TrackKind, VideoCodec,
+};
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest,
     DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
@@ -1001,7 +1003,7 @@ impl VideoStream {
         }
         let mut advanced = false;
         if self.pending.is_none() {
-            if let Some(packet) = self.reader.next_packet(self.track.id)? {
+            if let Some(packet) = self.next_packet()? {
                 self.next_coding = self.other_coding(packet.description).transpose();
                 if self.next_coding.is_some() {
                     self.pending = Some(packet);
@@ -1050,6 +1052,13 @@ impl VideoStream {
             Err(error) => return Err(Interrupt::Backend(error)),
         }
         Ok(advanced)
+    }
+
+    fn next_packet(&mut self) -> Result<Option<Packet>, DecodeError> {
+        match self.reader.next_packet(self.track.id) {
+            Err(DemuxError::Truncated { at, .. }) => self.recovery.cut_off(at).map(|()| None),
+            other => Ok(other?),
+        }
     }
 
     fn other_coding(&mut self, index: u32) -> Result<Option<Coding>, DecodeError> {
@@ -1350,6 +1359,16 @@ fn scan_slack(
     ))
 }
 
+pub(crate) fn packet_or_end(
+    reader: &mut dyn ContainerReader,
+    track: TrackId,
+) -> Result<Option<Packet>, DemuxError> {
+    match reader.next_packet(track) {
+        Err(DemuxError::Truncated { .. }) => Ok(None),
+        other => other,
+    }
+}
+
 /// The presentation times of `track`'s first packets (up to [`alpha2_time::ROUNDING_SCAN_FRAMES`]
 /// or [`alpha2_time::ROUNDING_SCAN_BYTES`]), read from `reader`, which the caller seeks back.
 pub(crate) fn first_timestamps(
@@ -1361,7 +1380,7 @@ pub(crate) fn first_timestamps(
     while timestamps.len() < alpha2_time::ROUNDING_SCAN_FRAMES
         && bytes < alpha2_time::ROUNDING_SCAN_BYTES
     {
-        let Some(packet) = reader.next_packet(track.id)? else {
+        let Some(packet) = packet_or_end(reader, track.id)? else {
             break;
         };
         bytes = bytes.saturating_add(packet.data.len() as u64);

@@ -7,6 +7,7 @@ mod read;
 mod timing;
 mod write;
 
+pub use describe::audio_packet_seconds;
 pub use read::MatroskaReader;
 pub use write::{MatroskaFlavor, MatroskaWriter};
 

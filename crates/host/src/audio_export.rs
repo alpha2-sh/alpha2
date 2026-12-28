@@ -194,10 +194,12 @@ impl Stems {
         self.requests.iter().map(StemRequest::audio_tap).collect()
     }
 
-    fn seal(&mut self) -> Result<(), HostPipelineError> {
+    fn seal(&mut self, cancel: &CancelToken) -> Result<(), HostPipelineError> {
         for file in &mut self.files {
             request_step(RequestSide::Output, "stem finish");
-            file.sink.seal().map_err(HostPipelineError::from_error)?;
+            file.sink
+                .seal(cancel)
+                .map_err(HostPipelineError::from_error)?;
         }
         Ok(())
     }
@@ -383,7 +385,7 @@ pub(crate) fn render_stems(
             &mut samples_progress(pass.frames, progress),
         )?;
         failure.enter(ExportPhase::Mux, None);
-        stems.seal()
+        stems.seal(pass.cancel)
     })();
     match written {
         Ok(()) => {
@@ -656,9 +658,11 @@ impl AudioExport {
             progress(Progress::finalizing(total, total))
                 .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
             finish_started = Instant::now();
-            stems.seal()?;
+            stems.seal(&cancel)?;
             request_step(RequestSide::Output, "audio finish");
-            main.sink.seal().map_err(HostPipelineError::from_error)?;
+            main.sink
+                .seal(&cancel)
+                .map_err(HostPipelineError::from_error)?;
             Ok::<_, HostPipelineError>((loudness_report, timings))
         })();
         let (loudness_report, timings) = match written {

@@ -259,7 +259,7 @@ fn hardware_decode_context() -> Option<HeldDevice<alpha2_native_gpu::SharedVulka
 /// Held by every test that creates a Vulkan device (its own or `FFmpeg`'s) for the device's
 /// life: NVIDIA's driver can deadlock or crash when two devices are created and destroyed
 /// concurrently in one process.
-fn vulkan_device_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn vulkan_device_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

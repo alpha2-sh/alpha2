@@ -32,6 +32,7 @@ import {
   byteLength,
   byteReader,
   DEFAULT_STALL_TIMEOUT_MS,
+  defaultAudioTrack,
   firstPacketTimes,
   type MediabunnyInput,
 } from "./shared.js";
@@ -140,7 +141,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     const input = new Input({ source, formats: ALL_FORMATS });
     const track =
       options.stream === undefined
-        ? await input.getPrimaryAudioTrack()
+        ? await defaultAudioTrack(input)
         : ((await input.getAudioTracks())[options.stream] ?? null);
     if (track === null) {
       input.dispose();

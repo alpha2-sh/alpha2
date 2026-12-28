@@ -349,6 +349,38 @@ pub fn sync_samples_decode_exactly(backend: &dyn Backend, path: &Path) -> Outcom
     failures.outcome()
 }
 
+/// Under the strict policy a file that ends at 6 of its 10 seconds ends the picture decode with an
+/// error, wherever the cut lies.
+///
+/// # Errors
+/// The files whose decode ended as if they were whole.
+pub fn video_of_a_cut_off_file_fails_a_strict_decode(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    let cancel = CancelToken::default();
+    for file in [
+        "h264-cut-inside-a-picture.mov",
+        "h264-cut-between-pictures.mov",
+        "h264-cut-inside-a-picture.mkv",
+    ] {
+        let Some(mut decoder) = video_or_refusal(backend, file)? else {
+            continue;
+        };
+        let mut given = 0;
+        let failed = loop {
+            match decoder.decode_next(&cancel) {
+                Ok(DecodeEvent::Video(_)) => given += 1,
+                Ok(DecodeEvent::EndOfStream) => break false,
+                Ok(_) => {}
+                Err(_) => break true,
+            }
+        };
+        failures.check(failed && given > 0, || {
+            format!("{file}: gave {given} and ended with an error: {failed}")
+        });
+    }
+    failures.outcome()
+}
+
 /// Every sync sample of an open GOP file starts a decode that shows the frame a linear decode
 /// shows there, pixel for pixel.
 ///

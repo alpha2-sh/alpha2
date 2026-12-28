@@ -782,7 +782,7 @@ fn a_fit_fills_a_fixed_box_without_changing_it() {
     let (_, requests) = layout_texts(&evaluated, &resolved, picture);
     let request = &requests[0].1.request;
     assert_eq!(request.font_size, resolved.nodes[1].font_pixels);
-    assert_eq!(request.font_size, (font_size * 720.0).clamp(1.0, 2048.0));
+    assert_eq!(request.font_size, (font_size * 720.0).max(1.0));
     let measure = rasterizer.measure(request).expect("measures");
     assert!(f64::from(measure.box_height) <= 0.2 * 720.0 + 1.0);
 }

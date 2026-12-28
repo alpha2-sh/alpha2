@@ -760,6 +760,8 @@ fn capabilities_json(config: &EngineConfig, platform: &dyn Platform) -> Value {
 mod tests {
     use std::path::PathBuf;
 
+    use alpha2_host_media::audio_stream::{PcmOnly, WithPcm};
+
     use super::*;
 
     struct Quiet;
@@ -1166,7 +1168,7 @@ mod tests {
             name: "test",
             media: crate::export::MediaBackends {
                 video_decoders: media.clone(),
-                audio_decoders: media.clone(),
+                audio_decoders: Arc::new(WithPcm(PcmOnly)),
                 video_encoders: media.clone(),
                 audio_encoders: media,
             },
@@ -1187,6 +1189,81 @@ mod tests {
             }])
             .expect("fonts");
         engine
+    }
+
+    #[test]
+    fn a_clip_and_a_waveform_play_the_default_track() {
+        for (name, rate, hertz) in [
+            ("audio-default-second.mov", 12_000, 880),
+            ("audio-two-defaults.mov", 8_000, 440),
+        ] {
+            let path = tests_file(&format!("corpus/{name}"))
+                .to_string_lossy()
+                .into_owned();
+            let engine = fake_media();
+            let waveform = crate::WaveformRequest {
+                path: path.clone(),
+                stream: None,
+                base_bucket: 480,
+                levels: 1,
+            };
+            let handle = engine.waveform(waveform).expect("started");
+            let summary = pollster::block_on(handle.outcome()).expect(name);
+            assert_eq!(summary.sample_rate, rate, "{name}");
+
+            let output = std::env::temp_dir().join(format!(
+                "alpha2-mobile-{}-default-track.wav",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&output);
+            let second = serde_json::json!({ "start": 0, "end": 120_000 });
+            let request = ExportRequest {
+                project_json: serde_json::json!({
+                    "schema_version": 1,
+                    "id": "p",
+                    "name": "p",
+                    "settings": {
+                        "width": 64,
+                        "height": 36,
+                        "frame_rate": { "num": 30, "den": 1 },
+                        "sample_rate": 48000,
+                    },
+                    "sources": [{ "id": "film", "kind": "audio", "locator": name }],
+                    "timeline": { "tracks": [{
+                        "id": "t",
+                        "name": "T",
+                        "kind": "audio",
+                        "clips": [{
+                            "id": "c",
+                            "source_id": "film",
+                            "timeline_range": second,
+                            "source_range": second,
+                        }],
+                    }] },
+                })
+                .to_string(),
+                assets: HashMap::from([("film".to_owned(), path)]),
+                output_path: output.to_string_lossy().into_owned(),
+                include_video: Some(false),
+                audio_codec: Some("pcm-s16".into()),
+                ..ExportRequest::default()
+            };
+            let handle = engine.export(request, Arc::new(Quiet)).expect("started");
+            pollster::block_on(handle.outcome()).expect(name);
+            let wav = std::fs::read(&output).expect("wav");
+            let _ = std::fs::remove_file(&output);
+            let (frames, _) = wav[44..].as_chunks::<4>();
+            let left = frames
+                .iter()
+                .map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
+                .filter(|sample| *sample != 0)
+                .collect::<Vec<_>>();
+            let changes = left
+                .windows(2)
+                .filter(|pair| (pair[0] > 0) != (pair[1] > 0))
+                .count();
+            assert!(changes.abs_diff(2 * hertz) < 10, "{name}: {changes}");
+        }
     }
 
     /// Fails the report of frame `at`, counting from 1.

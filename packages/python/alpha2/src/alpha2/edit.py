@@ -46,8 +46,15 @@ class Edited:
     report: dict[str, Any]
 
 
-def _text(value: Mapping[str, Any] | str) -> str:
-    return value if isinstance(value, str) else json.dumps(value)
+def _text(what: str, value: Mapping[str, Any] | str) -> str:
+    try:
+        text = value if isinstance(value, str) else json.dumps(value)
+        text.encode()
+    except (TypeError, ValueError, RecursionError) as error:
+        raise Alpha2EditError(
+            f"the {what} cannot be written as JSON: {error}", "INVALID_INPUT", f"invalid_{what}"
+        ) from None
+    return text
 
 
 def apply(project: Mapping[str, Any] | str, request: Mapping[str, Any] | str) -> Edited:
@@ -55,8 +62,9 @@ def apply(project: Mapping[str, Any] | str, request: Mapping[str, Any] | str) ->
 
     Raises :class:`alpha2.Alpha2EditError` for an invalid project or request and for every refusal.
     """
+    project_text, request_text = _text("project", project), _text("request", request)
     try:
-        project_json, report = _native.apply_edit(_text(project), _text(request))
+        project_json, report = _native.apply_edit(project_text, request_text)
     except ValueError as error:
         message, code, refusal = error.args
         raise Alpha2EditError(message, code, refusal) from None

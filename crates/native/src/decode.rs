@@ -3,7 +3,7 @@
 use alpha2_host_media::remote::SourceLocation;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::time::{Duration, Instant};
 
 use crate::alpha::{AlphaCompanion, RawFrame};
@@ -12,7 +12,8 @@ use crate::recovery::{
     audio_timestamp_in_range, submit_packet,
 };
 use alpha2_host_media::audio_timeline::{SourceTimeline, continues};
-use alpha2_host_media::{probe_still, still_format};
+use alpha2_host_media::stills::probe_still_file;
+use alpha2_host_media::{StillInfo, still_format};
 
 use crate::convert::{
     adapter_error, check_frame_size, codec_thread_budget, color_metadata, convert_video_frame,
@@ -115,7 +116,7 @@ impl ProbeResult {
 pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeError> {
     let source = source.into();
     let input = open_input(&source)?;
-    probe_context(&input, &source)
+    Ok(probe_context(&input, &source))
 }
 
 /// Software video decoder with exact timestamp conversion and drain semantics.
@@ -424,7 +425,7 @@ impl NativeAudioDecoder {
         }
         let source = source.into();
         let mut input = open_input(&source)?;
-        let probe = probe_context(&input, &source)?;
+        let probe = probe_context(&input, &source);
         let selected = audio_stream_index(&probe, stream)?;
         let stream = probe
             .stream(selected)
@@ -1240,7 +1241,7 @@ impl NativeDecoder {
     /// The color `frame` is shown with: the declaration, else the frame's tags, else the stream's.
     pub(crate) fn picture_color(&self, frame: &AVFrame) -> Option<ColorMetadata> {
         self.declared_color
-            .or_else(|| frame_color_metadata(frame))
+            .or_else(|| frame_color_metadata(self.decoder.codec_id, frame))
             .or(self.color)
     }
 
@@ -1279,7 +1280,7 @@ impl NativeDecoder {
         }
         let source = source.into();
         let mut input = open_input(&source)?;
-        let probed = probe_context(&input, &source)?;
+        let probed = probe_context(&input, &source);
         let video_index = probed.selected_video.ok_or_else(|| {
             DecodeError::Unsupported("resource has no decodable video stream".into())
         })?;
@@ -1363,7 +1364,7 @@ impl NativeDecoder {
         let unavailable = |error| HardwareOpenError::new(SourceUnavailable, error);
         let source = source.into();
         let mut input = open_input(&source).map_err(unavailable)?;
-        let probed = probe_context(&input, &source).map_err(unavailable)?;
+        let probed = probe_context(&input, &source);
         let video_index = probed.selected_video.ok_or_else(|| {
             HardwareOpenError::new(
                 SourceUnavailable,
@@ -2455,7 +2456,7 @@ fn decoder_whitelist() -> Option<&'static CStr> {
 pub(crate) fn open_input(source: &SourceLocation) -> Result<DemuxInput, DecodeError> {
     #[cfg(test)]
     INPUTS_OPENED.with(|opened| opened.set(opened.get() + 1));
-    refuse_oversized_still(source)?;
+    still_info(source)?;
     let opened = match source {
         SourceLocation::File(path) => alpha2_ffmpeg_bridge::open_input(
             InputLocation::File(path),
@@ -2494,42 +2495,30 @@ pub(crate) fn read_failure(error: &std::io::Error) -> DecodeError {
         .unwrap_or_else(|| DecodeError::Adapter(format!("the source could not be read: {error}")))
 }
 
-/// The source's bytes from the first, at most `limit`.
-fn source_head(source: &SourceLocation, limit: u64) -> Option<Vec<u8>> {
-    let mut head = Vec::new();
-    match source {
+/// `FFmpeg` learns the size and the turn of a PNG, JPEG or WebP only by decoding it.
+pub(crate) fn still_info(source: &SourceLocation) -> Result<Option<StillInfo>, DecodeError> {
+    let read = match source {
         SourceLocation::File(path) => {
-            std::fs::File::open(path)
-                .ok()?
-                .take(limit)
-                .read_to_end(&mut head)
-                .ok()?;
+            let Ok(mut file) = std::fs::File::open(path) else {
+                return Ok(None);
+            };
+            read_still_info(&mut file)
         }
-        SourceLocation::Remote(object) => {
-            object.reader().take(limit).read_to_end(&mut head).ok()?;
-        }
+        SourceLocation::Remote(object) => read_still_info(&mut object.reader()),
+    };
+    match read {
+        Err(error @ DecodeError::Unsupported(_)) => Err(error),
+        read => Ok(read.ok().flatten()),
     }
-    Some(head)
 }
 
-/// Refuses a PNG, JPEG or WebP whose header states a picture larger than alpha2 renders, since
-/// `FFmpeg` learns a still's size only by decoding it. Anything else is left to `FFmpeg`.
-fn refuse_oversized_still(source: &SourceLocation) -> Result<(), DecodeError> {
-    // Holds the size field of the three formats, after any Exif and colour profile segments.
-    const HEAD_BYTES: u64 = 1 << 20;
-    let Some(signature) = source_head(source, 12) else {
-        return Ok(());
-    };
-    if still_format(&signature).is_none() {
-        return Ok(());
+fn read_still_info<R: Read + Seek>(file: &mut R) -> Result<Option<StillInfo>, DecodeError> {
+    let mut signature = Vec::with_capacity(12);
+    let read = file.by_ref().take(12).read_to_end(&mut signature);
+    if read.is_err() || still_format(&signature).is_none() {
+        return Ok(None);
     }
-    let Some(head) = source_head(source, HEAD_BYTES) else {
-        return Ok(());
-    };
-    match probe_still(&head) {
-        Err(error @ DecodeError::Unsupported(_)) => Err(error),
-        _ => Ok(()),
-    }
+    probe_still_file(file).map(Some)
 }
 
 #[cfg(test)]
@@ -2567,57 +2556,13 @@ fn seek_failure(input: &DemuxInput, error: RsmpegError, cancel: &CancelToken) ->
     demux_failure(input, error, cancel).map_or_else(|failure| failure, adapter_error)
 }
 
-/// Single-picture demuxers whose decoder, not the container, carries orientation (`FFmpeg` puts a
-/// JPEG's Exif `Orientation` on the frame).
 const STILL_IMAGE_FORMATS: [&CStr; 3] = [c"jpeg_pipe", c"png_pipe", c"webp_pipe"];
 
-fn is_still_image_format(input: &DemuxInput) -> bool {
-    STILL_IMAGE_FORMATS.contains(&input.iformat().name())
-}
-
-/// The orientation a still picture's decoder attaches, read by decoding it once at reduced size
-/// when possible. `None` when there is none or the picture does not decode.
-fn still_image_orientation(source: &SourceLocation, index: usize) -> Option<Orientation> {
-    let mut input = open_input(source).ok()?;
-    let (codec, mut decoder) = {
-        let stream = input.streams().get(index)?;
-        let parameters = stream.codecpar();
-        let codec = software_video_decoder(parameters.codec_id).ok()?;
-        let mut decoder = AVCodecContext::new(&codec);
-        decoder.apply_codecpar(&parameters).ok()?;
-        decoder.set_pkt_timebase(stream.time_base);
-        (codec, decoder)
-    };
-    let mut options = video_decoder_options(1);
-    if codec.max_lowres > 0 {
-        options = options.set_int(c"lowres", i64::from(codec.max_lowres), 0);
+fn still_image_orientation(input: &DemuxInput, source: &SourceLocation) -> Option<Orientation> {
+    if !STILL_IMAGE_FORMATS.contains(&input.iformat().name()) {
+        return None;
     }
-    alpha2_ffmpeg_bridge::open_codec_context(&mut decoder, options).ok()?;
-    let mut sent = false;
-    // One picture is one packet; a few more allow for a demuxer that splits it.
-    for _ in 0..16 {
-        match decoder.receive_frame() {
-            Ok(frame) => {
-                return alpha2_ffmpeg_bridge::frame_display_rotation(&frame)
-                    .and_then(orientation_from_display);
-            }
-            Err(RsmpegError::DecoderDrainError) => {}
-            Err(_) => return None,
-        }
-        match input.read_packet().ok()? {
-            Some(packet) if usize::try_from(packet.stream_index).ok() == Some(index) => {
-                decoder.send_packet(Some(&packet)).ok()?;
-                sent = true;
-            }
-            Some(_) => {}
-            None if sent => {
-                decoder.send_packet(None).ok()?;
-                sent = false;
-            }
-            None => return None,
-        }
-    }
-    None
+    still_info(source).ok()?.map(|still| still.orientation)
 }
 
 fn guessed_frame_rate(stream: &rsmpeg::avformat::AVStreamRef<'_>) -> Option<FrameRate> {
@@ -2648,20 +2593,13 @@ fn decoder_allowed(input: &DemuxInput, index: usize) -> bool {
     })
 }
 
-/// The [`ProbeResult`] of an opened input, with `FFmpeg`'s best video and audio streams selected.
+/// The [`ProbeResult`] of an opened input, with the default video and audio streams selected.
 #[allow(clippy::too_many_lines)]
-pub(crate) fn probe_context(
-    input: &DemuxInput,
-    source: &SourceLocation,
-) -> Result<ProbeResult, DecodeError> {
-    let selected_video = input
-        .best_stream(ffi::AVMEDIA_TYPE_VIDEO, |_| true)
-        .map_err(adapter_error)?;
-    let selected_audio = input
-        .best_stream(ffi::AVMEDIA_TYPE_AUDIO, |index| {
-            decoder_allowed(input, index)
-        })
-        .map_err(adapter_error)?;
+pub(crate) fn probe_context(input: &DemuxInput, source: &SourceLocation) -> ProbeResult {
+    let selected_video = input.default_stream(ffi::AVMEDIA_TYPE_VIDEO, |_| true);
+    let selected_audio = input.default_stream(ffi::AVMEDIA_TYPE_AUDIO, |index| {
+        decoder_allowed(input, index)
+    });
     let streams = input
         .streams()
         .iter()
@@ -2700,11 +2638,9 @@ pub(crate) fn probe_context(
                 orientation: alpha2_ffmpeg_bridge::display_rotation(&parameters)
                     .and_then(orientation_from_display)
                     .or_else(|| {
-                        (kind == StreamKind::Video
-                            && Some(index) == selected_video
-                            && is_still_image_format(input))
-                        .then(|| still_image_orientation(source, index))
-                        .flatten()
+                        (Some(index) == selected_video)
+                            .then(|| still_image_orientation(input, source))
+                            .flatten()
                     })
                     .unwrap_or_else(|| Orientation::rotated(stream_rotation(stream.metadata()))),
                 sample_aspect_ratio: guess_sar(
@@ -2734,7 +2670,7 @@ pub(crate) fn probe_context(
         ffi::AVFMT_DURATION_FROM_BITRATE => 0,
         _ => input.duration,
     };
-    Ok(ProbeResult {
+    ProbeResult {
         format: input.iformat().name().to_string_lossy().into_owned(),
         duration: (duration > 0)
             .then(|| MediaTime::from_ticks(av_rescale_q(duration, av_time_base, tick_base()))),
@@ -2751,7 +2687,7 @@ pub(crate) fn probe_context(
         streams,
         selected_video,
         selected_audio,
-    })
+    }
 }
 
 /// The desktop decoder behind the host's audio windows.

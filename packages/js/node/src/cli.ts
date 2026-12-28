@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 import type { DiagnoseDocument } from "./index.js";
@@ -9,6 +9,7 @@ import {
   installHost,
   installOpenH264,
 } from "./install.js";
+import { UserTextError, readUserText } from "./user-text.js";
 
 const INSTALL_USAGE = `usage: alpha2-node install [--openh264] [--force]
 
@@ -21,15 +22,19 @@ Downloads alpha2-host for this package's version and platform into the cache
   --force     download and unpack again when it is already installed`;
 
 const DIAGNOSE_USAGE = `usage: alpha2-node diagnose FILE [--kind KIND] [--fix] [--output PATH] [--json]
+                            [--limit N] [--facts PATH] [--font PATH]...
 
 Prints every problem alpha2-host finds in a document, and exits 1 when it has
-an error, 0 otherwise.
+an error, 2 when it cannot be diagnosed, 0 otherwise.
 
   --kind    project, spec, template or plugin_manifest; taken from the
             document when absent
   --fix     apply every certain fix and report on the fixed document
   --output  with --fix, write the fixed document to PATH
-  --json    print the report as JSON instead of text`;
+  --json    print the report as JSON instead of text
+  --limit   the most diagnostics printed (default 50)
+  --facts   a spec's file facts (JSON), to compile it
+  --font    a font file a spec's text is measured with; repeatable`;
 
 const USAGE = `${INSTALL_USAGE}\n\n${DIAGNOSE_USAGE}`;
 
@@ -52,6 +57,9 @@ async function main(): Promise<number> {
         fix: { type: "boolean" },
         output: { type: "string" },
         json: { type: "boolean" },
+        limit: { type: "string" },
+        facts: { type: "string" },
+        font: { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -75,7 +83,8 @@ async function main(): Promise<number> {
       positionals.length !== 2 ||
       values.openh264 !== undefined ||
       values.force !== undefined ||
-      (values.output !== undefined && !values.fix)
+      (values.output !== undefined && !values.fix) ||
+      (values.limit !== undefined && !/^\d+$/.test(values.limit))
     ) {
       console.error(DIAGNOSE_USAGE);
       return 2;
@@ -88,7 +97,10 @@ async function main(): Promise<number> {
     values.kind !== undefined ||
     values.fix !== undefined ||
     values.output !== undefined ||
-    values.json !== undefined
+    values.json !== undefined ||
+    values.limit !== undefined ||
+    values.facts !== undefined ||
+    values.font !== undefined
   ) {
     console.error(USAGE);
     return 2;
@@ -103,6 +115,9 @@ async function diagnose(
     fix?: boolean | undefined;
     output?: string | undefined;
     json?: boolean | undefined;
+    limit?: string | undefined;
+    facts?: string | undefined;
+    font?: string[] | undefined;
   },
 ): Promise<number> {
   if (
@@ -114,16 +129,30 @@ async function diagnose(
     );
     return 2;
   }
-  let text;
+  let text: string;
+  let facts: unknown;
   try {
-    text = readFileSync(file, "utf8");
+    text = readUserText(file, "document");
+    if (values.facts !== undefined)
+      facts = JSON.parse(readUserText(values.facts, "facts file"));
   } catch (error) {
-    console.error(`alpha2-node diagnose: ${(error as Error).message}`);
+    const code =
+      error instanceof UserTextError || error instanceof SyntaxError
+        ? "INVALID_INPUT"
+        : "IO_ERROR";
+    console.error(`alpha2-node diagnose: ${code}: ${(error as Error).message}`);
     return 2;
   }
   const document =
     (values.kind as DiagnoseDocument | undefined) ??
     (await import("alpha2/diagnostics")).documentKind(text);
+  if (
+    document !== "spec" &&
+    (values.facts !== undefined || values.font !== undefined)
+  ) {
+    console.error("alpha2-node diagnose: --facts and --font are a spec's");
+    return 2;
+  }
   const { Alpha2HostError, Alpha2NodeClient } = await import("./index.js");
   let client: InstanceType<typeof Alpha2NodeClient> | undefined;
   try {
@@ -131,13 +160,26 @@ async function diagnose(
     const report = await client.diagnose({
       document,
       text,
-      options: { text: !values.json, fix: values.fix === true },
+      options: {
+        text: !values.json,
+        fix: values.fix === true,
+        ...(values.limit === undefined ? {} : { limit: Number(values.limit) }),
+        ...(values.facts === undefined ? {} : { facts }),
+      },
+      ...(values.font === undefined ? {} : { fonts: values.font }),
     });
-    if (values.output !== undefined && typeof report.fixed === "string")
-      writeFileSync(values.output, report.fixed);
     console.log(
       values.json ? JSON.stringify(report, null, 2) : report.text?.trimEnd(),
     );
+    if (values.output !== undefined)
+      try {
+        writeFileSync(values.output, report.fixed ?? text);
+      } catch (error) {
+        console.error(
+          `alpha2-node diagnose: IO_ERROR: ${(error as Error).message}`,
+        );
+        return 2;
+      }
     return report.valid ? 0 : 1;
   } catch (error) {
     if (!(error instanceof Alpha2HostError)) throw error;

@@ -15,8 +15,8 @@ use alpha2_test_support::{ScratchDir, scratch_dir};
 use alpha2_time::{FrameRate, TICKS_PER_SECOND};
 
 use super::super::{
-    EncoderSurface, HardwareEncodeDevice, HardwareEncodeInput, HardwareEncodeOpenError,
-    HardwareEncodeRequest, HardwareEncodeSession, SessionBackend,
+    EncoderSurface, FAILING_SEND, FailingSend, HardwareEncodeDevice, HardwareEncodeInput,
+    HardwareEncodeOpenError, HardwareEncodeRequest, HardwareEncodeSession, SessionBackend,
 };
 use super::*;
 use crate::OutputTarget;
@@ -24,13 +24,6 @@ use crate::OutputTarget;
 thread_local! {
     static ACCEPT_UNDECODABLE: Cell<bool> = const { Cell::new(false) };
     static REFUSE_RATE_CONTROL_MODE: Cell<Option<&'static str>> = const { Cell::new(None) };
-    static FAIL_SEND_AT: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-/// Whether this thread's session answers frame `index`'s `send_frame` with `EINVAL`, as some
-/// drivers intermittently do.
-pub(super) fn send_fails_at(index: u64) -> bool {
-    FAIL_SEND_AT.get() == Some(index)
 }
 
 /// Whether this thread's device answers as if it did not list `mode`.
@@ -938,36 +931,77 @@ fn a_send_frame_failure_names_the_frame_adapter_and_pool() {
     let directory = scratch("send-failure");
     let output = directory.join("out.mp4");
     let (mut session, mut input) = open(&device, &capability, &output, (256, 256));
-    FAIL_SEND_AT.set(Some(2));
-    let mut failure = None;
-    for index in 0..4 {
-        let surface = packed_surface(&shared, &mut input, index, 100);
-        if let Err(error) = session.encode(&surface) {
-            failure = Some(error);
-            break;
+    let refused = failing(FailingSend::Frame(2), || {
+        for index in 0..4 {
+            session.encode(&packed_surface(&shared, &mut input, index, 100))?;
         }
+        Ok(())
+    });
+    assert_rejection(&shared, &capability, &refused, ("send_frame", 2, 3));
+    session.abort();
+}
+
+#[test]
+fn a_refused_flush_on_a_working_device_is_a_rejection() {
+    let Some((shared, device, capability)) = session_device() else {
+        return;
+    };
+    let directory = scratch("flush-failure");
+    let output = directory.join("out.mp4");
+    let (mut session, mut input) = open(&device, &capability, &output, (256, 256));
+    for index in 0..4 {
+        session
+            .encode(&packed_surface(&shared, &mut input, index, 100))
+            .expect("the frame is encoded");
     }
-    FAIL_SEND_AT.set(None);
-    let Some(EncodeError::EncoderRejected {
+    let refused = failing(FailingSend::Flush, || {
+        session.finish(&alpha2_media::CancelToken::default())
+    });
+    assert_rejection(&shared, &capability, &refused, ("the flush", 3, 4));
+    session.abort();
+    drop(session);
+    input.finish().expect("the input finishes");
+    assert_empty(&directory);
+}
+
+fn failing(
+    send: FailingSend,
+    encode: impl FnOnce() -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+    FAILING_SEND.set(Some(send));
+    let encoded = encode();
+    FAILING_SEND.set(None);
+    encoded
+}
+
+fn assert_rejection(
+    shared: &SharedD3D12Context,
+    capability: &HardwareEncodeCapability,
+    refused: &Result<(), EncodeError>,
+    (call, last_sent, acquired): (&str, u64, u64),
+) {
+    let Err(EncodeError::EncoderRejected {
         encoder,
         frame,
         message,
-    }) = failure
+    }) = refused
     else {
-        panic!("frame 2 is rejected: {failure:?}");
+        panic!("{call} is rejected: {refused:?}");
     };
-    assert_eq!((encoder.as_str(), frame), (capability.encoder, 2));
+    assert_eq!((encoder.as_str(), *frame), (capability.encoder, last_sent));
     for part in [
-        format!("{} rejected frame 2 (256x256) on ", capability.encoder),
+        format!(
+            "{} rejected frame {last_sent} (256x256) on ",
+            capability.encoder
+        ),
         format!("{} (LUID 0x", shared.gpu().capabilities().adapter_name),
-        "at send_frame: ".to_owned(),
+        format!("at {call}: "),
         "pool allocated ".to_owned(),
-        ", acquired 3, copier slot ".to_owned(),
+        format!(", acquired {acquired}, copier slot "),
         ", frame fence ".to_owned(),
     ] {
         assert!(message.contains(&part), "{part:?} in {message}");
     }
-    session.abort();
 }
 
 #[test]

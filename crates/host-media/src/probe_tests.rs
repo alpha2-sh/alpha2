@@ -48,13 +48,15 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
             continue;
         }
         let probed = probed.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let pinned = case["frame_rate"].as_object().map(|rate| {
-            FrameRate::new(
-                u32::try_from(rate["num"].as_u64().expect("num")).expect("u32"),
-                u32::try_from(rate["den"].as_u64().expect("den")).expect("u32"),
-            )
-            .expect("rate")
-        });
+        let pinned = case["streams"]["video"]["frame_rate"]
+            .as_object()
+            .map(|rate| {
+                FrameRate::new(
+                    u32::try_from(rate["num"].as_u64().expect("num")).expect("u32"),
+                    u32::try_from(rate["den"].as_u64().expect("den")).expect("u32"),
+                )
+                .expect("rate")
+            });
         assert_eq!(measured_rate(&probed), pinned, "{name}: frame rate");
         assert_eq!(
             probed
@@ -64,7 +66,7 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
             case["duration_ticks"].as_i64(),
             "{name}: duration"
         );
-        let size = case["size"].as_object().map(|size| {
+        let size = case["streams"]["video"].as_object().map(|size| {
             (
                 u32::try_from(size["width"].as_u64().expect("width")).expect("u32"),
                 u32::try_from(size["height"].as_u64().expect("height")).expect("u32"),

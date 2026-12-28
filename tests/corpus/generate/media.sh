@@ -251,6 +251,13 @@ done
 "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2" \
   -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" -map 0:a -map 1:a \
   -c:a:0 adpcm_ima_qt -c:a:1 aac -b:a:1 64k -flags:a +bitexact audio-disallowed-first.mov
+# Two default flags, and a flag on the second track only.
+for entry in audio-default-second:0 audio-two-defaults:default; do
+  "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=1" \
+    -f lavfi -i "sine=frequency=880:sample_rate=12000:duration=1" -map 0:a -map 1:a \
+    -disposition:a:0 "${entry#*:}" -disposition:a:1 default \
+    -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact "${entry%%:*}.mov"
+done
 # Codec-declared AAC layouts. Each speaker has its own tone so a decoded plane identifies it.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.3*sin(2*PI*300*t)|0.3*sin(2*PI*500*t)|0.3*sin(2*PI*700*t):c=3.0:s=48000:d=0.5" \
   -c:a aac -b:a 192k -flags:a +bitexact audio-aac-3.0.mp4
@@ -502,6 +509,14 @@ PATCH
   # Audio that outlasts the video.
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2.5 \
     -map 0:v -map 1:a -c:v copy -c:a aac -ac 2 -b:a 96k -flags:a +bitexact h264-bt709-audio-longer.mp4
+  # The first half second under sound in a codec alpha2 does not play.
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=0.6" -map 0:v -map 1:a -t 0.5 \
+    -c:v copy -c:a adpcm_ima_qt -fflags +bitexact -flags:a +bitexact video-ima4.mov
+  # The same pictures 0.5 s after the start of a longer sound.
+  "${FFMPEG[@]}" -itsoffset 0.5 -i h264-bt709-copy.mp4 \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2.5" -map 0:v -map 1:a \
+    -c:v copy -c:a aac -b:a 32k -fflags +bitexact -flags:a +bitexact late-video.mp4
   # The same pictures at another level, then two sample descriptions (`two-stsd.py`).
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=level=4.1 h264-bt709-level.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .first.mp4
@@ -614,6 +629,15 @@ scale=3840:2160:flags=neighbor,loop=loop=-1:size=1,fps=30,trim=duration=10,\
 drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
     -an -c:v libx264 -profile:v high -pix_fmt yuv420p -g 150 -keyint_min 150 -sc_threshold 0 \
     -bf 2 -crf 32 -x264-params threads=1:sliced-threads=0 -flags:v +bitexact h264-4k-long-gop.mp4
+  "${ENCODE[@]}" -f lavfi -i testsrc2=size=64x48:rate=30:duration=10 \
+    -f lavfi -i sine=frequency=440:sample_rate=8000:duration=10 \
+    -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 26 -g 30 -bf 0 \
+    -x264-params threads=1:sliced-threads=0 -flags:v +bitexact -c:a pcm_s16le \
+    -movflags +faststart h264-pcm-index-first.mov
+  "${ENCODE[@]}" -i h264-pcm-index-first.mov -c copy -fflags +bitexact h264-pcm-index-first.mkv
+  head -c 110970 h264-pcm-index-first.mov >h264-cut-inside-a-picture.mov
+  head -c 112479 h264-pcm-index-first.mov >h264-cut-between-pictures.mov
+  head -c 109916 h264-pcm-index-first.mkv >h264-cut-inside-a-picture.mkv
   # Frame times that various time bases round or hold exactly; luma encodes the frame index.
   ROUND=(-an -c:v libx264 -profile:v high -pix_fmt yuv420p -qp 4 -bf 0 -g 30
     -x264-params threads=1:sliced-threads=0 -fflags +bitexact -flags:v +bitexact)

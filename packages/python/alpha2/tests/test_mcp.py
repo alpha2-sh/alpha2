@@ -5,7 +5,9 @@ import io
 import json
 import os
 import sys
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +15,7 @@ import pytest
 from conftest import lines_in, project_document
 
 from alpha2 import mcp
-from alpha2.mcp import PROTOCOL_VERSIONS, Server, load_templates, serve
+from alpha2.mcp import PROTOCOL_VERSIONS, Server, ToolError, load_templates, serve
 
 FakeHost = Callable[[Path, str], str]
 
@@ -362,8 +364,9 @@ def test_every_malformed_request_is_answered_and_the_server_keeps_serving(
     # A host that resolves, as in an installation; no call reaches it.
     serve(Server(host_path=sys.executable), reader, writer)
     replies = [json.loads(line) for line in writer.getvalue().splitlines()]
-    assert [reply["id"] for reply in replies] == [request_id, 99]
-    first = replies[0]
+    by_id = {reply["id"]: reply for reply in replies}
+    assert len(replies) == 2 and by_id.keys() == {request_id, 99}
+    first = by_id[request_id]
     if outcome == "result":
         assert "result" in first and not first["result"].get("isError")
     elif outcome.startswith("-"):
@@ -571,6 +574,203 @@ def test_a_file_argument_larger_than_a_project_may_be_is_refused(tmp_path: Path)
     assert f"larger than {mcp._native.MAX_PROJECT_JSON_BYTES} bytes" in refusal(refused)
 
 
+def cancellable_host(
+    directory: Path, fake_host: FakeHost, log: Path, *, seconds: float = 3, progress: str = "()"
+) -> str:
+    """Answers an export after ``seconds``, or at once when it is cancelled. Before that it sends
+    ``progress``, whose entries are ``(completed, restarted)``, 150 ms apart."""
+    return fake_host(
+        directory,
+        f"""
+        import threading
+        exports = {{}}
+        while (received := read_message()) is not None:
+            request = received[0]
+            record({str(log)!r}, request["operation"])
+            if request["operation"] == "export":
+                for completed, restarted in {progress}:
+                    fields = {{"restarted": True}} if restarted else {{}}
+                    send(request, type="progress", phase="frames", completed=completed, total=8, **fields)
+                    time.sleep(0.15)
+                result = {{"output": request["output"], "renderer": "cpu"}}
+                timer = threading.Timer({seconds}, send, (request,), {{"ok": True, "result": result}})
+                exports[request["requestId"]] = (request, timer)
+                timer.start()
+            elif request["operation"] == "cancel":
+                export, timer = exports.pop(request["target"])
+                timer.cancel()
+                send(request, ok=True, result={{"target": request["target"], "state": "running"}})
+                send(export, ok=False, error={{"code": "CANCELLED", "message": "cancelled"}})
+        """,
+    )
+
+
+def wait_for(condition: Callable[[], bool], seconds: float = 10) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def render(output: Path, request_id: int, token: object = None) -> dict[str, Any]:
+    message = call("render_video", {"spec": SPEC, "output": str(output)}, request_id)
+    if token is not None:
+        message["params"]["_meta"] = {"progressToken": token}
+    return message
+
+
+class Session:
+    """A server on pipes, as a client on another process sees it."""
+
+    def __init__(self, server: Server) -> None:
+        self._read, server_writes = os.pipe()
+        server_reads, self._write = os.pipe()
+        self.received: list[Any] = []
+
+        def run() -> None:
+            with os.fdopen(server_reads, "rb") as reader, os.fdopen(server_writes, "wb") as writer:
+                serve(server, reader, writer)
+
+        def read() -> None:
+            with os.fdopen(self._read, "rb") as reader:
+                for line in reader:
+                    self.received.append(json.loads(line))
+
+        self._threads = [threading.Thread(target=target, daemon=True) for target in (run, read)]
+        for thread in self._threads:
+            thread.start()
+
+    def send(self, message: dict[str, Any]) -> None:
+        os.write(self._write, json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+
+    def ids(self) -> list[Any]:
+        return [message.get("id") for message in self.received]
+
+    def end(self) -> None:
+        os.close(self._write)
+        for thread in self._threads:
+            thread.join(20)
+            assert not thread.is_alive()
+
+
+def test_a_ping_is_answered_and_a_cancel_stops_the_render_while_it_runs(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    host_path = cancellable_host(tmp_path, fake_host, log, seconds=20)
+    session = Session(Server(roots=[str(tmp_path)], host_path=host_path))
+    session.send(render(tmp_path / "a.mp4", 1))
+    wait_for(lambda: lines_in(log) == ["export"])
+    session.send({"id": 2, "method": "ping"})
+    session.send({"method": "notifications/cancelled", "params": {"requestId": 1}})
+    wait_for(lambda: 2 in session.ids())
+    wait_for(lambda: lines_in(log) == ["export", "cancel"])
+    session.end()
+    assert session.ids() == [2]
+
+
+def test_a_call_cancelled_while_it_waits_never_reaches_the_host(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    host_path = cancellable_host(tmp_path, fake_host, log, seconds=0.5)
+    session = Session(Server(roots=[str(tmp_path)], host_path=host_path))
+    session.send(render(tmp_path / "a.mp4", 1))
+    session.send(render(tmp_path / "b.mp4", 2))
+    session.send({"method": "notifications/cancelled", "params": {"requestId": 2}})
+    session.send({"method": "notifications/cancelled", "params": {"requestId": "unknown"}})
+    session.end()
+    assert session.ids() == [1]
+    assert session.received[0]["result"]["isError"] is False
+    assert lines_in(log) == ["export"]
+
+
+def test_a_call_whose_id_is_in_use_is_refused(tmp_path: Path, fake_host: FakeHost) -> None:
+    log = tmp_path / "log"
+    host_path = cancellable_host(tmp_path, fake_host, log, seconds=0.5)
+    replies = exchange(
+        Server(roots=[str(tmp_path)], host_path=host_path),
+        render(tmp_path / "a.mp4", 1),
+        render(tmp_path / "b.mp4", 1),
+        {**render(tmp_path / "c.mp4", 1), "id": None},
+    )
+    assert [reply["error"]["code"] for reply in replies[:2]] == [-32600, -32600]
+    assert [reply["id"] for reply in replies] == [1, None, 1]
+    assert replies[2]["result"]["isError"] is False
+    assert lines_in(log) == ["export"]
+
+
+def test_a_render_reports_rising_progress_to_a_caller_that_asked(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    progress = "((1, False), (5, False), (3, True), (8, False))"
+    host_path = cancellable_host(
+        tmp_path, fake_host, tmp_path / "log", seconds=0, progress=progress
+    )
+    server = Server(roots=[str(tmp_path)], host_path=host_path)
+    *reports, reply = exchange(server, render(tmp_path / "a.mp4", 1, token="t"))
+    assert reply["result"]["isError"] is False
+    assert {report["method"] for report in reports} == {"notifications/progress"}
+    assert [report["params"] for report in reports] == [
+        {"progressToken": "t", "progress": done, "total": 8} for done in (1, 5, 8)
+    ]
+    assert [message["id"] for message in exchange(server, render(tmp_path / "b.mp4", 1))] == [1]
+
+
+def test_the_end_of_input_finishes_accepted_calls(tmp_path: Path, fake_host: FakeHost) -> None:
+    host_path = cancellable_host(tmp_path, fake_host, tmp_path / "log", seconds=0.2)
+    replies = exchange(
+        Server(roots=[str(tmp_path)], host_path=host_path),
+        render(tmp_path / "a.mp4", 1),
+        render(tmp_path / "b.mp4", 2),
+    )
+    assert [(reply["id"], reply["result"]["isError"]) for reply in replies] == [
+        (1, False),
+        (2, False),
+    ]
+
+
+def test_an_interrupt_cancels_the_running_call_and_ends_the_server(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    host_path = cancellable_host(tmp_path, fake_host, log, seconds=20)
+    server = Server(roots=[str(tmp_path)], host_path=host_path)
+    writer = io.BytesIO()
+
+    def lines() -> Iterator[bytes]:
+        for index in (1, 2):
+            yield json.dumps(render(tmp_path / f"{index}.mp4", index)).encode() + b"\n"
+        wait_for(lambda: lines_in(log) == ["export"])
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        serve(server, lines(), writer)  # type: ignore[arg-type]
+    assert lines_in(log) == ["export", "cancel"]
+    assert writer.getvalue() == b""
+    assert server.client()._pool._hosts == []
+
+
+def test_an_output_that_cannot_be_written_cancels_the_calls_and_ends_the_server(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    class Closed(io.BytesIO):
+        def write(self, _data: object) -> int:
+            raise BrokenPipeError("the client is gone")
+
+    log = tmp_path / "log"
+    host_path = cancellable_host(tmp_path, fake_host, log, seconds=20, progress="((1, False),)")
+    server = Server(roots=[str(tmp_path)], host_path=host_path)
+
+    def lines() -> Iterator[bytes]:
+        yield json.dumps(render(tmp_path / "a.mp4", 1, token=1)).encode() + b"\n"
+        wait_for(lambda: lines_in(log) == ["export", "cancel"])
+
+    with pytest.raises(BrokenPipeError):
+        serve(server, lines(), Closed())  # type: ignore[arg-type]
+    assert lines_in(log) == ["export", "cancel"]
+
+
 def test_a_read_only_server_neither_lists_nor_runs_a_write_tool(tmp_path: Path) -> None:
     server = Server(roots=[str(tmp_path)], read_only=True, host_path=sys.executable)
     [listed, refused] = exchange(
@@ -690,3 +890,29 @@ def test_an_argument_of_several_types_takes_each_and_refuses_others(tmp_path: Pa
     assert refusal(refused) == "project is an object or a string"
     seconds = answer(server, "render_frame", {"spec": SPEC, "seconds": True})
     assert refusal(seconds) == "seconds is a number"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"])
+def test_files_are_read_as_utf_8_or_as_marked_utf_16(encoding: str, tmp_path: Path) -> None:
+    def write(path: Path, value: object) -> None:
+        mark = "\ufeff" if encoding.startswith("utf-16") else ""
+        path.write_bytes((mark + json.dumps(value, ensure_ascii=False)).encode(encoding))
+
+    write(tmp_path / "project.json", {**project_document(), "name": "\u00e9\ud55c"})
+    server = Server(roots=[str(tmp_path)])
+    arguments = {"project": str(tmp_path / "project.json")}
+    described = answer(server, "describe_project", arguments)["structuredContent"]
+    assert described["valid"] is True
+    assert described["summary"]["name"] == "\u00e9\ud55c"
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    write(templates / "t.json", CARD)
+    [template] = load_templates([str(templates)])
+    assert template == CARD
+
+
+def test_a_latin_1_file_is_refused_naming_its_first_bad_byte(tmp_path: Path) -> None:
+    path = tmp_path / "project.json"
+    path.write_bytes('{"name": "\u00e9"}'.encode("latin-1"))
+    with pytest.raises(ToolError, match=r"is not UTF-8 text \(invalid byte at offset 10\)"):
+        Server(roots=[str(tmp_path)]).describe_project({"project": str(path)})

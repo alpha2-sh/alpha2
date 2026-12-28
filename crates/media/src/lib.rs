@@ -13,6 +13,7 @@ mod pcm;
 mod pixels;
 mod rate_control;
 mod rate_control_json;
+mod url;
 
 pub use color::{
     ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, TransferFunction,
@@ -46,3 +47,4 @@ pub use rate_control::{
 pub use rate_control_json::{
     quality_levels_json, resolve_audio_bitrate_for, resolve_rate_control_json,
 };
+pub use url::shown_url;

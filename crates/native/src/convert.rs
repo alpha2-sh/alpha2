@@ -697,20 +697,44 @@ pub(crate) fn color_metadata(
     parameters: &rsmpeg::avcodec::AVCodecParameters,
 ) -> Option<ColorMetadata> {
     map_color(
-        parameters.color_primaries,
+        stated_primaries(
+            parameters.codec_id,
+            parameters.color_primaries,
+            parameters.color_space,
+        ),
         parameters.color_trc,
         parameters.color_space,
         parameters.color_range,
     )
 }
 
-pub(crate) fn frame_color_metadata(frame: &AVFrame) -> Option<ColorMetadata> {
+pub(crate) fn frame_color_metadata(
+    codec: ffi::AVCodecID,
+    frame: &AVFrame,
+) -> Option<ColorMetadata> {
     map_color(
-        frame.color_primaries,
+        stated_primaries(codec, frame.color_primaries, frame.colorspace),
         frame.color_trc,
         frame.colorspace,
         frame.color_range,
     )
+}
+
+/// VP9's `color_space` names a whole recommendation (VP9 bitstream specification 7.2.2), of which
+/// `FFmpeg` reports the matrix alone.
+const fn stated_primaries(
+    codec: ffi::AVCodecID,
+    primaries: ffi::AVColorPrimaries,
+    matrix: ffi::AVColorSpace,
+) -> ffi::AVColorPrimaries {
+    if codec != ffi::AV_CODEC_ID_VP9 || primaries != ffi::AVCOL_PRI_UNSPECIFIED {
+        return primaries;
+    }
+    match matrix {
+        ffi::AVCOL_SPC_BT470BG | ffi::AVCOL_SPC_SMPTE170M => ffi::AVCOL_PRI_SMPTE170M,
+        ffi::AVCOL_SPC_BT2020_NCL => ffi::AVCOL_PRI_BT2020,
+        _ => primaries,
+    }
 }
 
 /// The color `FFmpeg`'s tags describe, `None` when all four are unspecified.
@@ -1350,5 +1374,22 @@ mod tests {
             fault: None,
         });
         assert_eq!(native_gpu_fault_of(&unnamed), None);
+    }
+
+    #[test]
+    fn a_vp9_matrix_states_its_primaries() {
+        let (vp9, h264) = (ffi::AV_CODEC_ID_VP9, ffi::AV_CODEC_ID_H264);
+        let unstated = ffi::AVCOL_PRI_UNSPECIFIED;
+        for (matrix, expected) in [
+            (ffi::AVCOL_SPC_BT470BG, ffi::AVCOL_PRI_SMPTE170M),
+            (ffi::AVCOL_SPC_SMPTE170M, ffi::AVCOL_PRI_SMPTE170M),
+            (ffi::AVCOL_SPC_BT2020_NCL, ffi::AVCOL_PRI_BT2020),
+            (ffi::AVCOL_SPC_BT709, unstated),
+        ] {
+            assert_eq!(stated_primaries(vp9, unstated, matrix), expected);
+            assert_eq!(stated_primaries(h264, unstated, matrix), unstated);
+            let stated = ffi::AVCOL_PRI_BT709;
+            assert_eq!(stated_primaries(vp9, stated, matrix), stated);
+        }
     }
 }
