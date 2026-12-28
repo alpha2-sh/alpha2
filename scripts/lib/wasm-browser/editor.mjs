@@ -1719,6 +1719,61 @@ report({ ok: Object.values(seen).every(({ walksPerRefresh, assets, errors }) => 
 `;
 }
 
+export function editorTitlePictureSize() {
+  return `${prelude}${workerPreview}
+const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");
+const TITLES = 8;
+const span = { start: 0, end: 240000 };
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [width, height] of [[1920, 1080], [3840, 2160]]) {
+  /** @type {string[]} */
+  const errors = [];
+  /** @type {(index: number, text: string) => import("/packages/js/editor/dist/index.js").Command} */
+  const put = (index, text) => ({ type: "asset.put",
+    asset: { id: "title" + index, kind: "text", name: "Title " + index, contentRevision: 0,
+      authoring: { text: { content: text, fontSize: Math.round(height / 9), fontFamily: "monospace", color: "#ffffff" } } },
+    source: { id: "title" + index, kind: "image", locator: "browser://title" + index } });
+  const editor = createEditor({ document: createEmptyDocument({ width, height }) });
+  const made = editor.dispatch({ type: "transaction", commands: Array.from({ length: TITLES }, (_, index) => [
+    put(index, "Lower third no. " + (10 + index)),
+    /** @type {import("/packages/js/editor/dist/index.js").Command} */
+    ({ type: "track.add", track: { id: "t" + index, kind: "video", name: "T" + index, clips: [
+      { id: "c" + index, source_id: "title" + index, timeline_range: span, source_range: span }] } }),
+  ]).flat() });
+  if (made.ok === false) throw made.error;
+  const bridge = createBrowserBridge({ editor, audio: false, runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker },
+    onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+  const canvas = document.createElement("canvas");
+  document.body.replaceChildren(canvas);
+  await bridge.bindPreview(canvas);
+  await bridge.seek(0);
+  const kept = decoders().cachedRasterBytes;
+  const own = Array.from({ length: TITLES }, (_, index) => /** @type {any} */ (bridge.getAsset("title" + index)).raster.rgba8.byteLength)
+    .reduce((sum, bytes) => sum + bytes, 0);
+  const look = async () => {
+    const copy = new OffscreenCanvas(width, height);
+    const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
+    context.drawImage(canvas, 0, 0, width, height);
+    return context.getImageData(0, 0, width, height).data;
+  };
+  const before = await look();
+  const changed = editor.dispatch(put(TITLES - 1, "Lower third no. 88"));
+  if (changed.ok === false) throw changed.error;
+  await bridge.seek(0);
+  const after = await look();
+  const same = before.every((value, index) => value === after[index]);
+  seen[width + "x" + height] = { backend: bridge.previewBackend, kept, own, canvases: TITLES * width * height * 4, sameAfterEdit: same, errors };
+  await bridge.dispose();
+  editor.dispose();
+}
+report({
+  ok: Object.values(seen).every(({ kept, own, sameAfterEdit, errors }) => kept === own && !sameAfterEdit && errors.length === 0),
+  titles: TITLES, seen,
+});
+`;
+}
+
 export function editorTitleThumbnailPerStep() {
   return `${prelude}${workerPreview}
 const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");

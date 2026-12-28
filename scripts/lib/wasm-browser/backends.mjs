@@ -1665,3 +1665,71 @@ report({
 });
 `;
 }
+
+export function nativeRasterPlacement() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const [WIDTH, HEIGHT] = [64, 48];
+const span = { start: 0, end: 120000 };
+const project = JSON.stringify({
+  schema_version: 1, id: "placed", name: "Placed",
+  settings: { width: WIDTH, height: HEIGHT, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", locator: "fixture://s", kind: "image" }, { id: "under", locator: "fixture://under", kind: "image" }],
+  timeline: { tracks: ["under", "s"].map((id) => ({ id: "track-" + id, name: id, kind: "video",
+    clips: [{ id: "clip-" + id, source_id: id, timeline_range: span, source_range: span }] })) },
+});
+const picture = (width, height) => {
+  const pixels = new Uint8Array(width * height * 4);
+  for (let index = 0; index < width * height; index += 1) {
+    const alpha = 55 + (index * 53) % 201;
+    pixels.set([index * 7 % (alpha + 1), index * 31 % (alpha + 1), index * 101 % (alpha + 1), alpha], index * 4);
+  }
+  return pixels;
+};
+const laidOut = (width, height, pixels) => {
+  const canvas = new Uint8Array(WIDTH * HEIGHT * 4);
+  const [left, top] = [Math.round((WIDTH - width) / 2), Math.round((HEIGHT - height) / 2)];
+  for (let y = Math.max(0, -top); y < Math.min(height, HEIGHT - top); y += 1)
+    for (let x = Math.max(0, -left); x < Math.min(width, WIDTH - left); x += 1)
+      canvas.set(pixels.subarray((y * width + x) * 4, (y * width + x) * 4 + 4), ((y + top) * WIDTH + x + left) * 4);
+  return canvas;
+};
+const sizes = [[20, 10], [21, 11], [WIDTH, HEIGHT], [100, 80], [101, 81], [100, 10], [9, 81], [WIDTH, 11], [1, 1]];
+/** @type {Record<string, any>} */
+const seen = {};
+for (const renderer of ["gpu", "cpu"]) {
+  const engine = renderer === "gpu" ? await gpuEngine(WebEffectRegistry) : await WebEffectRegistry.createCpu(new OffscreenCanvas(WIDTH, HEIGHT));
+  engine.loadProject(project);
+  engine.uploadRgbaImage("under", WIDTH, HEIGHT, new Uint8Array(WIDTH * HEIGHT * 4).map((_, index) => [40, 160, 220, 255][index % 4]));
+  const drawn = async () => {
+    const ticket = engine.beginExportAt(0n, "h264");
+    const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
+    if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
+    return new Uint8Array(rendered.pixels);
+  };
+  const differing = (left, right) => left.reduce((count, value, index) => count + (value === right[index] ? 0 : 1), 0);
+  const rows = [];
+  for (const [width, height] of sizes) {
+    const pixels = picture(width, height);
+    engine.uploadRgbaImage("s", WIDTH, HEIGHT, laidOut(width, height, pixels));
+    const expected = await drawn();
+    engine.uploadRgbaImage("s", WIDTH, HEIGHT, new Uint8Array(WIDTH * HEIGHT * 4).fill(255));
+    await drawn();
+    engine.uploadPlacedRgba("s", undefined, width, height, pixels, WIDTH, HEIGHT);
+    const placed = differing(expected, await drawn());
+    engine.uploadPresentedRgbaImage("s", width, height, pixels, true, WIDTH, HEIGHT);
+    rows.push({ size: width + "x" + height, bytes: expected.length, placed, contained: differing(expected, await drawn()) });
+  }
+  let refused = null;
+  try { engine.uploadPlacedRgba("s", undefined, 4, 4, new Uint8Array(60), WIDTH, HEIGHT); } catch (error) { refused = error.code; }
+  seen[renderer] = { rows, refused };
+  engine.free();
+}
+report({
+  ok: Object.values(seen).every(({ rows, refused }) => refused === "INVALID_INPUT"
+    && rows.every(({ size, placed, contained }) => placed === 0 && (size === WIDTH + "x" + HEIGHT || contained > 0))),
+  seen,
+});
+`;
+}

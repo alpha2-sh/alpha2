@@ -43,6 +43,7 @@ import {
   editorPauseKeepsEdit,
   editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
+  editorTitlePictureSize,
   editorTitleThumbnailPerStep,
   editorRemovesShownProxy,
   editorScrubForwardSteps,
@@ -105,6 +106,7 @@ import {
   webgpuDroppedWork,
   webgpuRejectedFrame,
   webgpuUnconfiguredSurface,
+  nativeRasterPlacement,
 } from "./backends.mjs";
 import {
   bindingRefusalCodes,
@@ -245,7 +247,9 @@ export const cases = {
   "editor-edit-while-playing-worker": () => editorEditWhilePlaying(true),
   "editor-expired-url-main-renderer": editorExpiredUrlMainRenderer,
   "editor-failed-reads": editorFailedReads,
+  "editor-title-picture-size": editorTitlePictureSize,
   "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
+  "native-raster-placement": nativeRasterPlacement,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,

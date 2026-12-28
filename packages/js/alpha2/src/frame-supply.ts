@@ -147,6 +147,19 @@ export type FrameSupplyRasterFrame = {
       readonly pixels: Uint8Array;
       /** Default `"premultiplied"`; decoded images are usually `"straight"`. */
       readonly alpha?: "premultiplied" | "straight";
+      /** `"contain"`, the default, scales the frame into the output. */
+      readonly placement?: "contain";
+    }
+  | {
+      readonly precision?: "rgba8";
+      /** Premultiplied sRGB RGBA8, rows packed. */
+      readonly pixels: Uint8Array;
+      readonly alpha?: "premultiplied";
+      /**
+       * The frame lies unscaled in the middle of the output, and what reaches over it is cut off.
+       * For a still, other `pixels` are another picture.
+       */
+      readonly placement: "native";
     }
   | {
       readonly precision: "linear_f16";
@@ -594,6 +607,19 @@ export interface FrameSupplyEngine {
     outputWidth: number,
     outputHeight: number,
     reduction?: number,
+  ) => FrameUploadReceipt;
+  /**
+   * Stores a premultiplied RGBA8 picture unscaled in the middle of the output, for one time or,
+   * without one, for every time.
+   */
+  uploadPlacedRgba?: (
+    sourceId: string,
+    mediaTimeTicks: bigint | undefined,
+    width: number,
+    height: number,
+    pixels: Uint8Array,
+    outputWidth: number,
+    outputHeight: number,
   ) => FrameUploadReceipt;
   /** Presents a premultiplied linear-light RGBA half-float frame at its own size. */
   uploadPresentedLinearFrame?: (
@@ -1603,6 +1629,23 @@ export class FrameSupply {
         throw new Error("engine cannot present RGBA frames");
       return upload;
     };
+    const placed = (
+      sourceId: string,
+      ticks: bigint | undefined,
+      raster: FrameSupplyRasterFrame & { readonly pixels: Uint8Array },
+      width: number,
+      height: number,
+    ) =>
+      required(engine.uploadPlacedRgba).call(
+        engine,
+        sourceId,
+        ticks,
+        raster.width,
+        raster.height,
+        raster.pixels,
+        width,
+        height,
+      );
     return {
       frame: (
         sourceId: string,
@@ -1612,30 +1655,32 @@ export class FrameSupply {
         height: number,
         reduction: number,
       ) =>
-        raster.precision === "linear_f16"
-          ? required(engine.uploadPresentedLinearFrame).call(
-              engine,
-              sourceId,
-              ticks,
-              raster.width,
-              raster.height,
-              raster.pixels,
-              width,
-              height,
-              reduction,
-            )
-          : required(engine.uploadPresentedRgbaFrame).call(
-              engine,
-              sourceId,
-              ticks,
-              raster.width,
-              raster.height,
-              raster.pixels,
-              raster.alpha !== "straight",
-              width,
-              height,
-              reduction,
-            ),
+        placedNative(raster)
+          ? placed(sourceId, ticks, raster, width, height)
+          : raster.precision === "linear_f16"
+            ? required(engine.uploadPresentedLinearFrame).call(
+                engine,
+                sourceId,
+                ticks,
+                raster.width,
+                raster.height,
+                raster.pixels,
+                width,
+                height,
+                reduction,
+              )
+            : required(engine.uploadPresentedRgbaFrame).call(
+                engine,
+                sourceId,
+                ticks,
+                raster.width,
+                raster.height,
+                raster.pixels,
+                raster.alpha !== "straight",
+                width,
+                height,
+                reduction,
+              ),
       image: (
         sourceId: string,
         raster: FrameSupplyRasterFrame,
@@ -1643,28 +1688,30 @@ export class FrameSupply {
         height: number,
         reduction: number,
       ) =>
-        raster.precision === "linear_f16"
-          ? required(engine.uploadPresentedLinearImage).call(
-              engine,
-              sourceId,
-              raster.width,
-              raster.height,
-              raster.pixels,
-              width,
-              height,
-              reduction,
-            )
-          : required(engine.uploadPresentedRgbaImage).call(
-              engine,
-              sourceId,
-              raster.width,
-              raster.height,
-              raster.pixels,
-              raster.alpha !== "straight",
-              width,
-              height,
-              reduction,
-            ),
+        placedNative(raster)
+          ? placed(sourceId, undefined, raster, width, height)
+          : raster.precision === "linear_f16"
+            ? required(engine.uploadPresentedLinearImage).call(
+                engine,
+                sourceId,
+                raster.width,
+                raster.height,
+                raster.pixels,
+                width,
+                height,
+                reduction,
+              )
+            : required(engine.uploadPresentedRgbaImage).call(
+                engine,
+                sourceId,
+                raster.width,
+                raster.height,
+                raster.pixels,
+                raster.alpha !== "straight",
+                width,
+                height,
+                reduction,
+              ),
     };
   }
 
@@ -2096,7 +2143,7 @@ function rgbaIdentity(
 
 /**
  * Whether two stills are the same picture: the same RGBA8 array, or provider rasters with equal
- * time, duration, size, precision and alpha.
+ * time, duration, size, precision, alpha and placement.
  */
 function sameStill(cached: Still, still: Still): boolean {
   // Check shape, not class, since host pixels may come from another realm.
@@ -2106,15 +2153,22 @@ function sameStill(cached: Still, still: Still): boolean {
     cached.height === still.height &&
     cached.physicalTimeMicroseconds === still.physicalTimeMicroseconds &&
     cached.durationMicroseconds === still.durationMicroseconds &&
-    rasterFormat(cached) === rasterFormat(still)
+    rasterFormat(cached) === rasterFormat(still) &&
+    (!placedNative(still) || cached.pixels === still.pixels)
   );
 }
 
-/** A raster's precision and, for RGBA8, its alpha. */
+/** A raster's precision and, for RGBA8, its alpha and placement. */
 function rasterFormat(raster: FrameSupplyRasterFrame): string {
   return raster.precision === "linear_f16"
     ? "linear_f16"
-    : `rgba8/${raster.alpha ?? "premultiplied"}`;
+    : `rgba8/${raster.alpha ?? "premultiplied"}/${raster.placement ?? "contain"}`;
+}
+
+function placedNative(
+  raster: FrameSupplyRasterFrame,
+): raster is Extract<FrameSupplyRasterFrame, { placement: "native" }> {
+  return raster.precision !== "linear_f16" && raster.placement === "native";
 }
 
 function timeOf(frame: FrameSupplyFrame): number {

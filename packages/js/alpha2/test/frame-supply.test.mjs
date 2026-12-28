@@ -1954,6 +1954,55 @@ test("a provider still answered as a new array each time is uploaded once", asyn
   assert.equal(images.length, 4);
 });
 
+test("stills placed at their own size are one picture only while their pixels are the same array", async () => {
+  const placed = [];
+  const engine = {
+    deviceLost: false,
+    supportsExternalVideoFrame: false,
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
+    frameNeeds: () =>
+      JSON.stringify([{ clipId: "c", sourceId: "title", mediaTimeTicks: "0" }]),
+    uploadPlacedRgba(...args) {
+      placed.push(args);
+      return { generation: BigInt(placed.length), retainedBytes: 16 };
+    },
+    holdsImage: (_id, value) => value === BigInt(placed.length),
+    aliasVideoFrame: () => false,
+    releaseFrameGeneration() {},
+    releaseSourceFrames() {},
+  };
+  const supply = new FrameSupply(engine);
+  const title = (pixels) => ({
+    kind: "raster-frame",
+    width: 4,
+    height: 2,
+    pixels,
+    placement: "native",
+    physicalTimeMicroseconds: 0,
+  });
+  const show = (pixels) =>
+    supply.supply(0n, {
+      width: 96,
+      height: 64,
+      liveSourceIds: new Set(["title"]),
+      getLayer: (id) => ({ id, kind: "image" }),
+      pixelsFor: async () => title(pixels),
+      isCurrent: () => true,
+    });
+  const [first, second] = [new Uint8Array(32), new Uint8Array(32)];
+  await show(first);
+  await show(first);
+  assert.equal(placed.length, 1);
+  await show(second);
+  assert.deepEqual(placed, [
+    ["title", undefined, 4, 2, first, 96, 64],
+    ["title", undefined, 4, 2, second, 96, 64],
+  ]);
+  assert.equal(placed[1][4], second);
+});
+
 test("HDR frames are copied out planar into one buffer reused from frame to frame", async () => {
   const buffers = [];
   const engine = {

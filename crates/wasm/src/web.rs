@@ -1681,6 +1681,45 @@ impl WebEffectRegistry {
         }
     }
 
+    /// Uploads a premultiplied RGBA8 picture that lies unscaled in the middle of an otherwise
+    /// transparent canvas, at `media_time_ticks` or, without one, for every time. What reaches
+    /// over the canvas is cut off.
+    #[wasm_bindgen(js_name = uploadPlacedRgba)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_placed_rgba(
+        &mut self,
+        source_id: &str,
+        media_time_ticks: Option<i64>,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        output_width: u32,
+        output_height: u32,
+    ) -> Result<JsValue, JsValue> {
+        let canvas =
+            RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_placed_rgba(
+                source_id,
+                media_time_ticks,
+                width,
+                height,
+                pixels,
+                canvas,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => cpu.upload_placed_rgba(
+                source_id,
+                media_time_ticks,
+                width,
+                height,
+                pixels,
+                canvas,
+                &mut self.source_uploads,
+            ),
+        }
+    }
+
     /// Aliases a new exact source-time request to an already uploaded frame. Returns `false`
     /// when no frame is stored at the existing time.
     ///
@@ -3046,6 +3085,32 @@ impl GpuState {
     ) -> Result<JsValue, JsValue> {
         self.ensure_device()?;
         let texture = self.rgba_texture(width, height, pixels)?;
+        self.keep_raw_rgba(source_id, time, texture, source_uploads)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Internal upload helper.")]
+    fn upload_placed_rgba(
+        &mut self,
+        source_id: &str,
+        time: Option<i64>,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        canvas: RenderSize,
+        source_uploads: &mut u64,
+    ) -> Result<JsValue, JsValue> {
+        self.ensure_device()?;
+        let texture = self.placed_rgba_texture(width, height, pixels, canvas)?;
+        self.keep_raw_rgba(source_id, time, texture, source_uploads)
+    }
+
+    fn keep_raw_rgba(
+        &mut self,
+        source_id: &str,
+        time: Option<i64>,
+        texture: UploadedTexture,
+        source_uploads: &mut u64,
+    ) -> Result<JsValue, JsValue> {
         let retained_bytes = texture.retained_bytes();
         let generation = match time {
             Some(time) => self.frames.insert((source_id.to_owned(), time), texture),
@@ -3120,58 +3185,95 @@ impl GpuState {
         height: u32,
         pixels: &[u8],
     ) -> Result<UploadedTexture, JsValue> {
+        let canvas = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;
+        self.placed_rgba_texture(width, height, pixels, canvas)
+    }
+
+    fn placed_rgba_texture(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        canvas: RenderSize,
+    ) -> Result<UploadedTexture, JsValue> {
         validate_texture_extent(
             self.renderer.limits().max_texture_dimension_2d,
-            width,
-            height,
+            canvas.width,
+            canvas.height,
         )?;
-        let expected = usize::try_from(width)
-            .ok()
-            .and_then(|width| {
-                usize::try_from(height)
-                    .ok()
-                    .and_then(|height| width.checked_mul(height))
-            })
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| invalid_input("RGBA frame dimensions overflow"))?;
-        if width == 0 || height == 0 || pixels.len() != expected {
+        if pixels.is_empty() || pixels.len() as u64 != u64::from(width) * u64::from(height) * 4 {
             return Err(invalid_input(
                 "RGBA frame byte length does not match its dimensions",
             ));
         }
-        let size = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;
         let texture = self
             .renderer
-            .acquire_rgba8_upload_texture(size)
+            .acquire_rgba8_upload_texture(canvas)
             .map_err(|error| typed_error(&error))?;
-        self.gpu.queue().write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: texture.texture(),
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+        let covered = (canvas.width, canvas.height);
+        let placed = crate::placement::centered((width, height), covered);
+        if placed.is_none_or(|placed| placed.size != covered) {
+            self.clear_to_transparent(texture.view());
+        }
+        if let Some(placed) = placed {
+            self.gpu.queue().write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: texture.texture(),
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: placed.to.0,
+                        y: placed.to.1,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: (u64::from(placed.from.1) * u64::from(width)
+                        + u64::from(placed.from.0))
+                        * 4,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width: placed.size.0,
+                    height: placed.size.1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         let view = texture.view().clone();
+        let output_bytes = u64::from(canvas.width) * u64::from(canvas.height) * 4;
         Ok(UploadedTexture {
             backing: UploadedTextureBacking::Raw { _texture: texture },
             view,
-            output_bytes: u64::try_from(expected)
-                .map_err(|_| invalid_input("RGBA frame byte length exceeds u64"))?,
+            output_bytes,
             pending: None,
             degraded: false,
         })
+    }
+
+    fn clear_to_transparent(&self, view: &wgpu::TextureView) {
+        let mut encoder =
+            self.gpu
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("alpha2 clear a placed picture"),
+                });
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("alpha2 clear a placed picture"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        self.gpu.submit([encoder.finish()]);
     }
 
     fn retain_frames_for_project(
