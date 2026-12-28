@@ -993,6 +993,8 @@ pub(crate) fn audio_opener(
 
 #[cfg(test)]
 mod tests {
+    mod cut_off;
+
     use alpha2_host_media::encode::{AudioEncodeBackend, EncodePoll, VideoEncodeBackend};
 
     use super::*;
@@ -1408,6 +1410,15 @@ mod tests {
         request: crate::ExportRequest,
         renderer: crate::RendererMode,
     ) -> Result<ExportOutcome, Alpha2Error> {
+        run_decoding(encoders, request, renderer, Arc::new(NoDecoders))
+    }
+
+    fn run_decoding(
+        encoders: &Arc<Encoders>,
+        request: crate::ExportRequest,
+        renderer: crate::RendererMode,
+        video_decoders: Arc<dyn VideoBackends>,
+    ) -> Result<ExportOutcome, Alpha2Error> {
         let job = ExportJob {
             request,
             config: crate::EngineConfig {
@@ -1422,7 +1433,7 @@ mod tests {
             progress: Arc::new(crate::session::Progress::new(Arc::new(Quiet))),
         };
         let media = MediaBackends {
-            video_decoders: Arc::new(NoDecoders),
+            video_decoders,
             audio_decoders: Arc::new(alpha2_host_media::audio_stream::WithPcm(NoDecoders)),
             video_encoders: Arc::clone(encoders) as Arc<dyn VideoEncoders>,
             audio_encoders: Arc::clone(encoders) as Arc<dyn AudioEncoders>,

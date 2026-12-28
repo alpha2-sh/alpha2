@@ -298,7 +298,8 @@ pub trait ContainerReader: Send {
     /// The next packet of `track` in decode order; `None` at its end.
     ///
     /// # Errors
-    /// An unknown track, damaged data, or a read failure.
+    /// An unknown track, damaged data, or a read failure. [`DemuxError::Truncated`] where the file
+    /// ends before the track's samples do; every further call answers the same until a seek.
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError>;
 }
 

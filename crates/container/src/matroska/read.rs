@@ -6,7 +6,7 @@ use std::io::{Read, Seek};
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use bytes::{Bytes, BytesMut};
 
-use super::block::{self, Block};
+use super::block::{self, Block, Head};
 use super::describe::{self, Described, Encoding, Entry, Timing, rescale};
 use super::ebml::{self, Children, Header, Span, Step, header_at, id, is_level1};
 use super::timing::{Clock, Raw};
@@ -52,6 +52,8 @@ impl std::fmt::Debug for MatroskaReader {
 #[derive(Clone, Copy, Debug)]
 struct Segment {
     end: u64,
+    cut: bool,
+    declared_duration: Option<u64>,
     first_cluster: Option<u64>,
     scale: u64,
     duration: Option<MediaTime>,
@@ -63,6 +65,45 @@ struct Scan {
     pos: u64,
     cluster: Option<Cluster>,
     stop: Option<u64>,
+    last_element: LastElement,
+    latest: Option<Seen>,
+    cut: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    time: u64,
+    step: u64,
+}
+
+impl Scan {
+    const fn new(pos: u64, stop: Option<u64>) -> Self {
+        Self {
+            pos,
+            cluster: None,
+            stop,
+            last_element: LastElement::Nothing,
+            latest: None,
+            cut: false,
+        }
+    }
+
+    fn saw(&mut self, time: u64) {
+        let step = match self.latest {
+            Some(before) if before.time == time => before.step,
+            Some(before) => before.time.abs_diff(time),
+            None => 0,
+        };
+        self.latest = Some(Seen { time, step });
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LastElement {
+    Nothing,
+    WholeCluster,
+    CutCluster,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -116,6 +157,7 @@ struct TrackState {
     /// Whether the track's scan started at the first cluster and has produced nothing yet.
     from_start: bool,
     ended: bool,
+    reached: Option<i64>,
 }
 
 impl TrackState {
@@ -147,11 +189,7 @@ impl TrackState {
             },
             clock_start: clock.clone(),
             clock,
-            scan: Scan {
-                pos: segment.first_cluster.unwrap_or(segment.end),
-                cluster: None,
-                stop: None,
-            },
+            scan: Scan::new(segment.first_cluster.unwrap_or(segment.end), None),
             first_block: None,
             ready: VecDeque::new(),
             held: VecDeque::new(),
@@ -159,6 +197,7 @@ impl TrackState {
             first_packet: None,
             from_start: true,
             ended: false,
+            reached: None,
         }
     }
 
@@ -212,7 +251,7 @@ fn resync(input: &mut Input, mut pos: u64, end: u64) -> Result<Option<u64>, Demu
 }
 
 /// Reads the EBML header and returns where the Segment's payload starts and ends.
-fn open_segment(input: &mut Input) -> Result<(u64, u64), DemuxError> {
+fn open_segment(input: &mut Input) -> Result<(u64, u64, bool), DemuxError> {
     let Some(head) = header_at(input, 0)? else {
         return Err(invalid("the file has no EBML header"));
     };
@@ -248,8 +287,8 @@ fn open_segment(input: &mut Input) -> Result<(u64, u64), DemuxError> {
         if found.id == id::SEGMENT {
             let end = found
                 .size
-                .map_or(file_len, |size| payload.saturating_add(size).min(file_len));
-            return Ok((payload, end));
+                .map_or(file_len, |size| payload.saturating_add(size));
+            return Ok((payload, end.min(file_len), end > file_len));
         }
         match found.size {
             Some(size) => pos = payload.saturating_add(size),
@@ -455,11 +494,18 @@ impl MatroskaReader {
     pub fn new<R: Read + Seek + Send + 'static>(source: R) -> Result<Self, DemuxError> {
         let source: Box<dyn Source> = Box::new(source);
         let mut input = Input::new(source)?;
-        let (start, end) = open_segment(&mut input)?;
+        let (start, end, cut) = open_segment(&mut input)?;
         let (headers, first_cluster) = read_headers(&mut input, start, end)?;
         let scale = headers.scale.unwrap_or(1_000_000);
         let segment = Segment {
             end,
+            cut,
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a float cast saturates, and a duration is not negative"
+            )]
+            declared_duration: headers.duration.map(|duration| duration as u64),
             first_cluster,
             scale,
             duration: headers
@@ -506,6 +552,41 @@ impl MatroskaReader {
 
     /// The next block element `scan` reaches, of any track.
     fn next_block(&mut self, scan: &mut Scan) -> Result<Option<Found>, DemuxError> {
+        if scan.cut {
+            return Ok(None);
+        }
+        let found = self.find_block(scan)?;
+        if found.is_none() && scan.stop.is_none_or(|stop| scan.pos < stop) {
+            scan.cut |= self.ends_early(scan);
+        }
+        Ok(found)
+    }
+
+    fn ends_early(&self, scan: &Scan) -> bool {
+        match scan.last_element {
+            LastElement::Nothing => self.segment.cut,
+            LastElement::CutCluster => true,
+            LastElement::Other => false,
+            LastElement::WholeCluster => {
+                let picture = self
+                    .states
+                    .iter()
+                    .map(|state| state.default_duration.div_ceil(self.segment.scale))
+                    .max()
+                    .unwrap_or(0);
+                let reached = scan.latest.map_or(0, |seen| {
+                    seen.time.saturating_add(seen.step.max(picture) + 1)
+                });
+                self.segment.cut
+                    && self
+                        .segment
+                        .declared_duration
+                        .is_none_or(|declared| reached < declared)
+            }
+        }
+    }
+
+    fn find_block(&mut self, scan: &mut Scan) -> Result<Option<Found>, DemuxError> {
         let segment_end = self.segment.end;
         loop {
             if scan.stop.is_some_and(|stop| scan.pos >= stop) {
@@ -547,6 +628,7 @@ impl MatroskaReader {
                 if found.payload.saturating_add(size) > self.input.len() {
                     scan.pos = segment_end;
                     scan.cluster = None;
+                    scan.cut = true;
                     return Ok(None);
                 }
                 scan.pos = walk.pos;
@@ -582,12 +664,21 @@ impl MatroskaReader {
                     let end = found
                         .size
                         .map(|size| payload.saturating_add(size).min(segment_end));
+                    scan.last_element = if found
+                        .size
+                        .is_some_and(|size| payload.saturating_add(size) > self.input.len())
+                    {
+                        LastElement::CutCluster
+                    } else {
+                        LastElement::WholeCluster
+                    };
                     let timestamp = self.cluster_timestamp(payload, end)?;
                     self.remember_cluster(scan.pos, timestamp);
                     scan.cluster = Some(Cluster { end, timestamp });
                     scan.pos = payload;
                     continue;
                 }
+                scan.last_element = LastElement::Other;
                 match found.size {
                     Some(size) => scan.pos = payload.saturating_add(size),
                     None => return Ok(None),
@@ -617,8 +708,7 @@ impl MatroskaReader {
         Ok(0)
     }
 
-    /// The track number and frame count of the block element `found`.
-    fn block_head(&mut self, found: &Found) -> Result<Option<(u64, usize)>, DemuxError> {
+    fn block_head(&mut self, found: &Found) -> Result<Option<Head>, DemuxError> {
         if !found.group {
             return Ok(block::head(self.input.peek(found.payload, 16)?));
         }
@@ -642,7 +732,15 @@ impl MatroskaReader {
     ) -> Result<Option<(Found, Block)>, DemuxError> {
         let number = self.states[index].number;
         while let Some(found) = self.next_block(scan)? {
-            if self.block_head(&found)?.map(|(track, _)| track) != Some(number) {
+            let Some(head) = self.block_head(&found)? else {
+                continue;
+            };
+            scan.saw(
+                found
+                    .cluster_timestamp
+                    .saturating_add_signed(i64::from(head.relative)),
+            );
+            if head.track != number {
                 continue;
             }
             if found.size > MAX_BLOCK {
@@ -815,17 +913,14 @@ impl MatroskaReader {
     fn restart(&mut self, index: usize, pos: u64, skip_until: Option<(u64, usize)>) {
         let from_start = Some(pos) == self.segment.first_cluster;
         let state = &mut self.states[index];
-        state.scan = Scan {
-            pos,
-            cluster: None,
-            stop: None,
-        };
+        state.scan = Scan::new(pos, None);
         state.clock = state.clock_start.clone();
         state.ready.clear();
         state.held.clear();
         state.skip_until = skip_until;
         state.from_start = from_start;
         state.ended = false;
+        state.reached = None;
     }
 
     /// The next packet of the track at `index`, past any seek target's predecessors.
@@ -953,11 +1048,7 @@ impl MatroskaReader {
         target: i64,
         stop: Option<u64>,
     ) -> Result<Option<Landing>, DemuxError> {
-        let mut scan = Scan {
-            pos,
-            cluster: None,
-            stop,
-        };
+        let mut scan = Scan::new(pos, stop);
         let mut clock = self.states[index].clock_start.clone();
         let mut best = None;
         let mut from_start = Some(pos) == self.segment.first_cluster;
@@ -1005,11 +1096,7 @@ impl MatroskaReader {
         let mut counts = vec![0_usize; self.states.len()];
         let mut first = vec![None; self.states.len()];
         let start = self.segment.first_cluster.unwrap_or(self.segment.end);
-        let mut scan = Scan {
-            pos: start,
-            cluster: None,
-            stop: None,
-        };
+        let mut scan = Scan::new(start, None);
         while counts.iter().zip(&needs).any(|(count, need)| count < need) {
             let Some(found) = self.next_block(&mut scan)? else {
                 break;
@@ -1017,12 +1104,16 @@ impl MatroskaReader {
             if found.at.saturating_sub(start) > PROBE_BYTES {
                 break;
             }
-            let Some((number, laces)) = self.block_head(&found)? else {
+            let Some(head) = self.block_head(&found)? else {
                 continue;
             };
-            if let Some(index) = self.states.iter().position(|state| state.number == number) {
+            if let Some(index) = self
+                .states
+                .iter()
+                .position(|state| state.number == head.track)
+            {
                 first[index] = first[index].or(Some(found.at));
-                counts[index] += laces;
+                counts[index] += head.laces;
             }
         }
         for (index, state) in self.states.iter_mut().enumerate() {
@@ -1077,6 +1168,18 @@ impl ContainerReader for MatroskaReader {
 
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
         let index = self.state(track)?;
-        Ok(self.next_pending(index)?.map(|pending| pending.packet))
+        let next = self.next_pending(index)?.map(|pending| pending.packet);
+        let state = &mut self.states[index];
+        match &next {
+            Some(packet) => state.reached = Some(packet.pts.saturating_add(packet.duration)),
+            None if state.scan.cut => {
+                return Err(DemuxError::Truncated {
+                    track: track.0,
+                    at: state.reached,
+                });
+            }
+            None => {}
+        }
+        Ok(next)
     }
 }

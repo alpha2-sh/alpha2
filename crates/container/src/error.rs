@@ -11,6 +11,14 @@ pub enum DemuxError {
     Invalid(String),
     /// A track id the reader does not have.
     NoSuchTrack(u32),
+    /// The file ends before the samples its own structure declares, as a download that stopped
+    /// does. The packets before that point were handed out.
+    Truncated {
+        /// The track that was read.
+        track: u32,
+        /// Where the missing samples start: a presentation time in the track's units, when known.
+        at: Option<i64>,
+    },
     /// The file could not be read.
     Io(std::io::Error),
 }
@@ -21,6 +29,12 @@ impl std::fmt::Display for DemuxError {
             Self::Unsupported(reason) => write!(formatter, "{reason}"),
             Self::Invalid(reason) => write!(formatter, "invalid media: {reason}"),
             Self::NoSuchTrack(track) => write!(formatter, "no track {track}"),
+            Self::Truncated { track, .. } => {
+                write!(
+                    formatter,
+                    "the file ends before the samples of track {track} do"
+                )
+            }
             Self::Io(error) => write!(formatter, "cannot read the file: {error}"),
         }
     }

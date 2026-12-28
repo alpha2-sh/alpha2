@@ -25,6 +25,7 @@ pub struct Mp4Reader {
     file_len: u64,
     tracks: Vec<TrackInfo>,
     states: Vec<TrackState>,
+    cut_fragment: bool,
 }
 
 struct TrackState {
@@ -54,6 +55,7 @@ struct TopBox {
     at: u64,
     header: u64,
     size: u64,
+    cut: bool,
 }
 
 fn read_top_box(
@@ -91,6 +93,7 @@ fn read_top_box(
         at,
         header,
         size: size.min(remaining),
+        cut: size > remaining,
     }))
 }
 
@@ -114,14 +117,19 @@ fn load(source: &mut dyn Source, top: &TopBox) -> Result<RawBox, DemuxError> {
 /// The most top-level `moof` boxes a file may have.
 const MAX_FRAGMENTS: usize = 1 << 21;
 
-/// The `ftyp` brands, `moov`, and where every `moof` is.
-type TopLevel = (Brands, RawBox, Vec<TopBox>);
+struct TopLevel {
+    brands: Brands,
+    moov: RawBox,
+    fragments: Vec<TopBox>,
+    cut_fragment: bool,
+}
 
 /// The top-level boxes the reader keeps.
 fn scan(source: &mut dyn Source, file_len: u64) -> Result<TopLevel, DemuxError> {
     let mut brands = Brands::default();
     let mut moov = None;
-    let mut moofs = Vec::new();
+    let mut fragments = Vec::new();
+    let mut cut_fragment = false;
     let mut at = 0;
     while let Some(top) = read_top_box(source, at, file_len)? {
         match &top.kind.0 {
@@ -131,16 +139,25 @@ fn scan(source: &mut dyn Source, file_len: u64) -> Result<TopLevel, DemuxError> 
         }
         at = top.at + top.size;
         if &top.kind.0 == b"moof" {
-            if moofs.len() == MAX_FRAGMENTS {
+            if top.cut {
+                cut_fragment = true;
+                break;
+            }
+            if fragments.len() == MAX_FRAGMENTS {
                 return Err(DemuxError::Invalid(
                     "the file has more fragments than this layer reads".into(),
                 ));
             }
-            moofs.push(top);
+            fragments.push(top);
         }
     }
     let moov = moov.ok_or_else(|| DemuxError::Invalid("the file has no moov box".into()))?;
-    Ok((brands, moov, moofs))
+    Ok(TopLevel {
+        brands,
+        moov,
+        fragments,
+        cut_fragment,
+    })
 }
 
 fn read_fragments(
@@ -190,7 +207,12 @@ impl Mp4Reader {
     pub fn new<R: Read + Seek + Send + 'static>(source: R) -> Result<Self, DemuxError> {
         let mut source: Box<dyn Source> = Box::new(source);
         let file_len = source.seek(SeekFrom::End(0))?;
-        let (brands, moov, fragments) = scan(source.as_mut(), file_len)?;
+        let TopLevel {
+            brands,
+            moov,
+            fragments,
+            cut_fragment,
+        } = scan(source.as_mut(), file_len)?;
         if movie::has_compressed_header(&moov) {
             return Err(DemuxError::Unsupported(
                 "compressed QuickTime headers are not read".into(),
@@ -278,6 +300,7 @@ impl Mp4Reader {
             file_len,
             tracks,
             states,
+            cut_fragment,
         })
     }
 
@@ -462,15 +485,24 @@ impl ContainerReader for Mp4Reader {
         let state = &self.states[position];
         let at = state.next;
         let Some(entry) = state.index.entries.get(at).copied() else {
-            return Ok(None);
+            if !self.cut_fragment {
+                return Ok(None);
+            }
+            return Err(DemuxError::Truncated {
+                track: track.0,
+                at: at.checked_sub(1).map(|last| {
+                    let (pts, _, duration) = state.times(last, &[]);
+                    pts.saturating_add(duration)
+                }),
+            });
         };
-        let size = u64::from(entry.size);
-        let available = self.file_len.saturating_sub(entry.pos).min(size);
-        if available == 0 && size > 0 {
-            self.states[position].next = state.index.entries.len();
-            return Ok(None);
+        if u64::from(entry.size) > self.file_len.saturating_sub(entry.pos) {
+            return Err(DemuxError::Truncated {
+                track: track.0,
+                at: Some(state.times(at, &[]).0),
+            });
         }
-        let mut data = vec![0; usize::try_from(available).unwrap_or(0)];
+        let mut data = vec![0; usize::try_from(entry.size).unwrap_or(0)];
         self.source.seek(SeekFrom::Start(entry.pos))?;
         self.source.read_exact(&mut data)?;
         let state = &mut self.states[position];

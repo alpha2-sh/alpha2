@@ -136,6 +136,15 @@ fn mediacodec() -> ContainerBackend {
 conformance_tests!(mediacodec());
 alpha2_reader_conformance::reader_conformance_tests!(mediacodec());
 
+#[test]
+fn a_cut_off_file_fails_a_strict_decode() {
+    let backend = mediacodec();
+    alpha2_backend_conformance::video_of_a_cut_off_file_fails_a_strict_decode(&backend)
+        .expect("pictures");
+    alpha2_backend_conformance::audio_of_a_cut_off_file_fails_a_strict_decode(&backend)
+        .expect("sound");
+}
+
 mod encode {
     //! Exports a synthetic clip through the encoders into MP4 or `WebM` and reads it back.
 

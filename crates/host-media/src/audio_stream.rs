@@ -11,8 +11,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use alpha2_container::{
-    AudioCodec, AudioTrack, ContainerReader, Packet, ParametricStereo, PcmFormat, TrackId,
-    TrackInfo, TrackKind,
+    AudioCodec, AudioTrack, ContainerReader, DemuxError, Packet, ParametricStereo, PcmFormat,
+    TrackId, TrackInfo, TrackKind,
 };
 use alpha2_media::{
     AudioBlock, CancelToken, DecodeError, DecodeEvent, DecodeRequest, DecodeResult, Decoder,
@@ -23,7 +23,7 @@ use alpha2_time::{AudioFrameGrid, MediaTime, TICKS_PER_SECOND, audio_frame_grid}
 use crate::audio_timeline::{SourceTimeline, continues};
 use crate::recovery::{DecodePolicy, Recovery, WorkBudget, audio_timestamp_in_range};
 use crate::rematrix::rematrix;
-use crate::video_stream::{BackendError, Submit};
+use crate::video_stream::{BackendError, Submit, packet_or_end};
 
 /// Decoded samples from one packet.
 #[derive(Clone, Debug, PartialEq)]
@@ -452,7 +452,7 @@ fn decodes_to_a_pair(
             continue;
         }
         if pending.is_none() {
-            pending = reader.next_packet(track)?;
+            pending = packet_or_end(reader, track)?;
             if pending.is_none() {
                 if backend.finish_input().is_err() {
                     break;
@@ -836,7 +836,14 @@ impl AudioStream {
             / i128::from(TICKS_PER_SECOND);
         self.reader
             .seek(self.track.id, i64::try_from(units).unwrap_or(i64::MIN))?;
-        Ok(self.reader.next_packet(self.track.id)?)
+        Ok(packet_or_end(self.reader.as_mut(), self.track.id)?)
+    }
+
+    fn next_packet(&mut self) -> Result<Option<Packet>, DecodeError> {
+        match self.reader.next_packet(self.track.id) {
+            Err(DemuxError::Truncated { at, .. }) => self.recovery.cut_off(at).map(|()| None),
+            other => Ok(other?),
+        }
     }
 
     fn other_coding(&mut self, index: u32) -> Result<Option<Coding>, DecodeError> {
@@ -953,7 +960,7 @@ impl AudioStream {
         }
         let mut advanced = false;
         if self.pending_packet.is_none() {
-            if let Some(packet) = self.reader.next_packet(self.track.id)? {
+            if let Some(packet) = self.next_packet()? {
                 self.pending_packet = Some(packet);
                 advanced = true;
             } else {

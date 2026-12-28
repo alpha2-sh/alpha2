@@ -1100,3 +1100,59 @@ fn descriptions_that_say_the_same_share_a_session() {
         );
     }
 }
+
+struct CutOff(Box<dyn ContainerReader>);
+
+impl ContainerReader for CutOff {
+    fn tracks(&self) -> &[TrackInfo] {
+        self.0.tracks()
+    }
+
+    fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
+        self.0.seek(track, pts)
+    }
+
+    fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
+        self.0
+            .next_packet(track)?
+            .map(Some)
+            .ok_or(DemuxError::Truncated {
+                track: track.0,
+                at: Some(2_000),
+            })
+    }
+}
+
+#[test]
+fn a_cut_off_file_fails_a_strict_decode_and_ends_a_tolerant_one() {
+    let open = |policy| {
+        AudioStream::open(
+            Box::new(CutOff(pcm(&[(0, 1_000, (0, 0)), (1_000, 1_000, (0, 0))]))),
+            0,
+            Arc::new(WithPcm(PcmOnly)),
+            48_000,
+            policy,
+        )
+        .expect("open")
+    };
+    let cancel = CancelToken::default();
+    let mut strict = open(DecodePolicy::Strict);
+    let error = loop {
+        match strict.next_block(&cancel) {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("ended as if it were whole"),
+            Err(error) => break error.to_string(),
+        }
+    };
+    assert!(error.contains("end of file"), "{error}");
+
+    let mut tolerant = open(DecodePolicy::Tolerant);
+    let (start, samples) = linear(&mut tolerant);
+    assert_eq!((start, samples.len()), (0, 2_000));
+    let recorded = &tolerant.recovery.diagnostics.corrupt_packets;
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        (recorded[0].stage, recorded[0].pts),
+        ("end of file", Some(2_000))
+    );
+}

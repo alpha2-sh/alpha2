@@ -250,6 +250,15 @@ conformance_tests!(apple());
 alpha2_reader_conformance::reader_conformance_tests!(apple());
 
 #[test]
+fn a_cut_off_file_fails_a_strict_decode() {
+    let backend = apple();
+    alpha2_backend_conformance::video_of_a_cut_off_file_fails_a_strict_decode(&backend)
+        .expect("pictures");
+    alpha2_backend_conformance::audio_of_a_cut_off_file_fails_a_strict_decode(&backend)
+        .expect("sound");
+}
+
+#[test]
 fn every_keyframe_of_a_phone_recording_with_open_gops_starts_a_decode() {
     let Some(path) = std::env::var_os("ALPHA2_OPEN_GOP_RECORDING") else {
         alpha2_test_support::skip!(
