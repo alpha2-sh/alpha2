@@ -416,6 +416,7 @@ export const caseLaunch = {
   "cpu-worker-host-1080p": { timeoutMs: 180_000 },
   "cpu-grid-1080p": { timeoutMs: 180_000 },
   "many-pictures": { timeoutMs: 180_000 },
+  "editor-split-decodes-on": { timeoutMs: 180_000 },
   "cpu-working-set": { timeoutMs: 180_000 },
   "cpu-working-set-editor": { timeoutMs: 180_000 },
   "editor-export-perf": { timeoutMs: 600_000 },
