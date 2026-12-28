@@ -660,8 +660,7 @@ impl AhbImporter {
             ten_bit,
         } = opened;
         let raw = {
-            // SAFETY: the guard is only read; the handles copied out stay valid while `gpu`,
-            // which the importer keeps, keeps the device.
+            // SAFETY: the guard is only read; the importer's `gpu` keeps the copied handles valid.
             let hal = unsafe { gpu.device().as_hal::<wgpu_hal::api::Vulkan>() }
                 .filter(|hal| hal.raw_device().handle() == handle)
                 .ok_or_else(|| {
@@ -865,8 +864,6 @@ impl AhbImporter {
         self.reclaim(&mut state, usize::MAX)
     }
 
-    /// Frees the conversions that completed, first waiting for the oldest ones until at most
-    /// `most` remain. A lost device has completed them all, and is still the error.
     fn reclaim(&self, state: &mut State, most: usize) -> Result<(), AhbImportError> {
         let device = &self.raw.device;
         let mut lost = None;
@@ -1273,8 +1270,7 @@ impl AhbImporter {
             let image = plane.image;
             let pool = Arc::clone(&self.planes);
             let put_back = Box::new(move || pool.put(plane));
-            // SAFETY: the image was made on this device with the descriptor's format and size, and
-            // lives until the callback, which wgpu-hal calls when it destroys the texture.
+            // SAFETY: the image is this device's, fits the descriptor and lives until the callback.
             unsafe {
                 hal.texture_from_raw(
                     image,

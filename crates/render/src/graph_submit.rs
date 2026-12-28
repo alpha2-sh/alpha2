@@ -362,11 +362,7 @@ enum EncodedReadback {
     Layout(Box<crate::readback::EncodedLayoutReadback>),
 }
 
-/// Stages external textures' native waits and signals on the submission about to sample them.
-///
-/// Every graph submission must run this before `queue.submit`, or a decoder surface could be
-/// sampled before it is waited on and transitioned out of its decode layout. Decoders may stand
-/// still until the returned holds go with the commands.
+/// Run before `queue.submit`: Vulkan samples a decoder image only after its wait and transition.
 pub(crate) fn stage_source_submissions(
     source_work: &[SourceWorkTicket<'_>],
 ) -> Result<SourceHolds, RenderError> {

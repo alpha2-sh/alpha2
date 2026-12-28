@@ -373,7 +373,6 @@ impl CpuImage {
         }
     }
 
-    /// As [`Self::decode_row`] from any column, repeating the edge texels.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,

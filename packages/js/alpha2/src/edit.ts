@@ -769,8 +769,8 @@ export function slip(
 }
 
 /**
- * Timeline-tick range {@link slide} allows, limited by neighbours becoming empty, reading outside
- * their source (see {@link trim}) or uncovering a transition, and by content across a gap. Only 0 when a neighbour's
+ * Timeline-tick range {@link slide} allows, limited by neighbors becoming empty, reading outside
+ * their source (see {@link trim}) or uncovering a transition, and by content across a gap. Only 0 when a neighbor's
  * edge cannot move; refused (`in_transition`) for a clip in a transition.
  */
 export function slideLimits(project: Project, clipId: string): EditLimits {
@@ -1225,7 +1225,6 @@ function spansOf(track: Track): TimeRange[] {
   ].map((item) => item.timeline_range);
 }
 
-/** Whether `track` has a clip, transition, or cue in one of `ranges`. */
 function occupies(track: Track, ranges: Removal): boolean {
   return spansOf(track).some(
     (r) => ranges[rangeAfter(r.start, ranges)]?.[0] < r.end,
@@ -1318,10 +1317,6 @@ function shiftedTrack(track: Track, by: (start: number) => number): Track {
   };
 }
 
-/**
- * Whether closing `removal` would make previously separate content overlap or reorder. Pre-existing
- * overlaps are ignored.
- */
 function pullsOnto(track: Track, removal: Removal): boolean {
   const spans = spansOf(track);
   const moved = (span: TimeRange, tick: number) =>
@@ -1877,10 +1872,6 @@ type TimeShift =
   | { readonly closed: ReadonlyMap<string, Removal> }
   | { readonly opened: TimeOpening; readonly tracks: ReadonlySet<string> };
 
-/**
- * Finishes a ripple at one place whose edited track `trackId` is already in `project`: sync tracks
- * shift (or refuse), and keys and data follow.
- */
 function rippled(
   project: Project,
   trackId: string,
@@ -2299,7 +2290,6 @@ function withEdge(
   };
 }
 
-/** Advances a composition offset by `delta * scale`, rounded up as the engine does. */
 function advance(reference: ClipComposition, delta: number): ClipComposition {
   if (delta === 0) return reference;
   const scale = reference.scale ?? { num: 1, den: 1 };

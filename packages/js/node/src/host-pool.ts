@@ -558,8 +558,6 @@ class Host {
           ? { kind: "retiring", error }
           : error;
       };
-      // A running request is sent a cancel so the host removes its partial file; the host is
-      // ended if it does not answer in time, or at once when it cannot have read the request.
       const cancel = (error: StopError, keepFinished: boolean): void => {
         if (settled || answer !== undefined || failure !== undefined) return;
         failure = () => error(hostDetails);

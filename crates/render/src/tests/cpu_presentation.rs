@@ -1102,7 +1102,6 @@ fn the_alpha_table_path_equals_the_per_pixel_path() {
                 for &(size, crop) in &sources {
                     for exif in 1..=8 {
                         let mut planes = frame(format, size, color);
-                        // Clear, then the ramp, then opaque, across the frame.
                         let bytes = format.bytes_per_sample() as usize;
                         let most = (1_u32 << format.bit_depth) - 1;
                         let (alpha, stride) = planes.alpha.as_mut().expect("alpha");

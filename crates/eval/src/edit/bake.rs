@@ -256,13 +256,6 @@ fn binding_of(slot: &Slot<'_>) -> Option<DataBinding> {
     }
 }
 
-/// The times a baked binding gets keyframes at: where its value can change inside `window`
-/// (timeline places) or while its composition is shown, plus every frame start for canvas
-/// space, which also follows the other clip's motion. A `linear` binding also keys the first
-/// change after the window, so its last line keeps its slope, where the clip it reads through
-/// stops showing source time along one line, past which no change is read, and under a time
-/// curve the tick before each keyframe, turn and jump and every frame start inside a segment
-/// that bends.
 fn key_times<'a>(
     context: &BakeContext<'a>,
     binding: &DataBinding,

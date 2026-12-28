@@ -55,12 +55,6 @@ const REPOLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2)
 
 #[cfg(not(target_arch = "wasm32"))]
 impl crate::Renderer {
-    /// Polls the device until `settled` holds or `deadline` passes, waking on `signal`. Returns
-    /// whether it settled.
-    ///
-    /// # Errors
-    /// Returns what `settled` returns, and [`crate::RenderError::GpuDeviceLost`] once the device is
-    /// lost.
     pub(crate) fn settle(
         &self,
         signal: &CallbackSignal,
@@ -82,13 +76,6 @@ impl crate::Renderer {
     }
 }
 
-/// Receives a callback's result from `receiver`, calling `poll` between tries so a callback no
-/// other thread collects still runs.
-///
-/// # Errors
-/// [`crate::RenderError::GpuTimeout`] when nothing arrives within `timeout`, and
-/// [`crate::ReadbackFailure::CallbackDropped`] when the callback was dropped without sending, or
-/// what `poll` returns.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn receive_polling<T>(
     receiver: &std::sync::mpsc::Receiver<T>,

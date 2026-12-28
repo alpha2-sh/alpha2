@@ -491,8 +491,6 @@ impl Context<'_> {
         })
     }
 
-    /// Where a picture `size` pixels at scale 1 lies to fill `rect` as `visual` asks, with its
-    /// opacity over `clip`.
     fn picture_visual(
         &self,
         size: (u32, u32),
@@ -522,8 +520,6 @@ impl Context<'_> {
         }
     }
 
-    /// The mask that crops a picture to `rect` where it overflows inside the canvas (the
-    /// canvas crops the rest), over the node's `span`.
     fn picture_masks(
         &self,
         size: (u32, u32),

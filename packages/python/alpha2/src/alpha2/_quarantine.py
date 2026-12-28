@@ -76,7 +76,6 @@ DEFAULT_PROBE: QuarantineProbe = _SystemProbe()
 
 
 def _files_of(binary: Path, openh264_library: str | None) -> list[tuple[Path, Kind]]:
-    """The executable, its ``lib/`` files (not symlinks) and ``openh264_library``."""
     files: list[tuple[Path, Kind]] = [(binary, "execute")]
     lib = binary.parent.parent / "lib"
     try:
@@ -96,9 +95,6 @@ def _files_of(binary: Path, openh264_library: str | None) -> list[tuple[Path, Ki
 def quarantine_refusal(
     binary: Path, openh264_library: str | None, probe: QuarantineProbe = DEFAULT_PROBE
 ) -> str | None:
-    """Why macOS would hold ``binary`` on an approval prompt, or ``None`` when nothing quarantined
-    is rejected or Gatekeeper did not answer. ``openh264_library`` is the one the host's environment
-    names."""
     quarantined = [
         (path, kind)
         for path, kind in _files_of(binary, openh264_library)

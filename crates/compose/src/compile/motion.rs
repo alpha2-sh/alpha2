@@ -14,8 +14,6 @@ use crate::spec::Fit;
 use super::{Context, Rect, constant};
 
 impl Context<'_> {
-    /// Multiplies the entrances' and exits' opacity and scale into `visual` and adds their
-    /// travel to its position. Each ramp that `clip` shows a part of is written whole.
     pub(super) fn apply_motion(
         &self,
         visual: &mut VisualProperties,
@@ -929,7 +927,6 @@ impl Opacity {
         (f64::from(self.base) * fade_in * fade_out * entry) as f32
     }
 
-    /// Keyframes where its value changes slope.
     fn keyframes(&self) -> Vec<Keyframe<f32>> {
         let mut times = BTreeSet::new();
         if self.fade_in > 0 {

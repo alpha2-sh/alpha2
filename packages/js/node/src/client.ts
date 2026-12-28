@@ -94,7 +94,6 @@ export class Alpha2NodeClient {
   readonly #pool: HostPool;
   readonly #videoDecode: VideoDecodeMode | undefined;
   readonly #renderer: RendererMode | undefined;
-  /** Capability probes, running or answered. */
   readonly #probes = new Map<string, CapabilityProbe>();
   #probesGeneration = openH264InstallGeneration();
 

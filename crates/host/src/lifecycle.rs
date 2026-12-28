@@ -359,8 +359,6 @@ impl Lifecycle {
         self.lock().draining
     }
 
-    /// Records the renderer. Making the first grows the process, so the memory baseline is taken
-    /// again. What a replacement leaves behind counts as growth.
     pub(crate) fn set_renderer(&self, facts: RendererFacts) {
         let mut life = self.lock();
         if life.renderer.replace(facts).is_none() {
@@ -569,8 +567,6 @@ pub(crate) fn served() -> Option<&'static (Arc<Lifecycle>, Arc<Responder>)> {
 
 const LAST_STATE_WAIT: Duration = Duration::from_secs(1);
 
-/// Writes the `terminating` state message, when `serve` installed one. Nothing may depend on it:
-/// the client may have closed the pipe or stopped reading.
 pub(crate) fn announce_termination() {
     if let Some((lifecycle, out)) = ANNOUNCED.get() {
         {

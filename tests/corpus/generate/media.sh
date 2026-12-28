@@ -259,7 +259,6 @@ done
 "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2" \
   -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" -map 0:a -map 1:a \
   -c:a:0 adpcm_ima_qt -c:a:1 aac -b:a:1 64k -flags:a +bitexact audio-disallowed-first.mov
-# Two default flags, and a flag on the second track only.
 for entry in audio-default-second:0 audio-two-defaults:default; do
   "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=1" \
     -f lavfi -i "sine=frequency=880:sample_rate=12000:duration=1" -map 0:a -map 1:a \
@@ -520,11 +519,9 @@ PATCH
   # Audio that outlasts the video.
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2.5 \
     -map 0:v -map 1:a -c:v copy -c:a aac -ac 2 -b:a 96k -flags:a +bitexact h264-bt709-audio-longer.mp4
-  # The first half second under sound in a codec alpha2 does not play.
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 \
     -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=0.6" -map 0:v -map 1:a -t 0.5 \
     -c:v copy -c:a adpcm_ima_qt -fflags +bitexact -flags:a +bitexact video-ima4.mov
-  # The same pictures 0.5 s after the start of a longer sound.
   "${FFMPEG[@]}" -itsoffset 0.5 -i h264-bt709-copy.mp4 \
     -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2.5" -map 0:v -map 1:a \
     -c:v copy -c:a aac -b:a 32k -fflags +bitexact -flags:a +bitexact late-video.mp4

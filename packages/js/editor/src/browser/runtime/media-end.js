@@ -90,11 +90,7 @@ async function lastPacketEnd(track, engine) {
   return last.timestamp + (seconds ?? 0);
 }
 
-/**
- * Where a track ends whose index lists packets the file does not hold: after the packets before
- * the first missing one in decode order.
- * @param {import("mediabunny").InputTrack} track
- */
+/** @param {import("mediabunny").InputTrack} track */
 async function cutTrackEnd(track) {
   const sink = new EncodedPacketSink(track);
   const listed = [];

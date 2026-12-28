@@ -32,7 +32,6 @@ const WGHT: ttf_parser::Tag = ttf_parser::Tag::from_bytes(b"wght");
 const ITAL: ttf_parser::Tag = ttf_parser::Tag::from_bytes(b"ital");
 
 impl LoadedFont {
-    /// Reads the face's family and weight; outlines are read lazily.
     pub(crate) fn parse(CheckedFont(source): CheckedFont) -> Result<Self, TextRasterError> {
         let face =
             open_face(&source.bytes, source.face_index).map_err(TextRasterError::InvalidFont)?;

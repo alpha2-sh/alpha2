@@ -30,7 +30,6 @@ const KIND: WorkerKind = WorkerKind {
     shutdown: host::SHUTDOWN,
 };
 
-/// The worker and the log budget of its run.
 struct PluginWorker {
     live: LiveWorker,
     log: Arc<Mutex<LogBudget>>,

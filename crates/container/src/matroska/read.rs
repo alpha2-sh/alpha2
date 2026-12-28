@@ -1143,9 +1143,6 @@ impl MatroskaReader {
         Ok(new)
     }
 
-    /// The latest keyframe at or before `target` reached by reading from `pos` up to `stop`: its
-    /// block, lace and presentation time. Blocks carry presentation times, so reading ends once
-    /// more packets in a row come after `target` than reordering holds back.
     fn keyframe_from(
         &mut self,
         index: usize,

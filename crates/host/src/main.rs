@@ -292,7 +292,6 @@ fn exit_unflushed(code: u8) -> ! {
     std::process::exit(i32::from(code));
 }
 
-/// Never returns under a hidden subcommand this host starts its own workers with.
 fn run_as_worker() {
     let Some(command) = env::args_os().nth(1) else {
         return;
@@ -2518,8 +2517,6 @@ impl Slots {
         (state.0 == 0).then(|| state.1.elapsed())
     }
 
-    /// Waits until nothing runs but threads left behind ([`heartbeat::left_requests`]), or `limit`
-    /// passed. Returns whether nothing runs.
     fn wait_idle(&self, limit: Option<Duration>) -> bool {
         let deadline = limit.map(|limit| std::time::Instant::now() + limit);
         let mut state = self.lock();

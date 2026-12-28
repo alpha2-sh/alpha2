@@ -293,7 +293,6 @@ pub(super) fn values<'a, 'input, 'n>(
     attributes(node).filter_map(move |(known, value)| (known == name).then_some(value))
 }
 
-/// The ids `node` answers to: the one a `use` finds it by, and those other references may.
 pub(super) fn ids<'a>(node: Node<'a, '_>) -> Vec<&'a str> {
     let mut found: Vec<&str> = node.attribute("id").into_iter().collect();
     for id in values(node, "id") {

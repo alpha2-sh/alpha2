@@ -990,8 +990,6 @@ def _call(
 
 
 class _Outbox:
-    """Writes one message per line for both threads, until a write fails."""
-
     def __init__(self, writer: IO[bytes]) -> None:
         self._writer = writer
         self._lock = threading.Lock()
@@ -1022,8 +1020,6 @@ class _ToolCall:
 
 
 class _Calls:
-    """The accepted tool calls, run by one thread in the order they came."""
-
     def __init__(self, outbox: _Outbox) -> None:
         self._outbox = outbox
         outbox.on_failure = self.cancel_all
@@ -1034,7 +1030,6 @@ class _Calls:
         self._worker.start()
 
     def accept(self, call: _ToolCall) -> bool:
-        """Whether ``call`` was queued: not while another call of its id waits for its answer."""
         with self._lock:
             if call.id in self._unanswered:
                 return False
@@ -1058,7 +1053,6 @@ class _Calls:
             call.state.cancel.set()
 
     def finish(self) -> None:
-        """Returns once every call accepted so far has ended."""
         self._queue.put(None)
         while self._worker.is_alive():
             self._worker.join(_INTERRUPTIBLE_WAIT_SECONDS)
@@ -1089,7 +1083,7 @@ def _is_request_id(value: object) -> TypeGuard[int | str]:
 def _progress_sender(
     outbox: _Outbox, token: object, cancel: threading.Event
 ) -> Callable[[ExportProgress], None] | None:
-    """Sends ``notifications/progress`` for ``token``; MCP requires the value to rise."""
+    """MCP requires the progress value to rise."""
     if not isinstance(token, (str, int, float)) or isinstance(token, bool):
         return None
     sent, sent_at = -1, -math.inf
@@ -1118,7 +1112,6 @@ class _Protocol:
         self.version = PROTOCOL_VERSIONS[0]
 
     def answer(self, message: Any) -> dict[str, Any] | None:
-        """The answer to ``message``; ``None`` for a notification or an accepted tool call."""
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return _error(None, -32600, "a message is a JSON-RPC 2.0 object")
         method = message.get("method")

@@ -160,7 +160,6 @@ enum Kept {
     Ready(Module),
 }
 
-/// By artifact hash, most recently used last.
 static MODULES: Mutex<Vec<(String, Kept)>> = Mutex::new(Vec::new());
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

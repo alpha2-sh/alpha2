@@ -323,9 +323,6 @@ pub fn parse_captions_json(text: &str, format: &str) -> Result<String, String> {
     .to_string())
 }
 
-/// The blocks of lines of a subtitle file, one at a time: a blank line ends one, and so does the
-/// timing line of the next cue. `None` stands for a block over [`MAX_CUE_BLOCK_BYTES`] or
-/// [`MAX_CUE_BLOCK_LINES`], whose lines are not kept.
 struct Blocks<'a> {
     lines: Lines<'a>,
     numbered_cues: bool,

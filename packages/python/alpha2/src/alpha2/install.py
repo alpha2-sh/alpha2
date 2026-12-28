@@ -346,7 +346,7 @@ def install_host(
             listing = _download_text(f"{release_url}/checksums.sha256", source, cancel)
             expected = _checksum_of(listing, archive)
             if expected is None:
-                listed = _shown_url(f"{release_url}/checksums.sha256", source.name)
+                listed = _shown_url(f"{release_url}/checksums.sha256", source.address_name)
                 raise Alpha2HostInstallError("DOWNLOAD_FAILED", f"{listed} lists no {archive}")
         archive_path = staging / archive
         actual = _download_file(
@@ -555,7 +555,6 @@ def _checksum_of(listing: str, file: str) -> str | None:
 
 @contextlib.contextmanager
 def _in_cache(cache: Path) -> Iterator[None]:
-    """Around work on the cache's files, whose failures are ``CACHE_NOT_WRITABLE``."""
     try:
         yield
     except OSError as error:
@@ -567,7 +566,6 @@ def _in_cache(cache: Path) -> Iterator[None]:
 
 
 def _staging_directory(cache: Path, base: str) -> Path:
-    """Inside the cache, so one rename publishes what is staged."""
     with _in_cache(cache):
         cache.mkdir(parents=True, exist_ok=True)
         _remove_stale(cache, base)
@@ -696,8 +694,7 @@ def _non_empty_directory(path: str) -> bool:
 @dataclass(frozen=True)
 class _Source:
     kind: Literal["host", "openh264"]
-    name: str
-    """What a message calls the address when it cannot show it."""
+    address_name: str
 
 
 def _address_name(option: str | None, variable: str) -> str:
@@ -707,7 +704,6 @@ def _address_name(option: str | None, variable: str) -> str:
 
 
 def _split_url(address: str) -> urllib.parse.SplitResult | None:
-    """``None`` for an address that is not a URL."""
     try:
         parts = urllib.parse.urlsplit(address)
         parts.port  # noqa: B018 - raises for a port that is not a number
@@ -732,7 +728,6 @@ def _shown_url(address: str, name: str) -> str:
 
 
 def _request(address: str) -> urllib.request.Request:
-    """A login in the address becomes a header that a redirect does not carry on."""
     parts = _split_url(address)
     if parts is None:
         raise urllib.error.URLError("it is not a valid URL")
@@ -767,7 +762,7 @@ def _failure(url: str, source: _Source, error: object) -> Alpha2HostInstallError
         reason = f"{type(error).__name__}: {error}"
     return Alpha2HostInstallError(
         "DOWNLOAD_FAILED",
-        f"cannot download {_shown_url(url, source.name)}: {reason}\n{_remedy(source.kind)}",
+        f"cannot download {_shown_url(url, source.address_name)}: {reason}\n{_remedy(source.kind)}",
     )
 
 
@@ -793,7 +788,7 @@ def _open(  # type: ignore[no-untyped-def]
     except urllib.error.HTTPError as error:
         hint = not_found if error.code == 404 else f"\n{_remedy(source.kind)}"
         raise Alpha2HostInstallError(
-            "DOWNLOAD_FAILED", f"{_shown_url(url, source.name)} answered {error.code}{hint}"
+            "DOWNLOAD_FAILED", f"{_shown_url(url, source.address_name)} answered {error.code}{hint}"
         ) from None
     except (OSError, http.client.HTTPException) as error:
         raise _failure(url, source, error) from None

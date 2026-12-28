@@ -56,8 +56,6 @@ const LONGEST_REOPEN: Duration = Duration::from_secs(8);
 // Below Android's 5 s main-thread ANR limit during SurfaceHolder.surfaceDestroyed.
 const DETACH_WAIT: Duration = Duration::from_secs(4);
 
-/// How long the device may take no sample, with samples waiting for it, before the preview takes
-/// the output for stopped and keeps time by the wall clock.
 pub(crate) const AUDIO_STALL: Duration = Duration::from_millis(500);
 
 const MOST_AUDIO_OFFSET_MS: i32 = 2_000;
@@ -1365,8 +1363,6 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         } else {
-            // Idle until a command: decoder surfaces whose frames are done go back now, and those
-            // of the last frames once no command follows.
             state.collect_surfaces();
             match commands.recv_timeout(IDLE_SETTLE) {
                 Ok(command) => Some(command),

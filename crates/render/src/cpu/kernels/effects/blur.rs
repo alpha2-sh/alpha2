@@ -304,7 +304,7 @@ impl CpuKernel for SurfaceBlur {
             let radius = context.float("radius");
             let aspect = aspect(context);
             let reach = [radius / aspect[0], radius / aspect[1]];
-            // Row by row, as the shader's loops run.
+            // Mirrors surface-blur.wgsl's loop order.
             let (offsets, spatials) = (0..count)
                 .flat_map(|ty| (0..count).map(move |tx| [tx, ty]))
                 .map(|at| {

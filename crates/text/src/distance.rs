@@ -41,10 +41,8 @@ pub(crate) fn bands(coverage: &[u8], width: u32, radii: &[f32]) -> Vec<Vec<u8>> 
         .collect()
 }
 
-/// `255 * clamp(r + 1 - D, 0, 1)` for the least `D` over all ink pixels, where `D` is `w` in a
-/// pixel of coverage `1 - w` and `D^2 = d^2 + w * max(2r + 1 - w, w)` at a distance `d` from it.
-/// That is `(d + w)^2` in the middle of the band's edge, where `d + w = r + 1/2`, and a sum of
-/// squares, whose least over all pixels is separable.
+/// `255 * clamp(r + 1 - D, 0, 1)` for the least `D` over all ink pixels, where a pixel of coverage
+/// `1 - w` at a distance `d` gives `D^2 = d^2 + w * max(2r + 1 - w, w)`.
 fn draw_band(
     coverage: &[u8],
     width: usize,

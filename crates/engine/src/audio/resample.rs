@@ -633,8 +633,6 @@ pub(super) fn filtered_sample(
     sum
 }
 
-/// Source sample `index` of `plane`. Samples outside the plane or broken are silence; reads
-/// happen only where the block covers the request, so this matches explicit zeros.
 fn copied(plane: &[f32], index: i64, sound: bool) -> f32 {
     let value = usize::try_from(index)
         .ok()

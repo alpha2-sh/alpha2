@@ -668,12 +668,6 @@ function patchedMarker(
     if (value === undefined) delete next[key];
   return next as unknown as Marker;
 }
-/**
- * `document` with its timeline markers moved as time did when an edit removed the ranges `removed`,
- * which must be apart, or `opened` time. A marker at or after the change moves, and so does the end
- * of a range marker after it. One in a removed range refuses the edit (`sync_conflict`) as sync-locked
- * content there does.
- */
 function shiftMarkers(
   document: DraftDocument,
   { removed = [], opened }: Omit<edit.TimelineChange, "everyTrack">,
@@ -729,10 +723,6 @@ const clipsOn =
     project.timeline.tracks
       .find((t) => t.id === trackId)
       ?.clips?.find((c) => c.id === id);
-/**
- * `document` with the metadata right part `newId` of split clip `leftId` inherits. `clipOf` finds
- * its clips.
- */
 function afterSplit(
   document: DraftDocument,
   clipOf: (id: string) => Clip | undefined,
@@ -767,10 +757,6 @@ function afterSplit(
       )
     : next;
 }
-/**
- * `document` with each copy in `copies` (by original id) placed and named as its original, in
- * `graphs` when that knows it.
- */
 function withCopiedGraphs(
   document: DraftDocument,
   copies: Iterable<readonly [string, string]>,
@@ -825,10 +811,6 @@ function withoutGraphs(
     },
   };
 }
-/**
- * The project an `alpha2/edit` operation made for `command`, or its refusal as an `EditorError`
- * about `id`.
- */
 function edited(
   result: edit.EditResult,
   command: Command,
@@ -1919,15 +1901,6 @@ function apply(document: DraftDocument, command: Command): DraftDocument {
   carryIndex(document, next);
   return next;
 }
-/**
- * Refuses `command` when it changed what a locked track renders, directly or through a ripple,
- * matte, graph or asset edit. That covers the track, its `enabled` flag, its clips and their
- * metadata, the compositions its clips reach, the sources it draws, and the effect resources its
- * nodes and transitions read, with their bin assets. The track's `locked`, `color` and `syncLock`
- * may change. A change of a clip on another track that a locked one reads, as a matte, through a
- * binding or for the words of its captions, is not refused. Fonts are a project-wide fallback stack
- * no clip names, so they are excluded. Parts the edit left as the same object are skipped.
- */
 function assertLocksKept(
   document: DraftDocument,
   next: DraftDocument,

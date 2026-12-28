@@ -30,7 +30,6 @@ impl<'a> ClipTransitions<'a> {
     }
 }
 
-/// Whether `time` lies strictly inside one of `transitions` that is `kept`.
 fn inside_transition(
     transitions: &[&ClipTransition],
     time: i64,
@@ -60,8 +59,6 @@ pub(super) struct SplitBoundary {
     pub reason: SkipReason,
 }
 
-/// The first boundary between the pieces `clip` cut to `windows` is made of that lies strictly
-/// inside one of its fades or one of its `transitions` that `kept` keeps.
 pub(super) fn split_boundary_problem(
     clip: &Clip,
     transitions: &[&ClipTransition],
@@ -102,13 +99,11 @@ enum Span {
     Everything,
 }
 
-/// A matte or a `via` binding naming a clip, other than a binding through its own clip.
 struct Reference {
     matte: bool,
     span: Span,
 }
 
-/// Every matte and `via` reference of `project`, by the clip it names. Walks a copy the caller is about to edit.
 fn references(project: &mut Project) -> HashMap<ClipId, Vec<Reference>> {
     let mut found: HashMap<_, Vec<_>> = HashMap::new();
     project.for_each_clip_reference_mut(&mut |owner, kind, clip| {
@@ -256,9 +251,6 @@ pub(super) struct Planned<'a> {
     pub cuts: BTreeSet<i64>,
 }
 
-/// Leaves out every cut of `planned` that would change what a clip shows: inside one of its
-/// transitions or fades, making a boundary between loop pieces inside one, or cutting a matte
-/// source or a clip read through where its owner is not cut alike. Returns the cuts left out.
 pub(super) fn skip_cuts(
     project: &Project,
     edited: &mut Project,

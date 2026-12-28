@@ -558,7 +558,6 @@ impl EncodeSink {
             Some(track) => track,
             None => None,
         };
-        // Containers add every track before the first packet; video is always the first track.
         let track = self.writer()?.add_track(&video)?;
         if let Some(sound) = sound {
             self.sound_track = Some((self.writer()?.add_track(&sound)?, sound.timescale));

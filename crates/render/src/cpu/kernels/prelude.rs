@@ -4,7 +4,7 @@
 use super::KernelContext;
 use crate::RenderSize;
 
-/// The shader's `uv` at the centre of pixel `(x, y)`: `(0, 0)` top-left.
+/// The shader's `uv` at the center of pixel `(x, y)`: `(0, 0)` top-left.
 #[inline]
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn pixel_uv(size: RenderSize, x: u32, y: u32) -> [f32; 2] {
@@ -58,7 +58,7 @@ impl<A: QuadValue, B: QuadValue> QuadValue for (A, B) {
     }
 }
 
-/// `field` at the centre of pixel `(x, y)` and its `fwidthFine` there. WGSL takes fine derivatives
+/// `field` at the center of pixel `(x, y)` and its `fwidthFine` there. WGSL takes fine derivatives
 /// between the pixels of one row or column of a 2x2 quad.
 #[inline]
 pub(crate) fn quad<T: QuadValue>(

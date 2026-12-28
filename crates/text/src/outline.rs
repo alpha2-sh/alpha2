@@ -537,7 +537,6 @@ fn quadratic_roots(a: f32, b: f32, c: f32) -> [Option<f32>; 2] {
     ]
 }
 
-/// Most segments and contours one glyph outline may hold; a glyph past it draws nothing.
 pub(crate) const MAX_GLYPH_SEGMENTS: usize = 65_536;
 
 #[derive(Default)]

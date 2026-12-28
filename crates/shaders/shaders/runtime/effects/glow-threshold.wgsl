@@ -3,7 +3,6 @@ fn straight(c: vec4f) -> vec3f {
     return c.rgb / c.a;
 }
 
-// The straight color above the threshold; glow-combine.wgsl reads no alpha.
 fn effect(_uv: vec2f, src: vec4f) -> vec4f {
     if params.knee == 0.0 {
         return vec4f(max(straight(src) - vec3f(params.threshold), vec3f(0.0)), 0.0);

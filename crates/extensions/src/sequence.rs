@@ -39,7 +39,6 @@ pub fn open_sequence(
     )
 }
 
-/// [`open_sequence`] keeping the bytes `share` gives, or the frame last shown.
 pub(crate) fn open_within(
     frames: &[Option<String>],
     rate: FrameRate,
@@ -155,10 +154,8 @@ struct SequenceSource {
     resolver: SharedResolver,
     missing: MissingFrames,
     report: ProbeReport,
-    /// Decoded frames by index, the last shown one last.
     kept: VecDeque<(usize, Arc<Decoded>)>,
     kept_bytes: usize,
-    /// The last shown frame is kept whatever its size.
     share: FrameShare,
 }
 

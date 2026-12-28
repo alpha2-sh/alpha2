@@ -182,7 +182,6 @@ impl TextMode {
         }
     }
 
-    /// The times an outline is written for each glyph shown, not once for each glyph of the font.
     pub(super) const fn outlines_written(self) -> u64 {
         match self.0 {
             0 | 3 => 0,
@@ -221,7 +220,6 @@ struct Graphics {
     stroke: Side,
     transform: u64,
     opacity: u64,
-    /// `None` while it is whatever the caller of a form has set.
     text_mode: Option<TextMode>,
 }
 

@@ -85,7 +85,6 @@ impl Context<'_> {
         })
     }
 
-    /// When `child` ends, from its parent's start.
     pub(super) fn end_in_parent(&self, child: &Prim) -> Result<Length, ComposeError> {
         let head = child.head();
         let end = |ticks| add_ticks(head.at.unwrap_or(0), ticks, &head.path);
@@ -120,8 +119,6 @@ impl Context<'_> {
         ))
     }
 
-    /// The part of its parent's `area` that `child` takes: from its own start, for its own length
-    /// where it has one. `None`, with a warning, when it starts after `parent` ends.
     pub(super) fn place(
         &mut self,
         child: &Prim,

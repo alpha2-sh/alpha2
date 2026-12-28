@@ -3,7 +3,6 @@
 
 pub(crate) type Seeds = Vec<(&'static str, Vec<u8>)>;
 
-/// Documents just past, and some just below, the limits of the provider the fuzz `target` runs.
 pub(crate) fn seeds(target: &str) -> Seeds {
     match target {
         #[cfg(feature = "svg")]
@@ -74,7 +73,6 @@ fn svg_seeds() -> Seeds {
     seeds
 }
 
-/// Documents small in text whose copies or pairs are many.
 #[cfg(feature = "svg")]
 fn svg_copy_seeds() -> Seeds {
     vec![
@@ -736,14 +734,13 @@ pub(crate) fn pdf_one_page(resources: &str, content: &[u8], extra: &[Vec<u8>]) -
     pdf_page(&format!("/Resources {resources} /Contents 4 0 R"), &objects)
 }
 
-/// A one-page document with `entries` in the page dictionary and `extra` objects numbered from 4.
 #[cfg(feature = "pdf")]
-pub(crate) fn pdf_page(entries: &str, extra: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn pdf_page(entries: &str, objects_from_4: &[Vec<u8>]) -> Vec<u8> {
     let mut objects = vec![
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] {entries} >>").into_bytes(),
     ];
-    objects.extend_from_slice(extra);
+    objects.extend_from_slice(objects_from_4);
     pdf_document(&objects)
 }
 
@@ -774,8 +771,6 @@ pub(crate) fn pdf_document(objects: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// A document of `objects` numbered from 1, whose cross-reference stream also lists `held`: the
-/// number of an object, its object stream, and its place in it. The catalog is object 10.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_of_object_streams(objects: &[Vec<u8>], held: &[(u32, u32, u16)]) -> Vec<u8> {
     pdf_of_object_streams_with("", objects, held)
@@ -822,7 +817,6 @@ pub(crate) fn pdf_of_object_streams_with(
     out
 }
 
-/// An object stream of `members`, the number and the text of each.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_object_stream(members: &[(u32, &[u8])]) -> Vec<u8> {
     use std::fmt::Write as _;
@@ -870,7 +864,6 @@ pub(crate) fn pdf_forms(fan: usize, levels: usize, leaf: &[u8]) -> Vec<u8> {
     pdf_named_forms(|level| format!("F{level}"), fan, levels, leaf)
 }
 
-/// [`pdf_forms`] with the names `name` gives the form of each level.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_named_forms(
     name: impl Fn(usize) -> String,
@@ -1305,7 +1298,6 @@ pub(crate) fn lottie_nested_precompositions(levels: usize) -> Vec<u8> {
     )
 }
 
-/// A pattern of `links` groups filled from a group that holds `elements`.
 #[cfg(feature = "svg")]
 pub(crate) fn svg_links_back(links: usize, elements: usize) -> String {
     svg_ten_wide(&format!(
@@ -1315,7 +1307,6 @@ pub(crate) fn svg_links_back(links: usize, elements: usize) -> String {
     ))
 }
 
-/// A filter of `primitives` that all read the first one's result.
 #[cfg(feature = "svg")]
 pub(crate) fn svg_filter_results(primitives: usize) -> String {
     let results = joined(primitives, |at| {
@@ -1338,7 +1329,6 @@ fn svg_ten_wide(body: &str) -> String {
     )
 }
 
-/// `uses` shapes painted with a pattern of `shapes`, each with a copy of its own.
 #[cfg(feature = "svg")]
 fn svg_pattern_copies(shapes: usize, uses: usize) -> String {
     let shape = r#"<rect width="1" height="1"/>"#;
@@ -1349,7 +1339,6 @@ fn svg_pattern_copies(shapes: usize, uses: usize) -> String {
     ))
 }
 
-/// `uses` copies of a shape that takes a pattern of `shapes` from each `use`.
 #[cfg(feature = "svg")]
 fn svg_context_paints(shapes: usize, uses: usize) -> String {
     svg_ten_wide(&format!(
@@ -1369,7 +1358,6 @@ fn svg_inherited_dashes(dashes: usize, paths: usize) -> String {
     ))
 }
 
-/// `filters` that inherit the `primitives` of one.
 #[cfg(feature = "svg")]
 fn svg_inherited_filters(primitives: usize, filters: usize) -> String {
     let filters = joined(filters, |at| {
@@ -1383,7 +1371,6 @@ fn svg_inherited_filters(primitives: usize, filters: usize) -> String {
     ))
 }
 
-/// A text that copies `chars` characters by reference.
 #[cfg(feature = "svg")]
 fn svg_copied_characters(chars: usize) -> String {
     svg_ten_wide(&format!(
@@ -1392,7 +1379,6 @@ fn svg_copied_characters(chars: usize) -> String {
     ))
 }
 
-/// One style rule of `selectors`, each with its own copy of `declarations`.
 #[cfg(feature = "svg")]
 fn svg_rule_copies(selectors: usize, declarations: usize) -> String {
     svg_ten_wide(&format!(
@@ -1449,7 +1435,6 @@ pub(crate) fn jp2_with_palette(side: u32, components: u16) -> Vec<u8> {
     file
 }
 
-/// A page that draws an image whose mask of one bit a pixel is `side` wide and high.
 #[cfg(feature = "pdf")]
 fn pdf_masked_image(side: u64) -> Vec<u8> {
     let image = pdf_stream(
@@ -1466,7 +1451,6 @@ fn pdf_masked_image(side: u64) -> Vec<u8> {
     pdf_one_page("<< /XObject << /Im 5 0 R >> >>", draw, &[image, mask])
 }
 
-/// A page that lists one content stream of 1 MiB `times`.
 #[cfg(feature = "pdf")]
 fn pdf_repeated_contents(times: usize) -> Vec<u8> {
     let spaces = pdf_stream("/Filter /FlateDecode", &pdf_flate(&vec![b' '; 1 << 20]));
@@ -1476,7 +1460,6 @@ fn pdf_repeated_contents(times: usize) -> Vec<u8> {
     )
 }
 
-/// A page of `stamps` that share an appearance of 1,000 rectangles.
 #[cfg(feature = "pdf")]
 fn pdf_shared_appearance(stamps: usize) -> Vec<u8> {
     let appearance = pdf_stream(
@@ -1490,7 +1473,6 @@ fn pdf_shared_appearance(stamps: usize) -> Vec<u8> {
     )
 }
 
-/// A page that invokes a form with a path of `points` painted by `paint` `times`.
 #[cfg(feature = "pdf")]
 fn pdf_painted_path(points: usize, paint: &str, times: usize) -> Vec<u8> {
     let path = "0 0 m ".to_owned() + &"11 12 l 9 8 l ".repeat(points / 2) + paint;
@@ -1517,7 +1499,6 @@ fn pdf_jbig2_globals(bytes: usize) -> Vec<u8> {
     pdf_one_page("<< /XObject << /Im 5 0 R >> >>", draw, &[image, globals])
 }
 
-/// A document of object streams with a cross-reference stream of `entries` beside its own.
 #[cfg(feature = "pdf")]
 fn pdf_table_entries(entries: usize) -> Vec<u8> {
     let table = pdf_stream(
@@ -1537,7 +1518,6 @@ fn pdf_table_entries(entries: usize) -> Vec<u8> {
     )
 }
 
-/// A document of `pages` that share a resource dictionary of `names`.
 #[cfg(feature = "pdf")]
 fn pdf_shared_resources(pages: usize, names: usize) -> Vec<u8> {
     let kids = joined(pages, |page| format!("{} 0 R ", page + 4));
@@ -1552,7 +1532,6 @@ fn pdf_shared_resources(pages: usize, names: usize) -> Vec<u8> {
     pdf_document(&objects)
 }
 
-/// A page tree whose nodes each list the next one twice, `levels` deep.
 #[cfg(feature = "pdf")]
 fn pdf_doubling_pages(levels: usize) -> Vec<u8> {
     let mut objects = vec![b"<< /Type /Pages /Kids 3 0 R >>".to_vec()];
@@ -1564,7 +1543,6 @@ fn pdf_doubling_pages(levels: usize) -> Vec<u8> {
     pdf_document(&objects)
 }
 
-/// A page that shows a glyph of an embedded TrueType font `shown` times in text mode `mode`.
 #[cfg(feature = "pdf")]
 fn pdf_embedded_glyphs(mode: u8, shown: usize) -> Vec<u8> {
     let file = include_bytes!("../../../../tests/fonts/Alpha2Fixture.ttf");

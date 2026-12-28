@@ -186,8 +186,7 @@ impl Drop for VulkanQueueGuard<'_> {
 #[derive(Clone)]
 struct VulkanFrameGate(AVBufferRef);
 
-// SAFETY: after construction the context is only read to pass its pointer to the shim, which
-// synchronizes on its own mutex. The single owner drops the reference once.
+// SAFETY: the context is only read to pass its pointer to the shim, which locks its own mutex.
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
 unsafe impl Sync for VulkanFrameGate {}
 
@@ -199,8 +198,7 @@ impl VulkanFrameGate {
         if frame.hw_frames_ctx.is_null() {
             return None;
         }
-        // SAFETY: the frame's reference keeps its frames context live, which owns a reference to
-        // its device.
+        // SAFETY: the frame keeps its frames context live, which owns a reference to its device.
         let device = unsafe {
             let frames = (*frame.hw_frames_ctx).data.cast::<ffi::AVHWFramesContext>();
             ffi::av_buffer_ref((*frames).device_ref)
@@ -216,8 +214,7 @@ impl VulkanFrameGate {
 
     #[allow(clippy::cast_ptr_alignment)]
     fn lock(&self) -> VulkanFrameGateGuard {
-        // SAFETY: the retained context is live, and the guard is neither Send nor Sync and releases
-        // this hold exactly once.
+        // SAFETY: the retained context is live; the guard releases this hold once, on this thread.
         unsafe { alpha2_vulkan_frame_gate_lock(self.0.data.cast::<ffi::AVHWDeviceContext>()) };
         VulkanFrameGateGuard {
             gate: self.clone(),
@@ -249,8 +246,7 @@ impl fmt::Debug for VulkanFrameGateGuard {
 impl Drop for VulkanFrameGateGuard {
     #[allow(clippy::cast_ptr_alignment)]
     fn drop(&mut self) {
-        // SAFETY: `lock` took this hold on this thread (the guard is not Send), and the gate keeps
-        // the context live.
+        // SAFETY: `lock` took this hold on this thread, and the gate keeps the context live.
         unsafe {
             alpha2_vulkan_frame_gate_unlock(self.gate.0.data.cast::<ffi::AVHWDeviceContext>());
         }

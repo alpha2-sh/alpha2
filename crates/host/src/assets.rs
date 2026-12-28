@@ -694,7 +694,6 @@ impl ProbeFailure {
     }
 }
 
-/// Every audio stream in demuxer order, which `audio.stream` counts over.
 fn audio_streams(probe: &alpha2_native::ProbeResult) -> Vec<AudioStreamFacts> {
     let default = probe.selected_audio_ordinal();
     probe

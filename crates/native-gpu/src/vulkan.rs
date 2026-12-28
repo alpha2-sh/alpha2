@@ -141,7 +141,6 @@ pub(crate) mod inject {
             const { std::cell::RefCell::new(None) };
     }
 
-    /// Runs `then` on this thread each time a batch has acquired one more of its frames.
     pub(crate) fn after_each_acquire(then: impl FnMut() + 'static) {
         ACQUIRED.with(|slot| *slot.borrow_mut() = Some(Box::new(then)));
     }
@@ -1377,8 +1376,7 @@ fn flush_leases(
         }
         lease.acquired.store(true, Ordering::Release);
         access.frame.commit();
-        // SAFETY: the recorded values are signalled by the last submission that samples this frame,
-        // or by the lease itself; the layouts stay those the acquire recorded.
+        // SAFETY: the frame's last sampling submission, or the lease, signals the recorded values.
         lease.promise_signals(unsafe { access.frame.access_mut() })?;
         drop(access);
         #[cfg(test)]
@@ -1550,8 +1548,7 @@ impl VulkanImportLease {
 
     fn raise(&self, access: &mut LeaseAccess<'_>, signal: &StagedSignal) {
         let mut status = 0;
-        // SAFETY: the guard holds the frame's and queue's locks; the semaphore is the frame's
-        // timeline, which the acquire takes to `acquired_value`.
+        // SAFETY: the guard holds the frame's and queue's locks; the timeline is the frame's own.
         if unsafe { submit_signal(access, signal, &mut status) } == 0 {
             return;
         }
@@ -1637,7 +1634,6 @@ impl Drop for VulkanImportLease {
             && !self.released.load(Ordering::Acquire)
             && let Ok(frame) = self.frame.lock_access()
         {
-            // The drop has the lease, and so its ticket, to itself.
             let mut lease = LeaseAccess {
                 frame,
                 ticket: pooled.ticket,
@@ -1860,8 +1856,7 @@ impl SharedVulkanContext {
         let mut adapters = VulkanAdapters::unlisted();
         let context =
             Self::create_adopting(&mut adapters, index, |adapter, open, features, limits| {
-                // SAFETY: `create_adopting` opens the device from this adapter with these features
-                // and limits, and wgpu's queue is queue 0 of family 0.
+                // SAFETY: the device is from this adapter with these features, limits and queue 0.
                 let (open, made) =
                     unsafe { alpha2_gpu::lossy::make_lossy(adapter, open, features, limits) }?;
                 switch = Some(made);

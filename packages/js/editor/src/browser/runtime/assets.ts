@@ -817,7 +817,6 @@ function importFailureReason(
   }`;
 }
 
-/** A container's length in seconds, as its last packet ends; null when it cannot be measured. */
 async function containerDuration(
   file: MediaFile,
   wasmUrl?: string | URL,
@@ -863,10 +862,6 @@ export async function audioDecoding(
   }
 }
 
-/**
- * An audio file's duration and whether this browser can decode it (see {@link audioDecoding}). Files it
- * cannot decode still import; the document records the audio for native hosts and other browsers.
- */
 async function probeAudio(
   file: MediaFile,
   wasmUrl?: string | URL,

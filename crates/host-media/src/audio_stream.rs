@@ -466,12 +466,6 @@ fn decodes_to_a_pair(
     Ok(pair)
 }
 
-/// How far before a seek target decoding starts, so samples from the target on come out as a
-/// straight decode gives them.
-///
-/// The codec's own need ([`audio_seek_preroll`], or the pre-roll the container declares where that
-/// is longer) comes first, then one timestamp unit (the reader seeks by rounded timestamps) and the
-/// resampler's reach before its first output when the project rate differs.
 fn seek_preroll(audio: &AudioTrack, timescale: u32, project_rate: u32) -> MediaTime {
     let rate = audio.sample_rate.max(1);
     let ticks = |samples: u64, rate: u32| {

@@ -46,18 +46,16 @@ const SHAPE_VERTICES: u64 = 16;
 const TEXT_CHAR_STEPS: u64 = 190;
 
 /// Bytes per step of a `data:` URL, which usvg decodes again for every element that draws it, and
-/// of a value it copies or compares; about 1 ns a byte natively.
+/// of a value it copies or compares.
 const TEXT_BYTES_PER_STEP: u64 = 8;
 
-/// Bytes per step of a list of names that a selector looks through, about 3 ns a byte natively.
 const LISTED_BYTES_PER_STEP: u64 = 2;
 
 /// Character pairs of one `<text>` element per step. usvg's horizontal layout walks a chunk from
 /// its start for every cluster, about 0.5 ns per pair of characters natively.
 const TEXT_PAIRS_PER_STEP: u64 = 15;
 
-/// Steps for a character shaped again: usvg shapes a whole chunk of text for each span in it, about
-/// 280 ns a character natively.
+/// Steps for a character shaped again: usvg shapes a whole chunk of text for each span in it.
 const TEXT_RESHAPED_STEPS: u64 = 47;
 
 /// Bytes a path point can take in usvg's tree: the point and its verb, twice over because
@@ -77,28 +75,24 @@ const TEXT_RUN_BYTES: u64 = 3072;
 /// span, and in the span laid out.
 const TEXT_RUN_PAINTS: u64 = 2;
 
-/// Times a run keeps a paint when it is decorated: under, over, and through the text.
+/// usvg keeps a decorated run's paint for the text and for each of its three possible lines.
 const DECORATED_PAINTS: u64 = 4;
 
-/// Steps to read one length of a dash or position list, about 49 ns natively.
 const LENGTH_STEPS: u64 = 8;
 
 const LENGTHS_COPIED_PER_STEP: u64 = 8;
 
 const LENGTH_BYTES: u64 = std::mem::size_of::<f32>() as u64;
 
-/// Bytes a font family takes besides its name: its entry and the allocation of a short name.
+/// usvg holds an entry and a separately allocated name for each font family.
 const FAMILY_BYTES: u64 = 56;
 
-/// Bytes of a family list per step: about 170 ns natively to read or copy one family.
 const FAMILY_BYTES_PER_STEP: u64 = 2;
 
-/// Steps to read one font variation, about 94 ns natively.
 const VARIATION_STEPS: u64 = 16;
 
 const VARIATION_BYTES: u64 = std::mem::size_of::<resvg::usvg::FontVariation>() as u64;
 
-/// Steps to make the filter of one filter function, about 1 us natively.
 const FILTER_FUNCTION_STEPS: u64 = 160;
 
 /// Bytes of the filter usvg makes of one filter function, its primitive and their names.
@@ -133,15 +127,14 @@ pub(super) struct Conversion {
 }
 
 /// Pairs per step of a use of a gradient, pattern, clip path, mask or filter and one usvg made: it
-/// looks each up among those it has collected, about 0.17 ns a pair natively.
+/// looks each up among those it has collected.
 const SERVER_PAIRS_PER_STEP: u64 = 32;
 
-/// Pairs per step of an input of a filter primitive and a primitive, whose result usvg looks for by
-/// name, about 3 ns a pair natively.
+/// Pairs per step of a filter primitive's input and a primitive: usvg looks results up by name.
 const INPUT_PAIRS_PER_STEP: u64 = 2;
 
 /// Steps for an element usvg passes while it looks for a reference back to a pattern, clip path,
-/// mask or filter, about 9 ns natively.
+/// mask or filter.
 const SCAN_STEPS: u64 = 2;
 
 const NAME_STEPS: u64 = 16;
@@ -154,10 +147,9 @@ const READ_ATTRIBUTE_BYTES: u64 = 64;
 /// Bytes of a style declaration's value besides its text: usvg copies each onto the element.
 const READ_VALUE_BYTES: u64 = 32;
 
-/// Steps to set one style declaration on an element, about 50 ns natively.
 const DECLARATION_STEPS: u64 = 8;
 
-/// Bytes usvg's tree takes for one element, measured with a million of each in it.
+/// Bytes usvg's tree takes for one element.
 fn tree_bytes(element: Element) -> u64 {
     match element {
         Element::BasicShape
@@ -1204,8 +1196,6 @@ impl<'a> Count<'a> {
         shares
     }
 
-    /// Whether the units `name` of `target` are `userSpaceOnUse`; `default` where it has none. A
-    /// gradient, pattern or filter takes them from its template.
     fn in_user_space(&self, target: Node<'a, '_>, name: &str, default: bool) -> bool {
         let kind = Element::of(target);
         let gradient = kind.is_some_and(Element::is_gradient);
@@ -1401,8 +1391,6 @@ impl<'a> Count<'a> {
             .copied()
     }
 
-    /// The context below `node`: `inherited` plus the markers it names, with the paints and lists
-    /// it names in place of the inherited ones.
     fn context(&mut self, inherited: usize, node: Node<'_, '_>) -> usize {
         let declarations: Vec<_> = self.declarations(node.id()).collect();
         let positions = match Element::of(node) {
@@ -1641,7 +1629,6 @@ impl Runs {
         }
     }
 
-    /// Copies of each paint. A run draws one path, or several where a glyph has colors.
     fn paints(self) -> u64 {
         match self {
             Self::Shape => 1,

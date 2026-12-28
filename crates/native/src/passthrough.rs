@@ -1016,8 +1016,7 @@ impl Scanner {
         self.input.is_none()
     }
 
-    /// Reads up to and with the first video packet decoded after `last_shown`: no picture is shown
-    /// before it is decoded, so none shown by then comes later.
+    /// `FFmpeg` packets have no PTS before their DTS, so none shown by `last_shown` comes later.
     fn read_through(&mut self, last_shown: i64) -> Result<(), PlanError> {
         while self
             .video
@@ -1041,7 +1040,6 @@ impl Scanner {
                     return Err(PlanError::of(error, "cannot read the source"));
                 }
             };
-            // Lets a host's watchdog see the scan progressing.
             crate::recovery::report_decode_progress();
             let Ok(stream) = usize::try_from(packet.stream_index) else {
                 continue;

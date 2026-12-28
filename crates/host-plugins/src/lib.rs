@@ -752,8 +752,6 @@ impl Default for LogBudget {
 }
 
 impl LogBudget {
-    /// The line to write for a plugin's `message`, cut to [`MAX_LOG_BYTES`] and escaped; once the
-    /// budget is spent, one notice and then nothing.
     fn line(&mut self, message: &[u8]) -> Option<String> {
         if self.exhausted {
             return None;

@@ -133,7 +133,6 @@ impl Rasters {
                 }
                 Node::Path(_) | Node::Text(_) => {}
             }
-            // Clip paths, masks, filter images, patterns, and a nested SVG's own tree.
             node.subroots(|root| pixels = pixels.saturating_add(self.drawn_pixels(root)));
         }
         pixels
@@ -223,7 +222,6 @@ impl Webp {
     }
 }
 
-/// The chunks from `at`, the last one as far as the bytes go.
 fn webp_chunks(bytes: &[u8], at: usize) -> impl Iterator<Item = (&[u8], &[u8])> {
     let mut rest = bytes.get(at..).unwrap_or_default();
     std::iter::from_fn(move || {

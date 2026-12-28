@@ -635,8 +635,6 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
                     .push((start, end));
             }
         }
-        // The least the windows will hold, in 32-bit samples per channel. A mix that cannot fit is
-        // refused before decoding.
         let least = ranges.iter().fold(0_u64, |bytes, (source, spans)| {
             let channels = self.streams.get(source).map_or(1, |stream| stream.channels);
             spans.iter().fold(bytes, |bytes, &(start, end)| {
@@ -799,9 +797,7 @@ impl<D: WindowedAudioDecoder> AudioBlockProvider for WindowedAudioSources<D> {
             })
             .map(|window| AudioSpan {
                 block: &window.samples,
-                // A seek before the first sample decodes from it; what lies before is silence.
                 starts_source: window.covered_start < window.samples.start_sample,
-                // A clip ending exactly at the stream's end reads interpolation samples past it.
                 ends_source: window.ended,
             });
         let mut first = None;

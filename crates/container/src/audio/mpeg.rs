@@ -200,7 +200,7 @@ fn parse_vbr_tags(input: &mut Input, base: u64, info: &mut VbrInfo) -> Result<u6
     Ok(header.size)
 }
 
-/// Where the audio ends: before an `ID3v1` tag and the `APEv2` tag it may follow.
+/// An `APEv2` tag and then an `ID3v1` tag may follow the audio.
 fn audio_end(input: &mut Input) -> Result<u64, DemuxError> {
     const ID3V1: u64 = 128;
     const APE_FOOTER: u64 = 32;
@@ -382,7 +382,6 @@ impl Mp3Edges<'_> {
     }
 }
 
-/// A file of which only the ends are held. The rest reads as zeros, which hold no frame.
 struct HeadAndTail {
     head: Vec<u8>,
     tail: Vec<u8>,

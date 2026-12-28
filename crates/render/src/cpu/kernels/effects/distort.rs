@@ -711,7 +711,6 @@ impl Projection {
         }
     }
 
-    // A projective map's derivatives grow without bound near its horizon.
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,

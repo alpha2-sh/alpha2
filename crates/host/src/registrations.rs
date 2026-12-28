@@ -37,16 +37,6 @@ impl Registrations {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Holds every `wanted` key under its identity, and returns, per key, why its registration
-    /// was refused, if it was.
-    ///
-    /// Waits while another request holds a wanted key under another identity, and ends the wait
-    /// with a cancelled error once the calling request is cancelled or the host terminates or
-    /// retires. No key is taken before the wait ends. `register` runs for a key not registered
-    /// under its identity, or registered by nobody's hold with a refusal; `unregister` for each
-    /// registration nobody holds that `wanted` does not name as it is. Each key goes into `held`
-    /// as soon as its count is taken, so a caller that releases `held` on unwind releases every
-    /// count a panicking `register` left.
     pub(crate) fn hold(
         &self,
         wanted: &[(Key, String)],

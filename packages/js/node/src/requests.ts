@@ -259,7 +259,6 @@ const MAX_STILL_DIMENSION = 16_384;
 export function checkedProject(project: Project): string {
   let json: string | undefined;
   try {
-    // `undefined` does not serialize; let the object validator report it.
     json = JSON.stringify(project);
   } catch (cause) {
     throw new Alpha2ProjectValidationError([

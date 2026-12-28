@@ -101,7 +101,7 @@ pub(super) fn normalize(mut json: Value) -> Result<(Normalized, Value), Extensio
 }
 
 /// Bytes velato 0.12 holds for a number, a keyframe besides its numbers, and any other object (a
-/// layer, a shape, or one of their properties), measured in release.
+/// layer, a shape, or one of their properties).
 const NUMBER_BYTES: usize = 8;
 const KEYFRAME_BYTES: usize = 48;
 const OBJECT_BYTES: usize = 120;

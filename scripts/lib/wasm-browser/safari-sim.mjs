@@ -14,7 +14,7 @@ export const SIMULATIONS = Object.freeze([
   "frame-layout-ignored",
   // A VideoDecoder puts out H.264 frames in decode order, not presentation order.
   "decode-order",
-  // A VideoDecoder puts H.264 and HEVC out as full-range NV12 labelled BT.709 with an sRGB
+  // A VideoDecoder puts H.264 and HEVC out as full-range NV12 labeled BT.709 with an sRGB
   // transfer, whatever the stream says. The matrix of the stream stays in the planes.
   "full-range-decoder",
   // A VideoDecoder ignores displayAspectWidth and displayAspectHeight of its configuration.

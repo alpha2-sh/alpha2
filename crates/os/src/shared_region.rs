@@ -170,8 +170,7 @@ impl WorkerRegion {
         {
             return Err(self.outside(offset, into.len()));
         }
-        // SAFETY: the source range lies in the mapping, as checked, and is read through a pointer
-        // only, since another process may write it; `into` is this process's own memory.
+        // SAFETY: the source range lies in the mapping, as checked, and `into` is unshared memory.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 self.mapping.start.as_ptr().add(offset),
@@ -228,8 +227,7 @@ impl MappedRegionMut {
 
     /// The region's bytes.
     pub const fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping is `len` readable and writable bytes, borrowed mutably with `self`;
-        // the host only reads them.
+        // SAFETY: the mapping is `len` writable bytes borrowed with `self`; the host only reads.
         unsafe { std::slice::from_raw_parts_mut(self.mapping.start.as_ptr(), self.mapping.len) }
     }
 }

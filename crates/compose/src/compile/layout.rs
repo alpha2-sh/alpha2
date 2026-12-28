@@ -228,8 +228,6 @@ impl Context<'_> {
         lanes.visual.insert(0, lane);
     }
 
-    /// Refuses a box's layout the model would refuse, where `tree` was written; `segment` is a
-    /// layout drawn between pictures, whose hidden leaves are isolated.
     fn layout_fits(
         &self,
         root: &LayoutNode,

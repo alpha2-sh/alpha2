@@ -167,7 +167,6 @@ impl CpuKernel for BlurPass {
     }
 }
 
-/// A pass along x: every tap reads row `y`.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -220,7 +219,6 @@ fn horizontal(
     });
 }
 
-/// A pass along y, each tap reading one or two rows.
 fn vertical(
     context: &KernelContext<'_>,
     taps: &Taps,

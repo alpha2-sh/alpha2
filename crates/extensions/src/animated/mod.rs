@@ -292,8 +292,6 @@ struct ResumePoint {
     state: Arc<Compositor>,
 }
 
-/// An LRU cache of premultiplied canvases within what a share leaves beside the file and the
-/// resume points.
 struct Kept {
     resume: Vec<ResumePoint>,
     /// Canvas and last-use time by frame index.
@@ -354,8 +352,6 @@ impl Kept {
         Some(canvas)
     }
 
-    /// Keeps a frame as the most recently used. Past the share, resume points that take more than
-    /// half of it go first, then the least recently used frames.
     fn insert(&mut self, index: usize, canvas: Arc<[u8]>) {
         self.clock += 1;
         if let Some((_, used)) = self.frames.insert(index, (canvas, self.clock)) {
@@ -374,8 +370,6 @@ impl Kept {
     }
 }
 
-/// Decodes every frame once to check the file, keeping the first canvases and the resume points that
-/// fit the budget.
 fn decode_whole(
     format: Format,
     bytes: &Arc<[u8]>,
@@ -492,9 +486,6 @@ impl AnimatedSource {
         Ok(frame)
     }
 
-    /// A frame's premultiplied canvas. An uncached frame is decoded forward from the decoder's
-    /// place or a resume point, whichever is nearer, else from the start, caching the frames just
-    /// before it so reverse playback rarely restarts.
     fn kept_or_decoded(&mut self, index: usize) -> Result<Arc<[u8]>, ExtensionError> {
         let shared = Arc::clone(&self.shared);
         let place = self

@@ -172,7 +172,7 @@ impl Integers {
         }
     }
 
-    /// The next integer, or `None` for the out-of-band value.
+    /// `None` for the out-of-band value of ITU-T T.88 Annex A.
     pub(super) fn next(&mut self, decoder: &mut Decoder<'_>) -> Option<i32> {
         const RANGES: [(u32, u32); 6] = [(2, 0), (4, 4), (6, 20), (8, 84), (12, 340), (32, 4436)];
         let mut before = 1;

@@ -705,10 +705,6 @@ export class SourcePixels {
     );
   }
 
-  /**
-   * What each asset that keeps decoded frames may hold: an equal share of `providerSourceBytes`
-   * for those shown by this frame or the previous one, as on the native host.
-   */
   #frameShare(): number {
     const shown = new Set<string>();
     for (const opened of this.#providers.values())

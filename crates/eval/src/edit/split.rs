@@ -353,9 +353,6 @@ fn cut_samples(samples: &mut DataSamples, removal: &Removal) {
     samples.values = entries.into_values().flatten().collect();
 }
 
-/// A timeline-anchored set with the removed ranges cut out and later times moved left. A sample
-/// set keeps, at each cut, the value read just after it (and a linear set the value just before
-/// it, and that a channel lost there is lost again), so both kept sides read as before.
 pub(super) fn cut_data(set: &mut DataSet, removal: &Removal) {
     match &mut set.values {
         DataValues::Points(samples)

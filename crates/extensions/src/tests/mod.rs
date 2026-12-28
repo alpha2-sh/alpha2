@@ -162,7 +162,6 @@ fn buffer(frame: &crate::VisualFrame) -> *const u8 {
     }
 }
 
-/// The most memory this process held since [`restarted_peak_mib`]; 0 where it is not measured.
 fn peak_mib() -> usize {
     if !cfg!(target_os = "linux") {
         return 0;

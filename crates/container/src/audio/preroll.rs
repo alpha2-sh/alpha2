@@ -36,9 +36,7 @@ pub fn audio_seek_preroll(codec: &AudioCodec, config: Option<&[u8]>, rate: u32) 
         // (ISO/IEC 11172-3 2.4.3.2).
         AudioCodec::Mp2 => (1_152, rate),
         AudioCodec::Mp3 => (mp3(rate), rate),
-        // RFC 7845 section 4.6 asks for at least 80 ms, but the decoder converges slowly: the
-        // target's samples are still 2e-2 off from 100 ms, 1e-4 from 250 ms and under 1e-6 from
-        // 400 ms.
+        // RFC 7845 4.6 asks for at least 80 ms; the decoder converges more slowly.
         AudioCodec::Opus => (19_200, 48_000),
         // A packet's window overlaps the previous packet's, and blocks reach 8192 samples
         // (Vorbis I specification 4.2.2).

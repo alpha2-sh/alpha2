@@ -193,18 +193,6 @@ impl Host {
         self.hold_definitions(wanted_effects(effects)?, HashMap::new())
     }
 
-    /// Gives up every definition held and takes the runtime effects and effect resources this
-    /// request defines, and only those, in one step.
-    ///
-    /// A definition an earlier request registered and this one does not repeat exactly is
-    /// unregistered first, so an edited body renders as edited and an effect only an earlier
-    /// request defined is gone. One repeated unchanged keeps its compiled pipelines. A resource is
-    /// identified by its file's digest. An effect that fails to register is reported when the
-    /// project draws it ([`Self::require_effect`]).
-    ///
-    /// # Errors
-    /// A resource the renderer refuses, or a cancel while another request holds one of the ids
-    /// under another definition.
     fn hold_definitions(
         &mut self,
         mut effects: WantedEffects,
