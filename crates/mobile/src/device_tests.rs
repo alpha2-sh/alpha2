@@ -1234,8 +1234,8 @@ impl ExportProgress for Events {
     }
 }
 
-/// An export of 60 s of audio paused right after it starts holds before its audio phase or its
-/// first frame, reports nothing while held, and finishes after the resume.
+/// An export of 60 s of audio paused right after it starts holds before its sound or its first
+/// frame, reports nothing while held, and finishes after the resume.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[test]
 fn an_export_paused_as_it_starts_holds_before_any_frame() {
@@ -1305,6 +1305,127 @@ fn an_export_paused_as_it_starts_holds_before_any_frame() {
     check(&output, &report, true);
     let _ = std::fs::remove_file(output);
     let _ = std::fs::remove_file(wav);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Default)]
+struct FirstEvent(std::sync::OnceLock<std::time::Instant>);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl ExportProgress for FirstEvent {
+    fn on_progress(&self, _event: ExportProgressEvent) -> Result<(), ProgressFailure> {
+        self.0.get_or_init(std::time::Instant::now);
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn measured_montage(name: &str, pictures: bool, sounds: usize) {
+    use alpha2_test_support::{Capability, skip};
+    use serde_json::json;
+
+    const CUTS: i64 = 5;
+    const CUT_SECONDS: i64 = 8;
+
+    let Some(footage) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
+        skip!(
+            Capability::SampleMedia,
+            "ALPHA2_PHONE_FOOTAGE names no recording"
+        );
+        return;
+    };
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let track = |id: &str, kind: &str| {
+        let clips = (0..CUTS)
+            .map(|at| {
+                json!({
+                    "id": format!("{id}-{at}"), "source_id": id,
+                    "timeline_range": {
+                        "start": at * CUT_SECONDS * second,
+                        "end": (at + 1) * CUT_SECONDS * second,
+                    },
+                    "source_range": {"start": 0, "end": CUT_SECONDS * second},
+                })
+            })
+            .collect::<Vec<_>>();
+        (
+            json!({"id": id, "locator": format!("asset://{id}"), "kind": kind}),
+            json!({"id": format!("track-{id}"), "name": id, "kind": kind, "clips": clips}),
+        )
+    };
+    let (sources, tracks): (Vec<_>, Vec<_>) = std::iter::once(track("footage", "video"))
+        .chain((0..sounds).map(|at| track(&format!("sound-{at}"), "audio")))
+        .unzip();
+    let assets = sources
+        .iter()
+        .map(|source| {
+            let id = source["id"].as_str().expect("an id").to_owned();
+            (id, footage.to_string_lossy().into_owned())
+        })
+        .collect();
+    let project = json!({
+        "schema_version": 1, "id": "montage", "name": "montage",
+        "settings": {"width": 1920, "height": 1080,
+            "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+        "sources": sources, "timeline": {"tracks": tracks}
+    });
+    let output = std::env::temp_dir().join(if pictures {
+        "alpha2-montage.mp4"
+    } else {
+        "alpha2-montage.m4a"
+    });
+    let engine = Alpha2::new(EngineConfig::default());
+    let first = Arc::new(FirstEvent::default());
+    let started = std::time::Instant::now();
+    let handle = engine
+        .export(
+            ExportRequest {
+                project_json: project.to_string(),
+                assets,
+                output_path: output.to_string_lossy().into_owned(),
+                overwrite: true,
+                include_audio: sounds > 0,
+                include_video: Some(pictures),
+                ..ExportRequest::default()
+            },
+            Arc::clone(&first) as Arc<dyn ExportProgress>,
+        )
+        .expect("export starts");
+    pollster::block_on(handle.outcome()).expect("export");
+    let whole = started.elapsed();
+    let first = first.0.get().expect("an event").duration_since(started);
+    let _ = std::fs::remove_file(output);
+    measured(&format!(
+        "a montage of {} s, {name}: the first event after {:.2} s, the whole {:.2} s",
+        CUTS * CUT_SECONDS,
+        first.as_secs_f64(),
+        whole.as_secs_f64()
+    ));
+    assert!(first.as_secs_f64() < 1.0, "the first event after {first:?}");
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn measure_montage_pictures_alone() {
+    measured_montage("pictures alone", true, 0);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn measure_montage_sound_alone() {
+    measured_montage("one sound track alone", false, 1);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn measure_montage_one_sound() {
+    measured_montage("one sound track", true, 1);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn measure_montage_three_sounds() {
+    measured_montage("three sound tracks", true, 3);
 }
 
 /// Plays `player` through its timeline of `frames` frames lasting `seconds` and checks it kept

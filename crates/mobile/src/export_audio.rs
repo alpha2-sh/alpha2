@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
 use crate::export::{AUDIO_BLOCK, AUDIO_WINDOW_BYTES, MediaBackends, audio_windows, failed};
+use crate::export_lanes::{ShrinkingWindows, SoundCount};
 use crate::export_options::{self, AudioQuality, ResolvedAudioRate};
 use crate::inputs::Reads;
 use crate::platform::ExportJob;
@@ -442,7 +443,27 @@ pub(crate) fn mix_error(error: ProjectAudioError) -> Alpha2Error {
 struct Progressing<'a> {
     sink: &'a mut AudioFileSink,
     job: &'a ExportJob,
-    total: u64,
+    count: &'a SoundCount,
+}
+
+fn tell(job: &ExportJob, count: &SoundCount) {
+    job.progress.report(
+        ExportProgressEvent {
+            frames_done: 0,
+            frames_total: 0,
+            sound_done: count.done(),
+            sound_total: count.total(),
+        },
+        &job.cancel,
+    );
+}
+
+fn measure_step(job: &ExportJob, count: &SoundCount, done: usize) {
+    job.paused.wait_while_paused(&job.cancel, &job.held);
+    if done > 0 {
+        count.measured(done);
+        tell(job, count);
+    }
 }
 
 impl AudioBlockSink for Progressing<'_> {
@@ -451,13 +472,8 @@ impl AudioBlockSink for Progressing<'_> {
             .paused
             .wait_while_paused(&self.job.cancel, &self.job.held);
         self.sink.write_audio(block, cancel)?;
-        self.job.progress.report(
-            ExportProgressEvent {
-                frames_done: self.sink.frames_written(),
-                frames_total: self.total,
-            },
-            &self.job.cancel,
-        );
+        self.count.mixed(block);
+        tell(self.job, self.count);
         Ok(())
     }
 
@@ -505,7 +521,7 @@ pub(crate) fn export_without_video(
         .iter()
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
-    let mut sources = audio_windows(
+    let sources = audio_windows(
         project,
         &assets,
         Arc::clone(&media.audio_decoders),
@@ -520,6 +536,10 @@ pub(crate) fn export_without_video(
         output.open(media, settings.sample_rate, existing, &job.cancel)?;
     let mut stems = OpenStems::open(stems, media, settings.sample_rate, existing, &job.cancel)?;
     let taps = stems.taps();
+    let count = SoundCount::new(
+        u64::try_from(window.frames).unwrap_or(u64::MAX),
+        loudness.is_some(),
+    );
     let loudness = {
         let mut tap_sinks = stems.sinks();
         mix(
@@ -532,18 +552,18 @@ pub(crate) fn export_without_video(
                 taps: &taps,
             },
             loudness,
-            &mut sources,
+            &mut ShrinkingWindows::new(sources, &job.budget),
             (
                 &mut Progressing {
                     sink: &mut sink,
                     job,
-                    total: u64::try_from(window.frames).unwrap_or(u64::MAX),
+                    count: &count,
                 },
                 &mut tap_sinks,
             ),
             &job.cancel,
-            |_| {
-                job.paused.wait_while_paused(&job.cancel, &job.held);
+            |done| {
+                measure_step(job, &count, done);
                 Ok(())
             },
         )

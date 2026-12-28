@@ -45,7 +45,7 @@ try engine.setFonts(fonts: [FontFile(bytes: fontData, faceIndex: 0)])
 ```swift
 final class Progress: ExportProgress {
     func onProgress(event: ExportProgressEvent) throws {
-        print("\(event.framesDone) of \(event.framesTotal)")
+        print("\(event.framesDone) of \(event.framesTotal) frames, \(event.soundDone) of \(event.soundTotal) samples")
     }
 }
 

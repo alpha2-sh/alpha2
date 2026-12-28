@@ -1527,6 +1527,8 @@ struct LendingSink {
     lends: usize,
     returned: Arc<std::sync::atomic::AtomicUsize>,
     luma: Arc<std::sync::Mutex<Option<u8>>>,
+    full_after: Option<usize>,
+    waits: usize,
 }
 
 struct Token {
@@ -1557,6 +1559,19 @@ impl VideoSink for LendingSink {
 
     fn settle(&mut self) -> Result<(), EncodeError> {
         self.order.push("settle");
+        Ok(())
+    }
+
+    fn takes_picture(&self) -> bool {
+        self.waits >= 2
+            || self
+                .full_after
+                .is_none_or(|after| self.order.count("encode") < after)
+    }
+
+    fn wait_for_sound(&mut self, _limit: std::time::Duration) -> Result<(), EncodeError> {
+        self.waits += 1;
+        self.order.push("sound");
         Ok(())
     }
 
@@ -1837,6 +1852,10 @@ impl ExportHost for LendingHost<'_> {
             self.cancel.cancel();
         }
     }
+
+    fn waiting(&mut self) {
+        self.order.push("waiting");
+    }
 }
 
 const ROOMY: u64 = 1 << 30;
@@ -1856,6 +1875,7 @@ struct LendingRun {
     cancel_after: Option<u64>,
     fails_at: Option<u64>,
     after_finish: Option<Box<dyn Fn(usize)>>,
+    full_after: Option<usize>,
 }
 
 fn export_lending(
@@ -1895,6 +1915,8 @@ fn export_lending(
         lends: 0,
         returned: Arc::default(),
         luma: Arc::clone(&luma),
+        full_after: run.full_after,
+        waits: 0,
     };
     let mut targets = Targets {
         order: order.clone(),
@@ -2171,6 +2193,26 @@ fn a_hold_finishes_the_drawn_frame_first() {
         run.order,
         "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1, wait 2, encode 2, \
          settle, hold, decode 3, decode 4, wait 3, encode 3, wait 4, encode 4"
+    );
+}
+
+#[test]
+fn a_full_sink_gets_the_drawn_frame_and_no_other_until_the_sound_comes() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let run = export_lending(
+        &gpu,
+        LendingRun {
+            full_after: Some(2),
+            ..overlapping(5, true)
+        },
+    );
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(
+        run.order,
+        "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1, wait 2, encode 2, \
+         sound, waiting, sound, waiting, decode 3, decode 4, wait 3, encode 3, wait 4, encode 4"
     );
 }
 

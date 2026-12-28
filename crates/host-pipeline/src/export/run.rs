@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use alpha2_engine::{
     EngineError, EngineProject, ErrorCode, ExportPlaneStep, ExportStep, ExportStepTimings,
@@ -279,9 +280,14 @@ pub trait ExportHost {
     /// Called after each frame the encoder took, with the frames it took so far and the frames of
     /// the export.
     fn report(&mut self, _done: u64, _total: u64) {}
+
+    /// Called about ten times a second while the export waits for its sound.
+    fn waiting(&mut self) {}
 }
 
 impl ExportHost for () {}
+
+const SOUND_LOOK: Duration = Duration::from_millis(100);
 
 /// How [`export_video`] drew its frames.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -965,6 +971,15 @@ pub fn export_video(
         }
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
+        }
+        if !output.sink.takes_picture() {
+            output.finish_drawn(host)?;
+            output
+                .sink
+                .wait_for_sound(SOUND_LOOK)
+                .map_err(ExportError::Encode)?;
+            host.waiting();
+            continue;
         }
         let needs = exporter
             .prefetch_needs(snapshot, 1)
