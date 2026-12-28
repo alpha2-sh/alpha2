@@ -14,6 +14,7 @@ import {
   type StepPosition,
   type Vec2,
 } from "../generated/project-schema.js";
+import { MAX_JSON_DEPTH } from "../json-text.js";
 import { timeHandlesValid } from "../curve-kernel.js";
 
 /** A signed position or duration in timeline ticks. */
@@ -176,9 +177,13 @@ export const immutable = new WeakSet<object>();
 // Deep-frozen plain arrays and objects with data properties only (a getter could answer
 // differently next time). Results are memoized in `immutable`.
 export function sealed(value: unknown): boolean {
+  return sealedWithin(value, MAX_JSON_DEPTH);
+}
+
+function sealedWithin(value: unknown, levels: number): boolean {
   if (typeof value !== "object" || value === null) return true;
   if (immutable.has(value)) return true;
-  if (!Object.isFrozen(value)) return false;
+  if (levels === 0 || !Object.isFrozen(value)) return false;
   const array = Array.isArray(value);
   const prototype: unknown = Object.getPrototypeOf(value);
   if (
@@ -197,7 +202,8 @@ export function sealed(value: unknown): boolean {
   for (const key of keys) {
     if (array && key === "length") continue;
     const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
-    if (!("value" in descriptor) || !sealed(descriptor.value)) return false;
+    if (!("value" in descriptor) || !sealedWithin(descriptor.value, levels - 1))
+      return false;
   }
   immutable.add(value);
   return true;

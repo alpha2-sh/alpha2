@@ -93,7 +93,7 @@ export const TOO_DEEP = `project JSON nests deeper than ${MAX_JSON_DEPTH} levels
 
 /** Runs `walk` one container deeper, or reports the depth problem without running it. */
 function nested<T>(value: T, problems: string[], walk: () => T): T {
-  if (shapeDepth >= MAX_JSON_DEPTH) {
+  if (tooDeep || shapeDepth >= MAX_JSON_DEPTH) {
     tooDeep = true;
     problems.push(TOO_DEEP);
     return value;

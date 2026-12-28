@@ -611,6 +611,37 @@ function bigProject(count) {
   return { ...base(), timeline: { tracks } };
 }
 
+test("a value that holds itself is refused, frozen or not", () => {
+  const holdsItself = (twice) => {
+    const group = { type: "group", items: [] };
+    group.items.push(group);
+    if (twice) group.items.push(group);
+    return {
+      ...base(),
+      sources: [
+        {
+          id: "s",
+          kind: "generated",
+          generator: { type: "shapes", items: [group] },
+        },
+      ],
+    };
+  };
+  const unknownField = () => {
+    const project = base();
+    project.settings.loop = project.settings;
+    return project;
+  };
+  const tooDeep = ["project JSON nests deeper than 127 levels"];
+  for (const [make, expected] of [
+    [() => holdsItself(false), tooDeep],
+    [() => holdsItself(true), tooDeep],
+    [unknownField, ['project.settings has unknown field "loop"']],
+  ])
+    for (const prepare of [(value) => value, deepFreeze, frozenCopy])
+      assert.deepEqual(validateProject(prepare(make())), expected);
+});
+
 function fastest(runs, run) {
   let best = Infinity;
   for (let i = 0; i < runs; i += 1) {
