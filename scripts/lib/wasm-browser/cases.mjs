@@ -37,6 +37,8 @@ import {
   editorImportReference,
   editorImportUndecodable,
   editorLiveAudioEdit,
+  editorPauseKeepsEdit,
+  editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
   editorScrubForwardSteps,
   editorScrubNearestFirst,
@@ -228,6 +230,11 @@ export const cases = {
   "editor-element-seek-frames": editorElementSeekFrames,
   "editor-preview-captures-finished-work": () =>
     editorPreviewCapturesFinishedWork(),
+  "editor-pause-shows-playhead": () => editorPauseShowsPlayhead(true),
+  "editor-pause-shows-playhead-main-thread": () =>
+    editorPauseShowsPlayhead(false),
+  "editor-pause-keeps-edit": () => editorPauseKeepsEdit(true),
+  "editor-pause-keeps-edit-main-thread": () => editorPauseKeepsEdit(false),
   "webgpu-smoke": () => smoke(false),
   "webgl2-smoke": () => smoke(true),
   "webgl-context-loss": webglContextLoss,
@@ -444,9 +451,17 @@ export const caseLaunch = {
 };
 
 // Need inputs the default run does not make.
+const LONG_GOP_4K = {
+  url: "/tests/corpus/h264-4k-long-gop.mp4",
+  frames: 300,
+};
+
 export const perfCases = {
   "editor-scrub-forward-steps": editorScrubForwardSteps,
   "editor-export-perf": editorExportPerf,
+  "editor-pause-shows-playhead-4k": () =>
+    editorPauseShowsPlayhead(true, LONG_GOP_4K),
+  "editor-pause-keeps-edit-4k": () => editorPauseKeepsEdit(true, LONG_GOP_4K),
   "export-perf": exportPerf,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
 };

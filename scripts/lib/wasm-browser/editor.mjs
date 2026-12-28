@@ -1727,6 +1727,141 @@ report({ ok: found["drag 1.9"].ms - found["drag 2.1"].ms < 100, found });
 `;
 }
 
+export function editorPauseShowsPlayhead(
+  threaded = true,
+  { url = "/tests/corpus/h264-bt709-copy.mp4", frames = 60 } = {},
+) {
+  return `${prelude}${workerPreview}
+const FRAME = 4000;
+const PAUSES = 12;
+const SEARCHED = 8;
+const editor = createEditor();
+/** @type {string[]} */
+const reported = [];
+const bridge = createBrowserBridge({
+  editor, audio: false,
+  runtimeAssets: ${threaded} ? { ...runtimeAssets, workerFactory: recordedWorker } : runtimeAssets,
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+});
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+const id = await importVideo(bridge, await (await fetch("${url}")).blob());
+const span = { start: 0, end: ${frames} * FRAME };
+const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+  clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+if (placed.ok === false) throw placed.error;
+const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** @type {Record<string, number>} */
+const framesBehind = {};
+let issues = 0;
+let playedMs = 0;
+let drawn = 0;
+for (let turn = 0; turn < PAUSES; turn += 1) {
+  await bridge.seek(0);
+  await bridge.play();
+  const { bitmapTransfers } = bridge.diagnostics.host;
+  const started = performance.now();
+  await sleep(300 + ((turn * 37) % 400));
+  bridge.pause();
+  playedMs += performance.now() - started;
+  drawn += bridge.diagnostics.host.bitmapTransfers - bitmapTransfers;
+  await sleep(1000);
+  const tick = bridge.tick;
+  const left = await pictureOf(canvas);
+  if (bridge.previewIssue !== null) issues += 1;
+  /** @type {string | number} */
+  let behind = "another picture";
+  for (let back = Math.min(SEARCHED, tick / FRAME); back >= 0; back -= 1) {
+    await bridge.seek(tick - back * FRAME);
+    if ((await pictureOf(canvas)) === left) behind = back;
+  }
+  framesBehind[behind] = (framesBehind[behind] ?? 0) + 1;
+}
+const backend = bridge.previewBackend;
+await bridge.dispose();
+report({
+  ok: framesBehind[0] === PAUSES && reported.length === 0,
+  backend, pauses: PAUSES, framesBehind, picturesPerSecond: Math.round((1000 * drawn) / playedMs), issues, reported,
+});
+`;
+}
+
+export function editorPauseKeepsEdit(
+  threaded = true,
+  { url = "/tests/corpus/h264-bt709-copy.mp4", frames = 60 } = {},
+) {
+  return `${prelude}${workerPreview}
+const FRAME = 4000;
+const TURNS = 8;
+const LENGTH = Math.floor(${frames} / 3);
+const editor = createEditor();
+/** @type {string[]} */
+const reported = [];
+const bridge = createBrowserBridge({
+  editor, audio: false,
+  runtimeAssets: ${threaded} ? { ...runtimeAssets, workerFactory: recordedWorker } : runtimeAssets,
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+});
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+const id = await importVideo(bridge, await (await fetch("${url}")).blob());
+const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V", clips: [{
+  id: "c", source_id: id, timeline_range: { start: 0, end: LENGTH * FRAME },
+  source_range: { start: LENGTH * FRAME, end: 2 * LENGTH * FRAME } }] } });
+if (placed.ok === false) throw placed.error;
+const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let hidden = false;
+Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+const turnPage = (/** @type {boolean} */ away) => {
+  hidden = away;
+  document.dispatchEvent(new Event("visibilitychange"));
+};
+/** @type {Record<string, () => void>} */
+const interruptions = {
+  nothing: () => {},
+  pause: () => bridge.pause(),
+  hidden: () => { turnPage(true); turnPage(false); },
+};
+/** @type {Record<string, (turn: number) => any>} */
+const edits = {
+  otherSourceFrame: (turn) => ({ type: "clip.slip", id: "c", delta: (turn % 2 ? -1 : 1) * (LENGTH - 2) * FRAME }),
+  sameSourceFrame: (turn) => ({ type: "clip.update", id: "c",
+    patch: { visual: { opacity: { mode: "constant", value: turn % 2 ? 1 : 0.4 } } } }),
+};
+/** @type {Record<string, { turns: number, stale: number, same: number, issues: number }>} */
+const seen = {};
+for (const [name, edit] of Object.entries(edits))
+  for (const [what, interrupt] of Object.entries(interruptions)) {
+    const counts = { turns: TURNS, stale: 0, same: 0, issues: 0 };
+    await bridge.seek(5 * FRAME);
+    for (let turn = 0; turn < TURNS; turn += 1) {
+      const before = await pictureOf(canvas);
+      const result = editor.dispatch(edit(turn));
+      if (result.ok === false) throw result.error;
+      await sleep((turn * 7) % 61);
+      interrupt();
+      await sleep(700);
+      const left = await pictureOf(canvas);
+      if (bridge.previewIssue !== null) counts.issues += 1;
+      await bridge.seek(bridge.tick);
+      const right = await pictureOf(canvas);
+      if (left !== right) counts.stale += 1;
+      if (right === before) counts.same += 1;
+    }
+    seen[name + ", " + what] = counts;
+  }
+const backend = bridge.previewBackend;
+await bridge.dispose();
+const all = Object.values(seen);
+report({
+  ok: all.every(({ stale, same }) => stale === 0 && same === 0) && reported.length === 0,
+  backend, seen, reported,
+});
+`;
+}
+
 // ALPHA2_CASE_QUERY='?project=<perf project>&assets=<id>:<path>,...&decode=software' \
 //   node scripts/test-wasm-browser.mjs --case editor-export-perf
 export function editorExportPerf() {
