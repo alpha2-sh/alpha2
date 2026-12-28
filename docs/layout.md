@@ -259,7 +259,7 @@ Natively, `alpha2_engine::measure_layout` and `TextTextures::measure_layout` ans
 
 ## Building
 
-`alpha2/layout` also writes the document from CSS-like props: a value that is not animated becomes a constant, `[top, right, bottom, left]` the sides object, `[x, y]` a vector, and a color is a solid paint. Lengths and CSS value strings are written as the document writes them (`gap: "24px"`, `width: "50%"`, `grid_template_columns: "1fr 1fr"`), and one the engine cannot read throws its message. Its output is a plain document that `validateProject` accepts.
+`alpha2/layout` also writes the document from CSS-like props: a value that is not animated becomes a constant, `[top, right, bottom, left]` the sides object, `[x, y]` a vector, and a color is a solid paint. The same forms work as the values of keyframes. Lengths and CSS value strings are written as the document writes them (`gap: "24px"`, `width: "50%"`, `grid_template_columns: "1fr 1fr"`), and one the engine cannot read throws its message. Its output is a plain document that `validateProject` accepts.
 
 ```ts
 import { box, layout, text } from "alpha2/layout";

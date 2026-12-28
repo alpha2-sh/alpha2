@@ -246,6 +246,10 @@ function readFields(
   read: ShapeReader,
   spelling: JsonSpelling | undefined,
 ): Record<string, unknown> {
+  for (const name of spelling?.repeated.get(value) ?? []) {
+    if (fields.includes(name))
+      problems.push(`${path} has duplicate field ${describeValue(name)}`);
+  }
   for (const key of Object.keys(value)) {
     if (!fields.includes(key))
       problems.push(`${path} has unknown field ${describeValue(key)}`);
@@ -780,6 +784,31 @@ function nullIsAbsent(
   );
 }
 
+function checkFreeForm(value: unknown, path: string, problems: string[]): void {
+  if (typeof value === "string") {
+    if (hasLoneSurrogate(value))
+      problems.push(`${path} must be well-formed Unicode`);
+  } else if (typeof value === "number") {
+    if (!Number.isFinite(value)) problems.push(`${path} must be number`);
+  } else if (Array.isArray(value)) {
+    const items: readonly unknown[] = value;
+    nested(items, problems, () => {
+      for (let index = 0; index < items.length; index += 1)
+        checkFreeForm(items[index], `${path}[${index}]`, problems);
+      return items;
+    });
+  } else if (isRecord(value)) {
+    nested(value, problems, () => {
+      for (const [name, item] of Object.entries(value)) {
+        if (hasLoneSurrogate(name))
+          problems.push(`${path} has a key that is not well-formed Unicode`);
+        checkFreeForm(item, `${path}.${name}`, problems);
+      }
+      return value;
+    });
+  }
+}
+
 function checkObjectShape(
   schema: ShapeNode,
   value: Readonly<Record<string, unknown>>,
@@ -864,6 +893,11 @@ function checkObjectShape(
       if (itemRead !== item) changed = true;
       keep(name, itemRead);
     } else {
+      if (extra === true) {
+        if (hasLoneSurrogate(name))
+          problems.push(`${path} has a key that is not well-formed Unicode`);
+        checkFreeForm(item, `${path}.${name}`, problems);
+      }
       keep(name, item);
     }
   }

@@ -109,7 +109,7 @@ impl std::error::Error for CaptionImportError {}
 
 const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / 1_000;
 
-/// Reads SubRip (`.srt`) text.
+/// Reads SubRip (`.srt`) text. A cue ends at a blank line or at the number and times of the next.
 ///
 /// # Errors
 /// Returns [`CaptionImportError::FileTooLarge`] or [`CaptionImportError::TooManyCues`] for a
@@ -117,7 +117,7 @@ const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / 1_000;
 pub fn parse_srt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
     check_file_size(text)?;
     let mut imported = ImportedCaptions::default();
-    for block in Blocks::new(text) {
+    for block in Blocks::new(text, true) {
         let Some(block) = block else {
             imported.skipped += 1;
             continue;
@@ -129,7 +129,7 @@ pub fn parse_srt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
         // An optional sequence number before the timing line.
         if !first.contains("-->") {
             match lines.next() {
-                Some(line) if first.trim().chars().all(|c| c.is_ascii_digit()) => first = line,
+                Some(line) if is_number(first) => first = line,
                 _ => {
                     imported.skipped += 1;
                     continue;
@@ -145,7 +145,8 @@ pub fn parse_srt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
     Ok(imported)
 }
 
-/// Reads WebVTT (`.vtt`) text. `NOTE`, `STYLE`, and `REGION` blocks are ignored.
+/// Reads WebVTT (`.vtt`) text. A cue ends at a blank line or at the times of the next. `NOTE`,
+/// `STYLE`, and `REGION` blocks are ignored.
 ///
 /// # Errors
 /// Returns [`CaptionImportError::MissingWebVttHeader`] unless the text begins with `WEBVTT`,
@@ -161,9 +162,9 @@ pub fn parse_webvtt(text: &str) -> Result<ImportedCaptions, CaptionImportError> 
         return Err(CaptionImportError::MissingWebVttHeader);
     }
     let mut imported = ImportedCaptions::default();
-    let mut blocks = Blocks::new(text);
+    let mut blocks = Blocks::new(text, false);
     // The header is the first block up to a timing line; as in the WebVTT parser, a cue may
-    // follow it without a blank line. An oversized header holds no cue that is read.
+    // follow it without a blank line.
     let header = blocks.next().flatten().unwrap_or_default();
     let cue_under_header = header
         .iter()
@@ -175,11 +176,14 @@ pub fn parse_webvtt(text: &str) -> Result<ImportedCaptions, CaptionImportError> 
             continue;
         };
         let first = block[0];
-        if ["NOTE", "STYLE", "REGION"].iter().any(|keyword| {
-            first
-                .strip_prefix(keyword)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
-        }) {
+        let is_cue = block.iter().take(2).any(|line| is_timing(line));
+        if !is_cue
+            && ["NOTE", "STYLE", "REGION"].iter().any(|keyword| {
+                first
+                    .strip_prefix(keyword)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+            })
+        {
             continue;
         }
         // An optional cue identifier before the timing line.
@@ -319,14 +323,17 @@ pub fn parse_captions_json(text: &str, format: &str) -> Result<String, String> {
     .to_string())
 }
 
-/// Blank-line-separated blocks of lines, one at a time. `None` stands for a block over
-/// [`MAX_CUE_BLOCK_BYTES`] or [`MAX_CUE_BLOCK_LINES`], whose lines are not kept.
+/// The blocks of lines of a subtitle file, one at a time: a blank line ends one, and so does the
+/// timing line of the next cue. `None` stands for a block over [`MAX_CUE_BLOCK_BYTES`] or
+/// [`MAX_CUE_BLOCK_LINES`], whose lines are not kept.
 struct Blocks<'a> {
     lines: Lines<'a>,
+    numbered_cues: bool,
+    next: Vec<&'a str>,
 }
 
 impl<'a> Blocks<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(text: &'a str, numbered_cues: bool) -> Self {
         Self {
             lines: Lines {
                 text: text.strip_prefix('\u{feff}').unwrap_or(text),
@@ -334,7 +341,44 @@ impl<'a> Blocks<'a> {
                 pending_blanks: 0,
                 done: false,
             },
+            numbered_cues,
+            next: Vec::new(),
         }
+    }
+}
+
+#[derive(Default)]
+struct Block<'a> {
+    lines: Vec<&'a str>,
+    count: usize,
+    bytes: usize,
+    timed: bool,
+    numbered: bool,
+    last: &'a str,
+}
+
+impl<'a> Block<'a> {
+    fn push(&mut self, line: &'a str) {
+        if !self.timed && self.count <= 1 && is_timing(line) {
+            self.timed = true;
+            self.numbered = self.count == 1 && is_number(self.last);
+        }
+        self.count += 1;
+        self.bytes += line.len() + 1;
+        self.last = line;
+        if self.oversized() {
+            self.lines = Vec::new();
+        } else {
+            self.lines.push(line);
+        }
+    }
+
+    const fn oversized(&self) -> bool {
+        self.bytes > MAX_CUE_BLOCK_BYTES || self.count > MAX_CUE_BLOCK_LINES
+    }
+
+    fn last_numbers_the_next_cue(&self) -> bool {
+        is_number(self.last) && (self.numbered || !self.timed)
     }
 }
 
@@ -342,32 +386,28 @@ impl<'a> Iterator for Blocks<'a> {
     type Item = Option<Vec<&'a str>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut block = Vec::new();
-        let mut bytes = 0_usize;
-        let mut oversized = false;
+        let mut block = Block::default();
+        for line in std::mem::take(&mut self.next) {
+            block.push(line);
+        }
         for line in self.lines.by_ref() {
             if line.trim().is_empty() {
-                if oversized || !block.is_empty() {
+                if block.count > 0 {
                     break;
                 }
                 continue;
             }
-            if oversized {
-                continue;
-            }
-            bytes += line.len() + 1;
-            if bytes > MAX_CUE_BLOCK_BYTES || block.len() == MAX_CUE_BLOCK_LINES {
-                oversized = true;
-                block = Vec::new();
-                continue;
+            if (block.timed || block.count > 1) && is_timing(line) {
+                if self.numbered_cues && block.last_numbers_the_next_cue() {
+                    self.next.push(block.last);
+                    block.lines.pop();
+                }
+                self.next.push(line);
+                break;
             }
             block.push(line);
         }
-        if oversized {
-            Some(None)
-        } else {
-            (!block.is_empty()).then_some(Some(block))
-        }
+        (block.count > 0).then(|| (!block.oversized()).then_some(block.lines))
     }
 }
 
@@ -430,24 +470,39 @@ fn timing(line: &str) -> Option<TimeRange> {
         .filter(|range| !range.is_empty())
 }
 
+fn is_number(line: &str) -> bool {
+    let digits = line.trim();
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_timing(line: &str) -> bool {
+    line.split_once("-->").is_some_and(|(start, rest)| {
+        clock_and_millis(start.trim()).is_some()
+            && rest
+                .split_whitespace()
+                .next()
+                .and_then(clock_and_millis)
+                .is_some()
+    })
+}
+
+fn clock_and_millis(text: &str) -> Option<(&str, &str)> {
+    let (clock, millis) = text.split_once([',', '.'])?;
+    let digits = |field: &str| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit());
+    (millis.len() == 3
+        && digits(millis)
+        && matches!(clock.split(':').count(), 2 | 3)
+        && clock.split(':').all(digits))
+    .then_some((clock, millis))
+}
+
 /// `[hh:]mm:ss[,.]mmm`, hours any number of digits, up to
 /// [`alpha2_time::MAX_SERIALIZED_TICKS`] (a later cue could not be saved).
 fn timestamp(text: &str) -> Option<MediaTime> {
-    let (clock, millis) = text.split_once([',', '.'])?;
-    if millis.len() != 3 || !millis.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let fields = clock.split(':').collect::<Vec<_>>();
-    let number = |field: &str| {
-        (!field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| field.parse::<i64>().ok())
-            .flatten()
-    };
-    let (hours, minutes, seconds) = match fields.as_slice() {
-        [hours, minutes, seconds] => (number(hours)?, number(minutes)?, number(seconds)?),
-        [minutes, seconds] => (0, number(minutes)?, number(seconds)?),
-        _ => return None,
-    };
+    let (clock, millis) = clock_and_millis(text)?;
+    let mut fields = clock.rsplit(':').map(|field| field.parse::<i64>().ok());
+    let (seconds, minutes) = (fields.next()??, fields.next()??);
+    let hours = fields.next().unwrap_or(Some(0))?;
     if minutes > 59 || seconds > 59 {
         return None;
     }
@@ -466,7 +521,8 @@ fn cue_text(text: &str) -> Option<String> {
     (!text.trim().is_empty() && text.len() <= MAX_TEXT_CONTENT_BYTES).then_some(text)
 }
 
-/// Decodes WebVTT's named and numeric character references; unknown ones stay as written.
+/// Decodes the character references of WebVTT text: the names of HTML 4 and `apos`, and numbers.
+/// Unknown names stay as written.
 ///
 /// A reference is letters, digits, `#` and `+` closed by `;`, so each `&` looks only that
 /// far and the text is read in linear time.
@@ -497,20 +553,20 @@ fn decode_references(text: &str) -> String {
 
 /// The character a reference's name, between `&` and `;`, stands for.
 fn reference(name: &str) -> Option<char> {
-    match name {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "nbsp" => Some('\u{a0}'),
-        "lrm" => Some('\u{200e}'),
-        "rlm" => Some('\u{200f}'),
-        _ => name
-            .strip_prefix("#x")
-            .or_else(|| name.strip_prefix("#X"))
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-            .or_else(|| name.strip_prefix('#').and_then(|dec| dec.parse().ok()))
-            .and_then(char::from_u32),
-    }
+    let Some(number) = name.strip_prefix('#') else {
+        return crate::character_references::named(name);
+    };
+    let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16),
+        None => (number, 10),
+    };
+    let digits = digits.strip_prefix('+').unwrap_or(digits);
+    let is_number = !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(radix));
+    is_number.then(|| {
+        crate::character_references::numbered(
+            u32::from_str_radix(digits, radix).unwrap_or(u32::MAX),
+        )
+    })
 }
 
 /// A cue's text and what its markup says: its speaker, its runs when any carries a class or a
@@ -758,7 +814,7 @@ fn vtt_markup(body: &str, range: TimeRange) -> Marked {
         let given = match name {
             "v" => {
                 if speaker.is_none() && !annotation.is_empty() {
-                    speaker = Some(annotation.to_owned());
+                    speaker = Some(decode_references(annotation));
                 } else if !annotation.is_empty() {
                     runs.notes.extra_voices += 1;
                 }

@@ -280,7 +280,11 @@ pub fn resample_path(path: &EvaluatedPath, size: CanvasSize, counts: &[usize]) -
         .map(|(index, (pixels, original))| {
             let count = counts.get(index).copied().unwrap_or(0);
             let minimum = if original.closed { 3 } else { 2 };
-            let total = trim::subpath_length(&pixels, Affine::IDENTITY);
+            let lengths = trim::segment_lengths(&pixels, Affine::IDENTITY);
+            let total: f64 = lengths.iter().sum();
+            let Some(last) = pixels.segments.last() else {
+                return original.clone();
+            };
             if count < minimum || total <= 0.0 {
                 return original.clone();
             }
@@ -288,11 +292,24 @@ pub fn resample_path(path: &EvaluatedPath, size: CanvasSize, counts: &[usize]) -
             let spans = if original.closed { count } else { count - 1 };
             #[allow(clippy::cast_precision_loss)]
             let spacing = total / spans as f64;
+            let mut ahead = pixels.segments.iter().zip(&lengths).peekable();
+            let mut run = 0.0;
             let vertices = (0..count)
                 .map(|step| {
                     #[allow(clippy::cast_precision_loss)]
                     let distance = spacing * step as f64;
-                    let (at, direction) = point_and_direction(&pixels, distance);
+                    while let Some((_, &length)) =
+                        ahead.next_if(|&(_, &length)| distance > run + length || length <= 0.0)
+                    {
+                        run += length;
+                    }
+                    let (at, direction) = ahead.peek().map_or_else(
+                        || (last.end(), direction(last, 1.0)),
+                        |&(segment, &length)| {
+                            let t = arclen::parameter_at(segment, distance - run, length);
+                            (segment.eval(t), direction(segment, t))
+                        },
+                    );
                     let handle = direction * (spacing / 3.0);
                     EvaluatedVertex {
                         point: Point::new(at.x / scale.x, at.y / scale.y),
@@ -308,25 +325,6 @@ pub fn resample_path(path: &EvaluatedPath, size: CanvasSize, counts: &[usize]) -
         })
         .collect();
     EvaluatedPath { subpaths }
-}
-
-/// The point `distance` along `subpath` and the unit direction of travel there.
-fn point_and_direction(subpath: &trim::Subpath, distance: f64) -> (Point, Vec2) {
-    let mut run = 0.0;
-    for segment in &subpath.segments {
-        let length = arclen::length(segment);
-        if distance <= run + length && length > 0.0 {
-            let t = arclen::parameter_at(segment, distance - run, length);
-            return (segment.eval(t), direction(segment, t));
-        }
-        run += length;
-    }
-    subpath
-        .segments
-        .last()
-        .map_or((subpath.start, Vec2::ZERO), |segment| {
-            (segment.end(), direction(segment, 1.0))
-        })
 }
 
 fn direction(segment: &PathSeg, t: f64) -> Vec2 {
