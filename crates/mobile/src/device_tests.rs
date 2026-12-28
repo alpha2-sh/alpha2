@@ -697,10 +697,10 @@ fn the_surface_table_source_digests_hash_as_pinned() {
             Ok(_) => {}
             // 10-bit H.264 High 4:4:4 Predictive, which a device without its decoder refuses as
             // unsupported.
-            Err(error @ crate::Alpha2Error::Unsupported { .. })
-                if name == "digest-source-hdr-pq" =>
+            Err(crate::Alpha2Error::Unsupported { reason })
+                if name == "digest-source-hdr-pq" && reason.contains(NO_DECODER) =>
             {
-                eprintln!("{name}: refused: {error:?}");
+                eprintln!("{name}: {reason}");
             }
             Err(error) => failures.push(format!("{name}: {error:?}")),
         }
