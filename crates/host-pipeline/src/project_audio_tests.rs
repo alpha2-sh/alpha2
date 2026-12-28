@@ -838,3 +838,52 @@ fn a_fast_stretched_clip_fits_the_window_budget() {
         }
     }
 }
+
+#[test]
+fn six_fast_stretched_stereo_clips_fit_the_window_budget_from_their_middle() {
+    use alpha2_model::{ClipId, TimeMap, TrackId};
+    use alpha2_time::TimeRange;
+    let phone_preview_budget = 64 << 20;
+    let snapshot = audio_project_with(0.1, |project| {
+        let clip = &mut project.timeline.tracks[0].clips[0];
+        clip.timeline_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(5)).expect("range");
+        clip.source_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(5 * 16)).expect("range");
+        clip.time_map = TimeMap::Forward;
+        clip.audio.preserve_pitch = true;
+        let (source, track) = (
+            project.sources[0].clone(),
+            project.timeline.tracks[0].clone(),
+        );
+        for number in 1..6 {
+            let id = SourceId::new(format!("tone {number}")).expect("id");
+            let mut source = source.clone();
+            source.id = id.clone();
+            project.sources.push(source);
+            let mut track = track.clone();
+            track.id = TrackId::new(format!("track {number}")).expect("id");
+            track.clips[0].id = ClipId::new(format!("clip {number}")).expect("id");
+            track.clips[0].source_id = id;
+            project.timeline.tracks.push(track);
+        }
+    });
+    let stereo = alpha2_media::SpeakerLayout::default_for(2).expect("stereo");
+    let segment_border = 3 * 64 * 960;
+    let mut sink = CollectSink::default();
+    render_project_audio(
+        &snapshot,
+        &ProjectAudioRequest {
+            channels: 2,
+            start_sample: segment_border - 700,
+            total_frames: 48_000,
+            block_sizes: &[1_024],
+            taps: &[],
+        },
+        &mut humming(phone_preview_budget, stereo),
+        &mut sink,
+        &CancelToken::default(),
+    )
+    .expect("the windows fit");
+    assert!(sink.samples.iter().any(|sample| sample.abs() > 0.1));
+}

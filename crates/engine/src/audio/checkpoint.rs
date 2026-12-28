@@ -6,6 +6,7 @@ use alpha2_model::ClipId;
 use super::AudioRenderer;
 use super::chain::clip_processors;
 use super::edge::DelayedTap;
+use super::stretch_read::StretchSlots;
 
 pub(super) trait Stage {
     fn clear(&mut self);
@@ -67,6 +68,7 @@ pub struct AudioCheckpoint {
     sample: i64,
     clips: Vec<ClipState>,
     stages: Vec<StateBlob>,
+    stretches: StretchSlots,
 }
 
 impl std::fmt::Debug for AudioCheckpoint {
@@ -112,6 +114,7 @@ impl AudioRenderer {
             sample,
             clips,
             stages,
+            stretches: self.stretches.kept(),
         })
     }
 
@@ -134,6 +137,7 @@ impl AudioRenderer {
             && checkpoint.clips.iter().all(|clip| self.restore_clip(clip));
         if restored {
             self.next_sample = Some(checkpoint.sample);
+            self.stretches.put(checkpoint.stretches.clone());
         } else {
             self.reset();
         }

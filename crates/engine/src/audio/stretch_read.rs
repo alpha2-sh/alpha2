@@ -438,17 +438,15 @@ struct SourcePiece<'a> {
 /// What a stretched read of project samples takes.
 struct Window<'a> {
     grains: GrainMap<'a>,
-    /// The stretch's first output sample.
+    /// The stretch's output samples `[first, end)`.
     first: i64,
-    stretched_frames: usize,
-    /// Disjoint ranges of source samples `[from, to)`, in source order.
-    source: Vec<(i64, i64)>,
+    end: i64,
     clip_first: i64,
     resampling: Option<Resampling>,
 }
 
 fn window<'a>(
-    stretch: &Stretch,
+    hop: i64,
     clip: &ActiveAudioClip,
     run: Option<&CurveRun<'a>>,
     first_sample: i64,
@@ -456,7 +454,7 @@ fn window<'a>(
     rate: u32,
 ) -> Option<Window<'a>> {
     let read = read_of(clip);
-    let grains = GrainMap::new(clip, run, rate, stretch.hop(), read)?;
+    let grains = GrainMap::new(clip, run, rate, hop, read)?;
     let clip_first = first_sample.checked_sub(grains.origin)?;
     let clip_end = clip_first.checked_add(i64::try_from(count).ok()?)?;
     let resampling = match (read, &grains.along) {
@@ -481,58 +479,167 @@ fn window<'a>(
         Some(resampling) => resampling.stretched_span(clip_first, clip_end)?,
         None => (clip_first, clip_end),
     };
-    // The map is monotonic, so checking the outermost grains checks every one in between.
-    let (low, high) = stretch.grains(first, end);
-    let (first_grain, last_grain) = Stretch::chains(low, high);
-    grains.position(first_grain)?;
-    grains.position(last_grain)?;
-    let mut read: Vec<(i64, i64)> = Vec::new();
-    let join_gap = floored(JOIN_GAP_SECONDS * f64::from(rate))?;
-    stretch.reach_grains(
-        first,
-        end,
-        |grain| grains.position(grain).unwrap_or(0),
-        |from, to| match read.last_mut() {
-            Some(last) if from - last.1 < join_gap => last.1 = last.1.max(to),
-            _ => read.push((from, to)),
-        },
-    );
-    let mut source: Vec<(i64, i64)> = read
-        .into_iter()
-        .filter_map(|(from, to)| grains.source_window(from, to))
-        .collect();
-    if grains.reversed {
-        source.reverse();
-    }
     Some(Window {
         grains,
         first,
-        stretched_frames: usize::try_from(end.checked_sub(first)?).ok()?,
-        source,
+        end,
         clip_first,
         resampling,
     })
 }
 
+impl Window<'_> {
+    fn source(&self, reader: &StretchReader, grains: (i64, i64), rate: u32) -> Option<Ranges> {
+        let map = &self.grains;
+        // The map is monotonic, so checking the outermost grains checks every one in between.
+        map.position(grains.0)?;
+        map.position(grains.1)?;
+        let mut read = Ranges::new();
+        let join_gap = floored(JOIN_GAP_SECONDS * f64::from(rate))?;
+        reader.stretch().reach_grains(
+            grains,
+            |grain| map.position(grain).unwrap_or(0),
+            |from, to| match read.last_mut() {
+                Some(last) if from - last.1 < join_gap => last.1 = last.1.max(to),
+                _ => read.push((from, to)),
+            },
+        );
+        let mut source: Ranges = read
+            .into_iter()
+            .filter_map(|(from, to)| map.source_window(from, to))
+            .collect();
+        if map.reversed {
+            source.reverse();
+        }
+        Some(source)
+    }
+
+    fn render_source(&self, reader: &StretchReader, rate: u32) -> Option<Ranges> {
+        self.source(reader, reader.reads(self.first, self.end), rate)
+    }
+}
+
+type Ranges = Vec<(i64, i64)>;
+
+pub(super) struct StretchReaders {
+    unread: StretchReader,
+    pub(super) slots: StretchSlots,
+}
+
+pub(super) type StretchSlots = HashMap<(ClipId, usize), StretchSlot>;
+
+impl StretchReaders {
+    pub(super) fn new(sample_rate: u32, channels: usize) -> Self {
+        Self {
+            unread: StretchReader::new(sample_rate, channels),
+            slots: HashMap::new(),
+        }
+    }
+
+    pub(super) fn take(&mut self) -> StretchSlots {
+        std::mem::take(&mut self.slots)
+    }
+
+    pub(super) fn put(&mut self, slots: StretchSlots) {
+        self.slots = slots;
+    }
+
+    pub(super) fn kept(&self) -> StretchSlots {
+        self.slots.clone()
+    }
+
+    pub(super) fn drop_unused(&mut self, block: u64) {
+        self.slots.retain(|_, slot| slot.used_in == block);
+    }
+
+    pub(super) const fn unread(&self) -> Searched<'_> {
+        Searched {
+            unread: &self.unread,
+            slots: None,
+        }
+    }
+
+    pub(super) const fn searched(&self) -> Searched<'_> {
+        Searched {
+            unread: &self.unread,
+            slots: Some(&self.slots),
+        }
+    }
+
+    fn reader_for(&mut self, clip: &ActiveAudioClip, run: usize, block: u64) -> &mut StretchReader {
+        let slot = self
+            .slots
+            .entry((clip.clip_id.clone(), run))
+            .or_insert_with(|| StretchSlot::new(clip, &self.unread));
+        if !slot.is_of(clip) {
+            *slot = StretchSlot::new(clip, &self.unread);
+        }
+        slot.used_in = block;
+        &mut slot.reader
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Searched<'a> {
+    unread: &'a StretchReader,
+    slots: Option<&'a StretchSlots>,
+}
+
+impl<'a> Searched<'a> {
+    fn reader(self, clip: &ActiveAudioClip, run: usize) -> &'a StretchReader {
+        self.slots
+            .and_then(|slots| slots.get(&(clip.clip_id.clone(), run)))
+            .filter(|slot| slot.is_of(clip))
+            .map_or(self.unread, |slot| &slot.reader)
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Part {
+    Render,
+    NextSearch,
+}
+
 /// Calls `request` with each range of source samples `[from, to)` that
 /// [`AudioRenderer::read_stretched`] asks for.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a read is a clip, a span of it, how far it is searched and the part to supply"
+)]
 pub(super) fn stretched_requests(
-    stretch: &Stretch,
+    searched: Searched<'_>,
+    part: Part,
     clip: &ActiveAudioClip,
     run: Option<&CurveRun<'_>>,
     first_sample: i64,
     count: usize,
     rate: u32,
     mut request: impl FnMut(i64, i64),
-) {
-    if let Some(window) = window(stretch, clip, run, first_sample, count, rate) {
-        for (from, to) in window.source {
-            request(from, to);
-        }
+) -> bool {
+    let reader = searched.reader(clip, run_number(run));
+    let Some(window) = window(reader.stretch().hop(), clip, run, first_sample, count, rate) else {
+        return false;
+    };
+    let segment = (part == Part::NextSearch)
+        .then(|| reader.segment_to_search(window.first, window.end))
+        .flatten();
+    let source = match segment {
+        Some(segment) => window.source(reader, Stretch::chain(segment), rate),
+        None => window.render_source(reader, rate),
+    };
+    let to_search = segment.is_some() && source.is_some();
+    for (from, to) in source.unwrap_or_default() {
+        request(from, to);
     }
+    to_search
+}
+
+fn run_number(run: Option<&CurveRun<'_>>) -> usize {
+    run.map_or(0, |run| run.number)
 }
 
 /// A clip's reader and the clip state it was made for, since its offsets are only valid for that.
+#[derive(Clone)]
 pub(super) struct StretchSlot {
     source: SourceId,
     stream: Option<u32>,
@@ -542,43 +649,33 @@ pub(super) struct StretchSlot {
     time_map: TimeMap,
     read: AudioRead,
     reader: StretchReader,
-    pub(super) used_in: u64,
+    used_in: u64,
 }
 
-/// The reader of `clip`, recreated if missing or if the clip changed, marked used in `block`.
-fn reader_for<'a>(
-    slots: &'a mut HashMap<(ClipId, usize), StretchSlot>,
-    clip: &ActiveAudioClip,
-    run: usize,
-    (rate, channels): (u32, usize),
-    block: u64,
-) -> &'a mut StretchReader {
-    let fresh = || StretchSlot {
-        source: clip.source_id.clone(),
-        stream: clip.audio.stream,
-        channel_map: clip.audio.channel_map.clone(),
-        timeline_range: clip.timeline_range,
-        source_range: clip.source_range,
-        time_map: clip.time_map.clone(),
-        read: read_of(clip),
-        reader: StretchReader::new(rate, channels),
-        used_in: block,
-    };
-    let slot = slots
-        .entry((clip.clip_id.clone(), run))
-        .or_insert_with(fresh);
-    if slot.source != *clip.source_id
-        || slot.stream != clip.audio.stream
-        || slot.channel_map != clip.audio.channel_map
-        || slot.timeline_range != clip.timeline_range
-        || slot.source_range != clip.source_range
-        || slot.time_map != *clip.time_map
-        || slot.read != read_of(clip)
-    {
-        *slot = fresh();
+impl StretchSlot {
+    fn new(clip: &ActiveAudioClip, unread: &StretchReader) -> Self {
+        Self {
+            source: clip.source_id.clone(),
+            stream: clip.audio.stream,
+            channel_map: clip.audio.channel_map.clone(),
+            timeline_range: clip.timeline_range,
+            source_range: clip.source_range,
+            time_map: clip.time_map.clone(),
+            read: read_of(clip),
+            reader: unread.clone(),
+            used_in: 0,
+        }
     }
-    slot.used_in = block;
-    &mut slot.reader
+
+    fn is_of(&self, clip: &ActiveAudioClip) -> bool {
+        self.source == *clip.source_id
+            && self.stream == clip.audio.stream
+            && self.channel_map == clip.audio.channel_map
+            && self.timeline_range == clip.timeline_range
+            && self.source_range == clip.source_range
+            && self.time_map == *clip.time_map
+            && self.read == read_of(clip)
+    }
 }
 
 impl AudioRenderer {
@@ -599,31 +696,23 @@ impl AudioRenderer {
         fill: Fill,
     ) -> bool {
         let rate = self.sample_rate;
-        let Some(window) = window(&self.stretch, clip, run, first_sample, count, rate) else {
+        let reader = self.stretches.searched().reader(clip, run_number(run));
+        let hop = reader.stretch().hop();
+        let Some((window, source)) =
+            window(hop, clip, run, first_sample, count, rate).and_then(|window| {
+                let source = window.render_source(reader, rate)?;
+                Some((window, source))
+            })
+        else {
             return false;
         };
         // Wholly outside the source range: `clip_a` already holds silence.
-        if window.source.is_empty() {
+        if source.is_empty() {
             return true;
         }
-        let mut pieces = Vec::with_capacity(window.source.len());
-        for &(from, to) in &window.source {
-            let frames = usize::try_from(to - from).unwrap_or(0);
-            let Some(span) = provider.block(clip.source_id, clip.audio.stream, from, frames) else {
-                return false;
-            };
-            if !span.covers(from, to) || span.block.sample_rate != rate {
-                return false;
-            }
-            let Some(downmix) = self.downmix_or_record_misfit(clip, span.block) else {
-                return false;
-            };
-            pieces.push(SourcePiece {
-                requested_end: to,
-                block: span.block,
-                downmix,
-            });
-        }
+        let Some(pieces) = self.pieces(clip, &source, provider) else {
+            return false;
+        };
         if fill == Fill::Presence {
             return true;
         }
@@ -634,15 +723,14 @@ impl AudioRenderer {
 
         let grains = &window.grains;
         let channels = self.layout.channels();
-        let reader = reader_for(
-            &mut self.stretch_slots,
-            clip,
-            run.map_or(0, |run| run.number),
-            (rate, channels),
-            self.blocks_mixed,
-        );
+        let reader = self
+            .stretches
+            .reader_for(clip, run_number(run), self.blocks_mixed);
         let mut stretched = match window.resampling {
-            Some(_) => vec![vec![0.0; window.stretched_frames]; channels],
+            Some(_) => {
+                let frames = usize::try_from(window.end - window.first).unwrap_or(0);
+                vec![vec![0.0; frames]; channels]
+            }
             None => Vec::new(),
         };
         let mut outputs: Vec<&mut [f32]> = if window.resampling.is_some() {
@@ -681,5 +769,66 @@ impl AudioRenderer {
             &mut self.weights,
         );
         true
+    }
+
+    pub(super) fn search_stretched(
+        &mut self,
+        clip: &ActiveAudioClip,
+        run: Option<&CurveRun<'_>>,
+        first_sample: i64,
+        count: usize,
+        provider: &dyn AudioBlockProvider,
+    ) -> bool {
+        let rate = self.sample_rate;
+        let reader = self.stretches.searched().reader(clip, run_number(run));
+        let hop = reader.stretch().hop();
+        let Some(window) = window(hop, clip, run, first_sample, count, rate) else {
+            return false;
+        };
+        let Some(segment) = reader.segment_to_search(window.first, window.end) else {
+            return true;
+        };
+        let Some(pieces) = window
+            .source(reader, Stretch::chain(segment), rate)
+            .and_then(|source| self.pieces(clip, &source, provider))
+        else {
+            return false;
+        };
+        let grains = &window.grains;
+        let channels = self.layout.channels();
+        let mut plane = Vec::new();
+        self.stretches
+            .reader_for(clip, run_number(run), self.blocks_mixed)
+            .search_segment(
+                segment,
+                |grain| grains.position(grain).unwrap_or(0),
+                |signal, from, out| {
+                    grains.fold_for_search(signal, from, channels, &pieces, &mut plane, out);
+                },
+            );
+        true
+    }
+
+    fn pieces<'p>(
+        &mut self,
+        clip: &ActiveAudioClip,
+        source: &[(i64, i64)],
+        provider: &'p dyn AudioBlockProvider,
+    ) -> Option<Vec<SourcePiece<'p>>> {
+        source
+            .iter()
+            .map(|&(from, to)| {
+                let frames = usize::try_from(to - from).unwrap_or(0);
+                let span = provider.block(clip.source_id, clip.audio.stream, from, frames)?;
+                if !span.covers(from, to) || span.block.sample_rate != self.sample_rate {
+                    return None;
+                }
+                Some(SourcePiece {
+                    requested_end: to,
+                    block: span.block,
+                    downmix: self.downmix_or_record_misfit(clip, span.block)?,
+                })
+            })
+            .collect()
     }
 }

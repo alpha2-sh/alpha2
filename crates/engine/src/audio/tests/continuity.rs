@@ -472,7 +472,7 @@ fn settle_on_exact_windows(
     sources: &[(&str, Vec<f32>)],
     target: i64,
 ) -> usize {
-    let mut settling = renderer.begin_settling(target).expect("begins");
+    let mut settling = renderer.begin_settling(snapshot, target).expect("begins");
     assert_eq!(settling.target(), target);
     let mut widest = 0;
     while !settling.is_done() {
@@ -556,10 +556,10 @@ fn a_graph_without_history_or_lookahead_is_settled_at_once() {
     let seconds = MediaTime::from_seconds(1).ticks();
     let snapshot = rate_project(RATE, vec![audio_clip("c1", "tone", 0, seconds)]);
     let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
-    let settling = renderer.begin_settling(4_096).expect("begins");
+    let settling = renderer.begin_settling(&snapshot, 4_096).expect("begins");
     assert!(settling.is_done());
     assert_eq!(renderer.continues_at(4_096), Some(0));
-    assert!(renderer.begin_settling(-1).is_err());
+    assert!(renderer.begin_settling(&snapshot, -1).is_err());
 }
 
 #[test]
@@ -569,7 +569,7 @@ fn a_replay_left_unfinished_settles_again_in_the_next_render() {
     let snapshot = settling_project();
     let target = 12 * i64::from(RATE_LOW);
     let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
-    let mut settling = renderer.begin_settling(target).expect("begins");
+    let mut settling = renderer.begin_settling(&snapshot, target).expect("begins");
     for _ in 0..20 {
         renderer
             .step_settling(&snapshot, &mut settling, &whole, TransportState::Playing)
@@ -594,7 +594,7 @@ fn a_replay_goes_on_with_the_faders_of_a_followed_project() {
     let quieter = edited(|project| project.audio.gain = 0.25.into());
     let target = 6 * i64::from(RATE_LOW);
     let mut followed = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
-    let mut settling = followed.begin_settling(target).expect("begins");
+    let mut settling = followed.begin_settling(&snapshot, target).expect("begins");
     assert!(followed.follow(&quieter));
     while !settling.is_done() {
         followed

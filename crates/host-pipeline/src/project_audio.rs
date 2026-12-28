@@ -100,7 +100,7 @@ pub struct SettledAudio {
 }
 
 /// Resets `renderer` and replays the settling history before project sample `at` block by block,
-/// so the sources never hold more than one block of it. A render at `at` then continues with the
+/// so the sources never hold more than one step of it. A render at `at` then continues with the
 /// samples it would mix after a replay of its own. `step` runs before every block.
 ///
 /// # Errors
@@ -116,7 +116,7 @@ pub fn settle_project_audio<E: From<ProjectAudioError>>(
 ) -> Result<SettledAudio, E> {
     let mut settled = SettledAudio::default();
     let mut settling = renderer
-        .begin_settling(at)
+        .begin_settling(snapshot, at)
         .map_err(ProjectAudioError::Engine)?;
     while !settling.is_done() {
         step()?;

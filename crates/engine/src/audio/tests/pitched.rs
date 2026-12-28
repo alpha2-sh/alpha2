@@ -440,7 +440,7 @@ fn a_pitched_clip_counts_one_effect() {
             .render(&snapshot, 0, 512, &plane, TransportState::Playing)
             .expect("render");
         assert_eq!(
-            renderer.stretch_slots.len(),
+            renderer.stretches.slots.len(),
             load.effects,
             "{case}: the renderer holds what the budget counts"
         );
