@@ -12,7 +12,7 @@ mod files;
 pub mod media;
 pub mod plugins;
 
-pub use files::{ScratchDir, corpus, scratch_dir, tests_dir};
+pub use files::{FailsOnce, ScratchDir, corpus, scratch_dir, tests_dir};
 
 use std::collections::BTreeSet;
 use std::io::Write;

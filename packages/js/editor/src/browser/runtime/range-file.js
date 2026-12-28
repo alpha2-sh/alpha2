@@ -1,6 +1,7 @@
 import { CustomSource, BlobSource } from "mediabunny";
 
 import { raceAbort } from "alpha2/abort";
+import { markReadFailure } from "./read-failure.js";
 
 import { EditorError } from "../../core/document.js";
 
@@ -438,14 +439,11 @@ export class RangeFile {
     const from = Math.max(0, Math.min(start, this.size));
     const to = Math.max(from, Math.min(end, this.size));
     if (from === to) return new Uint8Array(0);
-    if (to - from <= MAX_CACHED_READ_BYTES)
-      return readBlocks(
-        this,
-        this.offset + from,
-        this.offset + to,
-        this.#signal,
-      );
-    return this.#readThrough(from, to);
+    return markReadFailure(
+      to - from <= MAX_CACHED_READ_BYTES
+        ? readBlocks(this, this.offset + from, this.offset + to, this.#signal)
+        : this.#readThrough(from, to),
+    );
   }
 
   async #readThrough(from, to) {
@@ -485,7 +483,7 @@ export class RangeFile {
       read: (start, end) =>
         start === end
           ? Promise.resolve(new Uint8Array(0))
-          : this.#readThrough(start, end),
+          : markReadFailure(this.#readThrough(start, end)),
     };
   }
 

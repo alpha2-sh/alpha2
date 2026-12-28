@@ -539,3 +539,34 @@ fn a_packet_read_slower_than_the_work_limit_still_gives_its_frame() {
         next.err()
     );
 }
+
+/// `FFmpeg` hands a failed read of a local file over as the end of the file, or as damage.
+#[test]
+fn a_failed_read_of_a_local_file_is_an_error_of_its_facts() {
+    let directory = alpha2_test_support::scratch_dir("failed-read");
+    for name in ["h264-bt709-copy.ts", "audio-mpegts.ts"] {
+        let path = directory.join(name);
+        let part = std::fs::read(corpus(name)).expect("a corpus file");
+        std::fs::write(&path, part.repeat((3 << 20) / part.len())).expect("write");
+        let source = alpha2_host_media::remote::SourceLocation::from(path.as_path());
+        let length = source.byte_length().expect("length");
+        let cancel = CancelToken::default();
+        let right = file_facts(source.clone(), false, &cancel).expect("facts");
+        let mut failures = 0;
+        for failing in 0..24 {
+            let input = crate::decode::open_input(&source).expect("open");
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            input.interrupt_when(move || {
+                asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == failing
+            });
+            match crate::facts::input_facts(input, &source, false, length, &cancel) {
+                Ok(facts) => assert_eq!(facts, right, "{name}: read {failing}"),
+                Err(error) => {
+                    assert!(matches!(error, DecodeError::Adapter(_)), "{name}: {error}");
+                    failures += 1;
+                }
+            }
+        }
+        assert!(failures > 4, "{name}: {failures} failures");
+    }
+}

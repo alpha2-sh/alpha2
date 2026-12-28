@@ -138,6 +138,63 @@ test(
   },
 );
 
+function remoteFileFailingOnce(t, blob) {
+  let failed = false;
+  t.mock.method(globalThis, "fetch", async (_url, { headers }) => {
+    const [first, last] = headers.range.match(/\d+/g).map(Number);
+    if (!failed && last === blob.size - 1) {
+      failed = true;
+      throw new TypeError("Failed to fetch");
+    }
+    return new Response(blob.slice(first, last + 1), {
+      status: 206,
+      headers: { "content-range": `bytes ${first}-${last}/${blob.size}` },
+    });
+  });
+  return new RangeFile({
+    url: "https://media.test/failing.mp3",
+    name: blob.name,
+    size: blob.size,
+  });
+}
+
+function localFileFailingOnce(blob) {
+  let failed = false;
+  return new (class extends File {
+    slice(first, last = this.size) {
+      const part = super.slice(first, last);
+      if (failed || last !== this.size || this.size - first > 1024) return part;
+      failed = true;
+      return Object.assign(part, {
+        arrayBuffer: () =>
+          Promise.reject(
+            new DOMException("The file changed", "NotReadableError"),
+          ),
+      });
+    }
+  })([blob], blob.name);
+}
+
+test(
+  "a failed read of a file's end is an error, and the next probe measures it",
+  { skip },
+  async (t) => {
+    const bytes = readFileSync(corpusPath("audio-mp3-mpeg2-id3v1.mp3"));
+    const mp3 = new File(Array(600).fill(bytes), "sound.mp3");
+    const measured = async (file) =>
+      (await probeEvidence(file, { engine })).duration_ticks;
+    const whole = await measured(mp3);
+    assert.ok(whole > 0);
+    for (const file of [
+      localFileFailingOnce(mp3),
+      remoteFileFailingOnce(t, mp3),
+    ]) {
+      await assert.rejects(measured(file), /The file changed|Failed to fetch/);
+      assert.equal(await measured(file), whole);
+    }
+  },
+);
+
 test(
   "a fingerprint records the sound an import decoded",
   { skip },

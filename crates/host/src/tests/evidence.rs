@@ -182,3 +182,87 @@ fn the_least_recently_used_entry_goes_first() {
     read_at(&store, &second, settled(), false, &reads);
     assert_eq!(reads.counts(), (4, 0));
 }
+
+struct RefusesOnce {
+    bytes: Vec<u8>,
+    at: u64,
+    refused: std::sync::atomic::AtomicBool,
+}
+
+impl alpha2_host_media::remote::RangeTransport for RefusesOnce {
+    fn get(
+        &self,
+        request: &alpha2_host_media::remote::RangeRequest,
+    ) -> Result<alpha2_host_media::remote::RangeResponse, alpha2_host_media::remote::TransportFailure>
+    {
+        use alpha2_host_media::remote::{RangeResponse, ResponseHeaders};
+        let total = self.bytes.len() as u64;
+        let last = request.last.min(total - 1);
+        let refuse = (request.first..=last).contains(&self.at)
+            && !self
+                .refused
+                .swap(true, std::sync::atomic::Ordering::Relaxed);
+        let range = usize::try_from(request.first).expect("offset")
+            ..=usize::try_from(last).expect("offset");
+        Ok(RangeResponse {
+            status: if refuse { 403 } else { 206 },
+            headers: ResponseHeaders {
+                content_range: Some(format!("bytes {}-{last}/{total}", request.first)),
+                etag: Some("\"v1\"".into()),
+                ..ResponseHeaders::default()
+            },
+            body: Box::new(std::io::Cursor::new(self.bytes[range].to_vec())),
+        })
+    }
+}
+
+#[test]
+fn a_read_that_fails_once_gives_an_error_and_then_the_whole_file() {
+    use alpha2_host_media::remote::{DEFAULT_CACHE_BYTES, RangeTransport, RemoteSession};
+    let directory = scratch_directory("evidence-read-error");
+    for name in [
+        "h264-bt709-copy.ts",
+        "audio-adts.aac",
+        "audio-mp3-mpeg2-id3v1.mp3",
+    ] {
+        let part = std::fs::read(corpus(name)).expect("a corpus file");
+        let bytes = part.repeat((3 << 20) / part.len());
+        let path = directory.join(name);
+        std::fs::write(&path, &bytes).expect("write");
+        let right = facts_of(&path);
+        assert!(right.end.is_some(), "{name}");
+        let store = EvidenceStore::new(8);
+        let transport = Arc::new(RefusesOnce {
+            at: bytes.len() as u64 - 1,
+            bytes,
+            refused: std::sync::atomic::AtomicBool::new(false),
+        });
+        let request = || {
+            let session = RemoteSession::new(
+                Arc::clone(&transport) as Arc<dyn RangeTransport>,
+                CancelToken::default(),
+                DEFAULT_CACHE_BYTES,
+            );
+            let object = session.open("https://media.example/take").expect("opens");
+            let mut read = store.read(&path, false, settled()).expect("read");
+            let facts = read.facts(|| {
+                let source = alpha2_host_media::remote::SourceLocation::Remote(object);
+                alpha2_native::file_facts(source, false, &CancelToken::default())
+            });
+            read.keep();
+            facts
+        };
+        let refused = request();
+        assert!(
+            matches!(refused, Err(alpha2_media::DecodeError::Source(_))),
+            "{name}: {refused:?}"
+        );
+        assert_eq!(*request().expect("facts"), right, "{name}");
+        let mut kept = store.read(&path, false, settled()).expect("read");
+        assert_eq!(
+            *kept.facts(|| Err("measured again")).expect("kept"),
+            right,
+            "{name}"
+        );
+    }
+}
