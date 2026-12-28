@@ -19,7 +19,7 @@ A project document names no file and no URL: sources are IDs, and request maps (
 - Every path in a request is opened on the host file system with the host process's rights: `assets`, `proxies`, `frames`, `resources`, `effectAssets`, `fonts`, `output`, `outputs`, each stem's and still's `output`, and `renderCache.directory`.
 - None of these fields has a root directory or allow-list. The only path-confined fields are `plugin.manifest` (`--plugin-root`, default `none`) and `plugin.supplied` (`--plugin-resource-root`, default `none`).
 - Values in `assets` or `resources` starting with `https://` are treated as remote URLs; `http://` is refused there, and every other path field refuses URLs.
-- A request can read any file the host can read by naming it as media (rendered output and `conform` reports expose existence, size, modification time, stream facts, and SHA-256 when recorded in the project) and can replace any writable regular file when `overwrite` is set.
+- A request can read any file the host can read by naming it as media (rendered output and `conform` reports expose existence, size, modification time, stream facts, and SHA-256 when recorded in the project) and can replace any writable regular file when `overwrite` is set. A recorded SHA-256 guards against mix-ups, not against a file made to pass for another: a host does not hash a file again whose identity, length and times are unchanged.
 - Compose specs and template data choose media and caption paths, and clients forward compiled `assets` to the host as-is. Services accepting untrusted paths, specs, or template data must validate every path before sending requests (as [the MCP server](#the-mcp-server) does).
 - Outputs are written beside their target path and moved into place when complete. Existing files are replaced only with `overwrite` and only if they are regular files; an output matching any request input is refused.
 
@@ -90,7 +90,7 @@ Runtime effects are WGSL shaders executed on the GPU. The engine validates defin
 
 ### Shared host processes
 
-`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 100,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, document parser, or native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
+`alpha2-host` runs one request at a time by default (`--max-running 1`) and serves up to 100,000 requests (`--max-requests`) before draining. Requests served by the same host share its process: memory, GPU device and driver, disk caches, what it measured of local files ([`conform`](host-protocol.md#conform)), and (under `--plugin-isolation in-process`) loaded native plugin libraries. A fault triggered by one request in a decoder, driver, document parser, or native plugin can reach data from subsequent requests (or concurrent requests when `--max-running > 1`).
 
 - Route requests from mutually untrusted tenants to separate host processes (one host per tenant).
 - Route untrusted external input to a disposable process: `alpha2-host serve --max-running 1 --max-requests 1`. For PDF pages and FFmpeg decoders, process disposal is the only containment boundary.
@@ -170,9 +170,9 @@ Error messages, `failure.diagnostics`, response `details`, `capabilities` (GPU a
 - The browser package fetches nothing on its own. It instantiates wasm from page-supplied URLs; only plugin files are checked against pinned hashes (`loadPlugin`), with `loadPlugin`'s `fetch` option controlling retrieval.
 - SVG, Lottie, and image sequence sources reference external files by locator, resolved by the page's `ResourceReader`. A reader that fetches arbitrary URLs exposes any URL the page can reach.
 - A trap or stack overflow in an extension provider restarts its wasm module and invalidates previously opened sources from it. Run provider calls in a worker with a deadline (as the editor's import does).
-- wasm plugin memory is capped (`memoryBytes`, 1 GiB default), but the loader sets no call deadline; run extractions in a terminable worker.
+- wasm plugin memory is capped (`memoryBytes`, 1 GiB default; a trap after a refused growth is `PLUGIN_LIMIT`), but the loader sets no call deadline; run extractions in a terminable worker.
 - Runtime effects compile and run on the user's GPU through browser and engine checks.
-- `@alpha2-sh/editor` stores proxies in the origin's private file system (`alpha2-proxies`), keyed by the original's SHA-256 and shared across all projects and users on that origin. Multi-account apps on one origin should clear them on sign-out (`removeKeptProxies` from `@alpha2-sh/editor/browser` or the bridge's `removeProxies`). Export files in origin private storage are deleted by `release()`.
+- `@alpha2-sh/editor` stores proxies in the origin's private file system (`alpha2-proxies`), keyed by the original's SHA-256 and shared across all projects and users on that origin. Multi-account apps on one origin should clear them on sign-out (`removeKeptProxies` from `@alpha2-sh/editor/browser` or the bridge's `removeProxies`) and check the `inUse` list of the answer: another open page or a running export keeps its proxies until they are removed again. Export files in origin private storage are deleted by `release()`.
 
 ## Mobile apps
 

@@ -718,15 +718,23 @@ fn lossy_webp_with_alpha_keeps_alpha_in_every_column() {
         "webp-lossy-alpha-37x20.webp",
     ] {
         let (frame, _) = first_software_frame(name);
-        assert_eq!(frame.pixel_format, PixelFormat::Rgba8, "{name}");
-        let plane = &frame.planes[0];
-        let (w, h) = (plane.width as usize, plane.height as usize);
-        assert_eq!(plane.bytes.len(), 4 * w * h, "{name}");
-        for y in 0..h {
-            for x in 0..w {
-                let alpha = plane.bytes[y * plane.stride as usize + 4 * x + 3];
-                assert_eq!(alpha, 200, "{name} at ({x}, {y})");
-            }
+        assert_eq!(
+            frame.pixel_format,
+            PixelFormat::Yuv(YuvFormat::I420.with_alpha()),
+            "{name}"
+        );
+        let (picture, alpha) = (&frame.planes[0], &frame.planes[3]);
+        assert_eq!(
+            (alpha.width, alpha.height),
+            (picture.width, picture.height),
+            "{name}"
+        );
+        for (y, row) in alpha.bytes.chunks(alpha.stride as usize).enumerate() {
+            let visible = &row[..alpha.width as usize];
+            assert!(
+                visible.iter().all(|alpha| *alpha == 200),
+                "{name} row {y}: {visible:?}"
+            );
         }
     }
 }

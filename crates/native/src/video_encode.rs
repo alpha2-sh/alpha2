@@ -303,10 +303,13 @@ impl NativeVideoEncodeSink {
                         .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
                     let bytes = u64::try_from(packet.size).unwrap_or(0);
                     timed(&mut self.stages.video_mux_write, || {
-                        output.interleaved_write_frame(&mut packet)
-                    })
-                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-                    self.partial.wrote(bytes)?;
+                        output
+                            .interleaved_write_frame(&mut packet)
+                            .map_err(|error| {
+                                encode_adapter_error_at("packet write failed", error)
+                            })?;
+                        self.partial.wrote(bytes)
+                    })?;
                 }
                 Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError))
                     if flush.is_none() =>
@@ -498,20 +501,7 @@ impl NativeVideoEncodeSink {
         })
         .map_err(encode_adapter_error)?;
         self.drain_packets(Some(cancel))?;
-        crate::encode::beat_encode_call();
-        self.output
-            .as_mut()
-            .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?
-            .write_trailer()
-            .map_err(encode_adapter_error)?;
-        // A write error reported only at close fails the export here, before the rename.
-        if let Some(output) = self.output.take() {
-            crate::encode::beat_encode_call();
-            output
-                .close()
-                .map_err(|error| encode_adapter_error_at("closing the output", error))?;
-        }
-        Ok(())
+        crate::partial::close_muxer(&mut self.output, &mut self.partial, cancel)
     }
 }
 

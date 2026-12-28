@@ -180,6 +180,9 @@ pub enum DecodeFailure {
     /// A hardware session could not decode a picture. Hardware decoders report damage this way,
     /// never as corrupt input.
     HardwarePicture,
+    /// A software decoder failed with an error that some decoders answer both to a damaged picture
+    /// and to another failure.
+    MaybeDamaged,
     /// Anything else: resource, configuration or internal errors.
     Other,
 }
@@ -256,7 +259,8 @@ impl Recovery {
 
     /// Whether a failed decode call counts as damaged input, which [`Self::corrupt`] then records,
     /// rather than a fatal error. Hardware sessions' picture failures count only under
-    /// [`DecodePolicy::Tolerant`]; Strict fails them so a host can retry in software.
+    /// [`DecodePolicy::Tolerant`]; Strict fails them so a host can retry in software. An error that
+    /// may not mean damage counts only under Tolerant too, so Strict keeps the decoder's message.
     #[must_use]
     pub fn counts_as_damage(&self, failure: DecodeFailure) -> bool {
         match failure {
@@ -264,6 +268,7 @@ impl Recovery {
             DecodeFailure::HardwarePicture => {
                 self.hardware && self.policy == DecodePolicy::Tolerant
             }
+            DecodeFailure::MaybeDamaged => !self.hardware && self.policy == DecodePolicy::Tolerant,
             DecodeFailure::Other => false,
         }
     }
@@ -551,15 +556,63 @@ impl Drop for DecodeProgressWatch {
     }
 }
 
-/// Time since a decoder operation started or last stepped forward, and loop steps since it started
-/// or last produced a frame, checked against [`DECODE_WORK_LIMIT`] and a bound of 65,536 steps.
-pub struct WorkBudget {
+/// Why a [`WorkBudget`] stops an operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BudgetSpent {
+    /// The operation was cancelled.
+    Cancelled,
+    /// The time or step limit passed without a frame.
+    Exhausted,
+}
+
+impl From<BudgetSpent> for DecodeError {
+    fn from(spent: BudgetSpent) -> Self {
+        match spent {
+            BudgetSpent::Cancelled => Self::Cancelled,
+            BudgetSpent::Exhausted => Self::Adapter("decode progress budget exceeded".into()),
+        }
+    }
+}
+
+const TURN_LIMIT: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy)]
+struct Turn {
     /// On the awake clock, so system sleep does not count.
-    started: alpha2_os::AwakeInstant,
-    input_wait_at_start: Duration,
-    /// Where [`VIRTUAL_CLOCK`] stood at `started`, when it is set.
+    at: alpha2_os::AwakeInstant,
+    input_wait: Duration,
     #[cfg(any(test, feature = "test-hooks"))]
-    started_virtual: Option<Duration>,
+    at_virtual: Option<Duration>,
+}
+
+impl Turn {
+    fn now() -> Self {
+        Self {
+            at: alpha2_os::AwakeInstant::now(),
+            input_wait: input_wait(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            at_virtual: VIRTUAL_CLOCK.with(std::cell::Cell::get),
+        }
+    }
+
+    fn since(self, earlier: Self) -> Duration {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let (Some(now), Some(earlier)) = (self.at_virtual, earlier.at_virtual) {
+            return now.saturating_sub(earlier);
+        }
+        self.at
+            .duration_since(earlier.at)
+            .saturating_sub(self.input_wait.saturating_sub(earlier.input_wait))
+    }
+}
+
+/// Time a decoder operation has spent since it started or last stepped forward, and loop steps
+/// since it started or last produced a frame, checked against [`DECODE_WORK_LIMIT`] and a bound of
+/// 65,536 steps. One step counts for at most 1 s, so a process the system froze inside one goes on
+/// decoding.
+pub struct WorkBudget {
+    last: Turn,
+    spent: Duration,
     steps: usize,
 }
 impl Default for WorkBudget {
@@ -573,35 +626,24 @@ impl WorkBudget {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            started: alpha2_os::AwakeInstant::now(),
-            input_wait_at_start: input_wait(),
-            #[cfg(any(test, feature = "test-hooks"))]
-            started_virtual: VIRTUAL_CLOCK.with(std::cell::Cell::get),
+            last: Turn::now(),
+            spent: Duration::ZERO,
             steps: 0,
         }
     }
 
-    fn elapsed(&self) -> Duration {
-        #[cfg(any(test, feature = "test-hooks"))]
-        if let (Some(now), Some(started)) = (
-            VIRTUAL_CLOCK.with(std::cell::Cell::get),
-            self.started_virtual,
-        ) {
-            return now.saturating_sub(started);
-        }
-        self.started
-            .elapsed()
-            .saturating_sub(input_wait().saturating_sub(self.input_wait_at_start))
-    }
     /// One loop step of the operation.
     ///
     /// # Errors
     /// Cancellation, or the operation's time or step limit is spent.
-    pub fn step(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
+    pub fn step(&mut self, cancel: &CancelToken) -> Result<(), BudgetSpent> {
         if cancel.is_cancelled() {
-            return Err(DecodeError::Cancelled);
+            return Err(BudgetSpent::Cancelled);
         }
         self.steps += 1;
+        let now = Turn::now();
+        self.spent += now.since(self.last).min(TURN_LIMIT);
+        self.last = now;
         #[cfg(any(test, feature = "test-hooks"))]
         let (limit, steps) = (
             WORK_LIMIT.with(std::cell::Cell::get),
@@ -609,32 +651,22 @@ impl WorkBudget {
         );
         #[cfg(not(any(test, feature = "test-hooks")))]
         let (limit, steps) = (DECODE_WORK_LIMIT, DECODE_WORK_STEPS);
-        if self.steps > steps || self.elapsed() > limit {
-            return Err(DecodeError::Adapter(
-                "decode progress budget exceeded".into(),
-            ));
+        if self.steps > steps || self.spent > limit {
+            return Err(BudgetSpent::Exhausted);
         }
         Ok(())
     }
+
     /// The operation read a packet of its stream or the decoder accepted one: the time limit starts
     /// again from now. The step count does not, so a stream that never gives a frame still ends.
     pub fn advanced(&mut self) {
-        self.started = alpha2_os::AwakeInstant::now();
-        self.input_wait_at_start = input_wait();
-        #[cfg(any(test, feature = "test-hooks"))]
-        {
-            self.started_virtual = VIRTUAL_CLOCK.with(std::cell::Cell::get);
-        }
+        self.last = Turn::now();
+        self.spent = Duration::ZERO;
     }
 
     /// The operation produced a frame: its limits start again from now.
     pub fn progressed(&mut self) {
-        self.started = alpha2_os::AwakeInstant::now();
-        self.input_wait_at_start = input_wait();
-        #[cfg(any(test, feature = "test-hooks"))]
-        {
-            self.started_virtual = VIRTUAL_CLOCK.with(std::cell::Cell::get);
-        }
+        self.advanced();
         self.steps = 0;
         report_decode_progress();
     }
@@ -804,14 +836,21 @@ mod tests {
         assert!(budget.step(&cancel).is_err());
         // The production limit, whatever `ALPHA2_TEST_DECODE_WORK_LIMIT_MS` gives this run.
         WORK_LIMIT.with(|limit| limit.set(DECODE_WORK_LIMIT));
+        VIRTUAL_CLOCK.with(|clock| clock.set(Some(Duration::ZERO)));
         let mut budget = WorkBudget::new();
-        budget.started = budget
-            .started
-            .checked_sub(Duration::from_secs(11))
-            .expect("the clock reaches back 11 s");
-        assert!(budget.step(&cancel).is_err());
+        let mut turn = |seconds: u64| {
+            VIRTUAL_CLOCK.with(|clock| {
+                clock.set(clock.get().map(|now| now + Duration::from_secs(seconds)));
+            });
+            budget.step(&cancel)
+        };
+        for seconds in [1, 11, 60, 1, 1, 1, 1, 1, 1, 1] {
+            assert_eq!(turn(seconds), Ok(()));
+        }
+        assert_eq!(turn(1), Err(BudgetSpent::Exhausted));
+        VIRTUAL_CLOCK.with(|clock| clock.set(None));
         cancel.cancel();
-        assert_eq!(WorkBudget::new().step(&cancel), Err(DecodeError::Cancelled));
+        assert_eq!(WorkBudget::new().step(&cancel), Err(BudgetSpent::Cancelled));
     }
     #[test]
     fn eagain_drains_and_retries_the_same_packet_until_accepted() {
@@ -870,7 +909,11 @@ mod tests {
         budget.advanced();
         budget.step(&cancel).expect("a slow read that returned");
         // Nothing read or accepted for the limit still fails.
-        advance(Duration::from_secs(11));
+        for _ in 0..10 {
+            advance(Duration::from_secs(1));
+            budget.step(&cancel).unwrap();
+        }
+        advance(Duration::from_secs(1));
         assert!(budget.step(&cancel).is_err());
         // Packets that never give a frame still end at the step limit.
         WORK_STEPS.with(|cell| cell.set(100));

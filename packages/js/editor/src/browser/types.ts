@@ -284,7 +284,9 @@ export interface BrowserBridgeOptions {
   readonly workerRequestTimeoutMs?: number;
   /**
    * Receives errors no caller awaits, such as a failed preview render or audio that did not start.
-   * The bridge keeps running after each.
+   * The bridge keeps running after each. An engine that crashes while it draws is replaced; one
+   * that crashes again on the same project is reported once as `preview_crashed`, and the preview
+   * draws again once the project changes or it is bound again.
    */
   readonly onError?: (error: unknown) => void;
   /**
@@ -710,7 +712,8 @@ export interface BrowserBridge {
   subscribeAudioLevels(listener: (levels: AudioLevels) => void): () => void;
   /**
    * Why the viewer holds its last frame, or `null` when it is current (a composition at the
-   * playhead cannot draw its output yet). Also set while an HDR source shows through the browser's
+   * playhead cannot draw its output yet, or its media could not be read, `unreadable_media`; the
+   * next draw reads again). Also set while an HDR source shows through the browser's
    * own tone mapping (see `BrowserBridgeOptions.hdrWithoutPlanes`), which cannot export here.
    */
   readonly previewIssue: string | null;
@@ -734,6 +737,8 @@ export interface BrowserBridge {
    *   project source's own fields (a declared `color_metadata`, `made_by`); the locator, audio
    *   and fingerprint come from the new file, whose provider keeps the project's choices.
    * - {@link MediaReference} URLs must support range requests (`unreadable_media` otherwise).
+   *   When the file at the URL is replaced later (another length, or another strong `ETag` where
+   *   the server exposes it), reading it fails with `media_changed`: import or relink it again.
    * - `contentHash: false`: fingerprints record no `content_sha256`, so a file is not read whole
    *   (a long original over the network). A relink then compares the probed evidence only, and
    *   `generateProxy` refuses the asset with `missing_asset`.
@@ -960,8 +965,9 @@ export interface BrowserBridge {
   listProxies(): Promise<KeptProxy[]>;
   /**
    * Removes the kept proxies of `hashes` (originals' SHA-256). This session releases its own first
-   * and refreshes the preview; a proxy still read afterwards (by the preview for an offline
-   * original, by an export, or by another page of the origin) stays and is listed in `inUse`.
+   * and refreshes the preview, which then reads the originals, also where a proxy stood in for an
+   * offline one. A proxy that an export holds, that is being made, or that another page of the
+   * origin reads stays and is listed in `inUse`.
    */
   removeProxies(hashes: Iterable<string>): Promise<ProxyRemoval>;
   /**

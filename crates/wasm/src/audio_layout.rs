@@ -1,6 +1,8 @@
 //! Audio speaker layout bindings backed by `alpha2-container`.
 
-use alpha2_container::{AacLayout, AudioCodec, CodecLayout, FourCc, ParametricStereo};
+use alpha2_container::{
+    AacLayout, AudioCodec, CodecLayout, FourCc, Mp3Edges, ParametricStereo, PcmFormat,
+};
 use alpha2_media::{Speaker, SpeakerLayout};
 use wasm_bindgen::prelude::*;
 
@@ -231,6 +233,75 @@ pub fn decoder_audio_layout(
         CodecLayout::Unspecified => Some("null".to_owned()),
         CodecLayout::DeferToContainer => None,
     }
+}
+
+/// How long an audio packet lasts in seconds by its codec's framing, for a demuxer that found no
+/// stated duration. `codec` is `mediabunny`'s codec name or the container's codec ID; `undefined`
+/// when the packet does not parse.
+#[wasm_bindgen(js_name = audioPacketSeconds)]
+#[must_use]
+pub fn audio_packet_seconds(
+    codec: &str,
+    config: &[u8],
+    sample_rate: u32,
+    channels: u32,
+    packet: &[u8],
+) -> Option<f64> {
+    let codec = codec_named(codec)?;
+    alpha2_container::audio_packet_seconds(codec, config, sample_rate, channels, packet)
+}
+
+fn codec_named(name: &str) -> Option<AudioCodec> {
+    let pcm = |format: &str| {
+        let digits = format.trim_start_matches(|first: char| !first.is_ascii_digit());
+        let bits = digits.trim_end_matches("be").parse().ok()?;
+        Some(AudioCodec::Pcm(PcmFormat {
+            bits,
+            float: format.starts_with('f'),
+            big_endian: format.ends_with("be"),
+            signed: !format.starts_with('u'),
+        }))
+    };
+    match name {
+        "aac" => Some(AudioCodec::Aac),
+        "opus" => Some(AudioCodec::Opus),
+        "vorbis" => Some(AudioCodec::Vorbis),
+        "flac" => Some(AudioCodec::Flac),
+        "mp3" => Some(AudioCodec::Mp3),
+        "ac3" => Some(AudioCodec::Ac3),
+        "eac3" => Some(AudioCodec::Eac3),
+        "ulaw" | "alaw" => pcm("u8"),
+        _ if name.starts_with("A_MPEG/L2") || name == ".mp2" => Some(AudioCodec::Mp2),
+        _ if name.starts_with("A_DTS") || name.starts_with("dts") => Some(AudioCodec::Dts),
+        _ => name.strip_prefix("pcm-").and_then(pcm),
+    }
+}
+
+/// Where the sound of an MP3 file ends in seconds. `head` is the first 128 KiB after
+/// its `ID3v2` tags, `tail` the last 160 bytes and `byte_length` the length from `head` on.
+///
+/// `undefined` when the file has no frame count that agrees with its length; then pass the start
+/// and end of its last frame, which loses the encoder's padding.
+#[wasm_bindgen(js_name = mp3PresentedEnd)]
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "A file's length is a whole number of bytes."
+)]
+pub fn mp3_presented_end(
+    head: &[u8],
+    tail: &[u8],
+    byte_length: f64,
+    last_frame_start: Option<f64>,
+    last_frame_end: Option<f64>,
+) -> Option<f64> {
+    let edges = Mp3Edges {
+        head,
+        tail,
+        byte_length: byte_length as u64,
+    };
+    edges.presented_end(last_frame_start.zip(last_frame_end))
 }
 
 /// Fixture key for the stream property that decides browser decoder plane order.

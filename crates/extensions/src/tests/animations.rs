@@ -29,7 +29,8 @@ fn animations_match_an_independent_decoder_frame_for_frame() {
         assert_eq!(
             report.diagnostics,
             vec![Diagnostic::NormalizedDelay {
-                frame: 3,
+                first_frame: 3,
+                frames: 1,
                 declared_ms: 0
             }],
             "{name}"
@@ -182,13 +183,18 @@ fn webp_with_delay(ms: u32) -> Arc<[u8]> {
 
 #[cfg(feature = "animated-image")]
 fn gif_with_delay(centiseconds: u16) -> Vec<u8> {
+    gif_with_delays(&[centiseconds; 2])
+}
+
+#[cfg(feature = "animated-image")]
+fn gif_with_delays(centiseconds: &[u16]) -> Vec<u8> {
     let mut file = Vec::new();
     {
         let mut encoder = gif::Encoder::new(&mut file, 2, 2, &[]).expect("encoder");
-        for shade in [0_u8, 255] {
+        for (shade, delay) in std::iter::zip([0_u8, 255].into_iter().cycle(), centiseconds) {
             let mut pixels = [shade, shade, shade, 255].repeat(4);
             let mut frame = gif::Frame::from_rgba_speed(2, 2, &mut pixels, 30);
-            frame.delay = centiseconds;
+            frame.delay = *delay;
             encoder.write_frame(&frame).expect("frame");
         }
     }
@@ -209,9 +215,11 @@ fn a_delay_of_10_ms_or_less_shows_for_100_ms_and_a_longer_one_as_declared() {
     let normalized = |count: usize, declared_ms: u32| {
         (
             vec![12_000; count],
-            (0..count)
-                .map(|frame| Diagnostic::NormalizedDelay { frame, declared_ms })
-                .collect::<Vec<_>>(),
+            vec![Diagnostic::NormalizedDelay {
+                first_frame: 0,
+                frames: count,
+                declared_ms,
+            }],
         )
     };
     let kept = |count: usize, ticks: i64| (vec![ticks; count], Vec::new());
@@ -247,6 +255,17 @@ fn a_delay_of_10_ms_or_less_shows_for_100_ms_and_a_longer_one_as_declared() {
     assert_eq!(probe(&gif_with_delay(0)), normalized(2, 0), "GIF 0 cs");
     assert_eq!(probe(&gif_with_delay(1)), normalized(2, 10), "GIF 1 cs");
     assert_eq!(probe(&gif_with_delay(2)), kept(2, 2_400), "GIF 2 cs");
+    assert_eq!(
+        probe(&gif_with_delays(&[10, 1, 5, 0, 1])),
+        (
+            vec![12_000, 12_000, 6_000, 12_000, 12_000],
+            vec![Diagnostic::NormalizedDelay {
+                first_frame: 1,
+                frames: 3,
+                declared_ms: 0
+            }]
+        )
+    );
 }
 
 #[cfg(feature = "animated-image")]

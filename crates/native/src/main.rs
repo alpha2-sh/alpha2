@@ -905,7 +905,6 @@ fn thumbnail(
         _ => return Err(usage()),
     };
     ensure_no_more(args)?;
-    let probed = probe(std::path::Path::new(path)).map_err(|error| format!("{error:?}"))?;
     let mut decoder = decoding.video(path)?;
     let cancel = CancelToken::default();
     let span = if at.is_none() {
@@ -913,10 +912,9 @@ fn thumbnail(
             .peek_video_pts(&cancel)
             .map_err(|error| format!("{error:?}"))?
             .ok_or_else(|| "source contains no video frame".to_owned())?;
-        let stream = probed
-            .selected_video_stream()
-            .and_then(|stream| stream.duration);
-        Some((first, video_length(stream, probed.duration, first)?))
+        let facts = alpha2_native::file_facts(std::path::Path::new(path), false, &cancel)
+            .map_err(|error| format!("{error:?}"))?;
+        Some((first, video_length(facts.video_end.or(facts.end), first)?))
     } else {
         None
     };
@@ -964,17 +962,14 @@ fn thumbnail(
     write_png(&output, &frame)
 }
 
-/// How long the video lasts from its first frame at `first`: its own duration, else the container's
-/// minus the time before that frame. Non-positive or over a year is refused.
+/// How long the video lasts from its first frame at `first`. Non-positive or over a year is refused.
 fn video_length(
-    stream: Option<alpha2_time::MediaTime>,
-    container: Option<alpha2_time::MediaTime>,
+    end: Option<alpha2_time::MediaTime>,
     first: alpha2_time::MediaTime,
 ) -> Result<alpha2_time::MediaTime, String> {
     const YEAR_TICKS: i64 = 365 * 24 * 3_600 * alpha2_time::TICKS_PER_SECOND;
-    let length = stream
-        .map(alpha2_time::MediaTime::ticks)
-        .or_else(|| container.map(|duration| duration.ticks().saturating_sub(first.ticks())))
+    let length = end
+        .map(|end| end.ticks().saturating_sub(first.ticks()))
         .ok_or_else(|| "the video's duration is unknown".to_owned())?;
     if !(1..=YEAR_TICKS).contains(&length) {
         return Err(format!(
@@ -1017,6 +1012,7 @@ fn png_pixels(frame: &DecodedVideoFrame) -> Result<(u32, u32, Vec<u8>), String> 
     let rotated = frame.orientation.rotation.swaps_axes();
     let output_width = if rotated { crop.height } else { crop.width };
     let output_height = if rotated { crop.width } else { crop.height };
+    let (shown_width, shown_height) = shown_size(frame)?;
     let len = usize::try_from(output_width)
         .ok()
         .and_then(|width| {
@@ -1058,20 +1054,6 @@ fn png_pixels(frame: &DecodedVideoFrame) -> Result<(u32, u32, Vec<u8>), String> 
             output[offset..offset + 4].copy_from_slice(&rgba);
         }
     }
-    // Shown with square pixels: stored rows stretch by the pixel aspect ratio, which a quarter turn
-    // applies to the shown columns.
-    let sar = frame.sample_aspect_ratio;
-    let shown_row = u32::try_from(
-        (u64::from(crop.width) * u64::from(sar.num) * 2 + u64::from(sar.den))
-            / (u64::from(sar.den) * 2),
-    )
-    .map_err(|_| "PNG dimensions overflow".to_owned())?
-    .max(1);
-    let (shown_width, shown_height) = if rotated {
-        (output_width, shown_row)
-    } else {
-        (shown_row, output_height)
-    };
     if (shown_width, shown_height) == (output_width, output_height) {
         return Ok((output_width, output_height, output));
     }
@@ -1081,6 +1063,33 @@ fn png_pixels(frame: &DecodedVideoFrame) -> Result<(u32, u32, Vec<u8>), String> 
         (shown_width, shown_height),
     )?;
     Ok((shown_width, shown_height, shown))
+}
+
+fn shown_size(frame: &DecodedVideoFrame) -> Result<(u32, u32), String> {
+    let (crop, sar) = (frame.visible_rect, frame.sample_aspect_ratio);
+    let row = ((u64::from(crop.width) * u64::from(sar.num) * 2 + u64::from(sar.den))
+        / (u64::from(sar.den) * 2))
+        .max(1);
+    let rotated = frame.orientation.rotation.swaps_axes();
+    match u32::try_from(row) {
+        Ok(row) if alpha2_media::frame_size_supported(row, crop.height) => Ok(if rotated {
+            (crop.height, row)
+        } else {
+            (row, crop.height)
+        }),
+        _ => {
+            let (width, height) = if rotated {
+                (u64::from(crop.height), row)
+            } else {
+                (row, u64::from(crop.height))
+            };
+            Err(format!(
+                "the shown size {width}x{height} (pixel aspect ratio {}:{}) is larger than \
+                 alpha2 draws",
+                sar.num, sar.den
+            ))
+        }
+    }
 }
 
 fn decoded_pixel(frame: &DecodedVideoFrame, x: u32, y: u32) -> Result<[u8; 4], String> {

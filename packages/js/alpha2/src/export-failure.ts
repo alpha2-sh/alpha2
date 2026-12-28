@@ -5,6 +5,8 @@
  * GPU mapping stays `READBACK_FAILED` unless the device reported memory exhaustion or loss.
  */
 
+import { wasmTrapCode } from "./worker-error.js";
+
 /**
  * Failure class. `RESOURCE_LIMIT` means the export was stopped before exceeding a budget.
  * `RESOURCE_BUSY` means a device is held by other work (for example all hardware encoder
@@ -72,6 +74,8 @@ export interface ExportFailure {
   readonly resource: MemoryResource;
   /** Bytes the failed allocation asked for, when known. */
   readonly requestedBytes?: number | null;
+  /** For stage `working-set-over-budget`, how many source pictures the frame shows. */
+  readonly sources?: number;
   /** Original native host protocol error code. */
   readonly hostCode?: string;
   /** For `RESOURCE_BUSY`, how long to wait before retrying. */
@@ -196,6 +200,7 @@ export function classifyBrowserFailure(
       : context.requestedBytes === undefined
         ? {}
         : { requestedBytes: context.requestedBytes }),
+    ...(typeof engine?.sources === "number" ? { sources: engine.sources } : {}),
     ...(error instanceof Error && error.stack
       ? { stack: error.stack.slice(0, 4_096) }
       : {}),
@@ -487,6 +492,7 @@ function browserClass(
     return [own as ExportFailureCode, "unknown"];
   const coded = failureClassOfCode(code);
   if (coded.code !== "UNKNOWN") return [coded.code, coded.resource];
+  if (wasmTrapCode(error) === "WASM_TRAP") return ["DEFECT", "unknown"];
   // A wrapper takes its cause's class, one level deep.
   const cause = (error as { cause?: unknown } | null)?.cause;
   if (depth === 0 && cause !== undefined && cause !== null) {

@@ -32,9 +32,12 @@ export type ExtensionTiming =
 
 /** A provider notice worth showing the user. */
 export type ExtensionDiagnostic =
+  /** `frames` frames, the first at index `first_frame`, declare 10 ms or less and show for 100 ms. */
   | {
       readonly kind: "normalized_delay";
-      readonly frame: number;
+      readonly first_frame: number;
+      readonly frames: number;
+      /** The shortest of their declared delays. */
       readonly declared_ms: number;
     }
   | { readonly kind: "missing_font"; readonly families: string }

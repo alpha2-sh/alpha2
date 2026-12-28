@@ -606,3 +606,62 @@ pub fn audio_of_a_cut_off_file_fails_a_strict_decode(backend: &dyn Backend) -> O
     }
     failures.outcome()
 }
+
+/// The sound of `aac-joined.m4a` is that of its two parts one after the other: stereo at 44.1 kHz,
+/// then mono at 48 kHz at the level of a mix to both sides.
+///
+/// # Errors
+/// The part whose samples differ from the file it was made of.
+pub fn audio_joined_parts_decode_as_the_parts(backend: &dyn Backend) -> Outcome {
+    const RATE: u32 = 48_000;
+    const JOIN: usize = 44_032 * 160 / 147;
+    const PRIMING: usize = 1_024;
+    const EDGE: usize = 2_048;
+    const JITTER: usize = 16;
+
+    let whole = |name: &str| -> Result<Option<Vec<Vec<f32>>>, String> {
+        let Some(mut decoder) = audio_or_refusal(backend, name, RATE, None)? else {
+            return Ok(None);
+        };
+        let block = whole_audio(decoder.as_mut()).map_err(|error| format!("{name}: {error}"))?;
+        if block.start_sample == 0 {
+            Ok(Some(block.channels))
+        } else {
+            Err(format!("{name}: starts at {}", block.start_sample))
+        }
+    };
+    let (Some(joined), Some(first), Some(second)) = (
+        whole("aac-joined.m4a")?,
+        whole("aac-joined-first.m4a")?,
+        whole("aac-joined-second.m4a")?,
+    ) else {
+        return Ok(());
+    };
+    let mut failures = Failures::default();
+    let mut compare = |part: &str, at: usize, alone: &[Vec<f32>], gain: f32| {
+        for (channel, samples) in joined.iter().enumerate() {
+            let alone = &alone[channel.min(alone.len() - 1)][EDGE..JOIN - EDGE];
+            let nearest = (at + EDGE - JITTER..=at + EDGE + JITTER)
+                .filter_map(|from| samples.get(from..from + alone.len()))
+                .map(|samples| {
+                    samples
+                        .iter()
+                        .zip(alone)
+                        .map(|(joined, alone)| (joined - alone * gain).abs())
+                        .fold(0.0, f32::max)
+                })
+                .fold(f32::MAX, f32::min);
+            failures.check(nearest <= 0.002, || {
+                format!("{part}: channel {channel} differs by at least {nearest}")
+            });
+        }
+    };
+    compare("the first part", 0, &first, 1.0);
+    compare(
+        "the second part",
+        JOIN + PRIMING,
+        &second,
+        std::f32::consts::FRAC_1_SQRT_2,
+    );
+    failures.outcome()
+}

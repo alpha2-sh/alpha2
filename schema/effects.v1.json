@@ -1774,7 +1774,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "Width of brightness over which the glow fades in around `threshold`, starting half of it below; 0 is a hard threshold.",
+          "description": "Width of brightness over which the glow fades in around `threshold`, starting half of it below; 0 is a hard threshold. It counts up to twice `threshold`, so black never glows.",
           "enumValues": [],
           "label": "Knee",
           "max": 1.0,
@@ -2701,7 +2701,7 @@
         {
           "animatable": true,
           "default": 0.10000000149011612,
-          "description": "Width of brightness over which the streaks fade in around `threshold`, starting half of it below; 0 is a hard threshold.",
+          "description": "Width of brightness over which the streaks fade in around `threshold`, starting half of it below; 0 is a hard threshold. It counts up to twice `threshold`, so black never streaks.",
           "enumValues": [],
           "label": "Knee",
           "max": 1.0,

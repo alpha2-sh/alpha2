@@ -6,12 +6,12 @@ mod prepare;
 mod run;
 
 pub use alpha2_host_media::encode::{PlaneBuffer, SinkLender, VideoSink};
-pub use budget::{FrameBudget, MIN_FRAME_BYTES};
+pub use budget::{FrameBudget, MIN_FRAME_BYTES, result_cache_bytes};
 pub use prepare::{
     GpuSource, SurfaceImport, SurfaceImportError, prepare_cpu, prepare_gpu, prepare_gpu_planes,
 };
 pub use run::{
-    EncoderTargets, ExportError, ExportHost, ExportRenderer, LentPlanes, MAX_EXPORT_REFILLS,
-    SourceError, SourceFrame, SourceFrameCache, SourceFrames, SourceStream, StreamSources,
-    SurfaceFrame, export_video,
+    EncoderTargets, ExportError, ExportHost, ExportRenderer, ExportedVideo, LentPlanes,
+    MAX_EXPORT_REFILLS, SourceError, SourceFrame, SourceFrameCache, SourceFrames, SourceStream,
+    StreamSources, SurfaceFrame, export_video,
 };

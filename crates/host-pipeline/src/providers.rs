@@ -5,15 +5,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use alpha2_engine::EngineProject;
 use alpha2_extensions::{
     DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, FrameShare, MAX_RESOURCE_BYTES,
     Registry, ResourceResolver, SharedResolver, VisualSource, check_document_size, document_limit,
 };
 use alpha2_media::{
-    ChromaLocation, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
-    SourceId,
+    CancelToken, ChromaLocation, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect,
+    SampleAspectRatio, SourceId,
 };
-use alpha2_model::{ClipId, NodeId, Project, ProviderSource};
+use alpha2_model::{ClipId, NodeId, ProviderSource};
 use alpha2_time::MediaTime;
 
 use crate::cursor::DecodeCursorKey;
@@ -62,7 +63,8 @@ impl ProviderWatch for Unwatched {
 /// Why a provider source gave no frame.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderError {
-    /// The error code the failure answers (`MISSING_INPUT`, `INVALID_INPUT`), when it is one.
+    /// The error code the failure answers (`MISSING_INPUT`, `INVALID_INPUT`, `CANCELLED`), when it
+    /// is one.
     pub code: Option<&'static str>,
     /// What failed.
     pub message: String,
@@ -90,13 +92,20 @@ pub struct ProviderMedia {
     registry: Registry,
     specs: HashMap<SourceId, ProviderSource>,
     files: ProviderFiles,
-    /// Vector sources are rasterized to fit the output.
     fit: (u32, u32),
+    reductions: HashMap<SourceId, u32>,
     budget: u64,
     frame_share: FrameShare,
     open: Mutex<OpenSources>,
     diagnostics: Mutex<Diagnostics>,
     remote_failure: RemoteFailure,
+}
+
+/// Whether [`ProviderMedia`] rasterizes a source of `provider` at the size its pictures are stored
+/// at, so that a change of that size draws it anew. Only Lottie is: the others are drawn once.
+#[must_use]
+pub const fn is_drawn_at_its_stored_size(provider: &ProviderSource) -> bool {
+    matches!(provider, ProviderSource::Lottie { .. })
 }
 
 type RemoteFailure = Arc<Mutex<Option<RemoteError>>>;
@@ -154,11 +163,18 @@ struct Slot {
 }
 
 impl ProviderMedia {
-    /// The provider sources `project` uses, reading `files`, rasterizing vector ones to fit
-    /// `fit`, with `budget` bytes for the open sources.
+    /// The provider sources the project of `snapshot` uses, reading `files`, with `budget` bytes
+    /// for the open sources. Vector ones are rasterized to fit `fit`, and moving ones to fit the
+    /// size their pictures are stored at ([`EngineProject::source_reductions`]).
     #[must_use]
-    pub fn new(project: &Project, files: ProviderFiles, fit: (u32, u32), budget: u64) -> Self {
-        let specs = project
+    pub fn new(
+        snapshot: &EngineProject,
+        files: ProviderFiles,
+        fit: (u32, u32),
+        budget: u64,
+    ) -> Self {
+        let specs = snapshot
+            .project()
             .used_sources()
             .into_iter()
             .filter_map(|source| {
@@ -167,12 +183,18 @@ impl ProviderMedia {
                     .clone()
                     .map(|provider| (source.id.clone(), provider))
             })
+            .collect::<HashMap<_, _>>();
+        let reductions = specs
+            .iter()
+            .filter(|(_, provider)| is_drawn_at_its_stored_size(provider))
+            .map(|(source, _)| (source.clone(), snapshot.source_reductions().of(source)))
             .collect();
         Self {
             registry: Registry::with_defaults(),
             specs,
             files,
             fit,
+            reductions,
             budget,
             frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
@@ -189,6 +211,7 @@ impl ProviderMedia {
             specs: HashMap::new(),
             files: ProviderFiles::default(),
             fit: (0, 0),
+            reductions: HashMap::new(),
             budget: u64::MAX,
             frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
@@ -283,6 +306,14 @@ impl ProviderMedia {
         }
     }
 
+    fn fit_of(&self, source: &SourceId) -> (u32, u32) {
+        let reduction = self.reductions.get(source).copied().unwrap_or(1);
+        (
+            self.fit.0.div_ceil(reduction),
+            self.fit.1.div_ceil(reduction),
+        )
+    }
+
     /// Whether `source` is a provider source.
     #[must_use]
     pub fn supplies(&self, source: &SourceId) -> bool {
@@ -296,27 +327,31 @@ impl ProviderMedia {
     }
 
     /// # Errors
-    /// Why the source cannot be opened or the frame produced.
+    /// Why the source cannot be opened or the frame produced, `CANCELLED` once `cancel` is set.
     pub fn frame(
         &self,
         cursor: &DecodeCursorKey,
         time: MediaTime,
         frame: u64,
+        cancel: &CancelToken,
     ) -> Result<DecodedVideoFrame, ProviderError> {
-        self.frame_watched(cursor, time, frame, None::<&Unwatched>)
+        self.frame_watched(cursor, time, frame, cancel, None::<&Unwatched>)
     }
 
     /// Opening and rendering are one watched operation, kept alive by every frame an animation
     /// decodes ([`alpha2_extensions::watch_progress`]). Waiting for another shard's call to the
     /// same source leaves this shard idle, so only a call stuck inside a provider is its stall.
     ///
+    /// A call that `cancel` stops leaves the source as usable as it was.
+    ///
     /// # Errors
-    /// Why the source cannot be opened or the frame produced.
+    /// Why the source cannot be opened or the frame produced, `CANCELLED` once `cancel` is set.
     pub fn frame_watched<W: ProviderWatch>(
         &self,
         cursor: &DecodeCursorKey,
         time: MediaTime,
         frame: u64,
+        cancel: &CancelToken,
         heartbeat: Option<&W>,
     ) -> Result<DecodedVideoFrame, ProviderError> {
         let source = &cursor.0;
@@ -336,6 +371,12 @@ impl ProviderMedia {
             if let Some(heartbeat) = heartbeat {
                 heartbeat.beat();
             }
+            if cancel.is_cancelled() {
+                return Err(refused(source, &ExtensionError::Cancelled));
+            }
+            let cancelled = cancel.clone();
+            let _cancel =
+                alpha2_extensions::watch_cancel(Arc::new(move || cancelled.is_cancelled()));
             if visual.is_none() {
                 let opened = match &slot.readers {
                     Some(readers) => self.open_reader(source, readers, heartbeat),
@@ -349,7 +390,7 @@ impl ProviderMedia {
             let visual = visual
                 .as_mut()
                 .ok_or_else(|| "an opened extension source disappeared".to_owned())?;
-            let rendered = visual.render(time, self.fit);
+            let rendered = visual.render(time, self.fit_of(source));
             slot.resident.store(
                 u64::try_from(visual.resident_bytes()).unwrap_or(u64::MAX),
                 Ordering::Release,
@@ -409,19 +450,21 @@ impl ProviderMedia {
     /// `None` after the source's last frame.
     ///
     /// # Errors
-    /// Why the frame cannot be produced.
+    /// Why the frame cannot be produced, `CANCELLED` once `cancel` is set.
     pub fn following_watched<W: ProviderWatch>(
         &self,
         cursor: &DecodeCursorKey,
         shown: &DecodedVideoFrame,
         frame: u64,
+        cancel: &CancelToken,
         heartbeat: Option<&W>,
     ) -> Result<Option<DecodedVideoFrame>, ProviderError> {
         let Some(duration) = shown.duration else {
             return Ok(None);
         };
         let end = MediaTime::from_ticks(shown.pts.ticks().saturating_add(duration.ticks()));
-        self.frame_watched(cursor, end, frame, heartbeat).map(Some)
+        self.frame_watched(cursor, end, frame, cancel, heartbeat)
+            .map(Some)
     }
 
     fn open_key(&self, cursor: &DecodeCursorKey) -> Result<OpenKey, String> {
@@ -461,6 +504,9 @@ impl ProviderMedia {
 
     /// A provider failure, by the remote failure behind it when a remote read failed.
     fn refused(&self, source: &SourceId, error: &ExtensionError) -> ProviderError {
+        if matches!(error, ExtensionError::Cancelled) {
+            return refused(source, error);
+        }
         match self
             .remote_failure
             .lock()
@@ -866,6 +912,7 @@ pub fn frame_files(
 fn refused(source: &SourceId, error: &ExtensionError) -> ProviderError {
     let code = match error {
         ExtensionError::MissingResource(_) => "MISSING_INPUT",
+        ExtensionError::Cancelled => "CANCELLED",
         _ => "INVALID_INPUT",
     };
     ProviderError {

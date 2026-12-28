@@ -1,4 +1,10 @@
-import type { EncodedPacketSink, InputTrack } from "mediabunny";
+import type {
+  EncodedPacketSink,
+  Input,
+  InputAudioTrack,
+  InputTrack,
+  InputVideoTrack,
+} from "mediabunny";
 import type {
   AudioDecoderBinding,
   AudioResampler,
@@ -24,6 +30,45 @@ export type {
   AudioResamplerBinding,
   MediabunnyInput,
 };
+
+const SOUND_WITHOUT_BROWSER_CODEC =
+  /^(?:alac|A_ALAC|\.mp2|A_MPEG\/L2|dts[cehl]|A_DTS)/;
+
+async function isSourceSound(track: InputAudioTrack): Promise<boolean> {
+  if ((await track.getCodec()) !== null) return true;
+  const id = await track.getInternalCodecId();
+  return typeof id === "string" && SOUND_WITHOUT_BROWSER_CODEC.test(id);
+}
+
+async function firstFlaggedDefault<Track extends InputTrack>(
+  tracks: readonly Track[],
+): Promise<Track | null> {
+  for (const track of tracks)
+    if ((await track.getDisposition()).default) return track;
+  return tracks[0] ?? null;
+}
+
+/**
+ * The video track a source reads when none is named, as every alpha2 host picks it: the first
+ * flagged default, else the first.
+ */
+export async function defaultVideoTrack(
+  input: Input,
+): Promise<InputVideoTrack | null> {
+  return firstFlaggedDefault(await input.getVideoTracks());
+}
+
+/**
+ * The audio track a source reads when none is named, by the same rule among the tracks whose codec
+ * alpha2 plays. The track can be one this browser cannot decode.
+ */
+export async function defaultAudioTrack(
+  input: Input,
+): Promise<InputAudioTrack | null> {
+  const tracks = await input.getAudioTracks();
+  const sound = await Promise.all(tracks.map(isSourceSound));
+  return firstFlaggedDefault(tracks.filter((_, index) => sound[index]));
+}
 
 export async function firstPacketTimes(
   track: InputTrack,

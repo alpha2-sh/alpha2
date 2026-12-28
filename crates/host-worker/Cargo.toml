@@ -1,0 +1,24 @@
+[package]
+name = "alpha2-host-worker"
+version.workspace = true
+description = "Worker processes of native alpha2 hosts: framed pipes, deadlines and cancels, reaping, and a pool of idle workers."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["process", "worker", "pool", "isolation"]
+categories = ["os"]
+include = [
+  "/src/**",
+  "/README.md",
+  "/LICENSE.md",
+  "!/src/**/tests.rs",
+  "!/src/**/*_tests.rs",
+  "!/src/**/tests/**",
+]
+
+[dependencies]
+alpha2-os.workspace = true
+
+[lints]
+workspace = true

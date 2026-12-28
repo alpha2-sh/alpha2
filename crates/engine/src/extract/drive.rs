@@ -202,6 +202,8 @@ pub enum DriveError {
     Supplier(String),
     /// The session refused a supply or an emit, or the result.
     Session(SessionError),
+    /// The progress callback of [`drive_with_progress`] stopped the run.
+    Stopped(String),
 }
 
 impl fmt::Display for DriveError {
@@ -210,6 +212,7 @@ impl fmt::Display for DriveError {
             Self::Extractor(error) => write!(formatter, "extractor failed: {error}"),
             Self::Supplier(error) => write!(formatter, "supplier failed: {error}"),
             Self::Session(error) => error.fmt(formatter),
+            Self::Stopped(reason) => write!(formatter, "the run was stopped: {reason}"),
         }
     }
 }
@@ -319,11 +322,26 @@ pub fn supply_frame(
 /// # Errors
 /// [`DriveError`] for the first failure of the extractor, the supplier or the session.
 pub fn drive(
-    mut session: ExtractSession,
+    session: ExtractSession,
     extractor: &mut dyn Extractor,
     supplier: &mut dyn Supplier,
 ) -> Result<Vec<DataSet>, DriveError> {
+    drive_with_progress(session, extractor, supplier, &mut |_| Ok(()))
+}
+
+/// [`drive`], showing the session to `on_progress` where every surface reports progress: before
+/// the extractor's `begin`, before each pass, after each delivery, and before its `end`.
+///
+/// # Errors
+/// As [`drive`], or what `on_progress` answers.
+pub fn drive_with_progress(
+    mut session: ExtractSession,
+    extractor: &mut dyn Extractor,
+    supplier: &mut dyn Supplier,
+    on_progress: &mut dyn FnMut(&ExtractSession) -> Result<(), DriveError>,
+) -> Result<Vec<DataSet>, DriveError> {
     let mut out = Emitter::default();
+    on_progress(&session)?;
     extractor
         .begin(&session.context())
         .map_err(DriveError::Extractor)?;
@@ -348,8 +366,10 @@ pub fn drive(
                     extractor.discard();
                     return Err(error.into());
                 }
+                on_progress(&session)?;
             }
             Step::PassBoundary { pass, direction } => {
+                on_progress(&session)?;
                 extractor
                     .pass(&PassInfo { pass, direction })
                     .map_err(DriveError::Extractor)?;
@@ -357,6 +377,7 @@ pub fn drive(
             Step::Done => break,
         }
     }
+    on_progress(&session)?;
     extractor.end(&mut out).map_err(DriveError::Extractor)?;
     if let Err(error) = session.emit(&out.take()) {
         extractor.discard();

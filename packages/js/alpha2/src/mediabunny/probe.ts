@@ -15,7 +15,14 @@ import {
   readAudioSpeakers,
   speakersWithLfe,
 } from "../audio-layout.js";
-import { type ChromaSiting, chromaSitingForStream } from "../chroma-siting.js";
+import {
+  type ChromaSiting,
+  chromaSitingForStream,
+  type PictureSize,
+  type SampleAspect,
+  sampleAspectForStream,
+  visibleSizeForStream,
+} from "../chroma-siting.js";
 import type { ColorMetadata } from "../generated/project-schema.js";
 import {
   DecodeUnavailableError,
@@ -24,12 +31,18 @@ import {
   PlanarDecodeUnavailableError,
   type TrackDecodeFacts,
 } from "../hdr-frames.js";
-import { type AudioSpeaker, isRangeReader } from "../media.js";
+import {
+  type AudioSpeaker,
+  isRangeReader,
+  videoSettingsChange,
+} from "../media.js";
 import { mediaSource } from "../media-source.js";
 import {
   bufferBytes,
   byteLength,
   byteReader,
+  defaultAudioTrack,
+  defaultVideoTrack,
   type MediabunnyInput,
 } from "./shared.js";
 
@@ -39,20 +52,62 @@ const AUDIO_TRIAL_DECODE_MS = 2_000;
 /** -80 dBFS. */
 const SILENT_PLANE_RMS = 1e-4;
 
+type StreamHeader = Parameters<typeof chromaSitingForStream>;
+
+/** What a read of a track's header settles to: null for what the file does not state. */
+export type HeaderRead = <T>(reading: Promise<T>) => Promise<T | null>;
+
+const nullOnFailure: HeaderRead = (reading) => reading.catch(() => null);
+
+async function streamHeader(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+  read = nullOnFailure,
+): Promise<StreamHeader> {
+  const config = await read(track.getDecoderConfig());
+  const description = config?.description ?? undefined;
+  const first =
+    description === undefined ? await read(packets.getFirstPacket()) : null;
+  return [config?.codec ?? track.codec, description, first?.data];
+}
+
 export async function streamChromaSiting(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
 ): Promise<ChromaSiting> {
-  const config = await track.getDecoderConfig().catch(() => null);
-  const description = config?.description ?? undefined;
-  const first =
-    description === undefined
-      ? await packets.getFirstPacket().catch(() => null)
-      : null;
-  return chromaSitingForStream(
-    config?.codec ?? track.codec,
-    description,
-    first?.data,
+  return chromaSitingForStream(...(await streamHeader(track, packets)));
+}
+
+/**
+ * The shape of `track`'s samples, `undefined` for square ones: the container's ratio when it
+ * declares a non-square one, else the H.264 or HEVC parameter sets' (FFmpeg's
+ * `av_guess_sample_aspect_ratio`), since mediabunny reads only the container's. A `read` that rejects
+ * makes a failed read an error, where the default takes it as not stated.
+ */
+export async function streamSampleAspect(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+  read = nullOnFailure,
+): Promise<SampleAspect | undefined> {
+  const declared = await read(track.getPixelAspectRatio());
+  if (declared && declared.num !== declared.den) return declared;
+  return sampleAspectForStream(...(await streamHeader(track, packets, read)));
+}
+
+/**
+ * The size of `track`'s picture before its rotation: less the crop its H.264 or HEVC parameter sets
+ * declare, where mediabunny may state the coded size. `read` is as in {@link streamSampleAspect}.
+ */
+export async function streamVisibleSize(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+  read = nullOnFailure,
+): Promise<PictureSize> {
+  return (
+    visibleSizeForStream(...(await streamHeader(track, packets, read))) ?? {
+      width: track.codedWidth,
+      height: track.codedHeight,
+    }
   );
 }
 
@@ -91,6 +146,20 @@ export async function videoTrackFacts(
     transfer: space?.transfer ?? null,
     ...extra,
   };
+}
+
+/**
+ * The facts a refusal names when no browser decoder reads `track` of `resource` from start to end:
+ * this browser lacks the codec, or the track's coding settings change partway. `undefined` when
+ * the track can be decoded.
+ */
+export async function videoDecodeRefusal(
+  resource: MediabunnyInput,
+  track: InputVideoTrack,
+): Promise<TrackDecodeFacts | undefined> {
+  if (await videoSettingsChange(resource, track.id))
+    return videoTrackFacts(track, { changesSettings: true });
+  return (await track.canDecode()) ? undefined : videoTrackFacts(track);
 }
 
 /** Rejects after `timeoutMs` of active time; a late value from `work` goes to `onLate`. */
@@ -169,7 +238,7 @@ export async function probePlanarDecode(
   const source: Source = mediaSource(resource);
   const input = new Input({ source, formats: ALL_FORMATS });
   try {
-    const track = await input.getPrimaryVideoTrack();
+    const track = await defaultVideoTrack(input);
     if (track === null) {
       const facts: TrackDecodeFacts = { kind: "video", codec: null };
       throw new DecodeUnavailableError(`${name} has no video track`, facts);
@@ -177,10 +246,11 @@ export async function probePlanarDecode(
     const facts = await videoTrackFacts(track);
     const hdr = facts.transfer === "pq" || facts.transfer === "hlg";
     if (!hdr && options.declared === null) return { planes: "not-required" };
-    if (!(await track.canDecode()))
+    const undecodable = await videoDecodeRefusal(resource, track);
+    if (undecodable !== undefined)
       throw new PlanarDecodeUnavailableError(
-        decodeRefusalMessage(name, facts),
-        facts,
+        decodeRefusalMessage(name, undecodable),
+        undecodable,
       );
     let decoded: { planar: boolean; format: VideoPixelFormat | null };
     try {
@@ -401,14 +471,14 @@ export async function probeAudioStreams(
   });
   try {
     const tracks = await input.getAudioTracks();
-    const primary = await input.getPrimaryAudioTrack();
+    const read = await defaultAudioTrack(input);
     return await Promise.all(
       tracks.map(async (track) => {
         const language = await track.getLanguageCode();
         const title = await track.getName();
         return {
           channels: track.numberOfChannels,
-          default: track === primary,
+          default: track === read,
           ...(track.codec === null ? {} : { codec: track.codec }),
           ...(language === "und" ? {} : { language }),
           ...(title ? { title } : {}),
@@ -421,7 +491,7 @@ export async function probeAudioStreams(
 }
 
 /**
- * {@link probeAudioDecode} on the primary audio track, using the loaded `alpha2/wasm` exports in
+ * {@link probeAudioDecode} on the default audio track, using the loaded `alpha2/wasm` exports in
  * `binding`; rejects with `Error` when there is none.
  */
 export async function probeAudioSource(
@@ -434,7 +504,7 @@ export async function probeAudioSource(
     formats: ALL_FORMATS,
   });
   try {
-    const track = await input.getPrimaryAudioTrack();
+    const track = await defaultAudioTrack(input);
     if (track === null) throw new Error("mediabunny input has no audio track");
     const config = await track.getDecoderConfig();
     const description = bufferBytes(config?.description);

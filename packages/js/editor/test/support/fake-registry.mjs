@@ -75,6 +75,9 @@ class FakeRegistry {
     this.calls.push(["unregisterEffect", `${id}@${version}`]);
     return this.effects.delete(`${id}@${version}`);
   }
+  holdFrame(ticks) {
+    return this.frameNeeds(ticks);
+  }
   frameNeeds() {
     return JSON.stringify(this.needs);
   }

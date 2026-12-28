@@ -124,6 +124,9 @@ pub struct RenderGraph<'a> {
     pub(crate) output: Option<RenderNodeId>,
     /// Blend space for this graph's composites; `None` uses the renderer's.
     pub(crate) blend_space: Option<crate::BlendSpace>,
+    pub(crate) stop: Option<alpha2_media::CancelToken>,
+    pub(crate) extents: Vec<RenderSize>,
+    pub(crate) content_regions: Vec<crate::composite::PixelRect>,
 }
 
 static NEXT_GRAPH_ID: AtomicU32 = AtomicU32::new(1);
@@ -277,6 +280,9 @@ impl<'a> RenderGraph<'a> {
             intents: Vec::new(),
             output: None,
             blend_space: None,
+            stop: None,
+            extents: Vec::new(),
+            content_regions: Vec::new(),
         }
     }
 
@@ -290,6 +296,29 @@ impl<'a> RenderGraph<'a> {
     /// export match.
     pub fn set_blend_space(&mut self, space: crate::BlendSpace) {
         self.blend_space = Some(space);
+    }
+
+    /// Ends the drawing of this graph between its steps once `stop` is cancelled.
+    pub fn set_stop(&mut self, stop: Option<alpha2_media::CancelToken>) {
+        self.stop = stop;
+    }
+
+    /// Whether the graph may still be drawn.
+    ///
+    /// # Errors
+    /// [`RenderError::Stopped`] once the token of [`Self::set_stop`] is cancelled.
+    pub fn check_stop(&self) -> Result<(), RenderError> {
+        if self.is_stopped() {
+            Err(RenderError::Stopped)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(alpha2_media::CancelToken::is_cancelled)
     }
 
     /// Adds an externally owned source texture.
@@ -379,6 +408,22 @@ impl<'a> RenderGraph<'a> {
             }
             return expanded;
         }
+        Ok(self.push_effect(
+            effect, source, inputs, params, resources, runtime, self.size,
+        ))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the parts of an effect node")]
+    fn push_effect(
+        &mut self,
+        effect: EffectId,
+        source: RenderNodeId,
+        inputs: EffectInputs<'a>,
+        params: EffectParams<'a>,
+        resources: EffectResources,
+        runtime: EffectRuntime,
+        extent: RenderSize,
+    ) -> RenderNodeId {
         let source_key = self.cache_keys[source.index];
         let input_keys: &[RenderCacheKey] = if inputs.is_empty() {
             &[source_key]
@@ -386,11 +431,11 @@ impl<'a> RenderGraph<'a> {
             &[source_key, named_inputs_key(&inputs, &self.cache_keys)]
         };
         let key = effect_cache_key_with_resources(
-            b"effect", self.size, &effect, input_keys, &params, &resources, runtime,
+            b"effect", extent, &effect, input_keys, &params, &resources, runtime,
         );
         let stable =
             self.stable[source.index] && inputs.iter().all(|(_, input)| self.stable[input.index]);
-        Ok(self.push(
+        self.push_sized(
             RenderNode::Effect {
                 effect,
                 source,
@@ -401,7 +446,32 @@ impl<'a> RenderGraph<'a> {
             },
             key,
             stable,
+            extent,
+        )
+    }
+
+    pub(crate) fn add_internal_effect(
+        &mut self,
+        id: &'static str,
+        source: RenderNodeId,
+        params: EffectParams<'a>,
+        runtime: EffectRuntime,
+        extent: RenderSize,
+    ) -> Result<RenderNodeId, GraphError> {
+        self.validate_dependency(source)?;
+        Ok(self.push_effect(
+            EffectId::from_static(id, 1),
+            source,
+            EffectInputs::new(),
+            params,
+            EffectResources::new(),
+            runtime,
+            extent,
         ))
+    }
+
+    pub(crate) fn extent(&self, node: RenderNodeId) -> RenderSize {
+        self.extents[node.index]
     }
 
     /// Adds a registered generator node drawn from its parameters at the graph's size.
@@ -718,10 +788,23 @@ impl<'a> RenderGraph<'a> {
         cache_key: RenderCacheKey,
         stable: bool,
     ) -> RenderNodeId {
+        self.push_sized(node, cache_key, stable, self.size)
+    }
+
+    fn push_sized(
+        &mut self,
+        node: RenderNode<'a>,
+        cache_key: RenderCacheKey,
+        stable: bool,
+        extent: RenderSize,
+    ) -> RenderNodeId {
         let id = RenderNodeId {
             graph: self.id,
             index: self.nodes.len(),
         };
+        let region = self.content_region(&node, extent);
+        self.extents.push(extent);
+        self.content_regions.push(region);
         self.nodes.push(node);
         self.cache_keys.push(cache_key);
         self.stable.push(stable);

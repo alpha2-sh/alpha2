@@ -25,6 +25,7 @@ mod canary;
 mod catalog;
 mod color;
 mod composite;
+mod content_region;
 mod cpu;
 mod diagnostics;
 mod effect;
@@ -135,7 +136,7 @@ pub use readback::{
     EncodedNv12Pack, Nv12PlaneTargets, PlaneTarget, Rgba8Readback, StagingPlane, Yuv420pPlanes,
     Yuv420pReadback, Yuv420pTargets, layout_staging_bytes, yuv420p_staging_bytes,
 };
-pub use renderer::{LossClassifier, RenderQualityControls, Renderer};
+pub use renderer::{LossClassifier, RenderQualityControls, Renderer, SubmissionWatch};
 pub use repack::RepackSource;
 pub use result_cache::{CacheEligibility, CacheIntent, CacheInvalidation, ResultCacheStats};
 pub use robustness::{
@@ -149,5 +150,5 @@ pub use target::{RenderSize, RenderedTexture, SourceView};
 pub use uniform::UniformBufferPoolStats;
 pub use yuv::{
     CpuAlphaPlane, ExternalTextureLease, GpuVideoPlanes, PendingSourceWork, PreparedSourceTexture,
-    SourceAlpha, SourcePlane, SourcePresentation, SubmissionHold, Yuv420Frame, YuvFrame,
+    SourceAlpha, SourceFit, SourcePlane, SourcePresentation, SubmissionHold, Yuv420Frame, YuvFrame,
 };

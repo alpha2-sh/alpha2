@@ -1,4 +1,4 @@
-use crate::{EffectDef, EffectId, Renderer};
+use crate::{EffectDef, EffectId, EffectParams, Renderer};
 
 /// Effect information a graph builder needs without drawing. The GPU [`Renderer`] and the
 /// [`crate::CpuRenderer`] answer from the same [`EffectDef`]s, so a frame compiles to the same
@@ -9,6 +9,15 @@ pub trait EffectCatalog {
 
     /// Whether `id`'s output can change with frame time alone; `true` for unknown effects.
     fn effect_reads_time(&self, id: &EffectId) -> bool;
+
+    /// Whether `id` drawn with `params` can change with frame time alone: it reads the time and
+    /// its [`EffectDef::time_scale`] is not 0.
+    fn effect_moves(&self, id: &EffectId, params: &EffectParams<'_>) -> bool {
+        self.effect_reads_time(id)
+            && !self
+                .effect_definition(id)
+                .is_some_and(|definition| definition.stops_the_time(params))
+    }
 
     /// The identity a project's effect `id`@`version` draws under; `None` if this renderer cannot
     /// draw it or it is internal.

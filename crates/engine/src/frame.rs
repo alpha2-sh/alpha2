@@ -7,7 +7,7 @@ use alpha2_eval::{
     ActiveClip, ActiveComposition, ActiveEffect, ActiveTransition, EvaluatedVisual, FrameDesc,
     GeneratorPlan, SampleContext, ShapesPlan, StepOp, sample_scalar, sample_visual,
 };
-use alpha2_media::{PixelLayout, SourceId, YuvEncoding};
+use alpha2_media::{CancelToken, PixelLayout, SourceId, YuvEncoding};
 use alpha2_model::{
     ClipBlendMode, EffectValue, FrameInterpolation, Generator, MaskMode, MatteMode, Rgb, ShapeMask,
     TextStyle,
@@ -69,6 +69,12 @@ pub trait FrameProvider {
     /// ([`Following::Last`]) the presented frame is drawn alone.
     fn following_for(&self, _source: &SourceId, _time: MediaTime) -> Following<'_> {
         Following::Last
+    }
+
+    /// Ends the frame's work between its steps, with [`RenderError::Stopped`], once cancelled. The
+    /// default (`None`) never ends it.
+    fn stop(&self) -> Option<&CancelToken> {
+        None
     }
 
     /// Returns the prepared text [`crate::text_key`] names. With the default (none), a frame
@@ -341,7 +347,7 @@ pub trait GpuFrameRenderer: FrameRenderer<Image = RenderedTexture> {
         timings: Option<&mut FrameSubmitTimings>,
     ) -> Result<FrameYuv420pRender, RenderError>;
 
-    /// Renders one frame and packs it straight into caller-owned NV12 plane
+    /// Renders one frame and packs it straight into caller-owned NV12 or P010 plane
     /// textures, with no readback.
     ///
     /// [`GpuFrameRenderer::render_frame_yuv420p_timed`] ending in two textures for a hardware
@@ -380,7 +386,9 @@ fn build_frame_graph<'a>(
     attach_texts(&mut available, frames, size);
     let captions = caption_layers(frame, frames, size)?;
     let motion = shutter::FrameMotion::new(frame, size);
-    let graph = frame_graph(catalog, size, frame, motion, &available, &captions)?;
+    let mut graph = RenderGraph::new(size);
+    graph.set_stop(frames.stop().cloned());
+    let graph = frame_graph(catalog, graph, frame, motion, &available, &captions)?;
     Ok(FrameGraph {
         report,
         graph: Some(graph),
@@ -667,13 +675,12 @@ fn validate_project_effects(
 
 /// Every effect `frame` draws, by id and version.
 fn frame_effects<'a>(frame: &'a FrameDesc) -> impl Iterator<Item = (&'a str, u32)> {
-    let composition_effects = frame
-        .visual
-        .iter()
+    let drawn = || frame.visual.iter().filter(|clip| clip.drawn);
+    let composition_effects = drawn()
         .flat_map(|clip| clip.composition.into_iter().chain(clip.source_composition))
         .flat_map(|composition| composition.plan().effects())
         .map(|effect| (effect.id.as_str(), effect.version));
-    let generator_effects = frame.visual.iter().filter_map(|clip| match clip.generator {
+    let generator_effects = drawn().filter_map(|clip| match clip.generator {
         Some(Generator::Effect { effect })
             if clip
                 .composition
@@ -842,7 +849,7 @@ struct PlacedText<'t> {
 
 impl<'t> PlacedText<'t> {
     fn add_to(self, graph: &mut RenderGraph<'t>) -> Result<RenderNodeId, RenderError> {
-        let layer = text_layer(graph, self.texture, self.visual)?;
+        let layer = text_layer(graph, self.texture, self.visual, 1.0)?;
         graph
             .add_composite(vec![layer])
             .map_err(GraphError::into_render_error)
@@ -863,13 +870,14 @@ fn keyed_source<'t>(
 /// A prepared text placed on the graph's picture by `visual`, as one layer.
 ///
 /// Without shadows or bleeding boxes the layer is the keyed texture itself. Otherwise it is a
-/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
-/// placed glyphs, so offset and blur are in picture pixels; with caster planes each plane casts
-/// its own list, the first plane's lowest.
+/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs.
+/// Shadows are cast by the placed glyphs, their offset and blur in picture pixels times
+/// `shadow_scale`; with caster planes each plane casts its own list, the first plane's lowest.
 pub(crate) fn text_layer<'t>(
     graph: &mut RenderGraph<'t>,
     texture: TextTexture<'t>,
     visual: LayerTransform,
+    shadow_scale: f32,
 ) -> Result<GraphLayer, RenderError> {
     let glyphs = keyed_source(graph, texture.texture, texture.cache_key);
     let casters = texture
@@ -913,6 +921,7 @@ pub(crate) fn text_layer<'t>(
     }
     if texture.casters.is_empty() {
         for shadow in texture.shadows.iter().rev() {
+            let shadow = shadow.scaled(shadow_scale);
             let cast = graph
                 .add_shadow(placed, shadow.offset, shadow.sigma, shadow.color)
                 .map_err(GraphError::into_render_error)?;
@@ -929,6 +938,7 @@ pub(crate) fn text_layer<'t>(
             }])
             .map_err(GraphError::into_render_error)?;
         for shadow in caster.shadows.iter().rev() {
+            let shadow = shadow.scaled(shadow_scale);
             let cast = graph
                 .add_shadow(plane, shadow.offset, shadow.sigma, shadow.color)
                 .map_err(GraphError::into_render_error)?;
@@ -996,9 +1006,8 @@ fn available_textures<'frame, 'eval, 'texture>(
             mix,
         })
     };
-    // A matte no active clip names is drawn nowhere; it needs no frame.
     for (layer, clip) in frame.visual.iter().enumerate() {
-        if !frame.draws(clip) {
+        if !clip.drawn {
             continue;
         }
         let mut textures = ClipFrames {
@@ -1153,7 +1162,7 @@ fn caption_graph_layer<'a>(
     graph: &mut RenderGraph<'a>,
     caption: &CaptionLayer<'a>,
 ) -> Result<GraphLayer, RenderError> {
-    let layer = text_layer(graph, caption.texture, caption.visual)?;
+    let layer = text_layer(graph, caption.texture, caption.visual, 1.0)?;
     if graph.node_kind(layer.source) != Some(RenderNodeKind::Source) {
         graph
             .set_cache_intent(layer.source, CacheIntent::Auto)
@@ -1213,13 +1222,13 @@ fn frame_runtime(frame: &FrameDesc, size: RenderSize) -> EffectRuntime {
 
 fn frame_graph<'a>(
     renderer: &dyn EffectCatalog,
-    size: RenderSize,
+    mut graph: RenderGraph<'a>,
     frame: &'a FrameDesc<'a>,
     motion: shutter::FrameMotion,
     available: &[(&'a ActiveClip<'a>, ClipFrames<'a>)],
     captions: &[CaptionLayer<'a>],
 ) -> Result<RenderGraph<'a>, RenderError> {
-    let mut graph = RenderGraph::new(size);
+    let size = graph.size();
     graph.set_blend_space(match frame.blend_space {
         alpha2_model::BlendSpace::LinearLight => alpha2_render::BlendSpace::LinearLight,
         alpha2_model::BlendSpace::SrgbEncoded => alpha2_render::BlendSpace::SrgbEncoded,
@@ -1695,7 +1704,7 @@ fn clip_picture<'a>(
                 .plan
                 .and_then(GeneratorPlan::shapes)
                 .ok_or(RenderError::InvalidGraph)?;
-            Ok(shapes_node(graph, plan, clip.source_time))
+            shapes_node(graph, plan, clip.source_time)
         }
         (Some(Generator::Effect { effect }), _) => generator_effect_node(
             renderer,
@@ -1735,7 +1744,7 @@ fn shifted_clip_picture<'a>(
                 .plan
                 .and_then(GeneratorPlan::shapes)
                 .ok_or(RenderError::InvalidGraph)?;
-            Ok(shapes_node(graph, plan, source_time))
+            shapes_node(graph, plan, source_time)
         }
         (Some(Generator::Effect { effect }), _) => {
             generator_effect_node(renderer, graph, effect, source_time, clip.data, runtime)
@@ -1747,14 +1756,27 @@ fn shifted_clip_picture<'a>(
 }
 
 /// A shapes generator's picture at picture time `time`, drawn as a vector scene at graph size.
-fn shapes_node(graph: &mut RenderGraph<'_>, plan: &ShapesPlan, time: MediaTime) -> RenderNodeId {
+fn shapes_node(
+    graph: &mut RenderGraph<'_>,
+    plan: &ShapesPlan,
+    time: MediaTime,
+) -> Result<RenderNodeId, RenderError> {
     let size = graph.size();
     let canvas = alpha2_geometry::CanvasSize::new(size.width, size.height);
     let aspect = f64::from(size.width) / f64::from(size.height);
     let items = plan.evaluate(time, aspect);
-    graph.add_vector(std::sync::Arc::new(alpha2_geometry::build_scene(
-        &items, canvas,
-    )))
+    let scene = scene_until(graph, &items, canvas)?;
+    Ok(graph.add_vector(scene))
+}
+
+fn scene_until(
+    graph: &RenderGraph<'_>,
+    items: &[alpha2_geometry::EvaluatedItem],
+    canvas: alpha2_geometry::CanvasSize,
+) -> Result<Arc<alpha2_geometry::VectorScene>, RenderError> {
+    alpha2_geometry::build_scene_until(items, canvas, &|| graph.check_stop().is_err())
+        .map(Arc::new)
+        .map_err(|alpha2_geometry::Stopped| RenderError::Stopped)
 }
 
 /// A fill is timeless, so its node has the same cache key in every frame.
@@ -1784,6 +1806,7 @@ fn generator_effect_node<'a>(
     let runtime = effect_runtime(
         renderer,
         &id,
+        &params,
         EffectRuntime {
             time: picture_time,
             ..runtime
@@ -1948,7 +1971,7 @@ fn step_node<'a>(
                         .as_deref()
                         .and_then(GeneratorPlan::shapes)
                         .ok_or(RenderError::InvalidGraph)?;
-                    shapes_node(graph, plan, at)
+                    shapes_node(graph, plan, at)?
                 }
                 Generator::Effect { effect } => {
                     generator_effect_node(renderer, graph, effect, at, context, runtime)?
@@ -1964,7 +1987,7 @@ fn step_node<'a>(
             let id = project_effect_id(renderer, &effect.id, effect.version)?;
             let active = ActiveEffect::new(effect, time, context);
             let params = effect_params(renderer, &id, active);
-            let runtime = effect_runtime(renderer, &id, runtime);
+            let runtime = effect_runtime(renderer, &id, &params, runtime);
             let mut named = EffectInputs::new();
             for (name, step) in inputs {
                 named.insert(name.as_str(), input(*step)?);
@@ -1990,7 +2013,7 @@ fn step_node<'a>(
             let params = effect_params(renderer, &id, active);
             let runtime = EffectRuntime {
                 progress: sample_scalar(progress, time, &context).clamp(0.0, 1.0),
-                ..effect_runtime(renderer, &id, runtime)
+                ..effect_runtime(renderer, &id, &params, runtime)
             };
             graph.add_transition_with_resources(
                 id,
@@ -2126,9 +2149,8 @@ fn mask_node(
                 rule: mask.fill_rule,
             },
         ];
-        let coverage = graph.add_vector(std::sync::Arc::new(alpha2_geometry::build_scene(
-            &items, canvas,
-        )));
+        let scene = scene_until(graph, &items, canvas)?;
+        let coverage = graph.add_vector(scene);
         #[allow(clippy::cast_precision_loss)]
         let sigma = 0.3125 * sample_scalar(&mask.feather, time, context).max(0.0) * unit as f32;
         let coverage = graph
@@ -2215,14 +2237,13 @@ fn alone(graph: &mut RenderGraph<'_>, layer: GraphLayer) -> Result<RenderNodeId,
         .map_err(GraphError::into_render_error)
 }
 
-/// Drops the frame time from `runtime` when `effect` cannot read it
-/// ([`Renderer::effect_reads_time`]), so its cache key holds across frames.
 fn effect_runtime(
     renderer: &dyn EffectCatalog,
     effect: &EffectId,
+    params: &EffectParams<'_>,
     runtime: EffectRuntime,
 ) -> EffectRuntime {
-    if renderer.effect_reads_time(effect) {
+    if renderer.effect_moves(effect, params) {
         runtime
     } else {
         EffectRuntime {
@@ -2378,7 +2399,7 @@ fn compile_frame_input<'a>(
                 let params = effect_params(renderer, &id, transition.effect);
                 let runtime = EffectRuntime {
                     progress: transition.progress,
-                    ..effect_runtime(renderer, &id, runtime)
+                    ..effect_runtime(renderer, &id, &params, runtime)
                 };
                 compiled[current] = Some(
                     graph

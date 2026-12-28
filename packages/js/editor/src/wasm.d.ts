@@ -8,6 +8,7 @@ declare module "alpha2/wasm" {
   export function parseCaptions(text: string, format: string): string;
   export function parsePluginManifest(text: string): string;
   export function pluginDescriptor(text: string): string;
+  export function pluginOutputCaps(text: string): string;
   export function preparePluginModule(
     bytes: Uint8Array,
     memory_bytes: number,

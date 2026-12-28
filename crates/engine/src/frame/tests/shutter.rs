@@ -804,6 +804,7 @@ fn against_its_blurred_picture(renderer: &Renderer, frame: &FrameDesc<'_>, clip:
         blend_mode: ClipBlendMode::Normal,
         matte: None,
         is_matte: false,
+        drawn: true,
         ..frame.visual[clip]
     }];
     let averaged = draw(renderer, &alone, size());

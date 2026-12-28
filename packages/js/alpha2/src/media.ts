@@ -1,5 +1,5 @@
-// A request up to 2 s past the decode cursor decodes forward instead of seeking.
-const MAX_SEQUENTIAL_DECODE_GAP_TICKS = 240_000n;
+const MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS = 60_000n;
+const MAX_STEP_WITHOUT_KNOWN_KEYFRAMES_TICKS = 240_000n;
 
 /** Presentation slack for an unknown time resolution (0.5 ms plus one tick); also the cap. */
 export const PRESENTATION_SLACK_TICKS = 61n;
@@ -212,6 +212,12 @@ export function presentationSlackTicks(
     ? slack
     : PRESENTATION_SLACK_TICKS;
 }
+const MAX_QUEUED_CHUNKS = 8;
+const MAX_SAMPLE_ENTRY_BYTES = 64 * 1024;
+const OUT_OF_BAND_SETTINGS: ReadonlyMap<string, string> = new Map([
+  ["avc1", "avcC"],
+  ["hvc1", "hvcC"],
+]);
 const DEFAULT_MAX_DECODED_FRAME_BYTES = 64 * 1024 * 1024;
 // The presented frame and the one after. Each holds a hardware decoder surface from a small fixed
 // pool, and holding more stalls some Windows decoders.
@@ -329,12 +335,79 @@ export async function readVideoOrientation(
   const head = await reader.read(0, 12);
   if (head.length >= 4 && readU32(head, 0) === 0x1a45dfa3)
     return matroskaOrientation(reader, trackId);
-  if (head.length >= 8) {
-    const type = ascii(head, 4, 8);
-    if (["ftyp", "moov", "mdat", "free", "wide", "skip"].includes(type))
-      return isobmffOrientation(reader, trackId);
-  }
+  if (startsIsobmff(head)) return isobmffOrientation(reader, trackId);
   return undefined;
+}
+
+function startsIsobmff(head: Uint8Array): boolean {
+  return (
+    head.length >= 8 &&
+    ["ftyp", "moov", "mdat", "free", "wide", "skip"].includes(ascii(head, 4, 8))
+  );
+}
+
+/**
+ * Whether track `trackId` (mediabunny's `InputTrack.id`) of an MP4 or QuickTime file has sample
+ * entries that need differently configured decoders, as videos joined without encoding have.
+ * mediabunny keeps one entry of a track. H.264 entries that differ in their level alone, and codecs
+ * that carry their settings in the stream, do not count.
+ */
+export async function videoSettingsChange(
+  container: ContainerBytes,
+  trackId: number,
+): Promise<boolean> {
+  const reader = new ByteReader(container);
+  if (!startsIsobmff(await reader.read(0, 12))) return false;
+  const file: Box = { type: "", start: 0, end: reader.size };
+  const moov = await child(reader, file, "moov");
+  if (moov === undefined) return false;
+  for await (const box of isobmffBoxes(reader, moov.start, moov.end)) {
+    if (box.type !== "trak") continue;
+    if ((await trackHeader(reader, box))?.id !== trackId) continue;
+    let table: Box | undefined = box;
+    for (const type of ["mdia", "minf", "stbl", "stsd"])
+      table = table && (await child(reader, table, type));
+    if (table === undefined || table.end - table.start > MAX_SAMPLE_ENTRY_BYTES)
+      return false;
+    const bytes = await reader.read(table.start, table.end - table.start);
+    return new Set(await decoderSettings(bytes)).size > 1;
+  }
+  return false;
+}
+
+async function decoderSettings(stsd: Uint8Array): Promise<string[]> {
+  const VERSION_AND_COUNT = 8;
+  const VISUAL_SAMPLE_ENTRY = 78;
+  const reader = new ByteReader(stsd);
+  const settings: string[] = [];
+  for await (const entry of isobmffBoxes(
+    reader,
+    VERSION_AND_COUNT,
+    stsd.length,
+  )) {
+    const boxes = { ...entry, start: entry.start + VISUAL_SAMPLE_ENTRY };
+    const name = OUT_OF_BAND_SETTINGS.get(entry.type);
+    const found =
+      name === undefined ? undefined : await child(reader, boxes, name);
+    const config = stsd.slice(found?.start ?? 0, found?.end ?? 0);
+    if (name === "avcC") clearAvcLevels(config);
+    settings.push(`${entry.type} ${config.join(" ")}`);
+  }
+  return settings;
+}
+
+// ISO/IEC 14496-15, AVCDecoderConfigurationRecord: AVCLevelIndication is byte 3, the count of
+// parameter sets byte 5, and each set follows its 16-bit length. ISO/IEC 14496-10, 7.3.2.1.1:
+// level_idc is the fourth byte of a sequence parameter set.
+function clearAvcLevels(config: Uint8Array): void {
+  if (config.length < 7) return;
+  config[3] = 0;
+  let at = 6;
+  for (let left = (config[5] ?? 0) & 31; left > 0; left -= 1) {
+    if (at + 6 > config.length) return;
+    config[at + 5] = 0;
+    at += 2 + (config[at] ?? 0) * 256 + (config[at + 1] ?? 0);
+  }
 }
 
 class ByteReader {
@@ -429,6 +502,18 @@ async function boxMatrix(
   return [fixed(0), fixed(4), fixed(12), fixed(16)];
 }
 
+async function trackHeader(
+  reader: ByteReader,
+  trak: Box,
+): Promise<{ tkhd: Box; version: number; id: number } | undefined> {
+  const tkhd = await child(reader, trak, "tkhd");
+  if (tkhd === undefined) return undefined;
+  const header = await reader.read(tkhd.start, 24);
+  if (header.length < 24) return undefined;
+  const version = header[0] ?? 0;
+  return { tkhd, version, id: readU32(header, version === 1 ? 20 : 12) };
+}
+
 async function isobmffOrientation(
   reader: ByteReader,
   trackId: number,
@@ -444,14 +529,14 @@ async function isobmffOrientation(
       // Skips creation and modification time, timescale, duration, rate, volume, 10 reserved bytes.
       movie = (await boxMatrix(reader, box, version === 1 ? 48 : 36)) ?? movie;
     } else if (box.type === "trak") {
-      const tkhd = await child(reader, box, "tkhd");
-      if (tkhd === undefined) continue;
-      const header = await reader.read(tkhd.start, 24);
-      if (header.length < 24) continue;
-      const version = header[0];
-      if (readU32(header, version === 1 ? 20 : 12) !== trackId) continue;
+      const header = await trackHeader(reader, box);
+      if (header?.id !== trackId) continue;
       // Skips reserved, duration, 8 reserved, layer, alternate group, volume, 2 reserved bytes.
-      track = await boxMatrix(reader, tkhd, version === 1 ? 52 : 40);
+      track = await boxMatrix(
+        reader,
+        header.tkhd,
+        header.version === 1 ? 52 : 40,
+      );
     }
   }
   if (track === undefined) return undefined;
@@ -720,6 +805,12 @@ export interface EncodedVideoSource {
     mediaTimeTicks: bigint,
     signal: AbortSignal,
   ): AsyncIterable<EncodedVideoChunk>;
+  /**
+   * The presentation time in ticks of the keyframe {@link chunksFrom} starts at. With it, a request
+   * more than half a second ahead seeks only when a keyframe lies in between; without it, one more
+   * than two seconds ahead does.
+   */
+  keyframeBefore?(mediaTimeTicks: bigint, signal: AbortSignal): Promise<bigint>;
 }
 
 /** Decoded output with explicit ownership: the receiver must close `frame`. */
@@ -734,6 +825,8 @@ export interface BrowserDecodedFrame {
   readonly mirror?: boolean;
   /** WebCodecs does not report it; see {@link chromaSitingForStream}. */
   readonly chromaSiting?: ChromaSiting;
+  /** The color space the track declares; see `resolveFrameColor`. */
+  readonly streamColor?: VideoColorSpaceInit;
   /** Set on a frame a `decode: "software"` request was answered with. */
   readonly decode?: "software";
   /**
@@ -764,12 +857,19 @@ export interface BrowserVideoDecoder {
 export interface BrowserVideoDecoderOptions {
   /** Bytes of decoded frames cached (default 64 MiB). Never evicts below two frames. */
   readonly maxCachedFrameBytes?: number;
-  /** Bytes of decoded frames queued ahead of the cursor (default 64 MiB). */
-  readonly maxReadyFrameBytes?: number;
   /** Frames cached at most (default 2, at least 2). Each holds a decoder surface. */
   readonly maxCachedFrames?: number;
   /** Milliseconds without decoder output before the refill fails (default 5000). */
   readonly stallTimeoutMs?: number;
+}
+
+/** Limits for {@link WebCodecsVideoDecoder}, on top of the shared decoder options. */
+export interface WebCodecsVideoDecoderOptions extends BrowserVideoDecoderOptions {
+  /**
+   * Bytes of decoded frames queued ahead of the cursor, those still in the decoder's queue included
+   * (default 64 MiB). The queue holds at least one chunk and at most eight before feeding waits.
+   */
+  readonly maxReadyFrameBytes?: number;
 }
 
 /** Loudspeaker by `FFmpeg` channel name. `UNK` planes (unknown, ambisonic) are not mixed. */
@@ -866,6 +966,8 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
   #cursorTicks?: bigint;
   #leadTicks?: bigint;
   #firstSinceSeek = false;
+  #ended = false;
+  #frameBytes = 1;
   #decoderError?: Error;
   readonly #cache: VideoFrameWindow;
   readonly #maxReadyFrameBytes: number;
@@ -879,11 +981,11 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
   #softwareFallback?: string;
   #decodedAny = false;
 
-  /** Throws `RangeError` for invalid options (see {@link BrowserVideoDecoderOptions}). */
+  /** Throws `RangeError` for invalid options (see {@link WebCodecsVideoDecoderOptions}). */
   constructor(
     sourceId: string,
     source: EncodedVideoSource,
-    options: BrowserVideoDecoderOptions = {},
+    options: WebCodecsVideoDecoderOptions = {},
   ) {
     this.#sourceId = sourceId;
     this.#source = source;
@@ -949,6 +1051,17 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     return this.#reverseCacheHits;
   }
 
+  #sampleAspectOf(frame: VideoFrame): SampleAspect | undefined {
+    const { displayAspectWidth, displayAspectHeight } = this.#source.config;
+    const visible = frame.visibleRect;
+    if (!displayAspectWidth || !displayAspectHeight || !visible)
+      return undefined;
+    return {
+      num: displayAspectWidth * visible.height,
+      den: displayAspectHeight * visible.width,
+    };
+  }
+
   /**
    * A decoder failure retries once from the keyframe with `"prefer-software"`. If that fails too,
    * rejects with `DecodeUnavailableError` when no frame was ever decoded, else with the failure,
@@ -968,7 +1081,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     )
       this.#useSoftware(this.#openedSoftware);
     try {
-      const frame = await withDecoderFallback(
+      return await withDecoderFallback(
         () => this.#refillOnce(request, signal),
         this.#software || signal.aborted
           ? undefined
@@ -982,10 +1095,13 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
           return Promise.resolve();
         },
       );
-      this.#decodedAny = true;
-      return frame;
     } catch (error) {
-      if (this.#decodedAny || signal.aborted) throw error;
+      if (
+        this.#decodedAny ||
+        signal.aborted ||
+        (isDataFailure(error) && (await this.#decodesFirstChunk(signal)))
+      )
+        throw error;
       throw decodeFailureOf(
         error,
         this.#sourceId,
@@ -993,6 +1109,16 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
         false,
       );
     }
+  }
+
+  async #decodesFirstChunk(signal: AbortSignal): Promise<boolean> {
+    for await (const chunk of this.#source.chunksFrom(0n, signal))
+      return decodesKeyChunkAlone(
+        this.#source.config,
+        () => chunk,
+        this.#stallTimeoutMs,
+      );
+    return false;
   }
 
   #useSoftware(software: boolean): void {
@@ -1035,31 +1161,8 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       if (this.#decoderError !== undefined) throw this.#decoderError;
       const kept = this.#cache.after(shown) ?? this.#ready[0]?.clone();
       if (kept !== undefined) return kept;
-      const iterator = this.#iterator;
-      if (iterator === undefined) return null;
-      const next = await nextOrAbort(iterator, signal);
-      if (next.done) {
-        this.#iterator = undefined;
-        await this.#flushAtEnd(decoder, signal);
-        if (this.#ready.length === 0) this.#cache.markEnd();
-        continue;
-      }
-      this.#readSitingFrom(next.value);
-      decoder.decode(next.value);
-      if (decoder.decodeQueueSize > 8) {
-        if (
-          !(await this.#waitForOutput(signal)) &&
-          this.#cache.releaseAllButPresentedAt(shown) === 0
-        )
-          throw decoderStalled(
-            `video decoder ${this.#sourceId} stalled: no output for ` +
-              `${this.#stallTimeoutMs} ms with ${decoder.decodeQueueSize} chunks queued; ` +
-              "its surfaces are held by frames that were never closed",
-            "video-decoder-stalled",
-          );
-      } else {
-        await Promise.resolve();
-      }
+      if (this.#iterator === undefined) return null;
+      await this.#feed(decoder, this.#iterator, shown, signal);
     }
   }
 
@@ -1082,25 +1185,16 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     const cached = this.#cache.presentedAt(target);
     if (cached !== undefined) {
       this.#reverseCacheHits += 1;
-      return {
-        sourceId: this.#sourceId,
-        requestedTimeTicks: request.mediaTimeTicks,
-        decodedTimeTicks: microsecondsToTicks(cached.timestamp),
-        generation: request.generation,
-        frame: cached,
-        rotationDegrees: this.#source.rotationDegrees,
-        mirror: this.#source.mirror ?? false,
-        chromaSiting: this.#chromaSiting,
-      };
+      return this.#answer(request, cached);
     }
     const mustSeek =
       request.reason === "seek" ||
       request.reason === "device-recovery" ||
-      this.#iterator === undefined ||
+      (this.#iterator === undefined && !this.#ended) ||
       this.#generation !== request.generation ||
       this.#cursorTicks === undefined ||
       target <= this.#cursorTicks ||
-      target - this.#cursorTicks > MAX_SEQUENTIAL_DECODE_GAP_TICKS;
+      (await this.#keyframeLiesBetween(this.#cursorTicks, target, signal));
     if (mustSeek) {
       this.#resetCursor();
       this.#cache.clear();
@@ -1122,6 +1216,24 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     }
   }
 
+  async #keyframeLiesBetween(
+    cursor: bigint,
+    target: bigint,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const step = target - cursor;
+    if (this.#ended || step <= MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS)
+      return false;
+    if (this.#source.keyframeBefore === undefined)
+      return step > MAX_STEP_WITHOUT_KNOWN_KEYFRAMES_TICKS;
+    const keyframe = await this.#source.keyframeBefore(
+      target + this.#slack,
+      signal,
+    );
+    throwIfAborted(signal);
+    return keyframe > cursor + this.#slack;
+  }
+
   async #decodeTo(
     request: DecoderRefillRequest,
     target: bigint,
@@ -1132,59 +1244,71 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       throwIfAborted(signal);
       if (this.#decoderError !== undefined) throw this.#decoderError;
       const ready = this.#takeReady(target);
-      if (ready !== undefined) {
-        return {
-          sourceId: this.#sourceId,
-          requestedTimeTicks: request.mediaTimeTicks,
-          decodedTimeTicks: microsecondsToTicks(ready.timestamp),
-          generation: request.generation,
-          frame: ready,
-          rotationDegrees: this.#source.rotationDegrees,
-          mirror: this.#source.mirror ?? false,
-          chromaSiting: this.#chromaSiting,
-        };
-      }
-      const iterator = this.#iterator;
-      if (iterator === undefined) {
+      if (ready !== undefined) return this.#answer(request, ready);
+      if (this.#iterator === undefined)
         throw new RangeError("encoded source ended before the requested frame");
-      }
-      const next = await nextOrAbort(iterator, signal);
-      if (next.done) {
-        this.#iterator = undefined;
-        await this.#flushAtEnd(decoder, signal);
-        const finalFrame = this.#takeReady(target, true);
-        if (this.#ready.length === 0) this.#cache.markEnd();
-        if (finalFrame !== undefined) {
-          return {
-            sourceId: this.#sourceId,
-            requestedTimeTicks: request.mediaTimeTicks,
-            decodedTimeTicks: microsecondsToTicks(finalFrame.timestamp),
-            generation: request.generation,
-            frame: finalFrame,
-            rotationDegrees: this.#source.rotationDegrees,
-            mirror: this.#source.mirror ?? false,
-            chromaSiting: this.#chromaSiting,
-          };
-        }
-        throw new RangeError("encoded source ended before the requested frame");
-      }
-      this.#readSitingFrom(next.value);
-      decoder.decode(next.value);
-      if (decoder.decodeQueueSize > 8) {
-        if (!(await this.#waitForOutput(signal))) {
-          // Every surface is held. Closing queued frames would answer with a later frame.
-          if (this.#cache.releaseAllButPresentedAt(target) === 0)
-            throw decoderStalled(
-              `video decoder ${this.#sourceId} stalled: no output for ` +
-                `${this.#stallTimeoutMs} ms with ${decoder.decodeQueueSize} chunks queued; ` +
-                "its surfaces are held by frames that were never closed",
-              "video-decoder-stalled",
-            );
-        }
-      } else {
-        await Promise.resolve();
-      }
+      await this.#feed(decoder, this.#iterator, target, signal);
     }
+  }
+
+  async #feed(
+    decoder: VideoDecoder,
+    iterator: AsyncIterator<EncodedVideoChunk>,
+    target: bigint,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const next = await nextOrAbort(iterator, signal);
+    if (next.done) {
+      this.#iterator = undefined;
+      await this.#flushAtEnd(decoder, signal);
+      this.#ended = true;
+      if (this.#ready.length === 0) this.#cache.markEnd();
+      return;
+    }
+    this.#readSitingFrom(next.value);
+    decoder.decode(next.value);
+    await Promise.resolve();
+    while (
+      this.#decoder === decoder &&
+      this.#decoderError === undefined &&
+      decoder.decodeQueueSize > this.#mostQueued() &&
+      !this.#ready.some(
+        (frame) => microsecondsToTicks(frame.timestamp) >= target,
+      )
+    ) {
+      if (
+        !(await this.#waitForOutput(signal)) &&
+        this.#cache.releaseAllButPresentedAt(target) === 0
+      )
+        throw decoderStalled(
+          `video decoder ${this.#sourceId} stalled: no output for ` +
+            `${this.#stallTimeoutMs} ms with ${decoder.decodeQueueSize} chunks queued; ` +
+            "its surfaces are held by frames that were never closed",
+          "video-decoder-stalled",
+        );
+    }
+  }
+
+  #mostQueued(): number {
+    const fit = Math.floor(this.#maxReadyFrameBytes / this.#frameBytes);
+    return Math.min(MAX_QUEUED_CHUNKS, Math.max(1, fit));
+  }
+
+  #answer(
+    request: DecoderRefillRequest,
+    frame: VideoFrame,
+  ): BrowserDecodedFrame {
+    return {
+      sourceId: this.#sourceId,
+      requestedTimeTicks: request.mediaTimeTicks,
+      decodedTimeTicks: microsecondsToTicks(frame.timestamp),
+      generation: request.generation,
+      frame,
+      rotationDegrees: this.#source.rotationDegrees,
+      mirror: this.#source.mirror ?? false,
+      chromaSiting: this.#chromaSiting,
+      streamColor: this.#source.config.colorSpace,
+    };
   }
 
   flush(): Promise<void> {
@@ -1213,7 +1337,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
           frame.close();
           return;
         }
-        this.#arrive(frame);
+        this.#arrive(shownAs(frame, this.#sampleAspectOf(frame)));
         this.#notifyOutput();
       },
       error: (error) => {
@@ -1237,6 +1361,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
    * back, sorted, until one arrives that is no earlier than all of them.
    */
   #arrive(frame: VideoFrame): void {
+    this.#decodedAny = true;
     if (!this.#reorders) {
       this.#admit(frame);
       return;
@@ -1256,6 +1381,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
 
   #admit(frame: VideoFrame): void {
     this.#ready.push(frame);
+    this.#frameBytes = videoFrameBytes(frame);
     this.#readyBytes += videoFrameBytes(frame);
     this.#ready.sort((left, right) => left.timestamp - right.timestamp);
     while (
@@ -1286,6 +1412,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     this.#generation = undefined;
     this.#cursorTicks = undefined;
     this.#firstSinceSeek = false;
+    this.#ended = false;
     this.#decoderError = undefined;
     this.#activeTargetTicks = undefined;
   }
@@ -1325,7 +1452,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
    * The last frame at or before the target plus the slack; deciding it needs the next frame, which
    * stays queued. A first frame after a seek that is later than the target is the stream's start.
    */
-  #takeReady(targetTicks: bigint, ended = false): VideoFrame | undefined {
+  #takeReady(targetTicks: bigint): VideoFrame | undefined {
     const deadline = targetTicks + this.#slack;
     while (this.#ready.length > 0) {
       const frame = this.#ready[0];
@@ -1341,7 +1468,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       if (ticks >= targetTicks) return taken;
       taken?.close();
     }
-    return ended ? this.#cache.presentedAt(targetTicks, true) : undefined;
+    return this.#ended ? this.#cache.presentedAt(targetTicks, true) : undefined;
   }
 
   #takeFront(): VideoFrame | undefined {
@@ -1350,6 +1477,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       this.#readyBytes -= videoFrameBytes(frame);
       this.#cache.add(frame);
       this.#firstSinceSeek = false;
+      if (this.#ended && this.#ready.length === 0) this.#cache.markEnd();
     }
     return frame;
   }
@@ -1917,14 +2045,21 @@ import { MAX_BOXES_PER_LEVEL } from "./header-limits.js";
 import { ActiveStopwatch, activeTimeout } from "./active-clock.js";
 import { DecodeSlots } from "./decode-slots.js";
 import { decoderStalled } from "./decoder-stall.js";
-import { type ChromaSiting, chromaSitingForStream } from "./chroma-siting.js";
+import {
+  type ChromaSiting,
+  chromaSitingForStream,
+  type SampleAspect,
+} from "./chroma-siting.js";
 import {
   DecodeUnavailableError,
   decodeRefusalMessage,
   PlanarDecodeUnavailableError,
+  shownAs,
 } from "./hdr-frames.js";
 import {
   decodeFailureOf,
+  decodesKeyChunkAlone,
   isDecoderFailure,
+  isDataFailure,
   withDecoderFallback,
 } from "./decoder-fallback.js";

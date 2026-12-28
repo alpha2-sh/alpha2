@@ -747,6 +747,35 @@ test(
 );
 
 test(
+  "a FLAC comment block with an impossible length has no speakers",
+  { skip },
+  () => {
+    for (const vendor of [
+      0, 1, 0x7fffffff, 0xfffffff7, 0xfffffff8, 0xfffffffb, 0xfffffffc,
+      0xffffffff,
+    ]) {
+      const block = new Uint8Array(8);
+      new DataView(block.buffer).setUint32(0, vendor, true);
+      const description = flacHead([]).slice(0, 42);
+      const whole = Uint8Array.of(
+        ...description,
+        ...[0x84, 0, 0, block.length],
+        ...block,
+      );
+      assert.equal(wasm.flacCommentAudioSpeakers(block, 4), undefined);
+      assert.equal(wasm.flacDescriptionAudioSpeakers(whole, 4), undefined);
+    }
+    const masked = flacHead(["WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x107"]);
+    assert.deepEqual(wasm.flacDescriptionAudioSpeakers(masked, 4), [
+      "FL",
+      "FR",
+      "FC",
+      "BC",
+    ]);
+  },
+);
+
+test(
   "a codec whose decoder sets the layout is not laid out by its container",
   { skip },
   async () => {
@@ -939,3 +968,42 @@ test("an MP4 top-level walk for moov stops after a bounded number of boxes", asy
   );
   assert.ok(reads < 10_000, `${reads} reads`);
 });
+
+test(
+  "a track without a layout box declares nothing although another has one",
+  { skip },
+  async () => {
+    const mpeg51D = (124 << 16) | 6;
+    const filmOrder = chan(mpeg51D);
+    const trak = (id, ...layout) => {
+      const tkhd = box("tkhd", new Uint8Array(84));
+      new DataView(tkhd.buffer).setUint32(8 + 12, id);
+      const entry = box("sowt", new Uint8Array(28), ...layout);
+      const stsdHeader = Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 1]);
+      return box(
+        "trak",
+        tkhd,
+        box("mdia", box("minf", box("stbl", box("stsd", stsdHeader, entry)))),
+      );
+    };
+    const file = box(
+      "moov",
+      trak(1, box("chan", new Uint8Array(4), filmOrder)),
+      trak(2),
+    );
+    const speakers = (id) =>
+      readAudioSpeakers(
+        wasm,
+        blobReader(file),
+        file.length,
+        { id, codec: "pcm-s16", numberOfChannels: 6 },
+        null,
+      );
+    assert.deepEqual(
+      await speakers(1),
+      movChanSpeakers(wasm, filmOrder, 6),
+      "the declared track",
+    );
+    assert.equal(await speakers(2), null, "the undeclared track");
+  },
+);

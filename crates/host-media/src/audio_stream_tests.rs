@@ -1,3 +1,6 @@
+use std::collections::VecDeque;
+use std::time::Duration;
+
 use alpha2_container::{AudioTrack, DemuxError, TrackId, TrackKind};
 use bytes::Bytes;
 
@@ -1159,4 +1162,115 @@ fn a_cut_off_file_fails_a_strict_decode_and_ends_a_tolerant_one() {
         (recorded[0].stage, recorded[0].pts),
         ("end of file", Some(2_000))
     );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum During {
+    AnOutput,
+    AnInput,
+}
+
+struct Freezes(During, Duration);
+
+struct Freezing {
+    during: During,
+    by: Duration,
+    out: VecDeque<PcmChunk>,
+    calls: usize,
+    finished: bool,
+}
+
+impl AudioBackends for Freezes {
+    fn open(&self, _track: &TrackInfo) -> Result<Box<dyn AudioDecodeBackend>, BackendError> {
+        Ok(Box::new(Freezing {
+            during: self.0,
+            by: self.1,
+            out: VecDeque::new(),
+            calls: 0,
+            finished: false,
+        }))
+    }
+}
+
+impl Freezing {
+    fn call(&mut self) {
+        self.calls += 1;
+        if self.calls == 5 {
+            crate::recovery::VIRTUAL_CLOCK
+                .with(|clock| clock.set(clock.get().map(|now| now + self.by)));
+        }
+    }
+}
+
+impl AudioDecodeBackend for Freezing {
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        if matches!(self.during, During::AnInput) {
+            self.call();
+        }
+        self.out.push_back(PcmChunk {
+            pts: packet.pts,
+            sample_rate: 48_000,
+            planes: vec![vec![0.25; 1024]; 2],
+            speakers: None,
+        });
+        Ok(Submit::Accepted)
+    }
+
+    fn receive(&mut self, _wait: bool) -> Result<AudioPoll, BackendError> {
+        Ok(match self.out.pop_front() {
+            Some(chunk) => {
+                if matches!(self.during, During::AnOutput) {
+                    self.call();
+                }
+                AudioPoll::Chunk(chunk)
+            }
+            None if self.finished => AudioPoll::Drained,
+            None => AudioPoll::Pending,
+        })
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.finished = true;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
+
+fn read_frozen(during: During, by: Duration) -> Result<usize, String> {
+    let packets = (0..20)
+        .map(|packet| (packet * 1024, 1024, (0, 0)))
+        .collect::<Vec<_>>();
+    let mut stream = AudioStream::open(
+        pcm(&packets),
+        0,
+        Arc::new(Freezes(during, by)),
+        48_000,
+        DecodePolicy::default(),
+    )
+    .map_err(|error| error.to_string())?;
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(Some(Duration::ZERO)));
+    let cancel = CancelToken::default();
+    let mut frames = 0;
+    let outcome = loop {
+        match stream.next_block(&cancel) {
+            Ok(Some(block)) => frames += block.frames(),
+            Ok(None) => break Ok(frames),
+            Err(error) => break Err(error.to_string()),
+        }
+    };
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(None));
+    outcome
+}
+
+#[test]
+fn a_decode_goes_on_after_the_app_was_frozen_for_eleven_seconds() {
+    for during in [During::AnInput, During::AnOutput] {
+        for seconds in [9, 11, 60] {
+            let outcome = read_frozen(during, Duration::from_secs(seconds));
+            assert_eq!(outcome, Ok(20 * 1024), "{seconds} s during {during:?}");
+        }
+    }
 }

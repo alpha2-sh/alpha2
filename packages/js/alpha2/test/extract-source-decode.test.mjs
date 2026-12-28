@@ -207,6 +207,9 @@ function binding(needs, supplied) {
           need === undefined ? { step: "done" } : { step: "need", need },
         );
       }
+      sourceColorMetadata() {
+        return undefined;
+      }
       supplyYuvFrame(pts, slack, format) {
         supplied.push({ pts: Number(pts), slack: Number(slack), format });
       }

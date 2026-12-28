@@ -15,6 +15,7 @@ use alpha2_layout::{
     PictureSize, ShadowPixels, TextAnimation, TextBounds, TextDraw, animated_text_key, shaped_key,
     text_draw,
 };
+use alpha2_media::CancelToken;
 use alpha2_model::{Generator, TextContent, TextStyle};
 use alpha2_render::{
     CpuImage, CpuRenderer, CpuSource, RenderCacheKey, RenderError, RenderSize, Renderer,
@@ -423,9 +424,20 @@ impl TextTextures {
         frame: &FrameDesc,
         size: RenderSize,
     ) -> Result<(), TextError> {
+        self.prepare_until(renderer, frame, size, &CancelToken::default())
+    }
+
+    fn prepare_until(
+        &mut self,
+        renderer: &dyn TextUpload,
+        frame: &FrameDesc,
+        size: RenderSize,
+        stop: &CancelToken,
+    ) -> Result<(), TextError> {
         self.frame += 1;
         let picture = picture(size);
         for text in frame_texts(frame) {
+            check_stop(stop)?;
             let key = animated_text_key(text.content, text.style, picture, text.time);
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.last_used = self.frame;
@@ -448,7 +460,8 @@ impl TextTextures {
             self.rasterize(renderer, key, &draw)?;
         }
         for (plan, time) in frame_layouts(frame) {
-            self.prepare_layout(renderer, plan, time, size)?;
+            check_stop(stop)?;
+            self.prepare_layout(renderer, plan, time, size, stop)?;
         }
         while self.layouts.len() > RETAINED_LAYOUTS {
             let Some(oldest) = self
@@ -628,6 +641,7 @@ impl TextTextures {
         plan: &LayoutPlan,
         time: alpha2_time::MediaTime,
         size: RenderSize,
+        stop: &CancelToken,
     ) -> Result<(), TextError> {
         let evaluated = plan.evaluate(time);
         let key = layout_key(evaluated.key, size);
@@ -656,6 +670,7 @@ impl TextTextures {
         let (texts, requests) = alpha2_layout::layout_texts(&evaluated, &resolved, picture);
         let mut boxes = Vec::with_capacity(texts.len());
         for text in &texts {
+            check_stop(stop)?;
             boxes.push(match text {
                 None => None,
                 Some(text_key) => {
@@ -679,7 +694,10 @@ impl TextTextures {
                 }
             });
         }
-        let items = crate::layout::paint::paint_list(&evaluated, &resolved, size, &boxes);
+        let items = crate::layout::paint::paint_list(&evaluated, &resolved, size, &boxes, &|| {
+            stop.is_cancelled()
+        })
+        .map_err(|alpha2_geometry::Stopped| TextError::Render(RenderError::Stopped))?;
         self.layouts.insert(
             key,
             LayoutEntry {
@@ -756,11 +774,27 @@ impl TextTextures {
         time: alpha2_time::MediaTime,
         size: RenderSize,
     ) -> Result<(), crate::EngineError> {
+        self.prepare_at_until(renderer, project, time, size, &CancelToken::default())
+    }
+
+    /// [`Self::prepare_at`], ending between two texts or shapes once `stop` is cancelled.
+    ///
+    /// # Errors
+    /// As [`Self::prepare_at`], and [`RenderError::Stopped`] in [`crate::EngineError::Text`] once
+    /// stopped.
+    pub fn prepare_at_until(
+        &mut self,
+        renderer: &dyn TextUpload,
+        project: &crate::EngineProject,
+        time: alpha2_time::MediaTime,
+        size: RenderSize,
+        stop: &CancelToken,
+    ) -> Result<(), crate::EngineError> {
         if !project.draws_text() {
             return Ok(());
         }
         let frame = project.evaluate(time)?;
-        self.prepare(renderer, &frame, size)
+        self.prepare_until(renderer, &frame, size, stop)
             .map_err(crate::EngineError::Text)
     }
 
@@ -834,7 +868,7 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
     let generators = frame
         .visual
         .iter()
-        .filter(|clip| frame.draws(clip))
+        .filter(|clip| clip.drawn)
         .flat_map(|clip| {
             let own = clip
                 .generator
@@ -898,13 +932,26 @@ fn text_key_of(request: &TextRasterRequest) -> u64 {
 pub struct FramesWithText<'a> {
     frames: &'a dyn crate::FrameProvider,
     texts: &'a TextTextures,
+    stop: Option<CancelToken>,
 }
 
 impl<'a> FramesWithText<'a> {
     /// `frames` with the texts `texts` holds.
     #[must_use]
     pub fn new(frames: &'a dyn crate::FrameProvider, texts: &'a TextTextures) -> Self {
-        Self { frames, texts }
+        Self {
+            frames,
+            texts,
+            stop: None,
+        }
+    }
+
+    /// Ends a frame drawn from these between its steps once `stop` is cancelled
+    /// ([`crate::FrameProvider::stop`]).
+    #[must_use]
+    pub fn with_stop(mut self, stop: &CancelToken) -> Self {
+        self.stop = Some(stop.clone());
+        self
     }
 }
 
@@ -941,6 +988,10 @@ impl crate::FrameProvider for FramesWithText<'_> {
         self.frames.source_key(source, time)
     }
 
+    fn stop(&self) -> Option<&CancelToken> {
+        self.stop.as_ref().or_else(|| self.frames.stop())
+    }
+
     fn text(&self, key: u64) -> Option<TextTexture<'_>> {
         self.texts.get(key)
     }
@@ -950,6 +1001,13 @@ impl crate::FrameProvider for FramesWithText<'_> {
     }
 }
 
+fn check_stop(stop: &CancelToken) -> Result<(), TextError> {
+    if stop.is_cancelled() {
+        return Err(TextError::Render(RenderError::Stopped));
+    }
+    Ok(())
+}
+
 /// Every layout `frame` may draw, with its picture time.
 pub(crate) fn frame_layouts<'f>(
     frame: &'f FrameDesc<'_>,
@@ -957,7 +1015,7 @@ pub(crate) fn frame_layouts<'f>(
     frame
         .visual
         .iter()
-        .filter(|clip| frame.draws(clip))
+        .filter(|clip| clip.drawn)
         .flat_map(|clip| {
             let own = clip
                 .plan

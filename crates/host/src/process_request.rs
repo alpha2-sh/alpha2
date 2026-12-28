@@ -100,7 +100,6 @@ enum OutputSinkState {
         path: PathBuf,
         frame_rate: FrameRate,
         range_start: i64,
-        origin_ticks: Option<i64>,
         partial: Option<PartialOutput>,
         sink: Option<Box<NativeMatteEncodeSink>>,
         width: Option<u32>,
@@ -276,7 +275,6 @@ impl<'a> HostMediaSinks<'a> {
                     path: path.clone(),
                     frame_rate,
                     range_start: range_start.ticks(),
-                    origin_ticks: None,
                     partial,
                     sink: None,
                     width: None,
@@ -501,7 +499,6 @@ impl MediaSink for HostMediaSinks<'_> {
             path,
             frame_rate,
             range_start,
-            origin_ticks,
             partial,
             sink,
             width: stored_width,
@@ -529,8 +526,7 @@ impl MediaSink for HostMediaSinks<'_> {
             *stored_height = Some(height);
             sink.insert(Box::new(created))
         };
-        let origin = *origin_ticks.get_or_insert((*range_start).min(time.ticks()));
-        let pts = MediaTime(time.ticks().saturating_sub(origin));
+        let pts = MediaTime(time.ticks().saturating_sub(*range_start).max(0));
         matte_sink
             .write_luma8(pts, data, cancel)
             .map_err(|error| stash(encode_error(error)))
@@ -541,11 +537,22 @@ impl MediaSink for HostMediaSinks<'_> {
 ///
 /// # Errors
 /// Returns a [`HostError`] if validation, plugin loading, decoding, processing, or encoding fails.
+pub fn handle(
+    host: &mut Host,
+    request: ProcessPluginHostRequest,
+    out: &Responder,
+    options: ExtractOptions,
+) -> Result<Value, HostError> {
+    let assets = request.assets.clone();
+    process(host, request, out, options)
+        .map_err(|error| crate::remote_media::name_source(error, &assets))
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "validates request, prepares media readers, runs session, and executes three-stage publish"
 )]
-pub fn handle(
+fn process(
     host: &mut Host,
     request: ProcessPluginHostRequest,
     out: &Responder,

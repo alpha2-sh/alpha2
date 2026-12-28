@@ -183,6 +183,7 @@ fn the_synchronous_frame_supply_keys_a_frame_by_its_picture() {
         &project,
         &crate::tests::locations(&assets),
         std::sync::Arc::default(),
+        CancelToken::default(),
     )
     .expect("frames");
     let mut key_at = |ticks: i64| {
@@ -192,6 +193,7 @@ fn the_synchronous_frame_supply_keys_a_frame_by_its_picture() {
             source_id: source.clone(),
             media_time: MediaTime::from_ticks(ticks),
             following: false,
+            reduction: 1,
         };
         frames
             .supply(&renderer, std::slice::from_ref(&need))

@@ -92,6 +92,7 @@ impl Renderer {
             resources,
             runtime,
             output,
+            region,
         } = pass;
         let drawn = self.effect_pipeline(registered)?;
         let source_b = match (registered.definition.kind, source_b) {
@@ -197,29 +198,26 @@ impl Renderer {
             ],
         };
         let pixels = u64::from(size.width) * u64::from(size.height);
+        let drawn_region = region.unwrap_or(crate::composite::PixelRect::whole(size));
         let placement = encoder.place_pass(
-            crate::FrameCost::of(registered.cost, pixels),
-            crate::composite::PixelRect::whole(size),
+            crate::FrameCost::of(registered.cost, drawn_region.area()),
+            drawn_region,
             true,
             Some(alpha2_gpu::PassKey::new(registered.pass_id, pixels)),
             Some(id),
         );
         if placement.pilot.is_some() || placement.pieces.count() > 1 {
-            encoder.encode_pieces(
-                placement,
-                crate::composite::PixelRect::whole(size),
-                |encoder, piece| {
-                    encode_pass(
-                        encoder,
-                        &drawn.pipeline,
-                        &bind_group,
-                        &self.linear_sampler,
-                        output,
-                        None,
-                        piece,
-                    );
-                },
-            );
+            encoder.encode_pieces(placement, drawn_region, |encoder, piece| {
+                encode_pass(
+                    encoder,
+                    &drawn.pipeline,
+                    &bind_group,
+                    &self.linear_sampler,
+                    output,
+                    None,
+                    piece,
+                );
+            });
             return Ok(None);
         }
         // One reusable probe: a query set per pass exhausts Metal counter buffers, and the failed
@@ -228,7 +226,7 @@ impl Renderer {
         if timing.is_some() {
             // Advance a pending timestamp map first so one slow map cannot latch `busy` on polled
             // backends.
-            let _ = self.gpu.poll(wgpu::PollType::Poll);
+            let _ = self.poll(wgpu::PollType::Poll);
         }
         let probe = timing
             .and_then(|epoch| Some((epoch, self.timestamp_probe()?)))
@@ -240,7 +238,7 @@ impl Renderer {
             &self.linear_sampler,
             output,
             probe.map(|(_, probe)| &probe.queries),
-            Piece::first(None),
+            Piece::first(region),
         );
         if let Some((_, probe)) = probe {
             encoder.resolve_query_set(&probe.queries, 0..2, &probe.resolve, 0);
@@ -336,6 +334,7 @@ pub(crate) struct EffectPass<'a> {
     pub(crate) resources: &'a EffectResources,
     pub(crate) runtime: EffectRuntime,
     pub(crate) output: &'a wgpu::TextureView,
+    pub(crate) region: Option<crate::composite::PixelRect>,
 }
 
 pub(crate) fn encode_params(
@@ -524,6 +523,9 @@ fn encode_pass(
     bind_group.set(&mut pass, 0);
     sampler.set(&mut pass);
     if let Some(scissor) = scissor {
+        if scissor.is_empty() {
+            return;
+        }
         pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
     }
     pass.draw(0..3, 0..1);

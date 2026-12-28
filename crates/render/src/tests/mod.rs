@@ -32,6 +32,7 @@ mod chroma_siting;
 mod colour_spaces;
 mod composite_batch;
 mod compositing;
+mod content_region;
 mod coverage;
 mod cpu_bands;
 mod cpu_composite;
@@ -460,6 +461,7 @@ fn runtime_tint_effect(wgsl_body: &str) -> EffectDef {
         }],
         resources: Vec::new(),
         wgsl_body: wgsl_body.into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
         description: None,

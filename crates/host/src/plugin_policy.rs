@@ -272,7 +272,7 @@ impl PluginPolicy {
         Ok(match self.isolation {
             PluginIsolation::InProcess => Isolation::InProcess,
             PluginIsolation::Process => Isolation::Child(WorkerCommand {
-                program: std::env::current_exe().map_err(|error| {
+                program: alpha2_host_worker::own_program().map_err(|error| {
                     PluginError::new(
                         codes::LOAD_FAILED,
                         format!(

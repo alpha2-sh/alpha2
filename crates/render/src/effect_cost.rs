@@ -688,6 +688,34 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_from_a_negative_literal_is_priced_at_its_count() {
+        for (header, count) in [
+            ("var i = -12; i <= 12; i++", 25),
+            ("var i: i32 = -12; i < 12; i++", 24),
+            ("var i = -12i; i <= -5i; i++", 8),
+            ("var i = 3; i < -3; i++", 0),
+            ("var i = -1; i <= 1022; i++", 1024),
+            ("var i = -1; i <= 1023; i++", 1024),
+            ("var i = -12u; i <= 12u; i++", 1024),
+        ] {
+            let body = format!(
+                "fn effect(uv: vec2f, src: vec4f) -> vec4f {{ var a = src; \
+                 for ({header}) {{ a = a * sample_src(uv); }} return a; }}"
+            );
+            assert_eq!(cost(&body).fetches, count, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_gaussian_pass_is_priced_at_its_25_taps() {
+        let pass = crate::builtins::internal_effect_definitions()
+            .into_iter()
+            .find(|definition| definition.id.as_str() == crate::builtins::GAUSSIAN_BLUR_PASS_ID)
+            .expect("the blur's pass");
+        assert_eq!(cost(&pass.wgsl_body).fetches, 25);
+    }
+
+    #[test]
     fn a_counted_loop_is_priced_at_its_literal_count_however_its_counter_is_written() {
         for (header, write, count) in [
             ("var i = 0u; i < 8u; i++", "(i)--;", 8),

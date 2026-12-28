@@ -386,6 +386,7 @@ fn decode_channels(input: &AudioStreamBasicDescription) -> Vec<u32> {
 fn codec_name(codec: AudioCodec) -> String {
     match codec {
         AudioCodec::Aac => "AAC".into(),
+        AudioCodec::Mp2 => "MP2".into(),
         AudioCodec::Mp3 => "MP3".into(),
         AudioCodec::Opus => "Opus".into(),
         AudioCodec::Vorbis => "Vorbis".into(),
@@ -420,7 +421,11 @@ fn input_format(
         AudioCodec::Opus => (code(*b"opus"), private.to_vec(), 960),
         AudioCodec::Ac3 => (code(*b"ac-3"), Vec::new(), 1_536),
         AudioCodec::Eac3 => (code(*b"ec-3"), Vec::new(), 1_536),
-        AudioCodec::Vorbis | AudioCodec::Pcm(_) | AudioCodec::Dts | AudioCodec::Other(_) => {
+        AudioCodec::Mp2
+        | AudioCodec::Vorbis
+        | AudioCodec::Pcm(_)
+        | AudioCodec::Dts
+        | AudioCodec::Other(_) => {
             return Err(BackendError::Unsupported(format!(
                 "AudioToolbox has no {} decoder",
                 codec_name(audio.codec)

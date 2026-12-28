@@ -32,7 +32,7 @@ function Preview({ workerUrl, refill, time }) {
 }
 ```
 
-`createPlayer` builds an `Alpha2Player` from `alpha2/player` (here over a render worker from `alpha2/worker`), and `refill` decodes and uploads missing frames. `replaceSurface` lets the player recover from a lost GPU onto a fresh canvas element while keeping the same player instance.
+`createPlayer` builds an `Alpha2Player` from `alpha2/player` (here over a render worker from `alpha2/worker`), and `refill` decodes and uploads missing frames, and those the player asks for ahead of a cut (`lookAheadTicks`). `replaceSurface` lets the player recover from a lost GPU onto a fresh canvas element while keeping the same player instance.
 
 The component creates a `width` x `height` canvas, presents `timeTicks` on change, and disposes the player on unmount. Each mount (including `<StrictMode>` or `<Activity>` remounts) gets a fresh canvas and player.
 

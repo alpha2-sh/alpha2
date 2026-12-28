@@ -6365,6 +6365,194 @@
     }
    ]
   },
+  "vp9-alpha-bars-bt601-full.webm": {
+   "remux": {
+    "tracks": [
+     {
+      "codec": "vp9",
+      "codec_id": "V_VP9",
+      "color": {
+       "primaries": "smpte170m",
+       "range": "pc",
+       "space": "smpte170m",
+       "transfer": "smpte170m"
+      },
+      "default": false,
+      "duration": null,
+      "first_packets": [
+       [
+        0,
+        0,
+        33,
+        1,
+        291,
+        "96451addc711d60d87471eb54831318844ec9496b27e2c2451d812c637ed884b",
+        0,
+        0
+       ],
+       [
+        33,
+        33,
+        33,
+        0,
+        18,
+        "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+        0,
+        0
+       ],
+       [
+        67,
+        67,
+        33,
+        0,
+        18,
+        "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+        0,
+        0
+       ],
+       [
+        100,
+        100,
+        33,
+        0,
+        18,
+        "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+        0,
+        0
+       ],
+       [
+        133,
+        133,
+        33,
+        0,
+        18,
+        "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+        0,
+        0
+       ],
+       [
+        167,
+        167,
+        33,
+        0,
+        18,
+        "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+        0,
+        0
+       ]
+      ],
+      "height": 144,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": null,
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 6,
+      "packets_sha256": "886a1eb0e57c283e88266b4bfb6f47a54cf99c1562570895a04e1bbfdcbaf481",
+      "sar": "2:1",
+      "time_base": "1/1000",
+      "timescale": 1000,
+      "title": null,
+      "width": 256
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "codec": "vp9",
+     "codec_id": "V_VP9",
+     "color": {
+      "primaries": "smpte170m",
+      "range": "pc",
+      "space": "smpte170m",
+      "transfer": "smpte170m"
+     },
+     "default": false,
+     "duration": null,
+     "first_packets": [
+      [
+       0,
+       0,
+       33,
+       1,
+       291,
+       "96451addc711d60d87471eb54831318844ec9496b27e2c2451d812c637ed884b",
+       0,
+       0
+      ],
+      [
+       33,
+       33,
+       33,
+       0,
+       18,
+       "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+       0,
+       0
+      ],
+      [
+       67,
+       67,
+       33,
+       0,
+       18,
+       "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+       0,
+       0
+      ],
+      [
+       100,
+       100,
+       33,
+       0,
+       18,
+       "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+       0,
+       0
+      ],
+      [
+       133,
+       133,
+       33,
+       0,
+       18,
+       "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+       0,
+       0
+      ],
+      [
+       167,
+       167,
+       33,
+       0,
+       18,
+       "a9f24e4ecebcafd2ee4eb812c8d35737ec0518bfab8d1b976fdeebc6e4b9dec3",
+       0,
+       0
+      ]
+     ],
+     "height": 144,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": null,
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 6,
+     "packets_sha256": "886a1eb0e57c283e88266b4bfb6f47a54cf99c1562570895a04e1bbfdcbaf481",
+     "sar": "2:1",
+     "time_base": "1/1000",
+     "timescale": 1000,
+     "title": null,
+     "width": 256
+    }
+   ]
+  },
   "vp9-alpha-gop.webm": {
    "remux": {
     "tracks": [

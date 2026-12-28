@@ -10,6 +10,7 @@ use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 use alpha2_engine::{ExportTextureStep, Exporter, FrameProvider, FramesWithText, QualityProfile};
+use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
 use alpha2_native::{ExistingOutput, OutputTarget};
@@ -22,7 +23,7 @@ use crate::decode::{DecodeScheduler, DecodeWorker};
 use crate::encode::PipelineFailure;
 use crate::error::HostPipelineError;
 use crate::export_decode::ExportDecodePlan;
-use crate::host::{Host, result_cache_budget, written_path};
+use crate::host::{Host, written_path};
 use crate::metrics::ExportMetrics;
 use crate::protocol::EffectRequest;
 use crate::protocol::StillEntry;
@@ -65,30 +66,44 @@ impl Host {
                 .map_err(HostPipelineError::from_error)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.reserve_result_cache(result_cache_budget(
+        self.reserve_result_cache(result_cache_bytes(
             size,
             self.renderer.intermediate_format(),
         ));
         let cancel = crate::termination::export_cancel();
-        let providers = self.export_providers(&project, size);
+        let providers = self.export_providers(&snapshot, size);
         let first = exporters[order[0]].effective_range().start();
         let last = exporters[order[order.len() - 1]].effective_range().end();
         let range = TimeRange::new(first, last).map_err(HostPipelineError::from_error)?;
+        let decode_sources = self.decode_sources(
+            &snapshot,
+            assets,
+            range,
+            true,
+            order
+                .iter()
+                .filter_map(|&index| exporters[index].pending_time()),
+        )?;
         let plan = ExportDecodePlan::new(
-            self.export_codec_split(&project, assets, range, true, (false, None)),
+            self.export_codec_split(&decode_sources, (false, None)),
             providers,
         );
+        let failure = PipelineFailure::default();
         let mut worker = DecodeWorker::spawn(
             &project,
             assets,
             &self.decode_worker_config(&plan),
             cancel.clone(),
-            PipelineFailure::default(),
+            failure.clone(),
         )?;
-        let mut gpu_frames = self.export_gpu_frames(size, &project);
+        let mut gpu_frames = self.export_gpu_frames(size, &snapshot);
         let mut cpu_frames = crate::cpu_frames::NativeCpuFrames::new(size, self.cache_scope);
         cpu_frames.color = gpu_frames.color;
-        let mut metrics = ExportMetrics::default();
+        cpu_frames.reductions = gpu_frames.reductions.clone();
+        let mut metrics = ExportMetrics {
+            hardware_fallbacks: plan.hardware_fallbacks.clone(),
+            ..ExportMetrics::default()
+        };
         let mut timings = StillTimings::default();
         let mut answers = vec![Value::Null; stills.len()];
         let mut pngs: Vec<(usize, Vec<u8>)> = Vec::new();
@@ -105,9 +120,7 @@ impl Host {
                 if let Some(decoded) = worker.result_timeout(WORKER_RETRY_INTERVAL)? {
                     break decoded;
                 }
-                if cancel.is_cancelled() {
-                    return Err(HostPipelineError::new("the still was cancelled"));
-                }
+                check_cancel(&cancel, &failure)?;
             };
             let bytes = decoded.bytes;
             if let Err(error) = scheduler.accept(&decoded, 0) {
@@ -138,14 +151,20 @@ impl Host {
             let pixels = {
                 let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
                 texts
-                    .prepare_at(self.renderer.text_upload(), &snapshot, frame_time, size)
+                    .prepare_at_until(
+                        self.renderer.text_upload(),
+                        &snapshot,
+                        frame_time,
+                        size,
+                        &cancel,
+                    )
                     .map_err(HostPipelineError::from_error)?;
                 let supply: &dyn FrameProvider = if self.renderer.cpu().is_some() {
                     &cpu_frames
                 } else {
                     &gpu_frames
                 };
-                let frames = FramesWithText::new(supply, &texts);
+                let frames = FramesWithText::new(supply, &texts).with_stop(&cancel);
                 match &self.renderer {
                     RendererBackend::Gpu(renderer) => {
                         let texture = rendered(exporter.render_next_texture(
@@ -215,7 +234,7 @@ impl Host {
             }
             timings.write += write_started.elapsed();
             answers[index] = answer;
-            check_cancel(&cancel)?;
+            check_cancel(&cancel, &failure)?;
         }
         worker.finish()?;
         // Attached in request order, which is the order their indices were given in.
@@ -270,9 +289,9 @@ fn rendered<I>(
     }
 }
 
-fn check_cancel(cancel: &CancelToken) -> Result<(), HostPipelineError> {
+fn check_cancel(cancel: &CancelToken, failure: &PipelineFailure) -> Result<(), HostPipelineError> {
     if cancel.is_cancelled() {
-        Err(HostPipelineError::new("the still was cancelled"))
+        Err(failure.cause_or(HostPipelineError::new("the still was cancelled")))
     } else {
         Ok(())
     }

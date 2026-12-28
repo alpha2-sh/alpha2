@@ -505,9 +505,12 @@ impl NativeAvEncodeSink {
                 .as_mut()
                 .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
             let bytes = u64::try_from(queued.packet.size).unwrap_or(0);
-            timed(total, || output.interleaved_write_frame(&mut queued.packet))
-                .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-            self.partial.wrote(bytes)?;
+            timed(total, || {
+                output
+                    .interleaved_write_frame(&mut queued.packet)
+                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
+                self.partial.wrote(bytes)
+            })?;
         }
         Ok(())
     }
@@ -939,20 +942,7 @@ impl NativeAvEncodeSink {
         .map_err(encode_adapter_error)?;
         self.drain_video_packets(Some(cancel))?;
         self.write_ready_packets(Some(cancel))?;
-        beat_encode_call();
-        self.output
-            .as_mut()
-            .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?
-            .write_trailer()
-            .map_err(encode_adapter_error)?;
-        // A write error reported only at close fails the export here, before the rename.
-        if let Some(output) = self.output.take() {
-            beat_encode_call();
-            output
-                .close()
-                .map_err(|error| encode_adapter_error_at("closing the output", error))?;
-        }
-        Ok(())
+        crate::partial::close_muxer(&mut self.output, &mut self.partial, cancel)
     }
 }
 

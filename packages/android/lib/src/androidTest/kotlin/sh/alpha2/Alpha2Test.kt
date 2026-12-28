@@ -2,17 +2,29 @@ package sh.alpha2
 
 import android.graphics.PixelFormat
 import android.hardware.HardwareBuffer
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
@@ -23,9 +35,11 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -414,6 +428,248 @@ class Alpha2Test {
                 newer.cancelAndJoin()
                 assertTrue("the newer flow heard nothing after the older one ended", heard)
             }
+        }
+    }
+
+    private fun wav(name: String, rate: Int, frames: Int, left: Short = 0, right: Short = 0): File {
+        val file = File(instrumentation.targetContext.cacheDir, name)
+        val bytes = frames * 4
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray()).putInt(36 + bytes).put("WAVEfmt ".toByteArray())
+        header.putInt(16).putShort(1).putShort(2).putInt(rate).putInt(rate * 4).putShort(4).putShort(16)
+        header.put("data".toByteArray()).putInt(bytes)
+        RandomAccessFile(file, "rw").use { output ->
+            output.setLength(0)
+            output.write(header.array())
+            if (left != 0.toShort() || right != 0.toShort()) {
+                val samples = ByteBuffer.allocate(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                repeat(frames) { samples.putShort(left).putShort(right) }
+                output.write(samples.array())
+            }
+            output.setLength(44L + bytes)
+        }
+        return file
+    }
+
+    private fun FloatBuffer.values() = List(remaining()) { get(it) }
+
+    @Test
+    fun samplesAndWaveformsReadAsFloats(): Unit = runBlocking {
+        val file = wav("levels.wav", 8_000, 1_000, left = 16_384, right = -8_192)
+        engine().use { engine ->
+            engine.waveform(WaveformRequest(file.path, null, 500u, 1u)).use { handle ->
+                val level = handle.outcome().levels.single()
+                assertEquals(2, level.channels.size)
+                assertEquals(listOf(0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f), level.channel(0).values())
+                assertEquals(listOf(-0.25f, -0.25f, 0.25f, -0.25f, -0.25f, 0.25f), level.channel(1).values())
+            }
+        }
+        val samples = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+        listOf(0.5f, -1f, 0.25f, 3f).forEach { samples.putFloat(it) }
+        val block = ExtractAudioBlock(0L, 0L, 2u, 48_000u, 2u, samples.array())
+        assertEquals(listOf(0.5f, -1f), block.channel(0).values())
+        assertEquals(listOf(0.25f, 3f), block.channel(1).values())
+        assertThrows(IndexOutOfBoundsException::class.java) { block.channel(2) }
+        file.delete()
+    }
+
+    @Test
+    fun aLongWaveformTakesLittleJavaHeap(): Unit = runBlocking {
+        val file = wav("an-hour.wav", 8_000, 3_600 * 8_000)
+        fun used(): Long {
+            repeat(3) {
+                Runtime.getRuntime().gc()
+                Thread.sleep(100)
+            }
+            return Runtime.getRuntime().run { totalMemory() - freeMemory() }
+        }
+        engine().use { engine ->
+            engine.waveform(WaveformRequest(file.path, null, 43u, 8u)).use { handle ->
+                while (!handle.isFinished()) Thread.sleep(20)
+                val before = used()
+                val waveform = handle.outcome()
+                val held = used() - before
+                val values = waveform.levels.sumOf { level -> level.channels.sumOf { it.size / 4 } }
+                assertEquals(5_358_084, values)
+                assertTrue("$held bytes for $values values", held <= 25_000_000)
+            }
+        }
+        file.delete()
+    }
+
+    private fun longRequest(seconds: Int, sound: Boolean): PlayerRequest {
+        val project = JSONObject(text("host-audio-export-project.json"))
+        val tracks = project.getJSONObject("timeline").getJSONArray("tracks")
+        if (!sound) {
+            tracks.remove(1)
+            project.getJSONArray("sources").remove(1)
+        }
+        for (track in 0 until tracks.length()) {
+            val clip = tracks.getJSONObject(track).getJSONArray("clips").getJSONObject(0)
+            clip.getJSONObject("timeline_range").put("end", seconds * 120_000)
+            clip.getJSONObject("source_range").put("end", seconds * 120_000)
+        }
+        return PlayerRequest(
+            projectJson = project.toString(),
+            assets = if (sound) audioAssets else audioAssets.filterKeys { it == "image-source" },
+            frames = emptyMap(),
+            resources = emptyMap(),
+        )
+    }
+
+    private fun onSurface(request: PlayerRequest, test: (Player) -> Unit) {
+        val drawing = HandlerThread("alpha2-test-compositor").apply { start() }
+        val reader = ImageReader.newInstance(
+            64,
+            48,
+            PixelFormat.RGBA_8888,
+            4,
+            HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_CPU_READ_OFTEN,
+        )
+        reader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, Handler(drawing.looper))
+        try {
+            engine().use { engine ->
+                Player(engine, request).use { player ->
+                    Alpha2Android.attach(player, reader.surface, 64u, 48u)
+                    val until = System.currentTimeMillis() + 10_000
+                    while (player.framesPresented() == 0uL && player.lastError() == null &&
+                        System.currentTimeMillis() < until) {
+                        Thread.sleep(5)
+                    }
+                    val refused = player.lastError()
+                    assumeFalse(
+                        "skipped: $refused",
+                        refused?.startsWith("the GPU cannot present to this window") == true,
+                    )
+                    assertNull(refused)
+                    test(player)
+                    player.detachWindow()
+                }
+            }
+        } finally {
+            reader.close()
+            drawing.quitSafely()
+        }
+    }
+
+    private fun toPolicyMix(audio: AudioManager): () -> Unit {
+        fun type(name: String) = Class.forName("android.media.audiopolicy.$name")
+        val media = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
+        val rules = type("AudioMixingRule\$Builder").getConstructor().newInstance()
+        val matchUsage = 1
+        rules.javaClass.getMethod("addRule", AudioAttributes::class.java, Int::class.java)
+            .invoke(rules, media, matchUsage)
+        val rule = rules.javaClass.getMethod("build").invoke(rules)
+        val mixes = type("AudioMix\$Builder").getConstructor(type("AudioMixingRule")).newInstance(rule)
+        val format = AudioFormat.Builder().setSampleRate(48_000).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
+        mixes.javaClass.getMethod("setFormat", AudioFormat::class.java).invoke(mixes, format)
+        val loopBack = 2
+        mixes.javaClass.getMethod("setRouteFlags", Int::class.java).invoke(mixes, loopBack)
+        val mix = mixes.javaClass.getMethod("build").invoke(mixes)
+        val policies = type("AudioPolicy\$Builder").getConstructor(android.content.Context::class.java)
+            .newInstance(instrumentation.targetContext)
+        policies.javaClass.getMethod("addMix", type("AudioMix")).invoke(policies, mix)
+        val policy = policies.javaClass.getMethod("build").invoke(policies)
+        val manager = AudioManager::class.java
+        val refused = manager.getMethod("registerAudioPolicy", type("AudioPolicy")).invoke(audio, policy)
+        assumeTrue("skipped: the audio policy is refused ($refused)", refused == 0)
+        // The system opens the mix's output only while something records it.
+        val sink = policy.javaClass.getMethod("createAudioRecordSink", type("AudioMix")).invoke(policy, mix)
+            as? AudioRecord
+        assumeTrue("skipped: the policy's mix has no sink", sink?.state == AudioRecord.STATE_INITIALIZED)
+        sink?.startRecording()
+        return {
+            sink?.stop()
+            sink?.release()
+            manager.getMethod("unregisterAudioPolicy", type("AudioPolicy")).invoke(audio, policy)
+        }
+    }
+
+    @Test
+    fun aPlayAfterTheSoundMovedToAnotherOutputWhilePausedSounds() {
+        val audio = instrumentation.targetContext.getSystemService(AudioManager::class.java)
+        val automation = instrumentation.uiAutomation
+        automation.adoptShellPermissionIdentity(
+            "android.permission.MODIFY_AUDIO_ROUTING",
+            "android.permission.CAPTURE_AUDIO_OUTPUT",
+            "android.permission.RECORD_AUDIO",
+        )
+        var moveBack = {}
+        try {
+            onSurface(longRequest(60, sound = true)) { player ->
+                fun sounds(): Boolean {
+                    player.play()
+                    Thread.sleep(1500)
+                    return player.isSounding().also {
+                        player.pause()
+                        Thread.sleep(500)
+                    }
+                }
+                assumeTrue("skipped: no sound plays here", sounds())
+                moveBack = try {
+                    toPolicyMix(audio)
+                } catch (refused: ReflectiveOperationException) {
+                    assumeTrue("skipped: the system refuses its own API: ${refused.cause ?: refused}", false)
+                    throw refused
+                }
+                Thread.sleep(1000)
+                assertTrue("the play after the move", sounds())
+                assertTrue("the play after that", sounds())
+            }
+        } finally {
+            moveBack()
+            automation.dropShellPermissionIdentity()
+        }
+    }
+
+    @Test
+    fun aPlayShowsItsFirstFrameUntilItsSoundIsHeard() = onSurface(longRequest(60, sound = true)) { player ->
+        val sounding = LinkedBlockingQueue<Long>()
+        val token = player.setListener(
+            object : PlayerListener {
+                override fun onEvent(event: PlayerEvent) {
+                    if (event is PlayerEvent.Playing && event.sounding) sounding.add(System.nanoTime())
+                }
+
+                override fun onEnd() {}
+            },
+        )
+        player.play()
+        val started = sounding.poll(5, TimeUnit.SECONDS)
+        assumeTrue("skipped: no sound plays here", started != null)
+        val until = System.currentTimeMillis() + 5_000
+        while (player.positionTicks() == 0L && System.currentTimeMillis() < until) Thread.sleep(1)
+        val millis = (System.nanoTime() - started!!) / 1_000_000
+        assertTrue("the first frame stayed for $millis ms", millis in 60..400)
+        assertThrows(Alpha2Exception.InvalidInput::class.java) { player.setAudioOffset(2_001) }
+        player.setAudioOffset(-2_000)
+        player.pause()
+        player.clearListener(token)
+    }
+
+    @Test
+    fun aSlowCollectorOfTheEventsFlowGetsTheLatestFrame() = onSurface(longRequest(20, sound = false)) { player ->
+        val behindTicks = AtomicLong(Long.MAX_VALUE)
+        val paused = CountDownLatch(1)
+        runBlocking {
+            val collector = launch(Dispatchers.Default) {
+                player.events().collect { event ->
+                    if (event is PlayerEvent.Frame) behindTicks.set(player.positionTicks() - event.positionTicks)
+                    if (event is PlayerEvent.Paused) paused.countDown()
+                    delay(50)
+                }
+            }
+            delay(200)
+            player.play()
+            delay(10_000)
+            player.pause()
+            val asked = System.nanoTime()
+            assertTrue("no Paused event in 60 s", paused.await(60, TimeUnit.SECONDS))
+            val late = (System.nanoTime() - asked) / 1_000_000
+            collector.cancelAndJoin()
+            val behind = behindTicks.get() / 120
+            assertTrue("$behind ms behind, Paused after $late ms", behind <= 200 && late <= 500)
         }
     }
 }

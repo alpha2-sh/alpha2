@@ -982,6 +982,7 @@ fn open_encoder(
         rejected: Vec::new(),
         rate_control: applied,
         quantizer_refused,
+        mode_refused: None,
         software_threads: None,
         pixels: alpha2_media::PixelLayout::YUV420P,
     };
@@ -1303,7 +1304,8 @@ impl D3D12EncodeSession {
     /// Muxes packets from the bitstream filters, in the encoder's time base.
     fn write_video(&mut self, packets: Vec<AVPacket>) -> Result<(), EncodeError> {
         for mut packet in packets {
-            self.muxer.write_video(&mut packet, self.time_base)?;
+            self.muxer
+                .write_video(&mut packet, self.time_base, &mut self.stages)?;
         }
         Ok(())
     }

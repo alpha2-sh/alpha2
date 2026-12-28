@@ -23,6 +23,8 @@ pub(super) struct Cost {
     pub(super) path_text: u64,
     pub(super) strokes: u64,
     pub(super) glyphs_not_only_filled: u64,
+    pub(super) outline_steps: u64,
+    pub(super) outline_text: u64,
     pub(super) places: u64,
     pub(super) places_in_callers_fill: u64,
     pub(super) places_in_callers_stroke: u64,
@@ -38,6 +40,8 @@ impl Cost {
             path_text: of(self.path_text, other.path_text),
             strokes: of(self.strokes, other.strokes),
             glyphs_not_only_filled: of(self.glyphs_not_only_filled, other.glyphs_not_only_filled),
+            outline_steps: of(self.outline_steps, other.outline_steps),
+            outline_text: of(self.outline_text, other.outline_text),
             places: of(self.places, other.places),
             places_in_callers_fill: of(self.places_in_callers_fill, other.places_in_callers_fill),
             places_in_callers_stroke: of(
@@ -60,6 +64,8 @@ impl Cost {
             path_text: count,
             strokes: count,
             glyphs_not_only_filled: count,
+            outline_steps: count,
+            outline_text: count,
             places: count,
             places_in_callers_fill: count,
             places_in_callers_stroke: count,
@@ -89,6 +95,8 @@ pub(super) const NOTHING: Cost = Cost {
     path_text: 0,
     strokes: 0,
     glyphs_not_only_filled: 0,
+    outline_steps: 0,
+    outline_text: 0,
     places: 0,
     places_in_callers_fill: 0,
     places_in_callers_stroke: 0,
@@ -102,6 +110,7 @@ pub(super) struct Content {
     pub(super) words: Vec<Vec<u8>>,
     pub(super) invoked: HashMap<(usize, Colors), u64>,
     pub(super) shown: HashMap<(Option<usize>, Colors), u64>,
+    pub(super) texts: HashMap<(Option<usize>, Option<TextMode>), Text>,
     pub(super) places_in_patterns: HashMap<usize, u64>,
     pub(super) pattern_settings: HashMap<usize, u64>,
     pub(super) states: HashMap<usize, u64>,
@@ -111,6 +120,76 @@ pub(super) struct Content {
     pub(super) leaves_a_changed_state: bool,
     /// `None` where hayro-interpret takes the resources of whatever invokes the stream.
     pub(super) names: Option<Names>,
+}
+
+#[derive(Default)]
+pub(super) struct Text {
+    shown: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+impl Text {
+    fn add(&mut self, string: &[u8]) {
+        self.shown.extend_from_slice(string);
+        self.ends.push(self.shown.len());
+    }
+
+    pub(super) const fn len(&self) -> u64 {
+        self.shown.len() as u64
+    }
+
+    pub(super) fn strings(&self) -> impl Iterator<Item = &[u8]> {
+        let starts = std::iter::once(0).chain(self.ends.iter().copied());
+        starts
+            .zip(&self.ends)
+            .map(|(start, end)| &self.shown[start..*end])
+    }
+
+    pub(super) fn bytes(&self) -> Vec<(u32, u64)> {
+        let mut counts = [0_u64; 256];
+        for byte in &self.shown {
+            counts[usize::from(*byte)] += 1;
+        }
+        (0..).zip(counts).filter(|(_, count)| *count > 0).collect()
+    }
+}
+
+/// A text rendering mode (PDF 32000-1:2008, 9.3.6).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(super) struct TextMode(u8);
+
+impl TextMode {
+    fn new(mode: i64) -> Self {
+        Self(
+            u8::try_from(mode)
+                .ok()
+                .filter(|mode| *mode < 8)
+                .unwrap_or(0),
+        )
+    }
+
+    const fn strokes(self) -> bool {
+        matches!(self.0, 1 | 2 | 5 | 6)
+    }
+
+    /// The times hayro-interpret and hayro-svg compute the outline of each glyph shown.
+    pub(super) const fn outlines_computed(self) -> u64 {
+        match self.0 {
+            3 => 0,
+            2 | 4 | 5 => 2,
+            6 => 3,
+            _ => 1,
+        }
+    }
+
+    /// The times an outline is written for each glyph shown, not once for each glyph of the font.
+    pub(super) const fn outlines_written(self) -> u64 {
+        match self.0 {
+            0 | 3 => 0,
+            5 | 6 => 2,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -142,7 +221,8 @@ struct Graphics {
     stroke: Side,
     transform: u64,
     opacity: u64,
-    text_is_only_filled: bool,
+    /// `None` while it is whatever the caller of a form has set.
+    text_mode: Option<TextMode>,
 }
 
 impl Graphics {
@@ -154,7 +234,7 @@ impl Graphics {
         Self {
             fill: plain,
             stroke: plain,
-            text_is_only_filled: true,
+            text_mode: Some(TextMode::default()),
             ..Self::default()
         }
     }
@@ -181,6 +261,7 @@ pub(super) struct Recorder {
     saved: Vec<Graphics>,
     pub(super) lost_a_state: bool,
     pub(super) strokes_text: bool,
+    pub(super) text_modes: HashSet<TextMode>,
     painted: HashSet<(u64, u64)>,
     path_text: u64,
     path_numbers: u64,
@@ -343,18 +424,23 @@ impl Recorder {
         self.now.opacity = hashed((self.now.opacity, place));
     }
 
-    fn show(&mut self, bytes: usize) {
-        if bytes == 0 {
+    fn show(&mut self, string: &[u8]) {
+        if string.is_empty() {
             return;
         }
-        let bytes = bytes as u64;
+        self.content
+            .texts
+            .entry((self.now.font, self.now.text_mode))
+            .or_default()
+            .add(string);
+        let bytes = string.len() as u64;
         let shown = self
             .content
             .shown
             .entry((self.now.font, self.now.colors()))
             .or_default();
         *shown = shown.saturating_add(bytes);
-        if !self.now.text_is_only_filled {
+        if self.now.text_mode.is_none_or(TextMode::strokes) {
             self.content.own.glyphs_not_only_filled += bytes;
         }
     }
@@ -392,23 +478,21 @@ impl Recorder {
             TypedInstruction::RestoreState(_) => self.restore(),
             TypedInstruction::TextFont(set) => self.now.font = Some(self.word(set.0.as_ref())),
             TypedInstruction::TextRenderingMode(mode) => {
-                let strokes = matches!(mode.0.as_i64(), 1 | 2 | 5 | 6);
-                self.strokes_text |= strokes;
-                self.now.text_is_only_filled = !strokes;
+                let mode = TextMode::new(mode.0.as_i64());
+                self.strokes_text |= mode.strokes();
+                self.text_modes.insert(mode);
+                self.now.text_mode = Some(mode);
             }
-            TypedInstruction::ShowText(show) => self.show(show.0.as_bytes().len()),
-            TypedInstruction::NextLineAndShowText(show) => self.show(show.0.as_bytes().len()),
-            TypedInstruction::ShowTextWithParameters(show) => self.show(show.2.as_bytes().len()),
-            TypedInstruction::ShowTexts(texts) => self.show(
-                texts
-                    .0
-                    .raw_iter()
-                    .map(|item| match item {
-                        MaybeRef::NotRef(Object::String(text)) => text.as_bytes().len(),
-                        _ => 0,
-                    })
-                    .sum(),
-            ),
+            TypedInstruction::ShowText(show) => self.show(show.0.as_bytes()),
+            TypedInstruction::NextLineAndShowText(show) => self.show(show.0.as_bytes()),
+            TypedInstruction::ShowTextWithParameters(show) => self.show(show.2.as_bytes()),
+            TypedInstruction::ShowTexts(texts) => {
+                for item in texts.0.raw_iter() {
+                    if let MaybeRef::NotRef(Object::String(text)) = item {
+                        self.show(text.as_bytes());
+                    }
+                }
+            }
             operation => {
                 self.follow_path(operation);
                 self.follow_color(operation);

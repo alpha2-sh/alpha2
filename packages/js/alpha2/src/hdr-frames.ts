@@ -1,7 +1,7 @@
 // Decoded frames reach the engine as planar YUV for its own shader to convert, because a canvas or
 // external texture would tone-map or clip HDR and misplace subsampled chroma.
 
-import type { ChromaSiting } from "./chroma-siting.js";
+import type { ChromaSiting, SampleAspect } from "./chroma-siting.js";
 import type { FrameUploadReceipt } from "./effects.js";
 import type { ColorMetadata } from "./generated/project-schema.js";
 
@@ -34,6 +34,7 @@ export {
   chromaSitingForStream,
   type SampleAspect,
   sampleAspectForStream,
+  visibleSizeForStream,
 } from "./chroma-siting.js";
 
 /** Frame metadata a planar copy carries beyond the `VideoFrame` itself. */
@@ -42,6 +43,8 @@ export interface PlanarFrameIdentity {
   readonly rotation?: 0 | 90 | 180 | 270;
   readonly mirror?: boolean;
   readonly chromaSiting?: ChromaSiting;
+  /** The color space the track declares, for {@link resolveFrameColor}. */
+  readonly streamColor?: VideoColorSpaceInit;
 }
 
 /** A decoded frame copied out as planar YUV. */
@@ -91,6 +94,7 @@ export interface PlanarYuvEngine {
     outputHeight: number,
     rotationDegrees: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
 }
 
@@ -157,6 +161,41 @@ export function colorMetadataFromVideoColorSpace(
   };
 }
 
+const PLANAR_WITH_ALPHA = /^I4\d\dA/;
+
+/**
+ * The color a decoded frame's samples are in, from the frame's own color space, the one its track
+ * declares and the one the project declares.
+ *
+ * The project's declaration wins, then the track's, then the frame's. A decoder that converted the
+ * samples to the other range (Safari's do) labels them with that range and loses the rest, so when
+ * both ranges are known and differ only the frame's range counts, over any declaration. A demuxer
+ * merges color and alpha planes itself, so a frame with alpha has no label of its own.
+ */
+export function resolveFrameColor(
+  frame: Pick<VideoFrame, "format" | "colorSpace">,
+  stream: VideoColorSpaceInit | null | undefined,
+  declared: ColorMetadata | null,
+): ColorMetadata {
+  const merged = frame.format !== null && PLANAR_WITH_ALPHA.test(frame.format);
+  const label = merged ? undefined : frame.colorSpace;
+  const labelled = label?.fullRange ?? undefined;
+  const streamed = stream?.fullRange ?? undefined;
+  const converted =
+    labelled !== undefined && streamed !== undefined && labelled !== streamed;
+  if (declared !== null)
+    return converted
+      ? { ...declared, range: labelled ? "full" : "limited" }
+      : declared;
+  const own = converted ? undefined : label;
+  return colorMetadataFromVideoColorSpace({
+    transfer: stream?.transfer ?? own?.transfer,
+    primaries: stream?.primaries ?? own?.primaries,
+    matrix: stream?.matrix ?? own?.matrix,
+    fullRange: labelled ?? streamed,
+  });
+}
+
 /**
  * How a host converts decoded SDR `VideoFrame`s.
  *
@@ -199,6 +238,8 @@ export interface TrackDecodeFacts {
   /** Decoded frame format; null for an opaque frame. */
   readonly frameFormat?: VideoPixelFormat | null;
   readonly softwareDecoder?: "none" | "opaque" | "planar";
+  /** Parts of the track need differently configured decoders, as in a video joined without encoding. */
+  readonly changesSettings?: true;
   /** The browser's error, for diagnostics only. */
   readonly browserError?: string;
 }
@@ -309,6 +350,8 @@ export function decodeRefusalMessage(
     ...(hdr ? [facts.transfer === "pq" ? "PQ" : "HLG"] : []),
   ].join(", ");
   const what = `${name} is ${hdr ? "HDR " : ""}video (${details})`;
+  if (facts.changesSettings)
+    return `${what}: its coding settings change partway, which browsers' decoders cannot follow. Convert it, or export with the native host.`;
   if (facts.softwareDecoder !== undefined || facts.frameFormat !== undefined)
     return `${what}: this browser decodes it only to frames the engine cannot read and has no software decoder that gives planes. Convert it to H.264 High 10 or AV1 10-bit, or export with the native host.`;
   return `${what}: this browser cannot decode it. Convert it to H.264 or AV1, use another browser, or export with the native host.`;
@@ -317,12 +360,6 @@ export function decodeRefusalMessage(
 /** Whether `copyPlanarYuvFrame` can copy `frame`. */
 export function isPlanarVideoFrame(frame: VideoFrame): boolean {
   return frame.format !== null && PLANAR_FORMATS.has(frame.format);
-}
-
-/** Whether the frame's own color space is HDR. */
-export function isHdrVideoFrame(frame: VideoFrame): boolean {
-  const transfer: string | null | undefined = frame.colorSpace?.transfer;
-  return transfer === "pq" || transfer === "hlg";
 }
 
 /**
@@ -370,8 +407,8 @@ export class PlanarCopyPool {
 }
 
 /**
- * Copies `frame` out as planar YUV and always closes it. `declared` color overrides the frame's own
- * color space.
+ * Copies `frame` out as planar YUV and always closes it. Its color is {@link resolveFrameColor}'s
+ * with `declared` and the identity's `streamColor`.
  *
  * With `pool`, `data` comes from the pool and the caller releases it after uploading.
  *
@@ -425,7 +462,7 @@ export async function readPlanarYuvFrame(
     data,
     layout: planes.flatMap((plane) => [plane.offset, plane.stride]),
     visibleRect: [0, 0, visible.width, visible.height],
-    color: declared ?? colorMetadataFromVideoColorSpace(frame.colorSpace),
+    color: resolveFrameColor(frame, identity.streamColor, declared),
     chromaSiting: identity.chromaSiting ?? "unspecified",
     displayWidth: frame.displayWidth,
     displayHeight: frame.displayHeight,
@@ -439,7 +476,10 @@ export async function readPlanarYuvFrame(
   };
 }
 
-/** Uploads a planar frame, shown upright at `outputWidth` by `outputHeight`. */
+/**
+ * Uploads a planar frame, shown upright at `outputWidth` by `outputHeight` and stored `reduction`
+ * times smaller per axis (`FrameNeed.reduction`).
+ */
 export function uploadPlanarYuvFrame(
   engine: PlanarYuvEngine,
   sourceId: string,
@@ -447,6 +487,7 @@ export function uploadPlanarYuvFrame(
   frame: PlanarYuvFrame,
   outputWidth: number,
   outputHeight: number,
+  reduction = 1,
 ): FrameUploadReceipt {
   return engine.uploadYuvFrame(
     sourceId,
@@ -465,5 +506,54 @@ export function uploadPlanarYuvFrame(
     outputHeight,
     frame.rotation ?? 0,
     frame.mirror ?? false,
+    reduction,
   );
+}
+
+/**
+ * The size a picture of `width` by `height` samples of `aspect` has in square pixels. The longer
+ * sample side grows, rounded to the nearest pixel, as in the engine's
+ * `SampleAspectRatio::square_pixel_size`.
+ */
+export function squarePixelSize(
+  width: number,
+  height: number,
+  aspect: SampleAspect | undefined,
+): { width: number; height: number } {
+  if (aspect === undefined || aspect.num === aspect.den)
+    return { width, height };
+  const { num, den } = aspect;
+  return num > den
+    ? { width: Math.floor((width * num * 2 + den) / (2 * den)), height }
+    : { width, height: Math.floor((height * den * 2 + num) / (2 * num)) };
+}
+
+/**
+ * `frame` with the display size its track's sample `aspect` gives its visible picture: itself when
+ * it has that size, else a new frame over the same picture, and `frame` is closed. Safari's
+ * decoders ignore the display aspect of their configuration, and a frame a demuxer merged from
+ * color and alpha planes has none.
+ */
+export function shownAs(
+  frame: VideoFrame,
+  aspect: SampleAspect | undefined,
+): VideoFrame {
+  const visible = frame.visibleRect;
+  if (aspect === undefined || !visible) return frame;
+  const shown = squarePixelSize(visible.width, visible.height, aspect);
+  if (
+    frame.displayWidth === shown.width &&
+    frame.displayHeight === shown.height
+  )
+    return frame;
+  try {
+    return new VideoFrame(frame, {
+      timestamp: frame.timestamp,
+      duration: frame.duration ?? undefined,
+      displayWidth: shown.width,
+      displayHeight: shown.height,
+    });
+  } finally {
+    frame.close();
+  }
 }

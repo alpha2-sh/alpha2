@@ -481,6 +481,9 @@ pub(crate) fn handle(
             .map(|mut result| {
                 result["media"] = Value::Object(prepared.selections);
                 result["memoryPolicy"] = export.memory.to_json();
+                if let Some(remote) = &export.remote {
+                    remote.add_performance(&mut result);
+                }
                 result["decodeDiagnostics"] = export.failure.decode_diagnostics();
                 result
             })
@@ -749,11 +752,6 @@ impl AudioExport {
             "peakAudioWindowBytes": timings.peak_window_bytes,
             "realTimeFactor": audio_seconds / seconds,
         });
-        if let Some(remote) = &self.remote {
-            for (name, value) in remote.performance() {
-                result["performance"][name] = value;
-            }
-        }
         Ok(result)
     }
 

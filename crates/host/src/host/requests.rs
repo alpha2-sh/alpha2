@@ -294,6 +294,9 @@ impl Host {
             .map(|mut result| {
                 result["media"] = Value::Object(selections);
                 result["memoryPolicy"] = self.memory.to_json();
+                if let Some(remote) = &self.remote {
+                    remote.add_performance(&mut result);
+                }
                 result["idleBytesReleasedAtStart"] = json!(released);
                 let (diagnostics, omitted) = self.failure.provider_diagnostics();
                 result["providerDiagnostics"] = diagnostics;
@@ -358,6 +361,7 @@ impl Host {
                 .map_err(|error| self.attach_failure(error, None))?,
         };
         self.conformed_video_frames = Some(resolved.video_frames.clone());
+        self.opaque_sources.clone_from(&resolved.opaque_sources);
         Ok(PreparedRequest {
             resolved,
             selections,
@@ -434,10 +438,9 @@ impl Host {
             });
         self.end_export();
         rendered.map_err(|error| {
-            HostError::from(
-                crate::termination::cancelled_by_request_or_termination(error)
-                    .already_in_place(&written),
-            )
+            let error = crate::termination::cancelled_by_request_or_termination(error)
+                .already_in_place(&written);
+            crate::remote_media::name_source(HostError::from(error), &assets)
         })
     }
 
@@ -554,10 +557,7 @@ impl Host {
         self.release_result_cache();
         self.remote = None;
         self.conformed_video_frames = None;
-        *self
-            .largest_video_frames
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.opaque_sources.clear();
         self.render_cache = None;
         self.input_policy = crate::config::VideoInputPolicy::Auto;
         self.strategy = crate::config::ExportStrategy::Render;

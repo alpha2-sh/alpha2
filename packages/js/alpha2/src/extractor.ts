@@ -119,6 +119,7 @@ export interface ExtractRun {
     }[];
     readonly size?: number;
     readonly frame_rate?: { readonly num: number; readonly den: number };
+    /** An audio stream's position among the source's; the default track when absent. */
     readonly stream?: number;
     readonly sample_rate?: number;
     readonly channels?: "mono" | "source";
@@ -200,7 +201,11 @@ export interface ExtractEmitter {
 /** A client-side extractor. Every callback may return a promise; the host waits for it. */
 export interface Extractor {
   describe(): ExtractorDescriptor;
-  begin?(context: ExtractContext): void | Promise<void>;
+  /** `options.signal` ends the run; work it cannot stop is left behind. */
+  begin?(
+    context: ExtractContext,
+    options?: { readonly signal?: AbortSignal },
+  ): void | Promise<void>;
   pass?(pass: {
     readonly pass: number;
     readonly direction: "forward" | "backward";
@@ -241,7 +246,11 @@ export interface ProcessEmitter {
 /** A client-side media processor. Every callback may return a promise; the host waits for it. */
 export interface Processor {
   describe(): ProcessorDescriptor;
-  begin?(context: ExtractContext): void | Promise<void>;
+  /** `options.signal` ends the run; work it cannot stop is left behind. */
+  begin?(
+    context: ExtractContext,
+    options?: { readonly signal?: AbortSignal },
+  ): void | Promise<void>;
   pass?(pass: {
     readonly pass: number;
     readonly direction: "forward" | "backward";

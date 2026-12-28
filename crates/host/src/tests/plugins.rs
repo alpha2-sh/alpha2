@@ -1434,6 +1434,7 @@ fn render_matte_comp_cpu(
                 sample_aspect_ratio: (1, 1),
                 orientation: alpha2_media::Orientation::UPRIGHT,
                 output_size: size,
+                canvas: size,
                 chroma_siting: alpha2_media::ChromaLocation::Center,
             },
             alpha2_engine::color_policy(&engine_project.project().settings.color),
@@ -1481,6 +1482,64 @@ fn decode_png_rgba(path: &Path) -> Vec<u8> {
     let info = reader.next_frame(&mut rgba).expect("png pixels");
     rgba.truncate(info.buffer_size());
     rgba
+}
+
+#[test]
+fn process_plugin_matte_counts_from_the_range_start() {
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder};
+    use alpha2_native::NativeDecoder;
+
+    let dir = scratch_directory("process-matte-range-start");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "matte-box", "processor", true, true);
+    let serve_args = format!("--plugins native --plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+    for (start, expected) in [(0, [0, 4000, 8000]), (2000, [0, 2000, 6000])] {
+        let id = format!("matte-from-{start}");
+        let matte_mp4 = dir.join(format!("{id}.mp4"));
+        let request = json!({
+            "protocolVersion": 2,
+            "requestId": id,
+            "operation": "processPlugin",
+            "project": project(),
+            "assets": { "v": corpus(VIDEO) },
+            "plugin": { "manifest": manifest, "sha256": sha256, "allow_native": true },
+            "input": {
+                "from": "source",
+                "source_id": "v",
+                "range": { "start": start, "end": 12_000 },
+                "size": 128
+            },
+            "params": {},
+            "outputs": { "matte": matte_mp4 }
+        });
+        serving.write(&request.to_string());
+        let response = answer(&serving, &id);
+        assert_eq!(response["ok"], true, "{response}");
+        let mut decoder = NativeDecoder::open(&matte_mp4).expect("open matte mp4");
+        let mut times = Vec::new();
+        loop {
+            match decoder
+                .decode_next(&CancelToken::default())
+                .expect("decode matte")
+            {
+                DecodeEvent::Video(frame) => times.push(frame.pts.ticks()),
+                DecodeEvent::EndOfStream => break,
+                DecodeEvent::Audio(_) | DecodeEvent::Retry => {}
+            }
+        }
+        assert_eq!(times, expected, "from {start}");
+    }
 }
 
 #[test]

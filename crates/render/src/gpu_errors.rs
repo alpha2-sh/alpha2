@@ -14,36 +14,40 @@ use crate::retire::Retirement;
 /// a nested encoder must be submitted or dropped first.
 #[derive(Debug)]
 pub(crate) struct FrameErrorScope {
-    #[cfg(not(target_arch = "wasm32"))]
     scopes: Option<[wgpu::ErrorScopeGuard; 3]>,
     /// Told when an encoder is dropped unsubmitted with an error, since it may have pooled an
     /// invalid resource.
     retirement: Shared<Retirement>,
-    #[cfg(target_arch = "wasm32")]
-    _thread_bound: std::marker::PhantomData<*mut ()>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameErrorsTo {
+    Submission,
+    Readback,
 }
 
 impl FrameErrorScope {
-    /// Opens the scopes on this thread; a no-op in a browser.
     pub(crate) fn open(
-        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] device: &wgpu::Device,
+        device: &wgpu::Device,
         retirement: Shared<Retirement>,
+        to: FrameErrorsTo,
     ) -> Self {
+        let scoped = cfg!(not(target_arch = "wasm32")) || to == FrameErrorsTo::Readback;
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            scopes: Some([
-                device.push_error_scope(wgpu::ErrorFilter::Internal),
-                device.push_error_scope(wgpu::ErrorFilter::OutOfMemory),
-                device.push_error_scope(wgpu::ErrorFilter::Validation),
-            ]),
+            scopes: scoped.then(|| {
+                [
+                    device.push_error_scope(wgpu::ErrorFilter::Internal),
+                    device.push_error_scope(wgpu::ErrorFilter::OutOfMemory),
+                    device.push_error_scope(wgpu::ErrorFilter::Validation),
+                ]
+            }),
             retirement,
-            #[cfg(target_arch = "wasm32")]
-            _thread_bound: std::marker::PhantomData,
         }
     }
 
     /// Closes the scopes and returns the error: out-of-memory first because a failed allocation
     /// also causes validation errors downstream, then internal, then validation.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn close(mut self) -> Option<GpuErrorKind> {
         self.pop()
     }
@@ -61,15 +65,52 @@ impl FrameErrorScope {
     }
 
     #[cfg(target_arch = "wasm32")]
-    #[allow(clippy::unused_self)] // The browser opens no scope to pop.
-    const fn pop(&mut self) -> Option<GpuErrorKind> {
-        None
+    pub(crate) fn close(mut self) -> Option<ScopeErrors> {
+        let [internal, out_of_memory, validation] = self.scopes.take()?;
+        let validation = validation.pop();
+        let out_of_memory = out_of_memory.pop();
+        let internal = internal.pop();
+        Some(Box::pin(async move {
+            [validation.await, internal.await, out_of_memory.await]
+                .into_iter()
+                .flatten()
+                .collect()
+        }))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub(crate) struct PendingErrors(pub(crate) Vec<ScopeErrors>);
+
+#[cfg(target_arch = "wasm32")]
+impl PendingErrors {
+    pub(crate) async fn answered(self) -> Vec<wgpu::Error> {
+        let mut errors = Vec::new();
+        for scope in self.0 {
+            errors.extend(scope.await);
+        }
+        errors
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::fmt::Debug for PendingErrors {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("PendingErrors")
+            .field(&self.0.len())
+            .finish()
     }
 }
 
 impl Drop for FrameErrorScope {
     fn drop(&mut self) {
-        if self.pop().is_some() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let doubtful = self.pop().is_some();
+        #[cfg(target_arch = "wasm32")]
+        let doubtful = self.scopes.take().is_some();
+        if doubtful {
             self.retirement.doubt();
         }
     }

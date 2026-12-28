@@ -3,20 +3,18 @@
 use alpha2_model::{FONT_SIZE_FIT_STEPS, FontSizeFit};
 use alpha2_text::{ShapedText, TextClamp};
 
-use crate::text::MAX_FONT_PIXELS;
-
 /// The font size a text draws at.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FittedSize {
     /// As a fraction of the picture's shorter side.
     pub font_size: f32,
-    /// In pixels, clamped to what the text host draws.
+    /// In pixels, at least 1.
     pub font_pixels: f32,
 }
 
 /// The pixel size of a font `font_size` of a picture's shorter side of `unit` pixels.
 pub(crate) fn pixels(font_size: f32, unit: f32) -> f32 {
-    (font_size * unit).clamp(1.0, MAX_FONT_PIXELS)
+    (font_size * unit).max(1.0)
 }
 
 /// The largest candidate size in `fit`'s range at which `fits` holds, else its `min`. Without

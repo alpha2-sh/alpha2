@@ -263,3 +263,202 @@ fn a_share_smaller_than_a_frame_decodes_each_frame_once_forward() {
         );
     }
 }
+
+#[test]
+fn a_cancelled_frame_leaves_the_reader_in_step() {
+    let file = numbered_gif(40);
+    let shared_nothing = FrameShare::new(0);
+    let expected = AnimatedSource::open(Arc::clone(&file), shared_nothing.clone())
+        .expect("open")
+        .frame(20)
+        .expect("frame");
+    let mut source = AnimatedSource::open(file, shared_nothing).expect("open");
+    for stops_after in [0, 7, 20] {
+        source.cursor = None;
+        source.shown = None;
+        let steps = std::sync::atomic::AtomicUsize::new(0);
+        let watch = crate::watch_cancel(Arc::new(move || {
+            steps.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= stops_after
+        }));
+        assert_eq!(source.frame(20), Err(ExtensionError::Cancelled));
+        drop(watch);
+        assert_eq!(source.frame(20).as_ref(), Ok(&expected), "{stops_after}");
+    }
+}
+
+#[test]
+fn a_cancelled_open_ends_at_the_next_frame() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let _watch = crate::watch_cancel(Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 2
+    }));
+    let opened = AnimatedSource::open(numbered_gif(40), FrameShare::default());
+    assert_eq!(opened.err(), Some(ExtensionError::Cancelled));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
+
+fn decodes_of(work: impl FnOnce()) -> usize {
+    let decodes = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let counter = std::rc::Rc::clone(&decodes);
+    let _watch = crate::progress::watch_progress(move || counter.set(counter.get() + 1));
+    work();
+    decodes.get()
+}
+
+#[test]
+fn a_late_frame_starts_at_a_resume_point() {
+    let frame_bytes = 4 * 4 * 4;
+    let file = numbered_gif(255);
+    let share = FrameShare::new(file.len() + 30 * frame_bytes);
+    let mut source = AnimatedSource::open(file, share).expect("open");
+    let first = decodes_of(|| {
+        source.frame(0).expect("frame 0");
+    });
+    assert_eq!(first, 0);
+    let late = decodes_of(|| {
+        source.frame(250).expect("frame 250");
+    });
+    assert!(late <= 255 / 8, "{late} frames composited for the 251st");
+}
+
+fn mixed_gif(frames: u16) -> Arc<[u8]> {
+    let mut file = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut file, 16, 16, &[]).expect("encoder");
+        for index in 0..frames {
+            let mut frame = gif::Frame::from_rgba_speed(8, 8, &mut mixed_picture(index), 30);
+            (frame.left, frame.top) = (index % 9, index * 5 % 9);
+            frame.delay = 10;
+            frame.dispose = [
+                gif::DisposalMethod::Keep,
+                gif::DisposalMethod::Previous,
+                gif::DisposalMethod::Background,
+                gif::DisposalMethod::Previous,
+            ][usize::from(index % 4)];
+            encoder.write_frame(&frame).expect("frame");
+        }
+    }
+    file.into()
+}
+
+fn mixed_picture(index: u16) -> Vec<u8> {
+    let shade = u8::try_from(index * 3 % 256).expect("a byte");
+    (0..64_u16)
+        .flat_map(|pixel| {
+            let opaque = (pixel + index).is_multiple_of(2);
+            [shade, 255 - shade, 7, if opaque { 255 } else { 0 }]
+        })
+        .collect()
+}
+
+fn mixed_apng(frames: u16, default_is_a_frame: bool) -> Arc<[u8]> {
+    let mut file = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut file, 16, 16);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .set_animated(u32::from(frames), 0)
+            .expect("animated");
+        encoder.set_frame_delay(1, 10).expect("delay");
+        encoder
+            .set_sep_def_img(!default_is_a_frame)
+            .expect("default image");
+        let mut writer = encoder.write_header().expect("header");
+        let whole = [90, 60, 30, 255].repeat(256);
+        writer.write_image_data(&whole).expect("the first image");
+        for index in u16::from(default_is_a_frame)..frames {
+            if index == 0 {
+                writer.write_image_data(&whole).expect("the first frame");
+                continue;
+            }
+            writer.set_frame_dimension(8, 8).expect("size");
+            writer
+                .set_frame_position(u32::from(index % 9), u32::from(index * 5 % 9))
+                .expect("position");
+            writer
+                .set_blend_op(if index % 3 == 0 {
+                    png::BlendOp::Source
+                } else {
+                    png::BlendOp::Over
+                })
+                .expect("blend");
+            writer
+                .set_dispose_op(
+                    [
+                        png::DisposeOp::None,
+                        png::DisposeOp::Previous,
+                        png::DisposeOp::Background,
+                        png::DisposeOp::Previous,
+                    ][usize::from(index % 4)],
+                )
+                .expect("disposal");
+            writer
+                .write_image_data(&mixed_picture(index))
+                .expect("frame");
+        }
+        writer.finish().expect("finish");
+    }
+    file.into()
+}
+
+fn mixed_webp(frames: usize) -> Arc<[u8]> {
+    let file = corpus("lossy.webp");
+    let chunks = riff_chunks(&file, 12, file.len()).collect::<Vec<_>>();
+    let pictures = chunks
+        .iter()
+        .filter(|(kind, _)| kind == b"ANMF")
+        .map(|(_, range)| range.clone())
+        .collect::<Vec<_>>();
+    let start = pictures.first().expect("a frame").start - 8;
+    let mut out = file[..start].to_vec();
+    for index in 0..frames {
+        let mut chunk = file[pictures[index % pictures.len()].clone()].to_vec();
+        chunk[15] = [0, 1, 2, 3, 0][index % 5];
+        out.extend_from_slice(b"ANMF");
+        out.extend_from_slice(&u32::try_from(chunk.len()).expect("small").to_le_bytes());
+        out.extend_from_slice(&chunk);
+        if chunk.len() % 2 == 1 {
+            out.push(0);
+        }
+    }
+    out.into()
+}
+
+#[test]
+fn frames_in_any_order_equal_those_in_order() {
+    const FRAMES: usize = 61;
+    for (name, file) in [
+        ("GIF", mixed_gif(61)),
+        ("APNG", mixed_apng(61, true)),
+        (
+            "APNG with a default image of its own",
+            mixed_apng(61, false),
+        ),
+        ("WebP", mixed_webp(61)),
+    ] {
+        let mut whole =
+            AnimatedSource::open(Arc::clone(&file), FrameShare::new(usize::MAX)).expect("open");
+        let expected = (0..FRAMES)
+            .map(|index| whole.frame(index).expect("frame"))
+            .collect::<Vec<_>>();
+        let frame_bytes = expected[0].len();
+        let share = FrameShare::new(file.len() + 8 * frame_bytes);
+        let mut source = AnimatedSource::open(file, share).expect("open");
+        assert!(!source.shared.kept().expect("kept").resume.is_empty());
+        let composited = decodes_of(|| {
+            for step in 0..FRAMES {
+                let index = step * 37 % FRAMES;
+                assert!(
+                    source.frame(index).expect("frame") == expected[index],
+                    "{name}: frame {index}"
+                );
+                assert!(source.shared_bytes() <= source.shared.bytes.len() + 8 * frame_bytes);
+            }
+        });
+        assert!(
+            composited <= FRAMES * FRAMES.div_ceil(5),
+            "{name}: {composited} frames composited"
+        );
+    }
+}

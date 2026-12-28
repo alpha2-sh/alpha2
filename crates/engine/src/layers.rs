@@ -22,7 +22,7 @@ pub struct EvaluatedLayer<'a> {
     pub track: &'a TrackId,
     /// The clip's source.
     pub source: &'a SourceId,
-    /// Whether the frame draws the clip ([`alpha2_eval::FrameDesc::draws`]) above zero opacity.
+    /// Whether the frame draws the clip ([`alpha2_eval::ActiveClip::drawn`]).
     pub draws: bool,
     /// The clip's transform and opacity at the frame's time.
     pub visual: EvaluatedVisual,
@@ -100,7 +100,7 @@ impl EngineProject {
                     clip: clip.clip_id,
                     track: clip.track_id,
                     source: clip.source_id,
-                    draws: frame.draws(clip) && visual.opacity > 0.0,
+                    draws: clip.drawn,
                     visual,
                     corners,
                     picture,

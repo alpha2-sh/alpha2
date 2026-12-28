@@ -22,6 +22,48 @@ pub(crate) struct Times {
     pub keyframe: bool,
 }
 
+impl Parser {
+    /// The samples `data` lasts, `None` when the frame does not parse. A Vorbis packet's length
+    /// depends on the block size of the packet before it, `vorbis_previous`.
+    fn samples(&self, data: &[u8], vorbis_previous: &mut i64) -> Option<i64> {
+        match self {
+            Self::Opus => crate::audio::ogg::opus_duration(data),
+            Self::Vorbis(modes) => modes.duration(*data.first()?, vorbis_previous),
+            Self::Flac => flac::frame_header(data).map(|header| i64::from(header.blocksize)),
+            Self::Ac3 => ac3_samples(data),
+            Self::Dts => dts_samples(data),
+            Self::Mpeg => {
+                let header = u32::from_be_bytes(data.get(..4)?.try_into().ok()?);
+                mpeg::decode(header).map(|header| header.samples)
+            }
+        }
+    }
+}
+
+impl Timing {
+    pub fn packet_seconds(&self, packet: &[u8]) -> Option<f64> {
+        let (samples, rate) = match self {
+            Self::Parsed { parser, rate } => {
+                let mut same_size_before = 0;
+                parser.samples(packet, &mut same_size_before)?;
+                (parser.samples(packet, &mut same_size_before)?, *rate)
+            }
+            Self::Aac { frame, rate } => (*frame, *rate),
+            Self::Pcm { bytes, rate } if *bytes > 0 => (
+                i64::try_from(packet.len() / *bytes as usize).unwrap_or(i64::MAX),
+                *rate,
+            ),
+            Self::Pcm { .. } | Self::Video { .. } | Self::Plain => return None,
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "A packet's samples are far below 2^53."
+        )]
+        let seconds = samples as f64 / f64::from(rate);
+        (rate > 0 && samples > 0).then_some(seconds)
+    }
+}
+
 /// One track's timing state from where reading started.
 #[derive(Clone)]
 pub(crate) struct Clock {
@@ -82,24 +124,6 @@ impl Clock {
         i64::try_from(scaled).unwrap_or(i64::MAX)
     }
 
-    /// The samples a parser finds in `data`, `None` when it cannot read the frame.
-    fn parsed_samples(&mut self, parser: &Parser, data: &[u8]) -> Option<i64> {
-        match parser {
-            Parser::Opus => crate::audio::ogg::opus_duration(data),
-            Parser::Vorbis(modes) => {
-                let first = *data.first()?;
-                modes.duration(first, &mut self.vorbis_previous)
-            }
-            Parser::Flac => flac::frame_header(data).map(|header| i64::from(header.blocksize)),
-            Parser::Ac3 => ac3_samples(data),
-            Parser::Dts => dts_samples(data),
-            Parser::Mpeg => {
-                let header = u32::from_be_bytes(data.get(..4)?.try_into().ok()?);
-                mpeg::decode(header).map(|header| header.samples)
-            }
-        }
-    }
-
     /// The times of the next frame, read in order since the clock started.
     pub fn times(&mut self, raw: &Raw<'_>) -> Times {
         let (mut pts, mut dts) = if self.decode_times {
@@ -110,7 +134,7 @@ impl Clock {
         let mut duration = raw.duration;
         let timing = self.timing.clone();
         if let Timing::Parsed { parser, rate } = &timing {
-            if let Some(samples) = self.parsed_samples(parser, raw.data) {
+            if let Some(samples) = parser.samples(raw.data, &mut self.vorbis_previous) {
                 self.parser_samples = samples;
             }
             if *rate > 0 {

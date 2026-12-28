@@ -187,6 +187,7 @@ dependencies = [
  "gif",
  "half",
  "hayro-ccitt",
+ "hayro-font",
  "hayro-interpret",
  "hayro-jbig2",
  "hayro-jpeg2000",
@@ -204,6 +205,7 @@ dependencies = [
  "serde",
  "serde_json",
  "simplecss",
+ "skrifa 0.49.0",
  "svgtypes",
  "tiny-skia",
  "tiny-skia-path",
@@ -244,6 +246,7 @@ dependencies = [
  "bytes",
  "cpal",
  "image-webp",
+ "ndk",
  "png",
  "serde",
  "serde_json",
@@ -279,6 +282,7 @@ name = "alpha2-host-plugins"
 version = "0.14.0"
 dependencies = [
  "alpha2-engine",
+ "alpha2-host-worker",
  "alpha2-media",
  "alpha2-model",
  "alpha2-os",
@@ -297,6 +301,13 @@ version = "0.14.0"
 dependencies = [
  "alpha2-host-media",
  "serde_json",
+]
+
+[[package]]
+name = "alpha2-host-worker"
+version = "0.14.0"
+dependencies = [
+ "alpha2-os",
 ]
 
 [[package]]
@@ -416,6 +427,7 @@ name = "alpha2-os"
 version = "0.14.0"
 dependencies = [
  "libc",
+ "objc2-avf-audio",
  "windows-sys 0.61.2",
 ]
 

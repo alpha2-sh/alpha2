@@ -3676,7 +3676,8 @@ export interface MediaSource {
   /**
    * The color a `MediaKind::Video` source's pictures are in, overriding frame and stream
    * tags on every host. Recorded at import or declared to correct missing or wrong tags;
-   * `None` leaves the tags in charge. Stills are always read as sRGB code values.
+   * `None` leaves the tags in charge. A range the decoder already converted is not overridden.
+   * Stills are always read as sRGB code values.
    *
    * @defaultValue `null`
    */
@@ -5925,10 +5926,10 @@ export interface TextStyle {
   readonly shadows?: readonly TextShadow[];
   /**
    * Bands around the glyphs, innermost first, each outside the one before. At most
-   * `MAX_TEXT_STROKES`, widths summing to at most `MAX_TEXT_STROKE_EXTENT`. A band whose
-   * outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's
-   * raster (of each character's, in an animated text); a frame whose bands take more than 2^29
-   * taps fails.
+   * `MAX_TEXT_STROKES`, widths summing to at most `MAX_TEXT_STROKE_EXTENT`. A band takes 5
+   * steps per pixel of the text's raster (of each character's, in an animated text), whatever
+   * its width; a frame with a text of more than 2^29 steps, those of its letters included,
+   * fails.
    */
   readonly strokes?: readonly TextStroke[];
   /**

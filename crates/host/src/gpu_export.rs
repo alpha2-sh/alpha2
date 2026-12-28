@@ -318,6 +318,7 @@ impl Host {
         project: &alpha2_model::Project,
         snapshot: &EngineProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
+        decode_sources: &crate::export_decode::DecodeSourcePlan,
         range: TimeRange,
         rate: FrameRate,
         has_audio: bool,
@@ -433,8 +434,8 @@ impl Host {
         let _ = self.gpu_renderer().take_gpu_submission_stats();
         let cancel = crate::termination::export_cancel();
         let plan = crate::export_decode::ExportDecodePlan::new(
-            self.export_codec_split(project, assets, range, true, (false, None)),
-            self.export_providers(project, size),
+            self.export_codec_split(decode_sources, (false, None)),
+            self.export_providers(snapshot, size),
         );
         let decode_lookahead = plan.decode_lookahead;
         let codec_threads = plan.codec_threads;
@@ -449,7 +450,7 @@ impl Host {
                 "encodeChannelDepth": pipeline_limits.encode_channel_depth,
             }),
         );
-        let mut gpu_frames = self.export_gpu_frames(size, project);
+        let mut gpu_frames = self.export_gpu_frames(size, snapshot);
         let mut decode_worker = DecodeWorker::spawn(
             project,
             assets,
@@ -486,6 +487,7 @@ impl Host {
             codec_threads_allocated: codec_threads.allocated_threads,
             source_frame_pixels: plan.source_frame_pixels,
             source_probe: plan.source_probe,
+            hardware_fallbacks: plan.hardware_fallbacks.clone(),
             trace: ExportTrace::from_env(started),
             phases: crate::metrics::PhaseTimings {
                 encoder_probe: Some(encoder_probe),
@@ -586,6 +588,7 @@ impl Host {
                 };
                 if !take_video {
                     self.failure.enter(ExportPhase::Decode, None);
+                    self.watch_submissions();
                     let block = crate::audio::next_export_block(sound.as_mut(), &mut metrics)?;
                     let frames = block.frames();
                     let event = EncodeEvent::Audio(block);
@@ -638,6 +641,7 @@ impl Host {
                     if let Some(decoded) = decode_worker.result_timeout(WORKER_RETRY_INTERVAL)? {
                         break decoded;
                     }
+                    self.watch_submissions();
                 };
                 metrics.decode_wait = metrics.decode_wait.saturating_add(decode_wait.elapsed());
                 if let Some(sink) = metrics.trace.as_ref() {
@@ -781,10 +785,11 @@ impl Host {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(time) = exporter.pending_time() {
                         texts
-                            .prepare_at(self.gpu_renderer(), snapshot, time, size)
+                            .prepare_at_until(self.gpu_renderer(), snapshot, time, size, &cancel)
                             .map_err(HostPipelineError::from_error)?;
                     }
-                    let frame_provider = FramesWithText::new(&gpu_frames, &texts);
+                    let frame_provider =
+                        FramesWithText::new(&gpu_frames, &texts).with_stop(&cancel);
                     self.failure.enter(ExportPhase::Render, Some(frame_index));
                     exporter
                         .render_next_nv12_timed(

@@ -1048,6 +1048,16 @@ fn validate_definition(definition: &EffectDef) -> Result<(), ShaderDiagnostics> 
             )));
         }
     }
+    if let Some(name) = &definition.time_scale
+        && !definition
+            .params
+            .iter()
+            .any(|param| param.name == *name && matches!(param.default, ParamValue::Float(_)))
+    {
+        return Err(ShaderDiagnostics::error(format!(
+            "time_scale names no float parameter: {name}"
+        )));
+    }
     if definition.resources.len() > MAX_EFFECT_RESOURCES {
         return Err(ShaderDiagnostics::error(format!(
             "effect declares more than {MAX_EFFECT_RESOURCES} resources"

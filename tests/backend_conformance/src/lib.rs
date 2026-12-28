@@ -205,6 +205,8 @@ macro_rules! conformance_tests {
             video_seek_matches_a_linear_decode,
             video_edit_lists_show_only_the_frames_inside_the_edits,
             video_every_sync_sample_starts_an_exact_decode,
+            video_joined_parts_decode_as_the_parts,
+            video_seek_into_a_joined_part_shows_its_picture,
             video_corpus_decodes_with_its_metadata,
             video_still_shows_its_exif_orientation,
             video_mirroring_display_matrix,
@@ -225,6 +227,7 @@ macro_rules! conformance_tests {
             audio_timestamp_gap_is_silence,
             audio_streams_open_by_ordinal,
             audio_default_stream_is_the_default_flagged_one,
+            audio_joined_parts_decode_as_the_parts,
         );
     };
     (@cases $backend:expr; $($case:ident),* $(,)?) => {

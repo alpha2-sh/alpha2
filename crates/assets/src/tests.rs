@@ -152,7 +152,7 @@ fn without_hashes_every_shared_part_is_compared_with_demuxer_tolerance() {
     };
     assert_eq!(compare(&unhashed(), &other), FingerprintMatch::Consistent);
     let longer = MediaFingerprint {
-        duration_ticks: Some(MediaTime(1_200_000 + 4_005)),
+        duration_ticks: Some(MediaTime(1_200_000 + 5_121)),
         byte_length: Some(999),
         ..unhashed()
     };
@@ -906,12 +906,61 @@ fn the_tolerances_between_hosts_hold_at_their_limits() {
         video: None,
         audio: Some(AudioStreamShape::new(2, 48_000)),
     });
-    // 1024 samples at 48 kHz: 2560 ticks.
-    assert!(duration(audio.clone(), 2_560));
-    assert!(!duration(audio, 2_561));
+    assert!(duration(audio.clone(), 5_120));
+    assert!(!duration(audio, 5_121));
     // Nothing that says a frame: a millisecond, 120 ticks.
     assert!(duration(None, -120));
     assert!(!duration(None, -121));
+}
+
+#[test]
+fn the_longer_of_a_frame_and_a_packet_is_the_tolerance() {
+    let tolerance =
+        |video: FrameRate, audio: u32| crate::duration_tolerance(&[Some(video)], &[Some(audio)]);
+    assert_eq!(tolerance(rate(25, 1), 48_000), 5_120);
+    assert_eq!(tolerance(rate(10, 1), 48_000), 12_000);
+    assert_eq!(tolerance(rate(25, 1), 8_000), 30_720);
+}
+
+fn sound(channels: u32, sample_rate: u32) -> MediaFingerprint {
+    MediaFingerprint {
+        streams: Some(StreamTopology {
+            video: None,
+            audio: Some(AudioStreamShape::new(channels, sample_rate)),
+        }),
+        ..MediaFingerprint::default()
+    }
+}
+
+#[test]
+fn a_header_and_its_decoded_sound_agree() {
+    for (header, decoded) in [
+        (sound(1, 24_000), sound(2, 48_000)),
+        (sound(1, 24_000), sound(1, 48_000)),
+        (sound(2, 22_050), sound(2, 44_100)),
+    ] {
+        assert_eq!(compare(&header, &decoded), FingerprintMatch::Consistent);
+        assert_eq!(compare(&decoded, &header), FingerprintMatch::Consistent);
+    }
+}
+
+#[test]
+fn another_channel_count_is_a_mismatch() {
+    for (recorded, found) in [
+        (sound(2, 48_000), sound(6, 48_000)),
+        (sound(1, 24_000), sound(6, 48_000)),
+        (sound(2, 24_000), sound(1, 48_000)),
+        (sound(1, 48_000), sound(2, 48_000)),
+    ] {
+        for (recorded, found) in [(&recorded, &found), (&found, &recorded)] {
+            assert_eq!(
+                compare(recorded, found),
+                FingerprintMatch::Mismatch {
+                    fields: vec![FingerprintField::Audio]
+                }
+            );
+        }
+    }
 }
 
 /// A failed or unready proxy is never read, even with no evidence to check it against.

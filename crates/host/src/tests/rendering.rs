@@ -490,7 +490,7 @@ fn hdr_sources_decode_and_tone_map_or_are_refused_in_words() {
         );
         let refused = crate::frames::upload_frame(
             &renderer,
-            size,
+            size.into(),
             alpha2_render::ColorPolicy::RejectHdr,
             &frame,
         )
@@ -498,7 +498,7 @@ fn hdr_sources_decode_and_tone_map_or_are_refused_in_words() {
         .unwrap_or_else(|| panic!("{name}: refused"));
         assert!(refused.message.contains("refuses HDR"), "{refused}");
         assert_eq!(HostError::from(refused).code, "INVALID_INPUT", "{name}");
-        let upload = crate::frames::upload_frame(&renderer, size, tone, &frame)
+        let upload = crate::frames::upload_frame(&renderer, size.into(), tone, &frame)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert!(renderer.submit_pending_source(upload.texture.pending.as_ref().expect("pending")));
         let pixels = renderer
@@ -649,7 +649,7 @@ fn uploaded_first_frame(
     };
     let upload = crate::frames::upload_frame(
         renderer,
-        RenderSize::new(64, 48).expect("size"),
+        RenderSize::new(64, 48).expect("size").into(),
         policy,
         &frame,
     )
@@ -691,7 +691,7 @@ fn unsited_prores_422_reads_its_chroma_as_left() {
         sited.chroma_location = siting;
         let upload = crate::frames::upload_frame(
             &renderer,
-            RenderSize::new(64, 48).expect("size"),
+            RenderSize::new(64, 48).expect("size").into(),
             alpha2_render::ColorPolicy::RejectHdr,
             &sited,
         )
@@ -704,6 +704,76 @@ fn unsited_prores_422_reads_its_chroma_as_left() {
     let unsited = drawn(alpha2_media::ChromaLocation::Unspecified);
     assert_eq!(unsited, drawn(alpha2_media::ChromaLocation::Left));
     assert_ne!(unsited, drawn(alpha2_media::ChromaLocation::Center));
+}
+
+#[allow(clippy::used_underscore_binding)]
+#[test]
+fn a_small_layer_stores_a_small_picture() {
+    use alpha2_engine::FrameProvider as _;
+
+    let _gpu = gpu_test_lock();
+    let gpu = pollster::block_on(alpha2_gpu::GpuContext::request_product()).expect("a GPU device");
+    let renderer = alpha2_render::Renderer::new(gpu);
+    let cpu_renderer = alpha2_render::CpuRenderer::new(2);
+    let source = SourceId::new("video-source").expect("source ID");
+    let assets = HashMap::from([(source.as_str().to_owned(), corpus("h264-long-gop.mp4"))]);
+    let size = RenderSize::new(640, 480).expect("size");
+    for (scale, stored) in [(0.1, [160, 120]), (0.3, [640, 480])] {
+        let mut project: Value = serde_json::from_str(include_str!(
+            "../../../../tests/cases/host-video-export-project.json"
+        ))
+        .expect("video export project");
+        project["settings"]["width"] = json!(size.width);
+        project["settings"]["height"] = json!(size.height);
+        project["timeline"]["tracks"][0]["clips"][0]["visual"] =
+            json!({"scale": {"mode": "constant", "value": {"x": scale, "y": scale}}});
+        let project = Project::from_json(&project.to_string()).expect("project");
+        let snapshot = alpha2_engine::EngineProject::new(project.clone()).expect("snapshot");
+        let needs = snapshot.frame_needs(MediaTime::ZERO).expect("needs");
+        let decode = || {
+            ExportDecodeState::new(&project, &crate::tests::locations(&assets))
+                .expect("decode state")
+                .decode_job(
+                    DecodeJob {
+                        generation: 0,
+                        index: 0,
+                        time: MediaTime::ZERO,
+                        needs: needs.clone(),
+                        reverse_runs: HashMap::new(),
+                    },
+                    &CancelToken::default(),
+                )
+                .expect("decodes")
+        };
+        let scope = crate::frames::next_cache_scope();
+        let mut frames = crate::frames::NativeGpuFrames::new(size, scope);
+        frames.reductions = snapshot.source_reductions().clone();
+        frames.install(&renderer, decode()).expect("installs");
+        let picture = &frames
+            .frames
+            .get(&source, MediaTime::ZERO)
+            .expect("installed")
+            .texture
+            ._texture;
+        assert_eq!(
+            [picture.size().width, picture.size().height],
+            stored,
+            "scale {scale}"
+        );
+        let mut frames = crate::cpu_frames::NativeCpuFrames::new(size, scope);
+        frames.reductions = snapshot.source_reductions().clone();
+        frames.install(&cpu_renderer, decode()).expect("installs");
+        let picture = frames
+            .texture_for(&source, MediaTime::ZERO)
+            .and_then(alpha2_render::SourceView::cpu_source)
+            .expect("installed")
+            .settled(&cpu_renderer);
+        assert_eq!(
+            picture.retained_bytes(),
+            u64::from(stored[0] * stored[1]) * 8,
+            "scale {scale}"
+        );
+    }
 }
 
 /// PQ BT.2020 with alpha is a layout the renderer does not sample; it must still tone-map like the
@@ -774,6 +844,7 @@ fn a_declared_color_wins_on_the_native_frame_paths() {
         source_id: source.clone(),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     let assets = HashMap::from([(source.as_str().to_owned(), corpus("hdr-pq-untagged.mp4"))]);
     let mut state =
@@ -794,6 +865,7 @@ fn a_declared_color_wins_on_the_native_frame_paths() {
         &project,
         &crate::tests::locations(&assets),
         std::sync::Arc::default(),
+        CancelToken::default(),
     )
     .expect("frames");
     frames

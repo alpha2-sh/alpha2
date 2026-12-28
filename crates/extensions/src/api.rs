@@ -140,12 +140,14 @@ fn frame_start(rate: FrameRate, index: usize) -> MediaTime {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Diagnostic {
-    /// A frame's delay was [`MAX_NORMALIZED_DELAY_MS`] or less and is shown for
+    /// Frames declare a delay of [`MAX_NORMALIZED_DELAY_MS`] or less and are shown for
     /// [`NORMALIZED_DELAY_MS`].
     NormalizedDelay {
-        /// The frame's index.
-        frame: usize,
-        /// Its declared delay, in milliseconds.
+        /// The index of the first such frame.
+        first_frame: usize,
+        /// How many there are.
+        frames: usize,
+        /// The shortest delay one declares, in milliseconds.
         declared_ms: u32,
     },
     /// Text names a font no registered font provides; it is not drawn.
@@ -326,6 +328,8 @@ pub enum ExtensionError {
     MissingResource(String),
     /// The media is not what the project says it is.
     Mismatch(String),
+    /// The caller cancelled the call ([`crate::watch_cancel`]).
+    Cancelled,
 }
 
 impl fmt::Display for ExtensionError {
@@ -336,6 +340,7 @@ impl fmt::Display for ExtensionError {
             Self::Budget(message) => write!(formatter, "too large: {message}"),
             Self::MissingResource(locator) => write!(formatter, "missing resource {locator}"),
             Self::Mismatch(message) => write!(formatter, "mismatch: {message}"),
+            Self::Cancelled => formatter.write_str("cancelled"),
         }
     }
 }

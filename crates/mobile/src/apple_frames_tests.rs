@@ -256,7 +256,7 @@ fn a_dropped_plane_lease_lets_its_pixel_buffer_go() {
             .import
             .prepare(
                 &renderer,
-                size,
+                size.into(),
                 alpha2_render::ColorPolicy::RejectHdr,
                 &frame.facts,
                 lease,
@@ -337,12 +337,26 @@ unsafe extern "C" {
 
 const READ_ONLY: u64 = 1;
 
-type Input = (Vec<u8>, Vec<u8>);
+type Input = [Vec<u16>; 2];
+
+fn codes(bytes: &[u8], ten_bit: bool) -> Vec<u16> {
+    if ten_bit {
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair) >> 6)
+            .collect()
+    } else {
+        bytes.iter().copied().map(u16::from).collect()
+    }
+}
 
 struct Inputs {
     encoder: Box<dyn alpha2_host_media::encode::VideoEncodeBackend>,
     frames: Vec<Input>,
     size: (usize, usize),
+    ten_bit: bool,
 }
 
 impl VideoSink for Inputs {
@@ -362,12 +376,26 @@ impl VideoSink for Inputs {
                 .flat_map(|row| row[..columns].to_vec())
                 .collect::<Vec<_>>()
         };
+        if self.ten_bit {
+            self.frames.push([
+                codes(&rows(&planes[0], width * 2, height), true),
+                codes(&rows(&planes[1], width * 2, height / 2), true),
+            ]);
+            return Ok(());
+        }
         let (u, v) = (
             rows(&planes[1], width / 2, height / 2),
             rows(&planes[2], width / 2, height / 2),
         );
-        let chroma = u.iter().zip(&v).flat_map(|(u, v)| [*u, *v]).collect();
-        self.frames.push((rows(&planes[0], width, height), chroma));
+        let chroma = u
+            .iter()
+            .zip(&v)
+            .flat_map(|(u, v)| [*u, *v])
+            .collect::<Vec<_>>();
+        self.frames.push([
+            codes(&rows(&planes[0], width, height), false),
+            codes(&chroma, false),
+        ]);
         Ok(())
     }
 
@@ -404,11 +432,13 @@ impl alpha2_host_pipeline::export::SinkLender for Inputs {
                     .copied()
                     .collect::<Vec<_>>()
             };
-            let planes = (read(0, height, width), read(1, height / 2, width));
+            let row = width * if self.ten_bit { 2 } else { 1 };
+            let planes = [read(0, height, row), read(1, height / 2, row)];
             CVPixelBufferUnlockBaseAddress(pixels, READ_ONLY);
             planes
         };
-        self.frames.push(planes);
+        self.frames
+            .push(planes.map(|plane| codes(&plane, self.ten_bit)));
         Ok(())
     }
 }
@@ -417,15 +447,25 @@ fn encoder_inputs(
     renderer: &Renderer,
     frames: &GpuFrames,
     name: &str,
+    ten_bit: bool,
     lend: bool,
 ) -> (Vec<Input>, u64) {
     use alpha2_host_media::encode::{VideoEncodeConfig, VideoEncoders};
+    let (codec, layout) = if ten_bit {
+        let layout = PixelLayout {
+            bit_depth: alpha2_media::BitDepth::Ten,
+            ..PixelLayout::YUV420P
+        };
+        (alpha2_media::VideoCodec::Hevc, layout.as_p010())
+    } else {
+        (alpha2_media::VideoCodec::H264, PixelLayout::YUV420P)
+    };
     let config = VideoEncodeConfig {
-        codec: alpha2_media::VideoCodec::H264,
+        codec,
         width: 320,
         height: 180,
         frame_rate: alpha2_time::FrameRate::new(30, 1).expect("rate"),
-        layout: PixelLayout::YUV420P,
+        layout,
         rate: alpha2_media::VideoRateControl {
             bitrate: 1_000_000,
             mode: alpha2_media::BitrateMode::Variable,
@@ -441,17 +481,15 @@ fn encoder_inputs(
             .expect("an encoder"),
         frames: Vec::new(),
         size: (320, 180),
+        ten_bit,
     };
     let snapshot = EngineProject::new(
         alpha2_model::Project::from_json(&project(320, 180, FRAMES)).expect("project"),
     )
     .expect("snapshot");
-    let mut exporter = Exporter::for_project(
-        &snapshot,
-        QualityProfile::export(),
-        alpha2_media::VideoCodec::H264,
-    )
-    .expect("exporter");
+    let mut exporter = Exporter::for_project(&snapshot, QualityProfile::export(), codec)
+        .expect("exporter")
+        .with_pixels(layout);
     let path = corpus(name);
     let decoders = Arc::clone(&frames.decoders);
     let mut sources = StreamSources::new(move |_: &SourceId| {
@@ -480,9 +518,13 @@ fn frames_rendered_into_the_encoders_buffers_equal_the_planes_read_back() {
     let Some((_, renderer, frames)) = importing() else {
         return;
     };
-    for name in ["h264-padded.mp4", "hevc-main10-padded.mp4"] {
-        let (read, none) = encoder_inputs(&renderer, &frames, name, false);
-        let (lent, in_place) = encoder_inputs(&renderer, &frames, name, true);
+    for (name, ten_bit) in [
+        ("h264-padded.mp4", false),
+        ("hevc-main10-padded.mp4", false),
+        ("hevc-main10-padded.mp4", true),
+    ] {
+        let (read, none) = encoder_inputs(&renderer, &frames, name, ten_bit, false);
+        let (lent, in_place) = encoder_inputs(&renderer, &frames, name, ten_bit, true);
         assert_eq!(none, 0, "{name}");
         assert_eq!(
             in_place,
@@ -492,20 +534,17 @@ fn frames_rendered_into_the_encoders_buffers_equal_the_planes_read_back() {
         assert_eq!(read.len(), lent.len(), "{name}");
         let mut most = 0;
         for (index, (read, lent)) in read.iter().zip(&lent).enumerate() {
-            for (plane, (a, b)) in [(&read.0, &lent.0), (&read.1, &lent.1)]
-                .into_iter()
-                .enumerate()
-            {
+            for (plane, (a, b)) in read.iter().zip(lent).enumerate() {
                 assert_eq!(a.len(), b.len(), "{name} frame {index} plane {plane}");
                 most = a
                     .iter()
                     .zip(b)
                     .map(|(a, b)| a.abs_diff(*b))
-                    .fold(most, u8::max);
+                    .fold(most, u16::max);
             }
         }
         eprintln!(
-            "{name}: {} frames, largest input difference {most}",
+            "{name}, 10 bits {ten_bit}: {} frames, largest input difference {most}",
             read.len()
         );
         assert!(most <= 1, "{name}: largest difference {most}");
@@ -517,10 +556,12 @@ fn an_export_renders_into_the_encoders_buffers_unless_its_session_copies_frames(
     let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
     let imports = importing().is_some();
     let path = std::env::temp_dir().join("apple-frames-lent.mp4");
-    for (mode, withheld, in_place) in [
-        (VideoFrameMode::Cpu, false, false),
-        (VideoFrameMode::Auto, true, false),
-        (VideoFrameMode::Auto, false, imports),
+    for (mode, bits, withheld, in_place) in [
+        (VideoFrameMode::Cpu, 8, false, false),
+        (VideoFrameMode::Auto, 8, true, false),
+        (VideoFrameMode::Auto, 8, false, imports),
+        (VideoFrameMode::Auto, 10, true, false),
+        (VideoFrameMode::Auto, 10, false, imports),
     ] {
         crate::export::hooks::WITHHOLD_TARGETS.store(withheld, std::sync::atomic::Ordering::SeqCst);
         let engine = Alpha2::new(EngineConfig {
@@ -536,6 +577,8 @@ fn an_export_renders_into_the_encoders_buffers_unless_its_session_copies_frames(
             output_path: path.to_string_lossy().into_owned(),
             overwrite: true,
             include_audio: false,
+            video_codec: Some("hevc".into()),
+            bit_depth: Some(bits),
             ..ExportRequest::default()
         };
         let handle = engine
@@ -549,10 +592,10 @@ fn an_export_renders_into_the_encoders_buffers_unless_its_session_copies_frames(
         assert_eq!(
             report["framesRenderedInPlace"].as_u64(),
             Some(if in_place { frames } else { 0 }),
-            "{mode:?} withheld {withheld}: {report}"
+            "{mode:?} {bits} bits withheld {withheld}: {report}"
         );
         let decoded = decoded_frames(&path);
-        assert_eq!(decoded, frames, "{mode:?} withheld {withheld}");
+        assert_eq!(decoded, frames, "{mode:?} {bits} bits withheld {withheld}");
     }
     let _ = std::fs::remove_file(path);
 }

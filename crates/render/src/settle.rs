@@ -77,9 +77,7 @@ impl crate::Renderer {
                 return Ok(false);
             }
             signal.wait_past(seen, (deadline - now).min(REPOLL_INTERVAL));
-            self.gpu
-                .poll(wgpu::PollType::Poll)
-                .map_err(crate::error::poll_error)?;
+            self.poll(wgpu::PollType::Poll)?;
         }
     }
 }
