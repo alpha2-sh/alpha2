@@ -120,13 +120,32 @@ def prepacked_plugin(path: str) -> Prepacked | None:
 HOST_PRELUDE = (
     f"HOST_VERSION = {_native.__version__!r}\n"
     + """\
-import json, os, signal, struct, sys, time
+import contextlib, json, os, signal, struct, sys, time
 # As the real host reads and writes: UTF-8 and bare newlines, whatever the platform's defaults are.
 sys.stdin.reconfigure(encoding="utf-8")
 sys.stdout.reconfigure(encoding="utf-8", newline="\\n")
 sys.stderr.reconfigure(encoding="utf-8", newline="\\n")
+@contextlib.contextmanager
+def alone_in(file):
+    # Windows appends in two steps, so two hosts writing at once lose a line.
+    if os.name != "nt":
+        yield
+        return
+    import msvcrt
+    def lock(mode):
+        file.seek(1 << 30)
+        msvcrt.locking(file.fileno(), mode, 1)
+    while True:
+        try:
+            lock(msvcrt.LK_NBLCK)
+            break
+        except OSError:
+            time.sleep(0.001)
+    yield
+    file.flush()
+    lock(msvcrt.LK_UNLCK)
 def record(path, text):
-    with open(path, "a", encoding="utf-8") as file:
+    with open(path, "a", encoding="utf-8") as file, alone_in(file):
         file.write(text + "\\n")
 # The protocol's framing: every fake host starts, reads and writes through these three.
 def begin():
