@@ -1751,3 +1751,9 @@ test("masks one tick apart stay two times in a matte", async () => {
   const ticks = [0, 4000, 4001, 8000];
   assert.deepEqual(await writtenMatte({}, ticks), ticks);
 });
+
+test("a matte counts from the range start, also when the first frame begins before it", async () => {
+  const from = (rangeStart, ticks) => writtenMatte({ rangeStart }, ticks);
+  assert.deepEqual(await from(4000, [4000, 8000, 12000]), [0, 4000, 8000]);
+  assert.deepEqual(await from(2000, [0, 4000, 8000]), [0, 2000, 6000]);
+});

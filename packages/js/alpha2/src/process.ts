@@ -149,7 +149,7 @@ export interface MatteVideoWriterOptions {
    * defaults to 30 fps. Frames keep the times they are written with.
    */
   readonly frameRate?: { readonly num: number; readonly den: number };
-  /** Request range start in engine ticks (120,000/s); timestamps are rebased from this origin. */
+  /** Request range start in engine ticks (120,000/s), the file's zero; an earlier frame is there. */
   readonly rangeStart?: number;
   /** Frames between keyframes; defaults to {@link MATTE_KEYFRAME_INTERVAL} (15). */
   readonly keyframeInterval?: number;
@@ -273,7 +273,6 @@ export class MatteVideoWriter {
   #encodeError: Error | undefined;
   #width: number | undefined;
   #height: number | undefined;
-  #originTicks: number | undefined;
   #lastTime: number | undefined;
   #frames = 0;
   #finished = false;
@@ -341,10 +340,7 @@ export class MatteVideoWriter {
       });
       this.#throwEncodeError();
     }
-    const origin =
-      this.#originTicks ??
-      (this.#originTicks = Math.min(this.#rangeStart, frame.time));
-    const relativeTicks = Math.max(0, frame.time - origin);
+    const relativeTicks = Math.max(0, frame.time - this.#rangeStart);
     const timestampUs = Math.round(
       (relativeTicks * 1_000_000) / TICKS_PER_SECOND,
     );
