@@ -31,7 +31,7 @@ import {
 } from "../dist/browser/runtime/range-file.js";
 import { openMediaReference } from "../dist/browser/runtime/media-reference.js";
 import {
-  extractInWorker,
+  runInWorker,
   installExtractWorker,
 } from "../dist/browser/extract-worker.js";
 import { probeEvidence } from "../dist/browser/runtime/fingerprint.js";
@@ -244,7 +244,7 @@ test(
         name: "a.wav",
       });
       const plugin = await testPlugin(wasm);
-      const result = await extractInWorker(fakeExtractWorker, {
+      const result = await runInWorker(fakeExtractWorker, {
         plugin,
         project: {
           schema_version: 1,
@@ -293,7 +293,7 @@ test(
     });
     const plugin = await testPlugin(wasm, VIDEO_DESCRIPTOR);
     await assert.rejects(
-      extractInWorker(fakeExtractWorker, {
+      runInWorker(fakeExtractWorker, {
         plugin,
         project: {
           schema_version: 1,

@@ -34,7 +34,8 @@ import {
   runExtractor,
   schemaProblem,
 } from "alpha2/extract";
-import type { TimelineAudio } from "alpha2/extract";
+import type { RunExtractorRequest, TimelineAudio } from "alpha2/extract";
+import type { Extractor, ExtractResult, ExtractRun } from "alpha2/extractor";
 import { raceAbort } from "alpha2/abort";
 import { loadPlugin } from "alpha2/plugins";
 import type { LoadedPlugin, PluginCapabilities } from "alpha2/plugins";
@@ -103,7 +104,7 @@ import {
 } from "./runtime/range-file.js";
 import { openMediaReference } from "./runtime/media-reference.js";
 import { hashInWorker } from "./hash-worker.js";
-import { extractInWorker } from "./extract-worker.js";
+import { runInWorker } from "./extract-worker.js";
 import { callExtensions } from "./extensions-worker.js";
 import {
   keepProviderChoices,
@@ -134,6 +135,7 @@ import type {
 } from "alpha2/assets";
 import type { BrowserTextTexture } from "alpha2/text";
 import type { LayoutBounds } from "alpha2/layout";
+import type { ExtractionRead } from "../core/session.js";
 import type { ExportArtifact, ExportBackend } from "../ports/index.js";
 import { EngineAudioMixer, AudioWindowSupplier } from "./runtime/audio.js";
 import type { AudioMixEngine } from "./runtime/audio.js";
@@ -158,6 +160,26 @@ import type {
   ThumbnailOption,
   WorkerPreview,
 } from "./types.js";
+
+type PluginRunOptions = Parameters<BrowserBridge["extract"]>[1];
+
+interface PluginRunner<Run, Own, Result> {
+  readonly operation: string;
+  readonly refusal: string;
+  onPage(
+    request: Omit<RunExtractorRequest, "request" | "onProgress"> & {
+      readonly request: Run;
+      readonly onProgress?: PluginRunOptions["onProgress"];
+    },
+    target: Own | LoadedPlugin,
+  ): Promise<Result>;
+}
+
+const EXTRACTION: PluginRunner<ExtractRun, Extractor, ExtractResult> = {
+  operation: "extract",
+  refusal: "Pass a plugin or an extractor",
+  onPage: runExtractor,
+};
 
 const EXTRACT_CAPABILITIES: PluginCapabilities = Object.freeze({
   inputs: Object.freeze({
@@ -3599,6 +3621,172 @@ export function createBrowserBridge(
       },
     };
   }
+  async function runPlugin<
+    Run extends Pick<ExtractRun, "input" | "params">,
+    Own extends Pick<Extractor, "describe">,
+    Result,
+  >(
+    runner: PluginRunner<Run, Own, Result>,
+    run: Run,
+    {
+      plugin,
+      own,
+      signal,
+      onProgress,
+    }: {
+      readonly plugin: PluginRunOptions["plugin"] | undefined;
+      readonly own: Own | undefined;
+      readonly signal: AbortSignal | undefined;
+      readonly onProgress: PluginRunOptions["onProgress"];
+    },
+  ): Promise<{ readonly result: Result; readonly read: ExtractionRead }> {
+    if (disposed)
+      throw new EditorError("disposed", "Bridge is disposed", runner.operation);
+    if ((plugin === undefined) === (own === undefined))
+      throw new EditorError(
+        "invalid_command",
+        runner.refusal,
+        runner.operation,
+      );
+    const timeline = run.input.from === "timeline";
+    if (timeline) {
+      const binding = await decisions();
+      if (disposed)
+        throw new EditorError(
+          "disposed",
+          "Bridge is disposed",
+          runner.operation,
+        );
+      materializeText(editor.document, binding);
+    }
+    const { project, read } = editor.extractionProject();
+    const document = editor.document;
+    const id = run.input.from === "source" ? (run.input.source_id ?? "") : "";
+    const file = timeline ? undefined : originalOf(document, id)?.file;
+    if (!timeline && !file)
+      throw new EditorError(
+        "missing_asset",
+        "Relink the original to run a plugin over it",
+        runner.operation,
+        id,
+      );
+    const pluginDescriptor =
+      plugin && "descriptor" in plugin ? plugin.descriptor : undefined;
+    const reads = (own?.describe() ?? pluginDescriptor)?.input.media;
+    const frames =
+      timeline && reads !== "audio"
+        ? holdTimelineFrames(document, project)
+        : null;
+    let sound: ReturnType<typeof holdTimelineAudio> | null = null;
+    try {
+      if (timeline && reads !== "video")
+        sound = holdTimelineAudio(document, project);
+    } catch (error) {
+      void frames?.close();
+      throw error;
+    }
+    const madeFrom = timeline
+      ? undefined
+      : (project.sources.find((source) => source.id === id)?.fingerprint ??
+        document.assets[id]?.fingerprint);
+    const job = new ExtractionJob(
+      async (aborted) => {
+        const loaded: LoadedPlugin | undefined =
+          plugin === undefined
+            ? undefined
+            : isLoadedPlugin(plugin)
+              ? plugin
+              : await loadPlugin(
+                  await loadWasm(),
+                  plugin.manifest,
+                  plugin.sha256,
+                  {
+                    ...(plugin.memoryBytes === undefined
+                      ? {}
+                      : { memoryBytes: plugin.memoryBytes }),
+                    ...(plugin.fetch === undefined
+                      ? {}
+                      : { fetch: plugin.fetch }),
+                    ...(plugin.supplied === undefined
+                      ? {}
+                      : { supplied: plugin.supplied }),
+                    ...(onProgress ? { onProgress } : {}),
+                    signal: aborted,
+                  },
+                );
+        const params = run.params ?? {};
+        if (
+          loaded &&
+          schemaProblem(loaded.descriptor.params_schema, params) === undefined
+        )
+          await loaded.prefetch(params, {
+            ...(onProgress ? { onProgress } : {}),
+            signal: aborted,
+          });
+        const target = loaded ?? own;
+        if (!target)
+          throw new EditorError(
+            "invalid_command",
+            runner.refusal,
+            runner.operation,
+          );
+        const reading = {
+          project,
+          request: run,
+          ...(file ? { media: { [id]: file } } : {}),
+          ...(frames
+            ? {
+                timelineFrame: (time: bigint, width: number, height: number) =>
+                  frames.frame(time, width, height),
+              }
+            : {}),
+          ...(sound
+            ? {
+                timelineAudio: (
+                  startSample: bigint,
+                  frameCount: number,
+                  tap?: Parameters<TimelineAudio>[2],
+                ) => sound.mix(startSample, frameCount, tap),
+              }
+            : {}),
+          ...(madeFrom ? { madeFrom } : {}),
+          ...(onProgress ? { onProgress } : {}),
+          signal: aborted,
+        };
+        const factory = runtimeAssets.extractWorkerFactory;
+        const inWorker: Result | null =
+          loaded && typeof factory === "function"
+            ? ((await runInWorker(factory, {
+                ...reading,
+                ...(runtimeAssets.wasmUrl === undefined
+                  ? {}
+                  : {
+                      wasmUrl: new URL(
+                        runtimeAssets.wasmUrl,
+                        globalThis.location?.href,
+                      ).href,
+                    }),
+                plugin: loaded,
+              })) as Result | null)
+            : null;
+        if (inWorker !== null) return { result: inWorker, read };
+        const binding = await loadWasm();
+        const result = await runner.onPage(
+          { ...reading, binding, audioBinding: binding },
+          target,
+        );
+        return { result, read };
+      },
+      signal,
+      () => {
+        extractions.delete(job);
+        void frames?.close();
+        void sound?.close();
+      },
+    );
+    extractions.add(job);
+    return job.result;
+  }
   /**
    * Refuses an export up front when it shows a source imported for a degraded preview: the engine
    * would refuse its first frame, and browser tone mapping must not reach a file.
@@ -4371,177 +4559,13 @@ export function createBrowserBridge(
     extractCapabilities() {
       return EXTRACT_CAPABILITIES;
     },
-    async extract(run, { plugin, extractor, signal, onProgress } = {}) {
-      if (disposed)
-        throw new EditorError("disposed", "Bridge is disposed", "extract");
-      if ((plugin === undefined) === (extractor === undefined))
-        throw new EditorError(
-          "invalid_command",
-          "Pass a plugin or an extractor",
-          "extract",
-        );
-      const timeline = run.input.from === "timeline";
-      if (timeline) {
-        const binding = await decisions();
-        if (disposed)
-          throw new EditorError("disposed", "Bridge is disposed", "extract");
-        materializeText(editor.document, binding);
-      }
-      const { project, read } = editor.extractionProject();
-      const document = editor.document;
-      const id = run.input.from === "source" ? (run.input.source_id ?? "") : "";
-      const file = timeline ? undefined : originalOf(document, id)?.file;
-      if (!timeline && !file)
-        throw new EditorError(
-          "missing_asset",
-          "Relink the original to extract from it",
-          "extract",
-          id,
-        );
-      const pluginDescriptor =
-        plugin && "descriptor" in plugin ? plugin.descriptor : undefined;
-      const reads = (extractor?.describe() ?? pluginDescriptor)?.input.media;
-      const frames =
-        timeline && reads !== "audio"
-          ? holdTimelineFrames(document, project)
-          : null;
-      let sound: ReturnType<typeof holdTimelineAudio> | null = null;
-      try {
-        if (timeline && reads !== "video")
-          sound = holdTimelineAudio(document, project);
-      } catch (error) {
-        void frames?.close();
-        throw error;
-      }
-      const madeFrom = timeline
-        ? undefined
-        : (project.sources.find((source) => source.id === id)?.fingerprint ??
-          document.assets[id]?.fingerprint);
-      const job = new ExtractionJob(
-        async (aborted) => {
-          const loaded: LoadedPlugin | undefined =
-            plugin === undefined
-              ? undefined
-              : isLoadedPlugin(plugin)
-                ? plugin
-                : await loadPlugin(
-                    await loadWasm(),
-                    plugin.manifest,
-                    plugin.sha256,
-                    {
-                      ...(plugin.memoryBytes === undefined
-                        ? {}
-                        : { memoryBytes: plugin.memoryBytes }),
-                      ...(plugin.fetch === undefined
-                        ? {}
-                        : { fetch: plugin.fetch }),
-                      ...(plugin.supplied === undefined
-                        ? {}
-                        : { supplied: plugin.supplied }),
-                      ...(onProgress ? { onProgress } : {}),
-                      signal: aborted,
-                    },
-                  );
-          const params = run.params ?? {};
-          if (
-            loaded &&
-            schemaProblem(loaded.descriptor.params_schema, params) === undefined
-          )
-            await loaded.prefetch(params, {
-              ...(onProgress ? { onProgress } : {}),
-              signal: aborted,
-            });
-          const factory = runtimeAssets.extractWorkerFactory;
-          const inWorker =
-            loaded && typeof factory === "function"
-              ? await extractInWorker(factory, {
-                  ...(runtimeAssets.wasmUrl === undefined
-                    ? {}
-                    : {
-                        wasmUrl: new URL(
-                          runtimeAssets.wasmUrl,
-                          globalThis.location?.href,
-                        ).href,
-                      }),
-                  plugin: loaded,
-                  project,
-                  request: run,
-                  ...(file ? { media: { [id]: file } } : {}),
-                  ...(frames
-                    ? {
-                        timelineFrame: (
-                          time: bigint,
-                          width: number,
-                          height: number,
-                        ) => frames.frame(time, width, height),
-                      }
-                    : {}),
-                  ...(sound
-                    ? {
-                        timelineAudio: (
-                          startSample: bigint,
-                          frameCount: number,
-                          tap?: Parameters<TimelineAudio>[2],
-                        ) => sound.mix(startSample, frameCount, tap),
-                      }
-                    : {}),
-                  ...(madeFrom ? { madeFrom } : {}),
-                  ...(onProgress ? { onProgress } : {}),
-                  signal: aborted,
-                })
-              : null;
-          if (inWorker !== null) return { result: inWorker, read };
-          const binding = await loadWasm();
-          const activeExtractor = loaded ?? extractor;
-          if (!activeExtractor)
-            throw new EditorError(
-              "invalid_command",
-              "Pass a plugin or an extractor",
-              "extract",
-            );
-          const result = await runExtractor(
-            {
-              binding,
-              audioBinding: binding,
-              project,
-              request: run,
-              ...(file ? { media: { [id]: file } } : {}),
-              ...(frames
-                ? {
-                    timelineFrame: (
-                      time: bigint,
-                      width: number,
-                      height: number,
-                    ) => frames.frame(time, width, height),
-                  }
-                : {}),
-              ...(sound
-                ? {
-                    timelineAudio: (
-                      startSample: bigint,
-                      frameCount: number,
-                      tap?: Parameters<TimelineAudio>[2],
-                    ) => sound.mix(startSample, frameCount, tap),
-                  }
-                : {}),
-              ...(madeFrom ? { madeFrom } : {}),
-              signal: aborted,
-              ...(onProgress ? { onProgress } : {}),
-            },
-            activeExtractor,
-          );
-          return { result, read };
-        },
+    extract: (run, { plugin, extractor, signal, onProgress } = {}) =>
+      runPlugin(EXTRACTION, run, {
+        plugin,
+        own: extractor,
         signal,
-        () => {
-          extractions.delete(job);
-          void frames?.close();
-          void sound?.close();
-        },
-      );
-      extractions.add(job);
-      return job.result;
-    },
+        onProgress,
+      }),
     async generateProxy(id, { signal, longEdge } = {}) {
       if (disposed)
         throw new EditorError("disposed", "Bridge is disposed", "proxy", id);
@@ -4989,7 +5013,7 @@ function textAuthoringOf(asset: AssetDescriptor): unknown {
 }
 
 function isLoadedPlugin(
-  plugin: NonNullable<Parameters<BrowserBridge["extract"]>[1]["plugin"]>,
+  plugin: NonNullable<PluginRunOptions["plugin"]>,
 ): plugin is LoadedPlugin {
   return "extractor" in plugin && typeof plugin.extractor === "function";
 }

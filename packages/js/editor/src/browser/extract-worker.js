@@ -110,7 +110,7 @@ export function installExtractWorker(scope) {
  *   wasmUrl?: string,
  *   plugin: import("alpha2/plugins").LoadedPlugin,
  *   project: import("alpha2/project").Project,
- *   request: import("alpha2/extractor").ExtractRun,
+ *   request: Pick<import("alpha2/extractor").ExtractRun, "input" | "params">,
  *   media?: Readonly<Record<string, Blob | import("./types.js").RangeFile>>,
  *   timelineFrame?: (time: bigint, width: number, height: number) => Promise<{ rgba: Uint8Array }>,
  *   timelineAudio?: import("alpha2/extract").TimelineAudio,
@@ -118,9 +118,9 @@ export function installExtractWorker(scope) {
  *   onProgress?: (progress: import("alpha2/extractor").ExtractProgress) => void,
  *   signal: AbortSignal,
  * }} options
- * @returns {Promise<import("alpha2/extractor").ExtractResult | null>}
+ * @returns {Promise<unknown>}
  */
-export async function extractInWorker(factory, options) {
+export async function runInWorker(factory, options) {
   const { transferablePlugin } = await import("alpha2/plugins");
   const { signal } = options;
   signal.throwIfAborted();
