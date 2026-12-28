@@ -521,12 +521,8 @@ fn seek_preroll(audio: &AudioTrack, timescale: u32, project_rate: u32) -> MediaT
         .map_or(0, |(samples, rate)| ticks(u64::from(samples), rate))
         .max(SHARED_SEEK_PREROLL.ticks());
     let unit = ticks(1, timescale);
-    let resampler = alpha2_audio::Resampler::new(rate, project_rate)
-        .ok()
-        .filter(|resampler| !resampler.is_identity())
-        .map_or(0, |resampler| {
-            ticks(resampler.half_taps().unsigned_abs(), rate)
-        });
+    let reach = alpha2_audio::Resampler::half_taps_of(rate, project_rate);
+    let resampler = ticks(reach.unsigned_abs(), rate);
     MediaTime::from_ticks(codec.saturating_add(unit).saturating_add(resampler))
 }
 
@@ -886,7 +882,7 @@ impl AudioStream {
 
     fn restart(&mut self, first: Option<i64>) -> Result<(), DecodeError> {
         self.backend.flush()?;
-        self.timeline = SourceTimeline::new(self.project_rate, self.channels, first);
+        self.timeline.restart(self.channels, first);
         self.pending.iter_mut().for_each(VecDeque::clear);
         self.next_sample = None;
         self.input = Input::Open;

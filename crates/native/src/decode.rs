@@ -629,7 +629,7 @@ impl NativeAudioDecoder {
     /// Forgets everything decoded; the next output is no earlier than `first`.
     fn restart(&mut self, first: Option<i64>) {
         self.converter = None;
-        self.timeline = SourceTimeline::new(self.sample_rate, self.channel_count, first);
+        self.timeline.restart(self.channel_count, first);
         self.pending.iter_mut().for_each(VecDeque::clear);
         self.next_sample = None;
         self.demux_eof = false;
