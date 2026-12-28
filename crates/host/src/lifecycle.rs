@@ -1019,7 +1019,7 @@ mod tests {
         let lifecycle = Lifecycle::new(SoftLimits::default());
         let announced = || crate::serve_io::messages_of(&captured.bytes());
         lifecycle.announce(&[], &out).expect("announce");
-        assert!(announced().is_empty());
+        assert_eq!(announced().len(), 0);
         let first = [loss("a_vaapi")];
         lifecycle.announce(&first, &out).expect("announce");
         lifecycle.announce(&first, &out).expect("announce");

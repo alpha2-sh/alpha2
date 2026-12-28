@@ -273,7 +273,6 @@ pub(crate) fn openh264_rate(
     }
 }
 
-/// Why `encoder_name`, which runs the bitrate of `rate`, does not run its mode; `None` when it does.
 pub(crate) fn mode_refusal(encoder_name: &str, rate: VideoRateControl) -> Option<String> {
     match rate.mode {
         BitrateMode::Constant if encoder_name == crate::OPENH264_ENCODER_NAME => Some(

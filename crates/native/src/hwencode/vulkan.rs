@@ -819,7 +819,7 @@ impl VulkanEncodeSession {
                     }
                     None => {
                         self.muxer
-                            .write_video(&mut packet, self.time_base, &mut self.stages)?
+                            .write_video(&mut packet, self.time_base, &mut self.stages)?;
                     }
                 },
                 Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => {
