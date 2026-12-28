@@ -61,3 +61,24 @@ fn a_cancelled_probe_settles_as_aborted() {
         Err(Alpha2Error::Aborted)
     ));
 }
+
+#[test]
+fn a_probe_of_several_files_answers_the_good_ones_beside_a_crafted_one() {
+    let good = corpus("h264-bt709-copy.mp4").display().to_string();
+    let paths = [good.clone(), "crafted.mov".to_owned(), good];
+    let cancel = CancelToken::default();
+    let result = probe_each(&paths, &cancel, |path| {
+        assert_ne!(path, Path::new("crafted.mov"), "an index out of range");
+        probe_file(path, false, &cancel)
+    })
+    .expect("an outcome for the good files");
+    let result: Value = serde_json::from_str(&result).expect("JSON");
+    let files = result["files"].as_array().expect("files");
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0]["kind"], "video");
+    assert_eq!(files[2]["kind"], "video");
+    assert_eq!(files[1]["path"], "crafted.mov");
+    assert_eq!(files[1]["error"]["kind"], "internal");
+    let reason = files[1]["error"]["reason"].as_str().expect("a reason");
+    assert!(reason.contains("an index out of range"), "{reason}");
+}
