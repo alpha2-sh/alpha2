@@ -1,5 +1,5 @@
-//! Decoded audio held in windows around what a mix reads, within a byte budget: each source's
-//! decoder moves forward with a clip playing through, and seeks for other reads.
+//! Decoded audio held in windows around what a mix reads, within a byte budget. The decoders
+//! belong to the source streams and outlive the windows they fill.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -85,21 +85,6 @@ impl From<u64> for ByteBudget {
 pub type OpenAudio<D> =
     Arc<dyn Fn(&SourceId, Option<u32>) -> Result<D, AudioWindowError> + Send + Sync>;
 
-/// One window of a source stream and the decoder that fills it.
-pub struct WindowedAudioSource<D> {
-    /// The decoder filling the window.
-    pub decoder: D,
-    /// The decoded samples held, from the read's start.
-    pub window: Option<AudioBlock>,
-    /// The request can start before the stream's first sample; that prefix is known silence and
-    /// is not allocated.
-    covered_start: i64,
-    /// Past the window the source is silent.
-    ended: bool,
-    /// A read before this moves backward, as a reversed clip reads.
-    last_start: Option<i64>,
-}
-
 /// Seeking this far before a backward read lets the following, slightly earlier reads continue the
 /// window.
 const BACKWARD_READAHEAD_SECONDS: i64 = 1;
@@ -107,112 +92,35 @@ const BACKWARD_READAHEAD_SECONDS: i64 = 1;
 /// A window filled to a sample ends at most one block past it.
 const AUDIO_DECODE_BLOCK_FRAMES: usize = 4_096;
 
-impl<D: WindowedAudioDecoder> WindowedAudioSource<D> {
-    fn continues_at(&self, start: i64) -> bool {
-        self.window.as_ref().is_some_and(|window| {
-            let window_start = window.start_sample;
-            let window_end = window_start.saturating_add(audio_block_frames(window));
-            start >= self.covered_start && (start <= window_end || self.ended)
-        })
+const JUMPING_DECODERS_PER_STREAM: usize = 4;
+
+const IDLE_DECODERS_OF_ALL_STREAMS: usize = 8;
+
+struct SourceWindow {
+    id: u64,
+    samples: AudioBlock,
+    /// The request can start before the stream's first sample; that prefix is known silence and
+    /// is not allocated.
+    covered_start: i64,
+    /// Past the window the source is silent.
+    ended: bool,
+    /// A read before this moves backward, as a reversed clip reads.
+    last_start: i64,
+}
+
+impl SourceWindow {
+    fn end(&self) -> i64 {
+        self.samples
+            .start_sample
+            .saturating_add(audio_block_frames(&self.samples))
     }
 
-    /// The full growth is reserved and checked against `limit` before anything past the first
-    /// block is decoded.
-    fn ensure_window(
-        &mut self,
-        source: &SourceId,
-        (start, end): (i64, i64),
-        sample_rate: u32,
-        limit: u64,
-        cancel: &CancelToken,
-    ) -> Result<(), AudioWindowError> {
-        let backward = self.last_start.is_some_and(|last| start < last);
-        self.last_start = Some(start);
-        if !self.continues_at(start) {
-            let seek_start = if backward {
-                start
-                    .saturating_sub(BACKWARD_READAHEAD_SECONDS * i64::from(sample_rate))
-                    .max(0)
-            } else {
-                start
-            };
-            let request_time =
-                MediaTime::from_ticks(samples_to_ticks_ceil(seek_start, sample_rate));
-            alpha2_host_media::request_watch::beat_request();
-            let result = self.decoder.seek(
-                DecodeRequest {
-                    source: source.clone(),
-                    time: request_time,
-                    kind: DecodeRequestKind::Seek,
-                    generation: 0,
-                },
-                cancel,
-            );
-            match result {
-                Ok(result) => {
-                    let DecodeEvent::Audio(block) = result.event else {
-                        return Err(AudioWindowError::Broken(format!(
-                            "audio source {} did not decode a block",
-                            source.as_str()
-                        )));
-                    };
-                    self.window = Some(block);
-                    self.ended = false;
-                }
-                // Past the stream's end (audio that stops early) the source is silent.
-                Err(DecodeError::OutOfRange) => {
-                    self.window = Some(AudioBlock {
-                        start_sample: seek_start,
-                        sample_rate,
-                        speakers: self.decoder.speakers(),
-                        channels: vec![Vec::new(); self.decoder.channels()],
-                    });
-                    self.ended = true;
-                }
-                Err(error) => return Err(AudioWindowError::Decode(error)),
-            }
-            self.covered_start = seek_start.min(start);
-        }
-        self.reserve_to(source, end, limit)?;
-        loop {
-            let window = self
-                .window
-                .as_ref()
-                .ok_or_else(|| AudioWindowError::Broken("audio window disappeared".to_owned()))?;
-            let window_start = window.start_sample;
-            let window_end = window_start.saturating_add(audio_block_frames(window));
-            if window_end >= end || self.ended {
-                break;
-            }
-            alpha2_host_media::request_watch::beat_request();
-            match self
-                .decoder
-                .decode_next(cancel)
-                .map_err(AudioWindowError::Decode)?
-            {
-                DecodeEvent::Audio(block) => append_audio_block(
-                    self.window.as_mut().ok_or_else(|| {
-                        AudioWindowError::Broken("audio window disappeared".to_owned())
-                    })?,
-                    block,
-                )?,
-                DecodeEvent::EndOfStream => {
-                    self.ended = true;
-                    break;
-                }
-                DecodeEvent::Retry | DecodeEvent::Video(_) => {}
-            }
-        }
-        let window = self
-            .window
-            .as_mut()
-            .ok_or_else(|| AudioWindowError::Broken("audio window disappeared".to_owned()))?;
-        // Reading backward, what lies before this read is what the next reads want.
-        if !backward {
-            trim_audio_window(window, start);
-            self.covered_start = start;
-        }
-        Ok(())
+    fn continues_at(&self, start: i64) -> bool {
+        start >= self.covered_start && (start <= self.end() || self.ended)
+    }
+
+    fn holds(&self, end: i64) -> bool {
+        self.ended || self.end() >= end
     }
 
     /// Reserves every channel up to `end` plus the decoder block that may run past it, so the
@@ -223,33 +131,243 @@ impl<D: WindowedAudioDecoder> WindowedAudioSource<D> {
         end: i64,
         limit: u64,
     ) -> Result<(), AudioWindowError> {
-        let ended = self.ended;
-        let Some(window) = self.window.as_mut() else {
-            return Ok(());
-        };
-        let held = audio_block_frames(window);
-        if ended || window.start_sample.saturating_add(held) >= end {
-            return Ok(());
-        }
-        let frames = usize::try_from(end.saturating_sub(window.start_sample))
+        let frames = usize::try_from(end.saturating_sub(self.samples.start_sample))
             .unwrap_or(usize::MAX)
             .saturating_add(AUDIO_DECODE_BLOCK_FRAMES);
+        let channels = self.samples.channels.len();
         let bytes = u64::try_from(frames)
             .unwrap_or(u64::MAX)
-            .saturating_mul(u64::try_from(window.channels.len()).unwrap_or(u64::MAX))
+            .saturating_mul(u64::try_from(channels).unwrap_or(u64::MAX))
             .saturating_mul(4);
         if bytes > limit {
             return Err(AudioWindowError::ResourceLimit(format!(
-                "the audio mix reads {frames} samples of {} channels of source {} at once, \
+                "the audio mix reads {frames} samples of {channels} channels of source {} at once, \
                  {bytes} bytes, over the {limit} bytes the audio window budget has left",
-                window.channels.len(),
                 source.as_str(),
             )));
         }
-        for channel in &mut window.channels {
+        for channel in &mut self.samples.channels {
             channel.reserve_exact(frames.saturating_sub(channel.len()));
         }
         Ok(())
+    }
+}
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum Filling {
+    Nothing,
+    Jumped(u64),
+    GrownByLaterReads(u64),
+}
+
+impl Filling {
+    fn fills(self, window: u64) -> bool {
+        matches!(self, Self::Jumped(id) | Self::GrownByLaterReads(id) if id == window)
+    }
+}
+
+struct StreamDecoder<D> {
+    decoder: D,
+    filling: Filling,
+    last_used: u64,
+}
+
+struct StreamAudio<D> {
+    channels: usize,
+    windows: Vec<SourceWindow>,
+    decoders: Vec<StreamDecoder<D>>,
+}
+
+impl<D> Default for StreamAudio<D> {
+    fn default() -> Self {
+        Self {
+            channels: 1,
+            windows: Vec::new(),
+            decoders: Vec::new(),
+        }
+    }
+}
+
+impl<D> StreamAudio<D> {
+    fn drop_windows(&mut self) {
+        self.windows.clear();
+        for decoder in &mut self.decoders {
+            decoder.filling = Filling::Nothing;
+        }
+    }
+
+    fn release(&mut self, window: u64) {
+        if let Some(decoder) = self.filler(window) {
+            decoder.filling = Filling::Nothing;
+        }
+    }
+
+    fn filler(&mut self, window: u64) -> Option<&mut StreamDecoder<D>> {
+        self.decoders
+            .iter_mut()
+            .find(|decoder| decoder.filling.fills(window))
+    }
+
+    fn has_idle_decoder(&self) -> bool {
+        self.decoders
+            .iter()
+            .any(|decoder| decoder.filling == Filling::Nothing)
+    }
+
+    fn longest_unused_movable_decoder(
+        &mut self,
+    ) -> Result<&mut StreamDecoder<D>, AudioWindowError> {
+        self.decoders
+            .iter_mut()
+            .filter(|decoder| !matches!(decoder.filling, Filling::GrownByLaterReads(_)))
+            .min_by_key(|decoder| (decoder.filling != Filling::Nothing, decoder.last_used))
+            .ok_or_else(|| AudioWindowError::Broken("no audio decoder is open".to_owned()))
+    }
+}
+
+struct WindowRead<'a, D> {
+    source: &'a AudioStreamKey,
+    sample_rate: u32,
+    open: &'a OpenAudio<D>,
+    cancel: &'a CancelToken,
+    number: u64,
+}
+
+impl<D: WindowedAudioDecoder> StreamAudio<D> {
+    fn open(&mut self, read: &WindowRead<'_, D>) -> Result<(), AudioWindowError> {
+        let decoder = (read.open)(&read.source.0, read.source.1)?;
+        self.channels = decoder.channels().max(1);
+        self.decoders.push(StreamDecoder {
+            decoder,
+            filling: Filling::Nothing,
+            last_used: 0,
+        });
+        Ok(())
+    }
+
+    fn jump(
+        &mut self,
+        read: &WindowRead<'_, D>,
+        start: i64,
+        backward: bool,
+    ) -> Result<SourceWindow, AudioWindowError> {
+        let jumping = self
+            .decoders
+            .iter()
+            .filter(|decoder| matches!(decoder.filling, Filling::Jumped(_)))
+            .count();
+        if !self.has_idle_decoder() && jumping < JUMPING_DECODERS_PER_STREAM {
+            self.open(read)?;
+        }
+        let decoder = self.longest_unused_movable_decoder()?;
+        decoder.filling = Filling::Jumped(read.number);
+        decoder.last_used = read.number;
+
+        let seek_start = if backward {
+            start
+                .saturating_sub(BACKWARD_READAHEAD_SECONDS * i64::from(read.sample_rate))
+                .max(0)
+        } else {
+            start
+        };
+        let block = seek_to(&mut decoder.decoder, read, seek_start)?;
+        let ended = block.is_none();
+        let samples = block.unwrap_or_else(|| AudioBlock {
+            start_sample: seek_start,
+            sample_rate: read.sample_rate,
+            speakers: decoder.decoder.speakers(),
+            channels: vec![Vec::new(); decoder.decoder.channels()],
+        });
+        Ok(SourceWindow {
+            id: read.number,
+            samples,
+            covered_start: seek_start.min(start),
+            ended,
+            last_start: start,
+        })
+    }
+
+    fn resume_with_another_decoder(
+        &mut self,
+        read: &WindowRead<'_, D>,
+        window: &mut SourceWindow,
+    ) -> Result<(), AudioWindowError> {
+        if !self.has_idle_decoder() {
+            self.open(read)?;
+        }
+        let decoder = self.longest_unused_movable_decoder()?;
+        decoder.filling = Filling::GrownByLaterReads(window.id);
+        match seek_to(&mut decoder.decoder, read, window.end())? {
+            Some(block) => append_audio_block(&mut window.samples, block)?,
+            None => window.ended = true,
+        }
+        Ok(())
+    }
+
+    /// The full growth is reserved and checked against `limit` before anything past the first
+    /// block is decoded.
+    fn fill(
+        &mut self,
+        read: &WindowRead<'_, D>,
+        window: &mut SourceWindow,
+        end: i64,
+        continued: bool,
+        limit: u64,
+    ) -> Result<(), AudioWindowError> {
+        if !window.holds(end) {
+            window.reserve_to(&read.source.0, end, limit)?;
+            if self.filler(window.id).is_none() {
+                self.resume_with_another_decoder(read, window)?;
+            }
+            let decoder = self
+                .filler(window.id)
+                .ok_or_else(|| AudioWindowError::Broken("no audio decoder is open".to_owned()))?;
+            decoder.last_used = read.number;
+            if continued {
+                decoder.filling = Filling::GrownByLaterReads(window.id);
+            }
+            while !window.holds(end) {
+                alpha2_host_media::request_watch::beat_request();
+                match decoder
+                    .decoder
+                    .decode_next(read.cancel)
+                    .map_err(AudioWindowError::Decode)?
+                {
+                    DecodeEvent::Audio(block) => append_audio_block(&mut window.samples, block)?,
+                    DecodeEvent::EndOfStream => window.ended = true,
+                    DecodeEvent::Retry | DecodeEvent::Video(_) => {}
+                }
+            }
+        }
+        if window.ended {
+            self.release(window.id);
+        }
+        Ok(())
+    }
+}
+
+fn seek_to<D: WindowedAudioDecoder>(
+    decoder: &mut D,
+    read: &WindowRead<'_, D>,
+    start: i64,
+) -> Result<Option<AudioBlock>, AudioWindowError> {
+    alpha2_host_media::request_watch::beat_request();
+    let request = DecodeRequest {
+        source: read.source.0.clone(),
+        time: MediaTime::from_ticks(samples_to_ticks_ceil(start, read.sample_rate)),
+        kind: DecodeRequestKind::Seek,
+        generation: 0,
+    };
+    match decoder.seek(request, read.cancel) {
+        Ok(result) => match result.event {
+            DecodeEvent::Audio(block) => Ok(Some(block)),
+            _ => Err(AudioWindowError::Broken(format!(
+                "audio source {} did not decode a block",
+                read.source.0.as_str()
+            ))),
+        },
+        Err(DecodeError::OutOfRange) => Ok(None),
+        Err(error) => Err(AudioWindowError::Decode(error)),
     }
 }
 
@@ -261,9 +379,8 @@ pub struct WindowedAudioSources<D> {
     /// The rate the mix reads at.
     pub sample_rate: u32,
     open: OpenAudio<D>,
-    /// One window per disjoint range of a source stream: two clips of one media may read
-    /// unrelated ranges, and one window over both would decode and retain everything between.
-    pub sources: HashMap<AudioStreamKey, Vec<WindowedAudioSource<D>>>,
+    streams: HashMap<AudioStreamKey, StreamAudio<D>>,
+    reads: u64,
     /// A block that needs more than a scaled budget still gets up to the unscaled one
     /// ([`ByteBudget::holding`]).
     pub byte_budget: ByteBudget,
@@ -281,7 +398,8 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         Self {
             sample_rate,
             open,
-            sources: HashMap::new(),
+            streams: HashMap::new(),
+            reads: 0,
             byte_budget: byte_budget.into(),
             retained_bytes: 0,
             peak_bytes: 0,
@@ -315,11 +433,7 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         // The least the windows will hold, in 32-bit samples per channel. A mix that cannot fit is
         // refused before decoding.
         let least = ranges.iter().fold(0_u64, |bytes, (source, spans)| {
-            let channels = self
-                .sources
-                .get(source)
-                .and_then(|states| states.first())
-                .map_or(1, |state| state.decoder.channels().max(1));
+            let channels = self.streams.get(source).map_or(1, |stream| stream.channels);
             spans.iter().fold(bytes, |bytes, &(start, end)| {
                 bytes.saturating_add(
                     u64::try_from(end.saturating_sub(start))
@@ -335,11 +449,16 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
                 "the audio mix needs at least {least} bytes of decoded audio at once, over the {budget} byte audio window budget"
             )));
         }
-        self.sources.retain(|source, _| ranges.contains_key(source));
+        for (source, stream) in &mut self.streams {
+            if !ranges.contains_key(source) {
+                stream.drop_windows();
+            }
+        }
         for (source, spans) in ranges {
             self.ensure_windows(&source, &merge_sample_ranges(spans), budget, cancel)?;
         }
-        self.retained_bytes = window_bytes(self.sources.values().flatten());
+        self.close_idle_decoders();
+        self.retained_bytes = self.window_bytes();
         if self.retained_bytes > budget {
             return Err(AudioWindowError::ResourceLimit(format!(
                 "decoded audio window exceeds {budget} byte budget"
@@ -349,8 +468,6 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         Ok(())
     }
 
-    /// A span that continues a window keeps its decoder, so a clip playing through reads
-    /// sequentially. Other spans seek an unused window or open a decoder.
     fn ensure_windows(
         &mut self,
         source: &AudioStreamKey,
@@ -358,52 +475,96 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         budget: u64,
         cancel: &CancelToken,
     ) -> Result<(), AudioWindowError> {
-        let sample_rate = self.sample_rate;
-        let mut idle = self.sources.remove(source).unwrap_or_default();
-        let continued = spans
+        let mut stream = self.streams.remove(source).unwrap_or_default();
+        let mut left = std::mem::take(&mut stream.windows);
+        let mut kept = spans
             .iter()
             .map(|&(start, _)| {
-                idle.iter()
-                    .position(|state| state.continues_at(start))
-                    .map(|index| idle.swap_remove(index))
+                left.iter()
+                    .position(|window| window.continues_at(start))
+                    .map(|index| left.swap_remove(index))
             })
-            .collect::<Vec<_>>();
-        let mut windows = Vec::with_capacity(spans.len());
-        let mut continued = continued.into_iter();
-        for &span in spans {
-            let mut state = match continued.next().flatten().or_else(|| idle.pop()) {
-                Some(state) => state,
-                None => self.open(&source.0, source.1)?,
-            };
-            let held = window_bytes(self.sources.values().flatten())
-                .saturating_add(window_bytes(&idle))
-                .saturating_add(window_bytes(&windows))
-                .saturating_add(window_bytes(continued.as_slice().iter().flatten()));
-            state.ensure_window(
-                &source.0,
-                span,
-                sample_rate,
-                budget.saturating_sub(held),
-                cancel,
-            )?;
-            windows.push(state);
+            .collect::<Vec<_>>()
+            .into_iter();
+        for window in &left {
+            stream.release(window.id);
         }
-        self.sources.insert(source.clone(), windows);
+        let mut left_at = left
+            .into_iter()
+            .map(|window| window.last_start)
+            .collect::<Vec<_>>();
+        let others = self.window_bytes();
+        for &(start, end) in spans {
+            self.reads += 1;
+            let read = WindowRead {
+                source,
+                sample_rate: self.sample_rate,
+                open: &self.open,
+                cancel,
+                number: self.reads,
+            };
+            let grown = kept.next().flatten();
+            let continues = grown.is_some();
+            let (mut window, backward) = if let Some(window) = grown {
+                let backward = start < window.last_start;
+                (window, backward)
+            } else {
+                let backward = left_at.pop().is_some_and(|last| start < last);
+                let window = stream.jump(&read, start, backward)?;
+                (window, backward)
+            };
+            window.last_start = start;
+            let held = others
+                .saturating_add(window_bytes(&stream.windows))
+                .saturating_add(window_bytes(kept.as_slice().iter().flatten()));
+            let limit = budget.saturating_sub(held);
+            stream.fill(&read, &mut window, end, continues, limit)?;
+            // Reading backward, what lies before this read is what the next reads want.
+            if !backward {
+                trim_audio_window(&mut window.samples, start);
+                window.covered_start = start;
+            }
+            stream.windows.push(window);
+        }
+        self.streams.insert(source.clone(), stream);
         Ok(())
     }
 
-    fn open(
-        &mut self,
-        source: &SourceId,
-        stream: Option<u32>,
-    ) -> Result<WindowedAudioSource<D>, AudioWindowError> {
-        Ok(WindowedAudioSource {
-            decoder: (self.open)(source, stream)?,
-            window: None,
-            covered_start: 0,
-            ended: false,
-            last_start: None,
-        })
+    fn close_idle_decoders(&mut self) {
+        let idle = |decoder: &StreamDecoder<D>| decoder.filling == Filling::Nothing;
+        let mut last_used = self
+            .streams
+            .values()
+            .flat_map(|stream| &stream.decoders)
+            .filter(|decoder| idle(decoder))
+            .map(|decoder| decoder.last_used)
+            .collect::<Vec<_>>();
+        if let Some(over) = last_used
+            .len()
+            .checked_sub(IDLE_DECODERS_OF_ALL_STREAMS + 1)
+        {
+            let (_, &mut newest_closed, _) = last_used.select_nth_unstable(over);
+            for stream in self.streams.values_mut() {
+                stream
+                    .decoders
+                    .retain(|decoder| !idle(decoder) || decoder.last_used > newest_closed);
+            }
+        }
+        self.streams
+            .retain(|_, stream| !stream.windows.is_empty() || !stream.decoders.is_empty());
+    }
+
+    fn window_bytes(&self) -> u64 {
+        window_bytes(self.streams.values().flat_map(|stream| &stream.windows))
+    }
+
+    /// The decoded samples held of a source stream, one block for each range the mix last read.
+    pub fn windows(&self, source: &AudioStreamKey) -> impl Iterator<Item = &AudioBlock> {
+        self.streams
+            .get(source)
+            .into_iter()
+            .flat_map(|stream| &stream.windows)
+            .map(|window| &window.samples)
     }
 
     /// Windows over the same source streams with none open, within the same budget. They decode on
@@ -413,7 +574,8 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         Self {
             sample_rate: self.sample_rate,
             open: Arc::clone(&self.open),
-            sources: HashMap::new(),
+            streams: HashMap::new(),
+            reads: 0,
             byte_budget: self.byte_budget,
             retained_bytes: 0,
             peak_bytes: 0,
@@ -424,8 +586,8 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
     /// sources `keep` names; the others are dropped and open again when the mix reads them.
     pub fn rebind(&mut self, open: OpenAudio<D>, keep: impl Fn(&SourceId) -> bool) {
         self.open = open;
-        self.sources.retain(|(source, _), _| keep(source));
-        self.retained_bytes = window_bytes(self.sources.values().flatten());
+        self.streams.retain(|(source, _), _| keep(source));
+        self.retained_bytes = self.window_bytes();
     }
 
     /// The most decoded audio the windows held at once.
@@ -447,22 +609,20 @@ impl<D: WindowedAudioDecoder> AudioBlockProvider for WindowedAudioSources<D> {
     ) -> Option<AudioSpan<'_>> {
         let request_end = start_sample.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX));
         let spans = self
-            .sources
+            .streams
             .get(&(source.clone(), stream))?
+            .windows
             .iter()
-            .filter_map(|state| {
-                let window = state.window.as_ref()?;
-                let window_start = window.start_sample;
-                let window_end = window_start.saturating_add(audio_block_frames(window));
-                (start_sample >= state.covered_start && (start_sample < window_end || state.ended))
-                    .then_some(AudioSpan {
-                        block: window,
-                        // A seek before the first sample decodes from it; what lies before is silence.
-                        starts_source: state.covered_start < window_start,
-                        // A clip ending exactly at the stream's end reads interpolation samples past
-                        // it.
-                        ends_source: state.ended,
-                    })
+            .filter(|window| {
+                start_sample >= window.covered_start
+                    && (start_sample < window.end() || window.ended)
+            })
+            .map(|window| AudioSpan {
+                block: &window.samples,
+                // A seek before the first sample decodes from it; what lies before is silence.
+                starts_source: window.covered_start < window.samples.start_sample,
+                // A clip ending exactly at the stream's end reads interpolation samples past it.
+                ends_source: window.ended,
             });
         let mut first = None;
         for span in spans {
@@ -499,9 +659,9 @@ pub fn audio_block_frames(block: &AudioBlock) -> i64 {
         .unwrap_or(0)
 }
 
-fn window_bytes<'a, D: 'a>(states: impl IntoIterator<Item = &'a WindowedAudioSource<D>>) -> u64 {
-    states.into_iter().fold(0_u64, |bytes, state| {
-        bytes.saturating_add(state.window.as_ref().map_or(0, audio_block_bytes))
+fn window_bytes<'a>(windows: impl IntoIterator<Item = &'a SourceWindow>) -> u64 {
+    windows.into_iter().fold(0_u64, |bytes, window| {
+        bytes.saturating_add(audio_block_bytes(&window.samples))
     })
 }
 
