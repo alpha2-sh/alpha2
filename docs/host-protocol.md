@@ -102,14 +102,14 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 
 ### Stopped requests
 
-On `device-lost` or `threads-abandoned`, the host stops every running request. Each answer carries `details.hostRetiring` (the drain reason) beside its other `details`, and its code depends on what the caller already holds:
+On `device-lost` or `threads-abandoned`, the host stops every running request. Each answer to a request it stopped carries `details.hostRetiring` (the drain reason) beside its other `details`, and its code depends on what the caller already holds:
 
 | Request | Code |
 | --- | --- |
 | Not started, or stopped before it published any output | `HOST_RETIRING`; the message says it left no output |
-| `extract` | `GPU_DEVICE_LOST` (`device-lost`) or `HOST_STALLED` (`threads-abandoned`) |
-| `export` cancelled by the retirement | `GPU_DEVICE_LOST` or `HOST_STALLED`; `failure.hostCode` is that code, `failure.code` and `failure.resource` are `DEVICE_LOST`/`gpu` or `HOST_EXITED`/`unknown` |
-| `export` that failed for its own reason | Its own code |
+| `extract` stopped by the retirement | `GPU_DEVICE_LOST` (`device-lost`) or `HOST_STALLED` (`threads-abandoned`) |
+| `export` stopped by the retirement | `GPU_DEVICE_LOST` or `HOST_STALLED`; `failure.hostCode` is that code, `failure.code` and `failure.resource` are `DEVICE_LOST`/`gpu` or `HOST_EXITED`/`unknown` |
+| `export` or `extract` that failed for its own reason | Its own code, without `details.hostRetiring` |
 | `still` or `processPlugin` that published outputs before it stopped | `GPU_DEVICE_LOST` or `HOST_STALLED`; the message and `details.outputsInPlace` list the outputs already in place |
 
 Clients resend only `HOST_RETIRING`.

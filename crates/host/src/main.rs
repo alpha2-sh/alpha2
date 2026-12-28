@@ -2389,7 +2389,7 @@ fn retirement_code(reason: &str) -> &'static str {
 }
 
 fn stopped_by_retiring(mut error: HostError, reason: &str, request: StoppedRequest) -> HostError {
-    if request == StoppedRequest::Export && error.code != "CANCELLED" {
+    if request != StoppedRequest::Other && !termination::caused_by_retiring(error.code, reason) {
         return error;
     }
     let mut error = if request != StoppedRequest::Other {

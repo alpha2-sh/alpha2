@@ -28,7 +28,7 @@ fn descriptor() -> Value {
     .expect("descriptor")
 }
 
-fn extract(id: &str, end: i64) -> String {
+pub(super) fn extract(id: &str, end: i64) -> String {
     json!({
         "protocolVersion": 2, "requestId": id, "operation": "extract",
         "project": project(),

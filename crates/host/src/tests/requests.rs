@@ -3576,6 +3576,67 @@ fn a_still_stopped_by_a_retiring_host_is_answered_host_retiring() {
     );
 }
 
+#[cfg(unix)]
+fn assert_a_refused_font_outlasts_the_retirement(mut request: Value, stall: &str) {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("retire-own-failure");
+    let font = directory.join("held.ttf");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&font)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    request["fonts"] = json!([font]);
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (stall, "1"),
+            (
+                "ALPHA2_TEST_SERVE_ARGS",
+                "--max-running 2 --reader-isolation in-process",
+            ),
+        ],
+    );
+    serving.write(&request.to_string());
+    let mut held = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&font)
+        .expect("the request reads its font");
+    serving.write(&slow_export("stalls", &directory.join("stalls.mp4"), 1));
+    let (stalled, _) = answer_and_states(&serving, "stalls");
+    assert_eq!(stalled["hostState"], "draining", "{stalled}");
+    std::thread::sleep(crate::DISPATCH_POLL * 4);
+    held.write_all(b"no font").expect("write");
+    drop(held);
+    let (own, _) = answer_and_states(&serving, "own");
+    let error = &own["error"];
+    assert_eq!(error["code"], "INVALID_INPUT", "{own}");
+    assert_eq!(error["details"]["hostRetiring"], Value::Null, "{own}");
+    assert_eq!(own["hostState"], "draining", "{own}");
+    assert_eq!(serving.finish(), Some(1));
+}
+
+#[test]
+#[cfg(unix)]
+fn an_export_that_fails_for_its_own_reason_while_the_host_retires_keeps_it() {
+    let output = scratch_directory("retire-own-export").join("own.mp4");
+    let export = slow_export("own", &output, 1);
+    assert_a_refused_font_outlasts_the_retirement(
+        serde_json::from_str(&export).expect("a request"),
+        "ALPHA2_TEST_SECOND_EXPORT_STALLS",
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn an_extraction_that_fails_for_its_own_reason_while_the_host_retires_keeps_it() {
+    let mut extract: Value =
+        serde_json::from_str(&super::extract::extract("own", 40_000)).expect("a request");
+    extract["request"]["input"] =
+        json!({"from": "timeline", "size": 64, "range": {"start": 0, "end": 40_000}});
+    assert_a_refused_font_outlasts_the_retirement(extract, "ALPHA2_TEST_TEARDOWN_STALL");
+}
+
 #[test]
 fn an_extraction_stopped_by_a_retiring_host_answers_the_cause() {
     for (reason, code) in [
@@ -3619,15 +3680,17 @@ fn a_cancelled_export_stopped_by_a_retiring_host_reports_the_cause() {
 }
 
 #[test]
-fn an_export_that_failed_for_its_own_reason_keeps_it_when_the_host_retires() {
-    let stopped = stopped_by_retiring(
-        HostError::new("ENCODE_ERROR", "the encoder refused frame 3"),
-        "device-lost",
-        StoppedRequest::Export,
-    );
-    assert_eq!(stopped.code, "ENCODE_ERROR", "{}", stopped.message);
-    assert_eq!(stopped.message, "the encoder refused frame 3");
-    assert_eq!(stopped.details, None);
+fn a_request_that_failed_for_its_own_reason_keeps_it_when_the_host_retires() {
+    for request in [StoppedRequest::Export, StoppedRequest::Extract] {
+        let stopped = stopped_by_retiring(
+            HostError::new("ENCODE_ERROR", "the encoder refused frame 3"),
+            "device-lost",
+            request,
+        );
+        assert_eq!(stopped.code, "ENCODE_ERROR", "{}", stopped.message);
+        assert_eq!(stopped.message, "the encoder refused frame 3");
+        assert_eq!(stopped.details, None);
+    }
 }
 
 #[test]

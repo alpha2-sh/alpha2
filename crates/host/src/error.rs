@@ -216,6 +216,7 @@ impl HostPipelineError {
             None => {}
         }
         match (&error as &dyn std::error::Error).downcast_ref::<alpha2_media::EncodeError>() {
+            Some(alpha2_media::EncodeError::Cancelled) => return Self::new(error.to_string()),
             Some(alpha2_media::EncodeError::Output(_)) => {
                 return Self::coded("IO_ERROR", error.to_string());
             }
