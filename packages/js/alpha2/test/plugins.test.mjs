@@ -197,6 +197,7 @@ async function hostedPlugin({
       binaryen.Features.RelaxedSIMD |
       binaryen.Features.MultiMemory |
       binaryen.Features.Memory64 |
+      binaryen.Features.ReferenceTypes |
       features,
   );
   const wasm = module.emitBinary();
@@ -356,7 +357,7 @@ test("a describe cannot grow memory past memoryBytes", { skip }, async () => {
   const grow = "(drop (memory.grow (i32.const 1000)))";
   await assert.rejects(
     hostedPlugin({ describe: `${grow} unreachable`, options: { memoryBytes } }),
-    (error) => error.code === "PLUGIN_TRAPPED",
+    (error) => error.code === "PLUGIN_LIMIT",
   );
   await hostedPlugin({
     describe: `${grow} i64.const ${packed}`,
@@ -372,7 +373,7 @@ test(
       hostedPlugin({ describe: "unreachable" }),
       (error) =>
         error.code === "PLUGIN_TRAPPED" &&
-        /describe trapped/.test(error.message),
+        /describe failed: the plugin trapped/.test(error.message),
     );
     const trapping = await hostedPlugin({ alloc: "unreachable" });
     const extractor = trapping.extractor();
@@ -1163,5 +1164,82 @@ test(
       ],
     ])
       assert.equal(await codeOf(hostedPlugin(change)), refusal);
+  },
+);
+
+async function videoCodes(video, change = {}) {
+  const extractor = (await hostedPlugin({ video, ...change })).extractor();
+  await extractor.begin(CONTEXT);
+  const codes = [];
+  for (let time = 0; time < 2; time += 1)
+    codes.push(
+      await codeOf((async () => extractor.video({ ...FRAME, time }, {}))()),
+    );
+  return codes.map((code) => code.split(":")[0]);
+}
+
+const orTrap = (grow) =>
+  `(if (i32.eq ${grow} (i32.const -1)) (then unreachable)) i32.const 0`;
+const growMemory = (pages) => `(memory.grow (i32.const ${pages}))`;
+const growTable = (elements) =>
+  `(table.grow $t (ref.null func) (i32.const ${elements}))`;
+
+test(
+  "a trap after a growth the caps refused ends with PLUGIN_LIMIT, any other with PLUGIN_TRAPPED",
+  { skip },
+  async () => {
+    const options = { memoryBytes: 16 * 1024 * 1024 };
+    const table = {
+      fields: "(table $t 1 funcref) (table $u 1000000 funcref)",
+    };
+    for (const [name, video, change, codes] of [
+      ["a trap", "unreachable", {}, ["PLUGIN_TRAPPED", "PLUGIN_TRAPPED"]],
+      ["growth that fits", orTrap(growMemory(16)), { options }, ["ok", "ok"]],
+      [
+        "growth past the cap",
+        orTrap(growMemory(200)),
+        { options },
+        ["PLUGIN_LIMIT", "PLUGIN_LIMIT"],
+      ],
+      [
+        "growth past the module's own maximum",
+        orTrap(growMemory(2)),
+        { options, memory: "128 129" },
+        ["PLUGIN_TRAPPED", "PLUGIN_TRAPPED"],
+      ],
+      ["elements that fit", orTrap(growTable(10)), table, ["ok", "ok"]],
+      [
+        "elements past the bound of all tables",
+        orTrap(growTable(48_600)),
+        table,
+        ["PLUGIN_LIMIT", "PLUGIN_LIMIT"],
+      ],
+      [
+        "a trap in the call after a refused growth",
+        `(if (i64.eqz (local.get 0))
+           (then (drop ${growMemory(200)}) (return (i32.const 0))))
+         unreachable`,
+        { options },
+        ["ok", "PLUGIN_TRAPPED"],
+      ],
+    ])
+      assert.deepEqual(await videoCodes(video, change), codes, name);
+  },
+);
+
+test(
+  "an ABI export that traps after a refused growth ends with PLUGIN_LIMIT",
+  { skip },
+  async () => {
+    const code = await codeOf(
+      hostedPlugin({
+        options: { memoryBytes: 16 * 1024 * 1024 },
+        abi: `(func (export "alpha2_abi") (result i32) ${orTrap(growMemory(200))})`,
+      }),
+    );
+    assert.equal(
+      code,
+      "PLUGIN_LIMIT: the plugin needed more than 16777216 bytes of memory",
+    );
   },
 );

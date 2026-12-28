@@ -355,6 +355,7 @@ async function verified(
 
 interface Exports {
   readonly memory: WebAssembly.Memory;
+  readonly alpha2_growth_refused?: WebAssembly.Global<"i32">;
   alpha2_abi(): number;
   alpha2_alloc(size: number, align: number): number;
   alpha2_free(ptr: number, size: number, align: number): void;
@@ -381,6 +382,8 @@ interface Exports {
   alpha2_end(): number;
 }
 
+/** Mirrors `alpha2_engine::extract::MAX_TABLE_ELEMENTS`. */
+const MAX_TABLE_ELEMENTS = 2 ** 20;
 const MAX_LOG_BYTES = 2048;
 const LOG_BUDGET_BYTES = 64 * 1024;
 const MAX_FAIL_BYTES = 4096;
@@ -429,6 +432,8 @@ class Run {
       run.#exports = instance.exports as unknown as Exports;
       abi = run.#exports.alpha2_abi();
     } catch (cause) {
+      const limit = run.#takeLimit();
+      if (limit !== undefined) throw limit;
       throw new PluginError(
         "PLUGIN_LOAD_FAILED",
         `the module did not start: ${String(cause)}`,
@@ -447,14 +452,8 @@ class Run {
     resources: ReadonlyMap<string, Uint8Array>,
     supplied: SuppliedReader | undefined,
   ): WebAssembly.Imports {
-    const inside = (ptr: number, len: number): Uint8Array | undefined => {
-      const { buffer } = this.#exports.memory;
-      return ptr >= 0 && len >= 0 && ptr + len <= buffer.byteLength
-        ? new Uint8Array(buffer, ptr, len)
-        : undefined;
-    };
     const nameAt = (ptr: number, len: number): string | undefined => {
-      const name = inside(ptr, len);
+      const name = this.#inside(ptr, len);
       return name && new TextDecoder().decode(name);
     };
     // Mirrors host-core: at most `max` bytes are decoded, one more read to see a split sequence.
@@ -463,7 +462,7 @@ class Run {
       len: number,
       max: number,
     ): Uint8Array | undefined => {
-      const read = inside(ptr, Math.min(len, max + 1));
+      const read = this.#inside(ptr, Math.min(len, max + 1));
       return read?.subarray(0, utf8Cut(read, max));
     };
     return {
@@ -471,7 +470,7 @@ class Run {
         emit: (ptr: number, len: number): number => {
           if (this.#emits.refused)
             throw new Error("the plugin emitted after a refused emit");
-          return this.#emits.emit(inside(ptr, len));
+          return this.#emits.emit(this.#inside(ptr, len));
         },
         resource_size: (name: number, nameLength: number): bigint => {
           if (this.#readFailure !== undefined) return -1n;
@@ -494,7 +493,7 @@ class Run {
         ): number => {
           if (this.#readFailure !== undefined) return 1;
           const named = nameAt(name, nameLength);
-          const target = inside(dst, dstLength);
+          const target = this.#inside(dst, dstLength);
           if (named === undefined || target === undefined) return 1;
           const found = resources.get(named);
           if (found !== undefined) {
@@ -543,45 +542,55 @@ class Run {
 
   /** The descriptor JSON the module itself returns. */
   describe(): string {
+    this.#takeLimit();
     let packed: bigint;
     try {
       packed = BigInt.asUintN(64, this.#exports.alpha2_describe());
     } catch (cause) {
-      this.#withinMemory();
+      const failure = this.#trapped(cause);
       throw new PluginError(
-        "PLUGIN_TRAPPED",
-        `describe trapped: ${String(cause)}`,
+        failure.code,
+        `describe failed: ${failure.message}`,
         { cause },
       );
     }
-    this.#withinMemory();
-    try {
-      const ptr = Number(packed & 0xffffffffn);
-      const len = Number(packed >> 32n);
-      return new TextDecoder().decode(
-        new Uint8Array(this.#exports.memory.buffer, ptr, len),
-      );
-    } catch (cause) {
+    const described = this.#inside(
+      Number(packed & 0xffffffffn),
+      Number(packed >> 32n),
+    );
+    if (described === undefined)
       throw new PluginError(
         "PLUGIN_DESCRIPTOR_MISMATCH",
-        `describe failed: ${String(cause)}`,
-        { cause },
+        "the descriptor lies outside the module's memory",
       );
-    }
+    return new TextDecoder().decode(described);
   }
 
-  #withinMemory(): void {
-    if (this.#exports.memory.buffer.byteLength > this.#memoryBytes)
-      throw new PluginError(
-        "PLUGIN_LIMIT",
-        `the plugin needed more than ${this.#memoryBytes} bytes of memory`,
-      );
+  #inside(ptr: number, len: number): Uint8Array | undefined {
+    const { buffer } = this.#exports.memory;
+    return ptr >= 0 && len >= 0 && ptr + len <= buffer.byteLength
+      ? new Uint8Array(buffer, ptr, len)
+      : undefined;
+  }
+
+  #takeLimit(): PluginError | undefined {
+    const flag = (this.#exports as Exports | undefined)?.alpha2_growth_refused;
+    const refused = flag?.value ?? 0;
+    if (flag === undefined || refused === 0) return undefined;
+    flag.value = 0;
+    return new PluginError(
+      "PLUGIN_LIMIT",
+      refused === 1
+        ? `the plugin needed more than ${this.#memoryBytes} bytes of memory`
+        : `the plugin needed more than ${MAX_TABLE_ELEMENTS} table elements`,
+    );
   }
 
   #trapped(cause: unknown): PluginError {
     const { refusal } = this.#take();
     return (
       refusal ??
+      this.#takeLimit() ??
       new PluginError(
         "PLUGIN_TRAPPED",
         `the plugin trapped: ${String(cause)}`,
@@ -611,12 +620,12 @@ class Run {
     }
   }
 
-  /** Runs a call, turning its status, a trap or the memory cap into the run's outcome. */
+  /** Runs a call, turning its status or a trap into the run's outcome. */
   call(run: () => number): readonly PluginRecord[] {
+    this.#takeLimit();
     const status = this.#guest(run);
     const { records, refusal, failure } = this.#take();
     if (refusal !== undefined) throw refusal;
-    this.#withinMemory();
     if (status === 0) return records;
     if (status === 1)
       throw new PluginError(
@@ -637,19 +646,17 @@ class Run {
     align: number,
     run: (ptr: number) => number,
   ): readonly PluginRecord[] {
+    this.#takeLimit();
     const ptr = this.#guest(() =>
       this.#exports.alpha2_alloc(data.byteLength, align),
     );
-    if (ptr === 0 && data.byteLength > 0)
-      throw new PluginError(
-        "PLUGIN_LIMIT",
-        "the plugin could not allocate the call's input",
-      );
-    this.#guest(() =>
+    this.#guest(() => {
+      if (ptr === 0 && data.byteLength > 0)
+        throw new Error("the module could not allocate the call's input");
       new Uint8Array(this.#exports.memory.buffer, ptr, data.byteLength).set(
         data,
-      ),
-    );
+      );
+    });
     const records = this.call(() => run(ptr));
     this.#guest(() => this.#exports.alpha2_free(ptr, data.byteLength, align));
     return records;

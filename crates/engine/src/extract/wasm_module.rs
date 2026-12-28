@@ -8,6 +8,9 @@ use wasmparser::{
     WasmFeatures,
 };
 
+#[path = "wasm_growth.rs"]
+mod growth;
+
 /// Elements all of a module's tables may hold together.
 pub const MAX_TABLE_ELEMENTS: u64 = 1 << 20;
 
@@ -209,6 +212,16 @@ impl Shape<'_> {
                 .find(|export| export.0 == name && export.1 == kind)
                 .map(|export| export.2)
         };
+        if self
+            .exports
+            .iter()
+            .any(|export| export.0 == growth::GROWTH_REFUSED)
+        {
+            return Err(ModuleError::Invalid(format!(
+                "the module exports {}, a name the loader uses",
+                growth::GROWTH_REFUSED
+            )));
+        }
         if exported(names::MEMORY, ExternalKind::Memory).is_none() {
             return Err(ModuleError::Invalid(
                 "the module exports no memory".to_owned(),
@@ -246,6 +259,10 @@ pub fn check_plugin_module(module: &[u8]) -> Result<(), ModuleError> {
 /// most `memory_bytes` and each table's maximum at most what [`MAX_TABLE_ELEMENTS`] leaves once
 /// the other tables hold their initial elements, so that growth past a cap fails inside the
 /// module. A smaller maximum the module declares is kept.
+///
+/// A module that grows its memory or a table also exports the mutable `i32` global
+/// `alpha2_growth_refused`, set to 1 by a growth the memory cap refused and to 2 by one the element
+/// bound refused, so that a host whose engine reports neither can tell a trap from a limit.
 ///
 /// # Errors
 /// As [`check_plugin_module`], and [`ModuleError::Limit`] for a memory whose initial size is
@@ -286,7 +303,7 @@ pub fn capped_plugin_module(module: &[u8], memory_bytes: u64) -> Result<Vec<u8>,
             None => capped.extend_from_slice(&module[start..reader.current_position()]),
         }
     }
-    Ok(capped)
+    growth::with_growth_flag(capped, memory_pages)
 }
 
 fn capped_memories(

@@ -324,3 +324,102 @@ fn every_allowed_feature_module_survives_capping() {
         );
     }
 }
+
+fn growing(tables_of: &[(u64, Option<u64>)], body: &[u8]) -> WasmPluginModule {
+    WasmPluginModule {
+        tables: if tables_of.is_empty() {
+            Vec::new()
+        } else {
+            tables(tables_of)
+        },
+        ..WasmPluginModule::default()
+            .with_host_functions()
+            .with_body("alpha2_pass", body)
+    }
+}
+
+const GROW_MEMORY: [u8; 4] = [0x41, 0x01, 0x40, 0x00];
+
+fn export_names(module: &[u8]) -> Vec<String> {
+    Parser::new(0)
+        .parse_all(module)
+        .filter_map(|payload| match payload.expect("payload") {
+            Payload::ExportSection(section) => Some(
+                section
+                    .into_iter()
+                    .map(|export| export.expect("export").name.to_owned())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+#[test]
+fn a_module_that_grows_exports_the_growth_flag_and_stays_valid() {
+    let grow_table = |table| [0xd0, 0x70, 0x41, 0x01, 0xfc, 0x0f, table];
+    let both = [
+        &GROW_MEMORY[..],
+        &[0x1a],
+        &grow_table(1),
+        &[0x1a],
+        &grow_table(0),
+    ]
+    .concat();
+    let two_tables = [(1, None), (2, None)];
+    let mut with_global = growing(&[], &GROW_MEMORY);
+    with_global.globals = vec![0x01, I32, 0x00, 0x41, 0x05, 0x0b];
+    with_global.global_exports = vec!["five"];
+    for (name, module) in [
+        ("memory", growing(&[], &GROW_MEMORY)),
+        ("both", growing(&two_tables, &both)),
+        ("a global of its own", with_global),
+    ] {
+        let capped = capped_plugin_module(&module.bytes(), 16 * PAGE_BYTES).expect(name);
+        if let Err(error) =
+            Validator::new_with_features(allowed_wasm_features()).validate_all(&capped)
+        {
+            panic!("{name}: {error}");
+        }
+        let mut names = export_names(&module.bytes());
+        names.push("alpha2_growth_refused".to_owned());
+        assert_eq!(export_names(&capped), names, "{name}");
+    }
+}
+
+#[test]
+fn a_module_that_exports_the_growth_flag_itself_is_invalid() {
+    let mut module = growing(&[], &GROW_MEMORY);
+    module.globals = vec![0x01, I32, 0x00, 0x41, 0x05, 0x0b];
+    module.global_exports = vec!["alpha2_growth_refused"];
+    let error = check_plugin_module(&module.bytes()).expect_err("refused");
+    assert_eq!(error.code(), "PLUGIN_LOAD_FAILED", "{error}");
+}
+
+#[test]
+fn instruction_offsets_of_a_changed_module_are_left_out() {
+    let custom = |name: &str| {
+        let mut body = vec![u8::try_from(name.len()).expect("short")];
+        body.extend_from_slice(name.as_bytes());
+        section(0, &body)
+    };
+    let kept = |body: &[u8]| {
+        let module = [
+            growing(&[], body).bytes(),
+            custom("metadata.code.branch_hint"),
+            custom("name"),
+        ]
+        .concat();
+        let capped = capped_plugin_module(&module, PAGE_BYTES).expect("capped");
+        Parser::new(0)
+            .parse_all(&capped)
+            .filter_map(|payload| match payload.expect("payload") {
+                Payload::CustomSection(section) => Some(section.name().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kept(&GROW_MEMORY), ["name"]);
+    assert_eq!(kept(&[0x41, 0x00]), ["metadata.code.branch_hint", "name"]);
+}
