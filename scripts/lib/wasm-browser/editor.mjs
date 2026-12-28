@@ -110,6 +110,97 @@ await bridge.dispose();
 `;
 }
 
+export function pluginEditorProcess() {
+  return `${prelude}
+await skipConvertedPlanes();
+const { loadPlugin } = await import("alpha2/plugins");
+const { runProcessor } = await import("alpha2/process");
+const { validateProject } = await import("alpha2/project");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const fixture = async (name) => {
+  const manifest = "/plugins/target/browser-fixtures/fixtures/" + name + "/manifest.json";
+  return { manifest, sha256: await sha256(await (await fetch(manifest)).arrayBuffer()) };
+};
+const [matteBox, audioGain] = await Promise.all(["matte-box", "audio-gain"].map(fixture));
+const editor = createEditor({ document: createDocument({
+  schema_version: 1, id: "p", name: "P",
+  settings: { width: 320, height: 180, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [], timeline: { tracks: ["m", "v", "a"].map((id) =>
+    ({ id, name: id, kind: id === "a" ? "audio" : "video", clips: [] })) },
+}) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const id = await importVideo(bridge, await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
+const speech = new File([await (await fetch("/tests/corpus/audio-3.0.wav")).blob()], "voice.wav", { type: "audio/wav" });
+const { assetIds: [voice] } = await bridge.importFiles([speech]);
+const range = { start: 0, end: 40000 };
+const spoken = { start: 0, end: 12000 };
+const place = (trackId, clip) => {
+  const placed = editor.dispatch({ type: "clip.insert", trackId, clip: { timeline_range: range, source_range: range, ...clip } });
+  if (placed.ok === false) throw placed.error;
+};
+place("a", { id: "voice", source_id: voice, timeline_range: spoken, source_range: spoken });
+
+const phases = new Set();
+/** @type {import("/packages/js/alpha2/dist/extractor.js").ProcessRun} */
+const video = { params: { width: 64, height: 64 }, input: { from: "source", source_id: id, range } };
+const matte = await bridge.process(video, { plugin: matteBox, onProgress: ({ phase }) => phases.add(phase) }).catch((error) => {
+  if (error?.code === "ENCODE_ERROR" && /no supported WebCodecs matte video encoder/i.test(error.message))
+    skip("webcodecs-video", error.message);
+  throw error;
+});
+const box = matte.outputs.matte;
+if (box.kind !== "video_matte") throw new Error("a matte");
+/** @type {import("/packages/js/alpha2/dist/extractor.js").ProcessRun} */
+const sound = { params: { gain: 0.5 }, input: { from: "timeline", range: spoken } };
+const before = workerMessages;
+const { audio } = (await bridge.process(sound, { plugin: audioGain })).outputs;
+const inWorker = before > 0 && workerMessages > before;
+
+/** @type {import("/packages/js/alpha2/dist/extractor.js").ProcessRun} */
+const ofSource = { params: { gain: 0.5 }, input: { from: "source", source_id: voice, range: spoken } };
+const loaded = await loadPlugin(wasm, audioGain.manifest, audioGain.sha256);
+const direct = await runProcessor({
+  binding: wasm, audioBinding: wasm, project: editor.document.project, request: ofSource, media: { [voice]: speech },
+}, loaded);
+const viaBridge = (await bridge.process(ofSource, { plugin: loaded })).outputs.audio;
+const sameBytes = direct.outputs.audio.sha256 === viaBridge.sha256
+  && await sha256(await viaBridge.file.arrayBuffer()) === viaBridge.sha256;
+
+const pageAudio = (await bridge.process(sound, { processor: loaded.processor() })).outputs.audio.sha256;
+
+const wrongKind = await codeOf(bridge.process(sound, { plugin: await fixture("digest") }));
+const neither = await codeOf(bridge.process(sound, {}));
+const controller = new AbortController();
+const cancelling = bridge.process(video, { plugin: matteBox, signal: controller.signal });
+controller.abort();
+const cancelled = await codeOf(cancelling);
+
+const { assetIds: [matteId, audioId] } = await bridge.importFiles(
+  [box.file, audio.file], { madeBy: [box.madeBy, audio.madeBy] });
+place("m", { id: "box", source_id: matteId });
+place("v", { id: "picture", source_id: id, matte: { mode: "luma", source: "box" } });
+const { project } = editor.document;
+const problems = validateProject(project);
+const madeBy = [matteId, audioId].map((made) => project.sources.find((source) => source.id === made)?.made_by);
+const original = project.sources.find((source) => source.id === id);
+report({
+  ok: box.width === 64 && box.frames > 1 && box.file.name === "clip-matte.mp4"
+    && phases.has("load") && phases.has("process") && inWorker && sameBytes
+    && pageAudio === audio.sha256 && audio.file.name === "timeline-audio.wav"
+    && wrongKind === "PLUGIN_LOAD_FAILED" && neither === "invalid_command" && cancelled === "cancelled"
+    && problems.length === 0
+    && madeBy[0]?.processor === "alpha2.test.matte_box" && madeBy[0].source_id === id
+    && madeBy[0].output === "matte" && madeBy[0].plugin?.manifest_sha256 === matteBox.sha256
+    && JSON.stringify(madeBy[0].input_fingerprint) === JSON.stringify(original?.fingerprint)
+    && madeBy[1]?.processor === "alpha2.test.audio_gain" && madeBy[1].source_id === undefined,
+  frames: box.frames, codec: box.codec, phases: [...phases], inWorker, sameBytes, pageAudio, audio: audio.sha256,
+  names: [box.file.name, audio.file.name], wrongKind, neither, cancelled, problems, madeBy,
+});
+await bridge.dispose();
+`;
+}
+
 export function pluginEditorTimeline() {
   return `${prelude}
 const { dataHash } = await import("/scripts/lib/surface-conformance.mjs");
@@ -118,7 +209,7 @@ const manifest = "/plugins/target/browser-fixtures/fixtures/digest/manifest.json
 const plugin = { manifest, sha256: await sha256(await (await fetch(manifest)).arrayBuffer()) };
 const generated = createEditor({ document: createDocument(table.projects[fixture.project]) });
 const drawing = createBrowserBridge({ editor: generated, runtimeAssets, audio: false });
-const capabilities = drawing.extractCapabilities();
+const capabilities = drawing.pluginCapabilities();
 const { result, read } = await drawing.extract(fixture.request, { plugin });
 const found = await dataHash(result.dataSets);
 const applied = generated.applyExtraction(result, { read }).ok;
@@ -199,7 +290,7 @@ const { result, read } = await bridge.extract(beatsRun, { plugin: beats });
 const inWorker = await dataHash(result.dataSets);
 const envelope = result.dataSets.find((set) => set.kind === "scalars")?.times.length ?? 0;
 const applied = editor.applyExtraction(result, { read }).ok;
-const capabilities = bridge.extractCapabilities();
+const capabilities = bridge.pluginCapabilities();
 await bridge.dispose();
 report({
   ok: found[mixed.name] === mixed.sha256 && found[tapped.name] === tapped.sha256

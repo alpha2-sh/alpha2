@@ -38,7 +38,7 @@
       "name": "words",
       "kind": "words",
       "label": "Words",
-      "description": "Each word spoken, with when it starts and ends, as the whisper model hears it."
+      "description": "Each word spoken, with when it starts and ends, as the whisper model hears it. Text of languages written without spaces comes in pieces of about one character."
     }
   ]
 }

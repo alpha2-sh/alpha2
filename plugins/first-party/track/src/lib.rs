@@ -1,7 +1,7 @@
 //! `alpha2.track`: follows the box `region` picks on the first frame of each pass through the
-//! frames the pass delivers, emitting its centre (`center`) and its motion from the picked frame
-//! (`motion`) for every frame at the end of the run, or for every k-th frame when one data set
-//! cannot hold them all.
+//! frames the pass delivers, emitting its centre (`center`) and the correction that holds it where it
+//! was picked (`correction`) for every frame at the end of the run, or for every k-th frame when one
+//! data set cannot hold them all.
 //!
 //! Shi-Tomasi corners inside the box are followed by pyramidal Lucas-Kanade, dropped when tracking
 //! them back misses their start, and a similarity from the picked frame is fitted to them by RANSAC
@@ -305,34 +305,35 @@ impl PassState {
         let (width, height) = (self.width as f64, self.height as f64);
         let centre = self.motion.apply(self.template.centre());
         let picture = (0.5 * width - 0.5, 0.5 * height - 0.5);
-        let moved = self.motion.apply(picture);
+        let inverse = self.motion.inverse();
+        let moved = inverse.apply(picture);
         let point = [
             ((centre.0 + 0.5) / width) as f32,
             ((centre.1 + 0.5) / height) as f32,
         ];
-        let motion = [
+        let correction = [
             ((moved.0 - picture.0) / width) as f32,
             ((moved.1 - picture.1) / height) as f32,
-            self.degrees as f32,
-            self.motion.scale() as f32,
+            (0.0 - self.degrees) as f32,
+            inverse.scale() as f32,
         ];
         let inside = point
             .iter()
-            .chain(&motion[..2])
+            .chain(&correction[..2])
             .all(|value| value.abs() <= MAX_DATA_COORDINATE)
-            && motion[2].abs() <= MAX_DATA_ROTATION_DEGREES
-            && motion[3] > 0.0
-            && motion[3] <= MAX_DATA_SCALE;
-        inside.then_some((point, motion))
+            && correction[2].abs() <= MAX_DATA_ROTATION_DEGREES
+            && correction[3] > 0.0
+            && correction[3] <= MAX_DATA_SCALE;
+        inside.then_some((point, correction))
     }
 }
 
-const MOTION_VALUES: usize = 4;
+const CORRECTION_VALUES: usize = 4;
 
-type Values = Option<([f32; 2], [f32; MOTION_VALUES])>;
+type Values = Option<([f32; 2], [f32; CORRECTION_VALUES])>;
 
 fn samples_per_emitted(samples: usize) -> usize {
-    samples.div_ceil(MAX_DATA_VALUES / MOTION_VALUES).max(1)
+    samples.div_ceil(MAX_DATA_VALUES / CORRECTION_VALUES).max(1)
 }
 
 /// The extractor.
@@ -439,12 +440,12 @@ impl Extractor for Track {
 
     fn end(&mut self, out: &mut Emitter) -> Result<(), Error> {
         for (time, values) in self.thinned() {
-            if let Some((point, motion)) = values {
+            if let Some((point, correction)) = values {
                 out.sample("center", time, &point.map(Some));
-                out.sample("motion", time, &motion.map(Some));
+                out.sample("correction", time, &correction.map(Some));
             } else {
                 out.sample("center", time, &[None; 2]);
-                out.sample("motion", time, &[None; MOTION_VALUES]);
+                out.sample("correction", time, &[None; CORRECTION_VALUES]);
             }
         }
         Ok(())
@@ -510,10 +511,10 @@ mod tests {
 
     #[test]
     fn a_range_longer_than_the_data_limit_is_thinned_or_refused_at_begin() {
-        let track = tracked(MAX_DATA_VALUES / MOTION_VALUES + 1);
+        let track = tracked(MAX_DATA_VALUES / CORRECTION_VALUES + 1);
         let times: Vec<i64> = track.thinned().map(|(time, _)| time).collect();
         assert!(
-            times.len() * MOTION_VALUES <= MAX_DATA_VALUES,
+            times.len() * CORRECTION_VALUES <= MAX_DATA_VALUES,
             "{} samples",
             times.len()
         );
@@ -522,7 +523,7 @@ mod tests {
 
     #[test]
     fn as_many_samples_as_one_data_set_holds_are_all_emitted() {
-        let samples = MAX_DATA_VALUES / MOTION_VALUES;
+        let samples = MAX_DATA_VALUES / CORRECTION_VALUES;
         assert_eq!(tracked(samples).thinned().count(), samples);
         assert_eq!(tracked(3).thinned().count(), 3);
         assert_eq!(tracked(0).thinned().count(), 0);

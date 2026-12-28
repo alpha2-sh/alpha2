@@ -1245,6 +1245,21 @@ test(
   },
 );
 
+test(
+  "an extractor made with other params than the request's is refused",
+  { skip },
+  async () => {
+    const plugin = await hostedPlugin();
+    const extractor = plugin.extractor({ level: 1 });
+    await assert.rejects(extractor.begin({ ...CONTEXT, params: {} }), {
+      code: "INVALID_INPUT",
+      message: "the plugin was made with other params than the request's",
+    });
+    await extractor.begin({ ...CONTEXT, params: { level: 1 } });
+    await plugin.extractor().begin({ ...CONTEXT, params: { level: 2 } });
+  },
+);
+
 async function abortedInDownload(options) {
   const controller = new AbortController();
   const plugin = await hostedPlugin({

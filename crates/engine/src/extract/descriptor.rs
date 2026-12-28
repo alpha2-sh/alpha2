@@ -44,7 +44,7 @@ pub struct Descriptor {
     pub version: u32,
     /// What the extractor reads.
     pub input: InputSpec,
-    /// JSON Schema of the request's `params`, for interfaces and validation by surface helpers.
+    /// JSON Schema of the request's `params`, for interfaces and for the check of every run.
     #[serde(default = "empty_schema")]
     pub params_schema: serde_json::Value,
     /// The outputs it emits, by name.
@@ -653,7 +653,7 @@ pub struct ExtractRequest {
     pub extractor: String,
     /// The descriptor's version.
     pub version: u32,
-    /// Parameters, validated against the descriptor's schema by the surface helper.
+    /// Parameters, which the descriptor's `params_schema` takes.
     #[serde(default)]
     pub params: serde_json::Map<String, serde_json::Value>,
     /// What is read.
