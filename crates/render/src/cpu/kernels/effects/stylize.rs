@@ -7,6 +7,7 @@ use super::{
     output, premultiplied, sample_edge, saturate, scaled_about, seed, straight,
 };
 use crate::cpu::image::PixelBox;
+use crate::cpu::kernels::rows::FixedTaps;
 use crate::cpu::kernels::{
     builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_premultiply,
     builtin_smoothstep, builtin_unit, builtin_value_noise, fract, fwidth_fine, mix, mix4, pcg,
@@ -603,26 +604,33 @@ impl CpuKernel for Outline {
     fn row(
         &self,
         context: &KernelContext<'_>,
-        _: &mut KernelScratch,
+        scratch: &mut KernelScratch,
         y: u32,
         x0: u32,
         out: &mut [[f32; 4]],
     ) {
-        let taps = context.max_filter_samples().clamp(8.0, 64.0) as u32;
-        let width = context.float("width");
-        let reach = [width / aspect(context)[0], width];
-        let step = TAU / taps as f32;
-        // Each tap's offset in uv, the same for every pixel.
-        let offsets: Vec<[f32; 2]> = (0..taps)
-            .map(|i| {
-                let angle = i as f32 * step;
-                let ring = if i & 1 == 1 { 0.5 } else { 1.0 };
-                [
-                    libm::cosf(angle) * reach[0] * ring,
-                    libm::sinf(angle) * reach[1] * ring,
-                ]
-            })
-            .collect();
+        let KernelScratch {
+            constants,
+            rows,
+            line,
+        } = scratch;
+        let taps = constants.get(|| {
+            let taps = context.max_filter_samples().clamp(8.0, 64.0) as u32;
+            let width = context.float("width");
+            let reach = [width / aspect(context)[0], width];
+            let step = TAU / taps as f32;
+            let offsets = (0..taps)
+                .map(|i| {
+                    let angle = i as f32 * step;
+                    let ring = if i & 1 == 1 { 0.5 } else { 1.0 };
+                    [
+                        libm::cosf(angle) * reach[0] * ring,
+                        libm::sinf(angle) * reach[1] * ring,
+                    ]
+                })
+                .collect();
+            FixedTaps::new(context, offsets)
+        });
         let color = context.vec4("color");
         let stroke = [
             color[0] * color[3],
@@ -630,14 +638,18 @@ impl CpuKernel for Outline {
             color[2] * color[3],
             color[3],
         ];
-        effect_row(context, y, x0, out, |_, uv, src| {
-            let mut cover = src[3];
-            for offset in &offsets {
-                cover = cover.max(context.sample_src([uv[0] + offset[0], uv[1] + offset[1]])[3]);
+        line.resize(out.len(), [0.0; 4]);
+        context.source_row(y, x0, out);
+        let mut covers = out.iter().map(|src| src[3]).collect::<Vec<_>>();
+        taps.each(context, rows, line, y, x0, |_, samples| {
+            for (cover, sample) in covers.iter_mut().zip(samples) {
+                *cover = cover.max(sample[3]);
             }
-            let rest = 1.0 - src[3];
-            std::array::from_fn(|c| src[c] + stroke[c] * cover * rest)
         });
+        for (pixel, cover) in out.iter_mut().zip(covers) {
+            let rest = 1.0 - pixel[3];
+            *pixel = std::array::from_fn(|c| pixel[c] + stroke[c] * cover * rest);
+        }
     }
 }
 
@@ -760,53 +772,62 @@ impl CpuKernel for OilPaint {
     fn row(
         &self,
         context: &KernelContext<'_>,
-        _: &mut KernelScratch,
+        scratch: &mut KernelScratch,
         y: u32,
         x0: u32,
         out: &mut [[f32; 4]],
     ) {
-        let side = (context.max_filter_samples().clamp(4.0, 64.0) * 0.25)
-            .sqrt()
-            .floor()
-            .max(1.0);
-        let radius = context.float("radius");
-        let reach = [radius / aspect(context)[0], radius];
-        let count = side as u32;
-        // Each quadrant's tap offsets in uv, the same for every pixel.
-        let quadrants: Vec<Vec<[f32; 2]>> = (0..4_u32)
-            .map(|q| {
+        let KernelScratch {
+            constants,
+            rows,
+            line,
+        } = scratch;
+        let (taps, side) = constants.get(|| {
+            let side = (context.max_filter_samples().clamp(4.0, 64.0) * 0.25)
+                .sqrt()
+                .floor()
+                .max(1.0);
+            let radius = context.float("radius");
+            let reach = [radius / aspect(context)[0], radius];
+            let count = side as u32;
+            let quadrant = |q: u32| {
                 let sign = [
                     if q & 1 == 1 { 1.0 } else { -1.0 },
                     if q & 2 == 2 { 1.0 } else { -1.0 },
                 ];
                 (0..count)
-                    .flat_map(|y| (0..count).map(move |x| (x, y)))
-                    .map(|(x, y)| {
+                    .flat_map(move |y| (0..count).map(move |x| (x, y)))
+                    .map(move |(x, y)| {
                         let o = [
                             (x as f32 + 0.5) / side * sign[0],
                             (y as f32 + 0.5) / side * sign[1],
                         ];
                         [o[0] * reach[0], o[1] * reach[1]]
                     })
-                    .collect()
-            })
-            .collect();
+            };
+            let offsets = (0..4).flat_map(quadrant).collect();
+            (FixedTaps::new(context, offsets), side)
+        });
         let n = side * side;
-        effect_row(context, y, x0, out, |_, uv, _| {
-            let mut weighted = [0.0_f32; 4];
-            let mut total = 0.0_f32;
-            for taps in &quadrants {
-                let mut sum = [0.0_f32; 4];
-                let mut squares = [0.0_f32; 3];
-                for offset in taps {
-                    let s = context.sample_src([uv[0] + offset[0], uv[1] + offset[1]]);
-                    for c in 0..4 {
-                        sum[c] += s[c];
-                    }
-                    for c in 0..3 {
-                        squares[c] += s[c] * s[c];
-                    }
+        let per_quadrant = n as usize;
+        line.resize(out.len(), [0.0; 4]);
+        let mut totals = vec![0.0_f32; out.len()];
+        let mut sums = vec![([0.0_f32; 4], [0.0_f32; 3]); out.len()];
+        out.fill([0.0; 4]);
+        taps.each(context, rows, line, y, x0, |tap, samples| {
+            for ((sum, squares), s) in sums.iter_mut().zip(samples) {
+                for c in 0..4 {
+                    sum[c] += s[c];
                 }
+                for c in 0..3 {
+                    squares[c] += s[c] * s[c];
+                }
+            }
+            if (tap + 1) % per_quadrant != 0 {
+                return;
+            }
+            for ((weighted, total), sums) in out.iter_mut().zip(&mut totals).zip(&mut sums) {
+                let (sum, squares) = std::mem::take(sums);
                 let mean = sum.map(|value| value / n);
                 let spread: [f32; 3] = std::array::from_fn(|c| squares[c] / n - mean[c] * mean[c]);
                 let variance = (spread[0] + spread[1] + spread[2]).max(0.0) + 1.0e-3;
@@ -815,10 +836,12 @@ impl CpuKernel for OilPaint {
                 for c in 0..4 {
                     weighted[c] += mean[c] * weight;
                 }
-                total += weight;
+                *total += weight;
             }
-            weighted.map(|value| value / total)
         });
+        for (pixel, total) in out.iter_mut().zip(totals) {
+            *pixel = pixel.map(|value| value / total);
+        }
     }
 }
 

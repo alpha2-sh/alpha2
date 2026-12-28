@@ -1,5 +1,7 @@
 use std::any::Any;
 
+use super::{KernelContext, shade_row};
+use crate::RenderSize;
 use crate::cpu::half;
 use crate::cpu::image::{CpuImage, Pixels};
 
@@ -179,6 +181,119 @@ pub(super) fn texel_offset(offset: f64, extent: u32) -> (i64, f32) {
     let limit = i64::from(extent) + 1;
     let whole = offset.floor();
     ((whole as i64).clamp(-limit, limit), (offset - whole) as f32)
+}
+
+pub(super) struct FixedTaps {
+    offsets: Vec<[f32; 2]>,
+    placed: Option<PlacedTaps>,
+}
+
+struct PlacedTaps {
+    taps: Vec<PlacedTap>,
+    columns: [i64; 2],
+    rows: u64,
+}
+
+#[derive(Copy, Clone)]
+struct PlacedTap {
+    column: i64,
+    row: i64,
+    across: f32,
+    down: f32,
+}
+
+impl PlacedTaps {
+    fn new(size: RenderSize, offsets: &[[f32; 2]]) -> Self {
+        let taps = offsets
+            .iter()
+            .map(|&[x, y]| {
+                let along = |offset: f32, extent: u32| {
+                    texel_offset(f64::from(offset) * f64::from(extent), extent)
+                };
+                let ((column, across), (row, down)) = (along(x, size.width), along(y, size.height));
+                PlacedTap {
+                    column,
+                    row,
+                    across,
+                    down,
+                }
+            })
+            .collect::<Vec<_>>();
+        let range = |of: fn(&PlacedTap) -> i64| {
+            let least = taps.iter().map(of).min().unwrap_or(0);
+            [least, taps.iter().map(of).max().unwrap_or(0)]
+        };
+        let [top, bottom] = range(|tap| tap.row);
+        Self {
+            columns: range(|tap| tap.column),
+            rows: top.abs_diff(bottom) + 2,
+            taps,
+        }
+    }
+}
+
+impl FixedTaps {
+    pub(super) fn new(context: &KernelContext<'_>, offsets: Vec<[f32; 2]>) -> Self {
+        let place = context.source_a.size() == context.size;
+        #[cfg(test)]
+        let place = place && !SAMPLE_TAPS.get();
+        Self {
+            placed: place.then(|| PlacedTaps::new(context.size, &offsets)),
+            offsets,
+        }
+    }
+
+    pub(super) fn each(
+        &self,
+        context: &KernelContext<'_>,
+        rows: &mut RowWindow,
+        samples: &mut [[f32; 4]],
+        y: u32,
+        x0: u32,
+        mut put: impl FnMut(usize, &[[f32; 4]]),
+    ) {
+        let Some(placed) = &self.placed else {
+            for (index, offset) in self.offsets.iter().enumerate() {
+                shade_row(context, y, x0, samples, |_, uv| {
+                    context.sample_src([uv[0] + offset[0], uv[1] + offset[1]])
+                });
+                put(index, samples);
+            }
+            return;
+        };
+        let [left, right] = placed.columns;
+        #[allow(clippy::cast_possible_truncation)]
+        let width = samples.len() + left.abs_diff(right) as usize + 1;
+        rows.fit(context.source_a, i64::from(x0) + left, width, placed.rows);
+        for (index, tap) in placed.taps.iter().enumerate() {
+            match rows.pair(context.source_a, i64::from(y) + tap.row) {
+                Some(pair) => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let first = left.abs_diff(tap.column) as usize;
+                    let pair = pair.map(|row| &row[first..=first + samples.len()]);
+                    blend_texels(pair, [tap.across, tap.down], samples);
+                }
+                None => samples.fill([0.0; 4]),
+            }
+            put(index, samples);
+        }
+    }
+}
+
+fn blend_texels([above, below]: [&[[f32; 4]]; 2], [across, down]: [f32; 2], out: &mut [[f32; 4]]) {
+    let pairs = above.windows(2).zip(below.windows(2));
+    for (out, (above, below)) in out.iter_mut().zip(pairs) {
+        for channel in 0..4 {
+            let top = above[0][channel] + (above[1][channel] - above[0][channel]) * across;
+            let bottom = below[0][channel] + (below[1][channel] - below[0][channel]) * across;
+            out[channel] = top + (bottom - top) * down;
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SAMPLE_TAPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

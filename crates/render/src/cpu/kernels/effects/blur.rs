@@ -6,6 +6,7 @@ use super::{
     saturate, scaled_about,
 };
 use crate::cpu::image::PixelBox;
+use crate::cpu::kernels::rows::FixedTaps;
 use crate::cpu::kernels::{fract, shade_row};
 
 /// The kernel for the built-in `id` (version 1), if this module has it.
@@ -187,37 +188,47 @@ impl CpuKernel for LensBlur {
     fn row(
         &self,
         context: &KernelContext<'_>,
-        _: &mut KernelScratch,
+        scratch: &mut KernelScratch,
         y: u32,
         x0: u32,
         out: &mut [[f32; 4]],
     ) {
-        let taps = tap_count(context.max_filter_samples(), 1.0);
-        let radius = context.float("radius");
-        let aspect = aspect(context);
-        let reach = [radius / aspect[0], radius / aspect[1]];
         let highlights = context.float("highlights");
-        let offsets = (0..taps)
-            .map(|i| {
-                let r = ((i as f32 + 0.5) / taps as f32).sqrt();
-                let a = fract(i as f32 * 0.381_966_01) * std::f32::consts::TAU;
-                [libm::cosf(a) * r * reach[0], libm::sinf(a) * r * reach[1]]
-            })
-            .collect::<Vec<_>>();
-        shade_row(context, y, x0, out, |_, uv| {
-            let mut sum = [0.0_f32; 4];
-            let mut weight = 0.0_f32;
-            for offset in &offsets {
-                let s = context.sample_src([uv[0] + offset[0], uv[1] + offset[1]]);
+        let KernelScratch {
+            constants,
+            rows,
+            line,
+        } = scratch;
+        let taps = constants.get(|| {
+            let taps = tap_count(context.max_filter_samples(), 1.0);
+            let radius = context.float("radius");
+            let aspect = aspect(context);
+            let reach = [radius / aspect[0], radius / aspect[1]];
+            let offsets = (0..taps)
+                .map(|i| {
+                    let r = ((i as f32 + 0.5) / taps as f32).sqrt();
+                    let a = fract(i as f32 * 0.381_966_01) * std::f32::consts::TAU;
+                    [libm::cosf(a) * r * reach[0], libm::sinf(a) * r * reach[1]]
+                })
+                .collect();
+            FixedTaps::new(context, offsets)
+        });
+        line.resize(out.len(), [0.0; 4]);
+        out.fill([0.0; 4]);
+        let mut weights = vec![0.0_f32; out.len()];
+        taps.each(context, rows, line, y, x0, |_, samples| {
+            for ((sum, weight), s) in out.iter_mut().zip(&mut weights).zip(samples) {
                 let l = s[0] * 0.2126 + s[1] * 0.7152 + s[2] * 0.0722;
                 let w = 1.0 + highlights * l * l * l * l;
                 for channel in 0..4 {
                     sum[channel] += s[channel] * w;
                 }
-                weight += w;
+                *weight += w;
             }
-            sum.map(|value| value / weight)
         });
+        for (pixel, weight) in out.iter_mut().zip(weights) {
+            *pixel = pixel.map(|value| value / weight);
+        }
     }
 }
 
@@ -239,44 +250,58 @@ impl CpuKernel for SurfaceBlur {
     fn row(
         &self,
         context: &KernelContext<'_>,
-        _: &mut KernelScratch,
+        scratch: &mut KernelScratch,
         y: u32,
         x0: u32,
         out: &mut [[f32; 4]],
     ) {
-        let samples = context.max_filter_samples().clamp(1.0, 64.0);
-        let full = (samples.sqrt() + 0.0001).floor();
-        let side = 2.0 * ((full - 1.0) * 0.5).floor() + 1.0;
-        let count = side as u32;
-        let radius = context.float("radius");
-        let aspect = aspect(context);
-        let reach = [radius / aspect[0], radius / aspect[1]];
         let threshold = context.float("threshold");
         let inverse_range = 1.0 / (2.0 * threshold * threshold);
-        // Row by row, as the shader's loops run.
-        let mut taps = Vec::with_capacity((count * count) as usize);
-        for ty in 0..count {
-            for tx in 0..count {
-                let o = [tx, ty].map(|value| (value as f32 + 0.5) / side * 2.0 - 1.0);
-                let spatial = libm::expf(-(o[0] * o[0] + o[1] * o[1]) * 2.0);
-                taps.push(([o[0] * reach[0], o[1] * reach[1]], spatial));
-            }
-        }
-        effect_row(context, y, x0, out, |_, uv, src| {
-            let mut sum = [0.0_f32; 4];
-            let mut weight = 0.0_f32;
-            for &(offset, spatial) in &taps {
-                let s = context.sample_src([uv[0] + offset[0], uv[1] + offset[1]]);
+        let KernelScratch {
+            constants,
+            rows,
+            line,
+        } = scratch;
+        let (taps, spatials) = constants.get(|| {
+            let samples = context.max_filter_samples().clamp(1.0, 64.0);
+            let full = (samples.sqrt() + 0.0001).floor();
+            let side = 2.0 * ((full - 1.0) * 0.5).floor() + 1.0;
+            let count = side as u32;
+            let radius = context.float("radius");
+            let aspect = aspect(context);
+            let reach = [radius / aspect[0], radius / aspect[1]];
+            // Row by row, as the shader's loops run.
+            let (offsets, spatials) = (0..count)
+                .flat_map(|ty| (0..count).map(move |tx| [tx, ty]))
+                .map(|at| {
+                    let o = at.map(|value| (value as f32 + 0.5) / side * 2.0 - 1.0);
+                    let spatial = libm::expf(-(o[0] * o[0] + o[1] * o[1]) * 2.0);
+                    ([o[0] * reach[0], o[1] * reach[1]], spatial)
+                })
+                .unzip::<_, _, Vec<_>, Vec<_>>();
+            (FixedTaps::new(context, offsets), spatials)
+        });
+        line.resize(out.len(), [0.0; 4]);
+        let mut sources = vec![[0.0_f32; 4]; out.len()];
+        context.source_row(y, x0, &mut sources);
+        let mut weights = vec![0.0_f32; out.len()];
+        out.fill([0.0; 4]);
+        taps.each(context, rows, line, y, x0, |tap, samples| {
+            let spatial = spatials[tap];
+            let sums = out.iter_mut().zip(&mut weights);
+            for ((sum, weight), (s, src)) in sums.zip(samples.iter().zip(&sources)) {
                 let d = [s[0] - src[0], s[1] - src[1], s[2] - src[2], s[3] - src[3]];
                 let distance = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + d[3] * d[3];
                 let w = spatial * libm::expf(-distance * inverse_range);
                 for channel in 0..4 {
                     sum[channel] += s[channel] * w;
                 }
-                weight += w;
+                *weight += w;
             }
-            let weight = weight.max(0.000_001);
-            sum.map(|value| value / weight)
         });
+        for (pixel, weight) in out.iter_mut().zip(weights) {
+            let weight = weight.max(0.000_001);
+            *pixel = pixel.map(|value| value / weight);
+        }
     }
 }

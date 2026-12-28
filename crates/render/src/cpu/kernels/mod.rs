@@ -20,6 +20,8 @@ mod transitions;
 #[allow(unused_imports)]
 pub(crate) use prelude::*;
 pub(crate) use rows::KernelScratch;
+#[cfg(test)]
+pub(crate) use rows::SAMPLE_TAPS;
 
 /// A 3D LUT stored as the GPU texture stores it (half floats rounded to nearest).
 #[derive(Clone, Debug)]
@@ -169,6 +171,15 @@ impl KernelContext<'_> {
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn from_here(&self, x: u32, y: u32) -> [f32; 4] {
         self.here(self.source_a, 0, x, y)
+    }
+
+    pub(crate) fn source_row(&self, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+        if self.source_a.size() == self.size {
+            return rows::Row::of(self.source_a, y).decode(x0, out);
+        }
+        for (x, pixel) in (x0..).zip(out) {
+            *pixel = self.from_here(x, y);
+        }
     }
 
     /// `to_color(uv)` at the centre of pixel `(x, y)`.

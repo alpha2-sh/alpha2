@@ -29,6 +29,8 @@ mod workers;
 #[cfg(test)]
 pub(crate) use image::{PixelBox, Pixels};
 #[cfg(test)]
+pub(crate) use kernels::SAMPLE_TAPS;
+#[cfg(test)]
 pub(crate) use vector::{draw as draw_vector, over as premultiplied_over};
 
 pub use image::CpuImage;

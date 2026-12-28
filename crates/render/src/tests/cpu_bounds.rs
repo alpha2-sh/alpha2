@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use super::cpu_finite::{LUT, Values, bound_cases, edge_two_lut, params, resources};
-use crate::cpu::{PixelBox, Pixels};
+use crate::cpu::{PixelBox, Pixels, SAMPLE_TAPS};
 use crate::{
     CpuImage, CpuRenderer, CpuSource, EffectDef, EffectId, EffectInputs, EffectKind, EffectRuntime,
-    ParamSpec, ParamType, ParamValue, RenderGraph, RenderSize, SourceView,
+    ParamSpec, ParamType, ParamValue, RenderControls, RenderGraph, RenderSize, SourceView,
 };
 
 pub(super) struct Random(pub(super) u32);
@@ -285,6 +285,67 @@ fn a_glow_on_a_small_layer_stays_near_it() {
     graph.set_output(bright).expect("output");
     let bright = renderer.execute_graph(&graph).expect("draws");
     assert_eq!(bright.bounds(), bounds);
+}
+
+#[test]
+fn fixed_taps_read_what_the_sampler_reads() {
+    let size = RenderSize::new(96, 64).expect("size");
+    let boxes = [(0, 11, 40, 30), (60, 0, 36, 64), (20, 14, 50, 33)];
+    let renderer = renderer();
+    let mut random = Random(77);
+    let layers = boxes.map(|(x, y, width, height)| {
+        let bounds = PixelBox {
+            x,
+            y,
+            width,
+            height,
+        };
+        layer(size, bounds, &mut random)
+    });
+    let named = |name: &str| {
+        crate::builtin_effect_definitions()
+            .into_iter()
+            .find(|definition| definition.id == format!("alpha2.effect.{name}"))
+            .expect("a built-in")
+    };
+    for name in [
+        "outline",
+        "matte-choker",
+        "lens-blur",
+        "oil-paint",
+        "surface-blur",
+    ] {
+        let definition = named(name);
+        let mut largest = 0.0_f32;
+        for samples in [4, 16, 64] {
+            renderer.set_quality_controls(samples);
+            for (values, layer) in bound_cases(&definition)
+                .iter()
+                .flat_map(|values| layers.iter().map(move |layer| (values, layer)))
+            {
+                let draw = |sampled: bool| {
+                    SAMPLE_TAPS.set(sampled);
+                    let picture = drawn(
+                        &renderer,
+                        size,
+                        &definition,
+                        [&layer.boxed, &layer.boxed],
+                        values,
+                        0.5,
+                    );
+                    SAMPLE_TAPS.set(false);
+                    picture.stored_bits()
+                };
+                for (fixed, sampled) in draw(false).iter().zip(&draw(true)) {
+                    for (fixed, sampled) in fixed.iter().zip(sampled) {
+                        let value = |bits: u16| half::f16::from_bits(bits).to_f32();
+                        largest = largest.max((value(*fixed) - value(*sampled)).abs());
+                    }
+                }
+            }
+        }
+        assert!(largest <= 1.0 / 2048.0, "{name}: {largest:e}");
+    }
 }
 
 const REPEATING_OR_UNROLLING_EFFECTS: [&str; 3] = [
