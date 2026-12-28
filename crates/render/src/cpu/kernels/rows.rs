@@ -3,6 +3,7 @@ use std::any::Any;
 use super::{KernelContext, shade_row};
 use crate::RenderSize;
 use crate::cpu::image::CpuImage;
+use crate::cpu::instructions::Loop;
 
 const WINDOW_BYTES: usize = 4 << 20;
 
@@ -189,7 +190,12 @@ impl FixedTaps {
                     #[allow(clippy::cast_possible_truncation)]
                     let first = left.abs_diff(tap.column) as usize;
                     let pair = pair.map(|row| &row[first..=first + samples.len()]);
-                    blend_texels(pair, [tap.across, tap.down], samples);
+                    context.instructions.run(BlendTexels {
+                        rows: pair,
+                        across: tap.across,
+                        down: tap.down,
+                        out: samples,
+                    });
                 }
                 None => samples.fill([0.0; 4]),
             }
@@ -198,13 +204,80 @@ impl FixedTaps {
     }
 }
 
-fn blend_texels([above, below]: [&[[f32; 4]]; 2], [across, down]: [f32; 2], out: &mut [[f32; 4]]) {
-    let pairs = above.windows(2).zip(below.windows(2));
-    for (out, (above, below)) in out.iter_mut().zip(pairs) {
-        for channel in 0..4 {
-            let top = above[0][channel] + (above[1][channel] - above[0][channel]) * across;
-            let bottom = below[0][channel] + (below[1][channel] - below[0][channel]) * across;
-            out[channel] = top + (bottom - top) * down;
+struct BlendTexels<'a> {
+    rows: [&'a [[f32; 4]]; 2],
+    across: f32,
+    down: f32,
+    out: &'a mut [[f32; 4]],
+}
+
+impl Loop for BlendTexels<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        let Self {
+            rows, across, down, ..
+        } = self;
+        let count = self.out.len();
+        let [[top, top_next], [bottom, bottom_next]] =
+            rows.map(|row| [&row[..count], &row[1..=count]].map(<[[f32; 4]]>::as_flattened));
+        let texels = top.iter().zip(top_next).zip(bottom.iter().zip(bottom_next));
+        let out = self.out.as_flattened_mut().iter_mut();
+        for (out, ((top, top_next), (bottom, bottom_next))) in out.zip(texels) {
+            let above = top + (top_next - top) * across;
+            let below = bottom + (bottom_next - bottom) * across;
+            *out = above + (below - above) * down;
+        }
+    }
+}
+
+pub(super) struct AddWeighted<'a> {
+    pub(super) sums: &'a mut [[f32; 4]],
+    pub(super) texels: &'a [[f32; 4]],
+    pub(super) weight: f32,
+}
+
+impl Loop for AddWeighted<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        let sums = self.sums.as_flattened_mut().iter_mut();
+        for (sum, texel) in sums.zip(self.texels.as_flattened()) {
+            *sum += texel * self.weight;
+        }
+    }
+}
+
+pub(super) struct AddBetween<'a> {
+    pub(super) sums: &'a mut [[f32; 4]],
+    pub(super) texels: [&'a [[f32; 4]]; 2],
+    pub(super) between: f32,
+    pub(super) weight: f32,
+}
+
+impl Loop for AddBetween<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        let [first, second] = self.texels.map(<[[f32; 4]]>::as_flattened);
+        let sums = self.sums.as_flattened_mut().iter_mut();
+        for (sum, (first, second)) in sums.zip(first.iter().zip(second)) {
+            *sum += (first + (second - first) * self.between) * self.weight;
+        }
+    }
+}
+
+pub(super) struct Divide<'a> {
+    pub(super) values: &'a mut [[f32; 4]],
+    pub(super) by: f32,
+}
+
+impl Loop for Divide<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        for value in self.values.as_flattened_mut() {
+            *value /= self.by;
         }
     }
 }
@@ -216,9 +289,11 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::RowWindow;
+    use super::{AddBetween, AddWeighted, BlendTexels, Divide, RowWindow};
     use crate::RenderSize;
+    use crate::cpu::half::StoreRow;
     use crate::cpu::image::{CpuImage, PixelBox, Pixels};
+    use crate::cpu::instructions::Instructions;
 
     const WIDTH: u32 = 23;
     const HEIGHT: u32 = 17;
@@ -296,6 +371,78 @@ mod tests {
                 }
             }
             assert_eq!(window.decoded, image.bounds().height as usize);
+        }
+    }
+
+    #[test]
+    fn loops_agree_on_signed_zeros_infinities_and_subnormals() {
+        let subnormal = f32::from_bits(1);
+        let smallest_half = 1.0 / 16_777_216.0;
+        let ends = [
+            0.0,
+            subnormal,
+            smallest_half,
+            0.25,
+            1.0,
+            65_520.0,
+            f32::MAX,
+            f32::INFINITY,
+        ];
+        let values = ends.iter().flat_map(|end| [*end, -end]).collect::<Vec<_>>();
+        let row = |turn: usize| {
+            let value = |index: usize| values[(index * turn + index / 7) % values.len()];
+            (0..67)
+                .map(|x| [0, 1, 2, 3].map(|c| value(x * 4 + c)))
+                .collect::<Vec<_>>()
+        };
+        let (first, second, third) = (row(1), row(3), row(5));
+        let draw = |instructions: Instructions| {
+            let mut results = Vec::new();
+            for factor in [0.0, -0.0, 0.3, 1.0, subnormal] {
+                let mut sums = third.clone();
+                instructions.run(AddWeighted {
+                    sums: &mut sums,
+                    texels: &first,
+                    weight: factor,
+                });
+                results.push(sums.clone());
+                instructions.run(AddBetween {
+                    sums: &mut sums,
+                    texels: [&first, &second],
+                    between: factor,
+                    weight: 0.7,
+                });
+                results.push(sums.clone());
+                instructions.run(Divide {
+                    values: &mut sums,
+                    by: factor,
+                });
+                results.push(sums.clone());
+                sums.pop();
+                instructions.run(BlendTexels {
+                    rows: [&first, &second],
+                    across: factor,
+                    down: 0.4,
+                    out: &mut sums,
+                });
+                results.push(sums);
+            }
+            let mut stored = vec![[0; 4]; first.len()];
+            instructions.run(StoreRow {
+                values: &first,
+                stored: &mut stored,
+            });
+            (results.concat(), stored)
+        };
+        let ((baseline, stored), (detected, detected_stored)) =
+            (draw(Instructions::BASELINE), draw(Instructions::detected()));
+        assert_eq!(stored, detected_stored);
+        let pairs = baseline.as_flattened().iter().zip(detected.as_flattened());
+        for (index, (a, b)) in pairs.enumerate() {
+            assert!(
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                "{index}: {a} {b}"
+            );
         }
     }
 }

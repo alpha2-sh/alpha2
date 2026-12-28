@@ -6,6 +6,7 @@ use super::{
     saturate, scaled_about,
 };
 use crate::cpu::image::PixelBox;
+use crate::cpu::instructions::Loop;
 use crate::cpu::kernels::rows::FixedTaps;
 use crate::cpu::kernels::{fract, shade_row};
 
@@ -225,17 +226,38 @@ impl CpuKernel for LensBlur {
         out.fill([0.0; 4]);
         let mut weights = vec![0.0_f32; out.len()];
         taps.each(context, rows, line, y, x0, |_, samples| {
-            for ((sum, weight), s) in out.iter_mut().zip(&mut weights).zip(samples) {
-                let l = s[0] * 0.2126 + s[1] * 0.7152 + s[2] * 0.0722;
-                let w = 1.0 + highlights * l * l * l * l;
-                for channel in 0..4 {
-                    sum[channel] += s[channel] * w;
-                }
-                *weight += w;
-            }
+            context.instructions.run(AddHighlighted {
+                sums: out,
+                weights: &mut weights,
+                samples,
+                highlights,
+            });
         });
         for (pixel, weight) in out.iter_mut().zip(weights) {
             *pixel = pixel.map(|value| value / weight);
+        }
+    }
+}
+
+struct AddHighlighted<'a> {
+    sums: &'a mut [[f32; 4]],
+    weights: &'a mut [f32],
+    samples: &'a [[f32; 4]],
+    highlights: f32,
+}
+
+impl Loop for AddHighlighted<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        let sums = self.sums.iter_mut().zip(self.weights);
+        for ((sum, weight), s) in sums.zip(self.samples) {
+            let l = s[0] * 0.2126 + s[1] * 0.7152 + s[2] * 0.0722;
+            let w = 1.0 + self.highlights * l * l * l * l;
+            for channel in 0..4 {
+                sum[channel] += s[channel] * w;
+            }
+            *weight += w;
         }
     }
 }

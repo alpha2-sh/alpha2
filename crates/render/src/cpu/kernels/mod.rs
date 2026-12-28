@@ -6,6 +6,7 @@
 //! runtime values.
 
 use crate::cpu::image::{CpuImage, PixelBox, Texels};
+use crate::cpu::instructions::Instructions;
 use crate::runtime_effect::flush_subnormal;
 use crate::{EffectDef, EffectParams, EffectRuntime, ParamValue, RenderSize};
 
@@ -49,6 +50,7 @@ pub(crate) struct KernelContext<'a> {
     pub(crate) inputs: &'a [(&'a str, &'a CpuImage)],
     /// Resources, by the names the definition declares.
     pub(crate) resources: &'a [(&'a str, &'a CpuLut)],
+    pub(crate) instructions: Instructions,
 }
 
 impl KernelContext<'_> {

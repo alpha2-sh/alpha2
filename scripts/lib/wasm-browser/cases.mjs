@@ -132,6 +132,7 @@ import {
 import {
   cpuGrid,
   cpuHdrFrameRefused,
+  cpuImageUploadsShareACanvas,
   cpuRuntimeEffectRefusedWhenDrawn,
   cpuWorkerHost,
   rendererFallbackAdapter,
@@ -419,6 +420,7 @@ export const cases = {
   "cpu-grid-1080p": cpuGrid,
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
   "cpu-hdr-frame-refused": cpuHdrFrameRefused,
+  "cpu-image-uploads-share-a-canvas": cpuImageUploadsShareACanvas,
   "cpu-fixed-audio-mix": () => fixedAudioMix(true),
   "cpu-fixed-audio-bus-mix": () => fixedAudioMix(true, "audio_bus_mix"),
   "webcodecs-decode-order": webcodecsDecodeOrder,

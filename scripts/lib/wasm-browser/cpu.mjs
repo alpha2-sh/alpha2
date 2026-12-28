@@ -530,3 +530,63 @@ report({
 });
 `;
 }
+
+// Uploads of two sizes read back through one 2D canvas each, and a frame keeps nothing of the one before
+// it, also where a frame with alpha is drawn source-over in a "copy" context.
+export function cpuImageUploadsShareACanvas() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const FRAMES = 10;
+const STEP = 4000;
+const canvas = new OffscreenCanvas(16, 16);
+const engine = WebEffectRegistry.createCpu(canvas);
+const span = { start: 0, end: FRAMES * STEP };
+engine.loadProject(JSON.stringify({
+  schema_version: 1, id: "shared", name: "Shared",
+  settings: { width: 16, height: 16, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", locator: "fixture://s", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [
+    { id: "c", source_id: "s", timeline_range: span, source_range: span }] }] },
+}));
+const WHITE = [255, 255, 255, 255];
+const HALF_RED = [255, 0, 0, 128];
+const upload = (index, color, size = 16) => {
+  const data = new Uint8Array(size * size * 4);
+  for (let at = 0; at < data.length; at += 4) data.set(color, at);
+  engine.uploadVideoFrame("s", BigInt(index * STEP),
+    new VideoFrame(data, { format: "RGBA", codedWidth: size, codedHeight: size, timestamp: index }));
+};
+const shown = (index) => {
+  engine.renderAt(BigInt(index * STEP));
+  const copy = new OffscreenCanvas(16, 16).getContext("2d");
+  copy.drawImage(canvas, 0, 0);
+  return [...copy.getImageData(8, 8, 1, 1).data];
+};
+const Canvas = globalThis.OffscreenCanvas;
+let made = 0;
+globalThis.OffscreenCanvas = class extends Canvas {
+  constructor(width, height) {
+    super(width, height);
+    made += 1;
+  }
+};
+for (let index = 0; index < FRAMES; index += 1)
+  upload(index, index % 4 < 2 ? WHITE : HALF_RED, index % 2 === 0 ? 16 : 32);
+globalThis.OffscreenCanvas = Canvas;
+const [opaque, after] = [shown(5), shown(7)];
+const { prototype } = OffscreenCanvasRenderingContext2D;
+const draw = /** @type {(...args: any[]) => void} */ (prototype.drawImage);
+prototype.drawImage = function (...args) {
+  this.globalCompositeOperation = "source-over";
+  draw.apply(this, args);
+};
+upload(0, WHITE);
+upload(1, HALF_RED);
+prototype.drawImage = draw;
+const drawnOver = shown(1);
+engine.free();
+const clean = (pixel) => pixel.every((value, at) => Math.abs(value - [188, 0, 0, 255][at]) <= 2);
+report({ ok: made <= 2 && opaque[1] >= 253 && clean(after) && clean(drawnOver), made, opaque, after, drawnOver });
+`;
+}
