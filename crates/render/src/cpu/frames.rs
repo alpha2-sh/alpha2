@@ -16,11 +16,6 @@ const DEFAULT_BUDGET_BYTES: u64 = 768 << 20;
 
 pub(crate) type HalfPixel = [u16; 4];
 
-/// Idle half-float pixel buffers of one CPU renderer, reused by size class.
-///
-/// Per class it keeps as many buffers as any of the last
-/// [`crate::recent_use::RECENT_FRAMES`] frames took from it at once, whatever the limits; the
-/// count and byte limits bound only the idle buffers beyond that, oldest first.
 #[derive(Debug)]
 pub(crate) struct FramePool {
     state: Mutex<State>,

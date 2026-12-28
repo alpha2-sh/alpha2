@@ -373,7 +373,7 @@ impl Renderer {
         let create = || {
             let device = self.gpu.device();
             let format = self.intermediate_format();
-            // Scopes are per thread, so the compile thread pushes its own.
+            // wgpu keeps error scopes per thread.
             on_compile_stack(|| {
                 let shader = create_checked(device, || self.lazy_effect_shader(effect))?;
                 create_checked(device, || {

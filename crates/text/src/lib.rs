@@ -834,9 +834,6 @@ impl TextRasterizer {
         })
     }
 
-    /// Font try order: `family` first, then families in registration order; within a family,
-    /// faces named `family` themselves, then by width, by style ([`LoadedFont::style_rank`]) and by
-    /// [`weight_order`].
     fn font_order(&self, family: Option<&str>, style: FontStyle, weight: u16) -> Vec<usize> {
         // A face without a family is its own group.
         let mut groups: Vec<(Option<&str>, Vec<usize>)> = Vec::new();

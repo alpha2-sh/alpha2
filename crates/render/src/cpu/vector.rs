@@ -30,11 +30,6 @@ const TILE_EDGE: i64 = 16;
 
 const _: () = assert!(TILE == 16, "tiles are 16 pixels across");
 
-/// Draws `scene` at `size`.
-///
-/// # Errors
-/// [`RenderError::InvalidGraph`] for ending a layer that was never begun, as on the GPU, and
-/// [`RenderError::Stopped`] once `stopped`, asked before each outline and band of rows, answers true.
 pub(crate) fn draw(
     workers: &Workers,
     frames: &Arc<FramePool>,
@@ -135,7 +130,6 @@ fn scene_coverage(
             _ => None,
         })
         .collect::<Vec<_>>();
-    // Coverage is cached by path key as on the GPU; misses rasterize in parallel.
     let keys = fills
         .iter()
         .map(|(path, rule, bounds)| coverage_key(path, *rule, *bounds))

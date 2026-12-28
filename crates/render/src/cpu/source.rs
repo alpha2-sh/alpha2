@@ -996,7 +996,7 @@ impl YuvConversion {
         }
     }
 
-    /// `premultiplied_linear`'s positions along one source axis.
+    /// Mirrors yuv-to-linear.wesl's `premultiplied_linear`.
     fn alpha_tap(&self, axis: usize, destination: f32, planes: &Planes<'_>) -> AlphaTap {
         let geometry = &self.geometry;
         let source = geometry.source_axis(axis);
@@ -1258,7 +1258,6 @@ impl<T> AxisTable<T> {
     }
 }
 
-/// The first and last texel `taps` read, for luma and chroma.
 fn reach<'a>(taps: &(impl Iterator<Item = &'a AxisTap> + Clone)) -> [(u32, u32); 2] {
     let span = |pick: fn(&AxisTap) -> Tap| {
         let first = taps.clone().map(|tap| pick(tap).0).min().unwrap_or(0);
@@ -1437,11 +1436,6 @@ impl<'a> StoredRow<'a> {
     }
 }
 
-/// Table path for the presentations `present_separable` declines: quarter turns and
-/// minification. Each output axis drives one source axis, so one table per output axis holds
-/// every sample's taps; for each output row and filter row the two source lines it reads are
-/// decoded once. Every sample is evaluated in the per-pixel path's order (horizontal lerp,
-/// vertical lerp, conversion, grid sum), so the bits are the same.
 fn present_tables(
     renderer: &CpuRenderer,
     output: RenderSize,
@@ -1597,7 +1591,7 @@ impl AlphaLines {
         conversion.linear_from_encoded(conversion.encoded_from(codes))
     }
 
-    /// `premultiplied_linear` at one sample.
+    /// Mirrors yuv-to-linear.wesl's `premultiplied_linear`.
     #[inline]
     fn linear(
         &mut self,
@@ -1633,7 +1627,6 @@ impl AlphaLines {
         let mix = |a: [f32; 4], b: [f32; 4], t: f32| {
             [0, 1, 2, 3].map(|channel| a[channel] * (1.0 - t) + b[channel] * t)
         };
-        // The source's x is mixed first, whichever output axis drives it.
         let [[first, along_columns], [along_rows, last]] = texels;
         let ([second, third], [x, y]) = if self.turned {
             ([along_rows, along_columns], [row.weight, column.weight])

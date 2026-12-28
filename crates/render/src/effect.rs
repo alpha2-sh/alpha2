@@ -428,7 +428,6 @@ pub struct ShaderDiagnostic {
     pub column: Option<u32>,
 }
 
-/// `line:column: message`, or the message alone without a position.
 impl fmt::Display for ShaderDiagnostic {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let (Some(line), Some(column)) = (self.line, self.column) {
@@ -445,7 +444,6 @@ pub struct ShaderDiagnostics {
     pub messages: Vec<ShaderDiagnostic>,
 }
 
-/// One message a line.
 impl fmt::Display for ShaderDiagnostics {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (index, message) in self.messages.iter().enumerate() {

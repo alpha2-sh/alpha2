@@ -93,8 +93,6 @@ impl RowWindow {
     }
 }
 
-/// `offset` texels from the centre: whole texels before it and the next texel's weight. Offsets
-/// clamp at `extent + 1`, which reads the same edge.
 #[allow(clippy::cast_possible_truncation)]
 pub(super) fn texel_offset(offset: f64, extent: u32) -> (i64, f32) {
     let limit = i64::from(extent) + 1;

@@ -64,8 +64,7 @@ fn store_slow(bits: u32) -> u16 {
 
 pub(crate) const ONE: u16 = 0x3c00;
 
-/// Mirrors composite.wesl's `stored_half`, then [`store`]: `value` rounded to the nearest half, ties
-/// to even. Without branches, so that a loop over a row is vectorized.
+/// Mirrors composite.wesl's `stored_half`, then [`store`]: rounds to the nearest, ties to even.
 #[must_use]
 #[inline(always)]
 #[allow(clippy::inline_always)]
@@ -371,7 +370,7 @@ mod tests {
         assert_eq!(unorm8(unorm8_value(77)), 77);
     }
 
-    // The rounding as composite.wesl's `stored_half` does it, a branch for each range.
+    // Mirrors composite.wesl's `stored_half`.
     fn stored_half(value: f32) -> u16 {
         let steps = 16_777_216.0;
         let nearest = if value.abs() >= 1.0 / 16_384.0 {

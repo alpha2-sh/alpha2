@@ -180,8 +180,6 @@ impl<T: CachedPicture> ResultCache<T> {
         Some(entry.texture.clone())
     }
 
-    /// Keeps `texture` under `key`, evicting others to stay within the budget. A result larger than
-    /// the whole budget is not kept.
     pub(crate) fn insert(&mut self, key: RenderCacheKey, texture: &T, pinned: bool) {
         let bytes = texture.cached_bytes();
         if bytes > self.stats.budget_bytes {
