@@ -412,11 +412,13 @@ pub(crate) struct MobileSupplier<'a> {
     reader: ReaderSupplier<'a, VideoStream, AudioStream>,
     timeline: Option<TimelineFrames>,
     timeline_audio: Option<TimelineAudio>,
+    gate: Arc<crate::session::PauseGate>,
     cancel: CancelToken,
 }
 
 impl Supplier for MobileSupplier<'_> {
     fn frame(&mut self, need: &Need) -> Result<Option<SuppliedFrame>, String> {
+        self.gate.wait(&self.cancel);
         match need {
             Need::TimelineFrame { .. } if self.cancel.is_cancelled() => {
                 Err("the extraction was cancelled".into())
@@ -432,6 +434,7 @@ impl Supplier for MobileSupplier<'_> {
     }
 
     fn audio(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
+        self.gate.wait(&self.cancel);
         match need {
             Need::TimelineAudio { .. } => self
                 .timeline_audio
@@ -581,6 +584,7 @@ pub(crate) fn open_supplier<'a>(
         reader: ReaderSupplier::new(renderer, video, audio),
         timeline,
         timeline_audio,
+        gate: session.pause_gate(),
         cancel: cancel.clone(),
     })
 }
@@ -1496,7 +1500,7 @@ mod tests {
         }
     }
 
-    fn source_reds(color: Option<alpha2_media::ColorMetadata>) -> Vec<u8> {
+    fn gray_engine() -> Arc<Alpha2> {
         let media = Arc::new(flat_gray::Media);
         let platform = crate::platform::MediaPlatform {
             name: "test",
@@ -1509,13 +1513,20 @@ mod tests {
             video_codecs: Vec::new,
             audio_codecs: Vec::new,
         };
-        let engine = Alpha2::with_platform(
+        Alpha2::with_platform(
             EngineConfig {
                 renderer: RendererMode::Cpu,
                 ..EngineConfig::default()
             },
             Arc::new(platform),
-        );
+        )
+    }
+
+    fn extract_source(
+        engine: &Arc<Alpha2>,
+        color: Option<alpha2_media::ColorMetadata>,
+        extractor: &Arc<FirstRed>,
+    ) -> Arc<ExtractionHandle> {
         let mut project = serde_json::json!({
             "schema_version": 1, "id": "p", "name": "P",
             "settings": { "width": 320, "height": 180, "frame_rate": { "num": 30, "den": 1 },
@@ -1541,11 +1552,14 @@ mod tests {
             effects_json: None,
             effect_assets: HashMap::new(),
         };
+        Arc::clone(engine)
+            .extract(request, Arc::clone(extractor) as Arc<dyn Extractor>)
+            .expect("started")
+    }
+
+    fn source_reds(color: Option<alpha2_media::ColorMetadata>) -> Vec<u8> {
         let extractor = Arc::new(FirstRed::default());
-        let handle = engine
-            .extract(request, Arc::clone(&extractor) as Arc<dyn Extractor>)
-            .expect("started");
-        outcome(handle).expect("data");
+        outcome(extract_source(&gray_engine(), color, &extractor)).expect("data");
         let reds = extractor.0.lock().expect("lock").clone();
         assert!(!reds.is_empty(), "the source frames reach the extractor");
         reds
@@ -1690,5 +1704,32 @@ mod tests {
             reds.iter().all(|&red| red < flat_gray::LUMA - 4),
             "limited range stretches the gray down: {reds:?}"
         );
+    }
+
+    #[test]
+    fn a_paused_engine_holds_a_source_extraction() {
+        let engine = gray_engine();
+        engine.pause();
+        let extractor = Arc::new(FirstRed::default());
+        let handle = extract_source(&engine, None, &extractor);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!handle.is_finished());
+        assert_eq!(extractor.0.lock().expect("lock").len(), 0);
+        engine.resume();
+        outcome(handle).expect("data");
+        assert!(!extractor.0.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn a_cancel_ends_a_held_source_extraction() {
+        let engine = gray_engine();
+        engine.pause();
+        let extractor = Arc::new(FirstRed::default());
+        let handle = extract_source(&engine, None, &extractor);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        handle.cancel();
+        let ended = outcome(handle);
+        assert!(matches!(ended, Err(Alpha2Error::Aborted)), "{ended:?}");
+        assert_eq!(extractor.0.lock().expect("lock").len(), 0);
     }
 }

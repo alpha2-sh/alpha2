@@ -1741,3 +1741,102 @@ fn the_refusal_of_the_hardware_reaches_the_user() {
         assert_eq!(told, 1, "{reason}: {lines:?}");
     }
 }
+
+struct Freezes(FakeBackends, Duration, usize);
+
+struct Freezing(Box<dyn VideoDecodeBackend>, Duration, usize);
+
+impl VideoBackends for Freezes {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        Ok(Box::new(Freezing(
+            self.0.open(track, kind)?,
+            self.1,
+            self.2,
+        )))
+    }
+}
+
+impl VideoDecodeBackend for Freezing {
+    fn kind(&self) -> BackendKind {
+        self.0.kind()
+    }
+
+    fn presentation_order(&self) -> bool {
+        self.0.presentation_order()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        self.0.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        let answer = self.0.receive(wait)?;
+        if matches!(answer, Poll::Frame(_)) {
+            self.2 = self.2.wrapping_sub(1);
+            if self.2 == 0 {
+                crate::recovery::VIRTUAL_CLOCK
+                    .with(|clock| clock.set(clock.get().map(|now| now + self.1)));
+            }
+        }
+        Ok(answer)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.0.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.0.flush()
+    }
+}
+
+fn read_frozen(presentation_order: bool, seconds: u64, at: usize) -> Result<usize, String> {
+    let mut stream = VideoStream::open(
+        FakeReader::boxed(&B_FRAMES, false),
+        0,
+        Arc::new(Freezes(
+            FakeBackends {
+                behavior: Behavior {
+                    presentation_order,
+                    ..Behavior::default()
+                },
+                ..FakeBackends::default()
+            },
+            Duration::from_secs(seconds),
+            at,
+        )),
+        StreamOptions::default(),
+    )
+    .expect("open");
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(Some(Duration::ZERO)));
+    let cancel = CancelToken::default();
+    let mut shown = 0;
+    let outcome = loop {
+        match stream.next(&cancel) {
+            Ok(Some(_)) => shown += 1,
+            Ok(None) => break Ok(shown),
+            Err(error) => break Err(error.to_string()),
+        }
+    };
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(None));
+    outcome
+}
+
+#[test]
+fn a_video_decode_goes_on_after_the_app_was_frozen_for_eleven_seconds() {
+    for presentation_order in [false, true] {
+        for seconds in [9, 11] {
+            for at in 1..=B_FRAMES.len() {
+                assert_eq!(
+                    read_frozen(presentation_order, seconds, at),
+                    Ok(B_FRAMES.len()),
+                    "{seconds} s at picture {at}, presentation order {presentation_order}"
+                );
+            }
+        }
+    }
+}
