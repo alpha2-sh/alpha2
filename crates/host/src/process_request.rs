@@ -541,11 +541,22 @@ impl MediaSink for HostMediaSinks<'_> {
 ///
 /// # Errors
 /// Returns a [`HostError`] if validation, plugin loading, decoding, processing, or encoding fails.
+pub fn handle(
+    host: &mut Host,
+    request: ProcessPluginHostRequest,
+    out: &Responder,
+    options: ExtractOptions,
+) -> Result<Value, HostError> {
+    let assets = request.assets.clone();
+    process(host, request, out, options)
+        .map_err(|error| crate::remote_media::name_source(error, &assets))
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "validates request, prepares media readers, runs session, and executes three-stage publish"
 )]
-pub fn handle(
+fn process(
     host: &mut Host,
     request: ProcessPluginHostRequest,
     out: &Responder,

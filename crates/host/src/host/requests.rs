@@ -435,10 +435,9 @@ impl Host {
             });
         self.end_export();
         rendered.map_err(|error| {
-            HostError::from(
-                crate::termination::cancelled_by_request_or_termination(error)
-                    .already_in_place(&written),
-            )
+            let error = crate::termination::cancelled_by_request_or_termination(error)
+                .already_in_place(&written);
+            crate::remote_media::name_source(HostError::from(error), &assets)
         })
     }
 
