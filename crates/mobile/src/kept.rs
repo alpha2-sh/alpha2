@@ -303,6 +303,10 @@ mod tests {
     }
 
     fn still(engine: &Alpha2, directory: &Path) -> serde_json::Value {
+        try_still(engine, directory).expect("still")
+    }
+
+    fn try_still(engine: &Alpha2, directory: &Path) -> Result<serde_json::Value, Alpha2Error> {
         let request = StillsRequest {
             project_json: std::fs::read_to_string(tests_file(
                 "cases/host-parity-layout-project.json",
@@ -321,7 +325,8 @@ mod tests {
             overwrite: true,
             ..StillsRequest::default()
         };
-        serde_json::from_str(&engine.stills(request).expect("still")).expect("JSON")
+        let report = engine.stills(request)?;
+        Ok(serde_json::from_str(&report).expect("JSON"))
     }
 
     fn hold(kept: &Arc<KeptSlot>) -> (Arc<Barrier>, std::thread::JoinHandle<()>) {
@@ -495,7 +500,16 @@ mod tests {
                 ..EngineConfig::default()
             });
             engine.kept().lossy.enable();
-            still(&engine, &directory);
+            match try_still(&engine, &directory) {
+                Err(Alpha2Error::GpuInitFailed { reason }) => {
+                    alpha2_test_support::skip!(
+                        alpha2_test_support::Capability::GpuRenderer,
+                        "{reason}"
+                    );
+                    return;
+                }
+                drawn => drop(drawn.expect("still")),
+            }
             let Some(switch) = engine.kept().lossy.newest() else {
                 alpha2_test_support::skip!(
                     alpha2_test_support::Capability::Vulkan,
