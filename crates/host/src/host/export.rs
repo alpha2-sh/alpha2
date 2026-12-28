@@ -669,7 +669,6 @@ impl Host {
         );
         let encoder_probe = gpu_probe.saturating_add(encoder_probe_started.elapsed());
         let no_encoder = |refused: &[alpha2_native::EncoderRefusal]| {
-            // A busy encoder is a refusal that ends; the rest are this machine's setup.
             let busy = refused
                 .iter()
                 .filter(|refusal| refusal.kind == alpha2_native::OpenFailureKind::Busy)
