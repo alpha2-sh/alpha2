@@ -20,6 +20,8 @@ use alpha2_render::CpuRenderer;
 use alpha2_time::MediaTime;
 
 use crate::error::Alpha2Error;
+use crate::export::failed as failed_run;
+use crate::export_audio::mix_error;
 use crate::handover::Put;
 use crate::inputs::{Reads, RequestInputs};
 use crate::job::Job;
@@ -331,14 +333,14 @@ impl TimelineFrames {
         })
     }
 
-    fn frame(&self, time: MediaTime) -> Result<SuppliedFrame, String> {
-        const STOPPED: &str = "the timeline renderer has stopped";
-        let times = self.times.as_ref().ok_or(STOPPED)?;
+    fn frame(&self, time: MediaTime) -> Result<SuppliedFrame, Alpha2Error> {
+        let stopped = || failed_run("ALPHA2_ERROR", "the timeline renderer has stopped");
+        let times = self.times.as_ref().ok_or_else(stopped)?;
         if times.send((0, time.ticks())).is_err() {
             // The renderer returned; its failure, if it had one, waits in the channel.
             return match self.frames.recv() {
-                Ok(Err(error)) => Err(error.to_string()),
-                _ => Err(STOPPED.to_owned()),
+                Ok(Err(error)) => Err(error),
+                _ => Err(stopped()),
             };
         }
         match self.frames.recv() {
@@ -347,8 +349,8 @@ impl TimelineFrames {
                 frame.shown_from = time;
                 Ok(frame)
             }
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(_) => Err(STOPPED.to_owned()),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(stopped()),
         }
     }
 }
@@ -369,9 +371,9 @@ struct TimelineAudio {
 }
 
 impl TimelineAudio {
-    fn block(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
+    fn block(&mut self, need: &Need) -> Result<SuppliedAudio, Alpha2Error> {
         let Need::TimelineAudio { rate, tap, .. } = need else {
-            return Err("not a timeline audio need".into());
+            return Err(failed_run("INTERNAL", "not a timeline audio need"));
         };
         let supplier = match &mut self.supplier {
             Some(supplier) => supplier,
@@ -384,10 +386,9 @@ impl TimelineAudio {
                         self.project.settings.sample_rate,
                         crate::export::AUDIO_WINDOW_BYTES,
                     ),
-                )
-                .map_err(|error| error.to_string())?;
+                )?;
                 let snapshot = alpha2_engine::EngineProject::new(self.project.clone())
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
                 empty.insert(
                     TimelineAudioSupplier::new(
                         snapshot,
@@ -396,17 +397,11 @@ impl TimelineAudio {
                         windows,
                         self.cancel.clone(),
                     )
-                    .map_err(|error| error.to_string())?,
+                    .map_err(mix_error)?,
                 )
             }
         };
-        supplier.supply(need).map_err(|error| match error {
-            alpha2_host_pipeline::ProjectAudioError::Sources(error) => error.to_string(),
-            alpha2_host_pipeline::ProjectAudioError::MissingSources(sources) => {
-                format!("the timeline's audio mix is missing sources: {sources:?}")
-            }
-            other => other.to_string(),
-        })
+        supplier.supply(need).map_err(mix_error)
     }
 }
 
@@ -416,6 +411,36 @@ pub(crate) struct MobileSupplier<'a> {
     timeline_audio: Option<TimelineAudio>,
     gate: Arc<crate::session::PauseGate>,
     cancel: CancelToken,
+    failure: Option<Alpha2Error>,
+}
+
+pub(crate) trait RunSupplier: Supplier {
+    fn take_error(&mut self, message: String) -> Alpha2Error {
+        failed_run("ALPHA2_ERROR", message)
+    }
+}
+
+impl RunSupplier for MobileSupplier<'_> {
+    fn take_error(&mut self, message: String) -> Alpha2Error {
+        let failure = self
+            .failure
+            .take()
+            .or_else(|| self.reader.take_failure().map(Alpha2Error::from));
+        if self.cancel.is_cancelled() {
+            return Alpha2Error::Aborted;
+        }
+        failure.unwrap_or_else(|| failed_run("ALPHA2_ERROR", message))
+    }
+}
+
+impl MobileSupplier<'_> {
+    fn keep<T>(&mut self, answer: Result<T, Alpha2Error>) -> Result<T, String> {
+        answer.map_err(|error| {
+            let message = error.to_string();
+            self.failure = Some(error);
+            message
+        })
+    }
 }
 
 impl Supplier for MobileSupplier<'_> {
@@ -425,12 +450,14 @@ impl Supplier for MobileSupplier<'_> {
             Need::TimelineFrame { .. } if self.cancel.is_cancelled() => {
                 Err("the extraction was cancelled".into())
             }
-            Need::TimelineFrame { time, .. } => self
-                .timeline
-                .as_ref()
-                .ok_or("this run reads no timeline")?
-                .frame(*time)
-                .map(Some),
+            Need::TimelineFrame { time, .. } => {
+                let answer = self
+                    .timeline
+                    .as_ref()
+                    .ok_or("this run reads no timeline")?
+                    .frame(*time);
+                self.keep(answer).map(Some)
+            }
             _ => self.reader.frame(need),
         }
     }
@@ -438,11 +465,14 @@ impl Supplier for MobileSupplier<'_> {
     fn audio(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
         self.gate.wait(&self.cancel);
         match need {
-            Need::TimelineAudio { .. } => self
-                .timeline_audio
-                .as_mut()
-                .ok_or("this run reads no timeline")?
-                .block(need),
+            Need::TimelineAudio { .. } => {
+                let answer = self
+                    .timeline_audio
+                    .as_mut()
+                    .ok_or("this run reads no timeline")?
+                    .block(need);
+                self.keep(answer)
+            }
             _ => self.reader.audio(need),
         }
     }
@@ -589,6 +619,7 @@ pub(crate) fn open_supplier<'a>(
         timeline_audio,
         gate: session.pause_gate(),
         cancel: cancel.clone(),
+        failure: None,
     })
 }
 
@@ -662,6 +693,7 @@ fn extract(
             let _ = error;
             Alpha2Error::Aborted
         }
+        RunError::Drive(DriveError::Supplier(message)) => supplier.take_error(message),
         RunError::Drive(error) => Alpha2Error::Failed {
             details: None,
             code: "ALPHA2_ERROR".into(),
@@ -807,8 +839,9 @@ mod tests {
     use std::sync::OnceLock;
     use std::time::Duration;
 
+    use alpha2_container::Packet;
     use alpha2_host_media::video_stream::{
-        BackendError, BackendKind, VideoBackends, VideoDecodeBackend,
+        BackendError, BackendKind, Poll, Submit, VideoBackends, VideoDecodeBackend,
     };
     use alpha2_render::RenderSize;
 
@@ -870,7 +903,9 @@ mod tests {
         });
         let error = answer.expect_err("fails");
         assert!(
-            error.contains("effect resource look has no asset path"),
+            error
+                .to_string()
+                .contains("effect resource look has no asset path"),
             "{error}"
         );
     }
@@ -884,7 +919,11 @@ mod tests {
                 frames.frame(at(1)),
                 frames.frame(at(2)),
             ]
-            .map(|answer| answer.map(|frame| frame.width))
+            .map(|answer| {
+                answer
+                    .map(|frame| frame.width)
+                    .map_err(|error| error.to_string())
+            })
         });
         assert_eq!(answers[0], Ok(1));
         let failure = answers[1].clone().expect_err("fails");
@@ -917,7 +956,8 @@ mod tests {
             frames.frame(at(0)).map(|_| ())
         });
         let error = answer.expect_err("fails");
-        assert!(error.contains("render broke"), "{error}");
+        assert_eq!(error.code(), "INTERNAL");
+        assert!(error.to_string().contains("render broke"), "{error}");
     }
 
     #[test]
@@ -1517,11 +1557,15 @@ mod tests {
     }
 
     fn gray_engine() -> Arc<Alpha2> {
+        engine_with(Arc::new(flat_gray::Media))
+    }
+
+    fn engine_with(video_decoders: Arc<dyn VideoBackends>) -> Arc<Alpha2> {
         let media = Arc::new(flat_gray::Media);
         let platform = crate::platform::MediaPlatform {
             name: "test",
             media: crate::export::MediaBackends {
-                video_decoders: media.clone(),
+                video_decoders,
                 audio_decoders: media.clone(),
                 video_encoders: media.clone(),
                 audio_encoders: media,
@@ -1605,6 +1649,66 @@ mod tests {
         }
     }
 
+    struct BreaksMidRun;
+
+    struct BreaksAfter {
+        packets_left: usize,
+        session: Box<dyn VideoDecodeBackend>,
+    }
+
+    impl VideoBackends for BreaksMidRun {
+        fn open(
+            &self,
+            track: &alpha2_container::TrackInfo,
+            kind: BackendKind,
+        ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+            Ok(Box::new(BreaksAfter {
+                packets_left: 4,
+                session: VideoBackends::open(&flat_gray::Media, track, kind)?,
+            }))
+        }
+    }
+
+    impl VideoDecodeBackend for BreaksAfter {
+        fn kind(&self) -> BackendKind {
+            self.session.kind()
+        }
+
+        fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+            self.packets_left = self
+                .packets_left
+                .checked_sub(1)
+                .ok_or_else(|| BackendError::Corrupt("a damaged picture".into()))?;
+            self.session.submit(packet)
+        }
+
+        fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+            self.session.receive(wait)
+        }
+
+        fn presentation_order(&self) -> bool {
+            self.session.presentation_order()
+        }
+
+        fn finish_input(&mut self) -> Result<(), BackendError> {
+            self.session.finish_input()
+        }
+
+        fn flush(&mut self) -> Result<(), BackendError> {
+            self.session.flush()
+        }
+    }
+
+    #[test]
+    fn a_source_that_fails_mid_run_keeps_its_code() {
+        let extractor = Arc::new(FirstRed::default());
+        let engine = engine_with(Arc::new(BreaksMidRun));
+        let error =
+            outcome(extract_source(&engine, None, &extractor, None)).expect_err("a broken source");
+        assert!(!extractor.0.lock().expect("lock").is_empty(), "mid-run");
+        assert_eq!(error.code(), "MEDIA_DAMAGED", "{error}");
+    }
+
     struct Pictures(std::sync::atomic::AtomicUsize);
 
     impl crate::FramesListener for Pictures {
@@ -1626,24 +1730,7 @@ mod tests {
     #[test]
     fn a_source_only_the_hardware_reads_is_extracted_as_it_is_drawn() {
         let decoders = Arc::new(HardwareOnly::default());
-        let media = Arc::new(flat_gray::Media);
-        let engine = Alpha2::with_platform(
-            EngineConfig {
-                renderer: RendererMode::Cpu,
-                ..EngineConfig::default()
-            },
-            Arc::new(crate::platform::MediaPlatform {
-                name: "test",
-                media: crate::export::MediaBackends {
-                    video_decoders: decoders.clone(),
-                    audio_decoders: media.clone(),
-                    video_encoders: media.clone(),
-                    audio_encoders: media,
-                },
-                video_codecs: Vec::new,
-                audio_codecs: Vec::new,
-            }),
-        );
+        let engine = engine_with(decoders.clone());
         let project = serde_json::json!({
             "schema_version": 1, "id": "p", "name": "P",
             "settings": { "width": 320, "height": 180, "frame_rate": { "num": 30, "den": 1 },

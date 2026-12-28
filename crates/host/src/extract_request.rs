@@ -435,14 +435,16 @@ impl HostSupplier<'_> {
     }
 
     pub(crate) fn take_host_error(&mut self, fallback: String) -> HostError {
-        self.last_error
+        let error = self
+            .last_error
             .take()
             .or_else(|| {
                 self.reader
                     .take_failure()
                     .map(HostPipelineError::from_error)
             })
-            .map_or_else(|| HostError::new("ALPHA2_ERROR", fallback), HostError::from)
+            .unwrap_or_else(|| HostPipelineError::coded("ALPHA2_ERROR", fallback));
+        crate::termination::cancelled_by_request_or_termination(error).into()
     }
 
     pub(crate) fn finish(&mut self) -> Result<(), HostError> {

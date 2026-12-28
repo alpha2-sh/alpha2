@@ -404,6 +404,52 @@ fn a_backward_timeline_pass_decodes_from_windows() {
     });
 }
 
+fn cancelled_while_decoding(id: &'static str, input: Value) -> HostError {
+    let mut request: Value = serde_json::from_str(&extract(id, 0)).expect("request");
+    request["project"]["timeline"]["tracks"][0]["clips"][0] = json!({
+        "id": "c", "source_id": "v",
+        "timeline_range": { "start": 0, "end": 40_000 },
+        "source_range": { "start": 560_000, "end": 600_000 }
+    });
+    request["assets"]["v"] = json!(corpus("h264-4k-long-gop.mp4"));
+    request["request"]["input"] = input;
+    let mut host = Host::new_cpu(
+        alpha2_render::CpuRenderer::new(1),
+        std::collections::HashSet::new(),
+        "test".to_owned(),
+    );
+    extract_on(&mut host, &request, move |step, _| {
+        if step["step"] == "pass" {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                crate::termination::terminations().cancel_request(id);
+            });
+        }
+    })
+    .expect_err("a cancelled extraction")
+}
+
+#[test]
+#[ignore = "run alone: a cancel also stops what the other tests of this process run"]
+fn a_cancel_while_a_source_decodes_is_answered_as_a_cancel() {
+    let error = cancelled_while_decoding(
+        "cancelled-source",
+        json!({ "from": "source", "source_id": "v", "size": 64,
+                "range": { "start": 560_000, "end": 600_000 } }),
+    );
+    assert_eq!(error.code, "CANCELLED", "{}", error.message);
+}
+
+#[test]
+#[ignore = "run alone: a cancel also stops what the other tests of this process run"]
+fn a_cancel_while_a_timeline_decodes_is_answered_as_a_cancel() {
+    let error = cancelled_while_decoding(
+        "cancelled-timeline",
+        json!({ "from": "timeline", "size": 64, "range": { "start": 0, "end": 40_000 } }),
+    );
+    assert_eq!(error.code, "CANCELLED", "{}", error.message);
+}
+
 #[test]
 fn a_client_extractor_gives_the_data_the_rust_one_does() {
     let _gpu = gpu_test_lock();

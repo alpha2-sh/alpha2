@@ -14,7 +14,7 @@ use alpha2_container::{
 };
 use alpha2_engine::extract::{
     Delivery, Descriptor, ExtractorError, MaskFormat, Need, OutputSpec, PassInfo, RequestInput,
-    SessionError, Step, Supplier,
+    SessionError, Step,
 };
 use alpha2_engine::process::ProcessRequest as EngineProcessRequest;
 use alpha2_engine::process::{
@@ -39,7 +39,7 @@ use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
 use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
-use crate::extract::{MediaInputs, open_supplier};
+use crate::extract::{MediaInputs, RunSupplier, open_supplier};
 use crate::job::Job;
 use crate::run_progress::{ProgressReporter, RunProgress};
 use crate::session::{Alpha2, PauseGate};
@@ -1403,7 +1403,7 @@ fn processor_error(error: ExtractorError) -> Alpha2Error {
 
 fn run_processor(
     mut session: ProcessSession,
-    supplier: &mut dyn Supplier,
+    supplier: &mut dyn RunSupplier,
     processor: &mut dyn Processor,
     sinks: &mut MobileMediaSinks<'_>,
     progress: &ProgressReporter,
@@ -1436,11 +1436,9 @@ fn run_processor(
                                 return Alpha2Error::Aborted;
                             }
                             match error {
-                                ProcessDriveError::Supplier(message) => Alpha2Error::Failed {
-                                    details: None,
-                                    code: "ALPHA2_ERROR".into(),
-                                    reason: message,
-                                },
+                                ProcessDriveError::Supplier(message) => {
+                                    supplier.take_error(message)
+                                }
                                 ProcessDriveError::Session(error) => internal(error),
                                 other => Alpha2Error::Failed {
                                     details: None,
@@ -1455,11 +1453,7 @@ fn run_processor(
                         if cancel.is_cancelled() {
                             Alpha2Error::Aborted
                         } else {
-                            Alpha2Error::Failed {
-                                details: None,
-                                code: "ALPHA2_ERROR".into(),
-                                reason: message,
-                            }
+                            supplier.take_error(message)
                         }
                     })?;
                     session.supply_audio(block).map_err(internal)?;
@@ -1740,6 +1734,7 @@ pub(crate) mod tests {
     use std::sync::{Mutex, PoisonError};
 
     use alpha2_container::{ContainerReader, Mp4Reader};
+    use alpha2_engine::extract::Supplier;
     use alpha2_host_media::rate_control::AppliedRateControl;
     use bytes::Bytes;
 
@@ -2383,6 +2378,8 @@ pub(crate) mod tests {
     }
 
     struct SilentSupplier;
+
+    impl RunSupplier for SilentSupplier {}
 
     impl Supplier for SilentSupplier {
         fn audio(&mut self, need: &Need) -> Result<alpha2_engine::extract::SuppliedAudio, String> {

@@ -415,6 +415,102 @@ fn run_alone(test: &str) {
     );
 }
 
+fn tone_refused_once_told() -> (HttpsServer, Arc<std::sync::atomic::AtomicBool>) {
+    let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let answer = ranges(
+        Arc::new(wav(120)),
+        Arc::new(Mutex::new("\"v1\"".to_owned())),
+    );
+    let expired = Arc::clone(&refusing);
+    let server = HttpsServer::start(move |request: &TestRequest| {
+        if expired.load(std::sync::atomic::Ordering::Acquire) {
+            TestResponse::status(403)
+        } else {
+            answer(request)
+        }
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    (server, refusing)
+}
+
+fn tone_project(seconds: i64) -> Value {
+    let end = seconds * alpha2_time::TICKS_PER_SECOND;
+    json!({
+        "schema_version": 1, "id": "tone", "name": "Tone",
+        "settings": { "width": 64, "height": 48, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "tone", "locator": "fixture://tone", "kind": "audio" }],
+        "timeline": { "tracks": [{ "id": "a", "name": "A", "kind": "audio", "clips": [{
+            "id": "c", "source_id": "tone",
+            "timeline_range": { "start": 0, "end": end }, "source_range": { "start": 0, "end": end }
+        }] }] }
+    })
+}
+
+fn tone_extract(id: &str, url: &str) -> Value {
+    json!({
+        "protocolVersion": 2, "requestId": id, "operation": "extract",
+        "project": tone_project(120), "assets": { "tone": url },
+        "remoteContentHash": "skip",
+        "descriptor": alpha2_engine::extract::fixtures::digest_descriptor(
+            alpha2_engine::extract::fixtures::audio_input(48_000),
+        ),
+        "request": {
+            "extractor": "alpha2.test.digest", "version": 1,
+            "input": { "from": "source", "source_id": "tone",
+                       "range": { "start": 0, "end": 120 * alpha2_time::TICKS_PER_SECOND } },
+            "outputs": { "digest": "levels" }
+        }
+    })
+}
+
+#[test]
+fn an_export_names_the_status_of_a_source_refused_while_it_runs() {
+    let (server, refusing) = tone_refused_once_told();
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let directory = scratch_directory("remote-export-refused");
+    let line = json!({
+        "protocolVersion": 2, "operation": "export", "requestId": "refused-export",
+        "project": tone_project(120), "assets": { "tone": server.url("/tone.wav") },
+        "remoteContentHash": "skip",
+        "startTicks": 0, "endTicks": 120 * alpha2_time::TICKS_PER_SECOND,
+        "frameRate": { "num": 30, "den": 1 }, "includeVideo": false,
+        "output": directory.join("tone.wav"),
+    });
+    let Request::Export(request) = parse_request(&line.to_string()).expect("export") else {
+        unreachable!("an export line parses as an export");
+    };
+    let _request = crate::termination::terminations().begin_request("refused-export");
+    let answer = crate::audio_export::handle(&request, VideoDecodePolicy::Software, &mut |_| {
+        refusing.store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    });
+    let error = answer.expect_err("a refused source");
+    assert_eq!(error.code, "MEDIA_REJECTED", "{}", error.message);
+    assert_eq!(error.details.expect("details")["status"], 403);
+}
+
+#[test]
+fn an_extraction_names_the_status_of_a_source_refused_while_it_runs() {
+    let (server, refusing) = tone_refused_once_told();
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let request = tone_extract("refused-extract", &server.url("/tone.wav"));
+    let mut host = Host::new_cpu(
+        alpha2_render::CpuRenderer::new(1),
+        std::collections::HashSet::new(),
+        "test".to_owned(),
+    );
+    let answer = super::extract::extract_on(&mut host, &request, move |step, _| {
+        if step["step"] == "audio" {
+            refusing.store(true, std::sync::atomic::Ordering::Release);
+        }
+    });
+    let error = answer.expect_err("a refused source");
+    assert_eq!(error.code, "MEDIA_REJECTED", "{}", error.message);
+    let details = error.details.expect("details");
+    assert_eq!(details["status"], 403);
+    assert_eq!(details["source"], "tone");
+}
+
 /// A cancel also stops every export of no known request, as the other tests in this process run
 /// theirs, so this one runs in a child process.
 #[test]
