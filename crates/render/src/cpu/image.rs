@@ -202,7 +202,6 @@ impl CpuImage {
     }
 
     pub(crate) fn opaque_row(&self, y: u32, columns: Range<u32>) -> Option<OpaqueRow<'_>> {
-        const ONE: u16 = 0x3c00;
         let bounds = self.bounds;
         let held = y >= bounds.y
             && y < bounds.bottom()
@@ -217,11 +216,12 @@ impl CpuImage {
         match &self.pixels {
             Pixels::Half(pixels) => {
                 let row = &pixels[texels];
-                let (most, least_alpha) = row.iter().fold((0, ONE), |(most, least), pixel| {
-                    let largest = pixel.iter().fold(most, |most, bits| most.max(*bits));
-                    (largest, pixel[3].min(least))
-                });
-                (most <= ONE && least_alpha == ONE).then_some(OpaqueRow::Half(row))
+                let (most, least_alpha) =
+                    row.iter().fold((0, half::ONE), |(most, least), pixel| {
+                        let largest = pixel.iter().fold(most, |most, bits| most.max(*bits));
+                        (largest, pixel[3].min(least))
+                    });
+                (most <= half::ONE && least_alpha == half::ONE).then_some(OpaqueRow::Half(row))
             }
             Pixels::Unorm8(pixels) => {
                 let row = &pixels[texels];

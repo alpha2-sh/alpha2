@@ -60,6 +60,8 @@ fn store_slow(bits: u32) -> u16 {
     sign
 }
 
+pub(crate) const ONE: u16 = 0x3c00;
+
 const SMALLEST_NORMAL: f32 = 1.0 / 16_384.0;
 
 const SUBNORMAL_STEPS: f32 = 16_777_216.0;

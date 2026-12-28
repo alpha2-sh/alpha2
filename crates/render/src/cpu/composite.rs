@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::blend::composite as blend;
+use super::curves::{linear_to_srgb, srgb_to_linear};
 use super::frames::FramePool;
 use super::half;
 use super::image::{CpuImage, OpaqueRow, PixelBox, Texels};
@@ -707,6 +708,11 @@ impl<'a> PreparedLayer<'a> {
                 half::store_nearest((source[3] + below[3] * rest).min(1.0)),
             ];
         }
+        let opaque_backdrop = backdrop[3] == half::ONE;
+        if self.blend_mode == BlendMode::Normal && (opaque_backdrop || !linear_light) {
+            let below = backdrop.map(|bits| self.halves[usize::from(bits)].max(0.0));
+            return half::store4_nearest(over(below, source, linear_light));
+        }
         self.blend_pixel(backdrop, source, linear_light)
     }
 
@@ -720,6 +726,34 @@ impl<'a> PreparedLayer<'a> {
             linear_light,
         ))
     }
+}
+
+/// composite.wesl's `composite` for a normal blend whose backdrop needs no straight color: in
+/// encoded space, or in linear light over an opaque backdrop.
+#[inline]
+fn over(below: [f32; 4], source: [f32; 4], linear_light: bool) -> [f32; 4] {
+    let alpha = source[3].min(1.0);
+    let rest = 1.0 - alpha;
+    let unmixed = if linear_light {
+        1.0 / alpha.max(0.000_001)
+    } else {
+        1.0
+    };
+    let mut out = [0.0, 0.0, 0.0, (alpha + below[3] * rest).min(1.0)];
+    if out[3] <= 0.000_001 {
+        return [0.0; 4];
+    }
+    for channel in 0..3 {
+        let color = source[channel].max(0.0);
+        let mixed = if linear_light {
+            let above = srgb_to_linear((color * unmixed).min(1.0));
+            linear_to_srgb(above * alpha + srgb_to_linear(below[channel]) * rest)
+        } else {
+            color.min(alpha) + below[channel].min(below[3]) * rest
+        };
+        out[channel] = mixed.min(1.0);
+    }
+    out
 }
 
 #[expect(clippy::float_cmp, reason = "only an exact half turn is two flips")]
@@ -1346,6 +1380,51 @@ mod tests {
             .iter()
             .map(|&bits| super::half::load4(bits))
             .collect()
+    }
+
+    #[test]
+    fn the_short_blend_agrees_with_the_full_one() {
+        let size = RenderSize::new(1, 1).expect("size");
+        let image = CpuImage::from_premultiplied_rgba8(size, &[255; 4]).expect("picture");
+        let layer = LayerInput {
+            image: &image,
+            visual: placed(size, size, [0.0, 0.0]),
+            blend_mode: BlendMode::Normal,
+        };
+        let settings = CompositeSettings {
+            size,
+            background: None,
+            blend_space: BlendSpace::LinearLight,
+            max_filter_samples: 1,
+        };
+        let prepared = PreparedLayer::new(&layer, PixelBox::whole(size), settings);
+        let mut state = 7_u32;
+        let mut unit = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f32::from(u16::try_from(state >> 16).expect("16 bits")) / 65_535.0
+        };
+        let ends = [0.0, 1.0e-7, 1.0e-4, 0.5, 1.0];
+        let edges = ends.iter().flat_map(|a| ends.map(|b| [*a, b]));
+        let cases = edges.collect::<Vec<_>>();
+        for index in 0..200_000 {
+            let [source_alpha, backdrop_alpha] = match cases.get(index) {
+                Some(case) => *case,
+                None => [unit(), unit()],
+            };
+            for linear_light in [false, true] {
+                let alpha = if linear_light { 1.0 } else { backdrop_alpha };
+                let backdrop = [unit() * alpha, unit() * alpha, unit() * alpha, alpha];
+                let backdrop = half::store4_nearest(backdrop);
+                let source = [unit(), unit(), unit(), 1.0].map(|value| value * source_alpha);
+                let short = prepared.composite_source(backdrop, source, linear_light);
+                let full = prepared.blend_pixel(backdrop, source, linear_light);
+                if source_alpha > 0.0 && source_alpha < super::NEARLY_OPAQUE_ENCODED {
+                    for (short, full) in short.iter().zip(full) {
+                        assert!(short.abs_diff(full) <= 1, "{source:?} over {backdrop:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
