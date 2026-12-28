@@ -172,6 +172,7 @@ pub struct Host {
     /// As the current export's conform probed them; `None` when not conformed here, so the decode
     /// plan probes the files itself.
     pub conformed_video_frames: Option<HashMap<String, crate::assets::VideoFrameSize>>,
+    pub opaque_sources: HashMap<alpha2_media::SourceId, alpha2_eval::OpaqueSource>,
     /// Set by [`Self::admit_render`].
     pub largest_video_frames: std::sync::Mutex<Option<crate::assets::VideoFrameSize>>,
     pub render_cache: Option<(crate::render_cache::RenderCacheRequest, [u8; 32])>,
@@ -244,6 +245,7 @@ impl Host {
             provider_files: alpha2_host_pipeline::providers::ProviderFiles::default(),
             remote: None,
             conformed_video_frames: None,
+            opaque_sources: HashMap::new(),
             largest_video_frames: std::sync::Mutex::new(None),
             render_cache: None,
             input_policy: crate::config::VideoInputPolicy::Auto,

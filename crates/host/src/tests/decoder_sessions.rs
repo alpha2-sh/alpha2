@@ -170,3 +170,57 @@ fn an_export_larger_than_available_memory_is_refused_before_output() {
     })
     .expect("an export with room");
 }
+
+#[test]
+fn an_export_does_not_read_what_a_cover_hides() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("covered-tracks");
+    let mut export = |name: &str, clips: &[&str], (width, height): (u32, u32)| {
+        let end = alpha2_time::TICKS_PER_SECOND;
+        let track = |id: &&str| {
+            json!({ "id": id, "name": id, "kind": "video", "clips": [{
+                "id": id, "source_id": id,
+                "timeline_range": { "start": 0, "end": end },
+                "source_range": { "start": 0, "end": end } }] })
+        };
+        let source = |id: &&str| json!({ "id": id, "kind": "video", "locator": id });
+        let output = directory.join(name);
+        let request = json!({
+            "protocolVersion": 2, "operation": "export", "requestId": name,
+            "project": {
+                "schema_version": 1, "id": "p", "name": "P",
+                "settings": { "width": width, "height": height, "frame_rate": { "num": 30, "den": 1 },
+                              "sample_rate": 48_000 },
+                "sources": clips.iter().map(source).collect::<Vec<_>>(),
+                "timeline": { "tracks": clips.iter().map(track).collect::<Vec<_>>() }
+            },
+            "assets": clips.iter()
+                .map(|id| ((*id).to_owned(), corpus("h264-bt709-copy.mp4")))
+                .collect::<HashMap<_, _>>(),
+            "startTicks": 0, "endTicks": end,
+            "frameRate": { "num": 30, "den": 1 },
+            "includeAudio": false,
+            "videoCodec": "mpeg4-part2",
+            "output": output
+        });
+        let request = parse_request(&request.to_string()).expect("request");
+        let result = host.handle(request, &mut |_| Ok(())).expect("export");
+        (
+            std::fs::read(&output).expect("the file"),
+            result["performance"]["sourceConversions"]
+                .as_u64()
+                .expect("a count"),
+        )
+    };
+    let (alone, once) = export("alone.mp4", &["cover"], (128, 96));
+    let (stacked, conversions) = export("stacked.mp4", &["low", "middle", "cover"], (128, 96));
+    assert_eq!(conversions, once);
+    assert!(alone == stacked, "the covered tracks changed the file");
+    let (_, bordered) = export("bordered.mp4", &["low", "middle", "cover"], (128, 80));
+    assert_eq!(
+        bordered,
+        3 * once,
+        "control: the top picture leaves borders"
+    );
+}

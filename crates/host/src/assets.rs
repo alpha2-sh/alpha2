@@ -124,6 +124,7 @@ pub struct ResolvedMedia {
     pub paths: HashMap<String, SourceLocation>,
     /// As the probe read them, so the export sizes a decode session without opening the file.
     pub video_frames: HashMap<String, VideoFrameSize>,
+    pub opaque_sources: HashMap<SourceId, alpha2_eval::OpaqueSource>,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -144,6 +145,33 @@ impl VideoFrameSize {
                 .unwrap_or_else(|| pixels.saturating_mul(3).div_ceil(2)),
         })
     }
+}
+
+#[derive(Copy, Clone)]
+struct StoredVideo {
+    frame: VideoFrameSize,
+    opaque: Option<alpha2_eval::OpaqueSource>,
+}
+
+impl StoredVideo {
+    fn of(video: &alpha2_media::StreamInfo) -> Option<Self> {
+        Some(Self {
+            frame: VideoFrameSize::of(video)?,
+            opaque: opaque_source(video),
+        })
+    }
+}
+
+fn opaque_source(video: &alpha2_media::StreamInfo) -> Option<alpha2_eval::OpaqueSource> {
+    let format_is_known = video.frame_bytes.is_some();
+    let opaque = video.alpha.is_none() && format_is_known
+        || alpha2_native::alpha_dropped_reason(video).is_some();
+    let (width, height) = video.dimensions.filter(|_| opaque)?;
+    let aspect = video.sample_aspect_ratio;
+    Some(alpha2_eval::OpaqueSource {
+        size: video.orientation.displayed_size(width, height),
+        pixel_aspect: video.orientation.displayed_size(aspect.num, aspect.den),
+    })
 }
 
 /// An original is hashed only when the project recorded a hash to compare, since hashing is a full
@@ -183,7 +211,7 @@ pub fn resolve_sources(
     let mut assets = Vec::new();
     let mut proxy_paths = HashMap::new();
     let mut originals = HashMap::<SourceId, SourceLocation>::new();
-    let mut frames = HashMap::<SourceLocation, VideoFrameSize>::new();
+    let mut frames = HashMap::<SourceLocation, StoredVideo>::new();
     let wanted = sources
         .iter()
         .map(|source| source.id.clone())
@@ -267,23 +295,35 @@ pub fn resolve_sources(
             Some((source.source_id.as_str().to_owned(), path))
         })
         .collect::<HashMap<_, _>>();
-    let video_frames = paths
-        .iter()
-        .filter_map(|(id, path)| Some((id.clone(), *frames.get(path)?)))
-        .collect();
     Ok(ResolvedMedia {
         catalog,
         report,
+        video_frames: selected_videos(&paths, &frames, |id, video| {
+            Some((id.to_owned(), video.frame))
+        }),
+        opaque_sources: selected_videos(&paths, &frames, |id, video| {
+            Some((SourceId::new(id).ok()?, video.opaque?))
+        }),
         paths,
-        video_frames,
     })
+}
+
+fn selected_videos<K: Eq + std::hash::Hash, V>(
+    paths: &HashMap<String, SourceLocation>,
+    videos: &HashMap<SourceLocation, StoredVideo>,
+    read: impl Fn(&str, &StoredVideo) -> Option<(K, V)>,
+) -> HashMap<K, V> {
+    paths
+        .iter()
+        .filter_map(|(id, path)| read(id, videos.get(path)?))
+        .collect()
 }
 
 fn add_proxies(
     entry: &mut AssetEntry,
     proxies: &[ProxyRequest],
     hardware: &HardwareVideoDecode,
-    frames: &mut HashMap<SourceLocation, VideoFrameSize>,
+    frames: &mut HashMap<SourceLocation, StoredVideo>,
     proxy_paths: &mut HashMap<String, SourceLocation>,
 ) {
     for (index, proxy) in proxies.iter().enumerate() {
@@ -593,7 +633,7 @@ fn proxy_variant(
     id: &str,
     proxy: &ProxyRequest,
     hardware: &HardwareVideoDecode,
-) -> (ProxyVariant, Option<VideoFrameSize>) {
+) -> (ProxyVariant, Option<StoredVideo>) {
     let found = proxy
         .path
         .is_file()
@@ -658,7 +698,7 @@ pub fn fingerprint(
 
 struct ProbedMedia {
     fingerprint: MediaFingerprint,
-    frames: Option<VideoFrameSize>,
+    frames: Option<StoredVideo>,
     alpha_dropped: Option<&'static str>,
     audio_streams: Vec<AudioStreamFacts>,
 }
@@ -673,7 +713,7 @@ fn probe_media(
     let facts = alpha2_native::file_facts(location, still, &CancelToken::default())
         .map_err(ProbeFailure::of)?;
     let probe = &facts.probe;
-    let stored_frames = probe.selected_video_stream().and_then(VideoFrameSize::of);
+    let stored_frames = probe.selected_video_stream().and_then(StoredVideo::of);
     let video = probe
         .selected_video_stream()
         .filter(|video| video.kind == StreamKind::Video);
