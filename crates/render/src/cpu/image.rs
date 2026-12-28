@@ -1,5 +1,6 @@
 //! Pictures the CPU renderer keeps: node results and lent source pictures.
 
+use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use super::frames::{FramePool, HalfPixel};
@@ -195,8 +196,39 @@ impl CpuImage {
         self.bounds
     }
 
+    #[cfg(test)]
     pub(crate) const fn pixels(&self) -> &Pixels {
         &self.pixels
+    }
+
+    pub(crate) fn opaque_row(&self, y: u32, columns: Range<u32>) -> Option<OpaqueRow<'_>> {
+        const ONE: u16 = 0x3c00;
+        let bounds = self.bounds;
+        let held = y >= bounds.y
+            && y < bounds.bottom()
+            && columns.start >= bounds.x
+            && columns.end <= bounds.right();
+        if !held {
+            return None;
+        }
+        let row = (y - bounds.y) as usize * bounds.width as usize;
+        let texels =
+            row + (columns.start - bounds.x) as usize..row + (columns.end - bounds.x) as usize;
+        match &self.pixels {
+            Pixels::Half(pixels) => {
+                let row = &pixels[texels];
+                let (most, least_alpha) = row.iter().fold((0, ONE), |(most, least), pixel| {
+                    let largest = pixel.iter().fold(most, |most, bits| most.max(*bits));
+                    (largest, pixel[3].min(least))
+                });
+                (most <= ONE && least_alpha == ONE).then_some(OpaqueRow::Half(row))
+            }
+            Pixels::Unorm8(pixels) => {
+                let row = &pixels[texels];
+                let least_alpha = row.iter().fold(255, |least, pixel| pixel[3].min(least));
+                (least_alpha == 255).then_some(OpaqueRow::Unorm8(row))
+            }
+        }
     }
 
     /// Bytes the picture holds.
@@ -369,6 +401,24 @@ impl CpuImage {
     #[allow(clippy::inline_always)]
     pub(crate) fn sample(&self, u: f32, v: f32) -> [f32; 4] {
         self.texels().sample(u, v)
+    }
+}
+
+pub(crate) enum OpaqueRow<'a> {
+    Half(&'a [[u16; 4]]),
+    Unorm8(&'a [[u8; 4]]),
+}
+
+impl OpaqueRow<'_> {
+    pub(crate) fn copy_to(&self, out: &mut [[u16; 4]]) {
+        match self {
+            Self::Half(row) => out.copy_from_slice(row),
+            Self::Unorm8(row) => {
+                for (out, pixel) in out.iter_mut().zip(*row) {
+                    *out = half::store4_nearest(pixel.map(half::unorm8_value));
+                }
+            }
+        }
     }
 }
 
