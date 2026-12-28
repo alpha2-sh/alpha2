@@ -2273,7 +2273,9 @@ export function createBrowserBridge(
   }
   function showBitmap(bitmap: ImageBitmap | undefined): void {
     if (!bitmap || !boundCanvas) return;
-    boundCanvas.getContext("bitmaprenderer")?.transferFromImageBitmap(bitmap);
+    (boundCanvas as HTMLCanvasElement)
+      .getContext("bitmaprenderer")
+      ?.transferFromImageBitmap(bitmap);
     bitmapTransfers += 1;
   }
   async function renderSought<T>(
