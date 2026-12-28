@@ -812,10 +812,10 @@ impl HardwareEncodeSession {
     ///
     /// # Errors
     /// Returns an adapter failure from the flush or trailer; [`EncodeError::Publish`] when the
-    /// finished file was kept beside its target; [`EncodeError::Cancelled`] when `cancel`
-    /// stopped the publish retries.
+    /// finished file was kept beside its target; [`EncodeError::Cancelled`] when `cancel` was set
+    /// before the file was moved into place, which removes the partial file.
     pub fn finish(&mut self, cancel: &alpha2_media::CancelToken) -> Result<(), EncodeError> {
-        match &mut self.0 {
+        let finished = match &mut self.0 {
             #[cfg(target_os = "linux")]
             SessionBackend::Vulkan(session) => session.finish(cancel),
             #[cfg(target_os = "macos")]
@@ -824,7 +824,11 @@ impl HardwareEncodeSession {
             SessionBackend::D3D12(session) => session.finish(cancel),
             #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             SessionBackend::Unsupported(never) => match *never {},
+        };
+        if matches!(finished, Err(EncodeError::Cancelled)) {
+            self.abort();
         }
+        finished
     }
 
     /// How the finished file was published; `None` until [`Self::finish`] has published it.
@@ -875,4 +879,74 @@ impl Nv12Planes {
     const fn views(&self) -> (&wgpu::TextureView, &wgpu::TextureView) {
         (&self.luma, &self.chroma)
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+struct RefusedCall<'a> {
+    encoder: &'a str,
+    call: &'static str,
+    last_sent: u64,
+    size: (u32, u32),
+    adapter: &'a str,
+    error: &'a rsmpeg::error::RsmpegError,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+impl RefusedCall<'_> {
+    fn into_error(self, lost: Option<&str>, detail: &str) -> EncodeError {
+        let Self {
+            encoder,
+            call,
+            last_sent: frame,
+            size: (width, height),
+            adapter,
+            error,
+        } = self;
+        match lost {
+            Some(lost) => EncodeError::Gpu {
+                fault: alpha2_media::GpuFault::DeviceLost,
+                message: format!("{encoder} {call} on {adapter} failed ({error}): {lost}"),
+            },
+            None => EncodeError::EncoderRejected {
+                encoder: encoder.to_owned(),
+                frame,
+                message: format!(
+                    "{encoder} rejected frame {frame} ({width}x{height}) on {adapter} at {call}: \
+                     {error}{detail}"
+                ),
+            },
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FailingSend {
+    Frame(u64),
+    Flush,
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+thread_local! {
+    static FAILING_SEND: std::cell::Cell<Option<FailingSend>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn send_frame(
+    context: &mut rsmpeg::avcodec::AVCodecContext,
+    frame: Option<(u64, &rsmpeg::avutil::AVFrame)>,
+) -> Result<(), rsmpeg::error::RsmpegError> {
+    #[cfg(test)]
+    if FAILING_SEND.get()
+        == Some(frame.map_or(FailingSend::Flush, |(index, _)| FailingSend::Frame(index)))
+    {
+        return Err(rsmpeg::error::RsmpegError::AVError(-22));
+    }
+    context.send_frame(frame.map(|(_, frame)| frame))
 }

@@ -2083,6 +2083,16 @@ impl SharedVulkanContext {
         self.validation_layer
     }
 
+    /// Whether the device is lost, asked of the driver: `FFmpeg` reports a call on a lost device like
+    /// any refused one.
+    #[must_use]
+    pub fn device_lost(&self) -> bool {
+        matches!(
+            self.gpu.poll(wgpu::PollType::Poll),
+            Err(alpha2_gpu::GpuPollError::DeviceLost)
+        )
+    }
+
     /// Why `FFmpeg` must not open a video session on this device, or `None` when it may.
     ///
     /// Validation layers older than [`VulkanLayerVersion::VIDEO_SESSIONS`] crash or hang in

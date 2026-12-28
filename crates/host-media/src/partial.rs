@@ -593,7 +593,7 @@ impl PartialOutput {
     /// while beating the encode watch), and syncs the folder.
     ///
     /// # Errors
-    /// [`EncodeError::Cancelled`] when `cancel` stopped the staging copy or the retries (the
+    /// [`EncodeError::Cancelled`] when `cancel` was set before the file was moved into place (the
     /// partial and any staging file are removed). Any other failure keeps the finished file
     /// beside the target ([`EncodeError::Publish`]).
     pub fn finish(&mut self, cancel: &CancelToken) -> Result<PublishReport, EncodeError> {
@@ -622,7 +622,12 @@ impl PartialOutput {
             budget: PUBLISH_RETRY_BUDGET,
             on_wait: &beat_unless_cancelled,
         };
-        match self.sync_and_publish(&retry) {
+        let synced = self.sync();
+        if cancel.is_cancelled() {
+            self.state = PartialState::Writing;
+            return Err(cancelled_after_discard(self.discard()));
+        }
+        match synced.and_then(|()| self.publish(&retry)) {
             Ok(published) => {
                 self.state = PartialState::Published;
                 drop(self.lock.take());
@@ -686,9 +691,7 @@ impl PartialOutput {
         }
     }
 
-    /// Syncs the partial and moves it into place, or returns the failure message.
-    fn sync_and_publish(&self, retry: &RetryPolicy<'_>) -> Result<Published, String> {
-        let final_path = self.target.path.as_path();
+    fn sync(&self) -> Result<(), String> {
         let lock = self
             .lock
             .as_ref()
@@ -698,12 +701,17 @@ impl PartialOutput {
             let len = lock
                 .metadata()
                 .map_or(self.synced_len, |metadata| metadata.len());
-            hooks::sync_delay(final_path, len.saturating_sub(self.synced_len));
+            hooks::sync_delay(&self.target.path, len.saturating_sub(self.synced_len));
         }
         lock.sync_all()
             .map_err(|error| format!("syncing {}: {error}", self.path.display()))?;
         hooks::record("sync");
         crate::encode_watch::beat_encode_call();
+        Ok(())
+    }
+
+    fn publish(&self, retry: &RetryPolicy<'_>) -> Result<Published, String> {
+        let final_path = self.target.path.as_path();
         let published = match self.target.existing {
             ExistingOutput::Refuse => {
                 publish_no_replace(&self.path, final_path, retry).map_err(|error| {
@@ -1114,6 +1122,8 @@ pub mod hooks {
     /// What [`ON_LOCK_CLOSE`] calls.
     pub type LockCloseHook = Box<dyn Fn(&Path)>;
 
+    pub type EventHook = Box<dyn Fn(&'static str)>;
+
     thread_local! {
         /// A no-replace publish to this path fails with this OS error.
         pub static FAIL_PUBLISH_TO: RefCell<Option<(PathBuf, i32)>> =
@@ -1123,6 +1133,7 @@ pub mod hooks {
         /// The publish steps taken, in order, when `Some`.
         pub static EVENTS: RefCell<Option<Vec<&'static str>>> =
             const { RefCell::new(None) };
+        pub static ON_EVENT: RefCell<Option<EventHook>> = const { RefCell::new(None) };
         /// Called with a partial file's name when its lock handle closes.
         pub static ON_LOCK_CLOSE: RefCell<Option<LockCloseHook>> =
             const { RefCell::new(None) };
@@ -1144,6 +1155,11 @@ pub mod hooks {
         EVENTS.with_borrow_mut(|events| {
             if let Some(events) = events {
                 events.push(event);
+            }
+        });
+        ON_EVENT.with_borrow(|hook| {
+            if let Some(hook) = hook {
+                hook(event);
             }
         });
     }
@@ -1215,6 +1231,46 @@ mod tests {
         assert_eq!(events, expected);
         assert_eq!(fs::metadata(&path).expect("published").len(), 56 << 16);
         fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_cancel_after_the_sync_publishes_nothing() {
+        for (cancelled_at, published) in [("sync", false), ("rename", true)] {
+            let path = final_path(&format!("cancel-at-{cancelled_at}"));
+            fs::write(&path, b"earlier").expect("the earlier file");
+            let target = OutputTarget {
+                path: path.clone(),
+                existing: ExistingOutput::Replace,
+            };
+            let mut partial = PartialOutput::claim(&target, SeekNeed::Required).expect("claim");
+            partial
+                .open_file()
+                .expect("open")
+                .write_all(b"new")
+                .expect("write");
+            let cancel = CancelToken::default();
+            let token = cancel.clone();
+            hooks::ON_EVENT.set(Some(Box::new(move |event| {
+                if event == cancelled_at {
+                    token.cancel();
+                }
+            })));
+            let finished = partial.finish(&cancel);
+            hooks::ON_EVENT.set(None);
+            assert!(cancel.is_cancelled(), "{cancelled_at} was not reached");
+            if published {
+                finished.expect("a cancel after the rename is too late");
+                assert_eq!(fs::read(&path).expect("read"), b"new");
+            } else {
+                assert!(
+                    matches!(finished, Err(EncodeError::Cancelled)),
+                    "{finished:?}"
+                );
+                assert_eq!(fs::read(&path).expect("read"), b"earlier");
+            }
+            assert!(!partial.path.exists(), "{cancelled_at}");
+            fs::remove_file(&path).ok();
+        }
     }
 
     #[test]
