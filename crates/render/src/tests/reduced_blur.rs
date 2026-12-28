@@ -33,7 +33,8 @@ fn lines_noise_and_shapes(size: RenderSize) -> Vec<u8> {
         .flat_map(|(x, y)| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let noise = state >> 24;
-            let line = (x / 97 + y / 61) % 2 == 0 && x % 97 > 30 || x % 53 == 0 || y % 71 < 2;
+            let line =
+                (x / 97 + y / 61) % 2 == 0 && x % 97 > 30 || x.is_multiple_of(53) || y % 71 < 2;
             let shape = (x as f32 * 0.021).sin() * (y as f32 * 0.017).cos() * 90.0 + 128.0;
             [
                 if line { 255 } else { 0 },
@@ -45,7 +46,28 @@ fn lines_noise_and_shapes(size: RenderSize) -> Vec<u8> {
         .collect()
 }
 
+fn channels(pixels: &[u8]) -> Vec<Rgb> {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|texel| [0, 1, 2].map(|at| f32::from(texel[at]) / 255.0))
+        .collect()
+}
+
+fn cpu_picture(size: RenderSize, pixels: &[u8]) -> CpuSource {
+    CpuSource::image(Arc::new(
+        CpuImage::from_premultiplied_rgba8(size, pixels).expect("picture"),
+    ))
+}
+
 impl Scene {
+    fn show(&mut self, pixels: &[u8]) {
+        self.texels = channels(pixels);
+        self.texture = rgba_image_texture(&self.gpu, self.size, pixels);
+        self.picture = cpu_picture(self.size, pixels);
+    }
+
     fn new(width: u32, height: u32) -> Self {
         let size = RenderSize::new(width, height).expect("size");
         let pixels = lines_noise_and_shapes(size);
@@ -54,18 +76,11 @@ impl Scene {
         gpu.register_builtins().expect("built-ins");
         Self {
             size,
-            texels: pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|texel| [0, 1, 2].map(|at| f32::from(texel[at]) / 255.0))
-                .collect(),
+            texels: channels(&pixels),
             texture: rgba_image_texture(&gpu, size, &pixels),
             gpu,
             cpu: CpuRenderer::new(4),
-            picture: CpuSource::image(Arc::new(
-                CpuImage::from_premultiplied_rgba8(size, &pixels).expect("picture"),
-            )),
+            picture: cpu_picture(size, &pixels),
         }
     }
 
@@ -253,6 +268,34 @@ fn a_reduced_blur_stays_near_the_full_size_one() {
                 sigma,
                 |graph, source| blur(graph, source, sigma),
                 |points| scene.exact(&scene.texels, sigma, points),
+            );
+        }
+    }
+}
+
+#[test]
+fn every_blur_is_near_the_exact_gaussian() {
+    let _lock = gpu_test_lock();
+    let mut scene = Scene::new(960, 8);
+    let bars = |x: u32| x % 53 < 4;
+    let pixels = (0..8)
+        .flat_map(|_| 0..960)
+        .flat_map(|x| if bars(x) { [255; 4] } else { [0, 0, 0, 255] })
+        .collect::<Vec<_>>();
+    scene.show(&pixels);
+    for half_steps in 7_u8..=180 {
+        let sigma = f32::from(half_steps) / 2.0;
+        let border = (sigma * 3.0).ceil() as u32 + 1;
+        let points = (border..960 - border)
+            .step_by(3)
+            .map(|x| (x, 4))
+            .collect::<Vec<_>>();
+        let exact = scene.exact(&scene.texels, sigma, &points);
+        for (renderer, drawn) in scene.drawn(|graph, source| blur(graph, source, sigma)) {
+            let error = scene.farthest(&drawn, &points, &exact);
+            assert!(
+                error <= NEAR,
+                "sigma {sigma} on the {renderer}: {error:.2} steps"
             );
         }
     }

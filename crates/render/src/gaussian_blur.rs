@@ -5,6 +5,7 @@
 //! every texel; later passes space taps by the blur accumulated so far, over a picture already
 //! smooth at that scale, so no gaps appear. Each pass widens the blur about four times.
 
+use std::f32::consts::SQRT_2;
 use std::sync::LazyLock;
 
 use crate::{
@@ -82,6 +83,10 @@ fn cascade(sigma_pixels: f32) -> Vec<(f32, f32)> {
             .sqrt();
         if remaining <= widest {
             passes.push((remaining, spacing));
+            break;
+        }
+        if remaining <= widest * SQRT_2 {
+            passes.extend([(remaining / SQRT_2, spacing); 2]);
             break;
         }
         passes.push((widest, spacing));
