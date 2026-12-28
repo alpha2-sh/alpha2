@@ -23,7 +23,7 @@ fn progress_never_goes_back_when_the_export_finishes() {
     });
     let mut events = Vec::new();
     host.export(
-        &project.to_string(),
+        crate::tests::request_project(&project),
         &crate::tests::sources([("video".to_owned(), corpus("h264-long-gop.mp4"))]),
         &HashMap::new(),
         Vec::new(),
@@ -200,7 +200,7 @@ fn a_copy_is_taken_only_where_the_packets_are_the_rendered_frames() {
                       strategy: ExportStrategy| {
         host.strategy = strategy;
         let result = host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::sources([("video".to_owned(), corpus(source))]),
             &HashMap::new(),
             Vec::new(),
@@ -386,7 +386,7 @@ fn a_copy_shows_and_sounds_as_the_render_of_its_range() {
     let mut export = |name: &str, source: &str, project: Value, end: i64| {
         host.strategy = ExportStrategy::RequireCopy;
         let result = host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::sources([("video".to_owned(), corpus(source))]),
             &HashMap::new(),
             Vec::new(),
@@ -545,7 +545,7 @@ fn clips_cut_at_idr_pictures_are_copied_back_to_back() {
     let mut export = |name: &str, project: Value, strategy: ExportStrategy| {
         host.strategy = strategy;
         let result = host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),

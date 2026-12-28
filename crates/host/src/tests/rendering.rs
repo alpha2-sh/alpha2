@@ -20,7 +20,7 @@ fn a_reversed_clip_exports_its_frames_in_reverse_order() {
         let output = directory.join(format!("{time_map}.mp4"));
         let mut host = create_host(VideoDecodePolicy::Software).expect("host");
         host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),
@@ -110,7 +110,7 @@ fn a_clip_on_a_time_curve_exports_the_frames_its_curve_names() {
         }
         .expect("host");
         host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),
@@ -231,7 +231,7 @@ fn reversed_and_looped_sound_exports_as_mapped() {
         ));
         let mut host = create_host(VideoDecodePolicy::Software).expect("host");
         host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::sources([("swell".to_owned(), tone_path.clone())]),
             &HashMap::new(),
             Vec::new(),
@@ -297,7 +297,7 @@ fn a_fast_reversed_clip_exports_from_the_media_its_needs_name() {
     let output = directory.join("reverse-4x.mp4");
     let mut host = create_host(VideoDecodePolicy::Software).expect("host");
     host.export(
-        &project.to_string(),
+        crate::tests::request_project(&project),
         &crate::tests::sources([("swell".to_owned(), tone_path)]),
         &HashMap::new(),
         Vec::new(),
@@ -364,7 +364,7 @@ fn text_exports_with_the_requested_fonts() {
     );
     let export = |host: &mut crate::host::Host, project: &Value, name: &str| {
         host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &HashMap::new(),
             &HashMap::new(),
             Vec::new(),

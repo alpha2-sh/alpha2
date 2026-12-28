@@ -109,7 +109,7 @@ function pngDeclaresAnimation(head) {
 }
 
 /** The duration of a provider's timing in seconds, or 0 for a still. */
-export function timingSeconds(timing) {
+function timingSeconds(timing) {
   if (timing.kind === "frames")
     return (
       timing.durations.reduce((sum, ticks) => sum + ticks, 0) / TICKS_PER_SECOND

@@ -37,7 +37,7 @@ export class Engine {
   #pending = null;
   #loop = null;
   #lastFrameAt = 0;
-  #lastDiagnosticsAt = 0;
+  #lastDiagnosticsAt = -Infinity;
   #fps = [];
   #effectResources = new Map();
   #effects = new Set();
@@ -287,25 +287,25 @@ export class Engine {
   }
 
   /**
-   * Loads `project` and syncs its LUT resources with the library, registering only those the
-   * project draws (`drawnEffectResources`). Bumps the revision so in-flight renders for the old
-   * project are dropped.
+   * Loads `project`, whose JSON is `text`, and syncs its LUT resources with the library,
+   * registering only those the project draws (`drawnEffectResources`). Bumps the revision so
+   * in-flight renders for the old project are dropped.
    *
    * Throws `missing_asset` for a drawn resource the library lacks and `invalid_effect_resource` for
    * one the engine cannot parse. Resources registered before the failure stay known, so the next
    * load neither leaks nor repeats them.
    */
-  loadProject(project, operation = "preview") {
+  loadProject(project, operation = "preview", text = JSON.stringify(project)) {
     if (!this.#registry) throw new Error("the renderer is not initialized");
     try {
-      this.#load(project, operation);
+      this.#load(project, operation, text);
     } catch (error) {
       this.#noteCrash(error);
       throw error;
     }
   }
 
-  #load(project, operation) {
+  #load(project, operation, text) {
     const drawn = project.effect_resources?.length
       ? drawnEffectResources(project)
       : new Set();
@@ -340,7 +340,7 @@ export class Engine {
       this.#registry.unregisterEffectResource(id);
       this.#effectResources.delete(id);
     }
-    this.#registry.loadProject(JSON.stringify(project));
+    this.#registry.loadProject(text);
     this.#project = project;
     this.#revision += 1;
     this.#registry.resetPlayer();

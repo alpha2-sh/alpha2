@@ -11,7 +11,7 @@ use alpha2_gpu::GpuContext;
 use alpha2_media::{
     ChromaLocation, ColorMetadata, Orientation, Rect, Rotation, SourceId, VideoCodec, YuvEncoding,
 };
-use alpha2_model::Project;
+use alpha2_model::ValidProject;
 use alpha2_render::{
     EffectId, Lut3dData, RenderSize, Renderer, SourceFit, SourcePresentation, builtin_catalog_json,
 };
@@ -2188,8 +2188,8 @@ impl WebEffectRegistry {
     /// Loading ends a running export (`endExport`), so its next step is refused.
     #[wasm_bindgen(js_name = loadProject)]
     pub fn load_project(&mut self, json: &str) -> Result<(), JsValue> {
-        let project = Project::from_json(json).map_err(|error| typed_error(&error))?;
-        let mut snapshot = EngineProject::new(project).map_err(|error| typed_error(&error))?;
+        let project = ValidProject::from_json(json).map_err(|error| typed_error(&error))?;
+        let mut snapshot = EngineProject::of_valid(project).map_err(|error| typed_error(&error))?;
         if let Some(previous) = &self.project {
             snapshot.set_opaque_sources(kept_opaque_sources(previous, &snapshot));
         }

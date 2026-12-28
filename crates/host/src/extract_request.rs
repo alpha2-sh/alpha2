@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use alpha2_engine::extract::{
@@ -22,6 +22,7 @@ use crate::HostError;
 use crate::PROTOCOL_VERSION;
 use crate::error::HostPipelineError;
 use crate::host::Host;
+use crate::request_project::RequestProject;
 use crate::serve_io::Responder;
 use crate::still_session::{StillInputs, StillSession, StillTimes};
 pub use alpha2_host_protocol::requests::{ExtractHostRequest, PluginRequest};
@@ -72,21 +73,33 @@ pub enum AckRouteOutcome {
 }
 
 #[derive(Default)]
-struct AckRoutes {
+struct RouteTable {
     routes: HashMap<String, SyncSender<AckMessage>>,
     closed: bool,
 }
 
+#[derive(Default)]
+pub struct AckRoutes(Mutex<RouteTable>);
+
 impl AckRoutes {
-    fn register(&mut self, request_id: &str) -> Receiver<AckMessage> {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(EXTRACT_ACK_CHANNEL_CAPACITY);
-        if !self.closed {
-            self.routes.insert(request_id.to_owned(), sender);
-        }
-        receiver
+    fn table(&self) -> MutexGuard<'_, RouteTable> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn route_ack(&self, request_id: &str, header: String) -> AckRouteOutcome {
+    fn register(&self, request_id: &str) -> (AckRoute<'_>, Receiver<AckMessage>) {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(EXTRACT_ACK_CHANNEL_CAPACITY);
+        let mut table = self.table();
+        if !table.closed {
+            table.routes.insert(request_id.to_owned(), sender);
+        }
+        let route = AckRoute {
+            routes: self,
+            request_id: request_id.to_owned(),
+        };
+        (route, receiver)
+    }
+
+    pub fn route(&self, request_id: &str, header: String) -> AckRouteOutcome {
         if header.len() > MAX_EXTRACT_ACK_BYTES {
             let bytes = header.len();
             drop(header);
@@ -101,7 +114,8 @@ impl AckRoutes {
             );
             return AckRouteOutcome::TooLarge;
         }
-        let Some(route) = self.routes.get(request_id) else {
+        let table = self.table();
+        let Some(route) = table.routes.get(request_id) else {
             return AckRouteOutcome::Unknown;
         };
         match route.try_send(Ok(header)) {
@@ -111,65 +125,28 @@ impl AckRoutes {
         }
     }
 
-    fn refuse(&self, request_id: &str, error: HostError) {
-        if let Some(route) = self.routes.get(request_id) {
+    pub fn refuse(&self, request_id: &str, error: HostError) {
+        if let Some(route) = self.table().routes.get(request_id) {
             let _ = route.try_send(Err(error));
         }
     }
 
-    fn remove(&mut self, request_id: &str) {
-        self.routes.remove(request_id);
-    }
-
-    fn close(&mut self) {
-        self.closed = true;
-        self.routes.clear();
+    pub fn close(&self) {
+        let mut table = self.table();
+        table.closed = true;
+        table.routes.clear();
     }
 }
 
-fn acks() -> &'static Mutex<AckRoutes> {
-    static ACKS: OnceLock<Mutex<AckRoutes>> = OnceLock::new();
-    ACKS.get_or_init(Mutex::default)
+struct AckRoute<'a> {
+    routes: &'a AckRoutes,
+    request_id: String,
 }
 
-pub fn route_ack(request_id: &str, header: String) -> AckRouteOutcome {
-    acks()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .route_ack(request_id, header)
-}
-
-pub fn refuse_ack(request_id: &str, error: HostError) {
-    acks()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .refuse(request_id, error);
-}
-
-struct AckRoute(String);
-
-impl Drop for AckRoute {
+impl Drop for AckRoute<'_> {
     fn drop(&mut self) {
-        acks()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+        self.routes.table().routes.remove(&self.request_id);
     }
-}
-
-pub fn close_ack_routes() {
-    acks()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .close();
-}
-
-fn register(request_id: &str) -> (AckRoute, Receiver<AckMessage>) {
-    let receiver = acks()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .register(request_id);
-    (AckRoute(request_id.to_owned()), receiver)
 }
 
 /// One client acknowledgement.
@@ -335,7 +312,7 @@ fn run_client(
     timeout: Option<Duration>,
     cancel: &CancelToken,
 ) -> Result<(Vec<alpha2_model::DataSet>, Duration), HostError> {
-    let (_route, acks) = register(request_id);
+    let (_route, acks) = out.acks().register(request_id);
     let mut client = Client {
         out,
         request_id,
@@ -461,7 +438,7 @@ pub(crate) type TimelineAudio =
 
 pub(crate) struct TimelineFrames<'a> {
     pub(crate) host: &'a mut Host,
-    pub(crate) project: Project,
+    pub(crate) project: RequestProject,
     pub(crate) assets: &'a HashMap<String, alpha2_host_media::remote::SourceLocation>,
     pub(crate) effect_assets: &'a HashMap<String, PathBuf>,
     pub(crate) effects: Vec<crate::protocol::EffectRequest>,
@@ -472,10 +449,11 @@ pub(crate) struct TimelineFrames<'a> {
 
 impl TimelineFrames<'_> {
     fn open(&mut self, size: u32) -> Result<StillSession, HostPipelineError> {
-        let mut project = self.project.clone();
-        let settings = &mut project.settings;
-        (settings.width, settings.height) =
-            alpha2_engine::extract::delivered_size((settings.width, settings.height), size);
+        let settings = &self.project.document().settings;
+        let project = self.project.at(alpha2_engine::extract::delivered_size(
+            (settings.width, settings.height),
+            size,
+        ))?;
         StillSession::open(
             self.host,
             StillInputs {
@@ -642,12 +620,12 @@ fn extract(
         }
         (None, None) => unreachable!("checked: one of descriptor and plugin"),
     };
-    let parsed = Project::from_json(project.text())
-        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
-    let session = ExtractSession::new(&parsed, &descriptor, request.clone())
+    let project = RequestProject::read(project.text())?;
+    let parsed = project.document();
+    let session = ExtractSession::new(parsed, &descriptor, request.clone())
         .map_err(|error| request_refused(&error, "extract"))?;
     let (paths, original) = host.extract_media(
-        project.text(),
+        &project,
         &assets,
         &proxies,
         &frames,
@@ -667,7 +645,7 @@ fn extract(
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
             Some(source_video_reader(
-                &parsed,
+                parsed,
                 id,
                 &path,
                 &request.input,
@@ -696,18 +674,16 @@ fn extract(
     let timeline_audio = match (&source, session.context().audio) {
         (None, Some((rate, _, _))) => {
             let sources = crate::audio::windowed_audio_sources(
-                &parsed,
+                parsed,
                 &paths,
                 parsed.settings.sample_rate,
                 host.memory.audio_window.byte_budget(),
                 host.failure.decoding(),
             )
             .map_err(HostError::from)?;
-            let snapshot = alpha2_engine::EngineProject::new(parsed.clone())
-                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
             Some(
                 TimelineAudio::new(
-                    snapshot,
+                    project.snapshot()?.clone(),
                     request.input.audio_tap().as_ref(),
                     rate,
                     sources,
@@ -718,13 +694,14 @@ fn extract(
         }
         _ => None,
     };
+    let rate = session
+        .context()
+        .frame_rate
+        .unwrap_or(parsed.settings.frame_rate);
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
-        rate: session
-            .context()
-            .frame_rate
-            .unwrap_or(parsed.settings.frame_rate),
-        project: parsed,
+        rate,
+        project,
         assets: &paths,
         effect_assets: &effect_assets,
         effects,
@@ -1045,11 +1022,11 @@ mod tests {
 
     #[test]
     fn ack_routes_bound_channel_depth_and_payload_size() {
-        let mut routes = AckRoutes::default();
-        let receiver = routes.register("active");
+        let routes = AckRoutes::default();
+        let (_route, receiver) = routes.register("active");
 
         for index in 0..100 {
-            let outcome = routes.route_ack("active", format!(r#"{{"seq":{index}}}"#));
+            let outcome = routes.route("active", format!(r#"{{"seq":{index}}}"#));
             if index < EXTRACT_ACK_CHANNEL_CAPACITY {
                 assert_eq!(outcome, AckRouteOutcome::Delivered, "index {index}");
             } else {
@@ -1064,10 +1041,7 @@ mod tests {
         assert_eq!(delivered.len(), EXTRACT_ACK_CHANNEL_CAPACITY);
 
         let oversized = "x".repeat(MAX_EXTRACT_ACK_BYTES + 1);
-        assert_eq!(
-            routes.route_ack("active", oversized),
-            AckRouteOutcome::TooLarge
-        );
+        assert_eq!(routes.route("active", oversized), AckRouteOutcome::TooLarge);
         let error = receiver
             .try_recv()
             .expect("oversized notification")
@@ -1075,8 +1049,32 @@ mod tests {
         assert_eq!(error.code, "RESOURCE_LIMIT");
 
         assert_eq!(
-            routes.route_ack("missing", r#"{"seq":1}"#.to_owned()),
+            routes.route("missing", r#"{"seq":1}"#.to_owned()),
             AckRouteOutcome::Unknown
         );
+    }
+
+    #[test]
+    fn the_end_of_an_input_closes_the_routes_of_its_own_responder() {
+        let [ended, running] = [(); 2].map(|()| Responder::new(Box::new(std::io::sink())));
+        let (_ended_route, ended_acks) = ended.acks().register("extract");
+        let (_running_route, running_acks) = running.acks().register("extract");
+        let lifecycle = crate::lifecycle::Lifecycle::new(crate::lifecycle::SoftLimits::OFF);
+        drop(crate::serve_io::requests_of(&[], &ended, &lifecycle));
+
+        assert!(matches!(
+            ended_acks.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+        let (_late_route, late_acks) = ended.acks().register("late");
+        assert!(matches!(
+            late_acks.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+        assert_eq!(
+            running.acks().route("extract", r#"{"seq":1}"#.to_owned()),
+            AckRouteOutcome::Delivered
+        );
+        assert!(running_acks.try_recv().is_ok());
     }
 }

@@ -1,5 +1,7 @@
 use super::requests::{SERVE_CHILD, ServeChild};
 use super::*;
+use std::sync::OnceLock;
+
 use alpha2_engine::extract::fixtures::{digest_values, fnv1a};
 use alpha2_test_support::in_own_process;
 
@@ -159,6 +161,7 @@ fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
 }
 
 struct Acknowledging<F> {
+    acks: Arc<OnceLock<Arc<crate::extract_request::AckRoutes>>>,
     seen: F,
     frame: Vec<u8>,
 }
@@ -177,7 +180,7 @@ impl<F: FnMut(&Value, &[u8])> std::io::Write for Acknowledging<F> {
                 (self.seen)(&message, delivered);
                 let id = message["requestId"].as_str().expect("id");
                 let ack = json!({ "seq": message["seq"], "emits": [] }).to_string();
-                crate::extract_request::route_ack(id, ack);
+                self.acks.get().expect("connected").route(id, ack);
             }
         }
         Ok(())
@@ -194,10 +197,13 @@ pub(super) fn extract_through_ack_routes(
     };
     let id = request["requestId"].as_str().expect("id");
     let _request = crate::termination::terminations().begin_request(id);
+    let acks = Arc::<OnceLock<_>>::default();
     let out = crate::serve_io::Responder::new(Box::new(Acknowledging {
+        acks: Arc::clone(&acks),
         seen,
         frame: Vec::new(),
     }));
+    acks.get_or_init(|| Arc::clone(out.acks()));
     crate::extract_request::handle(
         host,
         *parsed,
@@ -329,7 +335,7 @@ fn with_timeline_frames(
         crate::config::RendererPolicy::Cpu,
     )
     .expect("host");
-    let project = project.to_string();
+    let project = crate::tests::request_project(project);
     let (paths, _) = host
         .extract_media(
             &project,
@@ -344,15 +350,14 @@ fn with_timeline_frames(
             alpha2_host_protocol::requests::RemoteContentHash::default(),
         )
         .expect("media");
-    let project = Project::from_json(&project).expect("project");
-    let range = project.default_export_range().expect("range");
+    let range = project.document().default_export_range().expect("range");
     let mut frames = crate::extract_request::TimelineFrames {
         host: &mut host,
         assets: &paths,
         effect_assets: &HashMap::new(),
         effects: Vec::new(),
         range,
-        rate: project.settings.frame_rate,
+        rate: project.document().settings.frame_rate,
         project,
         session: None,
     };

@@ -50,6 +50,7 @@ mod time_map;
 mod time_offset;
 mod timeline;
 mod timeline_values;
+mod valid_project;
 
 pub use alpha2_media::MAX_ID_BYTES;
 pub use animation::{
@@ -192,3 +193,4 @@ pub use timeline::{
     CacheIntent, Clip, ClipTransition, FrameInterpolation, Timeline, Track, TrackKind,
 };
 pub use timeline_values::{BusVisit, ClipReference, TimelineOwner, TimelineValue, TimelineVisit};
+pub use valid_project::ValidProject;

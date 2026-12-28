@@ -1,7 +1,7 @@
 #[cfg(feature = "svg")]
 use super::hostile::{
-    SvgLink, svg_doubling_masks, svg_mask_chain, svg_nested_patterns, svg_reference_chain,
-    svg_self_referencing_pattern,
+    SvgLink, svg_doubling_masks, svg_filter_results, svg_links_back, svg_mask_chain,
+    svg_nested_patterns, svg_reference_chain, svg_self_referencing_pattern,
 };
 use super::*;
 
@@ -1392,17 +1392,7 @@ fn an_svg_is_charged_for_each_pair_of_a_gradient_and_its_use() {
 #[cfg(feature = "svg")]
 #[test]
 fn an_svg_is_charged_for_what_usvg_searches_for_references_back() {
-    let named = |links: usize, elements: usize| {
-        svg_opened(&svg_document(
-            10,
-            10,
-            &format!(
-                r#"<pattern id="p" width="1" height="1">{}</pattern><g id="x">{}</g>"#,
-                r#"<g fill="url(#x)"/>"#.repeat(links),
-                "<g/>".repeat(elements)
-            ),
-        ))
-    };
+    let named = |links, elements| svg_opened(&svg_links_back(links, elements));
     assert!(named(1_000, 1_000).is_ok());
     refused_as(named(10_000, 10_000), "reading the SVG takes more than");
 }
@@ -1410,18 +1400,7 @@ fn an_svg_is_charged_for_what_usvg_searches_for_references_back() {
 #[cfg(feature = "svg")]
 #[test]
 fn an_svg_filter_is_charged_for_each_pair_of_an_input_and_a_result() {
-    let filter = |primitives: usize| {
-        let results = (0..primitives).fold(String::new(), |body, at| {
-            body + &format!(r#"<feOffset in="r0" result="r{at}"/>"#)
-        });
-        svg_opened(&svg_document(
-            10,
-            10,
-            &format!(
-                r#"<filter id="f">{results}</filter><rect width="1" height="1" filter="url(#f)"/>"#
-            ),
-        ))
-    };
+    let filter = |primitives| svg_opened(&svg_filter_results(primitives));
     assert!(filter(100).is_ok());
     refused_as(filter(20_000), "reading the SVG takes more than");
 }

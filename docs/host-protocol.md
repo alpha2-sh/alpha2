@@ -393,7 +393,22 @@ Applies one structural edit to a project without a GPU or media reads (same as `
 | --- | --- |
 | `remove_ranges` | `ranges` (`{"data": id}` of an `intervals` data set, or `{"list": [{start, end}], "anchor": {...}}`), `target` (`{"track": id}` or `{"clips": [id]}`), `ripple` (`none`, `track`, `timeline`; default `timeline`), `invert` (`false`), `padding` (ticks, `0`), `min_duration` (ticks, `0`) |
 | `split_at` | `times` (`{"data": id}` using interval starts, or `{"list": [ticks], "anchor": {...}}`), `target` |
-| `bake` | `targets`: `{clip, property}`, `{composition, node, property}`, or `{track, property}` (`captions`, `audio.gain`, `audio.pan`) using lint property paths |
+| `bake` | `targets`, each an owner and a `property` in lint path syntax (see [Bake targets](#bake-targets)) |
+
+### Bake targets
+
+Every place that takes a data binding can be baked, except a picture `correction`, which has no keyframes.
+
+| Target | Properties |
+| --- | --- |
+| `{clip, property}` | `visual.position` (`visual.position.distance` on a path), `visual.scale`, `visual.rotation_degrees`, `visual.opacity`, `masks[i].feather`, `masks[i].shape.<field>`, `audio.gain`, `audio.pan`, `audio.effects[i].<param>` |
+| `{composition, node, property}` | `effect.params.<name>`, `progress`, `transform.<field>`, `layers[i].opacity`, `opacity`, `masks[i].<field>`, a group's `controls.<name>` |
+| `{track, property}` | `captions`, `audio.gain`, `audio.pan`, `audio.sends[i].gain`, `audio.effects[i].<param>` |
+| `{transition: {track, from, to}, property}` | `effect.params.<name>` |
+| `{master: true, property}` | `audio.gain`, `audio.effects[i].<param>` |
+| `{bus, property}` | `gain`, `pan`, `sends[i].gain`, `effects[i].<param>` |
+
+A property whose value is `split` also takes `<property>.channels[i]`; without it, every bound channel is baked.
 
 ### Edit semantics
 
@@ -405,7 +420,7 @@ Applies one structural edit to a project without a GPU or media reads (same as `
 
 ### Result and refusals
 
-Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`), when an operation removed caption cues, `cues` (`{track, removed}`, ascending indexes into the track's old cue list), and when it dropped transitions, `transitions` (`{track, from, to}`, the old clip ids). Validation failure on the output is `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
+Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`), when an operation removed caption cues, `cues` (`{track, removed}`, ascending indexes into the track's old cue list), and when it dropped transitions, `transitions` (`{track, from, to}`, the old clip ids). A result that breaks a rule of the document other than a limit is a defect and fails with `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
 
 | `details.refusal` | Meaning |
 | --- | --- |
@@ -419,9 +434,9 @@ Returns `{projectJson, report}` where `projectJson` is canonical project JSON an
 | `matte_source`, `read_through` | Cut that no single part of a matte source or `via` clip can follow |
 | `in_transition` | Loop part boundary the removal makes inside a clip transition (a removed range that crosses a transition drops it) |
 | `in_fade` | Removed range edge, or loop part boundary the removal makes, inside a clip fade |
-| `too_many_clips` | The result holds more clips on a track than a track holds (4,096) |
+| `too_many_clips` | The result holds more clips than a track (4,096) or a project (100,000) holds |
 | `too_many_cues` | Caption bake exceeds limits (> 4,096 cues on a track, or > 65,536 cues / 200,000 mapped words) |
-| `result_too_large` | Output exceeds 64 MiB project limit, or ripple automation or a baked property exceeds `MAX_KEYFRAMES` |
+| `result_too_large` | Output exceeds the 64 MiB project limit, ripple automation or a baked property exceeds `MAX_KEYFRAMES`, or the result passes another limit of the document, which the message names (values of a data set, audio effects or delay held at once) |
 
 ## `diagnose`
 

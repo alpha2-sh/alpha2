@@ -2,20 +2,42 @@
 //! building a document that fails validation.
 
 use super::{SkipReason, split};
-use alpha2_model::{Clip, ClipId, ClipReference, ClipTransition, Project, TimelineOwner, Track};
+use alpha2_model::{Clip, ClipId, ClipReference, ClipTransition, Project, TimelineOwner};
 use alpha2_time::TimeRange;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Bound;
 
-/// Whether `time` lies strictly inside a transition of `track` that names `clip` and is `kept`.
+pub(super) struct ClipTransitions<'a>(HashMap<&'a ClipId, Vec<&'a ClipTransition>>);
+
+impl<'a> ClipTransitions<'a> {
+    pub(super) fn new(project: &'a Project) -> Self {
+        let mut of: HashMap<_, Vec<_>> = HashMap::new();
+        for transition in project
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.transitions)
+        {
+            for clip in [&transition.from_clip, &transition.to_clip] {
+                of.entry(clip).or_default().push(transition);
+            }
+        }
+        Self(of)
+    }
+
+    pub(super) fn of(&self, clip: &ClipId) -> &[&'a ClipTransition] {
+        self.0.get(clip).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Whether `time` lies strictly inside one of `transitions` that is `kept`.
 fn inside_transition(
-    track: &Track,
-    clip: &ClipId,
+    transitions: &[&ClipTransition],
     time: i64,
     kept: impl Fn(&ClipTransition) -> bool,
 ) -> bool {
-    track.transitions.iter().any(|transition| {
-        (&transition.from_clip == clip || &transition.to_clip == clip)
-            && transition.timeline_range.start().ticks() < time
+    transitions.iter().any(|transition| {
+        transition.timeline_range.start().ticks() < time
             && time < transition.timeline_range.end().ticks()
             && kept(transition)
     })
@@ -39,10 +61,10 @@ pub(super) struct SplitBoundary {
 }
 
 /// The first boundary between the pieces `clip` cut to `windows` is made of that lies strictly
-/// inside one of its fades or one of its transitions on `track` that `kept` keeps.
+/// inside one of its fades or one of its `transitions` that `kept` keeps.
 pub(super) fn split_boundary_problem(
     clip: &Clip,
-    track: &Track,
+    transitions: &[&ClipTransition],
     windows: &[(i64, i64)],
     kept: impl Fn(&ClipTransition) -> bool,
 ) -> Option<SplitBoundary> {
@@ -54,7 +76,7 @@ pub(super) fn split_boundary_problem(
                 .iter()
                 .skip(1)
                 .find_map(|(time, _)| {
-                    let reason = if inside_transition(track, &clip.id, *time, &kept) {
+                    let reason = if inside_transition(transitions, *time, &kept) {
                         SkipReason::InTransition
                     } else if inside_fade(clip, *time) {
                         SkipReason::InFade
@@ -80,16 +102,15 @@ enum Span {
     Everything,
 }
 
-/// A matte or a `via` binding naming `target`, other than a binding through its own clip.
+/// A matte or a `via` binding naming a clip, other than a binding through its own clip.
 struct Reference {
-    target: ClipId,
     matte: bool,
     span: Span,
 }
 
-/// Every matte and `via` reference of `project`. Walks a copy the caller is about to edit.
-fn references(project: &mut Project) -> Vec<Reference> {
-    let mut found = Vec::new();
+/// Every matte and `via` reference of `project`, by the clip it names. Walks a copy the caller is about to edit.
+fn references(project: &mut Project) -> HashMap<ClipId, Vec<Reference>> {
+    let mut found: HashMap<_, Vec<_>> = HashMap::new();
     project.for_each_clip_reference_mut(&mut |owner, kind, clip| {
         let matte = match kind {
             ClipReference::Matte => true,
@@ -104,17 +125,16 @@ fn references(project: &mut Project) -> Vec<Reference> {
                 Span::Everything
             }
         };
-        found.push(Reference {
-            target: clip.clone(),
-            matte,
-            span,
-        });
+        found
+            .entry(clip.clone())
+            .or_default()
+            .push(Reference { matte, span });
     });
     found
 }
 
 /// The windows of `range` between `cuts`.
-fn windows(range: TimeRange, cuts: &BTreeSet<i64>) -> Vec<(i64, i64)> {
+pub(super) fn windows(range: TimeRange, cuts: &BTreeSet<i64>) -> Vec<(i64, i64)> {
     let mut windows = Vec::with_capacity(cuts.len() + 1);
     let mut cursor = range.start().ticks();
     for cut in cuts {
@@ -145,15 +165,11 @@ fn planned_parts(entry: &Planned<'_>, windows: &[(i64, i64)]) -> Vec<Part> {
         .collect()
 }
 
-const fn overlaps(a: (i64, i64), b: (i64, i64)) -> bool {
-    a.0 < b.1 && b.0 < a.1
-}
-
 /// Cuts of `planned` that leave a matte or a `via` binding with no single part to name, or that
 /// leave a matte source part unnamed, into `skip`.
 fn reference_skips(
     planned: &[Planned<'_>],
-    references: &[Reference],
+    references: &HashMap<ClipId, Vec<Reference>>,
     position: &HashMap<&ClipId, usize>,
     skip: &mut Vec<(usize, i64, SkipReason)>,
 ) {
@@ -165,10 +181,8 @@ fn reference_skips(
         let parts = planned_parts(entry, &shown);
         let mut named = HashSet::new();
         let mut matted = false;
-        for reference in references
-            .iter()
-            .filter(|reference| reference.target == entry.clip.id)
-        {
+        let mut unskipped = entry.cuts.clone();
+        for reference in references.get(&entry.clip.id).into_iter().flatten() {
             let reason = if reference.matte {
                 matted = true;
                 SkipReason::MatteSource
@@ -190,33 +204,29 @@ fn reference_skips(
                 Span::Everything => vec![(i64::MIN, i64::MAX)],
             };
             for span in spans {
-                let over = parts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, part)| overlaps(part.range, span))
-                    .map(|(part, _)| part)
-                    .collect::<Vec<_>>();
-                match over.as_slice() {
-                    [one] => {
-                        named.insert(*one);
+                let first = parts.partition_point(|part| part.range.1 <= span.0);
+                let over = parts[first..].partition_point(|part| part.range.0 < span.1);
+                let inside = (Bound::Excluded(span.0), Bound::Excluded(span.1));
+                match over {
+                    1 => {
+                        named.insert(first);
                     }
-                    [] if reference.matte => {
+                    0 if reference.matte => {
                         named.insert(0);
                     }
-                    [] => skip.extend(entry.cuts.iter().map(|cut| (index, *cut, reason))),
-                    [first, ..] => {
-                        let inside = entry
-                            .cuts
-                            .iter()
-                            .copied()
-                            .filter(|cut| span.0 < *cut && *cut < span.1)
-                            .collect::<Vec<_>>();
-                        let cuts = if inside.is_empty() {
-                            vec![shown[parts[*first].window_index].0]
-                        } else {
-                            inside
-                        };
-                        skip.extend(cuts.into_iter().map(|cut| (index, cut, reason)));
+                    0 => skip.extend(
+                        std::mem::take(&mut unskipped)
+                            .into_iter()
+                            .map(|cut| (index, cut, reason)),
+                    ),
+                    _ if entry.cuts.range(inside).next().is_none() => {
+                        skip.push((index, shown[parts[first].window_index].0, reason));
+                    }
+                    _ => {
+                        while let Some(cut) = unskipped.range(inside).next().copied() {
+                            unskipped.remove(&cut);
+                            skip.push((index, cut, reason));
+                        }
                     }
                 }
             }
@@ -240,8 +250,6 @@ fn reference_skips(
 
 /// One target clip of a `split_at` and the cuts it keeps.
 pub(super) struct Planned<'a> {
-    /// Its track's position.
-    pub track: usize,
     /// The clip.
     pub clip: &'a Clip,
     /// Cuts strictly inside it, in timeline time.
@@ -257,10 +265,10 @@ pub(super) fn skip_cuts(
     planned: &mut [Planned<'_>],
 ) -> Vec<(usize, i64, SkipReason)> {
     let mut skipped = Vec::new();
+    let transitions = ClipTransitions::new(project);
     for (index, entry) in planned.iter_mut().enumerate() {
-        let track = &project.timeline.tracks[entry.track];
         entry.cuts.retain(|cut| {
-            let reason = if inside_transition(track, &entry.clip.id, *cut, |_| true) {
+            let reason = if inside_transition(transitions.of(&entry.clip.id), *cut, |_| true) {
                 SkipReason::InTransition
             } else if inside_fade(entry.clip, *cut) {
                 SkipReason::InFade
@@ -280,9 +288,9 @@ pub(super) fn skip_cuts(
     loop {
         let mut skip: Vec<(usize, i64, SkipReason)> = Vec::new();
         for (index, entry) in planned.iter().enumerate() {
-            let track = &project.timeline.tracks[entry.track];
             let windows = windows(entry.clip.timeline_range, &entry.cuts);
-            if let Some(problem) = split_boundary_problem(entry.clip, track, &windows, |_| true) {
+            let own = transitions.of(&entry.clip.id);
+            if let Some(problem) = split_boundary_problem(entry.clip, own, &windows, |_| true) {
                 skip.push((index, windows[problem.window_index].0, problem.reason));
             }
         }

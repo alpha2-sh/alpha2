@@ -313,6 +313,7 @@ impl CpuRenderer {
             texels: [source_a.texels(), source_b.texels()],
             inputs: &inputs,
             resources: &resources,
+            instructions: self.instructions,
         };
         let kernel = entry.kernel;
         let same_pixels = [source_a, source_b]
@@ -341,9 +342,10 @@ impl CpuRenderer {
                     #[allow(clippy::cast_possible_truncation)]
                     let y = bounds.y + (first_row + index) as u32;
                     kernel.row(&context, scratch, y, bounds.x, row);
-                    for (out, value) in line.iter_mut().zip(row.iter()) {
-                        *out = half::store4_nearest(*value);
-                    }
+                    self.instructions.run(half::StoreRow {
+                        values: row,
+                        stored: line,
+                    });
                 }
             },
         );

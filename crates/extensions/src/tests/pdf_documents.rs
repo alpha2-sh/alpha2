@@ -4,10 +4,10 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use super::hostile::{
-    PDF_RECTANGLE, j2k_codestream, jbig2_page, jbig2_segment, pdf_coded_image, pdf_content_bomb,
-    pdf_far_path, pdf_forms, pdf_image_draws, pdf_named_forms, pdf_nested_flate_forms,
-    pdf_object_stream, pdf_of_object_streams, pdf_of_object_streams_with, pdf_one_page, pdf_page,
-    pdf_self_invoking_form, pdf_stream as stream, pdf_type3_glyphs,
+    PDF_RECTANGLE, j2k_codestream, jbig2_page, jbig2_segment, jp2_with_palette, pdf_coded_image,
+    pdf_content_bomb, pdf_far_path, pdf_forms, pdf_image_draws, pdf_named_forms,
+    pdf_nested_flate_forms, pdf_object_stream, pdf_of_object_streams, pdf_of_object_streams_with,
+    pdf_one_page, pdf_page, pdf_self_invoking_form, pdf_stream as stream, pdf_type3_glyphs,
 };
 use super::*;
 
@@ -1019,52 +1019,6 @@ fn a_jbig2_image_is_charged_for_the_regions_larger_than_its_page() {
     ] {
         refused_saying(hostile, "images decode to more than");
     }
-}
-
-/// A JP2 file (ITU-T T.800 Annex I) with a palette box and `components` in its SIZ marker.
-fn jp2_with_palette(side: u32, components: u16) -> Vec<u8> {
-    let box_of = |tag: &[u8; 4], data: &[u8]| {
-        let mut b = u32::try_from(8 + data.len())
-            .expect("small")
-            .to_be_bytes()
-            .to_vec();
-        b.extend_from_slice(tag);
-        b.extend_from_slice(data);
-        b
-    };
-    let mut siz = (38 + 3 * u32::from(components)).to_be_bytes()[2..].to_vec();
-    siz.extend_from_slice(&[0, 0]);
-    for value in [side, side, 0, 0, side, side, 0, 0] {
-        siz.extend_from_slice(&value.to_be_bytes());
-    }
-    siz.extend_from_slice(&components.to_be_bytes());
-    for _ in 0..components {
-        siz.extend_from_slice(&[7, 1, 1]);
-    }
-    let mut codestream = vec![0xff, 0x4f, 0xff, 0x51];
-    codestream.extend_from_slice(&siz);
-    codestream.extend_from_slice(&[0xff, 0x52, 0x00, 0x0c, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
-    codestream.extend_from_slice(&[0xff, 0x5c, 0x00, 0x04, 0x40, 0x40]);
-    codestream.extend_from_slice(&[0xff, 0x90, 0x00, 0x0a, 0, 0, 0, 0, 0, 0x0f, 0, 1]);
-    codestream.extend_from_slice(&[0xff, 0x93, 0xff, 0xd9]);
-    let mut file = box_of(b"jP  ", &[0x0d, 0x0a, 0x87, 0x0a]);
-    file.extend(box_of(b"ftyp", b"jp2 \x00\x00\x00\x00jp2 "));
-    let mut ihdr = side.to_be_bytes().to_vec();
-    ihdr.extend_from_slice(&side.to_be_bytes());
-    ihdr.extend_from_slice(&components.to_be_bytes());
-    ihdr.extend_from_slice(&[7, 0, 0, 0]);
-    let colr = {
-        let mut c = vec![1, 0, 0];
-        c.extend_from_slice(&16_u32.to_be_bytes());
-        c
-    };
-    let pclr = vec![0, 1, 1, 7, 0];
-    let mut jp2h = box_of(b"ihdr", &ihdr);
-    jp2h.extend(box_of(b"colr", &colr));
-    jp2h.extend(box_of(b"pclr", &pclr));
-    file.extend(box_of(b"jp2h", &jp2h));
-    file.extend(box_of(b"jp2c", &codestream));
-    file
 }
 
 #[test]

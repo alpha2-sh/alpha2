@@ -1,6 +1,6 @@
 use super::tests::{FRAME, clip, corpus, fade_gain, kept_moments_hold, load, timeline_list};
 use super::*;
-use alpha2_model::Project;
+use alpha2_model::{ModelError, Project};
 use serde_json::{Value, json};
 
 fn request(value: &Value) -> EditRequest {
@@ -117,7 +117,7 @@ fn a_loop_cut_whose_next_pass_starts_inside_a_transition_is_skipped_or_refused()
     )
     .expect("split");
     assert_eq!(skipped(&report), [("lp", 45, SkipReason::InTransition)]);
-    assert_eq!(edited, project);
+    assert_eq!(*edited, project);
     let (_, report) = apply(
         &project,
         &request(&split(&[40], &json!({ "clips": ["lp"] }))),
@@ -176,7 +176,7 @@ fn a_loop_split_whose_next_pass_starts_inside_the_fade_out_is_skipped() {
         assert_eq!(fade_gains(&edited, 0..70), fade_gains(&project, 0..70));
         let (edited, report) = split_at(45);
         assert_eq!(skipped(&report), [("lp", 45, SkipReason::InFade)]);
-        assert_eq!(edited, project);
+        assert_eq!(*edited, project);
     }
 }
 
@@ -341,10 +341,358 @@ fn more_parts_than_a_track_holds_is_refused_by_count() {
     assert_eq!(
         apply(&project, &request(&every_other(maximum))).expect_err("refused"),
         EditError::TooManyClips {
-            track: alpha2_model::TrackId::new("t").expect("id"),
+            track: Some(alpha2_model::TrackId::new("t").expect("id")),
             found: maximum + 1,
             maximum,
         }
+    );
+}
+
+fn clips_and_beats(count: i64, beats: &[i64]) -> Project {
+    let clips = (0..count)
+        .map(|at| {
+            let frames = (10 * at, 10 * at + 10);
+            clip(
+                &format!("c{at}"),
+                "v",
+                frames,
+                frames,
+                &json!({ "type": "forward" }),
+            )
+        })
+        .collect::<Vec<_>>();
+    let beats = beats
+        .iter()
+        .map(|frame| json!({ "start": frame * FRAME, "end": frame * FRAME }))
+        .collect::<Vec<_>>();
+    load(&json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": [{ "id": "beats", "anchor": { "type": "timeline" }, "kind": "intervals", "intervals": beats }],
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": clips }] }
+    }))
+}
+
+fn frames(count: usize) -> i64 {
+    i64::try_from(count).expect("a small count")
+}
+
+#[test]
+fn removing_ranges_from_one_clip_scales_with_the_ranges() {
+    alpha2_scaling_support::assert_linear_shared(
+        "remove_ranges",
+        500,
+        |count| {
+            let length = 2 * frames(count) + 10;
+            let project = one_track(
+                &[clip(
+                    "c",
+                    "v",
+                    (0, length),
+                    (0, length),
+                    &json!({ "type": "forward" }),
+                )],
+                &json!([]),
+            );
+            let ranges = (0..frames(count))
+                .map(|k| json!({ "start": (2 * k + 1) * FRAME, "end": (2 * k + 2) * FRAME }))
+                .collect::<Vec<_>>();
+            let removal = request(&json!({ "op": "remove_ranges", "target": { "track": "t" },
+                "ranges": { "list": ranges, "anchor": { "type": "timeline" } } }));
+            (project, removal)
+        },
+        |(project, removal)| apply(project, removal).expect("edit"),
+    );
+}
+
+#[test]
+fn splitting_clips_at_timeline_beats_scales_with_the_clips_and_the_beats() {
+    alpha2_scaling_support::assert_linear_shared(
+        "split_at",
+        250,
+        |count| {
+            let beats = (0..frames(count)).map(|at| 10 * at + 5).collect::<Vec<_>>();
+            clips_and_beats(frames(count), &beats)
+        },
+        |project| {
+            let split = json!({ "op": "split_at", "target": { "track": "t" }, "times": { "data": "beats" } });
+            apply(project, &request(&split)).expect("edit")
+        },
+    );
+}
+
+#[test]
+fn baking_lost_samples_scales_with_the_samples() {
+    alpha2_scaling_support::assert_linear_shared(
+        "bake over lost samples",
+        1_000,
+        |count| {
+            let mut document = serde_json::to_value(clips_and_beats(1, &[])).expect("json");
+            let times = (0..count).map(|at| at * 10).collect::<Vec<_>>();
+            let values = (0..count)
+                .map(|at| if at == 0 { json!(0.5) } else { json!(null) })
+                .collect::<Vec<_>>();
+            document["data"] = json!([{ "id": "level", "anchor": { "type": "timeline" }, "kind": "scalars",
+                "interpolation": "hold", "channels": ["x"], "times": times, "values": values }]);
+            let range = json!({ "start": 0, "end": count * 10 });
+            document["timeline"]["tracks"][0]["clips"][0]["timeline_range"] = range.clone();
+            document["timeline"]["tracks"][0]["clips"][0]["source_range"] = range;
+            document["timeline"]["tracks"][0]["clips"][0]["visual"] =
+                json!({ "opacity": { "mode": "data", "data": "level", "channel": "x" } });
+            load(&document)
+        },
+        |project| {
+            let bake = json!({ "op": "bake", "targets": [{ "clip": "c0", "property": "visual.opacity" }] });
+            apply(project, &request(&bake)).expect("edit")
+        },
+    );
+}
+
+#[test]
+fn removing_source_ranges_scales_with_the_clips_and_the_ranges() {
+    alpha2_scaling_support::assert_linear_shared(
+        "remove_ranges on a source",
+        250,
+        |count| {
+            let ranges = (0..frames(count))
+                .map(|k| json!({ "start": (10 * k + 3) * FRAME, "end": (10 * k + 5) * FRAME }))
+                .collect::<Vec<_>>();
+            let removal = request(&json!({ "op": "remove_ranges", "target": { "track": "t" },
+                "ranges": { "list": ranges, "anchor": { "type": "source", "source_id": "v" } },
+                "ripple": "track" }));
+            (clips_and_beats(frames(count), &[]), removal)
+        },
+        |(project, removal)| apply(project, removal).expect("edit"),
+    );
+}
+
+#[test]
+fn cutting_lost_samples_scales_with_the_samples_and_the_ranges() {
+    alpha2_scaling_support::assert_linear_shared(
+        "remove_ranges over lost samples",
+        500,
+        |count| {
+            let length = 2 * frames(count) + 10;
+            let mut document =
+                serde_json::to_value(clips_and_beats(length / 10 + 1, &[])).expect("json");
+            let times = (0..length).map(|at| at * FRAME).collect::<Vec<_>>();
+            let values = times
+                .iter()
+                .map(|time| if *time == 0 { json!(0.5) } else { json!(null) })
+                .collect::<Vec<_>>();
+            document["data"] = json!([{ "id": "level", "anchor": { "type": "timeline" }, "kind": "scalars",
+                "interpolation": "linear", "channels": ["x"], "times": times, "values": values }]);
+            let ranges = (0..frames(count))
+                .map(|k| json!({ "start": (2 * k + 1) * FRAME, "end": (2 * k + 2) * FRAME }))
+                .collect::<Vec<_>>();
+            let removal = request(&json!({ "op": "remove_ranges", "target": { "track": "t" },
+                "ranges": { "list": ranges, "anchor": { "type": "timeline" } }, "ripple": "timeline" }));
+            (load(&document), removal)
+        },
+        |(project, removal)| apply(project, removal).expect("edit"),
+    );
+}
+
+#[test]
+fn splitting_a_clip_and_its_matte_source_scales_with_the_cuts() {
+    alpha2_scaling_support::assert_linear_shared(
+        "split_at of a matte and its clip",
+        250,
+        |count| {
+            let length = 2 * frames(count);
+            let whole = |id: &str| {
+                clip(
+                    id,
+                    "v",
+                    (0, length),
+                    (0, length),
+                    &json!({ "type": "forward" }),
+                )
+            };
+            let mut shown = whole("shown");
+            shown["matte"] = json!({ "source": "matte", "mode": "alpha" });
+            let mut document = serde_json::to_value(clips_and_beats(1, &[])).expect("json");
+            document["timeline"]["tracks"] = json!([
+                { "id": "m", "name": "M", "kind": "video", "clips": [whole("matte")] },
+                { "id": "t", "name": "T", "kind": "video", "clips": [shown] }
+            ]);
+            let cuts = (1..length / 2).map(|k| 2 * k).collect::<Vec<_>>();
+            let both = json!({ "clips": ["matte", "shown"] });
+            (load(&document), request(&split(&cuts, &both)))
+        },
+        |(project, split)| {
+            let (_, report) = apply(project, split).expect("edit");
+            assert!(report.skipped.is_empty(), "{:?}", report.skipped.first());
+        },
+    );
+}
+
+#[test]
+fn ids_of_new_parts_are_the_first_free_ones() {
+    let forward = json!({ "type": "forward" });
+    let long = "x".repeat(alpha2_model::MAX_ID_BYTES);
+    let long = long.as_str();
+    let clips = [
+        clip("a", "v", (0, 14), (0, 14), &forward),
+        clip("a.2", "v", (14, 20), (14, 20), &forward),
+        clip(long, "v", (20, 34), (20, 34), &forward),
+        clip("a.11", "v", (34, 36), (34, 36), &forward),
+    ];
+    let cuts = (1..36).collect::<Vec<_>>();
+    let (edited, report) = apply(
+        &one_track(&clips, &json!([])),
+        &request(&split(&cuts, &json!({ "track": "t" }))),
+    )
+    .expect("split");
+    let made_from = |from: &str| {
+        report
+            .created
+            .iter()
+            .filter(|created| created.from.as_str() == from)
+            .map(|created| created.id.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let numbered = |stem: &str, numbers: &[u32]| {
+        numbers
+            .iter()
+            .map(|number| format!("{stem}.{number}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        made_from("a"),
+        numbered("a", &[1, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15])
+    );
+    assert_eq!(made_from("a.2"), numbered("a.2", &[1, 2, 3, 4, 5]));
+    let mut cut_short = numbered(&long[2..], &[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    cut_short.extend(numbered(&long[3..], &[10, 11, 12, 13]));
+    assert_eq!(made_from(long), cut_short);
+    assert_eq!(edited.timeline.tracks[0].clips.len(), 36);
+}
+
+fn equal_tracks(count: usize, track: &Value) -> Value {
+    let tracks = (0..count)
+        .map(|position| {
+            let mut track = track.clone();
+            track["id"] = json!(format!("t{position}"));
+            for clip in track["clips"].as_array_mut().expect("clips") {
+                clip["id"] = json!(format!("{}{position}", clip["id"].as_str().expect("id")));
+            }
+            track
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v" }, { "id": "a", "kind": "audio", "locator": "a" }],
+        "timeline": { "tracks": tracks }
+    })
+}
+
+fn split_every_clip(tracks: usize, cuts: i64) -> Value {
+    let clips = (0..tracks)
+        .map(|position| format!("c{position}"))
+        .collect::<Vec<_>>();
+    split(&(1..=cuts).collect::<Vec<_>>(), &json!({ "clips": clips }))
+}
+
+#[test]
+fn a_split_past_the_clip_limit_of_the_project_is_refused() {
+    let tracks = 25;
+    let on_a_track = alpha2_model::MAX_CLIPS / tracks;
+    let clips = (0..i64::try_from(on_a_track).expect("count"))
+        .map(|k| {
+            let frames = (3 * k, 3 * k + 3);
+            clip(
+                &format!("c{k}-"),
+                "v",
+                frames,
+                frames,
+                &json!({ "type": "forward" }),
+            )
+        })
+        .collect::<Vec<_>>();
+    let one = load(&equal_tracks(
+        1,
+        &json!({ "name": "T", "kind": "video", "clips": clips }),
+    ));
+    let mut project = one.clone();
+    project.timeline.tracks = (0..tracks)
+        .map(|position| {
+            let mut track = one.timeline.tracks[0].clone();
+            track.id = alpha2_model::TrackId::new(format!("t{position}")).expect("id");
+            for clip in &mut track.clips {
+                clip.id = alpha2_model::ClipId::new(format!("{}{position}", clip.id)).expect("id");
+            }
+            track
+        })
+        .collect();
+    project.timeline.tracks[0].clips.pop();
+    let target = json!({ "clips": ["c0-00"] });
+    let (edited, _) =
+        apply(&project, &request(&split(&[1], &target))).expect("as many as it holds");
+    let held: usize = edited
+        .timeline
+        .tracks
+        .iter()
+        .map(|track| track.clips.len())
+        .sum();
+    assert_eq!(held, alpha2_model::MAX_CLIPS);
+    assert_eq!(
+        apply(&project, &request(&split(&[1, 2], &target))).expect_err("refused"),
+        EditError::TooManyClips {
+            track: None,
+            found: alpha2_model::MAX_CLIPS + 1,
+            maximum: alpha2_model::MAX_CLIPS,
+        }
+    );
+}
+
+#[test]
+fn a_split_that_adds_too_much_audio_state_is_refused() {
+    let reverb = json!({ "type": "reverb", "room_size": 0.5, "damping": 0.5,
+                         "mix": { "mode": "constant", "value": 0.2 } });
+    let mut whole = clip("c", "a", (0, 100), (0, 100), &json!({ "type": "forward" }));
+    whole["audio"] = json!({ "effects": vec![reverb; 16] });
+    let track = json!({ "name": "T", "kind": "audio", "clips": [whole] });
+    let cut = |tracks: usize| {
+        apply(
+            &load(&equal_tracks(tracks, &track)),
+            &request(&split_every_clip(tracks, 50)),
+        )
+    };
+    assert!(cut(1).is_ok());
+    let refused = cut(30).expect_err("refused");
+    assert!(
+        matches!(
+            refused,
+            EditError::ResultTooLarge(
+                ModelError::TooManyAudioEffects { .. } | ModelError::TooMuchAudioDelay { .. }
+            )
+        ),
+        "{refused}"
+    );
+    let failure = EditFailure::from(refused);
+    assert_eq!(
+        (failure.code, failure.refusal),
+        ("INVALID_INPUT", "result_too_large")
+    );
+}
+
+#[test]
+fn a_result_that_breaks_a_rule_that_is_no_limit_is_a_defect() {
+    let mut project = load(&corpus());
+    project.timeline.tracks[0].clips[0].visual.opacity =
+        alpha2_model::Animated::Constant { value: 2.0 };
+    let refused = apply(
+        &project,
+        &request(&split(&[20], &json!({ "track": "t-rev" }))),
+    )
+    .expect_err("refused");
+    let failure = EditFailure::from(refused);
+    assert_eq!(
+        (failure.code, failure.refusal),
+        ("INTERNAL", "invalid_result")
     );
 }
 

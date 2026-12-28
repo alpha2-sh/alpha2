@@ -105,7 +105,8 @@ export function workingWorker({ seek } = {}) {
     onerror: null,
     postMessage(message) {
       worker.requests.push(message);
-      if (message.type === "replace-project") project = message.project;
+      if (message.type === "replace-project")
+        project = JSON.parse(message.json);
       if (message.type === "set-preview-scale") scale = message.scale;
       const value =
         message.type === "seek"

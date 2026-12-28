@@ -149,28 +149,56 @@ fn a_request_stuck_in_a_step_is_answered_by_its_side_and_retires_the_host() {
     }
 }
 
+fn with_the_tone_on_a_second_track(export: &str) -> String {
+    let mut request: Value = serde_json::from_str(export).expect("request");
+    request["assets"]["second"] = request["assets"]["tone"].clone();
+    let project = &mut request["project"];
+    let mut source = project["sources"][1].clone();
+    source["id"] = json!("second");
+    project["sources"]
+        .as_array_mut()
+        .expect("sources")
+        .push(source);
+    let tracks = project["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks");
+    let mut track = tracks[1].clone();
+    track["id"] = json!("second-audio");
+    track["clips"][0]["id"] = json!("second-clip");
+    track["clips"][0]["source_id"] = json!("second");
+    tracks.push(track);
+    request.to_string()
+}
+
 #[test]
 fn a_sound_decoder_stuck_in_a_call_fails_the_export() {
-    let _gpu = gpu_test_lock();
-    let directory = scratch_directory("sound-decoder-stuck");
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[
-            ("ALPHA2_TEST_REQUEST_STALL_MS", "2000"),
-            ("ALPHA2_TEST_REQUEST_STALL_AT", "sound decoder open"),
-            ("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000"),
-        ],
-    );
-    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
-    serving.write(&tone_export("stuck", &directory, false));
-    let state = serving.message(Duration::from_secs(60));
-    assert_eq!(state["reason"], "threads-abandoned", "{state}");
-    let answer = serving.message(Duration::from_secs(10));
-    assert_eq!(answer["requestId"], "stuck", "{answer}");
-    assert_eq!(answer["error"]["code"], "DECODE_STALLED", "{answer}");
-    let message = answer["error"]["message"].as_str().unwrap_or_default();
-    assert!(message.contains("its audio windows step"), "{message}");
-    assert_eq!(serving.finish(), Some(1));
+    for tracks in [1, 2] {
+        let _gpu = gpu_test_lock();
+        let directory = scratch_directory("sound-decoder-stuck");
+        let mut serving = ServeChild::start(
+            SERVE_CHILD,
+            &[
+                ("ALPHA2_TEST_REQUEST_STALL_MS", "2000"),
+                ("ALPHA2_TEST_REQUEST_STALL_AT", "sound decoder open"),
+                ("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000"),
+            ],
+        );
+        assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+        let export = tone_export("stuck", &directory, false);
+        serving.write(&if tracks == 1 {
+            export
+        } else {
+            with_the_tone_on_a_second_track(&export)
+        });
+        let state = serving.message(Duration::from_secs(60));
+        assert_eq!(state["reason"], "threads-abandoned", "{state}");
+        let answer = serving.message(Duration::from_secs(10));
+        assert_eq!(answer["requestId"], "stuck", "{answer}");
+        assert_eq!(answer["error"]["code"], "DECODE_STALLED", "{answer}");
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("its audio windows step"), "{message}");
+        assert_eq!(serving.finish(), Some(1), "{tracks} tracks");
+    }
 }
 
 #[test]

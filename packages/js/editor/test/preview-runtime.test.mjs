@@ -974,6 +974,77 @@ test(
 );
 
 test(
+  "a load sends the worker its project as one text, also with another node shown",
+  { skip },
+  async () => {
+    const worker = workingWorker();
+    const { editor, bridge, reported } = await session({
+      workerFactory: () => worker,
+    });
+    const trackId = addColor(editor);
+    const [{ id }] = editor.document.project.timeline.tracks[0].clips;
+    ok(
+      editor.dispatch({
+        type: "transaction",
+        commands: [
+          {
+            type: "composition.add",
+            composition: {
+              id: "look",
+              nodes: [
+                { id: "clip", op: { type: "clip" } },
+                {
+                  id: "out",
+                  op: { type: "merge", layers: [{ input: "clip" }] },
+                },
+              ],
+              output: "out",
+            },
+          },
+          { type: "clip.update", id, patch: { composition: { id: "look" } } },
+        ],
+      }),
+    );
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(await bridge.seek(0), true);
+    const loads = () =>
+      worker.requests.filter(({ type }) => type === "replace-project");
+    const outputs = () =>
+      loads().map(({ json }) => JSON.parse(json).compositions[0].output);
+    const first = loads().length;
+    const { stringify } = JSON;
+    let written = 0;
+    JSON.stringify = (value, ...rest) => {
+      if (value?.timeline || value?.project?.timeline) written += 1;
+      return stringify(value, ...rest);
+    };
+    try {
+      const target = {
+        compositionId: editor.document.project.compositions[0].id,
+        nodeId: "clip",
+      };
+      for (const shown of [target, null]) {
+        bridge.setPreviewOutput(shown);
+        assert.equal(await bridge.seek(0), true);
+      }
+      assert.deepEqual(outputs().slice(first), ["clip", "out"]);
+      assert.equal(written, 1, "the document's own text is kept");
+      written = 0;
+      ok(editor.dispatch(fader(trackId, 0.5)));
+      assert.equal(await bridge.seek(0), true);
+      assert.equal(loads().length, first + 3);
+      assert.equal(written, 1);
+      assert.equal(latestEngine().loadedText, loads().at(-1).json);
+    } finally {
+      JSON.stringify = stringify;
+    }
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "an edit is drawn while playback stays on one frame",
   { skip },
   async (t) => {
@@ -1068,7 +1139,7 @@ for (const [name, edit, revert] of [
         const loads = worker.requests.filter(
           ({ type }) => type === "replace-project",
         );
-        assert.equal(gainOf(loads.at(-1).project), 0.8);
+        assert.equal(gainOf(JSON.parse(loads.at(-1).json)), 0.8);
         const types = worker.requests.map(({ type }) => type);
         assert.ok(
           types.lastIndexOf("seek") > types.lastIndexOf("replace-project"),

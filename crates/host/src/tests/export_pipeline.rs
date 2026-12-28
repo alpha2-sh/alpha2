@@ -417,7 +417,7 @@ fn an_odd_export_size_is_refused_before_an_encoder_opens() {
     let mut host = create_host(VideoDecodePolicy::Software).expect("host");
     let error = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),

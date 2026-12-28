@@ -1349,6 +1349,15 @@ mod tests {
         assert_eq!(names(&cache.0), ["recent"]);
     }
 
+    /// Writes `bytes` with a later time than any write before, however coarse the file system's.
+    fn rewrite_later(path: &Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).expect("write");
+        let file = std::fs::File::options().write(true).open(path);
+        let later = SystemTime::now() + Duration::from_secs(5);
+        file.and_then(|file| file.set_modified(later))
+            .expect("modified");
+    }
+
     #[test]
     fn a_cached_file_is_hashed_once_while_it_does_not_change() {
         let cache = Scratch::new("hashed-once");
@@ -1370,7 +1379,7 @@ mod tests {
             (1..=2).contains(&hashes),
             "{hashes} hashes: one, and one more once the file is old enough to trust its times"
         );
-        std::fs::write(&file, b"two").expect("write");
+        rewrite_later(&file, b"two");
         assert_eq!(std::fs::read(fetched()).expect("read"), body);
     }
 
@@ -1393,7 +1402,7 @@ mod tests {
             fetcher.native_copy("https://elsewhere.example/a.so", &pinned),
             None
         );
-        std::fs::write(&copy, b"changed").expect("write");
+        rewrite_later(&copy, b"changed");
         assert_eq!(fetcher.native_copy("a.so", &pinned), None);
     }
 

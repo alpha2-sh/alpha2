@@ -138,33 +138,32 @@ impl std::future::Future for FirstOf {
 // hardware-decoded frames that a 2D canvas draw does not. One canvas per size (at most four).
 #[wasm_bindgen(inline_js = r#"
 const canvases = new Map();
-export function alpha2FrameCanvas(frame, width, height) {
+const readers = new Map();
+const drawn = (pool, options, image, width, height) => {
   const key = `${width}x${height}`;
-  let entry = canvases.get(key);
-  canvases.delete(key);
-  if (entry === undefined || entry.context.isContextLost?.()) {
-    const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext("2d");
-    if (context === null) throw new Error("the VideoFrame import could not create a 2D canvas");
-    entry = { canvas, context };
-    if (canvases.size >= 4) canvases.delete(canvases.keys().next().value);
+  let context = pool.get(key);
+  pool.delete(key);
+  if (context === undefined || context.isContextLost?.()) {
+    context = new OffscreenCanvas(width, height).getContext("2d", options);
+    if (context === null) throw new Error("the frame import could not create a 2D canvas");
+    if (pool.size >= 4) pool.delete(pool.keys().next().value);
   }
-  canvases.set(key, entry);
+  pool.set(key, context);
   // HTML: a restored 2D context has its default state.
-  entry.context.globalCompositeOperation = "copy";
+  context.globalCompositeOperation = "copy";
   // Safari draws a frame with alpha source-over in a "copy" context.
-  entry.context.clearRect(0, 0, width, height);
-  entry.context.drawImage(frame, 0, 0, width, height);
-  return entry.canvas;
+  context.clearRect(0, 0, width, height);
+  context.drawImage(image, 0, 0, width, height);
+  return context;
+};
+export function alpha2FrameCanvas(frame, width, height) {
+  return drawn(canvases, {}, frame, width, height).canvas;
 }
 export function alpha2FrameBitmap(frame, width, height) {
   return alpha2FrameCanvas(frame, width, height).transferToImageBitmap();
 }
 export function alpha2ImagePixels(image, width, height) {
-  const canvas = new OffscreenCanvas(width, height);
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (context === null) throw new Error("the VideoFrame import could not create a 2D canvas");
-  context.drawImage(image, 0, 0, width, height);
+  const context = drawn(readers, { willReadFrequently: true }, image, width, height);
   return new Uint8Array(context.getImageData(0, 0, width, height).data.buffer);
 }
 let uploadProbe;
@@ -240,7 +239,11 @@ extern "C" {
     ) -> Result<web_sys::ImageBitmap, JsValue>;
 
     #[wasm_bindgen(js_name = alpha2ImagePixels, catch)]
-    fn image_pixels(image: &JsValue, width: u32, height: u32) -> Result<Vec<u8>, JsValue>;
+    pub(crate) fn image_pixels(
+        image: &JsValue,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, JsValue>;
 
     #[wasm_bindgen(js_name = alpha2BitmapUploadProbe, catch)]
     fn bitmap_upload_probe() -> Result<JsValue, JsValue>;

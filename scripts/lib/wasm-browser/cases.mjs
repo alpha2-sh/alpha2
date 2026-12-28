@@ -18,6 +18,7 @@ import {
   editorAudioLaneFailure,
   editorConformStaleData,
   editorCutPrepareAhead,
+  editorDragStepCost,
   editorDefaultAudioTrack,
   editorImportFacts,
   editorSplitDecodesOn,
@@ -132,6 +133,7 @@ import {
 import {
   cpuGrid,
   cpuHdrFrameRefused,
+  cpuImageUploadsShareACanvas,
   cpuRuntimeEffectRefusedWhenDrawn,
   cpuWorkerHost,
   rendererFallbackAdapter,
@@ -271,6 +273,7 @@ export const cases = {
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
+  "editor-drag-step-cost": editorDragStepCost,
   "editor-element-seek-frames": editorElementSeekFrames,
   "editor-preview-captures-finished-work": () =>
     editorPreviewCapturesFinishedWork(),
@@ -419,6 +422,7 @@ export const cases = {
   "cpu-grid-1080p": cpuGrid,
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
   "cpu-hdr-frame-refused": cpuHdrFrameRefused,
+  "cpu-image-uploads-share-a-canvas": cpuImageUploadsShareACanvas,
   "cpu-fixed-audio-mix": () => fixedAudioMix(true),
   "cpu-fixed-audio-bus-mix": () => fixedAudioMix(true, "audio_bus_mix"),
   "webcodecs-decode-order": webcodecsDecodeOrder,

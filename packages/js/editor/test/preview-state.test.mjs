@@ -244,7 +244,59 @@ test(
     assert.equal(counts.find, looked, "no lookup per scrub step");
     ok(editor.dispatch({ type: "project.update", patch: { name: "edited" } }));
     assert.equal(await bridge.seek(0), true);
-    assert.equal(counts.conform, conformed + 1);
+    assert.equal(counts.conform, conformed, "the name decides no media");
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a moved clip does not ask which media to read, and a changed source, color or preferred media does",
+  { skip },
+  async () => {
+    const { editor, bridge, counts } = await session();
+    addColor(editor);
+    await importClip(bridge, "clip", "a");
+    await importClip(bridge, "other", "b");
+    place(editor, "clip");
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    await settle(40);
+    const asks = async (change) => {
+      const before = counts.conform;
+      await change();
+      assert.equal(await bridge.seek(0), true);
+      return counts.conform - before;
+    };
+    const { tracks } = editor.document.project.timeline;
+    const [{ id }] = tracks.at(-1).clips;
+    const gesture = editor.beginGesture();
+    for (const at of [4000, 8000, 12000])
+      assert.equal(
+        await asks(() => ok(gesture.update({ type: "clip.move", id, at }))),
+        0,
+      );
+    gesture.commit();
+    assert.equal(await asks(() => {}), 0);
+    const source = editor.document.project.sources.find(
+      (entry) => entry.id === "clip",
+    );
+    const asset = editor.document.assets.clip;
+    for (const change of [
+      { type: "asset.put", asset, source: { ...source, has_audio: false } },
+      {
+        type: "project.update",
+        patch: {
+          settings: {
+            ...editor.document.project.settings,
+            color: { hdr: "reject" },
+          },
+        },
+      },
+    ])
+      assert.equal(await asks(() => ok(editor.dispatch(change))), 1);
+    assert.equal(await asks(() => bridge.setPreviewMedia("proxies")), 1);
+    assert.equal(await asks(() => place(editor, "other")), 1);
+    assert.equal(await asks(() => place(editor, "other")), 0);
     await bridge.dispose();
     editor.dispose();
   },

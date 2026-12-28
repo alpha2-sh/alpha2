@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::PROTOCOL_VERSION;
+use crate::extract_request::AckRoutes;
 use crate::frame_output::{Frame, FrameOutput, Output, UnsentAttachment};
 use crate::lifecycle::Lifecycle;
 use crate::protocol::{
@@ -72,6 +73,7 @@ impl serde_json::ser::Formatter for AsciiFormatter {
 pub(crate) struct Responder {
     output: FrameOutput,
     header_limit: usize,
+    acks: Arc<AckRoutes>,
 }
 
 impl Responder {
@@ -83,7 +85,12 @@ impl Responder {
         Self {
             output: FrameOutput::new(output),
             header_limit,
+            acks: Arc::default(),
         }
+    }
+
+    pub(crate) const fn acks(&self) -> &Arc<AckRoutes> {
+        &self.acks
     }
 
     /// `header` as UTF-8 JSON, or `RESOURCE_LIMIT` when it is longer than the header limit.
@@ -401,12 +408,12 @@ pub(crate) fn read_requests(
                 attachment_bytes,
             }) => InputFrame::TooLarge(u64::from(header_bytes) + u64::from(attachment_bytes)),
             Ok(ReadFrame::End) => {
-                crate::extract_request::close_ack_routes();
+                out.acks().close();
                 let _ = frames.try_send(InputFrame::End);
                 return;
             }
             Err(error) => {
-                crate::extract_request::close_ack_routes();
+                out.acks().close();
                 let _ = frames.try_send(InputFrame::Failed(HostError::new(
                     "IO_ERROR",
                     format!("reading requests failed: {error}"),
@@ -425,7 +432,7 @@ pub(crate) fn read_requests(
                 && crate::protocol::operation_from_header(&header).as_deref()
                     == Some("extract.ack") =>
             {
-                crate::extract_request::refuse_ack(
+                out.acks().refuse(
                     &crate::protocol::request_id_from_header(&header),
                     HostError::new("INVALID_REQUEST", "an extract.ack takes no attachments"),
                 );
@@ -438,7 +445,7 @@ pub(crate) fn read_requests(
                 match crate::protocol::operation_from_header(&header).as_deref() {
                     Some("extract.ack") => {
                         let request_id = crate::protocol::request_id_from_header(&header);
-                        let _ = crate::extract_request::route_ack(&request_id, header);
+                        let _ = out.acks().route(&request_id, header);
                         continue;
                     }
                     Some("cancel") if header.len() <= MAX_CONTROL_HEADER_BYTES => {
@@ -559,7 +566,7 @@ fn read_requests_guarded(
         read_requests(input, frames, out, lifecycle);
     }));
     if let Err(payload) = read {
-        crate::extract_request::close_ack_routes();
+        out.acks().close();
         let _ = frames.try_send(InputFrame::Failed(HostError::new(
             "INTERNAL",
             format!(

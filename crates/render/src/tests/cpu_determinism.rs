@@ -16,13 +16,9 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-fn frame(threads: usize) -> Vec<u8> {
+fn frame(renderer: &CpuRenderer) -> Vec<u8> {
     let size = RenderSize::new(160, 90).expect("size");
-    draw(
-        &CpuRenderer::new(threads),
-        size,
-        Color::rgba(0.1, 0.2, 0.3, 1.0),
-    )
+    draw(renderer, size, Color::rgba(0.1, 0.2, 0.3, 1.0))
 }
 
 /// One frame of every kind of work (blur, transition, transformed layers in several modes over a
@@ -101,9 +97,13 @@ pub(super) fn draw(renderer: &CpuRenderer, size: RenderSize, background: Color) 
 
 #[test]
 fn cpu_frames_are_the_same_on_every_target_and_thread_count() {
-    let one = frame(1);
-    assert_eq!(one, frame(3), "three threads draw another frame");
-    assert_eq!(one, frame(8), "eight threads draw another frame");
+    let one = frame(&CpuRenderer::new(1));
+    for threads in [3, 8] {
+        let many = frame(&CpuRenderer::new(threads));
+        assert_eq!(one, many, "{threads} threads draw another frame");
+    }
+    let baseline = CpuRenderer::new(1).with_baseline_instructions();
+    assert_eq!(one, frame(&baseline), "the baseline's instructions do");
     assert_eq!(fnv(&one), PINNED, "this target draws another frame");
 }
 

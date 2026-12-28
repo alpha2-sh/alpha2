@@ -25,7 +25,6 @@ use crate::{ExtensionError, Format, NoResources, Registry, ResourceResolver, Tim
 mod animations;
 #[cfg(feature = "exr")]
 mod exr_images;
-#[cfg(any(feature = "svg", feature = "exr", feature = "lottie"))]
 mod hostile;
 #[cfg(any(
     feature = "svg",
@@ -148,27 +147,6 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// A GIF whose `frames` each declare a `frame`-sized rectangle but hold one pixel.
-#[cfg(feature = "animated-image")]
-fn declared_gif(width: u16, height: u16, frames: usize, frame: (u16, u16)) -> Vec<u8> {
-    let mut gif = b"GIF89a".to_vec();
-    gif.extend_from_slice(&width.to_le_bytes());
-    gif.extend_from_slice(&height.to_le_bytes());
-    // A global table of two colors: black and white.
-    gif.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
-    for _ in 0..frames {
-        gif.extend_from_slice(&[0x21, 0xf9, 0x04, 0x00, 10, 0, 0, 0]);
-        gif.push(0x2c);
-        gif.extend_from_slice(&[0, 0, 0, 0]);
-        gif.extend_from_slice(&frame.0.to_le_bytes());
-        gif.extend_from_slice(&frame.1.to_le_bytes());
-        // Clear, color 0, end: one pixel in 3-bit codes.
-        gif.extend_from_slice(&[0x00, 0x02, 0x02, 0x44, 0x01, 0x00]);
-    }
-    gif.push(0x3b);
-    gif
-}
-
 /// The address of a frame's pixels, to check sharing.
 #[cfg(all(
     feature = "svg",
@@ -182,4 +160,64 @@ fn buffer(frame: &crate::VisualFrame) -> *const u8 {
         FramePixels::Rgba8(pixels) => pixels.as_ptr(),
         FramePixels::LinearF16(halves) => halves.as_ptr().cast(),
     }
+}
+
+/// The most memory this process held since [`restarted_peak_mib`]; 0 where it is not measured.
+fn peak_mib() -> usize {
+    if !cfg!(target_os = "linux") {
+        return 0;
+    }
+    let status = std::fs::read_to_string("/proc/self/status").expect("status");
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"));
+    let kib = line.and_then(|line| line.split_whitespace().nth(1));
+    kib.and_then(|kib| kib.parse::<usize>().ok()).expect("kib") >> 10
+}
+
+fn restarted_peak_mib() -> usize {
+    if cfg!(target_os = "linux") {
+        // Linux proc(5): resets the peak that VmHWM reports.
+        std::fs::write("/proc/self/clear_refs", "5").expect("reset");
+    }
+    peak_mib()
+}
+
+#[test]
+#[ignore = "measures the process: run alone in release"]
+fn every_hostile_document_is_refused_or_drawn_in_time() {
+    let registry = Registry::with_defaults();
+    let targets = [
+        ("extension_svg", ProviderSource::Svg),
+        ("extension_animated", ProviderSource::AnimatedImage),
+        ("extension_exr", ProviderSource::Exr { primaries: None }),
+        (
+            "extension_lottie",
+            ProviderSource::Lottie { animation: None },
+        ),
+        (
+            "extension_pdf",
+            ProviderSource::Pdf {
+                page: 1,
+                background: alpha2_model::Rgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (target, source) in targets {
+        for (name, file) in hostile::seeds(target) {
+            let bytes = file.len();
+            let before = restarted_peak_mib();
+            let started = std::time::Instant::now();
+            let drawn = registry
+                .open(&source, Some(file.into()), Arc::new(NoResources))
+                .and_then(|mut source| source.render(MediaTime::ZERO, (1920, 1080)));
+            let took = started.elapsed().as_secs_f64();
+            let grew = peak_mib().saturating_sub(before);
+            let outcome = drawn.map_or_else(|error| error.to_string(), |_| "drawn".to_owned());
+            println!("{name}: {bytes} bytes, {took:.2} s, {grew} MiB, {outcome:.80}");
+            if took > 5.0 || grew > 1024 || bytes > 1 << 20 {
+                wrong.push(name);
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<&str>::new());
 }

@@ -29,6 +29,7 @@ use crate::protocol::{
 };
 use crate::render_cache::BakedFrame;
 use crate::renderer_backend::RendererBackend;
+use crate::request_project::RequestProject;
 use crate::trace::{AudioBlockTrace, ExportTrace, VideoFrameTrace};
 use crate::{MAX_PENDING_MEDIA_EVENTS, WORKER_RETRY_INTERVAL};
 use alpha2_engine::{
@@ -39,7 +40,6 @@ use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
 use alpha2_host_pipeline::AudioAhead;
 use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_media::{CancelToken, EncodeEvent, SpeakerLayout};
-use alpha2_model::Project;
 use alpha2_native::{
     AvEncodeConfig, ExistingOutput, NativeAvEncodeSink, NativeVideoEncodeSink, OutputTarget,
     VideoEncodeConfig, codec_capabilities,
@@ -122,7 +122,7 @@ impl Host {
     )]
     pub(super) fn render_stems(
         &self,
-        project: &str,
+        project: &RequestProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         (start_ticks, end_ticks, frame_rate): (i64, i64, RateRequest),
         stems: Vec<alpha2_host_protocol::requests::StemRequest>,
@@ -134,9 +134,8 @@ impl Host {
         if stems.is_empty() {
             return Ok(crate::audio_export::Stems::none());
         }
-        let project = Project::from_json(project).map_err(HostPipelineError::from_error)?;
-        let snapshot =
-            EngineProject::new(project.clone()).map_err(HostPipelineError::from_error)?;
+        let snapshot = project.snapshot()?;
+        let project = project.document();
         let rate = FrameRate::new(frame_rate.num, frame_rate.den)
             .map_err(HostPipelineError::from_error)?;
         let range = TimeRange::new(
@@ -151,8 +150,8 @@ impl Host {
                 .map_err(HostPipelineError::from_error)?;
         crate::audio_export::render_stems(
             &crate::audio_export::AudioPass {
-                snapshot: &snapshot,
-                project: &project,
+                snapshot,
+                project,
                 assets,
                 start_sample: window.start_sample,
                 frames: window.frames,
@@ -172,7 +171,7 @@ impl Host {
     #[allow(clippy::too_many_arguments)]
     pub fn export(
         &mut self,
-        project: &str,
+        project: RequestProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         effect_assets: &HashMap<String, PathBuf>,
         effects: Vec<EffectRequest>,
@@ -244,7 +243,7 @@ impl Host {
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn export_once(
         &mut self,
-        project: &str,
+        project: RequestProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         effect_assets: &HashMap<String, PathBuf>,
         effects: Vec<EffectRequest>,

@@ -87,7 +87,7 @@ fn shared_rust_and_typescript_validation_corpus_agrees() {
         }
         // Where the engine refuses it: `schema` (schema and parser), `parser` (only the parser,
         // e.g. a rate over the tick resolution), or `model` (validation). A document of another
-        // version reports its version, which `from_json` reads first.
+        // version reports its version, whatever else is wrong with it.
         let version = case
             .get("project")
             .and_then(|project| project["schema_version"].as_u64());

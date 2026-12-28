@@ -25,7 +25,6 @@ import type { ExportedFrame } from "alpha2/exporter";
 import type { BrowserAudioBlock } from "alpha2/media";
 import {
   engineVideoCodec,
-  qualityLevels,
   resolveAudioBitrate,
   resolveVideoRateControl,
 } from "alpha2/rate-control";
@@ -94,7 +93,7 @@ export interface VideoCodecDescriptor {
 }
 
 /** The video codecs a browser export may request, with display labels. */
-export const VIDEO_CODECS: readonly VideoCodecDescriptor[] = [
+const VIDEO_CODECS: readonly VideoCodecDescriptor[] = [
   { value: "avc", label: "H.264 (AVC)" },
   { value: "hevc", label: "H.265 (HEVC)" },
   { value: "vp9", label: "VP9" },
@@ -357,15 +356,10 @@ interface PerformanceMemoryInfo {
   readonly jsHeapSizeLimit: number;
 }
 
-/** The engine's quality level names, lowest first. */
-export function qualityLevelNames(): readonly string[] {
-  return qualityLevels(engineBinding);
-}
-
 /**
  * The video rate an export at `quality` encodes at, resolved by the engine as on the native host.
  */
-export function resolvedVideoRate({
+function resolvedVideoRate({
   codec,
   width,
   height,
@@ -1359,7 +1353,7 @@ async function i420VideoFrame(
  * as
  * `INVALID_INPUT`.
  */
-export function exportFormat(options: BrowserExportOptions): ExportFormat {
+function exportFormat(options: BrowserExportOptions): ExportFormat {
   try {
     return resolveExportFormat({
       container: options.container ?? "mp4",
@@ -1389,7 +1383,7 @@ export function exportFormat(options: BrowserExportOptions): ExportFormat {
  * Baseline it supports). Refuses before rendering, as `INVALID_INPUT`, when it cannot encode the
  * codec at the export's size and rate, since a retry would meet the same browser.
  */
-export async function requireVideoEncoder(
+async function requireVideoEncoder(
   codec: BrowserVideoCodec,
   {
     width,

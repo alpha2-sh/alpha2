@@ -37,7 +37,7 @@ fn complex_export_with(
         .expect("the project's end");
     let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
     host.export(
-        &project.to_string(),
+        crate::tests::request_project(&project),
         &crate::tests::locations(&assets),
         &HashMap::new(),
         effects,
@@ -250,7 +250,7 @@ fn a_videotoolbox_export_with_audio_is_byte_repeatable() {
         )
         .expect("host");
         host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),

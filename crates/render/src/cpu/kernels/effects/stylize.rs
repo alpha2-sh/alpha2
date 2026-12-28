@@ -8,6 +8,7 @@ use super::{
     output, premultiplied, sample_edge, saturate, scaled_about, seed, straight,
 };
 use crate::cpu::image::PixelBox;
+use crate::cpu::instructions::Loop;
 use crate::cpu::kernels::rows::FixedTaps;
 use crate::cpu::kernels::{
     builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_premultiply,
@@ -647,13 +648,33 @@ impl CpuKernel for Outline {
         context.source_row(y, x0, out);
         let mut covers = out.iter().map(|src| src[3]).collect::<Vec<_>>();
         taps.each(context, rows, line, y, x0, |_, samples| {
-            for (cover, sample) in covers.iter_mut().zip(samples) {
-                *cover = cover.max(sample[3]);
-            }
+            context.instructions.run(LargestAlpha {
+                covers: &mut covers,
+                samples,
+            });
         });
         for (pixel, cover) in out.iter_mut().zip(covers) {
             let rest = 1.0 - pixel[3];
             *pixel = std::array::from_fn(|c| pixel[c] + stroke[c] * cover * rest);
+        }
+    }
+}
+
+struct LargestAlpha<'a> {
+    covers: &'a mut [f32],
+    samples: &'a [[f32; 4]],
+}
+
+impl Loop for LargestAlpha<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        for (cover, sample) in self.covers.iter_mut().zip(self.samples) {
+            *cover = if sample[3] > *cover {
+                sample[3]
+            } else {
+                *cover
+            };
         }
     }
 }
@@ -821,22 +842,18 @@ impl CpuKernel for OilPaint {
         let per_quadrant = n as usize;
         line.resize(out.len(), [0.0; 4]);
         let mut totals = vec![0.0_f32; out.len()];
-        let mut sums = vec![([0.0_f32; 4], [0.0_f32; 3]); out.len()];
+        let mut sums = vec![[[0.0_f32; 4]; 2]; out.len()];
         out.fill([0.0; 4]);
         taps.each(context, rows, line, y, x0, |tap, samples| {
-            for ((sum, squares), s) in sums.iter_mut().zip(samples) {
-                for c in 0..4 {
-                    sum[c] += s[c];
-                }
-                for c in 0..3 {
-                    squares[c] += s[c] * s[c];
-                }
-            }
+            context.instructions.run(AddSquares {
+                sums: &mut sums,
+                samples,
+            });
             if (tap + 1) % per_quadrant != 0 {
                 return;
             }
             for ((weighted, total), sums) in out.iter_mut().zip(&mut totals).zip(&mut sums) {
-                let (sum, squares) = std::mem::take(sums);
+                let [sum, squares] = std::mem::take(sums);
                 let mean = sum.map(|value| value / n);
                 let spread: [f32; 3] = std::array::from_fn(|c| squares[c] / n - mean[c] * mean[c]);
                 let variance = (spread[0] + spread[1] + spread[2]).max(0.0) + 1.0e-3;
@@ -850,6 +867,24 @@ impl CpuKernel for OilPaint {
         });
         for (pixel, total) in out.iter_mut().zip(totals) {
             *pixel = pixel.map(|value| value / total);
+        }
+    }
+}
+
+struct AddSquares<'a> {
+    sums: &'a mut [[[f32; 4]; 2]],
+    samples: &'a [[f32; 4]],
+}
+
+impl Loop for AddSquares<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        for ([sum, squares], sample) in self.sums.iter_mut().zip(self.samples) {
+            for channel in 0..4 {
+                sum[channel] += sample[channel];
+                squares[channel] += sample[channel] * sample[channel];
+            }
         }
     }
 }

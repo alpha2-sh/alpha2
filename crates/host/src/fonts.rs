@@ -75,7 +75,10 @@ mod tests {
         let paths = [path.clone(), path];
         let elsewhere = usize::from(crate::reader_policy::reads_elsewhere());
         for _ in 0..2 {
-            let fonts = admitted_fonts(&paths).map_err(drop).expect("fonts");
+            let fonts = admitted_fonts(&paths).unwrap_or_else(|error| match error {
+                FontError::File(error) => panic!("{error}"),
+                FontError::Reader(error) => panic!("{error}"),
+            });
             assert_eq!(fonts.faces.len(), 2);
             assert_eq!(FONTS_READ.get(), elsewhere);
         }

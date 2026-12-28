@@ -7,8 +7,9 @@ use crate::metrics::ExportMetrics;
 use crate::protocol::EffectRequest;
 use crate::registrations::Key;
 use crate::renderer_backend::RendererBackend;
+use crate::request_project::RequestProject;
 use alpha2_engine::{EngineProject, TextTextures};
-use alpha2_model::Project;
+use alpha2_model::ValidProject;
 use alpha2_render::{EffectId, Lut3dData};
 
 use super::Host;
@@ -127,27 +128,17 @@ impl Host {
     }
 
     /// # Errors
-    /// An unreadable project, a missing or malformed effect resource, or an effect the project
-    /// draws that is not registered.
+    /// A missing or malformed effect resource, or an effect the project draws that is not
+    /// registered.
     pub fn prepare(
         &mut self,
-        project: &str,
+        project: RequestProject,
         effect_assets: &HashMap<String, PathBuf>,
         effects: Vec<EffectRequest>,
-    ) -> Result<(Project, EngineProject), HostPipelineError> {
-        let project = Project::from_json(project).map_err(HostPipelineError::from_error)?;
-        self.prepare_project(project, effect_assets, effects)
-    }
-
-    pub(crate) fn prepare_project(
-        &mut self,
-        project: Project,
-        effect_assets: &HashMap<String, PathBuf>,
-        effects: Vec<EffectRequest>,
-    ) -> Result<(Project, EngineProject), HostPipelineError> {
+    ) -> Result<(ValidProject, EngineProject), HostPipelineError> {
         let effects = wanted_effects(effects)?;
         let mut luts = HashMap::new();
-        for resource in &project.effect_resources {
+        for resource in &project.document().effect_resources {
             let path = effect_assets.get(resource.id.as_str()).ok_or_else(|| {
                 HostPipelineError::missing_input(format!(
                     "effect resource {} has no supplied asset path",
@@ -188,8 +179,7 @@ impl Host {
             }
         }
         self.hold_definitions(effects, luts)?;
-        let mut snapshot =
-            EngineProject::new(project.clone()).map_err(HostPipelineError::from_error)?;
+        let (project, mut snapshot) = project.into_parts()?;
         snapshot.set_opaque_sources(self.opaque_sources.clone());
         self.validate_project_effects(&snapshot)?;
         Ok((project, snapshot))

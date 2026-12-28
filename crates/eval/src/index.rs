@@ -7,7 +7,7 @@ use crate::{EvalError, IndexedCaptions, IndexedClip, IndexedTransition, Interval
 use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, ClipId, CompositionId, FrameInterpolation, Project, ProjectId, TimeMap, TrackKind,
-    Vec2,
+    ValidProject, Vec2,
 };
 use alpha2_time::TimeRange;
 
@@ -142,14 +142,30 @@ impl ActiveIndex {
         self.nodes.iter().map(IntervalNode::entry)
     }
 
-    /// Builds an immutable interval tree from a structurally valid project.
+    /// Validates `project` and builds its index. [`Self::of_valid`] takes one that was checked.
     ///
     /// # Errors
     ///
     /// Returns [`EvalError::InvalidProject`] when the model is invalid.
-    #[allow(clippy::too_many_lines)]
     pub fn build(project: &Project) -> Result<Self, EvalError> {
+        #[cfg(test)]
+        crate::tests::VALIDATIONS.set(crate::tests::VALIDATIONS.get() + 1);
         project.validate().map_err(EvalError::InvalidProject)?;
+        Self::of_checked(project)
+    }
+
+    /// Builds the index of a validated project.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EvalError::InvalidProject`] when the words of a caption track derive more cues
+    /// than a track holds.
+    pub fn of_valid(project: &ValidProject) -> Result<Self, EvalError> {
+        Self::of_checked(project)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn of_checked(project: &Project) -> Result<Self, EvalError> {
         let mut entries = Vec::new();
         let mut transitions = Vec::new();
         let matte_sources = project.timeline.matte_sources();

@@ -80,7 +80,7 @@ fn an_export_survives_a_hardware_session_that_fails_on_its_first_packet() {
             let mut host = create_gpu_test_host(policy).expect("host");
             let output = directory.join(format!("{name}-{}.mp4", policy.as_str()));
             let exported = host.export(
-                &project.to_string(),
+                crate::tests::request_project(&project),
                 &crate::tests::locations(&assets),
                 &HashMap::new(),
                 Vec::new(),
@@ -174,7 +174,7 @@ fn imported_frames_reuse_their_vulkan_import_tickets() {
     ] {
         let result = host
             .export(
-                &project.to_string(),
+                crate::tests::request_project(&project),
                 &crate::tests::locations(&assets),
                 &HashMap::new(),
                 Vec::new(),
@@ -261,7 +261,7 @@ fn a_resident_host_exports_again_after_a_gpu_resident_export_fails_midway() {
     let assets = HashMap::from([("video".to_owned(), corpus("h264-long-gop.mp4"))]);
     let mut export = |end: i64, name: &str, fail_at: Option<u64>| {
         host.export(
-            &project(end).to_string(),
+            crate::tests::request_project(&project(end)),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),
@@ -368,7 +368,7 @@ fn a_software_decoded_export_still_encodes_on_the_gpu() {
     let assets = HashMap::from([("video".to_owned(), corpus("h264-long-gop.mp4"))]);
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),
@@ -450,7 +450,7 @@ fn a_generated_source_exports_without_an_asset() {
     let output = directory.join("generated.mp4");
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &HashMap::new(),
             &HashMap::new(),
             Vec::new(),
@@ -545,7 +545,7 @@ fn an_untouched_clip_is_transcoded_from_its_decoded_planes() {
         let output = directory.join(name);
         let result = host
             .export(
-                &project.to_string(),
+                crate::tests::request_project(&project),
                 &crate::tests::locations(&assets),
                 &HashMap::new(),
                 Vec::new(),
@@ -709,7 +709,7 @@ fn a_clip_whose_stream_and_container_disagree_on_colour_renders_as_its_pictures(
         let output = directory.join(name);
         let result = host
             .export(
-                &project.to_string(),
+                crate::tests::request_project(&project),
                 &crate::tests::locations(&assets),
                 &HashMap::new(),
                 Vec::new(),
@@ -818,7 +818,7 @@ fn a_rendered_gpu_resident_export_carries_each_frames_colors_into_its_chroma() {
     let output = directory.join("colors.mp4");
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &HashMap::new(),
             &HashMap::new(),
             Vec::new(),
@@ -1184,7 +1184,7 @@ fn a_d3d12va_decoded_export_renders_copies_of_its_surfaces_as_software_decode_wo
         let output = directory.join(format!("{name}.mp4"));
         let result = host
             .export(
-                &project.to_string(),
+                crate::tests::request_project(&project),
                 &crate::tests::locations(&assets),
                 &HashMap::new(),
                 Vec::new(),
@@ -1322,7 +1322,7 @@ fn a_gpu_resident_export_writes_every_container_that_offers_its_codec() {
         ));
         let result = host
             .export(
-                &project.to_string(),
+                crate::tests::request_project(&project),
                 &crate::tests::locations(&assets),
                 &HashMap::new(),
                 Vec::new(),
@@ -1453,7 +1453,7 @@ fn gpu_time_is_reported_or_says_why_not() {
         ));
         let result = host
             .export(
-                &project.to_string(),
+                crate::tests::request_project(&project),
                 &HashMap::new(),
                 &HashMap::new(),
                 Vec::new(),

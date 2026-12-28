@@ -71,7 +71,10 @@ seed() {
       cp "$corpus"/*.svg "$dir"/
       hostile "$target" "$dir"
       ;;
-    extension_animated) cp "$corpus"/*.gif "$corpus"/*.webp "$corpus"/*.png "$dir"/ ;;
+    extension_animated)
+      cp "$corpus"/*.gif "$corpus"/*.webp "$corpus"/*.png "$dir"/
+      hostile "$target" "$dir"
+      ;;
     extension_exr)
       cp "$corpus"/*.exr "$dir"/
       hostile "$target" "$dir"

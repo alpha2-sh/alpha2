@@ -1,4 +1,6 @@
-use super::tests::{FRAME, clip, gain_project, load, remove, timeline_list, worst_bus_change};
+use super::tests::{
+    FRAME, clip, gain_project, load, new_time, remove, timeline_list, worst_bus_change,
+};
 use super::*;
 use alpha2_model::Extrapolation;
 use serde_json::{Value, json};
