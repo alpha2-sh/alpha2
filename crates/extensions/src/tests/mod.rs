@@ -25,7 +25,7 @@ use crate::{ExtensionError, Format, NoResources, Registry, ResourceResolver, Tim
 mod animations;
 #[cfg(feature = "exr")]
 mod exr_images;
-mod hostile;
+pub(crate) mod hostile;
 #[cfg(any(
     feature = "svg",
     feature = "animated-image",

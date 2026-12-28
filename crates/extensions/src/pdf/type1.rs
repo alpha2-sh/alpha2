@@ -1,8 +1,9 @@
 //! Finds the charstrings of a Type 1 font program by name, which read-fonts 0.46.0 keeps to itself.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::ops::ControlFlow;
 
-use memchr::{memchr_iter, memmem};
+use memchr::memmem;
 
 // Adobe Type 1 Font Format, 7.1.
 const EEXEC_KEY: u16 = 55665;
@@ -12,53 +13,74 @@ const MAX_PRIVATE_PARTS: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Charstrings {
-    named: HashMap<Vec<u8>, Vec<Vec<u8>>>,
-    writes_notdef: bool,
+    parts: Vec<Part>,
 }
 
-impl Charstrings {
-    pub(super) fn of(&self, name: &str) -> Option<&[Vec<u8>]> {
-        match self.named.get(name.as_bytes()) {
-            Some(charstrings) => Some(charstrings),
-            // read-fonts 0.46.0 makes up a missing `.notdef`.
-            None if name == ".notdef" && !self.writes_notdef => Some(&[]),
-            None => None,
-        }
-    }
+struct Part {
+    private: Vec<u8>,
+    random_bytes_of_encrypted: Option<usize>,
 }
 
 pub(super) fn charstrings(font: &[u8]) -> Charstrings {
-    let mut found = Charstrings::default();
-    for part in private_parts(font) {
-        found.add(&part);
+    let parts = private_parts(font).into_iter().map(|private| Part {
+        random_bytes_of_encrypted: random_bytes(&private),
+        private,
+    });
+    Charstrings {
+        parts: parts.collect(),
     }
-    found
 }
 
 impl Charstrings {
-    fn add(&mut self, private: &[u8]) {
-        self.writes_notdef |= memmem::find(private, b"/.notdef").is_some();
-        let skipped = random_bytes(private);
-        for at in memchr_iter(b'/', private) {
-            let Some((name, charstring)) = named(&private[at + 1..]) else {
-                continue;
-            };
-            let charstring = match skipped {
-                Some(skipped) => decrypted(charstring.iter().copied(), CHARSTRING_KEY)
-                    .skip(skipped)
-                    .collect(),
-                None => charstring.to_vec(),
-            };
-            let name = match std::str::from_utf8(name) {
-                Ok(name) => name.to_owned(),
-                Err(_) => name.iter().copied().map(char::from).collect(),
-            };
-            self.named
-                .entry(name.into_bytes())
-                .or_default()
-                .push(charstring);
-        }
+    pub(super) fn bytes_searched(&self) -> u64 {
+        let bytes = self.parts.iter().map(|part| part.private.len() as u64);
+        bytes.sum()
     }
+
+    pub(super) fn writes_notdef(&self) -> bool {
+        let mut parts = self.parts.iter();
+        parts.any(|part| memmem::find(&part.private, b"/.notdef").is_some())
+    }
+
+    pub(super) fn visit_what_reads_as(
+        &self,
+        name: &str,
+        mut visit: impl FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        for name in spellings(name) {
+            for part in &self.parts {
+                for at in memmem::find_iter(&part.private, &name) {
+                    if let Some(charstring) = charstring(&part.private[at + name.len()..]) {
+                        visit(&part.decoded(charstring))?;
+                    }
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl Part {
+    fn decoded<'p>(&self, charstring: &'p [u8]) -> Cow<'p, [u8]> {
+        self.random_bytes_of_encrypted
+            .map_or(Cow::Borrowed(charstring), |random| {
+                decrypted(charstring.iter().copied(), CHARSTRING_KEY)
+                    .skip(random)
+                    .collect()
+            })
+    }
+}
+
+/// read-fonts 0.46.0 reads a name that is not UTF-8 as Latin-1.
+fn spellings(name: &str) -> Vec<Vec<u8>> {
+    let latin1 = name.chars().map(|char| u8::try_from(char).ok());
+    let mut spellings = vec![name.as_bytes().to_vec()];
+    spellings.extend(latin1.collect::<Option<Vec<u8>>>());
+    spellings.dedup();
+    for spelling in &mut spellings {
+        spelling.insert(0, b'/');
+    }
+    spellings
 }
 
 fn random_bytes(private: &[u8]) -> Option<usize> {
@@ -73,14 +95,12 @@ fn random_bytes(private: &[u8]) -> Option<usize> {
     Some(number(value).map_or(4, |(value, _)| value))
 }
 
-fn named(text: &[u8]) -> Option<(&[u8], &[u8])> {
-    let end = text.iter().position(|byte| ends_a_token(*byte))?;
-    let (name, rest) = text.split_at(end);
-    let (length, rest) = number(rest.trim_ascii_start())?;
+fn charstring(after_name: &[u8]) -> Option<&[u8]> {
+    after_name.first().filter(|byte| ends_a_token(**byte))?;
+    let (length, rest) = number(after_name.trim_ascii_start())?;
     let rest = rest.trim_ascii_start();
     let end = rest.iter().position(u8::is_ascii_whitespace)?;
-    let charstring = rest.get(end + 1..)?.get(..length)?;
-    Some((name, charstring))
+    rest.get(end + 1..)?.get(..length)
 }
 
 const fn ends_a_token(byte: u8) -> bool {

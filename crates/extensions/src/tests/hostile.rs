@@ -208,7 +208,15 @@ fn pdf_seeds() -> Seeds {
         ("pages-doubling.pdf", pdf_doubling_pages(60)),
         ("glyphs-filled.pdf", pdf_embedded_glyphs(0, 100)),
         ("glyphs-stroked.pdf", pdf_embedded_glyphs(1, 100_000)),
+        ("nested-charstrings.pdf", pdf_nested_charstrings(20_000)),
+        ("repeated-charstring.pdf", pdf_repeated_charstring(100_000)),
+        (
+            "shared-font-program.pdf",
+            pdf_shared_font_streams(400, 20 << 20, 0),
+        ),
         ("nested-tiles.pdf", pdf_nested_tiles(250)),
+        ("text-in-any-font.pdf", pdf_text_in_any_font(16 << 20, 4000)),
+        ("cyclic-glyphs.pdf", pdf_cyclic_glyphs(400, 4)),
         ("jbig2-references.pdf", pdf_jbig2_references(100_000)),
         (
             "jpx-palette.pdf",
@@ -1650,6 +1658,151 @@ fn pdf_embedded_glyphs(mode: u8, shown: usize) -> Vec<u8> {
     )
 }
 
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_font_descriptor(file: &str) -> Vec<u8> {
+    format!(
+        "<< /Type /FontDescriptor /FontName /A /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 \
+         /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /{file} 7 0 R >>"
+    )
+    .into_bytes()
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn sfnt_font(glyphs: &[Vec<u8>], family: &str) -> Vec<u8> {
+    let mut glyf = Vec::new();
+    let mut loca = 0_u32.to_be_bytes().to_vec();
+    for glyph in glyphs {
+        glyf.extend_from_slice(glyph);
+        glyf.resize(glyf.len().next_multiple_of(4), 0);
+        loca.extend_from_slice(&u32::try_from(glyf.len()).expect("small").to_be_bytes());
+    }
+    let count = u16::try_from(glyphs.len()).expect("small");
+    let words = |words: &[u16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
+    let mut head = words(&[1, 0, 1, 0, 0, 0, 0x5f0f, 0x3cf5, 0, 1000]);
+    head.extend_from_slice(&[0; 16]);
+    head.extend_from_slice(&words(&[0, 0, 1000, 1000, 0, 8, 2, 1, 0]));
+    let mut hhea = words(&[1, 0, 800, 0, 0, 1000]);
+    hhea.extend_from_slice(&[0; 22]);
+    hhea.extend_from_slice(&words(&[1]));
+    let mut hmtx = words(&[1000, 0]);
+    hmtx.extend_from_slice(&words(&vec![0; glyphs.len() - 1]));
+    let mut name = words(&[0, 1, 18, 1, 0, 0, 1]);
+    name.extend_from_slice(&words(&[u16::try_from(family.len()).expect("small"), 0]));
+    name.extend_from_slice(family.as_bytes());
+    let maxp = words(&[
+        1, 0, count, 100, 4, 100, 4, 2, 16, 64, 16, 0, 256, 65535, 2048, 8,
+    ]);
+    let tables = [
+        (b"glyf", glyf),
+        (b"head", head),
+        (b"hhea", hhea),
+        (b"hmtx", hmtx),
+        (b"loca", loca),
+        (b"maxp", maxp),
+        (b"name", name),
+    ];
+    let mut font = words(&[1, 0, 7, 64, 2, 48]);
+    let mut body = Vec::new();
+    let start = 12 + 16 * tables.len();
+    for (tag, table) in tables {
+        font.extend_from_slice(tag);
+        for word in [0, start + body.len(), table.len()] {
+            font.extend_from_slice(&u32::try_from(word).expect("small").to_be_bytes());
+        }
+        body.extend_from_slice(&table);
+        body.resize(body.len().next_multiple_of(4), 0);
+    }
+    font.extend_from_slice(&body);
+    font
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn glyf_header(contours: i16) -> Vec<u8> {
+    [contours, 0, 0, 1000, 1000]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect()
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn glyf_composed_of(count: usize, component: u16) -> Vec<u8> {
+    const ARGS_ARE_XY: u16 = 0x02;
+    const MORE_COMPONENTS: u16 = 0x20;
+    let mut glyph = glyf_header(-1);
+    for index in 0..count {
+        let more = if index + 1 < count {
+            MORE_COMPONENTS
+        } else {
+            0
+        };
+        glyph.extend_from_slice(&(ARGS_ARE_XY | more).to_be_bytes());
+        glyph.extend_from_slice(&component.to_be_bytes());
+        glyph.extend_from_slice(&[0, 0]);
+    }
+    glyph
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn type1_encrypted(plain: &[u8], mut key: u16) -> Vec<u8> {
+    [0; 4]
+        .iter()
+        .chain(plain)
+        .map(|byte| {
+            let cipher = byte ^ (key >> 8).to_le_bytes()[0];
+            key = key
+                .wrapping_add(u16::from(cipher))
+                .wrapping_mul(52845)
+                .wrapping_add(22719);
+            cipher
+        })
+        .collect()
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_type1_font(glyph: &str, copies: usize, after: &[u8]) -> Vec<Vec<u8>> {
+    const CALLS: usize = 30;
+    const RETURN: u8 = 11;
+    let hstem = [139, 139, 1];
+    let mut subrs = vec![[&hstem.repeat(1000)[..], &[RETURN]].concat()];
+    for called in 0..3 {
+        let call = [139 + called, 10];
+        subrs.push([&call.repeat(CALLS)[..], &[RETURN]].concat());
+    }
+    let mut private = b"dup /Private 8 dict dup begin /lenIV 4 def /Subrs 4 array\n".to_vec();
+    let mut write = |before: String, code: &[u8], after: &[u8]| {
+        let code = type1_encrypted(code, 4330);
+        private.extend_from_slice(format!("{before} {} RD ", code.len()).as_bytes());
+        private.extend_from_slice(&code);
+        private.extend_from_slice(after);
+    };
+    for (index, subr) in subrs.iter().enumerate() {
+        write(format!("dup {index}"), subr, b" NP\n");
+    }
+    let width = [139, 239, 13];
+    let runs = [&width[..], &[142, 10, 14]].concat();
+    write(
+        "ND 2 index /CharStrings 2 dict dup begin\n/.notdef".into(),
+        &[&width[..], &[14]].concat(),
+        b" ND\n",
+    );
+    for _ in 0..copies {
+        write(format!("/{glyph}"), &runs, b" ND\n");
+    }
+    private.extend_from_slice(b"end end\n");
+    private.extend_from_slice(after);
+    let mut font = b"%!PS-AdobeFont-1.0: A\n/FontName /A def /FontMatrix [0.001 0 0 0.001 0 0] \
+                     readonly def /Encoding StandardEncoding def\ncurrentfile eexec\n"
+        .to_vec();
+    font.extend(type1_encrypted(&private, 55665));
+    vec![
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /A /FirstChar 65 /LastChar 65 /Widths [100] \
+          /FontDescriptor 6 0 R >>"
+            .to_vec(),
+        pdf_font_descriptor("FontFile"),
+        pdf_stream("/Filter /FlateDecode", &pdf_flate(&font)),
+    ]
+}
+
 /// ITU-T T.88 7.2.
 #[cfg(feature = "pdf")]
 pub(crate) fn jbig2_numbered_segment(
@@ -1751,6 +1904,110 @@ pub(crate) fn jbig2_huffman_dictionary(width: u32, height: u32) -> Vec<u8> {
     bits.put_length(0);
     bits.put_length(1);
     jbig2_dictionary(1, 1, 1, &bits.finish())
+}
+
+#[cfg(feature = "pdf")]
+fn pdf_nested_charstrings(entries: usize) -> Vec<u8> {
+    let mut lengths = Vec::new();
+    let mut held = 0;
+    for _ in 0..entries {
+        lengths.push(held);
+        held += format!("/x {held} y ").len();
+    }
+    let nested = joined(entries, |at| format!("/x {} y ", lengths[entries - 1 - at]));
+    pdf_one_page(
+        "<< /Font << /F 5 0 R >> >>",
+        b"BT /F 12 Tf 1 1 Td (A) Tj ET",
+        &pdf_type1_font("B", 1, nested.as_bytes()),
+    )
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_repeated_charstring(copies: usize) -> Vec<u8> {
+    pdf_one_page(
+        "<< /Font << /F 5 0 R >> >>",
+        b"BT /F 12 Tf 1 1 Td (A) Tj ET",
+        &pdf_type1_font("A", copies, b""),
+    )
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_shared_font_streams(fonts: usize, program: usize, map: usize) -> Vec<u8> {
+    let mut file = include_bytes!("../../../../tests/fonts/Alpha2Fixture.ttf").to_vec();
+    file.resize(program.max(file.len()), 0);
+    let line = "1 beginbfchar <0041> <0041> endbfchar\n";
+    let map = line.repeat(map / line.len());
+    let mut objects = vec![
+        pdf_stream("/Filter /FlateDecode", &pdf_flate(map.as_bytes())),
+        pdf_font_descriptor("FontFile2"),
+        pdf_stream("/Filter /FlateDecode", &pdf_flate(&file)),
+    ];
+    objects.extend((0..fonts).map(|font| {
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /A{font} /FontDescriptor 6 0 R \
+             /ToUnicode 5 0 R >>"
+        )
+        .into_bytes()
+    }));
+    let named = joined(fonts, |font| format!("/F{font} {} 0 R ", font + 8));
+    let shown = joined(fonts, |font| format!("/F{font} 12 Tf (A) Tj "));
+    pdf_one_page(
+        &format!("<< /Font << {named} >> >>"),
+        format!("BT {shown} ET").as_bytes(),
+        &objects,
+    )
+}
+
+#[cfg(feature = "pdf")]
+fn pdf_text_in_any_font(shown: usize, fonts: usize) -> Vec<u8> {
+    let text = [
+        b"/X Do BT /F0 12 Tf (".as_slice(),
+        &vec![b'A'; shown],
+        b") Tj ET",
+    ]
+    .concat();
+    let mut objects = vec![
+        pdf_stream("/Filter /FlateDecode", &pdf_flate(&text)),
+        pdf_stream("/Type /XObject /Subtype /Form /BBox [0 0 60 30]", b"Q Q"),
+    ];
+    objects.extend(
+        (0..fonts).map(|_| b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()),
+    );
+    let named = joined(fonts, |font| format!("/F{font} {} 0 R ", font + 6));
+    pdf_page(
+        &format!("/Resources << /XObject << /X 5 0 R >> /Font << {named} >> >> /Contents 4 0 R"),
+        &objects,
+    )
+}
+
+#[cfg(feature = "pdf")]
+fn pdf_cyclic_glyphs(fan: usize, levels: u16) -> Vec<u8> {
+    let mut objects = pdf_truetype_font(&sfnt_font(&glyf_cycle(fan, levels), "A"));
+    objects.insert(0, pdf_stream("", b"BT /F 12 Tf 1 1 Td <0001> Tj ET"));
+    pdf_page(
+        "/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R",
+        &objects,
+    )
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn glyf_cycle(fan: usize, levels: u16) -> Vec<Vec<u8>> {
+    let next = (1..=levels).map(|level| glyf_composed_of(fan, level % levels + 1));
+    std::iter::once(Vec::new()).chain(next).collect()
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_truetype_font(font: &[u8]) -> Vec<Vec<u8>> {
+    vec![
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /A /Encoding /Identity-H \
+          /DescendantFonts [8 0 R] >>"
+            .to_vec(),
+        pdf_font_descriptor("FontFile2"),
+        pdf_stream("/Filter /FlateDecode", &pdf_flate(font)),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /A /CIDSystemInfo << /Registry (Adobe) \
+          /Ordering (Identity) /Supplement 0 >> /DW 1 /FontDescriptor 6 0 R >>"
+            .to_vec(),
+    ]
 }
 
 #[cfg(feature = "pdf")]

@@ -1262,6 +1262,13 @@ impl<'a> Walk<'a> {
         let any_mode: Vec<TextMode> = self.text_modes.iter().copied().collect();
         let mut total = NOTHING;
         for ((font, mode), text) in &content.texts {
+            let modes = match mode {
+                Some(mode) if !self.unbalanced => std::slice::from_ref(mode),
+                _ => &any_mode,
+            };
+            if modes.iter().all(|mode| mode.outlines_computed() == 0) {
+                continue;
+            }
             let mut fonts = state_fonts.to_vec();
             if self.unbalanced || font.is_none() && content.is_form {
                 fonts.extend(outlines.fonts());
@@ -1274,10 +1281,6 @@ impl<'a> Walk<'a> {
             }
             fonts.sort_unstable();
             fonts.dedup();
-            let modes = match mode {
-                Some(mode) if !self.unbalanced => std::slice::from_ref(mode),
-                _ => &any_mode,
-            };
             total = total.add(outlines.cost(fonts, text, modes)?);
         }
         Ok(total)

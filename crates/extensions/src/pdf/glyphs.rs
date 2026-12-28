@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use hayro_font::{Font, FontCache, FontGlyph, FontQuery, GlyphId, OutlineGlyph};
 use hayro_svg::hayro_interpret::InterpreterSettings;
-use hayro_svg::hayro_syntax::object::Dict;
+use hayro_svg::hayro_syntax::object::{Dict, ObjectIdentifier, Stream};
 use kurbo::PathEl;
 
 use super::content::{Cost, NOTHING, Text, TextMode};
-use super::programs::Program;
+use super::programs::{Program, Steps, program_stream};
 use super::scan::is_named;
 use crate::api::ExtensionError;
 
@@ -56,7 +56,7 @@ impl Outline {
 struct Loaded<'a> {
     font: Font<'a>,
     is_simple: bool,
-    program: Option<Program>,
+    program: Option<Rc<Program>>,
 }
 
 pub(super) struct Outlines<'a> {
@@ -64,6 +64,7 @@ pub(super) struct Outlines<'a> {
     settings: InterpreterSettings,
     dicts: Vec<Dict<'a>>,
     loaded: HashMap<usize, Option<Rc<Loaded<'a>>>>,
+    programs: HashMap<ObjectIdentifier, Option<Rc<Program>>>,
     known: HashMap<(usize, GlyphId), Outline>,
     defined: HashSet<u128>,
     defined_bytes: u64,
@@ -86,6 +87,7 @@ impl<'a> Outlines<'a> {
             },
             dicts: Vec::new(),
             loaded: HashMap::new(),
+            programs: HashMap::new(),
             known: HashMap::new(),
             defined: HashSet::new(),
             defined_bytes: 0,
@@ -115,11 +117,18 @@ impl<'a> Outlines<'a> {
             return Ok(NOTHING);
         };
         let mut most = None::<Outline>;
+        let mut bytes = None;
         for font in fonts {
+            self.count_code()?;
             let Some(loaded) = self.load(font) else {
                 continue;
             };
-            let used = self.shown(font, &loaded, text)?;
+            let used = if loaded.is_simple {
+                let bytes = bytes.get_or_insert_with(|| text.bytes());
+                self.bytes_shown(font, &loaded, bytes)?
+            } else {
+                self.codes_shown(font, &loaded, text)?
+            };
             let so_far = most.unwrap_or_default();
             most = Some(Outline {
                 steps: so_far.steps.max(used.steps),
@@ -138,39 +147,54 @@ impl<'a> Outlines<'a> {
         if let Some(known) = self.loaded.get(&font) {
             return known.clone();
         }
-        let dict = &self.dicts[font];
+        let dict = self.dicts[font].clone();
         let loaded = self
             .cache
             .font(
-                dict,
+                &dict,
                 &self.settings.font_resolver,
                 &self.settings.cmap_resolver,
             )
             .map(|font| {
                 Rc::new(Loaded {
                     font,
-                    is_simple: !is_named(dict, b"Subtype", b"Type0"),
-                    program: Program::of(dict),
+                    is_simple: !is_named(&dict, b"Subtype", b"Type0"),
+                    program: program_stream(&dict).and_then(|stream| self.program(&stream)),
                 })
             });
         self.loaded.insert(font, loaded.clone());
         loaded
     }
 
-    fn shown(
+    fn program(&mut self, stream: &Stream<'_>) -> Option<Rc<Program>> {
+        let load = || Program::of(stream).map(Rc::new);
+        match stream.dict().obj_id() {
+            Some(id) => self.programs.entry(id).or_insert_with(load).clone(),
+            None => load(),
+        }
+    }
+
+    fn bytes_shown(
+        &mut self,
+        font: usize,
+        loaded: &Loaded<'a>,
+        bytes: &[(u32, u64)],
+    ) -> Result<Outline, ExtensionError> {
+        let mut total = Outline::default();
+        for (code, times) in bytes {
+            let each = self.outline(font, loaded, *code)?;
+            total = total.add(each.times(*times));
+        }
+        Ok(total)
+    }
+
+    fn codes_shown(
         &mut self,
         font: usize,
         loaded: &Loaded<'a>,
         text: &Text,
     ) -> Result<Outline, ExtensionError> {
         let mut total = Outline::default();
-        if loaded.is_simple {
-            for (code, times) in text.bytes() {
-                let each = self.outline(font, loaded, code)?;
-                total = total.add(each.times(times));
-            }
-            return Ok(total);
-        }
         for string in text.strings() {
             let mut at = 0;
             while at < string.len() {
@@ -182,12 +206,7 @@ impl<'a> Outlines<'a> {
         Ok(total)
     }
 
-    fn outline(
-        &mut self,
-        font: usize,
-        loaded: &Loaded<'a>,
-        code: u32,
-    ) -> Result<Outline, ExtensionError> {
+    fn count_code(&mut self) -> Result<(), ExtensionError> {
         self.codes += 1;
         if self.codes > MAX_CODES_READ {
             return Err(ExtensionError::Budget(format!(
@@ -195,12 +214,22 @@ impl<'a> Outlines<'a> {
                  font it can be shown in"
             )));
         }
+        Ok(())
+    }
+
+    fn outline(
+        &mut self,
+        font: usize,
+        loaded: &Loaded<'a>,
+        code: u32,
+    ) -> Result<Outline, ExtensionError> {
+        self.count_code()?;
         let id = loaded.font.map_code(code);
         if let Some(known) = self.known.get(&(font, id)) {
             return Ok(*known);
         }
         let measured = match loaded.font.glyph(id, code) {
-            FontGlyph::Outline(glyph) => self.measure(&glyph, loaded.program.as_ref())?,
+            FontGlyph::Outline(glyph) => self.measure(&glyph, loaded.program.as_deref())?,
             FontGlyph::Type3(_) => Outline::default(),
         };
         self.known.insert((font, id), measured);
@@ -213,11 +242,10 @@ impl<'a> Outlines<'a> {
         program: Option<&Program>,
     ) -> Result<Outline, ExtensionError> {
         let left = MAX_OUTLINE_STEPS - self.steps;
-        let mut steps = match program {
-            Some(program) => program.steps(glyph.glyph_id(), left),
-            None => 0,
-        };
-        if steps > left {
+        let steps = program.map_or_else(Steps::default, |program| {
+            program.steps(glyph.glyph_id(), left)
+        });
+        if steps.counting.max(steps.drawn) > left {
             return Err(too_many_steps());
         }
         let (mut elements, mut numbers) = (0, 0);
@@ -230,8 +258,7 @@ impl<'a> Outlines<'a> {
                 PathEl::ClosePath => 0,
             };
         }
-        steps += elements;
-        self.steps += steps;
+        self.steps += steps.counting + elements;
         if self.steps > MAX_OUTLINE_STEPS {
             return Err(too_many_steps());
         }
@@ -244,7 +271,7 @@ impl<'a> Outlines<'a> {
             }
         }
         Ok(Outline {
-            steps,
+            steps: steps.drawn + elements,
             text: elements + numbers * TRANSFORMED_NUMBER_BYTES,
         })
     }
