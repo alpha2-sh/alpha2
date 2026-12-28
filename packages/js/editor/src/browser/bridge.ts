@@ -448,6 +448,7 @@ const DEGRADED_PREVIEW_ISSUE =
  * audio worklet and decodes the first block, about 1.5 s on Firefox.
  */
 const AUDIO_START_TIMEOUT_MS = 3000;
+const MAX_RECOVERIES_PER_FRAME = 2;
 
 /**
  * The default media adapter. Each file stages in its own `AssetLibrary`, apart from the bridge's
@@ -2099,11 +2100,11 @@ export function createBrowserBridge(
   async function renderAt(
     at: number,
     project: Project,
-    recovered = false,
+    recoveries = 0,
     sought = false,
   ): Promise<boolean> {
     try {
-      const rendered = await renderFrame(at, project, recovered, sought);
+      const rendered = await renderFrame(at, project, recoveries > 0, sought);
       setPreviewIssue(degradedShown.length > 0 ? DEGRADED_PREVIEW_ISSUE : null);
       return rendered;
     } catch (error) {
@@ -2124,7 +2125,13 @@ export function createBrowserBridge(
         throw error;
       }
       const lost = failed === "gpu" && (deviceLost || isGpuLoss(error));
-      if (recovered || !lost || !boundCanvas || disposed) throw error;
+      if (
+        !lost ||
+        !boundCanvas ||
+        disposed ||
+        recoveries >= MAX_RECOVERIES_PER_FRAME
+      )
+        throw error;
       // The worker's report travels with its error; the main renderer reads its own.
       const report =
         lossReportOf(error) ??
@@ -2136,7 +2143,7 @@ export function createBrowserBridge(
         webgpuAdapter: false,
       });
       if (!(await recoverPreview(step))) return false;
-      return renderAt(at, await loaded(), true);
+      return renderAt(at, await loaded(), recoveries + 1);
     }
   }
   let seekInFlight: SeekInFlight | null = null;
@@ -2346,7 +2353,7 @@ export function createBrowserBridge(
       if (!(await previewReady())) return false;
       const project = await loaded();
       if (requested !== tick) return false;
-      return renderAt(requested, project, false, true);
+      return renderAt(requested, project, 0, true);
     });
   }
   function pause(): void {

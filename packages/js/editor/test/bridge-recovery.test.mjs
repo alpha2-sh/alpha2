@@ -156,6 +156,37 @@ test(
 );
 
 test(
+  "a GPU lost again under the recovered frame moves that frame to the cpu without an error",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(await bridge.seek(0), true);
+    const engines = globalThis.stubEngine.engines.length;
+    loseUnderNextFrame(latestEngine(), Date.now() - 5000);
+    globalThis.stubEngine.start = async (engine) => {
+      if (engine.options.renderer !== "cpu") loseUnderNextFrame(engine);
+    };
+    try {
+      assert.equal(await bridge.seek(4000), true);
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
+    assert.deepEqual(
+      globalThis.stubEngine.engines
+        .slice(engines)
+        .map((engine) => engine.options.renderer),
+      ["auto", "cpu"],
+    );
+    assert.equal(bridge.previewRecoveries, 2);
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "a preview whose every recovery rung fails is unavailable, reported once",
   { skip },
   async () => {
