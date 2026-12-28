@@ -8,6 +8,8 @@ import type { ExportFailureCode } from "alpha2/export-failure";
 import {
   canonicalProject,
   dataReferences,
+  frozenCopy,
+  parseFrozenJson,
   projectEnd,
   providerReadsFile,
   validateProject,
@@ -315,23 +317,26 @@ export function assertJson(
     height: number;
     frozen: boolean;
   }[] = [];
-  const pending: [unknown, number, number][] = [[value, 0, -1]];
-  while (pending.length) {
-    const [next, depth, parent] = pending.pop()!;
+  const pending: [object, number, number][] = [];
+  const visit = (next: unknown, depth: number, parent: number): void => {
     if (next === null || typeof next === "string" || typeof next === "boolean")
-      continue;
-    if (typeof next === "number" && Number.isFinite(next)) continue;
-    const container =
-      Array.isArray(next) ||
-      (typeof next === "object" &&
-        Object.getPrototypeOf(next) === Object.prototype);
-    if (!container)
+      return;
+    if (typeof next === "number" && Number.isFinite(next)) return;
+    if (
+      typeof next !== "object" ||
+      !(Array.isArray(next) || Object.getPrototypeOf(next) === Object.prototype)
+    )
       throw new EditorError(
         "invalid_document",
         "Document must contain finite JSON values",
         "validate",
       );
-    const known = jsonHeights.get(next as object);
+    pending.push([next, depth, parent]);
+  };
+  visit(value, 0, -1);
+  while (pending.length) {
+    const [next, depth, parent] = pending.pop()!;
+    const known = jsonHeights.get(next);
     if (known !== undefined) {
       if (depth + known > maxDepth) throw tooDeep();
       if (parent >= 0)
@@ -344,13 +349,15 @@ export function assertJson(
     if (depth >= maxDepth) throw tooDeep();
     const index = containers.length;
     containers.push({
-      node: next as object,
+      node: next,
       parent,
       height: 1,
       frozen: Object.isFrozen(next),
     });
-    for (const child of Object.values(next as object))
-      pending.push([child, depth + 1, index]);
+    const children: readonly unknown[] = Array.isArray(next)
+      ? next
+      : Object.values(next);
+    for (const child of children) visit(child, depth + 1, index);
   }
   for (let index = containers.length - 1; index >= 0; index--) {
     const entry = containers[index];
@@ -451,46 +458,47 @@ function stringLength(text: string): number {
 }
 /**
  * UTF-8 bytes of `JSON.stringify(value)` for a value {@link assertJson} accepted, without building
- * the string. Deep-frozen parts are measured once. Returns the length and whether it may be cached.
+ * the string. Deep-frozen parts are measured once.
  */
-function jsonLength(value: unknown): [number, boolean] {
-  if (value === null) return [4, true];
-  if (typeof value === "string") return [stringLength(value), true];
+function jsonLength(value: unknown): number {
+  if (value === null) return 4;
+  if (typeof value === "string") return stringLength(value);
   // `assertJson` leaves only finite numbers and booleans here.
   if (typeof value === "number" || typeof value === "boolean")
-    return [String(value).length, true];
-  if (typeof value !== "object") return [0, true];
+    return String(value).length;
+  if (typeof value !== "object") return 0;
   const known = jsonLengths.get(value);
-  if (known !== undefined) return [known, true];
+  if (known !== undefined) return known;
   let frozen = Object.isFrozen(value);
   let bytes: number;
   if (Array.isArray(value)) {
     bytes = 1 + Math.max(value.length, 1);
     for (const item of value as unknown[]) {
-      const [length, cached] = jsonLength(item);
-      bytes += length;
-      frozen &&= cached;
+      bytes += jsonLength(item);
+      frozen &&= measured(item);
     }
   } else {
     const entries = Object.entries(value);
     bytes = 1 + Math.max(entries.length, 1);
     for (const [key, field] of entries) {
-      const [length, cached] = jsonLength(field);
-      bytes += stringLength(key) + 1 + length;
-      frozen &&= cached;
+      bytes += stringLength(key) + 1 + jsonLength(field);
+      frozen &&= measured(field);
     }
   }
   if (frozen) jsonLengths.set(value, bytes);
-  return [bytes, frozen];
+  return bytes;
+}
+function measured(value: unknown): boolean {
+  return typeof value !== "object" || value === null || jsonLengths.has(value);
 }
 function assertDocumentSize(document: EditorDocument): void {
-  if (jsonLength(document.project)[0] > MAX_PROJECT_JSON_BYTES)
+  if (jsonLength(document.project) > MAX_PROJECT_JSON_BYTES)
     throw new EditorError(
       "too_large",
       "Engine JSON exceeds its size limit",
       "validate",
     );
-  if (jsonLength(document)[0] > MAX_EDITOR_FILE_BYTES)
+  if (jsonLength(document) > MAX_EDITOR_FILE_BYTES)
     throw new EditorError(
       "too_large",
       "Editor document exceeds the 128 MiB file limit",
@@ -699,7 +707,7 @@ export function createDocument(
   return withValidated(() => {
     assertJson(project, MAX_JSON_DEPTH);
     // Freeze before validation so validated parts are reused when edits check them.
-    const copy = freeze(canonicalProject(structuredClone(project)));
+    const copy = freeze(canonicalProject(frozenCopy(project)));
     if (!knownValid(project)) {
       const errors = validateProject(copy);
       if (errors.length)
@@ -783,7 +791,7 @@ export function parseDocument(text: string): EditorDocument {
     throw new EditorError("too_large", "Editor file exceeds 128 MiB", "open");
   let data: unknown;
   try {
-    data = JSON.parse(text);
+    data = parseFrozenJson(text);
   } catch (cause) {
     throw new EditorError(
       "invalid_document",

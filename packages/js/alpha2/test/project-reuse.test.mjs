@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 
 import {
   TICKS_PER_SECOND,
+  frozenCopy,
+  parseFrozenJson,
   validateProject,
   validateProjectJson,
 } from "../dist/project.js";
@@ -216,6 +218,68 @@ test("a frozen object that could still change is checked each time", () => {
   assert.deepEqual(validateProject(outside), []);
   outside.timeline.tracks[0].clips.push(clip("d", 6));
   assert.deepEqual(validateProject(outside), ["duplicate clip id d"]);
+});
+
+function keysRead(run) {
+  const { ownKeys } = Reflect;
+  let read = 0;
+  Reflect.ownKeys = (value) => {
+    read += 1;
+    return ownKeys(value);
+  };
+  try {
+    run();
+  } finally {
+    Reflect.ownKeys = ownKeys;
+  }
+  return read;
+}
+
+const deeplyFrozen = (value) =>
+  parts(value).every((part) => Object.isFrozen(part.value));
+
+test("a frozen copy is checked once and cannot change", () => {
+  const project = base();
+  const copies = [
+    frozenCopy(project),
+    parseFrozenJson(JSON.stringify(project)),
+  ];
+  for (const copy of copies) {
+    assert.deepEqual(copy, project);
+    assert.ok(deeplyFrozen(copy));
+    assert.equal(
+      keysRead(() => assert.deepEqual(validateProject(copy), [])),
+      0,
+    );
+  }
+  assert.ok(!Object.isFrozen(project.timeline));
+  project.timeline.tracks[0].clips.push(clip("a", 6));
+  assert.deepEqual(validateProject(copies[0]), []);
+  assert.deepEqual(validateProject(frozenCopy(project)), [
+    "duplicate clip id a",
+  ]);
+  assert.equal(parseFrozenJson("3"), 3);
+  assert.throws(() => parseFrozenJson("{"), SyntaxError);
+});
+
+test("a value that JSON cannot hold is copied but not remembered", () => {
+  for (const odd of [new Map([["a", 1]]), new Date(0), Array(2)]) {
+    const project = base();
+    project.timeline.tracks[0].clips[0].extra = odd;
+    const copy = frozenCopy(project);
+    assert.deepEqual(copy, project);
+    assert.notEqual(copy.timeline.tracks[0].clips[0].extra, odd);
+    assert.ok(Object.isFrozen(copy.timeline.tracks[0].clips[0]));
+    for (let time = 0; time < 2; time++)
+      assert.ok(keysRead(() => validateProject(copy)) > 0);
+  }
+  const shared = { deep: [1] };
+  const looped = { shared, again: [shared] };
+  looped.self = looped;
+  const copy = frozenCopy(looped);
+  assert.equal(copy.self, copy);
+  assert.equal(copy.again[0], copy.shared);
+  assert.ok(Object.isFrozen(copy.shared.deep));
 });
 
 function random(seed) {

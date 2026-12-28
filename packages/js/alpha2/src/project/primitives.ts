@@ -203,6 +203,76 @@ export function sealed(value: unknown): boolean {
   return true;
 }
 
+function freezePlain<T>(value: T): T {
+  if (typeof value !== "object" || value === null) return value;
+  const entered = new Set<object>();
+  const pending: { readonly node: object; readonly leaving: boolean }[] = [
+    { node: value, leaving: false },
+  ];
+  while (pending.length) {
+    const { node, leaving } = pending.pop()!;
+    if (leaving) {
+      sealFresh(node);
+      continue;
+    }
+    if (entered.has(node)) continue;
+    entered.add(node);
+    if (ArrayBuffer.isView(node)) continue;
+    pending.push({ node, leaving: true });
+    for (const child of Array.isArray(node)
+      ? (node as unknown[])
+      : (Object.values(node) as unknown[]))
+      if (typeof child === "object" && child !== null && !immutable.has(child))
+        pending.push({ node: child, leaving: false });
+  }
+  return value;
+}
+
+export function sealFresh(node: object): boolean {
+  Object.freeze(node);
+  if (!holdsOnlyImmutable(node)) return false;
+  immutable.add(node);
+  return true;
+}
+
+function holdsOnlyImmutable(node: object): boolean {
+  const held = (child: unknown) =>
+    typeof child !== "object" || child === null || immutable.has(child);
+  if (!Array.isArray(node)) {
+    const prototype: unknown = Object.getPrototypeOf(node);
+    return (
+      (prototype === Object.prototype || prototype === null) &&
+      Object.values(node).every(held)
+    );
+  }
+  for (let index = 0; index < node.length; index++) {
+    const child: unknown = node[index];
+    if (child === undefined || !held(child)) return false;
+  }
+  return true;
+}
+
+/**
+ * `JSON.parse(text)`, deep-frozen. For a value that is validated more than once, such as a project
+ * that is edited: `validateProject` walks each part of it a single time.
+ *
+ * @throws {SyntaxError} When `text` is not JSON.
+ */
+export function parseFrozenJson(text: string): unknown {
+  return freezePlain(JSON.parse(text) as unknown);
+}
+
+/**
+ * A deep-frozen structured clone of `value`, checked once like the result of
+ * {@link parseFrozenJson}. A part that is no plain array or object, such as a `Map`, is cloned
+ * too, and it and what holds it are checked each time.
+ *
+ * @throws {DOMException} When `value` holds something that cannot be cloned.
+ */
+export function frozenCopy<T>(value: T): T {
+  return freezePlain(structuredClone(value));
+}
+
 /**
  * Whether `rate` has positive 32-bit `num` and `den` and at most {@link TICKS_PER_SECOND} frames
  * per second.

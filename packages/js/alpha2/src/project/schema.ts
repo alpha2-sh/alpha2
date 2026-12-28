@@ -21,6 +21,7 @@ import {
 import {
   finiteNumber,
   isRecord,
+  sealFresh,
   sealed,
   validFrameRate,
   exceedsBytes,
@@ -32,8 +33,7 @@ function rememberShape(node: ShapeNode, value: object, read: unknown): void {
   if (!sealed(value)) return;
   if (read !== value) {
     if (typeof read !== "object" || read === null) return;
-    Object.freeze(read);
-    if (!sealed(read)) return;
+    if (!sealFresh(read) && !sealed(read)) return;
   }
   readShapes.set(value, { node, read });
 }
