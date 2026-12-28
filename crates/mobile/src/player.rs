@@ -44,6 +44,8 @@ pub(crate) const PRESENT_REFUSED: &str = "the GPU cannot present to this window"
 
 /// How often a preview held in the background with a frame to draw checks for the app's return.
 const PAUSED_POLL: Duration = Duration::from_millis(50);
+const FIRST_REOPEN: Duration = Duration::from_millis(100);
+const LONGEST_REOPEN: Duration = Duration::from_secs(8);
 
 // Below Android's 5 s main-thread ANR limit during SurfaceHolder.surfaceDestroyed.
 const DETACH_WAIT: Duration = Duration::from_secs(4);
@@ -960,10 +962,25 @@ impl Output {
     /// Opens a GPU device that presents to `window`; GPU errors no call returns go to `errors`.
     fn open(
         window: NativeWindow,
+        size: (u32, u32),
+        gpu_frames: bool,
+        errors: Arc<Shared>,
+    ) -> Result<Self, (String, NativeWindow)> {
+        match Self::open_on(&window, size, gpu_frames, errors) {
+            Ok((mut output, surface, config)) => {
+                output.surface = Some((surface, config, window));
+                Ok(output)
+            }
+            Err(error) => Err((error, window)),
+        }
+    }
+
+    fn open_on(
+        window: &NativeWindow,
         (width, height): (u32, u32),
         gpu_frames: bool,
         errors: Arc<Shared>,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, wgpu::Surface<'static>, wgpu::SurfaceConfiguration), String> {
         let backends = if cfg!(target_vendor = "apple") {
             wgpu::Backends::METAL
         } else {
@@ -974,10 +991,20 @@ impl Output {
         let request = DeviceRequest::Window(&instance, &surface);
         let open = || crate::zero_copy::open(&request, gpu_frames);
         #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+        if errors.lossy.refuses_open() {
+            return Err("the test opens no device".to_owned());
+        }
+        #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
         let open = || errors.lossy.during(open);
         let (gpu, frames) = open().map_err(|error| error.to_string())?;
         // A window that goes away or a driver that refuses it reports here, not as a crash.
-        gpu.set_diagnostic_handler(move |diagnostic| record(&errors, diagnostic.to_string()));
+        gpu.set_diagnostic_handler(move |diagnostic| {
+            #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+            if matches!(diagnostic, alpha2_gpu::GpuDiagnostic::DeviceLost { .. }) {
+                errors.lossy.saw_loss();
+            }
+            record(&errors, diagnostic.to_string());
+        });
         let config = gpu
             .surface_config(&surface, width.max(1), height.max(1))
             .ok_or_else(|| PRESENT_REFUSED.to_owned())?;
@@ -987,14 +1014,15 @@ impl Output {
         renderer
             .register_builtins()
             .map_err(|diagnostics| format!("built-in effects failed to compile: {diagnostics}"))?;
-        Ok(Self {
+        let output = Self {
             renderer,
             gpu,
             frames,
             instance,
             presenter,
-            surface: Some((surface, config, window)),
-        })
+            surface: None,
+        };
+        Ok((output, surface, config))
     }
 
     fn is_lost(&self) -> bool {
@@ -1136,9 +1164,12 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
         // In the background nothing touches the GPU, but commands are still carried out: an end
         // or a detach must not wait for the app to return to the foreground.
         let wait = if paused {
-            (state.deferred.is_some() || state.held.is_some()).then_some(PAUSED_POLL)
+            (state.deferred.is_some() || state.held.is_some() || state.reopen.is_some())
+                .then_some(PAUSED_POLL)
+        } else if state.playing() {
+            Some(Duration::ZERO)
         } else {
-            state.playing().then_some(Duration::ZERO)
+            state.reopen.as_ref().map(Reopen::wait)
         };
         let command = if let Some(wait) = wait {
             match commands.recv_timeout(wait) {
@@ -1167,6 +1198,11 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
             continue;
         }
         if paused {
+            continue;
+        }
+        if !state.playing() && state.reopen.as_ref().is_some_and(Reopen::is_due) {
+            let token = shared.render_token();
+            state.show(session, shared, &token);
             continue;
         }
         state.watch_audio(shared);
@@ -1237,10 +1273,28 @@ type AudioWindows = WindowedAudioSources<AudioStream>;
 /// Opens a source's stream for the preview.
 type OpenSource = Box<dyn FnMut(&SourceId) -> Result<SourceStream, String> + Send>;
 
+struct Reopen {
+    window: NativeWindow,
+    size: (u32, u32),
+    due: Instant,
+    delay: Duration,
+}
+
+impl Reopen {
+    fn wait(&self) -> Duration {
+        self.due.saturating_duration_since(Instant::now())
+    }
+
+    fn is_due(&self) -> bool {
+        self.wait().is_zero()
+    }
+}
+
 /// The preview thread's state.
 struct State {
     showing: Showing,
     output: Option<Output>,
+    reopen: Option<Reopen>,
     frames: FramePlayer<RenderedTexture>,
     quality: QualityProfile,
     cache: Option<SourceFrameCache>,
@@ -1405,6 +1459,7 @@ impl State {
         let providers = Arc::new(showing.providers());
         Self {
             output: None,
+            reopen: None,
             frames: FramePlayer::new(preview_quality(&showing.request, None)).unwrap_or_default(),
             quality: preview_quality(&showing.request, None),
             cache: None,
@@ -1440,6 +1495,7 @@ impl State {
         if let Some(deferred) = self.deferred.as_mut() {
             deferred.window = None;
         }
+        self.reopen = None;
         if let Some(output) = self.output.as_mut() {
             output.release_surface();
         }
@@ -1532,10 +1588,8 @@ impl State {
             self.attach(window, (width, height), session, shared);
             return;
         }
-        if let Some((width, height)) = deferred.size
-            && let Some(output) = self.output.as_mut()
-        {
-            output.resize(width, height);
+        if let Some(size) = deferred.size {
+            self.resize(size);
         }
         self.frames.reset();
         let token = shared.render_token();
@@ -1557,17 +1611,19 @@ impl State {
         session: &Session,
         shared: &Arc<Shared>,
     ) {
-        if self.output.as_ref().is_some_and(Output::is_lost) {
+        let mut lost = self.reopen.take().is_some();
+        if self.lost_output() {
             self.drop_output(session, shared);
+            lost = true;
         }
         let attached = match self.output.as_mut() {
             Some(output) => match output.attach(window, width, height) {
-                Ok(()) => Ok(()),
-                Err((_, window)) if self.output.as_ref().is_some_and(Output::is_lost) => {
+                Err((_, window)) if self.lost_output() => {
                     self.drop_output(session, shared);
+                    lost = true;
                     self.open_output(window, (width, height), session, shared)
                 }
-                Err((error, _)) => Err(error),
+                attached => attached,
             },
             None => self.open_output(window, (width, height), session, shared),
         };
@@ -1578,7 +1634,21 @@ impl State {
                 let token = shared.render_token();
                 self.show(session, shared, &token);
             }
-            Err(error) => record(shared, error),
+            Err((error, window)) => {
+                record(shared, error);
+                if lost {
+                    self.reopen_after(FIRST_REOPEN, window, (width, height));
+                }
+            }
+        }
+    }
+
+    fn resize(&mut self, (width, height): (u32, u32)) {
+        if let Some(output) = self.output.as_mut() {
+            output.resize(width, height);
+        }
+        if let Some(reopen) = self.reopen.as_mut() {
+            reopen.size = (width, height);
         }
     }
 
@@ -1588,7 +1658,7 @@ impl State {
         size: (u32, u32),
         session: &Session,
         shared: &Arc<Shared>,
-    ) -> Result<(), String> {
+    ) -> Result<(), (String, NativeWindow)> {
         let output = Output::open(window, size, session.gpu_frames, Arc::clone(shared))?;
         register_resources(&mut self.resources, &output.renderer, &self.showing, shared);
         self.effects
@@ -1621,18 +1691,39 @@ impl State {
         self.output.take()?.close()
     }
 
-    fn reopen_output(&mut self, session: &Session, shared: &Arc<Shared>) -> bool {
+    fn lost_output(&self) -> bool {
+        self.output.as_ref().is_some_and(Output::is_lost)
+    }
+
+    fn reopen_after(&mut self, delay: Duration, window: NativeWindow, size: (u32, u32)) {
+        self.reopen = Some(Reopen {
+            window,
+            size,
+            due: Instant::now() + delay,
+            delay,
+        });
+    }
+
+    fn give_up_output(&mut self, delay: Duration, session: &Session, shared: &Shared) {
         alpha2_os::diagnostic!("alpha2 preview: the GPU device was lost; opening a new one");
-        let Some((window, size)) = self.drop_output(session, shared) else {
-            return false;
-        };
-        match self.open_output(window, size, session, shared) {
-            Ok(()) => true,
-            Err(error) => {
-                record(shared, error);
-                false
-            }
+        if let Some((window, size)) = self.drop_output(session, shared) {
+            self.reopen_after(delay, window, size);
         }
+    }
+
+    fn reopen_due(&mut self, session: &Session, shared: &Arc<Shared>) -> Option<Duration> {
+        let Reopen {
+            window,
+            size,
+            delay,
+            ..
+        } = self.reopen.take_if(|reopen| reopen.is_due())?;
+        let next = (delay * 2).clamp(FIRST_REOPEN, LONGEST_REOPEN);
+        if let Err((error, window)) = self.open_output(window, size, session, shared) {
+            record(shared, error);
+            self.reopen_after(next, window, size);
+        }
+        Some(next)
     }
 
     const fn playing(&self) -> bool {
@@ -1803,9 +1894,7 @@ impl State {
                 }) => (*window_width, *window_height) = (width, height),
                 Some(deferred) => deferred.size = Some((width, height)),
                 None => {
-                    if let Some(output) = self.output.as_mut() {
-                        output.resize(width, height);
-                    }
+                    self.resize((width, height));
                     self.frames.reset();
                     let token = shared.render_token();
                     self.show(session, shared, &token);
@@ -1938,16 +2027,20 @@ impl State {
             output.gpu.device().destroy();
             let _ = output.gpu.poll(wgpu::PollType::wait_indefinitely());
         }
-        let lost = |state: &Self| state.output.as_ref().is_some_and(Output::is_lost);
-        let reopened = lost(self) && self.reopen_output(session, shared);
+        if self.lost_output() {
+            self.give_up_output(Duration::ZERO, session, shared);
+        }
+        let mut next = self.reopen_due(session, shared);
         let mut rendered = self.render(session, shared, cancel);
-        let sources_lost_device = std::mem::take(&mut self.sources_lost_device);
-        if !cancel.is_cancelled()
-            && !reopened
-            && (sources_lost_device || lost(self))
-            && self.reopen_output(session, shared)
-        {
-            rendered = self.render(session, shared, cancel);
+        if std::mem::take(&mut self.sources_lost_device) || self.lost_output() {
+            self.give_up_output(next.unwrap_or_default(), session, shared);
+            if next.is_none() && !cancel.is_cancelled() {
+                next = self.reopen_due(session, shared);
+                rendered = self.render(session, shared, cancel);
+                if std::mem::take(&mut self.sources_lost_device) || self.lost_output() {
+                    self.give_up_output(next.unwrap_or_default(), session, shared);
+                }
+            }
         }
         match rendered {
             Ok(()) => {}
