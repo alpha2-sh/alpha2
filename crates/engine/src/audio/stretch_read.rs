@@ -451,8 +451,9 @@ fn window<'a>(
     };
     // The map is monotonic, so checking the outermost grains checks every one in between.
     let (low, high) = stretch.grains(first, end);
-    grains.position(Stretch::chain(Stretch::segment(low)).0)?;
-    grains.position(Stretch::chain(Stretch::segment(high)).1)?;
+    let (first_grain, last_grain) = Stretch::chains(low, high);
+    grains.position(first_grain)?;
+    grains.position(last_grain)?;
     let mut read: Vec<(i64, i64)> = Vec::new();
     let join_gap = floored(JOIN_GAP_SECONDS * f64::from(rate))?;
     stretch.reach_grains(
