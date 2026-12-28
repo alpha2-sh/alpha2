@@ -62,31 +62,20 @@ impl Context<'_> {
                     format!("\"{}\" is a sound file: use an audio node", media.path),
                 ));
             }
-            FileKind::Image => Content::Image {
-                file: media.path.clone(),
-                size: size.ok_or_else(|| missing("picture size"))?,
-                blur,
-            },
+            FileKind::Image => {
+                let size = size.ok_or_else(|| missing("picture size"))?;
+                self.tell_video_fields(media, path);
+                Content::Image {
+                    file: media.path.clone(),
+                    size,
+                    blur,
+                }
+            }
             FileKind::Video => {
                 let facts = facts.ok_or_else(|| missing("media facts"))?;
-                let trim_start =
-                    Self::optional_time(path, "trim_start", media.trim_start)?.unwrap_or(0);
-                let trim_end = match Self::optional_time(path, "trim_end", media.trim_end)? {
-                    Some(trim_end) => trim_end,
-                    None => {
-                        self.facts_duration(&media.path, &format!("{path}.path"), "trim_end")?
-                    }
-                };
-                if trim_end <= trim_start {
-                    return Err(Self::error(
-                        path,
-                        format!(
-                            "it plays nothing: trim_end ({} s) is not after trim_start ({} s)",
-                            crate::compile::seconds(trim_end),
-                            crate::compile::seconds(trim_start)
-                        ),
-                    ));
-                }
+                let frame_ticks = frame_ticks(facts.frame_rate.unwrap_or(self.rate));
+                let trim = (media.trim_start, media.trim_end);
+                let trim = self.trim(path, &media.path, trim, frame_ticks, "trim_end")?;
                 let speed = media.speed.unwrap_or(1.0);
                 if !(speed.is_finite() && speed > 0.0) {
                     return Err(Self::error(
@@ -111,16 +100,11 @@ impl Context<'_> {
                         ),
                     ));
                 }
-                let rate = facts.frame_rate.unwrap_or(self.rate);
-                let frame_ticks = rate
-                    .frame_start(1)
-                    .map_or(1, alpha2_time::MediaTime::ticks)
-                    .max(1);
                 let video = VideoContent {
                     file: media.path.clone(),
                     size: size.ok_or_else(|| missing("picture size"))?,
-                    trim_start,
-                    trim_end,
+                    trim_start: trim.start,
+                    trim_end: trim.end,
                     speed,
                     speed_points,
                     reverse: media.reverse,
@@ -174,6 +158,30 @@ impl Context<'_> {
         })))
     }
 
+    fn tell_video_fields(&mut self, media: &Media, path: &str) {
+        let written = [
+            ("trim_start", media.trim_start.is_some()),
+            ("trim_end", media.trim_end.is_some()),
+            ("speed", media.speed.is_some()),
+            ("speed_points", !media.speed_points.is_empty()),
+            ("preserve_pitch", media.preserve_pitch.is_some()),
+            ("pitch_cents", media.pitch_cents.is_some()),
+            ("loop", media.r#loop),
+            ("reverse", media.reverse),
+            ("frame_interpolation", media.frame_interpolation.is_some()),
+            ("when_short", media.when_short.is_some()),
+            ("when_long", media.when_long.is_some()),
+            ("volume", media.volume.is_some()),
+        ];
+        for (field, _) in written.into_iter().filter(|(_, written)| *written) {
+            self.warn(
+                &crate::diagnose::LINT_FIELD_WITHOUT_EFFECT,
+                &format!("{path}.{field}"),
+                format!("\"{}\" is a still, which has no {field}", media.path),
+            );
+        }
+    }
+
     fn gain(path: &str, field: &str, value: f32) -> Result<f32, ComposeError> {
         if value.is_finite() && (0.0..=alpha2_model::MAX_GAIN).contains(&value) {
             Ok(value)
@@ -219,7 +227,7 @@ impl Context<'_> {
             ));
         }
         let font_px = match &counter.font_size {
-            Some(size) => self.size_px(&format!("{path}.font_size"), size)?,
+            Some(size) => self.text_px(&format!("{path}.font_size"), size)?,
             None => self.role_size(counter.style.unwrap_or(TextRole::Title)),
         };
         Ok(Prim::Visual(Box::new(Visual {
@@ -257,6 +265,17 @@ impl Context<'_> {
         })))
     }
 
+    fn text_px(&self, path: &str, size: &crate::spec::Size) -> Result<f32, ComposeError> {
+        let px = self.size_px(path, size)?;
+        self.font_fits(
+            path,
+            px,
+            alpha2_model::MAX_TEXT_GENERATOR_FONT_SIZE,
+            "a text",
+        )?;
+        Ok(px)
+    }
+
     fn role_size(&self, role: TextRole) -> f32 {
         let fraction = match role {
             TextRole::Title => self.theme.title_size,
@@ -268,7 +287,7 @@ impl Context<'_> {
     }
 
     /// The font sizes in pixels `text` is fitted between, and what ends a line it cuts.
-    fn text_fit(text: &Text, font_px: f32, path: &str) -> Result<TextFitting, ComposeError> {
+    fn text_fit(&self, text: &Text, font_px: f32, path: &str) -> Result<TextFitting, ComposeError> {
         if text.max_lines == Some(0) {
             return Err(Self::error(
                 &format!("{path}.max_lines"),
@@ -285,6 +304,9 @@ impl Context<'_> {
                         "a fit is from a positive font size up to one at least as large",
                     ));
                 }
+                let most = alpha2_model::MAX_TEXT_GENERATOR_FONT_SIZE;
+                self.font_fits(&format!("{path}.fit.min"), fit.min, most, "a text")?;
+                self.font_fits(&format!("{path}.fit.max"), max, most, "a text")?;
                 Some((fit.min, max))
             }
             None => text.max_lines.map(|_| (0.3 * font_px, font_px)),
@@ -360,7 +382,7 @@ impl Context<'_> {
         reveal: &Reveal,
         font_px: f32,
         path: &str,
-    ) -> Result<RevealPrim, ComposeError> {
+    ) -> Result<Option<RevealPrim>, ComposeError> {
         let (easing, settles) = Self::timed_easing(path, reveal.easing.as_ref())?;
         if let Easing::Steps(steps) = &easing
             && matches!(
@@ -390,13 +412,13 @@ impl Context<'_> {
             Some(seconds) => Self::time(path, "stagger", seconds)?,
             None => duration / 2,
         };
-        if duration == 0 || stagger == 0 {
+        if duration > 0 && stagger == 0 {
             return Err(Self::error(
-                path,
-                "a reveal's duration and stagger are longer than zero",
+                &format!("{path}.stagger"),
+                "a reveal's stagger is longer than zero",
             ));
         }
-        if duration / stagger > REVEAL_MAX_OVERLAP {
+        if duration > 0 && duration / stagger > REVEAL_MAX_OVERLAP {
             return Err(Self::error(
                 path,
                 format!(
@@ -416,7 +438,7 @@ impl Context<'_> {
             (RevealKind::Rise, Some(distance)) => Self::pixels(path, "distance", distance)?,
             (RevealKind::Rise, None) => 0.5 * font_px,
         };
-        Ok(RevealPrim {
+        Ok((duration > 0).then(|| RevealPrim {
             unit: match reveal.by {
                 RevealUnit::Character => TextUnit::CharactersExcludingSpaces,
                 RevealUnit::Word => TextUnit::Words,
@@ -428,7 +450,7 @@ impl Context<'_> {
             easing,
             order,
             seed: reveal.seed.unwrap_or(0),
-        })
+        }))
     }
 
     pub(super) fn lower_text(&mut self, text: &Text, path: &str) -> Result<Prim, ComposeError> {
@@ -437,16 +459,17 @@ impl Context<'_> {
         }
         Self::text_length(&text.text, &format!("{path}.text"))?;
         let font_px = match &text.font_size {
-            Some(size) => self.size_px(&format!("{path}.font_size"), size)?,
+            Some(size) => self.text_px(&format!("{path}.font_size"), size)?,
             None => self.role_size(text.style),
         };
         let fade = Self::optional_time(path, "fade", text.fade)?.unwrap_or(0);
-        let (fit, ellipsis) = Self::text_fit(text, font_px, path)?;
+        let (fit, ellipsis) = self.text_fit(text, font_px, path)?;
         let reveal = text
             .reveal
             .as_ref()
             .map(|reveal| self.reveal(reveal, font_px, &format!("{path}.reveal")))
-            .transpose()?;
+            .transpose()?
+            .flatten();
         Ok(Prim::Visual(Box::new(Visual {
             head: Self::head(path, text.id.as_ref(), text.at, text.duration)?,
             inset: inset_sides(text.inset),
@@ -497,6 +520,20 @@ impl Context<'_> {
             return Err(Self::error(
                 path,
                 "captions take exactly one of cues, words, file, srt and vtt",
+            ));
+        }
+        if captions.max_chars.is_some() && captions.words.is_empty() {
+            return Err(Self::error(
+                &format!("{path}.max_chars"),
+                "it groups `words`, which these captions do not have",
+            ));
+        }
+        if captions.highlight.is_some()
+            && !matches!(captions.style, CaptionStyle::Karaoke | CaptionStyle::Pop)
+        {
+            return Err(Self::error(
+                &format!("{path}.highlight"),
+                "only the styles `karaoke` and `pop` highlight a word",
             ));
         }
         let vertical = self.vertical();
@@ -567,6 +604,7 @@ impl Context<'_> {
             ..TextStyle::default()
         };
         let mut bar = None;
+        let mut grown = 1.0;
         let low = if vertical { 0.76 } else { 0.88 };
         let timed = cues
             .iter()
@@ -601,7 +639,8 @@ impl Context<'_> {
                 center
             }
             CaptionStyle::BoldCenter => {
-                font_px *= 1.35;
+                font_px *= BOLD_CENTER_SCALE;
+                grown = BOLD_CENTER_SCALE;
                 style.strokes = outline(0.16);
                 position.unwrap_or(if vertical { 0.62 } else { 0.7 })
             }
@@ -629,7 +668,16 @@ impl Context<'_> {
                 position.unwrap_or(low)
             }
         };
-        style.font_size = (font_px / self.short_side()).min(alpha2_model::MAX_CAPTION_FONT_SIZE);
+        self.font_fits(
+            &match captions.font_size {
+                Some(_) => format!("{path}.font_size"),
+                None => "spec.theme.caption_size".to_owned(),
+            },
+            font_px / grown,
+            alpha2_model::MAX_CAPTION_FONT_SIZE / grown,
+            "a caption of this style",
+        )?;
+        style.font_size = font_px / self.short_side();
         style.position = alpha2_model::Vec2::new(0.5, y);
         let _ = width;
         // Each speaker's look is a style named after them, picked up by their cues.
@@ -726,15 +774,17 @@ impl Context<'_> {
 
     pub(super) fn lower_audio(&mut self, audio: &Audio, path: &str) -> Result<Prim, ComposeError> {
         let head = Self::head(path, audio.id.as_ref(), audio.at, audio.duration)?;
-        let trim_start = Self::optional_time(path, "trim_start", audio.trim_start)?.unwrap_or(0);
-        let trim_end = match Self::optional_time(path, "trim_end", audio.trim_end)? {
-            Some(trim_end) => trim_end,
-            None => self.facts_duration(&audio.path, &format!("{path}.path"), "trim_end")?,
-        };
+        let trim = self.trim(
+            path,
+            &audio.path,
+            (audio.trim_start, audio.trim_end),
+            frame_ticks(self.rate),
+            "trim_end",
+        )?;
         Self::audio_prim(
             head,
             &audio.path,
-            trim_start..trim_end,
+            trim,
             audio.r#loop,
             audio.volume,
             audio.fade_in,
@@ -751,15 +801,17 @@ impl Context<'_> {
         path: &str,
     ) -> Result<Prim, ComposeError> {
         let head = Self::head(path, music.id.as_ref(), music.at, music.duration)?;
-        let end = self.facts_duration(
+        let trim = self.trim(
+            path,
             &music.path,
-            &format!("{path}.path"),
+            (None, None),
+            frame_ticks(self.rate),
             "it to an audio node with trim_end",
         )?;
         Self::audio_prim(
             head,
             &music.path,
-            0..end,
+            trim,
             music.r#loop,
             music.volume,
             music.fade_in,
@@ -768,6 +820,52 @@ impl Context<'_> {
             music.duck_depth_db,
             (1.0, 2.0),
         )
+    }
+
+    fn trim(
+        &mut self,
+        path: &str,
+        file: &str,
+        (start, end): (Option<f64>, Option<f64>),
+        frame_ticks: i64,
+        instead: &str,
+    ) -> Result<std::ops::Range<i64>, ComposeError> {
+        let start = Self::optional_time(path, "trim_start", start)?.unwrap_or(0);
+        let written = Self::optional_time(path, "trim_end", end)?;
+        let measured = self
+            .facts
+            .media
+            .get(file)
+            .is_some_and(|facts| facts.duration_ticks.is_some());
+        let (written, length) = match written {
+            Some(written) if !measured => (written, written),
+            written => {
+                let length = self.facts_duration(file, &format!("{path}.path"), instead)?;
+                (written.unwrap_or(length), length)
+            }
+        };
+        let end = written.min(length);
+        if end <= start {
+            return Err(Self::error(
+                path,
+                format!(
+                    "it plays nothing: it ends at {} s of the file, not after trim_start ({} s)",
+                    crate::compile::seconds(end),
+                    crate::compile::seconds(start)
+                ),
+            ));
+        }
+        if written - length > frame_ticks {
+            self.warn(
+                &crate::diagnose::LINT_TRIM_PAST_END,
+                &format!("{path}.trim_end"),
+                format!(
+                    "the file ends at {} s, before this, so it is played to its end",
+                    crate::compile::seconds(length)
+                ),
+            );
+        }
+        Ok(start..end)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -784,10 +882,10 @@ impl Context<'_> {
         fades: (f64, f64),
     ) -> Result<Prim, ComposeError> {
         let path = head.path.clone();
-        if trim.is_empty() {
+        if duck_depth_db.is_some() && duck_under.is_none() {
             return Err(Self::error(
-                &path,
-                "it plays nothing: trim_end is not after trim_start",
+                &format!("{path}.duck_depth_db"),
+                "it ducks under nothing: name a node in `duck_under`",
             ));
         }
         let depth = duck_depth_db.unwrap_or(-12.0);
@@ -829,7 +927,13 @@ impl Context<'_> {
             .as_ref()
             .map_or(0.0, |transition| transition.duration);
         let slides = slideshow.items.len();
-        let field = if slideshow.seconds.is_none() && slideshow.fit_to.is_some() {
+        if slideshow.seconds.is_some() && slideshow.fit_to.is_some() {
+            return Err(Self::error(
+                &format!("{path}.fit_to"),
+                "the slides last `seconds` each: give one of `seconds` and `fit_to`",
+            ));
+        }
+        let field = if slideshow.fit_to.is_some() {
             "fit_to"
         } else {
             "seconds"
@@ -878,7 +982,7 @@ impl Context<'_> {
                     duration: None,
                 }));
             }
-            children.push(self.lower_media(&media, &at)?);
+            children.push(self.lower(&Node::Media(media), &at)?);
         }
         Ok(Prim::Sequence(SequencePrim {
             head: Self::head(path, slideshow.id.as_ref(), slideshow.at, None)?,
@@ -887,6 +991,14 @@ impl Context<'_> {
         }))
     }
 }
+
+fn frame_ticks(rate: alpha2_time::FrameRate) -> i64 {
+    rate.frame_start(1)
+        .map_or(1, alpha2_time::MediaTime::ticks)
+        .max(1)
+}
+
+const BOLD_CENTER_SCALE: f32 = 1.35;
 
 /// The `bold` look: white (or `color`) text, a black 0.12 em stroke, and a soft shadow.
 fn bold_look(style: &mut TextStyle, color: Option<Rgba>) {

@@ -2,7 +2,7 @@
 //! once.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use alpha2_media::{EncoderRefusal, OpenFailureKind};
 
@@ -95,6 +95,53 @@ pub fn cached_probe(
     Some(outcome.map_err(|(kind, reason)| refusal(kind, reason)))
 }
 
+/// Keeps for the process that `name` runs, because a session of its caller opened.
+pub fn record_running(cache: &ProbeCache, name: &str, on_hardware: bool) {
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry((name.to_owned(), on_hardware))
+        .or_default()
+        .verdict = Some(ProbeVerdict::Runs);
+}
+
+/// A hardware encoder this process no longer uses because a probe of it ran past its time limit.
+///
+/// The machine may still have it: a new process asks again.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LostEncoder {
+    /// `FFmpeg` encoder name.
+    pub name: String,
+    /// The adapter it runs on.
+    pub on: String,
+    /// What happened, for people.
+    pub reason: String,
+}
+
+static LOST_ENCODERS: Mutex<Vec<LostEncoder>> = Mutex::new(Vec::new());
+
+/// Lists `lost` in [`lost_encoders`], once per encoder and adapter.
+pub fn record_lost_encoder(lost: LostEncoder) {
+    let mut encoders = LOST_ENCODERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !encoders
+        .iter()
+        .any(|known| known.name == lost.name && known.on == lost.on)
+    {
+        encoders.push(lost);
+    }
+}
+
+/// The encoders this process lost, in the order it lost them.
+#[must_use]
+pub fn lost_encoders() -> Vec<LostEncoder> {
+    LOST_ENCODERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// How long a hardware encoder probe answer is kept for this process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Keep {
@@ -181,6 +228,11 @@ impl<K: PartialEq, V: Clone> KeptAnswers<K, V> {
             .and_then(|(_, answer, _)| answer.clone())
     }
 
+    /// Drops what is kept for `key`.
+    pub fn forget(&mut self, key: &K) {
+        self.entries.retain(|(known, _, _)| known != key);
+    }
+
     /// Records `answer` for `key` as `keep` says, unless an answer is already kept.
     pub fn record(&mut self, key: K, answer: &V, keep: Keep) {
         let index = if let Some(index) = self.entries.iter().position(|(known, _, _)| *known == key)
@@ -207,17 +259,131 @@ impl<K: PartialEq, V: Clone> KeptAnswers<K, V> {
     }
 }
 
+/// [`KeptAnswers`] for several threads: a question waits for the probe of its own key and for no
+/// other.
+#[derive(Debug)]
+pub struct SharedAnswers<K, V> {
+    state: Mutex<AnswerState<K, V>>,
+    ended: Condvar,
+}
+
+#[derive(Debug)]
+struct AnswerState<K, V> {
+    kept: KeptAnswers<K, V>,
+    running: Vec<K>,
+}
+
+impl<K, V> Default for SharedAnswers<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K, V> SharedAnswers<K, V> {
+    /// No answers.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: Mutex::new(AnswerState {
+                kept: KeptAnswers::new(),
+                running: Vec::new(),
+            }),
+            ended: Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, AnswerState<K, V>> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl<K: Clone + PartialEq, V: Clone> SharedAnswers<K, V> {
+    /// The kept answer for `key`, without waiting for a probe that runs.
+    #[must_use]
+    pub fn kept(&self, key: &K) -> Option<V> {
+        self.state().kept.get(key)
+    }
+
+    /// Drops what is kept for `key`, so it is asked again.
+    pub fn forget(&self, key: &K) {
+        self.state().kept.forget(key);
+    }
+
+    /// Announces a probe of `key`; `None` when an answer is kept or a probe already runs.
+    #[must_use]
+    pub fn begin(&self, key: K) -> Option<RunningProbe<'_, K, V>> {
+        let mut state = self.state();
+        if state.kept.get(&key).is_some() || state.running.contains(&key) {
+            return None;
+        }
+        state.running.push(key.clone());
+        drop(state);
+        Some(RunningProbe { answers: self, key })
+    }
+
+    /// The kept answer for `key`, once no probe of it runs, else the answer of `probe`.
+    pub fn ask(&self, key: &K, probe: impl FnOnce() -> (V, Keep)) -> V {
+        let running = loop {
+            if let Some(running) = self.begin(key.clone()) {
+                break running;
+            }
+            let mut state = self.state();
+            while state.running.contains(key) {
+                state = self
+                    .ended
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if let Some(answer) = state.kept.get(key) {
+                return answer;
+            }
+        };
+        let (answer, keep) = probe();
+        running.answer(&answer, keep);
+        answer
+    }
+}
+
+/// A probe that [`SharedAnswers::begin`] announced. Dropping it without an answer lets the next
+/// question probe again.
+#[derive(Debug)]
+pub struct RunningProbe<'a, K: Clone + PartialEq, V: Clone> {
+    answers: &'a SharedAnswers<K, V>,
+    key: K,
+}
+
+impl<K: Clone + PartialEq, V: Clone> RunningProbe<'_, K, V> {
+    /// Keeps `answer` as `keep` says and wakes the questions that wait for it.
+    pub fn answer(self, answer: &V, keep: Keep) {
+        self.answers
+            .state()
+            .kept
+            .record(self.key.clone(), answer, keep);
+    }
+}
+
+impl<K: Clone + PartialEq, V: Clone> Drop for RunningProbe<'_, K, V> {
+    fn drop(&mut self) {
+        self.answers.state().running.retain(|key| *key != self.key);
+        self.answers.ended.notify_all();
+    }
+}
+
 /// The kept answer of `answers`, else `probe` on its own thread, bounded by `timeout` and kept as
 /// the [`Keep`] it returns says.
 ///
 /// A probe still running at `timeout` is kept as a refusal for the process, so at most one probe
-/// thread is ever stuck. The lock is held across the wait, so concurrent callers probe once.
+/// thread is ever stuck, and `name` on `adapter` is listed in [`lost_encoders`]. The lock is held
+/// across the wait, so concurrent callers probe once.
 ///
 /// # Errors
 /// The probe's refusal, or why it did not answer.
 pub fn bounded_kept_probe<V: Clone + Send + 'static>(
     answers: &Mutex<KeptAnswers<(), Result<V, String>>>,
     name: &str,
+    adapter: &str,
     timeout: std::time::Duration,
     probe: impl FnOnce() -> (Result<V, String>, Keep) + Send + 'static,
 ) -> Result<V, String> {
@@ -240,13 +406,18 @@ pub fn bounded_kept_probe<V: Clone + Send + 'static>(
         ),
         Ok(_) => match receiver.recv_timeout(timeout) {
             Ok(answered) => answered,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (
-                Err(format!(
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let reason = format!(
                     "{name}'s probe session did not finish within {timeout:?}, so the path is \
                      off for this process"
-                )),
-                Keep::Process,
-            ),
+                );
+                record_lost_encoder(LostEncoder {
+                    name: name.to_owned(),
+                    on: adapter.to_owned(),
+                    reason: reason.clone(),
+                });
+                (Err(reason), Keep::Process)
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => (
                 Err(format!("{name}'s probe ended without an answer")),
                 Keep::AfterRepeats,
@@ -266,6 +437,49 @@ pub const fn mode_label(on_hardware: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_waits_for_its_own_codec_only() {
+        let answers = SharedAnswers::new();
+        let slow = answers.begin("hevc").expect("nothing runs");
+        assert!(answers.begin("hevc").is_none(), "it runs already");
+        assert_eq!(
+            answers.ask(&"h264", || ("encodes", Keep::Process)),
+            "encodes"
+        );
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| answers.ask(&"hevc", || ("asked twice", Keep::Process)));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            while std::time::Instant::now() < deadline {
+                assert!(!waiting.is_finished(), "its probe still runs");
+                std::thread::yield_now();
+            }
+            slow.answer(&"slow", Keep::Process);
+            assert_eq!(waiting.join().expect("the question"), "slow");
+        });
+        assert_eq!(answers.kept(&"hevc"), Some("slow"));
+    }
+
+    #[test]
+    fn a_probe_that_keeps_nothing_or_dies_is_asked_again() {
+        let answers = SharedAnswers::new();
+        let busy = answers.begin("h264").expect("nothing runs");
+        busy.answer(&"busy", Keep::Never);
+        drop(answers.begin("h264").expect("nothing is kept"));
+        assert_eq!(
+            answers.ask(&"h264", || ("encodes", Keep::Process)),
+            "encodes"
+        );
+        assert_eq!(
+            answers.ask(&"h264", || ("not asked", Keep::Process)),
+            "encodes"
+        );
+        answers.forget(&"h264");
+        assert_eq!(
+            answers.ask(&"h264", || ("refuses", Keep::Process)),
+            "refuses"
+        );
+    }
 
     #[test]
     fn a_busy_or_lost_probe_is_asked_again_and_a_timeout_or_refusal_is_kept() {
@@ -325,6 +539,7 @@ mod tests {
             let answer = bounded_kept_probe(
                 &answers,
                 "h264_videotoolbox",
+                "hung",
                 std::time::Duration::from_millis(20),
                 move || {
                     counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -335,6 +550,13 @@ mod tests {
             assert!(answer.expect_err("timed out").contains("did not finish"));
         }
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let lost = |adapter| {
+            lost_encoders()
+                .into_iter()
+                .filter(|lost| lost.name == "h264_videotoolbox" && lost.on == adapter)
+                .count()
+        };
+        assert_eq!(lost("hung"), 1);
 
         let busy = Mutex::new(KeptAnswers::new());
         let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -343,6 +565,7 @@ mod tests {
             let _ = bounded_kept_probe(
                 &busy,
                 "h264_videotoolbox",
+                "busy",
                 std::time::Duration::from_secs(5),
                 move || {
                     counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -355,6 +578,7 @@ mod tests {
             2,
             "busy is asked again"
         );
+        assert_eq!(lost("busy"), 0);
     }
 
     #[test]

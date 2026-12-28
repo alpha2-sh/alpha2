@@ -238,9 +238,9 @@ The bundled LGPL FFmpeg runtime includes CPU encoders `libvpx-vp9` (VP9), `libsv
 
 Because the runtime is LGPL, it ships no built-in software H.264 encoder. H.264 and HEVC come from:
 
-- **Linux**: Vulkan Video (`h264_vulkan`, `hevc_vulkan`, GPU-resident only) and NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc` on NVIDIA GPUs with an encoder, driver >= 530.41.03, verified by a test encode at probe time so encoderless GPUs like A100/H100 or containers without `video` capability fail cleanly).
+- **Linux**: Vulkan Video (`h264_vulkan`, `hevc_vulkan`, GPU-resident only) and NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc` on NVIDIA GPUs with an encoder, driver >= 530.41.03). `capabilities` verifies NVENC by a test encode; an export's own encoder session verifies it, so an encoderless GPU (A100/H100) or a container without the `video` capability gives way to the next encoder.
 - **macOS**: VideoToolbox hardware encoder.
-- **Windows**: Media Foundation `h264_mf` (software transform unless `ALPHA2_VIDEO_ENCODER_HYBRID=hardware`), D3D12 Video (GPU-resident), and NVENC (driver >= 531.61).
+- **Windows**: Media Foundation `h264_mf` (software transform unless `ALPHA2_VIDEO_ENCODER_HYBRID=hardware`), D3D12 Video (GPU-resident), and NVENC (driver >= 531.61). D3D12 encoders are tested with one frame in a child process when a host starts; a successful test is stored in `<cache>/d3d12va-test-encodes/` of [the host cache](#the-host-cache) for that adapter, driver, Windows, FFmpeg and host version and reused by later hosts. A refusal is not stored, and a host that dies in its first session on a stored answer makes the next one test again. The folder can be deleted at any time.
 - **All platforms**: OpenH264 when installed (below).
 
 Selection order: hardware encoders, then `libx264` (source builds linked against system FFmpeg), then OpenH264. If no encoder accepts the frames, export fails with `INVALID_INPUT` explaining why and listing remedies (also reported upfront in `capabilities.encode.h264`: `available`, `gpu-only`, or `unavailable` with `reason` and `remedy`). Pinning a GPU-only encoder (`--video-encoder h264_vulkan` or `h264_d3d12va`) without its shared device fails with `GPU_OUTPUT_UNAVAILABLE`.

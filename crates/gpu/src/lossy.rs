@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use ash::vk;
 use wgpu_hal::Adapter as _;
 
-use crate::GpuContext;
+use crate::{GpuContext, OpenedDevice};
 
 const NEVER: u64 = u64::MAX;
 
@@ -269,16 +269,14 @@ pub unsafe fn make_lossy(
     Ok((lossy, LossSwitch(state)))
 }
 
-/// Opens a device with the standard features on `adapter` and the switch that loses it. `None`
-/// when `adapter` is not a Vulkan 1.2 adapter that opens one.
+/// Opens the device `descriptor` asks for on `adapter` and the switch that loses it. `None` when
+/// `adapter` is not a Vulkan 1.2 adapter that opens one.
 #[must_use]
-pub fn lossy_vulkan(adapter: wgpu::Adapter) -> Option<(GpuContext, LossSwitch)> {
-    let _turn = crate::serialize_acquisition();
-    let descriptor = crate::context::device_descriptor(&adapter, wgpu::Features::empty());
-    let (features, limits) = (
-        descriptor.required_features,
-        descriptor.required_limits.clone(),
-    );
+pub fn open_lossy(
+    adapter: &wgpu::Adapter,
+    descriptor: &wgpu::DeviceDescriptor<'_>,
+) -> Option<(OpenedDevice, LossSwitch)> {
+    let (features, limits) = (descriptor.required_features, &descriptor.required_limits);
     let (open, switch) = {
         // SAFETY: the guard is only read, and dropped before the adapter is used again.
         let hal = unsafe { adapter.as_hal::<wgpu_hal::api::Vulkan>() }?;
@@ -287,21 +285,36 @@ pub fn lossy_vulkan(adapter: wgpu::Adapter) -> Option<(GpuContext, LossSwitch)> 
             return None;
         }
         // SAFETY: `features` and `limits` are what this adapter offers.
-        let open = unsafe { hal.open(features, &limits, &descriptor.memory_hints) }.ok()?;
+        let open = unsafe { hal.open(features, limits, &descriptor.memory_hints) }.ok()?;
         // SAFETY: `open` came from `hal` with these features and limits, on wgpu-hal's own queue.
-        unsafe { make_lossy(&hal, open, features, &limits) }.ok()?
+        unsafe { make_lossy(&hal, open, features, limits) }.ok()?
     };
     // SAFETY: `open` was made from this adapter with exactly the descriptor's features.
-    let (device, queue) = unsafe { adapter.create_device_from_hal(open, &descriptor) }.ok()?;
-    Some((GpuContext::from_parts(adapter, device, queue), switch))
+    let (device, queue) = unsafe { adapter.create_device_from_hal(open, descriptor) }.ok()?;
+    let opened = OpenedDevice {
+        device,
+        queue,
+        queue_lock: None,
+    };
+    Some((opened, switch))
+}
+
+/// [`open_lossy`] with the standard features.
+#[must_use]
+pub fn lossy_vulkan(adapter: wgpu::Adapter) -> Option<(GpuContext, LossSwitch)> {
+    let _turn = crate::serialize_acquisition();
+    let descriptor = crate::context::device_descriptor(&adapter, wgpu::Features::empty());
+    let (opened, switch) = open_lossy(&adapter, &descriptor)?;
+    let context = GpuContext::from_parts(adapter, opened.device, opened.queue);
+    Some((context, switch))
 }
 
 #[cfg(test)]
 mod tests {
     use alpha2_test_support::{Capability, available};
 
-    use super::{LossSwitch, lossy_vulkan};
-    use crate::{GpuContext, GpuPollError};
+    use super::{LossSwitch, lossy_vulkan, open_lossy};
+    use crate::{GpuContext, GpuPollError, ProductRequest};
 
     fn devices() -> Option<((GpuContext, LossSwitch), GpuContext)> {
         let adapters = pollster::block_on(GpuContext::adapters_by_preference_on(
@@ -392,5 +405,33 @@ mod tests {
         gpu.set_diagnostic_handler(|_| ());
         submit(&gpu);
         assert_eq!(switch.submissions(), 0);
+    }
+    #[test]
+    fn a_requested_context_is_on_the_device_its_opener_made() {
+        let mut asked = 0;
+        let opened = pollster::block_on(GpuContext::request_product_opened(
+            &ProductRequest::default(),
+            |adapter, descriptor| {
+                asked += 1;
+                open_lossy(adapter, descriptor).ok_or("no Vulkan 1.2 device")
+            },
+        ))
+        .expect("a GPU device");
+        let Some(switch) = available!(
+            Capability::Vulkan,
+            opened.accepted.ok_or(opened.refusals.to_string())
+        ) else {
+            return;
+        };
+        assert_eq!((asked, opened.refusals.0.len()), (1, 0));
+        submit(&opened.context);
+        assert_eq!(switch.submissions(), 1);
+        assert_eq!(
+            opened.context.device().features(),
+            pollster::block_on(GpuContext::open_adapter(opened.context.adapter().clone()))
+                .expect("the plain device")
+                .device()
+                .features()
+        );
     }
 }

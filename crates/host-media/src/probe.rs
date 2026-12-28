@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::ends::reader_ends;
 use crate::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};
 use crate::stills::{probe_still_file, still_format};
-use crate::video_stream::to_media_time;
+use crate::video_stream::{packet_or_end, to_media_time};
 
 /// What a probe found in one file.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -393,7 +393,7 @@ fn measured_rate(
     reader.seek(track.id, i64::MIN)?;
     let timescale = f64::from(track.timescale.max(1));
     let mut evidence = FrameRateEvidence::new();
-    while let Some(packet) = reader.next_packet(track.id)? {
+    while let Some(packet) = packet_or_end(reader, track.id)? {
         if cancel.is_cancelled() {
             return Err(ProbeError::Cancelled);
         }

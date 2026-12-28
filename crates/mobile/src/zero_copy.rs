@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use alpha2_gpu::GpuContext;
+use alpha2_gpu::{AcceptedDevice, GpuContext, GpuError, OpenedDevice, ProductRequest};
 use alpha2_host_media::video_stream::VideoBackends;
 use alpha2_host_pipeline::export::{EncoderTargets, SurfaceImport};
 
@@ -61,24 +61,83 @@ impl GpuFrames {
     }
 }
 
-/// `gpu`, reopened to import decoder surfaces when `allowed` and the platform and device can,
-/// with what decodes into them and imports them; otherwise `gpu` unchanged and `None`.
-pub(crate) fn open(gpu: GpuContext, allowed: bool) -> (GpuContext, Option<GpuFrames>) {
-    if !allowed {
-        return (gpu, None);
+pub(crate) enum DeviceRequest<'a> {
+    Product,
+    Window(&'a wgpu::Instance, &'a wgpu::Surface<'static>),
+}
+
+impl DeviceRequest<'_> {
+    fn plain(&self) -> Result<GpuContext, GpuError> {
+        self.opened(|_, _| Err::<(OpenedDevice, ()), _>(()))
+            .map(|opened| opened.context)
+    }
+
+    fn opened<T, E>(
+        &self,
+        open: impl FnMut(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Result<(OpenedDevice, T), E>,
+    ) -> Result<AcceptedDevice<T, E>, GpuError> {
+        match self {
+            Self::Product => pollster::block_on(GpuContext::request_product_opened(
+                &ProductRequest::default(),
+                open,
+            )),
+            Self::Window(instance, surface) => pollster::block_on(
+                GpuContext::request_compatible_opened(instance, Some(surface), open),
+            ),
+        }
+    }
+}
+
+/// Opens the device of `request` and, when `import` allows it and the platform and device can,
+/// what decodes into surfaces and imports them on it.
+pub(crate) fn open(
+    request: &DeviceRequest<'_>,
+    import: bool,
+) -> Result<(GpuContext, Option<GpuFrames>), GpuError> {
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    if let Some(devices) = crate::lossy::opening() {
+        return open_lossy(request, import, &devices);
+    }
+    if !import {
+        return Ok((request.plain()?, None));
     }
     #[cfg(target_os = "android")]
     {
-        android::open(gpu)
+        android::open(request)
     }
     #[cfg(target_vendor = "apple")]
     {
-        apple::open(gpu)
+        request.plain().map(apple::open)
     }
     #[cfg(not(any(target_os = "android", target_vendor = "apple")))]
     {
-        (gpu, None)
+        Ok((request.plain()?, None))
     }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+fn open_lossy(
+    request: &DeviceRequest<'_>,
+    import: bool,
+    devices: &crate::lossy::LossyDevices,
+) -> Result<(GpuContext, Option<GpuFrames>), GpuError> {
+    #[cfg(target_os = "android")]
+    if import {
+        return android::open_by(request, |adapter, descriptor| {
+            let (opened, device, switch) =
+                alpha2_native_gpu::open_lossy_for_ahb_import(adapter, descriptor)?;
+            devices.opened(switch);
+            Ok((opened, device))
+        });
+    }
+    let _ = import;
+    let opened = request.opened(|adapter, descriptor| {
+        alpha2_gpu::lossy::open_lossy(adapter, descriptor).ok_or("no Vulkan 1.2 device")
+    })?;
+    if let Some(switch) = opened.accepted {
+        devices.opened(switch);
+    }
+    Ok((opened.context, None))
 }
 
 #[cfg(target_os = "android")]
@@ -87,46 +146,71 @@ mod android {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use alpha2_android_media::{AndroidSurface, AndroidVideo, VideoOutput};
-    use alpha2_gpu::GpuContext;
+    use alpha2_gpu::{GpuContext, GpuError, OpenedDevice};
     use alpha2_host_media::video_stream::{FrameFacts, SurfaceLease};
     use alpha2_host_pipeline::export::{
         GpuSource, SurfaceImport, SurfaceImportError, prepare_gpu_planes,
     };
     use alpha2_media::YuvFormat;
-    use alpha2_native_gpu::{AhbImportError, AhbImporter, AhbPlanes, NativePlaneLayout};
+    use alpha2_native_gpu::{
+        AhbDevice, AhbImportError, AhbImporter, AhbPlanes, NativePlaneLayout, open_for_ahb_import,
+    };
     use alpha2_render::{ColorPolicy, ExternalTextureLease, GpuVideoPlanes, RenderSize, Renderer};
 
-    use super::GpuFrames;
+    use super::{DeviceRequest, GpuFrames};
 
-    pub(super) fn open(gpu: GpuContext) -> (GpuContext, Option<GpuFrames>) {
-        match alpha2_native_gpu::reopen_for_ahb_import(gpu) {
-            Ok((gpu, importer)) => {
-                let output = VideoOutput::Surfaces {
-                    ten_bit: importer.supports_ten_bit(),
-                };
-                let count = Arc::new(AtomicU64::new(0));
-                let fallbacks = Arc::new(AtomicU64::new(0));
-                let frames = GpuFrames {
-                    decoders: Arc::new(AndroidVideo { output }),
-                    import: Arc::new(AhbImport {
-                        importer: Arc::new(importer),
-                        imported: Arc::clone(&count),
-                        fallbacks: Arc::clone(&fallbacks),
-                        refusal_told: AtomicBool::new(false),
-                    }),
-                    imported: count,
-                    fallbacks,
-                    targets: None,
-                    in_place: Arc::default(),
-                };
-                (gpu, Some(frames))
-            }
-            Err((gpu, reason)) => {
+    pub(super) fn open(
+        request: &DeviceRequest<'_>,
+    ) -> Result<(GpuContext, Option<GpuFrames>), GpuError> {
+        open_by(request, open_for_ahb_import)
+    }
+
+    pub(super) fn open_by(
+        request: &DeviceRequest<'_>,
+        open: impl FnMut(
+            &wgpu::Adapter,
+            &wgpu::DeviceDescriptor<'_>,
+        ) -> Result<(OpenedDevice, AhbDevice), AhbImportError>,
+    ) -> Result<(GpuContext, Option<GpuFrames>), GpuError> {
+        let made = request.opened(open)?;
+        let gpu = made.context;
+        let importer = made
+            .accepted
+            .ok_or_else(|| made.refusals.to_string())
+            .and_then(|device| {
+                device
+                    .importer(gpu.clone())
+                    .map_err(|error| error.to_string())
+            });
+        match importer {
+            Ok(importer) => Ok((gpu, Some(frames(importer)))),
+            Err(reason) => {
                 alpha2_os::diagnostic!(
                     "alpha2: decoded frames are copied through memory: {reason}"
                 );
-                (gpu, None)
+                Ok((gpu, None))
             }
+        }
+    }
+
+    fn frames(importer: AhbImporter) -> GpuFrames {
+        let output = VideoOutput::Surfaces {
+            ten_bit: importer.supports_ten_bit(),
+        };
+        let count = Arc::new(AtomicU64::new(0));
+        let fallbacks = Arc::new(AtomicU64::new(0));
+        GpuFrames {
+            decoders: Arc::new(AndroidVideo { output }),
+            import: Arc::new(AhbImport {
+                importer: Arc::new(importer),
+                imported: Arc::clone(&count),
+                fallbacks: Arc::clone(&fallbacks),
+                fallback_told: AtomicBool::new(false),
+            }),
+            imported: count,
+            fallbacks,
+            targets: None,
+            in_place: Arc::default(),
         }
     }
 
@@ -135,7 +219,7 @@ mod android {
         importer: Arc<AhbImporter>,
         imported: Arc<AtomicU64>,
         fallbacks: Arc<AtomicU64>,
-        refusal_told: AtomicBool,
+        fallback_told: AtomicBool,
     }
 
     /// Keeps a frame's planes and decoder buffer until the renderer drops it after sampling.
@@ -178,13 +262,11 @@ mod android {
                 .ok_or_else(|| failed("the surface is not an Android decoder buffer".to_owned()))?;
             let owner: Box<dyn Send> = Box::new(Arc::clone(lease));
             #[cfg(test)]
-            let refused = hooks::refuse_import();
+            let injected = hooks::fail_import();
             #[cfg(not(test))]
-            let refused = false;
-            let imported = if refused {
-                Err(AhbImportError::Refused(
-                    "the decoder buffer is refused by a test".to_owned(),
-                ))
+            let injected = None;
+            let imported = if let Some(error) = injected {
+                Err(error)
             } else {
                 // SAFETY: `owner` holds the decoder's image, so its buffer lives and the decoder
                 // does not write it until the importer drops `owner` after the conversion.
@@ -193,20 +275,21 @@ mod android {
                         .import(surface.hardware_buffer(), surface.ten_bit(), owner)
                 }
             };
-            let imported = imported.map_err(|error| match error {
-                AhbImportError::Refused(reason) => {
-                    if !self.refusal_told.swap(true, Ordering::Relaxed) {
-                        alpha2_os::diagnostic!(
-                            "alpha2: a decoder buffer is refused, so its stream is copied through \
-                             memory: {reason}"
-                        );
-                    }
-                    SurfaceImportError::Refused(reason)
+            let imported = imported.map_err(|error| {
+                let fault = error.fault();
+                if fault.is_none() && !self.fallback_told.swap(true, Ordering::Relaxed) {
+                    alpha2_os::diagnostic!(
+                        "alpha2: a decoder buffer is not imported, so its stream is copied through \
+                         memory: {error}"
+                    );
                 }
-                error => SurfaceImportError::Failed {
-                    fault: error.fault(),
-                    message: error.to_string(),
-                },
+                match error {
+                    AhbImportError::Refused(reason) => SurfaceImportError::Refused(reason),
+                    error => SurfaceImportError::Failed {
+                        fault,
+                        message: error.to_string(),
+                    },
+                }
             })?;
             let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
                 .map_err(|error| failed(error.to_string()))?;
@@ -253,18 +336,31 @@ mod android {
     pub(crate) mod hooks {
         use std::sync::atomic::{AtomicU64, Ordering};
 
+        use super::AhbImportError;
+
         static REFUSALS: AtomicU64 = AtomicU64::new(0);
+        static FAILURES: AtomicU64 = AtomicU64::new(0);
 
         pub(crate) fn refuse_imports(count: u64) {
             REFUSALS.store(count, Ordering::SeqCst);
         }
 
-        pub(super) fn refuse_import() -> bool {
-            REFUSALS
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                    left.checked_sub(1)
-                })
-                .is_ok()
+        pub(crate) fn fail_imports_without_a_fault(count: u64) {
+            FAILURES.store(count, Ordering::SeqCst);
+        }
+
+        fn take(left: &AtomicU64) -> bool {
+            left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        }
+
+        pub(super) fn fail_import() -> Option<AhbImportError> {
+            if take(&REFUSALS) {
+                return Some(AhbImportError::Refused("refused by a test".to_owned()));
+            }
+            take(&FAILURES).then(|| AhbImportError::Other("failed by a test".to_owned()))
         }
     }
 }
@@ -540,15 +636,19 @@ mod apple {
             wrapped
         }
 
+        fn drawn(&mut self) -> wgpu::SubmissionIndex {
+            self.context.gpu().submit(std::iter::empty())
+        }
+
         fn finished(
             &mut self,
             _buffer: &LentBuffer,
+            mark: wgpu::SubmissionIndex,
         ) -> Result<(), (alpha2_engine::ErrorCode, String)> {
             let gpu = self.context.gpu();
-            let submitted = gpu.submit(std::iter::empty());
             let timeout = alpha2_native_gpu::metal_wait_timeout();
             match gpu.poll(wgpu::PollType::Wait {
-                submission_index: Some(submitted),
+                submission_index: Some(mark),
                 timeout: Some(timeout),
             }) {
                 Ok(wgpu::PollStatus::WaitSucceeded | wgpu::PollStatus::QueueEmpty) => {

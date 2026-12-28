@@ -9,7 +9,7 @@
 //! Anything the key leaves out clears the cache when it changes: effect removal, effect
 //! resource changes, and quality controls.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::RenderedTexture;
 use crate::graph::RenderCacheKey;
@@ -85,6 +85,8 @@ struct Entry<T> {
     bytes: u64,
     pinned: bool,
     last_used: u64,
+    last_graph: u64,
+    asked_again: bool,
 }
 
 /// A picture the result cache can keep, cloned out on a hit and charged against the budget.
@@ -100,6 +102,9 @@ impl CachedPicture for RenderedTexture {
 
 pub(crate) struct ResultCache<T = RenderedTexture> {
     entries: HashMap<u128, Entry<T>>,
+    missed_by_last_graph: HashSet<u128>,
+    missed_by_this_graph: HashSet<u128>,
+    graph: u64,
     clock: u64,
     /// Clears for any reason, even when empty; each changes pixels without changing graph keys.
     clears: u64,
@@ -110,6 +115,9 @@ impl<T> Default for ResultCache<T> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            missed_by_last_graph: HashSet::new(),
+            missed_by_this_graph: HashSet::new(),
+            graph: 0,
             clock: 0,
             clears: 0,
             stats: ResultCacheStats::default(),
@@ -144,13 +152,23 @@ impl<T: CachedPicture> ResultCache<T> {
         self.evict_to(budget_bytes);
     }
 
+    pub(crate) fn next_graph(&mut self) {
+        self.missed_by_last_graph = std::mem::take(&mut self.missed_by_this_graph);
+        self.graph += 1;
+    }
+
     /// A kept result, marked used and re-pinned per the current request (intent is not part of the
     /// key).
     pub(crate) fn get(&mut self, key: RenderCacheKey, pinned: bool) -> Option<T> {
         self.clock += 1;
         let clock = self.clock;
-        let entry = self.entries.get_mut(&key.value())?;
+        let Some(entry) = self.entries.get_mut(&key.value()) else {
+            self.missed_by_this_graph.insert(key.value());
+            return None;
+        };
         entry.last_used = clock;
+        entry.last_graph = self.graph;
+        entry.asked_again = true;
         if entry.pinned != pinned {
             entry.pinned = pinned;
             if pinned {
@@ -162,8 +180,8 @@ impl<T: CachedPicture> ResultCache<T> {
         Some(entry.texture.clone())
     }
 
-    /// Keeps `texture` under `key`, evicting least recently used results (unpinned first). A
-    /// result larger than the whole budget is not kept.
+    /// Keeps `texture` under `key`, evicting others to stay within the budget. A result larger than
+    /// the whole budget is not kept.
     pub(crate) fn insert(&mut self, key: RenderCacheKey, texture: &T, pinned: bool) {
         let bytes = texture.cached_bytes();
         if bytes > self.stats.budget_bytes {
@@ -179,6 +197,8 @@ impl<T: CachedPicture> ResultCache<T> {
                 bytes,
                 pinned,
                 last_used: self.clock,
+                last_graph: self.graph,
+                asked_again: self.missed_by_last_graph.contains(&key.value()),
             },
         );
         self.stats.bytes += bytes;
@@ -210,7 +230,10 @@ impl<T: CachedPicture> ResultCache<T> {
             let Some(victim) = self
                 .entries
                 .iter()
-                .min_by_key(|(_, entry)| (entry.pinned, entry.last_used))
+                .min_by_key(|(_, entry)| {
+                    let held = entry.asked_again && entry.last_graph + 1 >= self.graph;
+                    (entry.pinned, held, entry.last_used)
+                })
                 .map(|(key, _)| *key)
             else {
                 return;

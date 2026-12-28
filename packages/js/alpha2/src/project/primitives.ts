@@ -230,6 +230,17 @@ export function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+const utf8Encoder = new TextEncoder();
+
+export function utf8Bytes(value: string): number {
+  return utf8Encoder.encode(value).length;
+}
+
+export function exceedsBytes(value: string, maximum: number): boolean {
+  if (value.length > maximum) return true;
+  return value.length * 3 > maximum && utf8Bytes(value) > maximum;
+}
+
 export function finiteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -474,4 +485,19 @@ export function validRgba(color: unknown): boolean {
       (value) => finiteNumber(value) && value >= 0 && value <= 1,
     )
   );
+}
+
+export function sameReads(
+  a: readonly unknown[],
+  b: readonly unknown[],
+): boolean {
+  return a.length === b.length && a.every((read, at) => Object.is(read, b[at]));
+}
+
+export function sourceKind(
+  sources: ReadonlyMap<string, unknown>,
+  id: string,
+): string | undefined {
+  const source = sources.get(id);
+  return isRecord(source) ? text(source.kind) : undefined;
 }

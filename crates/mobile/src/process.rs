@@ -815,6 +815,7 @@ impl MobileMatteSink {
                     frame_rate: Some(self.config.frame_rate),
                     alpha: false,
                     reorder_depth: None,
+                    largest_packet: None,
                 }),
                 audio: None,
             };
@@ -844,6 +845,7 @@ impl MobileMatteSink {
                     data: previous.data,
                     discard: (0, 0),
                     hidden: false,
+                    description: 0,
                 })?;
                 self.partial.wrote(written)?;
             }
@@ -864,6 +866,7 @@ impl MobileMatteSink {
                 data: last.data,
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             })?;
             self.partial.wrote(written)?;
         }

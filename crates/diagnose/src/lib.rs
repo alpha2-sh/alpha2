@@ -9,6 +9,7 @@
 pub mod advise;
 pub mod codes;
 mod diagnostic;
+mod findings;
 pub mod fix;
 mod path;
 pub mod read;
@@ -24,6 +25,7 @@ pub mod write;
 pub use diagnostic::{
     Applicability, Code, Collector, Diagnostic, Edit, Fix, REVIEW_PREFIX, Reference, Severity,
 };
+pub use findings::Findings;
 pub use path::{Path, PathError, Segment};
 #[cfg(feature = "schema")]
 pub use report::report_json_schema;

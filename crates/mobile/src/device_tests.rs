@@ -301,8 +301,7 @@ fn rendered_frames(project: &str, assets: &[(&str, &str)], wanted: &[u64]) -> Ve
             &FrameBudget::new(1 << 30),
             &alpha2_media::CancelToken::default(),
         ),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .expect("renders");
     sink.1
@@ -348,7 +347,7 @@ fn channel_rms(path: &std::path::Path, (from, to): (f64, f64)) -> Vec<f64> {
         .expect("this platform has audio decoders");
     let mut stream = alpha2_host_media::audio_stream::AudioStream::open_file(
         path,
-        decoders.as_ref(),
+        decoders,
         48_000,
         None,
         alpha2_host_media::DecodePolicy::default(),
@@ -728,6 +727,121 @@ fn a_hold_sample_starts_when_its_frame_is_shown_on_this_device() {
     assert_eq!(times[..4], [0, 3_899, 7_979, 11_939]);
 }
 
+fn read_with(
+    path: &std::path::Path,
+    preference: alpha2_host_media::video_stream::DecodePreference,
+) -> String {
+    use alpha2_host_media::video_stream::{StreamOptions, VideoStream};
+    let decoders = crate::platform::current()
+        .video_decoders()
+        .expect("this platform has video decoders");
+    let options = StreamOptions {
+        preference,
+        ..StreamOptions::default()
+    };
+    let mut stream = match VideoStream::open_file(path, decoders, options) {
+        Ok(stream) => stream,
+        Err(error) => return format!("does not open: {error}"),
+    };
+    let cancel = alpha2_media::CancelToken::default();
+    let mut frames = 0;
+    loop {
+        match stream.next(&cancel) {
+            Ok(Some(_)) => frames += 1,
+            Ok(None) => return format!("{frames} frames"),
+            Err(error) => return format!("fails after {frames} frames: {error}"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Drawn(std::sync::Mutex<(u32, Option<String>)>);
+
+impl crate::FramesListener for Drawn {
+    fn on_frame(&self, _frame: crate::FrameResult) -> Result<(), crate::ListenerFailure> {
+        self.0.lock().expect("drawn").0 += 1;
+        Ok(())
+    }
+
+    fn on_failed(
+        &self,
+        _index: u32,
+        code: String,
+        reason: String,
+    ) -> Result<(), crate::ListenerFailure> {
+        let mut drawn = self.0.lock().expect("drawn");
+        drawn.1.get_or_insert(format!("{code}: {reason}"));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_ten_bit_hevc_source_is_extracted_as_it_is_drawn() {
+    use crate::extract_cases::{Digest, case, request, settled, table};
+    use alpha2_host_media::video_stream::DecodePreference;
+    let table = table();
+    let case = case(&table, "digest-source-hevc-hvc1");
+    let mut refused = Vec::new();
+    for (name, expected) in [("hevc-hvc1.mp4", 6), ("hevc-main10-hlg.mp4", 10)] {
+        let file = tests_dir().join("corpus").join(name);
+        let path = file.to_string_lossy().into_owned();
+        for preference in [DecodePreference::Hardware, DecodePreference::Software] {
+            measured(&format!(
+                "{name}: {preference:?} decoder: {}",
+                read_with(&file, preference)
+            ));
+        }
+        let listener = Arc::new(Drawn::default());
+        let drawn = Alpha2::new(EngineConfig::default())
+            .frames(
+                crate::FramesRequest {
+                    project_json: source_project("video"),
+                    assets: HashMap::from([("v".to_owned(), path.clone())]),
+                    from: crate::FramesFrom::Source {
+                        source_id: "v".into(),
+                    },
+                    size: 96,
+                    entries: [0, 4_000, 20_000]
+                        .map(|time_ticks| crate::FrameEntry {
+                            time_ticks,
+                            path: None,
+                        })
+                        .to_vec(),
+                    ..crate::FramesRequest::default()
+                },
+                Arc::clone(&listener) as Arc<dyn crate::FramesListener>,
+            )
+            .and_then(|handle| pollster::block_on(handle.outcome()));
+        let (made, failure) = std::mem::take(&mut *listener.0.lock().expect("drawn"));
+        measured(&format!(
+            "{name}: frames() draws {made} of 3 pictures: {}",
+            drawn
+                .err()
+                .map(|error| error.to_string())
+                .or(failure)
+                .unwrap_or_else(|| "done".into())
+        ));
+
+        let extractor = Arc::new(Digest::new(&case));
+        let mut asked = request(&table, &case);
+        asked.assets = HashMap::from([("v".to_owned(), path)]);
+        let outcome = cpu_engine()
+            .extract(asked, Arc::clone(&extractor) as Arc<dyn crate::Extractor>)
+            .and_then(|handle| settled(handle, 60));
+        let given = extractor.frames.load(std::sync::atomic::Ordering::SeqCst);
+        measured(&format!(
+            "{name}: extract() gives {given} of {expected} frames: {}",
+            outcome
+                .as_ref()
+                .map_or_else(ToString::to_string, |_| "data".into())
+        ));
+        if made == 3 && (outcome.is_err() || given != expected) {
+            refused.push(name);
+        }
+    }
+    assert_eq!(refused, Vec::<&str>::new(), "drawn, but not extracted");
+}
+
 #[test]
 fn a_cancel_during_a_source_extraction_aborts_it() {
     use crate::extract_cases::{Digest, case, request, settled, table};
@@ -917,9 +1031,7 @@ fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
             },
         );
         let report = match report {
-            Err(crate::Alpha2Error::Failed { code, reason, .. })
-                if code == "ALPHA2_ERROR" && reason.contains(NO_DECODER) =>
-            {
+            Err(crate::Alpha2Error::Unsupported { reason }) if reason.contains(NO_DECODER) => {
                 alpha2_test_support::skip!(
                     alpha2_test_support::Capability::HardwareVideoDecode,
                     "{bits} bits: {reason}"
@@ -2246,11 +2358,15 @@ fn update_shortening_the_timeline(player: &crate::Player, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn a_lost_device_is_replaced_on_the_next_frame(player: &crate::Player, wait: Wait<'_>) {
+fn a_lost_device_is_replaced_on_the_next_frame(
+    player: &crate::Player,
+    wait: Wait<'_>,
+    lose_device: &dyn Fn(),
+) {
     player.seek(30_000);
     assert!(wait(10, &|| player.position_ticks() == 30_000));
     let presented = player.frames_presented();
-    player.lose_device();
+    lose_device();
     player.seek(60_000);
     assert!(wait(10, &|| player.position_ticks() == 60_000));
     player.seek(90_000);
@@ -3875,12 +3991,19 @@ mod reader_window {
         test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
     ) {
         let player = crate::Player::new(engine, request).expect("player");
+        player_on_window(&player, test);
+    }
+
+    fn player_on_window(
+        player: &Arc<crate::Player>,
+        test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
+    ) {
         let reader = WindowReader::new(64, 48);
-        if !attached(&player, &reader, 64, 48) {
+        if !attached(player, &reader, 64, 48) {
             return;
         }
         test(
-            &player,
+            player,
             &|seconds, done| wait_for(Some(&reader), seconds, done),
             &|| reader.latest_mean(),
         );
@@ -4012,11 +4135,25 @@ mod reader_window {
 
     #[test]
     fn a_lost_device_is_replaced_on_the_next_frame() {
-        on_window(
-            Alpha2::new(EngineConfig::default()),
-            super::video_request(120_000, None),
-            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
-        );
+        for submissions in 0..=4 {
+            let engine = Alpha2::new(EngineConfig::default());
+            let player =
+                crate::Player::new(engine, super::video_request(120_000, None)).expect("player");
+            player.lossy_devices().enable();
+            player_on_window(&player, |player, wait, _| {
+                let Some(switch) = player.lossy_devices().newest() else {
+                    alpha2_test_support::skip!(
+                        alpha2_test_support::Capability::Vulkan,
+                        "no Vulkan 1.2 device"
+                    );
+                    return;
+                };
+                super::a_lost_device_is_replaced_on_the_next_frame(player, wait, &|| {
+                    switch.lose_after_submissions(submissions);
+                });
+                assert_eq!(player.lossy_devices().count(), 2);
+            });
+        }
     }
 
     #[test]
@@ -4530,7 +4667,11 @@ mod metal_layer {
         on_layer(
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
-            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
+            |player, wait, _| {
+                super::a_lost_device_is_replaced_on_the_next_frame(player, wait, &|| {
+                    player.lose_device();
+                });
+            },
         );
     }
 
@@ -4792,7 +4933,9 @@ fn the_memory_frame_path_stays_selectable() {
 
 #[cfg(target_os = "android")]
 #[test]
-fn a_refused_decoder_buffer_is_copied_through_memory_and_counted() {
+fn a_decoder_buffer_that_does_not_import_is_copied_through_memory_and_counted() {
+    use crate::zero_copy::hooks;
+
     if !gpu_frames::renders_surfaces("h264-padded.mp4") {
         return;
     }
@@ -4800,24 +4943,31 @@ fn a_refused_decoder_buffer_is_copied_through_memory_and_counted() {
     let project = std::env::temp_dir().join("refused-import-project.json");
     std::fs::write(&project, gpu_frames::project(320, 180, 15)).expect("project file");
     let project_path = project.to_string_lossy().into_owned();
-    crate::zero_copy::hooks::refuse_imports(1);
-    let (path, report) = try_export(
-        EngineConfig::default(),
-        &project_path,
-        (assets, &[]),
-        &[],
-        "refused-import.mp4",
-    );
-    crate::zero_copy::hooks::refuse_imports(0);
+    for way in ["refused", "failed"] {
+        let set = if way == "refused" {
+            hooks::refuse_imports
+        } else {
+            hooks::fail_imports_without_a_fault
+        };
+        set(1);
+        let (path, report) = try_export(
+            EngineConfig::default(),
+            &project_path,
+            (assets, &[]),
+            &[],
+            &format!("{way}-import.mp4"),
+        );
+        set(0);
+        let report =
+            report.unwrap_or_else(|error| panic!("one {way} buffer failed the export: {error:?}"));
+        check(&path, &report, false);
+        let _ = std::fs::remove_file(path);
+        let fallbacks = report["surfaceFallbacks"].as_u64().expect("fallbacks");
+        let surfaces = report["surfaceFrames"].as_u64().expect("surface frames");
+        assert!(fallbacks >= 1, "{way}: {report}");
+        assert_eq!(surfaces + fallbacks, 15, "{way}: {report}");
+    }
     let _ = std::fs::remove_file(&project);
-    let report =
-        report.unwrap_or_else(|error| panic!("one refused buffer failed the export: {error:?}"));
-    check(&path, &report, false);
-    let _ = std::fs::remove_file(path);
-    let fallbacks = report["surfaceFallbacks"].as_u64().expect("fallbacks");
-    let surfaces = report["surfaceFrames"].as_u64().expect("surface frames");
-    assert!(fallbacks >= 1, "{report}");
-    assert_eq!(surfaces + fallbacks, 15, "{report}");
 }
 
 #[cfg(target_os = "android")]
@@ -4836,12 +4986,13 @@ mod gpu_frames {
     };
     use alpha2_host_pipeline::export::{ExportRenderer, StreamSources, VideoSink, export_video};
     use alpha2_media::{CancelToken, EncodeError, PixelLayout, SourceId};
-    use alpha2_native_gpu::{AhbImporter, reopen_for_ahb_import};
+    use alpha2_native_gpu::{AhbImporter, open_for_ahb_import};
     use alpha2_render::Renderer;
     use alpha2_test_support::{Capability, skip};
     use alpha2_time::MediaTime;
 
     use super::tests_dir;
+    use crate::zero_copy::{DeviceRequest, GpuFrames};
 
     const CONVERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -4889,20 +5040,41 @@ mod gpu_frames {
     }
 
     fn importer() -> Option<(GpuContext, AhbImporter)> {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
+        let request = alpha2_gpu::ProductRequest::default();
+        let request = GpuContext::request_product_opened(&request, open_for_ahb_import);
+        let opened = match pollster::block_on(request) {
+            Ok(opened) => opened,
             Err(error) => {
                 skip!(Capability::AhbImport, "no GPU device: {error}");
                 return None;
             }
         };
-        match reopen_for_ahb_import(gpu) {
-            Ok(opened) => Some(opened),
-            Err((_, reason)) => {
-                skip!(Capability::AhbImport, "{reason}");
-                None
+        let Some(device) = opened.accepted else {
+            skip!(Capability::AhbImport, "{}", opened.refusals);
+            return None;
+        };
+        let importer = device
+            .importer(opened.context.clone())
+            .expect("an importer");
+        Some((opened.context, importer))
+    }
+
+    fn importing() -> Option<(GpuContext, GpuFrames)> {
+        let (gpu, frames) = match crate::zero_copy::open(&DeviceRequest::Product, true) {
+            Ok(opened) => opened,
+            Err(error) => {
+                skip!(Capability::AhbImport, "no GPU device: {error}");
+                return None;
             }
-        }
+        };
+        let Some(frames) = frames else {
+            skip!(
+                Capability::AhbImport,
+                "the GPU device does not import decoder buffers"
+            );
+            return None;
+        };
+        Some((gpu, frames))
     }
 
     /// Whether `name` decodes on the emulator's host-backed decoder, recorded as a skip. Those
@@ -5272,8 +5444,7 @@ mod gpu_frames {
                 &alpha2_host_pipeline::export::FrameBudget::new(1 << 30),
                 &CancelToken::default(),
             ),
-            &mut |_| Ok(()),
-            &mut |_, _| {},
+            &mut (),
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
         sink.0
@@ -5281,18 +5452,7 @@ mod gpu_frames {
 
     #[test]
     fn a_dropped_plane_lease_lets_its_decoder_buffer_go_without_another_import() {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                skip!(Capability::AhbImport, "no GPU device: {error}");
-                return;
-            }
-        };
-        let (gpu, Some(frames)) = crate::zero_copy::open(gpu, true) else {
-            skip!(
-                Capability::AhbImport,
-                "the GPU device does not import decoder buffers"
-            );
+        let Some((gpu, frames)) = importing() else {
             return;
         };
         let name = "h264-padded.mp4";
@@ -5358,18 +5518,7 @@ mod gpu_frames {
 
     #[test]
     fn rendered_frames_match_between_the_memory_and_gpu_paths() {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                skip!(Capability::AhbImport, "no GPU device: {error}");
-                return;
-            }
-        };
-        let (gpu, Some(frames)) = crate::zero_copy::open(gpu, true) else {
-            skip!(
-                Capability::AhbImport,
-                "the GPU device does not import decoder buffers"
-            );
+        let Some((gpu, frames)) = importing() else {
             return;
         };
         let mut renderer = Renderer::new(gpu);

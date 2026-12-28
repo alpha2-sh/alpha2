@@ -367,6 +367,27 @@ fn a_lossy_animated_webp_matches_libwebp_frame_for_frame() {
 
 #[cfg(feature = "animated-image")]
 #[test]
+fn a_webp_of_a_million_empty_chunks_opens_and_its_frames_are_counted() {
+    let open = |extra: Vec<u8>| {
+        let file = [&bytes("animation.webp"), &extra[..]].concat();
+        Registry::with_defaults().open(
+            &ProviderSource::AnimatedImage,
+            Some(file.into()),
+            Arc::new(NoResources),
+        )
+    };
+    let source = open(b"XXXX\0\0\0\0".repeat(1 << 20)).expect("opens");
+    assert_eq!(source.report(), open(Vec::new()).expect("opens").report());
+
+    let frame = [&b"ANMF\x10\0\0\0"[..], &[0; 16]].concat();
+    assert!(matches!(
+        open(frame.repeat(crate::MAX_ANIMATION_FRAMES)),
+        Err(ExtensionError::Budget(reason)) if reason == "more than 10000 frames"
+    ));
+}
+
+#[cfg(feature = "animated-image")]
+#[test]
 fn a_webp_frame_larger_than_it_declares_is_refused() {
     let mut file = bytes("lossy.webp").to_vec();
     let picture = file

@@ -1464,6 +1464,7 @@
     },
     "BusId": {
       "description": "A stable audio-bus identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -1938,7 +1939,7 @@
       "description": "One versioned effect invocation: a composition's effect or transition node, a timeline\ntransition, or an effect generator.",
       "properties": {
         "id": {
-          "description": "Stable effect definition identifier. Ids under `alpha2.` name built-ins\n(`schema/effects.v1.json`): validation checks such an invocation's version, kind,\nparameters, inputs and resources against its definition.",
+          "description": "Stable effect definition identifier. Ids under `alpha2.` name built-ins\n(`schema/effects.v1.json`): validation checks such an invocation's version, kind,\nparameters, inputs and resources against its definition. At most 256 bytes.",
           "type": "string"
         },
         "params": {
@@ -1946,7 +1947,7 @@
             "$ref": "#/$defs/Animated_EffectValue"
           },
           "default": {},
-          "description": "Named parameter values, constant or keyframed. Omitted entries use definition defaults.\n\nKeyframe times are composition times in a composition node, timeline times in a\ntimeline transition and picture times in a generator, whose parameters take no data. A\nparameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.\nInterpolated overshoot is clamped to the parameter's range; an authored value outside it\nis an error.",
+          "description": "Named parameter values, constant or keyframed. Omitted entries use definition defaults.\nA name has at most 256 bytes.\n\nKeyframe times are composition times in a composition node, timeline times in a\ntimeline transition and picture times in a generator, whose parameters take no data. A\nparameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.\nInterpolated overshoot is clamped to the parameter's range; an authored value outside it\nis an error.",
           "type": "object"
         },
         "resources": {
@@ -1954,7 +1955,7 @@
             "$ref": "#/$defs/EffectResourceId"
           },
           "default": {},
-          "description": "Named external resources matched against the effect definition.",
+          "description": "Named external resources matched against the effect definition. A name has at most 256\nbytes.",
           "type": "object"
         },
         "version": {
@@ -1973,6 +1974,7 @@
     },
     "ClipId": {
       "description": "A stable timeline-clip identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -2146,7 +2148,7 @@
           "description": "Stable composition identity."
         },
         "inputs": {
-          "description": "The images a group node gives it, by name, in port order; its [`NodeOp::GroupInput`]\nnodes read them.",
+          "description": "The images a group node gives it, by name, in port order; its [`NodeOp::GroupInput`]\nnodes read them. A name has at most 256 bytes.",
           "items": {
             "type": "string"
           },
@@ -2185,7 +2187,7 @@
       "description": "A node setting a composition exposes to group nodes: an effect or transition parameter of\none of its nodes.",
       "properties": {
         "name": {
-          "description": "The name a group node sets it by; unique in the composition.",
+          "description": "The name a group node sets it by; unique in the composition, at most 256 bytes.",
           "type": "string"
         },
         "node": {
@@ -2206,6 +2208,7 @@
     },
     "CompositionId": {
       "description": "A stable composition-graph identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -2769,6 +2772,7 @@
     },
     "DataSetId": {
       "description": "A stable data-set identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -3073,6 +3077,7 @@
     },
     "EffectResourceId": {
       "description": "A stable effect-resource identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -6329,6 +6334,7 @@
     },
     "NodeId": {
       "description": "A stable identifier of a node within one composition graph. It has no `/`, which joins the IDs of the group and media nodes a step was drawn through.",
+      "maxLength": 256,
       "minLength": 1,
       "pattern": "^[^/]*$",
       "type": "string"
@@ -7171,6 +7177,7 @@
     },
     "ProjectId": {
       "description": "A stable project identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -7483,12 +7490,12 @@
         },
         {
           "const": "ramp_up",
-          "description": "Rising from the start to the end.",
+          "description": "Rising from the start to the end. Where the two meet, all after that point is selected.",
           "type": "string"
         },
         {
           "const": "ramp_down",
-          "description": "Falling from the start to the end.",
+          "description": "Falling from the start to the end. Where the two meet, all before that point is selected.",
           "type": "string"
         },
         {
@@ -8278,6 +8285,7 @@
     },
     "SourceId": {
       "description": "A stable media-source identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -9625,7 +9633,7 @@
           "description": "What paints the glyphs; a color reads as a solid paint. Gradient positions are in the\ntext's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a\nfraction of the box's shorter side. Default solid white. Keyframes interpolate as an\nanimated paint does."
         },
         "font_family": {
-          "description": "The family, as the font's name table gives it (typographic family, else family), matched\nASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts\nin order; `None` uses the fallback order alone. Non-empty, at most\n[`MAX_FONT_FAMILY_BYTES`] bytes.",
+          "description": "The family, as the font's name table gives it (typographic family, else family), matched\nASCII case-insensitively. Among the faces of the family, those that carry this name\nthemselves come first (`Foo Condensed` in the family `Foo`), then those nearest to the\nnormal width, then the style and the weight decide. Missing glyphs and unknown families fall\nback to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most\n[`MAX_FONT_FAMILY_BYTES`] bytes.",
           "type": [
             "string",
             "null"
@@ -10492,6 +10500,7 @@
     },
     "TrackId": {
       "description": "A stable timeline-track identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },

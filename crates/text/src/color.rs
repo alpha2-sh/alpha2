@@ -5,12 +5,16 @@
 //! 0xFFFF); its alpha applies to the whole glyph at composition.
 
 use std::io::Cursor;
+use std::ops::Range;
 
-use ab_glyph_rasterizer::point;
 use rustybuzz::ttf_parser::colr::{ClipBox, CompositeMode, GradientExtend, Paint, Painter};
-use rustybuzz::ttf_parser::{self, GlyphId, RasterImageFormat, RgbaColor, Transform};
+use rustybuzz::ttf_parser::{
+    self, GlyphId, NormalizedCoordinate, RasterImageFormat, RgbaColor, Transform,
+};
 
-use super::{Outline, PixelBox, Segment};
+use super::{MAX_GLYPH_SEGMENTS, Outline, PixelBox, Segment, TextRasterError};
+use crate::coverage::{CoverageRaster, Window};
+use crate::work::{self, Work};
 
 /// Premultiplied RGBA, each in `[0, 1]`.
 type Color = [f32; 4];
@@ -91,6 +95,7 @@ impl Painting {
                 commands: Vec::new(),
                 bounds: None,
             },
+            segments: 0,
             transform: Transform {
                 c: shear,
                 ..Transform::default()
@@ -117,11 +122,16 @@ impl Painting {
     }
 
     /// Bytes [`Painting::draw`] holds per pixel at its peak: an RGBA `f32` plane for the base
-    /// and each open layer, a coverage plane per open clip, a shape's coverage and the pixel it
-    /// composites, and the RGBA8 result.
+    /// and each open layer, a coverage plane per open clip and for a shape, the raster's cells
+    /// and the RGBA8 result.
     pub(super) fn bytes_per_pixel(&self) -> u64 {
+        let [layers, clips] = self.most_open_layers_and_clips();
+        16 * (1 + layers) + 4 * clips + 8 + 4
+    }
+
+    fn most_open_layers_and_clips(&self) -> [u64; 2] {
         let (mut layers, mut clips) = (0_u64, 0_u64);
-        let (mut peak_layers, mut peak_clips) = (0_u64, 0_u64);
+        let mut deepest = [0_u64; 2];
         for command in &self.commands {
             match command {
                 Command::PushLayer(_) => layers += 1,
@@ -130,10 +140,107 @@ impl Painting {
                 Command::PopClip => clips = clips.saturating_sub(1),
                 Command::Fill { .. } => {}
             }
-            peak_layers = peak_layers.max(layers);
-            peak_clips = peak_clips.max(clips);
+            deepest = [deepest[0].max(layers), deepest[1].max(clips)];
         }
-        16 * (1 + peak_layers) + 4 * peak_clips + 8 + 4
+        deepest
+    }
+
+    fn reach_of_each_command_and_of_closing_what_is_left_open(&self, place: &Place) -> Vec<Reach> {
+        let whole = Window::whole(place.width, place.height);
+        let over_the_box = self.commands.len().saturating_mul(whole.area()) <= WHOLE_BOX_PIXELS;
+        let window = |shape: Shape| {
+            if over_the_box {
+                whole
+            } else {
+                self.window(shape, place)
+            }
+        };
+        let mut clips = Vec::<Window>::new();
+        let mut layers = vec![(Window::default(), CompositeMode::SourceOver)];
+        let mut reaches = Vec::with_capacity(self.commands.len());
+        for command in &self.commands {
+            let clip = clips.last().copied().unwrap_or(whole);
+            let mut reach = Reach::default();
+            match command {
+                Command::Fill { shape, .. } => {
+                    reach.shape_or_closed_layer = shape.map_or(whole, window);
+                    reach.changed = reach.shape_or_closed_layer.within(clip);
+                    let painted = &mut layers.last_mut().expect("the base layer stays").0;
+                    *painted = painted.joined(reach.changed);
+                }
+                Command::PushClip(shape) => {
+                    reach.shape_or_closed_layer = window(*shape);
+                    reach.changed = reach.shape_or_closed_layer.within(clip);
+                    clips.push(reach.changed);
+                }
+                Command::PopClip => {
+                    clips.pop();
+                }
+                Command::PushLayer(mode) => layers.push((Window::default(), *mode)),
+                Command::PopLayer => reach = close_layer(&mut layers, clip),
+            }
+            reaches.push(reach);
+        }
+        while layers.len() > 1 {
+            reaches.push(close_layer(&mut layers, whole));
+        }
+        reaches
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn window(&self, shape: Shape, place: &Place) -> Window {
+        let Some(bounds) = self.outlines[shape.outline].bounds else {
+            return Window::default();
+        };
+        let corners = corners(bounds).map(|corner| place.pixel(apply(shape.transform, corner)));
+        let side = |axis: usize, pick: fn(f32, f32) -> f32| {
+            corners
+                .iter()
+                .map(|corner| corner[axis])
+                .reduce(pick)
+                .unwrap_or(0.0)
+        };
+        Window {
+            left: side(0, f32::min).floor() as usize,
+            top: side(1, f32::min).floor() as usize,
+            right: side(0, f32::max).ceil() as usize,
+            bottom: side(1, f32::max).ceil() as usize,
+        }
+        .within(Window::whole(place.width, place.height))
+    }
+
+    pub(super) fn charge(
+        &self,
+        work: &mut Work,
+        origin: [f32; 2],
+        scale: f32,
+        pixels: PixelBox,
+    ) -> Result<(), TextRasterError> {
+        let place = Place::of(origin, scale, pixels);
+        let [layers, _] = self.most_open_layers_and_clips();
+        work.charge((1 + layers) * (place.width * place.height) as u64)?;
+        for (index, reach) in self
+            .reach_of_each_command_and_of_closing_what_is_left_open(&place)
+            .into_iter()
+            .enumerate()
+        {
+            work.charge(
+                work::PAINT_COMMAND
+                    + reach.shape_or_closed_layer.area() as u64
+                    + work::PAINT_PIXEL * reach.changed.area() as u64,
+            )?;
+            let shape = match self.commands.get(index) {
+                Some(Command::Fill { shape, .. }) => *shape,
+                Some(Command::PushClip(shape)) => Some(*shape),
+                _ => None,
+            };
+            if let Some(shape) = shape {
+                let Transform { a, b, c, d, .. } = shape.transform;
+                let scale = scale * (a.abs() + b.abs()).max(c.abs() + d.abs());
+                work.charge(self.outlines[shape.outline].steps_of_edges(scale))?;
+            }
+        }
+        Ok(())
     }
 
     /// Draws over `pixels` as premultiplied RGBA8 rows.
@@ -144,61 +251,59 @@ impl Painting {
     )]
     pub(super) fn draw(&self, origin: [f32; 2], scale: f32, pixels: PixelBox) -> Vec<u8> {
         let place = Place::of(origin, scale, pixels);
-        let count = place.width * place.height;
-        let mut layers = vec![(vec![[0.0_f32; 4]; count], CompositeMode::SourceOver)];
-        // Each entry is the product of all clips pushed so far.
-        let mut clips = Vec::<Vec<f32>>::new();
-        for command in &self.commands {
+        let mut canvas = Canvas {
+            width: place.width,
+            raster: CoverageRaster::new(place.width, place.height),
+            layers: vec![Layer::new(&place)],
+            clip_products: Vec::new(),
+            transparent_layers: Vec::new(),
+        };
+        let reaches = self.reach_of_each_command_and_of_closing_what_is_left_open(&place);
+        for (command, &reach) in self.commands.iter().zip(&reaches) {
             match command {
                 Command::Fill {
                     shape,
                     transform,
                     fill,
                 } => {
-                    let Some(inverse) = invert(*transform) else {
-                        continue;
-                    };
-                    let within = shape.map(|shape| self.coverage(shape, &place));
-                    let clip = clips.last();
-                    let layer = &mut layers.last_mut().expect("the base layer stays").0;
-                    for (index, pixel) in layer.iter_mut().enumerate() {
-                        let mut covered = clip.map_or(1.0, |clip| clip[index]);
-                        if let Some(within) = &within {
-                            covered *= within[index];
-                        }
-                        if covered <= 0.0 {
-                            continue;
-                        }
-                        let color = fill.at(apply(inverse, place.font_point(index)));
-                        *pixel = composite(
-                            CompositeMode::SourceOver,
-                            color.map(|channel| channel * covered),
-                            *pixel,
-                        );
+                    if let Some(inverse) = invert(*transform) {
+                        let shape =
+                            shape.map(|shape| self.coverage(shape, &place, reach, &mut canvas));
+                        canvas.fill(reach.changed, shape.as_ref(), |x, y| {
+                            fill.at(apply(inverse, place.font_point(x, y)))
+                        });
                     }
                 }
                 Command::PushClip(shape) => {
-                    let mut coverage = self.coverage(*shape, &place);
-                    if let Some(outer) = clips.last() {
-                        for (value, outer) in coverage.iter_mut().zip(outer) {
-                            *value *= outer;
-                        }
+                    let mut clip = self.coverage(*shape, &place, reach, &mut canvas);
+                    if let Some(outer) = canvas.clip_products.last() {
+                        clip = clip.times(outer, reach.changed);
                     }
-                    clips.push(coverage);
+                    canvas.clip_products.push(clip);
                 }
                 Command::PopClip => {
-                    clips.pop();
+                    canvas.clip_products.pop();
                 }
-                Command::PushLayer(mode) => layers.push((vec![[0.0; 4]; count], *mode)),
-                Command::PopLayer => pop_layer(&mut layers, clips.last()),
+                Command::PushLayer(mode) => {
+                    let layer = canvas
+                        .transparent_layers
+                        .pop()
+                        .unwrap_or_else(|| Layer::new(&place));
+                    canvas.layers.push(Layer {
+                        mode: *mode,
+                        ..layer
+                    });
+                }
+                Command::PopLayer => canvas.close_layer(reach),
             }
         }
-        // Close layers left open by a truncated painting.
-        while layers.len() > 1 {
-            pop_layer(&mut layers, None);
+        canvas.clip_products.clear();
+        for &reach in &reaches[self.commands.len()..] {
+            canvas.close_layer(reach);
         }
-        let mut rgba8 = vec![0_u8; count * 4];
-        for (pixel, color) in rgba8.as_chunks_mut::<4>().0.iter_mut().zip(&layers[0].0) {
+        let mut rgba8 = vec![0_u8; place.width * place.height * 4];
+        let pixels = &canvas.layers[0].pixels;
+        for (pixel, color) in rgba8.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
             for (byte, channel) in pixel.iter_mut().zip(color) {
                 *byte = (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
             }
@@ -206,34 +311,172 @@ impl Painting {
         rgba8
     }
 
-    fn coverage(&self, shape: Shape, place: &Place) -> Vec<f32> {
-        let raster = self.outlines[shape.outline].raster(place.width, place.height, |at| {
-            let [x, y] = place.pixel(apply(shape.transform, at));
-            point(x, y)
-        });
-        let mut coverage = vec![0.0_f32; place.width * place.height];
-        raster.for_each_pixel(|index, value| coverage[index] = value.min(1.0));
-        coverage
+    fn coverage(
+        &self,
+        shape: Shape,
+        place: &Place,
+        reach: Reach,
+        canvas: &mut Canvas,
+    ) -> WindowCoverage {
+        let window = reach.shape_or_closed_layer;
+        let mut values = Vec::with_capacity(window.area());
+        if window.area() > 0 {
+            self.outlines[shape.outline].add_to(&mut canvas.raster, |at| {
+                place.pixel(apply(shape.transform, at))
+            });
+            canvas
+                .raster
+                .drain(window, |_, value| values.push(value.min(1.0)));
+        }
+        WindowCoverage { window, values }
     }
 }
 
-/// Composites the top layer onto the one below, only within `clip`.
-fn pop_layer(layers: &mut Vec<(Vec<Color>, CompositeMode)>, clip: Option<&Vec<f32>>) {
+#[derive(Copy, Clone, Default)]
+struct Reach {
+    shape_or_closed_layer: Window,
+    changed: Window,
+}
+
+fn close_layer(layers: &mut Vec<(Window, CompositeMode)>, clip: Window) -> Reach {
     if layers.len() < 2 {
-        return;
+        return Reach::default();
     }
     let (source, mode) = layers.pop().expect("two layers");
     let backdrop = &mut layers.last_mut().expect("one layer").0;
-    for (index, (pixel, source)) in backdrop.iter_mut().zip(source).enumerate() {
-        let mixed = composite(mode, source, *pixel);
-        let within = clip.map_or(1.0, |clip| clip[index]);
-        *pixel = if within >= 1.0 {
-            mixed
-        } else {
-            std::array::from_fn(|channel| {
-                pixel[channel] + (mixed[channel] - pixel[channel]) * within
+    let changed = if keeps_the_backdrop_of_a_transparent_source(mode) {
+        source
+    } else {
+        source.joined(*backdrop)
+    };
+    let drawn = changed.within(clip);
+    *backdrop = backdrop.joined(drawn);
+    Reach {
+        shape_or_closed_layer: source,
+        changed: drawn,
+    }
+}
+
+fn keeps_the_backdrop_of_a_transparent_source(mode: CompositeMode) -> bool {
+    !matches!(
+        mode,
+        CompositeMode::Clear
+            | CompositeMode::Source
+            | CompositeMode::SourceIn
+            | CompositeMode::SourceOut
+            | CompositeMode::DestinationIn
+            | CompositeMode::DestinationAtop
+    )
+}
+
+struct Layer {
+    pixels: Vec<Color>,
+    mode: CompositeMode,
+}
+
+impl Layer {
+    fn new(place: &Place) -> Self {
+        Self {
+            pixels: vec![[0.0; 4]; place.width * place.height],
+            mode: CompositeMode::SourceOver,
+        }
+    }
+}
+
+struct WindowCoverage {
+    window: Window,
+    values: Vec<f32>,
+}
+
+impl WindowCoverage {
+    fn row(&self, y: usize, columns: &Range<usize>) -> &[f32] {
+        let start = (y - self.window.top) * self.window.width();
+        &self.values
+            [start + columns.start - self.window.left..start + columns.end - self.window.left]
+    }
+
+    fn times(&self, other: &Self, window: Window) -> Self {
+        let values = window
+            .rows()
+            .flat_map(|(y, columns)| {
+                let pairs = self.row(y, &columns).iter().zip(other.row(y, &columns));
+                pairs
+                    .map(|(value, other)| value * other)
+                    .collect::<Vec<_>>()
             })
-        };
+            .collect();
+        Self { window, values }
+    }
+}
+
+struct Canvas {
+    width: usize,
+    raster: CoverageRaster,
+    layers: Vec<Layer>,
+    clip_products: Vec<WindowCoverage>,
+    transparent_layers: Vec<Layer>,
+}
+
+impl Canvas {
+    fn fill(
+        &mut self,
+        window: Window,
+        shape: Option<&WindowCoverage>,
+        color: impl Fn(usize, usize) -> Color,
+    ) {
+        let layer = &mut self.layers.last_mut().expect("the base layer stays").pixels;
+        for (y, columns) in window.rows() {
+            let clip = self.clip_products.last().map(|clip| clip.row(y, &columns));
+            let shape = shape.map(|shape| shape.row(y, &columns));
+            let row = &mut layer[y * self.width..][columns.clone()];
+            for (index, pixel) in row.iter_mut().enumerate() {
+                let mut covered = clip.map_or(1.0, |clip| clip[index]);
+                if let Some(shape) = shape {
+                    covered *= shape[index];
+                }
+                if covered <= 0.0 {
+                    continue;
+                }
+                *pixel = composite(
+                    CompositeMode::SourceOver,
+                    color(columns.start + index, y).map(|channel| channel * covered),
+                    *pixel,
+                );
+            }
+        }
+    }
+
+    fn close_layer(&mut self, reach: Reach) {
+        if self.layers.len() < 2 {
+            return;
+        }
+        let mut source = self.layers.pop().expect("two layers");
+        let mode = source.mode;
+        let backdrop = &mut self.layers.last_mut().expect("one layer").pixels;
+        for (y, columns) in reach.changed.rows() {
+            let clip = self.clip_products.last().map(|clip| clip.row(y, &columns));
+            let row = y * self.width;
+            let pixels = &mut backdrop[row..][columns.clone()];
+            for (index, (pixel, source)) in pixels
+                .iter_mut()
+                .zip(&source.pixels[row..][columns])
+                .enumerate()
+            {
+                let mixed = composite(mode, *source, *pixel);
+                let within = clip.map_or(1.0, |clip| clip[index]);
+                *pixel = if within >= 1.0 {
+                    mixed
+                } else {
+                    std::array::from_fn(|channel| {
+                        pixel[channel] + (mixed[channel] - pixel[channel]) * within
+                    })
+                };
+            }
+        }
+        for (y, columns) in reach.shape_or_closed_layer.rows() {
+            source.pixels[y * self.width..][columns].fill([0.0; 4]);
+        }
+        self.transparent_layers.push(source);
     }
 }
 
@@ -269,9 +512,9 @@ impl Place {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn font_point(&self, index: usize) -> [f32; 2] {
-        let x = self.left + (index % self.width) as f32 + 0.5;
-        let y = self.top + (index / self.width) as f32 + 0.5;
+    fn font_point(&self, x: usize, y: usize) -> [f32; 2] {
+        let x = self.left + x as f32 + 0.5;
+        let y = self.top + y as f32 + 0.5;
         [
             (x - self.origin[0]) / self.scale,
             (self.origin[1] - y) / self.scale,
@@ -286,6 +529,7 @@ struct Recorder<'f, 'a> {
     transforms: Vec<Transform>,
     /// Outline for the next fill or clip (v0 fills it directly, v1 clips to it first).
     pending: Option<Shape>,
+    segments: usize,
     /// Open layers.
     layers: usize,
     /// Set once the painting passes a budget; it is then dropped.
@@ -294,6 +538,10 @@ struct Recorder<'f, 'a> {
 
 /// Most commands and outlines one recorded painting may hold.
 const MAX_PAINT_COMMANDS: usize = 4_096;
+
+const MAX_PAINT_SEGMENTS: usize = 4 * MAX_GLYPH_SEGMENTS;
+
+const WHOLE_BOX_PIXELS: usize = 1 << 18;
 
 /// Most layers a painting may nest; each takes 16 bytes per pixel of the glyph box.
 const MAX_PAINT_LAYERS: usize = 8;
@@ -312,20 +560,18 @@ impl Recorder<'_, '_> {
     }
 
     fn add(&mut self, outline: Outline) -> Shape {
+        self.segments += outline.segments.len();
+        self.overflow |= self.segments > MAX_PAINT_SEGMENTS;
         if self.overflow {
             return Shape {
                 outline: 0,
                 transform: self.transform,
             };
         }
-        if let Some([x_min, y_min, x_max, y_max]) = outline.bounds {
-            for corner in [
-                [x_min, y_min],
-                [x_max, y_min],
-                [x_min, y_max],
-                [x_max, y_max],
-            ] {
+        if let Some(bounds) = outline.bounds {
+            for corner in corners(bounds) {
                 let [x, y] = apply(self.transform, corner);
+                self.overflow |= !(x.is_finite() && y.is_finite());
                 let bounds = self.painting.bounds.get_or_insert([x, y, x, y]);
                 *bounds = [
                     bounds[0].min(x),
@@ -353,7 +599,7 @@ impl<'a> Painter<'a> for Recorder<'_, 'a> {
     }
 
     fn paint(&mut self, paint: Paint<'a>) {
-        let fill = Fill::of(&paint);
+        let fill = Fill::of(&paint, self.face.variation_coordinates());
         let shape = self.pending.take();
         self.push(Command::Fill {
             shape,
@@ -422,7 +668,7 @@ impl<'a> Painter<'a> for Recorder<'_, 'a> {
 }
 
 impl Fill {
-    fn of(paint: &Paint<'_>) -> Self {
+    fn of<'a>(paint: &Paint<'a>, variation: &'a [NormalizedCoordinate]) -> Self {
         match paint {
             Paint::Solid(color) => Self::Solid(premultiply(*color)),
             Paint::LinearGradient(gradient) => {
@@ -441,7 +687,7 @@ impl Fill {
                 Self::Linear {
                     start,
                     end,
-                    line: ColorLine::of(gradient.stops(0, &[]), gradient.extend),
+                    line: ColorLine::of(gradient.stops(0, variation), gradient.extend),
                 }
             }
             Paint::RadialGradient(gradient) => Self::Radial {
@@ -449,14 +695,14 @@ impl Fill {
                 start_radius: gradient.r0,
                 end: [gradient.x1, gradient.y1],
                 end_radius: gradient.r1,
-                line: ColorLine::of(gradient.stops(0, &[]), gradient.extend),
+                line: ColorLine::of(gradient.stops(0, variation), gradient.extend),
             },
             // The table gives angles in half turns.
             Paint::SweepGradient(gradient) => Self::Sweep {
                 center: [gradient.center_x, gradient.center_y],
                 start_angle: gradient.start_angle * 180.0,
                 end_angle: gradient.end_angle * 180.0,
-                line: ColorLine::of(gradient.stops(0, &[]), gradient.extend),
+                line: ColorLine::of(gradient.stops(0, variation), gradient.extend),
             },
         }
     }
@@ -701,6 +947,16 @@ impl Bitmap {
         ])
     }
 
+    pub(super) fn charge(&self, work: &mut Work, pixels: PixelBox) -> Result<(), TextRasterError> {
+        let side =
+            |from: i64, to: i64, image: usize| u64::try_from(to - from).unwrap_or(0) + image as u64;
+        work.charge(
+            side(pixels.left, pixels.right, self.width)
+                .saturating_mul(side(pixels.top, pixels.bottom, self.height))
+                .saturating_mul(work::BITMAP_PIXEL),
+        )
+    }
+
     /// Draws over `pixels` as premultiplied RGBA8. Each pixel averages the image over a
     /// footprint at least one image pixel wide, so downscaling averages and upscaling interpolates.
     #[allow(
@@ -815,6 +1071,15 @@ fn premultiply(color: RgbaColor) -> Color {
         f32::from(color.green) / 255.0 * alpha,
         f32::from(color.blue) / 255.0 * alpha,
         alpha,
+    ]
+}
+
+fn corners([x_min, y_min, x_max, y_max]: [f32; 4]) -> [[f32; 2]; 4] {
+    [
+        [x_min, y_min],
+        [x_max, y_min],
+        [x_min, y_max],
+        [x_max, y_max],
     ]
 }
 

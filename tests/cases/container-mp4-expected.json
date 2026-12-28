@@ -14527,6 +14527,239 @@
     }
    ]
   },
+  "h264-pcm-index-first.mov": {
+   "tracks": [
+    {
+     "attached_pic": false,
+     "codec": "h264",
+     "codec_tag": "avc1",
+     "color": null,
+     "default": true,
+     "discarded": 0,
+     "duration": 153600,
+     "first_packets": [
+      [
+       0,
+       0,
+       512,
+       1,
+       1499,
+       "b331b8f1c427e2b34ecc7e9758315d3dd01d94efa4dfaba0d92f6623deac90d2",
+       0,
+       0,
+       0
+      ],
+      [
+       512,
+       512,
+       512,
+       0,
+       11,
+       "ae3308e590ef0284d46139a1479574ad421a6d2e93d9c4f0abc3c46f23d606d7",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       512,
+       0,
+       14,
+       "9b4a33d3bca830d34493d29188b865cd74dbf347e9efac561d7166a3384e76fb",
+       0,
+       0,
+       0
+      ],
+      [
+       1536,
+       1536,
+       512,
+       0,
+       55,
+       "d119ae48db5919a98cd43c0e137b0d5ab68316f600b13f738bffe748c97bb281",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       512,
+       0,
+       63,
+       "0a16f57c8ee56c3b89f16355a8eb4618f07318ef744eb82631e2697f3054f552",
+       0,
+       0,
+       0
+      ],
+      [
+       2560,
+       2560,
+       512,
+       0,
+       16,
+       "74e8ddce8a413034ddaedc1a20813c280f890b04e65e2b81ebb6f7bb2b0214f5",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       512,
+       0,
+       16,
+       "ad2947f17ab666f4de74def34a495a2ab3d2208b6198a3b7f1ebd33244605a97",
+       0,
+       0,
+       0
+      ],
+      [
+       3584,
+       3584,
+       512,
+       0,
+       33,
+       "3ba628c73bb6e8a6e934789bc4ea9f1cc342b46c0cd8d9ea034966a2c326b586",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "VideoHandler",
+     "height": 48,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": null,
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 300,
+     "packets_sha256": "57ca898a974fde6a1305c0ffd99af5f0bb5368f6da1ad3feadecda763758a346",
+     "sar": "1:1",
+     "timescale": 15360,
+     "title": null,
+     "width": 64
+    },
+    {
+     "attached_pic": false,
+     "bits_per_sample": 16,
+     "channel_layout": "mono",
+     "channels": 1,
+     "codec": "pcm_s16le",
+     "codec_tag": "sowt",
+     "default": true,
+     "discarded": 0,
+     "duration": 80000,
+     "first_packets": [
+      [
+       0,
+       0,
+       1024,
+       1,
+       2048,
+       "1fe398381ae913e46c837737718b4ab256bce8647215d49a934ca99e36f24976",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       2048,
+       "5ff5ba00d96144a67b771c2bf408f7d4b1f3f6b0962df59abdbc75d8e522cf78",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       2048,
+       "4eaf8f2ee34fbd54f9db90e211110e427ece37bb685cfa3c7d21e281d13314d2",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       2048,
+       "586e4223bc4a144270bcb723d7168645eaf092a886469509578a818b0a7231de",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       2048,
+       "482e3c554eb01e4275f62a7995f911afcaa60af4e2c637882b917c4007d75048",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       2048,
+       "4061e721ca81ab6a4be16f2b7ba22fa80ff2925194f192d5fd1be80499a4e0e7",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       2048,
+       "cabbcd862dbb4ff7344981055a05e2e2c2d63f47abbc6f9f85293432875ae36d",
+       0,
+       0,
+       0
+      ],
+      [
+       7168,
+       7168,
+       1024,
+       1,
+       2048,
+       "a6a0daf7a1c74b20df9b8c3502737389b5ee80945ada8343a4fa3e3bccad927a",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 2,
+     "index": 1,
+     "kind": "audio",
+     "language": null,
+     "packet_count": 79,
+     "packets_sha256": "4c4e4d6620e3399eeb3cdcb204819703802e62dc57eed3ee66b813c1073a009b",
+     "sample_rate": 8000,
+     "speakers": [
+      "FC"
+     ],
+     "timescale": 8000,
+     "title": null
+    }
+   ]
+  },
   "h264-row-padded.mp4": {
    "remux": {
     "tracks": [

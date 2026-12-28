@@ -209,6 +209,9 @@ export const MAX_HIGHLIGHT_TRANSITION = 1200000;
 /** Mirrors `alpha2_model::MAX_HOLD_MS`. */
 export const MAX_HOLD_MS = 10000;
 
+/** Mirrors `alpha2_model::MAX_ID_BYTES`. */
+export const MAX_ID_BYTES = 256;
+
 /** Mirrors `alpha2_model::MAX_INLINED_NODES`. */
 export const MAX_INLINED_NODES = 65536;
 
@@ -1878,11 +1881,12 @@ export interface ClipEffect {
   /**
    * Stable effect definition identifier. Ids under `alpha2.` name built-ins
    * (`schema/effects.v1.json`): validation checks such an invocation's version, kind,
-   * parameters, inputs and resources against its definition.
+   * parameters, inputs and resources against its definition. At most 256 bytes.
    */
   readonly id: string;
   /**
    * Named parameter values, constant or keyframed. Omitted entries use definition defaults.
+   * A name has at most 256 bytes.
    *
    * Keyframe times are composition times in a composition node, timeline times in a
    * timeline transition and picture times in a generator, whose parameters take no data. A
@@ -1894,7 +1898,8 @@ export interface ClipEffect {
    */
   readonly params?: Readonly<Record<string, Animated<EffectValue>>>;
   /**
-   * Named external resources matched against the effect definition.
+   * Named external resources matched against the effect definition. A name has at most 256
+   * bytes.
    *
    * @defaultValue `{}`
    */
@@ -2017,7 +2022,7 @@ export interface Composition {
   readonly id: CompositionId;
   /**
    * The images a group node gives it, by name, in port order; its `NodeOp::GroupInput`
-   * nodes read them.
+   * nodes read them. A name has at most 256 bytes.
    */
   readonly inputs?: readonly string[];
   /**
@@ -2041,7 +2046,7 @@ export interface Composition {
  */
 export interface CompositionControl {
   /**
-   * The name a group node sets it by; unique in the composition.
+   * The name a group node sets it by; unique in the composition, at most 256 bytes.
    */
   readonly name: string;
   /**
@@ -5827,8 +5832,10 @@ export interface TextStyle {
   readonly fill?: Styled<Paint>;
   /**
    * The family, as the font's name table gives it (typographic family, else family), matched
-   * ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts
-   * in order; `None` uses the fallback order alone. Non-empty, at most
+   * ASCII case-insensitively. Among the faces of the family, those that carry this name
+   * themselves come first (`Foo Condensed` in the family `Foo`), then those nearest to the
+   * normal width, then the style and the weight decide. Missing glyphs and unknown families fall
+   * back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most
    * `MAX_FONT_FAMILY_BYTES` bytes.
    */
   readonly font_family?: string | null;

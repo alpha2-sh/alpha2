@@ -15,7 +15,7 @@ A whole video: a body, what is drawn over it, and what plays under it.
 | `body` | [`Node`](#node) | required |  | The main picture, from time zero. Its length is the video's unless `duration` says otherwise. |
 | `canvas` | [`Canvas`](#canvas) | default `"1080p"` |  | Size, rate and background. Default `1080p`. |
 | `compose_version` | `1` | default `1` | format uint32 | Spec version. This build reads only `COMPOSE_VERSION`. |
-| `duration` | `number \| null` | optional |  | The video's length in seconds. Default: the body's. |
+| `duration` | `number \| null` | optional |  | The video's length in seconds. Default: to the end of the body. |
 | `loudness` | [`Loudness`](#loudness)` \| null` | optional |  | The loudness an export normalizes the mix to. Returned as an export option, not stored in the project. |
 | `name` | `string \| null` | optional |  | The project's name. Default `video`. |
 | `overlays` | [`Node`](#node)`[]` | optional |  | Nodes drawn over the body in order, placed by their own `at` (default 0) and lasting to the end unless they say otherwise. |

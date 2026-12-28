@@ -7,6 +7,7 @@ use bytes::BytesMut;
 use super::expected;
 use super::hostile::file;
 use crate::matroska::ebml::{id, put_float, put_id, put_master, put_uint};
+use crate::mp4::tests::cut::packets_to_the_cut;
 use crate::mp4::tests::{cases_dir, corpus_dir, packets};
 use crate::tests::CountedReads;
 use crate::{ContainerReader, MatroskaReader, Packet};
@@ -315,7 +316,7 @@ fn walked_ends(data: Vec<u8>) -> Vec<Option<i64>> {
     tracks
         .iter()
         .map(|track| {
-            let read = packets(&mut reader, track.id);
+            let (read, _) = packets_to_the_cut(&mut reader, track.id);
             read.iter().map(|packet| packet.pts + packet.duration).max()
         })
         .collect()

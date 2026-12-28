@@ -30,6 +30,9 @@ fuzz_target!(|data: &[u8]| {
         while let Ok(Some(packet)) = reader.next_packet(track.id) {
             assert!(packet.data.len() <= data.len());
             assert_eq!(packet.track, track.id);
+            if packet.description != 0 {
+                let _ = reader.description(track.id, packet.description);
+            }
             last_pts = packet.pts;
         }
         if let Ok(Some(_)) = reader.seek(track.id, last_pts / 2) {

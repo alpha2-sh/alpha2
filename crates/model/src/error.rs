@@ -179,6 +179,8 @@ pub enum ModelError {
     },
     /// At least one ID was empty.
     EmptyIdentifier,
+    /// An ID is longer than [`crate::MAX_ID_BYTES`].
+    IdentifierTooLong,
     /// Two sources share one ID.
     DuplicateSourceId(SourceId),
     /// Two effect resources share one ID.
@@ -793,6 +795,7 @@ impl ModelError {
             Self::UnsupportedSchemaVersion { .. }
             | Self::TooManyDataSets { .. }
             | Self::EmptyIdentifier
+            | Self::IdentifierTooLong
             | Self::InvalidMasterAudio
             | Self::TooManyInlinedNodes { .. }
             | Self::TooManyCompositions { .. }
@@ -920,6 +923,11 @@ impl fmt::Display for ModelError {
                 write!(formatter, "unsupported schema version {found}")
             }
             Self::EmptyIdentifier => formatter.write_str("document contains an empty identifier"),
+            Self::IdentifierTooLong => write!(
+                formatter,
+                "document contains an identifier longer than {} bytes",
+                crate::MAX_ID_BYTES
+            ),
             Self::DuplicateSourceId(id) => write!(formatter, "duplicate source ID {id}"),
             Self::DuplicateEffectResourceId(id) => {
                 write!(formatter, "duplicate effect resource ID {id}")

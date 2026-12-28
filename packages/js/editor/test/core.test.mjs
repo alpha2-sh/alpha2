@@ -14,6 +14,7 @@ import {
   effectStack,
   compileEditorDocument,
   executeCommand,
+  indexDocument,
   programEnd,
 } from "../dist/index.js";
 import { projectEnd, validateProject } from "alpha2/project";
@@ -1217,7 +1218,7 @@ test("a transaction validates where it lands once, and an edit's own check is no
     commands: [{ type: "clip.move", id: "c0", at: S / 2 }],
   });
   assert.equal(onto.ok, false);
-  assert.equal(onto.error.code, "invalid_project");
+  assert.equal(onto.error.code, "invalid_result");
   assert.match(onto.error.message, /overlap/);
 });
 
@@ -2188,4 +2189,459 @@ test("a compiled document is a project the engine accepts, whatever the graphs l
   assert.deepEqual(diagnostics, []);
   assert.deepEqual(validateProject(project), []);
   await editor.dispose();
+});
+
+test("a locked track keeps the LUT its generated source reads", () => {
+  const raw = structuredClone(simple().project);
+  raw.sources.push({
+    id: "painted",
+    kind: "generated",
+    generator: {
+      type: "effect",
+      effect: { id: "test.paint", version: 1, resources: { look: "lut" } },
+    },
+  });
+  raw.effect_resources = [{ id: "lut", kind: "lut3d", locator: "test://a" }];
+  raw.timeline.tracks[0].clips.push({
+    id: "p",
+    source_id: "painted",
+    timeline_range: { start: 1200000, end: 1320000 },
+    source_range: { start: 0, end: 120000 },
+  });
+  const e = createEditor({ document: createDocument(raw) });
+  e.dispatch({ type: "track.metadata", id: "t", patch: { locked: true } });
+  const result = e.dispatch({
+    type: "asset.put",
+    asset: { id: "lut", kind: "lut3d", name: "b.cube", contentRevision: 9 },
+    resource: { id: "lut", kind: "lut3d", locator: "test://b" },
+  });
+  assert.equal(result.ok, false, "the locked track's picture changes");
+  assert.equal(result.error.code, "locked");
+});
+
+test("a clip put where another lies is refused with one code, however it got there", () => {
+  const S = 120000;
+  const base = simple();
+  const at = (id, start) => ({
+    ...base.project.timeline.tracks[0].clips[0],
+    id,
+    timeline_range: { start, end: start + S },
+    source_range: { start: 0, end: S },
+  });
+  const document = createDocument({
+    ...base.project,
+    timeline: {
+      tracks: [
+        { ...base.project.timeline.tracks[0], clips: [at("a", 0), at("b", S)] },
+      ],
+    },
+  });
+  const move = { type: "clip.move", id: "a", at: S };
+  const commands = {
+    "clip.move": move,
+    "clips.move": { type: "clips.move", moves: [{ id: "a", at: S }] },
+    "clip.trim": { type: "clip.trim", id: "a", edge: "end", at: 1.5 * S },
+    "clip.move in a transaction": { type: "transaction", commands: [move] },
+    "clip.insert": { type: "clip.insert", trackId: "t", clip: at("n", S) },
+  };
+  const codes = {};
+  for (const [name, command] of Object.entries(commands)) {
+    const refused = executeCommand(document, command);
+    assert.equal(refused.ok, false, name);
+    assert.match(refused.error.message, /overlap without a transition/, name);
+    codes[name] = refused.error.code;
+  }
+  const editor = createEditor({ document });
+  editor.copy(["a"]);
+  const pasted = editor.paste(S, () => "p");
+  assert.equal(pasted.ok, false);
+  assert.match(pasted.error.message, /overlap without a transition/);
+  codes.paste = pasted.error.code;
+  const file = JSON.parse(serializeDocument(document));
+  file.project.timeline = 5;
+  assert.throws(
+    () => parseDocument(JSON.stringify(file)),
+    (error) => {
+      codes["a file that holds no project"] = error.code;
+      return error instanceof EditorError;
+    },
+  );
+  const { "a file that holds no project": unreadable, ...drops } = codes;
+  assert.deepEqual([...new Set(Object.values(drops))], ["invalid_result"]);
+  assert.equal(unreadable, "invalid_project");
+});
+
+function visited(run) {
+  const names = [
+    "find",
+    "filter",
+    "map",
+    "some",
+    "every",
+    "flatMap",
+    "forEach",
+  ];
+  const kept = names.map((name) => Array.prototype[name]);
+  const iterate = Array.prototype[Symbol.iterator];
+  let steps = 0;
+  names.forEach((name, i) => {
+    Array.prototype[name] = function (callback, ...rest) {
+      return kept[i].call(
+        this,
+        function (...args) {
+          steps += 1;
+          return callback.apply(this, args);
+        },
+        ...rest,
+      );
+    };
+  });
+  Array.prototype[Symbol.iterator] = function () {
+    steps += this.length;
+    return iterate.call(this);
+  };
+  try {
+    run();
+  } finally {
+    for (let i = 0; i < names.length; i += 1)
+      Array.prototype[names[i]] = kept[i];
+    Array.prototype[Symbol.iterator] = iterate;
+  }
+  return steps;
+}
+function talkingHead(count, { words = false, effects = false }) {
+  const S = 120000;
+  const raw = structuredClone(simple().project);
+  if (effects)
+    raw.compositions = Array.from({ length: count }, (_, i) => ({
+      id: `grade${i}`,
+      output: "blur",
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        {
+          id: "blur",
+          op: {
+            type: "effect",
+            input: "clip",
+            effect: { id: "alpha2.effect.gaussian-blur", version: 1 },
+          },
+        },
+      ],
+    }));
+  raw.timeline.tracks = [
+    {
+      id: "t",
+      name: "t",
+      kind: "video",
+      clips: Array.from({ length: count }, (_, i) => ({
+        id: `c${i}`,
+        source_id: "s",
+        timeline_range: { start: i * S, end: (i + 1) * S },
+        source_range: { start: 0, end: S },
+        ...(effects ? { composition: { id: `grade${i}` } } : {}),
+      })),
+    },
+  ];
+  if (words)
+    raw.data = [
+      {
+        id: "words",
+        kind: "words",
+        anchor: { type: "source", source_id: "s" },
+        words: [{ start: 0, end: S / 2, text: "word" }],
+      },
+    ];
+  return createEditor({ document: createDocument(raw) }).document;
+}
+const stepsOf = (document, command) =>
+  visited(() => {
+    const result = executeCommand(document, command);
+    assert.equal(result.ok, true, result.error?.message);
+  });
+
+test("a words set does not make each delete of a selection read the whole project", () => {
+  const remove = (words, selected) =>
+    stepsOf(talkingHead(1000, { words }), {
+      type: "transaction",
+      commands: Array.from({ length: selected }, (_, k) => ({
+        type: "clip.delete",
+        id: `c${10 * k}`,
+      })),
+    });
+  const one = remove(true, 1) - remove(false, 1);
+  assert.ok(one < 10 * 1000, `control: the set costs one delete ${one} steps`);
+  const hundred = remove(true, 100) - remove(false, 100);
+  assert.ok(
+    hundred < 20 * 1000,
+    `the set costs a hundred deletes ${hundred} steps, one delete ${one}`,
+  );
+});
+
+test("adding a copy of a track with an effect on each clip takes steps linear in its clips", () => {
+  const add = (count, effects) => {
+    const document = talkingHead(count, { effects });
+    const [track] = document.project.timeline.tracks;
+    return stepsOf(document, {
+      type: "track.add",
+      track: {
+        ...track,
+        id: "copy",
+        clips: track.clips.map((c) => ({ ...c, id: `${c.id}b` })),
+      },
+    });
+  };
+  const small = add(250, true);
+  const large = add(1000, true);
+  const plain = add(1000, false);
+  assert.ok(
+    large < 6 * small,
+    `250 clips take ${small} steps, 1000 take ${large}; without effects 1000 take ${plain}`,
+  );
+});
+
+test("pasting a selection takes steps linear in its clips", () => {
+  const paste = (count) => {
+    const e = createEditor({ document: talkingHead(count, { effects: true }) });
+    e.copy(e.document.project.timeline.tracks[0].clips.map((c) => c.id));
+    let next = 0;
+    return visited(() => {
+      const pasted = e.paste(count * 120000, () => `p${(next += 1)}`);
+      assert.equal(pasted.ok, true, pasted.error?.message);
+    });
+  };
+  const small = paste(250);
+  const large = paste(1000);
+  assert.ok(
+    large < 6 * small,
+    `250 clips take ${small} steps, 1000 take ${large}`,
+  );
+});
+
+test("deleting a selection with one command takes steps linear in the clips", () => {
+  for (const ripple of [false, true])
+    for (const words of [false, true]) {
+      const remove = (count) =>
+        stepsOf(talkingHead(count, { words }), {
+          type: "clips.delete",
+          ids: Array.from({ length: count / 10 }, (_, k) => `c${10 * k}`),
+          ripple,
+        });
+      const small = remove(250);
+      const large = remove(1000);
+      assert.ok(
+        large < 6 * small,
+        `ripple ${ripple}, words ${words}: 250 clips take ${small} steps, 1000 take ${large}`,
+      );
+    }
+});
+
+test("the commands of a transaction do not each index the whole document", () => {
+  const S = 120000;
+  const count = 1000;
+  const raw = structuredClone(simple().project);
+  raw.timeline.tracks = [
+    {
+      id: "t",
+      name: "t",
+      kind: "video",
+      clips: Array.from({ length: count }, (_, i) => ({
+        id: `c${i}`,
+        source_id: "s",
+        timeline_range: { start: 2 * i * S, end: (2 * i + 1) * S },
+        source_range: { start: 0, end: S },
+      })),
+    },
+  ];
+  const { document } = createEditor({ document: createDocument(raw) });
+  const insert = Map.prototype.set;
+  const inserts = (commands) => {
+    let made = 0;
+    Map.prototype.set = function (key, value) {
+      made += 1;
+      return insert.call(this, key, value);
+    };
+    try {
+      const result = executeCommand(document, {
+        type: "transaction",
+        commands: Array.from({ length: commands }, (_, i) => ({
+          type: "clip.update",
+          id: `c${i}`,
+          patch: { blend_mode: "screen" },
+        })),
+      });
+      assert.equal(result.ok, true, result.error?.message);
+    } finally {
+      Map.prototype.set = insert;
+    }
+    return made;
+  };
+  inserts(1);
+  const one = inserts(1);
+  const hundred = inserts(100);
+  assert.ok(one < 4 * count, `control: one command writes ${one} entries`);
+  assert.ok(
+    hundred < one + 10 * count,
+    `a hundred commands write ${hundred} entries, one writes ${one}`,
+  );
+});
+
+test("an index carried from command to command is the one a fresh look gives", async () => {
+  const { carryIndex, withCarriedIndex } =
+    await import("../dist/core/document-index.js");
+  let seed = 11;
+  const random = (below) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return Math.floor((seed / 2147483648) * below);
+  };
+  const S = 120000;
+  let document = talkingHead(20, { effects: true });
+  const steps = [];
+  for (let i = 0; i < 400; i += 1) {
+    const { tracks } = document.project.timeline;
+    const track = tracks[random(tracks.length)];
+    const all = tracks.flatMap((t) => t.clips);
+    const any = all[random(all.length)];
+    const length = any && any.timeline_range.end - any.timeline_range.start;
+    const at = random(60) * S;
+    const command = [
+      () => ({
+        type: "clip.insert",
+        trackId: track.id,
+        clip: {
+          id: `n${i}`,
+          source_id: "s",
+          timeline_range: { start: at, end: at + S },
+          source_range: { start: 0, end: S },
+        },
+      }),
+      () => ({ type: "clip.move", id: any.id, trackId: track.id, at }),
+      () => ({
+        type: "clip.split",
+        id: any.id,
+        at: any.timeline_range.start + Math.floor(length / 2),
+        newId: `s${i}`,
+      }),
+      () => ({ type: "clip.update", id: any.id, patch: { motion_blur: true } }),
+      () => ({ type: "clip.delete", id: any.id, ripple: random(2) === 0 }),
+      () => ({
+        type: "track.add",
+        track: { id: `t${i}`, name: "T", kind: "video", clips: [] },
+      }),
+      () => ({ type: "track.remove", id: track.id }),
+      () => ({
+        type: "track.reorder",
+        ids: tracks.map((t) => t.id).reverse(),
+      }),
+    ][any && tracks.length > 1 ? random(8) : all.length ? 5 : 0]();
+    const result = executeCommand(document, command);
+    if (!result.ok) continue;
+    document = result.value;
+    steps.push(document);
+  }
+  assert.ok(steps.length > 150, `${steps.length} commands were accepted`);
+  const start = { ...steps[0] };
+  const { clips } = indexDocument(start);
+  const before = [...clips.keys()];
+  withCarriedIndex(start, (working) =>
+    steps.slice(1).reduce((from, step) => {
+      const to = { ...step };
+      carryIndex(from, to);
+      const fresh = indexDocument({ ...step });
+      const carried = indexDocument(to);
+      assert.deepEqual(
+        new Map([...carried.clips].sort()),
+        new Map([...fresh.clips].sort()),
+      );
+      assert.deepEqual(
+        [...carried.tracks.keys()].sort(),
+        [...fresh.tracks.keys()].sort(),
+      );
+      return to;
+    }, working),
+  );
+  assert.deepEqual([...indexDocument(start).clips.keys()], before);
+});
+
+test("a refused transaction leaves the document's index as it was", () => {
+  const document = talkingHead(5, {});
+  const { clips } = indexDocument(document);
+  const before = [...clips];
+  const refused = executeCommand(document, {
+    type: "transaction",
+    commands: [
+      { type: "clip.delete", id: "c0" },
+      { type: "clip.update", id: "c1", patch: { motion_blur: true } },
+      { type: "clip.delete", id: "none" },
+    ],
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(indexDocument(document).clips, clips);
+  assert.deepEqual([...clips], before);
+});
+
+test("a gesture step on one clip's effect checks that clip, not every clip", async () => {
+  const { Session } = await import("node:inspector/promises");
+  const S = 120000;
+  const count = 600;
+  const look = (radius) => ({
+    id: "alpha2.effect.gaussian-blur",
+    version: 1,
+    params: {
+      radius: { mode: "constant", value: { type: "float", value: radius } },
+    },
+  });
+  const ids = Array.from({ length: count }, (_, i) => `c${i}`);
+  const raw = {
+    ...structuredClone(simple().project),
+    compositions: ids.map((id) => ({
+      id: `${id}-fx`,
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        { id: "soft", op: { type: "effect", input: "clip", effect: look(0) } },
+      ],
+      output: "soft",
+    })),
+  };
+  raw.timeline.tracks = [
+    {
+      id: "t",
+      name: "t",
+      kind: "video",
+      clips: ids.map((id, i) => ({
+        id,
+        source_id: "s",
+        timeline_range: { start: 2 * i * S, end: (2 * i + 1) * S },
+        source_range: { start: 0, end: S },
+        composition: { id: `${id}-fx` },
+      })),
+    },
+  ];
+  assert.deepEqual(validateProject(raw), []);
+  const e = createEditor({ document: createDocument(raw) });
+  const session = new Session();
+  session.connect();
+  await session.post("Profiler.enable");
+  const checks = async (command) => {
+    const gesture = e.beginGesture();
+    assert.equal(gesture.update(command(1)).ok, true);
+    await session.post("Profiler.startPreciseCoverage", { callCount: true });
+    assert.equal(gesture.update(command(2)).ok, true);
+    const { result } = await session.post("Profiler.takePreciseCoverage");
+    await session.post("Profiler.stopPreciseCoverage");
+    gesture.cancel();
+    return result
+      .flatMap((script) => script.functions)
+      .filter((f) => /^(clip|composition)Problems$/.test(f.functionName))
+      .reduce((sum, f) => sum + f.ranges[0].count, 0);
+  };
+  const move = await checks((n) => ({ type: "clip.move", id: "c0", at: n }));
+  const effect = await checks((n) => ({
+    type: "effect.update",
+    id: "c0",
+    instanceId: "soft",
+    effect: look(n / 100),
+  }));
+  session.disconnect();
+  assert.ok(move >= 1 && move < 10, `control: a move checks ${move}`);
+  assert.ok(effect < 10, `an effect step checks ${effect} of ${2 * count}`);
 });

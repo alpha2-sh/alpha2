@@ -54,6 +54,9 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let (spec, facts) = text.split_once('\0').unwrap_or((text, FACTS));
+    if alpha2_compose::parse_facts(facts).is_err() {
+        return;
+    }
     let Ok(facts_value) = serde_json::from_str::<serde_json::Value>(facts) else {
         return;
     };

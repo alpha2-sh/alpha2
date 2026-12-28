@@ -312,6 +312,7 @@ fn every_corpus_matroska_file_has_expectations() {
         if Path::new(&name)
             .extension()
             .is_some_and(|extension| extension == "mkv" || extension == "webm")
+            && !name.contains("-cut-")
         {
             assert!(
                 files.contains_key(&name),

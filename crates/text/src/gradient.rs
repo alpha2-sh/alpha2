@@ -3,6 +3,7 @@
 //! give the same bytes. COLR font gradients follow their own rules in `color.rs`.
 
 use std::f32::consts::TAU;
+use std::sync::LazyLock;
 
 /// A gradient over a text's layout box. Points are fractions of the box (`(0, 0)` top-left) and
 /// a radius is a fraction of its shorter side.
@@ -222,27 +223,108 @@ pub(crate) fn premultiplied_linear(color: [f32; 4]) -> [f32; 4] {
 }
 
 /// Premultiplied linear light to straight sRGB bytes; 1 stays exactly 1.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(crate) fn stored_rgba8(color: [f32; 4]) -> [u8; 4] {
     let alpha = color[3].clamp(0.0, 1.0);
     if alpha <= 0.0 {
         return [0; 4];
     }
-    let encode = |value: f32| {
-        let value = (value / alpha).clamp(0.0, 1.0);
-        if value >= 1.0 {
-            1.0
-        } else if value <= 0.003_130_8 {
-            value * 12.92
-        } else {
-            1.055 * libm::powf(value, 1.0 / 2.4) - 0.055
-        }
-    };
-    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let bytes = &*SRGB_BYTES;
+    let encode = |value: f32| bytes.of((value / alpha).clamp(0.0, 1.0));
     [
-        byte(encode(color[0])),
-        byte(encode(color[1])),
-        byte(encode(color[2])),
+        encode(color[0]),
+        encode(color[1]),
+        encode(color[2]),
         byte(alpha),
     ]
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn srgb_byte(linear: f32) -> u8 {
+    byte(if linear >= 1.0 {
+        1.0
+    } else if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * libm::powf(linear, 1.0 / 2.4) - 0.055
+    })
+}
+
+static SRGB_BYTES: LazyLock<SrgbBytes> = LazyLock::new(SrgbBytes::new);
+
+const BUCKETS: u16 = 4_096;
+
+struct SrgbBytes {
+    least_of_each_byte_past_0: [f32; 255],
+    byte_at_the_start_of_each_bucket: Vec<u8>,
+}
+
+impl SrgbBytes {
+    fn new() -> Self {
+        let bits_of_one = 1.0_f32.to_bits();
+        let least = std::array::from_fn(|below| {
+            let (mut low, mut high) = (0, bits_of_one);
+            while low < high {
+                let middle = u32::midpoint(low, high);
+                if usize::from(srgb_byte(f32::from_bits(middle))) > below {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            f32::from_bits(low)
+        });
+        let first = (0..=BUCKETS)
+            .map(|bucket| srgb_byte(f32::from(bucket) / f32::from(BUCKETS)))
+            .collect();
+        Self {
+            least_of_each_byte_past_0: least,
+            byte_at_the_start_of_each_bucket: first,
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn of(&self, linear: f32) -> u8 {
+        let mut byte =
+            self.byte_at_the_start_of_each_bucket[(linear * f32::from(BUCKETS)) as usize];
+        while self
+            .least_of_each_byte_past_0
+            .get(usize::from(byte))
+            .is_some_and(|least| linear >= *least)
+        {
+            byte += 1;
+        }
+        byte
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SRGB_BYTES, srgb_byte};
+
+    #[test]
+    fn the_byte_table_matches_the_curve_on_both_sides_of_every_cut() {
+        for (below, least) in SRGB_BYTES.least_of_each_byte_past_0.iter().enumerate() {
+            assert_eq!(usize::from(srgb_byte(*least)), below + 1);
+            for bits in least.to_bits() - 2_000..=(least.to_bits() + 2_000).min(1.0_f32.to_bits()) {
+                let value = f32::from_bits(bits);
+                assert_eq!(SRGB_BYTES.of(value), srgb_byte(value), "{value}");
+            }
+        }
+        for value in [0.0, -0.0, f32::NAN, f32::MIN_POSITIVE, 1.0] {
+            assert_eq!(SRGB_BYTES.of(value), srgb_byte(value), "{value}");
+        }
+    }
+
+    #[test]
+    #[ignore = "reads every value from 0 to 1"]
+    fn the_byte_table_matches_the_curve_everywhere() {
+        for bits in 0..=1.0_f32.to_bits() {
+            let value = f32::from_bits(bits);
+            assert_eq!(SRGB_BYTES.of(value), srgb_byte(value), "{value}");
+        }
+    }
 }

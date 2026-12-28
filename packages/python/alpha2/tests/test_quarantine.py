@@ -17,11 +17,6 @@ from alpha2 import Alpha2HostError, HostClient
 from alpha2._quarantine import quarantine_refusal
 
 
-@pytest.fixture(autouse=True)
-def no_openh264_library(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ALPHA2_OPENH264_LIBRARY", raising=False)
-
-
 def archive_tree(root: Path, libraries: list[str]) -> Path:
     (root / "bin").mkdir(parents=True)
     (root / "lib").mkdir()
@@ -59,7 +54,7 @@ def test_quarantine_refusal_lists_quarantined_files_that_gatekeeper_rejects(
         ],
     )
     probe = Probe(quarantined=True, accepted=False)
-    message = quarantine_refusal(binary, probe)
+    message = quarantine_refusal(binary, None, probe)
     assert message is not None
     assert message.startswith("macOS quarantined 5 file(s) alpha2-host needs")
     assert "and 2 more." in message
@@ -71,29 +66,29 @@ def test_quarantine_refusal_lists_quarantined_files_that_gatekeeper_rejects(
 
 def test_a_quarantined_file_gatekeeper_accepts_is_not_refused(tmp_path: Path) -> None:
     binary = archive_tree(tmp_path, ["libavcodec.62.dylib"])
-    assert quarantine_refusal(binary, Probe(quarantined=True, accepted=True)) is None
+    assert quarantine_refusal(binary, None, Probe(quarantined=True, accepted=True)) is None
     # Files that are not quarantined are never assessed.
     probe = Probe(quarantined=False, accepted=False)
-    assert quarantine_refusal(binary, probe) is None
+    assert quarantine_refusal(binary, None, probe) is None
     assert probe.assessed == []
 
 
 def test_an_unknown_assessment_does_not_refuse(tmp_path: Path) -> None:
     binary = archive_tree(tmp_path, ["libavcodec.62.dylib"])
-    assert quarantine_refusal(binary, Probe(quarantined=True, accepted=None)) is None
+    assert quarantine_refusal(binary, None, Probe(quarantined=True, accepted=None)) is None
 
 
 def test_the_remedy_names_the_archive_root(tmp_path: Path) -> None:
     binary = archive_tree(tmp_path / "archive", ["libavcodec.62.dylib"])
     rejected = Probe(quarantined=True, accepted=False)
-    message = quarantine_refusal(binary, rejected)
+    message = quarantine_refusal(binary, None, rejected)
     assert message is not None
     assert f"xattr -dr com.apple.quarantine '{tmp_path / 'archive'}'" in message
     # A host outside an archive's bin/ names its own directory.
     alone = tmp_path / "alone" / "alpha2-host"
     alone.parent.mkdir()
     alone.write_bytes(b"")
-    message = quarantine_refusal(alone, rejected)
+    message = quarantine_refusal(alone, None, rejected)
     assert message is not None
     assert f"xattr -dr com.apple.quarantine '{alone.parent}'" in message
 
@@ -142,7 +137,7 @@ def test_a_host_released_from_quarantine_starts_on_the_next_request(
     from alpha2 import client as client_module
 
     answers = iter(["the host is quarantined; remove the attribute", None])
-    monkeypatch.setattr(client_module, "quarantine_refusal", lambda _binary: next(answers, None))
+    monkeypatch.setattr(client_module, "quarantine_refusal", lambda *_: next(answers, None))
     monkeypatch.setattr(client_module, "_quarantine_passes", set())
     monkeypatch.setattr(sys, "platform", "darwin")
     host_path = fake_host(
@@ -166,13 +161,13 @@ def test_a_passing_quarantine_check_is_asked_once(
 
     asked: list[Path] = []
 
-    def passing(binary: Path) -> None:
+    def passing(binary: Path, _library: str | None) -> None:
         asked.append(binary)
 
     monkeypatch.setattr(client_module, "quarantine_refusal", passing)
     binary = tmp_path / "alpha2-host"
-    assert client_module._quarantine_check(binary) is None
-    assert client_module._quarantine_check(binary) is None
+    assert client_module._quarantine_check(binary, None) is None
+    assert client_module._quarantine_check(binary, None) is None
     assert asked == [binary]
-    assert client_module._quarantine_check(binary, again=True) is None
+    assert client_module._quarantine_check(binary, None, again=True) is None
     assert asked == [binary, binary]

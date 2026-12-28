@@ -38,8 +38,8 @@ pub(crate) struct Described {
     pub audio_fields: AudioFields,
 }
 
-/// The facts of `trak`, read from its first sample entry.
-pub(crate) fn describe(trak: &Trak) -> Result<Described, DemuxError> {
+/// The facts of `trak`, read from its sample entry `entry`.
+pub(crate) fn describe(trak: &Trak, entry: usize) -> Result<Described, DemuxError> {
     let kind = match &trak.handler {
         b"vide" => TrackKind::Video,
         b"soun" => TrackKind::Audio,
@@ -53,7 +53,7 @@ pub(crate) fn describe(trak: &Trak) -> Result<Described, DemuxError> {
         pcm_frame_bytes: 0,
         audio_fields: AudioFields::default(),
     };
-    let Some(entry) = trak.entries.first() else {
+    let Some(entry) = trak.entries.get(entry) else {
         return Ok(described);
     };
     match &entry.fields {
@@ -83,6 +83,7 @@ pub(crate) fn describe(trak: &Trak) -> Result<Described, DemuxError> {
                     && find(&entry.children, b"hvcC")
                         .is_some_and(|hvcc| hevc_alpha_layer(hvcc.payload())),
                 reorder_depth,
+                largest_packet: None,
             });
         }
         EntryFields::Audio(fields) if kind == TrackKind::Audio => {

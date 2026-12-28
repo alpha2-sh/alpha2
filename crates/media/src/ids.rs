@@ -3,6 +3,10 @@
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::fmt;
 
+/// The most bytes of UTF-8 in an identifier of a project document, and in the names a document
+/// gives effect parameters, effect resources, and composition inputs and controls.
+pub const MAX_ID_BYTES: usize = 256;
+
 macro_rules! define_id {
     ($name:ident, $description:literal) => {
         #[doc = $description]
@@ -16,6 +20,9 @@ macro_rules! define_id {
                 D: Deserializer<'de>,
             {
                 let value = String::deserialize(deserializer)?;
+                if value.len() > MAX_ID_BYTES {
+                    return Err(D::Error::custom(IdError::TooLong));
+                }
                 Self::new(value).map_err(D::Error::custom)
             }
         }
@@ -25,6 +32,9 @@ macro_rules! define_id {
             ///
             /// UUIDs and ULIDs are suitable. The engine never generates IDs; the document author
             /// owns identity.
+            ///
+            /// A document's identifiers have at most [`MAX_ID_BYTES`] bytes; a longer value is
+            /// refused where a document is read or validated, not here.
             ///
             /// # Errors
             ///
@@ -56,6 +66,7 @@ macro_rules! define_id {
                     "description": $description,
                     "type": "string",
                     "minLength": 1,
+                    "maxLength": MAX_ID_BYTES,
                 })
             }
         }
@@ -76,12 +87,19 @@ define_id!(SourceId, "A stable media-source identifier.");
 pub enum IdError {
     /// IDs must contain at least one character.
     Empty,
+    /// An ID in a document has at most [`MAX_ID_BYTES`] bytes.
+    TooLong,
 }
 
 impl std::error::Error for IdError {}
 
 impl fmt::Display for IdError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("identifier must not be empty")
+        match self {
+            Self::Empty => formatter.write_str("identifier must not be empty"),
+            Self::TooLong => {
+                write!(formatter, "identifier is longer than {MAX_ID_BYTES} bytes")
+            }
+        }
     }
 }

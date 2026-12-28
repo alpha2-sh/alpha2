@@ -166,16 +166,21 @@ const fn base_name(param_type: alpha2_model::EffectParamType) -> &'static str {
     }
 }
 
+fn shortest(value: f32) -> Value {
+    let decimal: f64 = value.to_string().parse().expect("a number");
+    json!(decimal)
+}
+
 /// What one value of a built-in's parameter is written as.
 fn param_value_schema(param: &alpha2_model::EffectParamSpec) -> Value {
     use alpha2_model::EffectParamType as Type;
     let number = || {
         let mut number = json!({"type": "number"});
         if let Some(min) = param.min {
-            number["minimum"] = json!(min);
+            number["minimum"] = shortest(min);
         }
         if let Some(max) = param.max {
-            number["maximum"] = json!(max);
+            number["maximum"] = shortest(max);
         }
         number
     };

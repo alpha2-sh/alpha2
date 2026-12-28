@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
+use crate::mp4::tests::cut::packets_to_the_cut;
 
 /// A file in memory that counts the bytes read of it.
 pub(crate) struct CountedReads {
@@ -132,7 +133,7 @@ pub(crate) fn end_of_packets(
     reader.seek(track.id, i64::MIN).expect("seek");
     let rate = track.audio.as_ref().map_or(1, |audio| audio.sample_rate);
     let mut latest = None;
-    while let Some(packet) = reader.next_packet(track.id).expect(name) {
+    for packet in packets_to_the_cut(reader, track.id).0 {
         if packet.hidden {
             continue;
         }

@@ -4,13 +4,17 @@
 //! at or before the time plus the stream's presentation slack, found by decoding from the keyframe
 //! before it (stepping back a keyframe at a time when every frame from that keyframe comes later);
 //! sequential reads keep one frame of lookahead; frames a session emits in decode order are put
-//! back in presentation order; a failing hardware session is replaced by a software one once, and
-//! a session the system takes away is reopened where the stream was.
+//! back in presentation order; a failing session is replaced by one of the next kind its
+//! [`DecodePreference`] names, and a session the system takes away is reopened where the stream
+//! was. Where the packets change to another sample description, the session is drained and one for
+//! that description goes on.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use alpha2_container::{ContainerReader, Packet, TrackInfo, TrackKind, VideoCodec};
+use alpha2_container::{
+    ContainerReader, DemuxError, Packet, TrackId, TrackInfo, TrackKind, VideoCodec,
+};
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest,
     DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
@@ -31,6 +35,17 @@ pub enum BackendKind {
     Hardware,
     /// A software decoder.
     Software,
+}
+
+impl BackendKind {
+    /// `hardware` or `software`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Hardware => "hardware",
+            Self::Software => "software",
+        }
+    }
 }
 
 /// Why a decoder session failed.
@@ -65,6 +80,7 @@ impl From<BackendError> for DecodeError {
     fn from(error: BackendError) -> Self {
         match error {
             BackendError::Unsupported(reason) => Self::Unsupported(reason),
+            BackendError::Corrupt(reason) => Self::Damaged(reason),
             error => Self::Adapter(error.to_string()),
         }
     }
@@ -223,6 +239,22 @@ pub enum DecodePreference {
     Hardware,
     /// Software only.
     Software,
+    /// Software, whose pixels are the same on every device, then hardware once when software
+    /// cannot decode the stream.
+    SoftwareFirst,
+}
+
+impl DecodePreference {
+    /// The kinds of session a stream tries, in this order, each at most once.
+    #[must_use]
+    pub const fn kinds(self) -> &'static [BackendKind] {
+        match self {
+            Self::Auto => &[BackendKind::Hardware, BackendKind::Software],
+            Self::Hardware => &[BackendKind::Hardware],
+            Self::Software => &[BackendKind::Software],
+            Self::SoftwareFirst => &[BackendKind::Software, BackendKind::Hardware],
+        }
+    }
 }
 
 /// How a [`VideoStream`] is opened.
@@ -230,6 +262,8 @@ pub enum DecodePreference {
 pub struct StreamOptions {
     /// Which sessions it may use.
     pub preference: DecodePreference,
+    /// Whether pictures come in memory from the start, never as surfaces.
+    pub in_memory: bool,
     /// How damaged input is handled.
     pub policy: DecodePolicy,
     /// The color the project declares for the source, which every frame then carries.
@@ -381,6 +415,8 @@ enum Input {
     Open,
     /// The session refused the pending packet until it outputs.
     Full,
+    DrainingToJoin,
+    ReadyToJoin,
     /// Every packet is in; the session drains.
     Ended,
     /// The session gave its last picture.
@@ -440,14 +476,89 @@ fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<(SourceAlpha, D
     Some((alpha, dropped))
 }
 
+struct Coding {
+    description: u32,
+    track: TrackInfo,
+    crop: Option<CropWindow>,
+    bitstream: Bitstream,
+    leading: LeadingPictures,
+}
+
+impl Coding {
+    fn of(track: TrackInfo, description: u32) -> Result<Self, DecodeError> {
+        let Some(video) = &track.video else {
+            return Err(DecodeError::Unsupported(format!(
+                "track {} is not video",
+                track.id.0
+            )));
+        };
+        let sequence = match video.codec {
+            VideoCodec::H264 => sequence_facts(ParameterSetCodec::H264, &video.codec_private),
+            VideoCodec::Hevc => sequence_facts(ParameterSetCodec::Hevc, &video.codec_private),
+            _ => None,
+        };
+        Ok(Self {
+            description,
+            crop: sequence.map(|facts| facts.crop),
+            bitstream: Bitstream {
+                vui: sequence.map(|facts| facts.vui).unwrap_or_default(),
+                chroma_location: match video.codec {
+                    VideoCodec::Av1 => av1_chroma_location(&video.codec_private),
+                    _ => sequence.and_then(|facts| facts.chroma_location()),
+                },
+            },
+            leading: LeadingPictures::of(video),
+            track,
+        })
+    }
+}
+
+struct Refusal {
+    kind: BackendKind,
+    reason: String,
+}
+
+struct NoSession(BackendKind);
+
+impl NoSession {
+    fn error() -> BackendError {
+        BackendError::SessionLost("no decoder session is open".into())
+    }
+}
+
+impl VideoDecodeBackend for NoSession {
+    fn kind(&self) -> BackendKind {
+        self.0
+    }
+
+    fn submit(&mut self, _packet: &Packet) -> Result<Submit, BackendError> {
+        Err(Self::error())
+    }
+
+    fn receive(&mut self, _wait: bool) -> Result<Poll, BackendError> {
+        Err(Self::error())
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        Err(Self::error())
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        Err(Self::error())
+    }
+}
+
 /// A video track decoded frame-exactly.
 pub struct VideoStream {
     reader: Box<dyn ContainerReader>,
     track: TrackInfo,
+    coding: Coding,
+    next_coding: Option<Result<Coding, DecodeError>>,
     backends: Arc<dyn VideoBackends>,
     backend: Box<dyn VideoDecodeBackend>,
     options: StreamOptions,
-    software_fallback_used: bool,
+    kind_index: usize,
+    refusals: Vec<Refusal>,
     memory_only: bool,
     reopens: u32,
     recovery: Recovery,
@@ -457,6 +568,7 @@ pub struct VideoStream {
     pending: Option<Packet>,
     submitted: HashMap<i64, VecDeque<bool>>,
     input: Input,
+    fed: bool,
     /// The last frame handed out, which a replacement session decodes past.
     last_returned: Option<i64>,
     /// Frames at or before this time are dropped: they were handed out by a lost session.
@@ -464,11 +576,8 @@ pub struct VideoStream {
     /// The stream's first keyframe, where a seek cannot step back from.
     first_keyframe: Option<i64>,
     slack: MediaTime,
-    crop: Option<CropWindow>,
-    bitstream: Bitstream,
     info: Vec<StreamInfo>,
     dropped: Option<DroppedLayer>,
-    leading: LeadingPictures,
 }
 
 // ITU-T H.265 8.1.3: the first IRAP picture of a bitstream has NoRaslOutputFlag 1, and the RASL
@@ -544,27 +653,15 @@ impl VideoStream {
             reader.tracks().get(index).cloned().ok_or_else(|| {
                 DecodeError::Unsupported(format!("the file has no track {index}"))
             })?;
+        let coding = Coding::of(track.clone(), 0)?;
         let Some(video) = track.video.clone() else {
             return Err(DecodeError::Unsupported(format!(
                 "track {} is not video",
                 track.id.0
             )));
         };
-        let sequence = match video.codec {
-            VideoCodec::H264 => sequence_facts(ParameterSetCodec::H264, &video.codec_private),
-            VideoCodec::Hevc => sequence_facts(ParameterSetCodec::Hevc, &video.codec_private),
-            _ => None,
-        };
-        let crop = sequence.map(|facts| facts.crop);
-        let bitstream = Bitstream {
-            vui: sequence.map(|facts| facts.vui).unwrap_or_default(),
-            chroma_location: match video.codec {
-                VideoCodec::Av1 => av1_chroma_location(&video.codec_private),
-                _ => sequence.and_then(|facts| facts.chroma_location()),
-            },
-        };
-        let (backend, software_fallback_used) =
-            open_backend(backends.as_ref(), &track, options.preference)?;
+        let (crop, bitstream) = (coding.crop, coding.bitstream);
+        let (backend, refusals) = open_first(backends.as_ref(), &track, options)?;
         let first_keyframe = reader.seek(track.id, i64::MIN)?;
         let timescale = i64::from(track.timescale.max(1));
         let slack = scan_slack(reader.as_mut(), &track)?;
@@ -605,11 +702,14 @@ impl VideoStream {
         }];
         Ok(Self {
             reader,
+            coding,
+            next_coding: None,
             backends,
             backend,
             options,
-            software_fallback_used,
-            memory_only: false,
+            kind_index: refusals.len(),
+            refusals,
+            memory_only: options.in_memory,
             reopens: 0,
             recovery,
             reorder,
@@ -618,15 +718,13 @@ impl VideoStream {
             pending: None,
             submitted: HashMap::new(),
             input: Input::Open,
+            fed: false,
             last_returned: None,
             resume_after: None,
             first_keyframe,
             slack,
-            crop,
-            bitstream,
             info,
             dropped,
-            leading: LeadingPictures::of(&video),
             track,
         })
     }
@@ -862,6 +960,10 @@ impl VideoStream {
 
     /// One receive, or one packet in; `true` when a packet was read or accepted.
     fn step(&mut self) -> Result<bool, Interrupt> {
+        if self.input == Input::ReadyToJoin {
+            self.join()?;
+            return Ok(true);
+        }
         match self.backend.receive(self.input != Input::Open) {
             Ok(Poll::Frame(picture)) => {
                 if self.input == Input::Full {
@@ -874,7 +976,11 @@ impl VideoStream {
             }
             Ok(Poll::Drained) => {
                 self.reorder.drain();
-                self.input = Input::Drained;
+                self.input = if self.next_coding.is_some() {
+                    Input::ReadyToJoin
+                } else {
+                    Input::Drained
+                };
                 return Ok(false);
             }
             Ok(Poll::Pending) => {}
@@ -889,13 +995,27 @@ impl VideoStream {
             }
             Err(error) => return Err(Interrupt::Backend(error)),
         }
-        if matches!(self.input, Input::Ended | Input::Drained) {
+        if matches!(
+            self.input,
+            Input::DrainingToJoin | Input::Ended | Input::Drained
+        ) {
             return Ok(false);
         }
         let mut advanced = false;
         if self.pending.is_none() {
-            if let Some(packet) = self.reader.next_packet(self.track.id)? {
-                if self.leading.skips_next(&packet) {
+            if let Some(packet) = self.next_packet()? {
+                self.next_coding = self.other_coding(packet.description).transpose();
+                if self.next_coding.is_some() {
+                    self.pending = Some(packet);
+                    if self.fed {
+                        self.backend.finish_input().map_err(Interrupt::Backend)?;
+                        self.input = Input::DrainingToJoin;
+                    } else {
+                        self.input = Input::ReadyToJoin;
+                    }
+                    return Ok(true);
+                }
+                if self.coding.leading.skips_next(&packet) {
                     return Ok(true);
                 }
                 self.pending = Some(packet);
@@ -917,6 +1037,7 @@ impl VideoStream {
                     .push_back(packet.hidden);
                 self.pending = None;
                 self.input = Input::Open;
+                self.fed = true;
                 advanced = true;
             }
             Ok(Submit::Busy) => self.input = Input::Full,
@@ -931,6 +1052,45 @@ impl VideoStream {
             Err(error) => return Err(Interrupt::Backend(error)),
         }
         Ok(advanced)
+    }
+
+    fn next_packet(&mut self) -> Result<Option<Packet>, DecodeError> {
+        match self.reader.next_packet(self.track.id) {
+            Err(DemuxError::Truncated { at, .. }) => self.recovery.cut_off(at).map(|()| None),
+            other => Ok(other?),
+        }
+    }
+
+    fn other_coding(&mut self, index: u32) -> Result<Option<Coding>, DecodeError> {
+        if index == self.coding.description {
+            return Ok(None);
+        }
+        let track = self.reader.description(self.track.id, index)?;
+        if track.video == self.coding.track.video {
+            self.coding.description = index;
+            return Ok(None);
+        }
+        Coding::of(track, index).map(Some)
+    }
+
+    fn join(&mut self) -> Result<(), Interrupt> {
+        match self.next_coding.take() {
+            Some(Ok(coding)) => self.coding = coding,
+            Some(Err(error)) => {
+                self.next_coding = Some(Err(error.clone()));
+                return Err(error.into());
+            }
+            None => {}
+        }
+        self.input = Input::Open;
+        self.open_session(self.backend.kind())
+            .map_err(Interrupt::Backend)?;
+        if let Some(packet) = &self.pending
+            && self.coding.leading.skips_next(packet)
+        {
+            self.pending = None;
+        }
+        Ok(())
     }
 
     fn hidden(&mut self, pts: i64) -> bool {
@@ -951,44 +1111,68 @@ impl VideoStream {
         self.lookahead = lookahead;
         self.passed = None;
         self.pending = None;
+        self.next_coding = None;
         self.input = Input::Open;
+        self.fed = false;
         self.recovery.reset_progress();
-        self.leading.flushed();
+        self.coding.leading.flushed();
         self.backend.flush().map_err(Interrupt::Backend)
     }
 
     /// Opens the session that continues after `error`, or fails with it.
     fn replace_session(&mut self, error: BackendError) -> Result<(), DecodeError> {
-        let kind = match &error {
+        let kind = self.backend.kind();
+        match &error {
             BackendError::SessionLost(_) if self.reopens < MAX_SESSION_REOPENS => {
                 self.reopens += 1;
-                self.backend.kind()
+                self.open_session(kind).map_err(|reopen| {
+                    DecodeError::Adapter(format!("{error}; no session replaces it: {reopen}"))
+                })
             }
+            BackendError::Corrupt(_) if kind == BackendKind::Software => {
+                Err(self.last_refused(error))
+            }
+            BackendError::SessionLost(_) => Err(self.last_refused(error)),
             BackendError::Unsupported(_)
             | BackendError::Failed(_)
             | BackendError::Corrupt(_)
-            | BackendError::HardwarePicture(_)
-                if self.backend.kind() == BackendKind::Hardware
-                    && self.options.preference == DecodePreference::Auto
-                    && !self.software_fallback_used =>
-            {
-                self.software_fallback_used = true;
-                BackendKind::Software
+            | BackendError::HardwarePicture(_) => self.open_next_kind(error),
+        }
+    }
+
+    fn open_next_kind(&mut self, mut error: BackendError) -> Result<(), DecodeError> {
+        loop {
+            let Some(next) = self.options.preference.kinds().get(self.kind_index + 1) else {
+                return Err(self.last_refused(error));
+            };
+            self.refusals.push(Refusal {
+                kind: self.backend.kind(),
+                reason: error.to_string(),
+            });
+            self.kind_index += 1;
+            match self.open_session(*next) {
+                Ok(()) => return Ok(()),
+                Err(refused) => error = refused,
             }
-            _ => return Err(error.into()),
-        };
-        self.open_session(kind).map_err(|reopen| {
-            DecodeError::Adapter(format!("{error}; no session replaces it: {reopen}"))
-        })
+        }
+    }
+
+    fn last_refused(&self, error: BackendError) -> DecodeError {
+        if self.refusals.is_empty() {
+            return error.into();
+        }
+        DecodeError::Adapter(refused_by_all(
+            &self.refusals,
+            (self.backend.kind(), &error),
+        ))
     }
 
     fn open_session(&mut self, kind: BackendKind) -> Result<(), BackendError> {
-        self.backend = if self.memory_only {
-            self.backends.open_memory(&self.track, kind)?
-        } else {
-            self.backends.open(&self.track, kind)?
-        };
-        self.reorder = ReorderBuffer::new(reorder_depth(self.backend.as_ref(), &self.track));
+        self.backend = Box::new(NoSession(kind));
+        self.fed = false;
+        let track = &self.coding.track;
+        self.backend = open_kind(self.backends.as_ref(), track, kind, self.memory_only)?;
+        self.reorder = ReorderBuffer::new(reorder_depth(self.backend.as_ref(), track));
         self.recovery
             .set_hardware(self.backend.kind() == BackendKind::Hardware);
         Ok(())
@@ -1028,7 +1212,7 @@ impl VideoStream {
     }
 
     fn facts(&self, picture: BackendFrame) -> StreamFrame {
-        let video = self.track.video.as_ref();
+        let video = self.coding.track.video.as_ref();
         let whole = Rect {
             x: 0,
             y: 0,
@@ -1038,7 +1222,7 @@ impl VideoStream {
         // A buffer of the SPS's coded size shows the SPS's window: some sessions report the whole
         // buffer as visible, and some apply no crop at all. A buffer of the window's size was
         // cropped already. Any other buffer (a stream whose SPS changed in band) is the session's.
-        let window = self.crop.and_then(|crop| {
+        let window = self.coding.crop.and_then(|crop| {
             let visible = crop.visible()?;
             if picture.coded == (crop.coded_width, crop.coded_height) {
                 Some(visible)
@@ -1051,7 +1235,7 @@ impl VideoStream {
         let visible = window.or(picture.visible).unwrap_or(whole);
         let chroma_location = picture
             .chroma_location
-            .or(self.bitstream.chroma_location)
+            .or(self.coding.bitstream.chroma_location)
             .unwrap_or(ChromaLocation::Unspecified);
         StreamFrame {
             facts: FrameFacts {
@@ -1060,7 +1244,7 @@ impl VideoStream {
                 orientation: video.map(|video| video.orientation).unwrap_or_default(),
                 sample_aspect_ratio: video
                     .and_then(|video| video.sample_aspect_ratio)
-                    .or(self.bitstream.vui.sample_aspect_ratio)
+                    .or(self.coding.bitstream.vui.sample_aspect_ratio)
                     .or(picture.sample_aspect_ratio)
                     .unwrap_or(SampleAspectRatio { num: 1, den: 1 }),
                 chroma_location,
@@ -1068,7 +1252,7 @@ impl VideoStream {
                     .options
                     .declared_color
                     .or_else(|| video.and_then(|video| video.color))
-                    .or(self.bitstream.vui.color)
+                    .or(self.coding.bitstream.vui.color)
                     .or(picture.color),
             },
             image: picture.image,
@@ -1096,27 +1280,60 @@ impl VideoStream {
     }
 }
 
-fn open_backend(
+fn open_kind(
     backends: &dyn VideoBackends,
     track: &TrackInfo,
-    preference: DecodePreference,
-) -> Result<(Box<dyn VideoDecodeBackend>, bool), DecodeError> {
-    let first = match preference {
-        DecodePreference::Software => BackendKind::Software,
-        DecodePreference::Auto | DecodePreference::Hardware => BackendKind::Hardware,
-    };
-    match backends.open(track, first) {
-        Ok(backend) => Ok((backend, false)),
-        Err(hardware) if preference == DecodePreference::Auto => {
-            let software = backends.open(track, BackendKind::Software).map_err(|software| {
-                DecodeError::Unsupported(format!(
-                    "no decoder here reads this stream (hardware: {hardware}; software: {software})"
-                ))
-            })?;
-            Ok((software, true))
-        }
-        Err(error) => Err(error.into()),
+    kind: BackendKind,
+    in_memory: bool,
+) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+    if in_memory {
+        backends.open_memory(track, kind)
+    } else {
+        backends.open(track, kind)
     }
+}
+
+fn open_first(
+    backends: &dyn VideoBackends,
+    track: &TrackInfo,
+    options: StreamOptions,
+) -> Result<(Box<dyn VideoDecodeBackend>, Vec<Refusal>), DecodeError> {
+    let mut refusals = Vec::new();
+    let mut only_unsupported = true;
+    let kinds = options.preference.kinds();
+    for (index, kind) in kinds.iter().enumerate() {
+        let opened = open_kind(backends, track, *kind, options.in_memory);
+        only_unsupported &= matches!(opened, Err(BackendError::Unsupported(_)));
+        match opened {
+            Ok(backend) => return Ok((backend, refusals)),
+            Err(error) if index + 1 < kinds.len() => refusals.push(Refusal {
+                kind: *kind,
+                reason: error.to_string(),
+            }),
+            Err(error) if refusals.is_empty() => return Err(error.into()),
+            Err(error) => {
+                let reason = refused_by_all(&refusals, (*kind, &error));
+                return Err(if only_unsupported {
+                    DecodeError::Unsupported(reason)
+                } else {
+                    DecodeError::Adapter(reason)
+                });
+            }
+        }
+    }
+    Err(DecodeError::Unsupported(
+        "no kind of decoder was asked for".into(),
+    ))
+}
+
+fn refused_by_all(refusals: &[Refusal], last: (BackendKind, &BackendError)) -> String {
+    let reasons = refusals
+        .iter()
+        .map(|refusal| format!("{}: {}", refusal.kind.name(), refusal.reason))
+        .chain([format!("{}: {}", last.0.name(), last.1)])
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("no decoder here reads this stream ({reasons})")
 }
 
 /// How deep `track`'s pictures arrive out of presentation order from `backend`.
@@ -1142,6 +1359,16 @@ fn scan_slack(
     ))
 }
 
+pub(crate) fn packet_or_end(
+    reader: &mut dyn ContainerReader,
+    track: TrackId,
+) -> Result<Option<Packet>, DemuxError> {
+    match reader.next_packet(track) {
+        Err(DemuxError::Truncated { .. }) => Ok(None),
+        other => other,
+    }
+}
+
 /// The presentation times of `track`'s first packets (up to [`alpha2_time::ROUNDING_SCAN_FRAMES`]
 /// or [`alpha2_time::ROUNDING_SCAN_BYTES`]), read from `reader`, which the caller seeks back.
 pub(crate) fn first_timestamps(
@@ -1153,7 +1380,7 @@ pub(crate) fn first_timestamps(
     while timestamps.len() < alpha2_time::ROUNDING_SCAN_FRAMES
         && bytes < alpha2_time::ROUNDING_SCAN_BYTES
     {
-        let Some(packet) = reader.next_packet(track.id)? else {
+        let Some(packet) = packet_or_end(reader, track.id)? else {
             break;
         };
         bytes = bytes.saturating_add(packet.data.len() as u64);

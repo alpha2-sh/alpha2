@@ -472,6 +472,7 @@ const SHAPE_KEYWORDS = new Set([
   "minimum",
   "maximum",
   "minLength",
+  "maxLength",
   "pattern",
 ]);
 

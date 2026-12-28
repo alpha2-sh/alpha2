@@ -18,6 +18,10 @@ const clip = (id, start, end) => ({
   timeline_range: { start, end },
   source_range: { start: 0, end: end - start },
 });
+const withHead = (id, start, end) => ({
+  ...clip(id, start, end),
+  source_range: { start: S, end: S + end - start },
+});
 const project = (clips) => ({
   schema_version: 1,
   id: "p",
@@ -59,10 +63,10 @@ const pairs = (e) =>
 
 test("a transition's id stays its own: a command reaches the transition it names", () => {
   const { e, ok } = editor([
-    clip("a", 0, 2 * S),
-    clip("b", 2 * S, 4 * S),
-    clip("c", 4 * S, 6 * S),
-    clip("d", 6 * S, 8 * S),
+    withHead("a", 0, 2 * S),
+    withHead("b", 2 * S, 4 * S),
+    withHead("c", 4 * S, 6 * S),
+    withHead("d", 6 * S, 8 * S),
   ]);
   const add = (from, to) =>
     ok({
@@ -114,7 +118,7 @@ test("a transition's id stays its own: a command reaches the transition it names
     ],
   });
   assert.deepEqual(pairs(e), ["c>d"]);
-  assert.equal(at(e, "d"), 4.5 * S);
+  assert.equal(at(e, "d"), 5.5 * S);
   const stale = e.dispatch({
     type: "transition.remove",
     trackId: "t",
@@ -126,10 +130,10 @@ test("a transition's id stays its own: a command reaches the transition it names
 
 test("a document whose transition ids repeat or drift opens with each transition's own", () => {
   const { e, ok } = editor([
-    clip("a", 0, 2 * S),
-    clip("b", 2 * S, 4 * S),
-    clip("c", 4 * S, 6 * S),
-    clip("d", 6 * S, 8 * S),
+    withHead("a", 0, 2 * S),
+    withHead("b", 2 * S, 4 * S),
+    withHead("c", 4 * S, 6 * S),
+    withHead("d", 6 * S, 8 * S),
   ]);
   for (const [from, to] of [
     ["a", "b"],
@@ -171,12 +175,12 @@ test("a document whose transition ids repeat or drift opens with each transition
   ]);
 });
 
-test("a transition before another moves the clips the chain holds together", () => {
+test("a transition before another moves no other clip", () => {
   const { e, ok } = editor([
-    clip("a", 0, 3 * S),
-    clip("b", 3 * S, 6 * S),
-    clip("c", 6 * S, 9 * S),
-    clip("d", 9 * S, 12 * S),
+    withHead("a", 0, 3 * S),
+    withHead("b", 3 * S, 6 * S),
+    withHead("c", 6 * S, 9 * S),
+    withHead("d", 9 * S, 12 * S),
   ]);
   const add = (from, to) =>
     ok({
@@ -191,7 +195,7 @@ test("a transition before another moves the clips the chain holds together", () 
   add("b", "c");
   add("a", "b");
   const starts = () => ["a", "b", "c", "d"].map((id) => at(e, id) / S);
-  assert.deepEqual(starts(), [0, 2, 4, 6]);
+  assert.deepEqual(starts(), [0, 2, 5, 8]);
   const ab = transitionId(e, "a", "b");
   ok({
     type: "transition.resize",
@@ -199,14 +203,15 @@ test("a transition before another moves the clips the chain holds together", () 
     instanceId: ab,
     duration: S / 2,
   });
-  assert.deepEqual(starts(), [0, 2.5, 4.5, 6.5]);
-  ok({
+  assert.deepEqual(starts(), [0, 2.5, 5, 8]);
+  const resized = e.dispatch({
     type: "transition.resize",
     trackId: "t",
     instanceId: ab,
-    duration: 2 * S,
+    duration: S + 1,
   });
-  assert.deepEqual(starts(), [0, 1, 3, 5]);
+  assert.equal(resized.error?.code, "outside_source");
+  assert.deepEqual(starts(), [0, 2.5, 5, 8]);
   for (const t of track(e).transitions) {
     const to = track(e).clips.find((c) => c.id === t.to_clip);
     const from = track(e).clips.find((c) => c.id === t.from_clip);
@@ -214,7 +219,7 @@ test("a transition before another moves the clips the chain holds together", () 
     assert.equal(t.timeline_range.end, from.timeline_range.end);
   }
   ok({ type: "transition.remove", trackId: "t", instanceId: ab });
-  assert.deepEqual(starts(), [0, 3, 5, 7]);
+  assert.deepEqual(starts(), [0, 3, 5, 8]);
   assert.deepEqual(pairs(e), ["c>d", "b>c"]);
 });
 
@@ -463,4 +468,277 @@ test("clips move together whatever order the selection lists them in", () => {
     ],
   });
   assert.equal(twice.ok, false, "a clip moves once");
+});
+
+function dissolved() {
+  const made = editor([
+    withHead("a", 0, 2 * S),
+    withHead("b", 2 * S, 4 * S),
+    withHead("c", 6 * S, 7 * S),
+  ]);
+  made.ok({
+    type: "transition.add",
+    trackId: "t",
+    fromId: "a",
+    toId: "b",
+    duration: S / 2,
+    effect: crossfade,
+  });
+  return made;
+}
+const counted = () => {
+  let next = 0;
+  return () => `p${(next += 1)}`;
+};
+
+test("without a transition, or one clip of the pair, a paste is accepted", () => {
+  const plain = editor([clip("a", 0, 2 * S), clip("b", 2 * S, 4 * S)]);
+  plain.e.copy(["a", "b"]);
+  assert.equal(plain.e.paste(10 * S, counted()).ok, true);
+  for (const id of ["a", "b", "c"]) {
+    const { e } = dissolved();
+    e.copy([id]);
+    const pasted = e.paste(10 * S, counted());
+    assert.equal(pasted.ok, true, pasted.error?.message);
+  }
+});
+
+test("clips joined by a transition paste with the transition between them", () => {
+  const { e } = dissolved();
+  assert.deepEqual([at(e, "a"), at(e, "b")], [0, 1.5 * S]);
+  const before = e.document;
+  e.copy(["a", "b"]);
+  const pasted = e.paste(10 * S, counted());
+  assert.equal(e.document === before, !pasted.ok, "a refusal changes nothing");
+  assert.equal(
+    pasted.ok,
+    true,
+    `${pasted.error?.code}: ${pasted.error?.message}`,
+  );
+  assert.deepEqual([at(e, "p1"), at(e, "p2")], [10 * S, 11.5 * S]);
+  assert.deepEqual(pairs(e), ["a>b", "p1>p2"]);
+  assert.deepEqual(track(e).transitions[1].timeline_range, {
+    start: 11.5 * S,
+    end: 12 * S,
+  });
+});
+
+test("select all, copy, paste at the end works in a sequence with a dissolve", () => {
+  const { e } = dissolved();
+  e.select(["a", "b", "c"]);
+  e.copy();
+  const pasted = e.paste(7 * S, counted());
+  assert.equal(
+    pasted.ok,
+    true,
+    `${pasted.error?.code}: ${pasted.error?.message}`,
+  );
+  assert.equal(track(e).clips.length, 6);
+});
+
+test("clips and the transition between them are inserted in one command", () => {
+  const { e, ok } = dissolved();
+  const { a, b } = Object.fromEntries(track(e).clips.map((c) => [c.id, c]));
+  const [transition] = track(e).transitions;
+  const put = (c, id, start) => ({
+    ...c,
+    id,
+    timeline_range: {
+      start,
+      end: start + c.timeline_range.end - c.timeline_range.start,
+    },
+  });
+  const command = {
+    type: "clips.insert",
+    clips: [
+      { trackId: "t", clip: put(a, "a2", 10 * S), name: "Intro" },
+      { trackId: "t", clip: put(b, "b2", 11.5 * S) },
+    ],
+    transitions: [
+      {
+        trackId: "t",
+        transition: {
+          ...transition,
+          from_clip: "a2",
+          to_clip: "b2",
+          timeline_range: { start: 11.5 * S, end: 12 * S },
+        },
+      },
+    ],
+  };
+  ok(command);
+  assert.deepEqual(pairs(e), ["a>b", "a2>b2"]);
+  assert.deepEqual(e.document.metadata.clips.a2, { name: "Intro" });
+  const nowhere = e.canExecute({
+    ...command,
+    clips: [{ trackId: "none", clip: put(a, "a3", 20 * S) }],
+    transitions: [],
+  });
+  assert.equal(nowhere.error.code, "invalid_command");
+  assert.equal(nowhere.error.entityId, "none");
+});
+
+function matted() {
+  const made = editor([clip("m", 0, 2 * S)]);
+  made.ok({
+    type: "track.add",
+    track: {
+      id: "over",
+      name: "Titles",
+      kind: "video",
+      clips: [{ ...clip("x", 0, 2 * S), matte: { source: "m", mode: "luma" } }],
+    },
+  });
+  return made;
+}
+const named = (ids) => () => ids.shift();
+const matteOf = (e, id) => e.query().clips.get(id).clip.matte;
+
+test("a matted clip and its matte move together and stay a pair", () => {
+  const { e, ok } = matted();
+  ok({
+    type: "clips.move",
+    moves: [
+      { id: "x", at: 4 * S },
+      { id: "m", at: 4 * S },
+    ],
+  });
+  assert.deepEqual(matteOf(e, "x"), { source: "m", mode: "luma" });
+});
+
+test("a clip pasted together with its matte is matted by the pasted matte", () => {
+  for (const order of [
+    ["x", "m"],
+    ["m", "x"],
+  ]) {
+    const { e } = matted();
+    e.copy(order);
+    const pasted = e.paste(4 * S, named(order.map((id) => `${id}2`)));
+    assert.equal(pasted.ok, true, pasted.error?.message);
+    assert.deepEqual(matteOf(e, "x"), { source: "m", mode: "luma" });
+    assert.deepEqual(matteOf(e, "x2"), { source: "m2", mode: "luma" });
+  }
+});
+
+test("a matted clip and its matte paste after they were cut", () => {
+  const { e, ok } = matted();
+  e.copy(["x", "m"]);
+  ok({
+    type: "transaction",
+    commands: [
+      { type: "clip.delete", id: "x" },
+      { type: "clip.delete", id: "m" },
+    ],
+  });
+  const pasted = e.paste(4 * S, named(["x2", "m2"]));
+  assert.equal(
+    pasted.ok,
+    true,
+    `${pasted.error?.code}: ${pasted.error?.message}`,
+  );
+  assert.deepEqual(matteOf(e, "x2"), { source: "m2", mode: "luma" });
+});
+
+for (const how of ["copied", "cut"])
+  test(`a ${how} clip pastes with its graph's node positions and group names`, () => {
+    const { e, ok } = grouped();
+    for (const [compositionId, x] of [
+      ["c-fx", 100],
+      ["look", 200],
+      ["overlay", 300],
+    ])
+      ok({
+        type: "graph.layout",
+        compositionId,
+        positions: Object.fromEntries(
+          composition(e, compositionId).nodes.map((node, i) => [
+            node.id,
+            { x, y: 10 * i },
+          ]),
+        ),
+      });
+    const before = structuredClone({
+      layout: graphLayout(e.document),
+      names: e.document.metadata.graphNames,
+    });
+    e.copy(["c"]);
+    if (how === "cut") ok({ type: "clip.delete", id: "c" });
+    const pasted = e.paste(2 * S, () => "p");
+    assert.equal(pasted.ok, true, pasted.error?.message);
+    const root = e.query().clips.get("p").clip.composition.id;
+    const groups = composition(e, root)
+      .nodes.filter((node) => node.op.type === "group")
+      .map((node) => node.op.composition);
+    const copies = { "c-fx": root, look: groups[0], overlay: groups[1] };
+    const after = {
+      layout: Object.fromEntries(
+        Object.entries(copies).map(([original, copy]) => [
+          original,
+          graphLayout(e.document)[copy],
+        ]),
+      ),
+      names: Object.fromEntries(
+        ["look", "overlay"].map((original) => [
+          original,
+          e.document.metadata.graphNames?.[copies[original]],
+        ]),
+      ),
+    };
+    assert.deepEqual(after, before);
+  });
+
+test("a pasted transition keeps its easing and its keyframes, moved with it", () => {
+  const base = project([
+    withHead("a", 0, 2 * S),
+    withHead("b", 1.5 * S, 4 * S),
+  ]);
+  const transition = {
+    from_clip: "a",
+    to_clip: "b",
+    timeline_range: { start: 1.5 * S, end: 2 * S },
+    easing: { type: "steps", count: 4, position: "end" },
+    effect: {
+      id: "example.wipe",
+      version: 1,
+      params: {
+        amount: {
+          mode: "keyframes",
+          keyframes: [
+            {
+              time: 1.5 * S,
+              value: { type: "float", value: 0 },
+              interpolation: { type: "linear" },
+            },
+            {
+              time: 2 * S,
+              value: { type: "float", value: 1 },
+              interpolation: { type: "linear" },
+            },
+          ],
+        },
+      },
+    },
+  };
+  base.timeline.tracks[0].transitions = [transition];
+  const e = createEditor({ document: createDocument(base) });
+  e.copy(["b", "a", "b"]);
+  const pasted = e.paste(10 * S, counted());
+  assert.equal(pasted.ok, true, pasted.error?.message);
+  assert.equal(track(e).clips.length, 4);
+  const [first, second] = track(e).transitions;
+  assert.equal(`${second.from_clip}>${second.to_clip}`, "p2>p1");
+  assert.deepEqual(second.easing, first.easing);
+  assert.deepEqual(
+    second.effect.params.amount.keyframes.map((k) => k.time),
+    [11.5 * S, 12 * S],
+  );
+});
+
+test("undo after a paste returns the same document", () => {
+  const { e } = dissolved();
+  const before = e.document;
+  e.copy(["a", "b"]);
+  assert.ok(e.paste(10 * S, counted()).ok);
+  assert.ok(e.undo());
+  assert.equal(e.document, before);
 });

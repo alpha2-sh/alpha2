@@ -648,6 +648,463 @@
     }
   },
   {
+    "name": "id-over-the-limit",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.sources[0].id must have at most 256 bytes",
+      "project.timeline.tracks[0].clips[0].source_id must have at most 256 bytes"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "id-over-the-limit-in-bytes",
+    "valid": false,
+    "rejected_by": "parser",
+    "problems": [
+      "project.sources[0].id must have at most 256 bytes",
+      "project.timeline.tracks[0].clips[0].source_id must have at most 256 bytes"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "effect-parameter-name-over-the-limit",
+    "valid": false,
+    "rejected_by": "model",
+    "error": "node blur of composition soften has an invalid setting",
+    "problems": [
+      "node blur of composition soften has an invalid setting"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "groups",
+      "name": "Groups",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v",
+          "locator": "asset://v",
+          "kind": "video"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "soften",
+          "inputs": [
+            "image"
+          ],
+          "controls": [
+            {
+              "name": "softness",
+              "node": "blur",
+              "param": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "in",
+              "op": {
+                "type": "group_input",
+                "index": 0
+              }
+            },
+            {
+              "id": "blur",
+              "op": {
+                "type": "effect",
+                "input": "in",
+                "effect": {
+                  "id": "acme.glow",
+                  "version": 1,
+                  "params": {
+                    "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "float",
+                        "value": 0.4
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "blur"
+        },
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "soft",
+              "op": {
+                "type": "group",
+                "composition": "soften",
+                "inputs": [
+                  "clip"
+                ],
+                "controls": {
+                  "softness": {
+                    "mode": "constant",
+                    "value": {
+                      "type": "float",
+                      "value": 0.4
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "soft"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t",
+            "name": "V",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "control-name-over-the-limit",
+    "valid": false,
+    "rejected_by": "model",
+    "error": "composition soften has invalid group inputs or controls",
+    "problems": [
+      "composition soften has invalid group inputs or controls"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "groups",
+      "name": "Groups",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v",
+          "locator": "asset://v",
+          "kind": "video"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "soften",
+          "inputs": [
+            "image"
+          ],
+          "controls": [
+            {
+              "name": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+              "node": "blur",
+              "param": "radius"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "in",
+              "op": {
+                "type": "group_input",
+                "index": 0
+              }
+            },
+            {
+              "id": "blur",
+              "op": {
+                "type": "effect",
+                "input": "in",
+                "effect": {
+                  "id": "alpha2.effect.gaussian-blur",
+                  "version": 1
+                }
+              }
+            }
+          ],
+          "output": "blur"
+        },
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "soft",
+              "op": {
+                "type": "group",
+                "composition": "soften",
+                "inputs": [
+                  "clip"
+                ],
+                "controls": {
+                  "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss": {
+                    "mode": "constant",
+                    "value": {
+                      "type": "float",
+                      "value": 0.4
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "soft"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t",
+            "name": "V",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "empty-track-id",
     "valid": false,
     "rejected_by": "schema",
@@ -5741,6 +6198,31 @@
             "id": "a"
           }
         ]
+      }
+    }
+  },
+  {
+    "name": "master-audio-null-limiter",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "shared-valid",
+      "name": "Shared valid fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      },
+      "audio": {
+        "limiter": null
       }
     }
   },
@@ -57246,6 +57728,96 @@
     }
   },
   {
+    "name": "audio-delay-times-past-what-ticks-hold",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid",
+      "project audio effects hold 240002 ms of delay at tick 0; the maximum at once is 120000 ms"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "delay",
+            "time_ms": 1000000000000000000,
+            "feedback": {
+              "mode": "constant",
+              "value": 0.4
+            },
+            "mix": {
+              "mode": "constant",
+              "value": 0.25
+            }
+          },
+          {
+            "type": "delay",
+            "time_ms": 1000000000000000000,
+            "feedback": {
+              "mode": "constant",
+              "value": 0.4
+            },
+            "mix": {
+              "mode": "constant",
+              "value": 0.25
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "audio-delay-time-too-short",
     "valid": false,
     "rejected_by": "model",
@@ -75229,6 +75801,115 @@
     }
   },
   {
+    "name": "caption-patch-null-keeps-the-base",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "font_size": 0.05,
+                "animator_grouping": "all",
+                "background": {
+                  "color": "#00000080",
+                  "extent": "block",
+                  "follow": "units"
+                }
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there",
+                  "style": "quiet"
+                }
+              ],
+              "styles": {
+                "quiet": {
+                  "animator_grouping": null
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "caption-patch-null-clears-the-background",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "font_size": 0.05,
+                "animator_grouping": "all",
+                "background": {
+                  "color": "#00000080",
+                  "extent": "block",
+                  "follow": "units"
+                }
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there",
+                  "style": "quiet"
+                }
+              ],
+              "styles": {
+                "quiet": {
+                  "animator_grouping": "word",
+                  "background": null
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "captions-style-name-too-long",
     "valid": false,
     "rejected_by": "model",
@@ -75380,6 +76061,86 @@
                 "style": {
                   "font_weight": 700,
                   "fill": "#ffcc00"
+                },
+                "when": "change"
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there",
+                  "speaker": "Ada"
+                },
+                {
+                  "timeline_range": {
+                    "start": 4000,
+                    "end": 8000
+                  },
+                  "text": [
+                    {
+                      "text": "and ",
+                      "time": {
+                        "start": 0,
+                        "end": 2000
+                      }
+                    },
+                    {
+                      "text": "again",
+                      "time": {
+                        "start": 2000,
+                        "end": 4000
+                      }
+                    }
+                  ],
+                  "speaker": "Ada"
+                },
+                {
+                  "timeline_range": {
+                    "start": 8000,
+                    "end": 12000
+                  },
+                  "text": "no one"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "caption-speaker-label-null-fields",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "speaker_label": {
+                "placement": "line",
+                "text": "[{speaker}]",
+                "style": {
+                  "font_weight": null,
+                  "fill": null,
+                  "strokes": null
                 },
                 "when": "change"
               },
@@ -103472,6 +104233,81 @@
     }
   },
   {
+    "name": "text-run-style-null-fields",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "Big ",
+                "style": {
+                  "font_scale": null,
+                  "font_weight": null,
+                  "font_style": null,
+                  "fill": null,
+                  "strokes": null,
+                  "background_color": null,
+                  "underline": null,
+                  "line_through": null,
+                  "letter_spacing": null,
+                  "font_family": null
+                }
+              },
+              {
+                "text": "word"
+              }
+            ],
+            "style": {
+              "font_size": 0.1
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "title",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "text-run-style-scale-out-of-range",
     "valid": false,
     "rejected_by": "model",
@@ -104834,6 +105670,74 @@
                         }
                       },
                       "advance_follows_scale": true
+                    }
+                  }
+                ],
+                "animator_grouping": "word",
+                "animator_pivot": {
+                  "x": 0.5,
+                  "y": 1
+                }
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-null-properties",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "range",
+                      "based_on": "words"
+                    },
+                    "properties": {
+                      "scale": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 1.4,
+                          "y": 1.4
+                        }
+                      },
+                      "advance_follows_scale": false,
+                      "offset": null,
+                      "opacity": null,
+                      "fill": null,
+                      "tracking": null
                     }
                   }
                 ],
@@ -115680,6 +116584,229 @@
                 "source_range": {
                   "start": 0,
                   "end": 120000
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "id-at-the-limit",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "effect-parameter-name-at-the-limit",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "groups",
+      "name": "Groups",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v",
+          "locator": "asset://v",
+          "kind": "video"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "soften",
+          "inputs": [
+            "image"
+          ],
+          "controls": [
+            {
+              "name": "softness",
+              "node": "blur",
+              "param": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "in",
+              "op": {
+                "type": "group_input",
+                "index": 0
+              }
+            },
+            {
+              "id": "blur",
+              "op": {
+                "type": "effect",
+                "input": "in",
+                "effect": {
+                  "id": "acme.glow",
+                  "version": 1,
+                  "params": {
+                    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "float",
+                        "value": 0.4
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "blur"
+        },
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "soft",
+              "op": {
+                "type": "group",
+                "composition": "soften",
+                "inputs": [
+                  "clip"
+                ],
+                "controls": {
+                  "softness": {
+                    "mode": "constant",
+                    "value": {
+                      "type": "float",
+                      "value": 0.4
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "soft"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t",
+            "name": "V",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
                 }
               }
             ]

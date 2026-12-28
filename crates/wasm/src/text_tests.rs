@@ -48,10 +48,16 @@ fn a_font_file_gives_every_face_it_holds() {
     let pair = std::fs::read("../../tests/fonts/Alpha2FixturePair.ttc").expect("pair");
     let faces = file_faces("Pair", pair).expect("faces");
     assert_eq!(
-        faces.iter().map(|face| face.face_index).collect::<Vec<_>>(),
+        faces
+            .iter()
+            .map(|face| face.font().face_index)
+            .collect::<Vec<_>>(),
         [0, 1]
     );
-    assert!(std::sync::Arc::ptr_eq(&faces[0].bytes, &faces[1].bytes));
+    assert!(std::sync::Arc::ptr_eq(
+        &faces[0].font().bytes,
+        &faces[1].font().bytes
+    ));
     assert!(file_faces("Not a font", b"wOF2....".to_vec()).is_err());
 }
 

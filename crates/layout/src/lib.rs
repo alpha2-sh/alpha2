@@ -18,12 +18,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use alpha2_text::{TextFont, TextRasterError};
+use alpha2_text::{CheckedFont, TextRasterError};
 
 pub use fit::FittedSize;
 pub use layout::{
-    LAYOUT_WRAP_SLACK, LayoutBounds, NodeBounds, NodeRects, ResolvedLayout, fit_texts,
-    layout_texts, measure_layout, resolve, shape_texts,
+    LAYOUT_WRAP_SLACK, LayoutBounds, LayoutMeasurer, NodeBounds, NodeRects, ResolvedLayout,
+    fit_texts, layout_texts, measure_layout, resolve, shape_texts,
 };
 pub use report::{ClusterReport, LineReport, TextLayoutReport, WordReport, text_layout};
 pub use text::{
@@ -176,7 +176,7 @@ impl std::error::Error for FontFileError {
 #[derive(Clone, Debug)]
 pub struct FontFiles {
     /// Every face, in fallback order, sharing its file's bytes.
-    pub faces: Vec<TextFont>,
+    pub faces: Vec<CheckedFont>,
     /// Each file's bytes, read once, in the order given.
     pub bytes: Vec<Arc<[u8]>>,
 }
@@ -204,20 +204,15 @@ pub fn fonts_from_files(paths: &[impl AsRef<Path>]) -> Result<FontFiles, FontFil
         let family = path
             .file_stem()
             .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-        for face_index in 0..alpha2_text::face_count(&bytes) {
-            alpha2_text::check_font(&bytes, face_index).map_err(|error| {
+        let faces =
+            alpha2_text::check_font_file(&family, &bytes).map_err(|(face_index, error)| {
                 FontFileError::Invalid {
                     path: path.to_owned(),
                     face_index,
                     error,
                 }
             })?;
-            fonts.push(TextFont {
-                family: family.clone(),
-                bytes: Arc::clone(&bytes),
-                face_index,
-            });
-        }
+        fonts.extend(faces);
         files.push(bytes);
     }
     Ok(FontFiles {

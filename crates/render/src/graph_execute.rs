@@ -780,6 +780,7 @@ impl Renderer {
             return cached;
         }
         cached.clears = cache.clears();
+        cache.next_graph();
         let eligibility = graph.eligibility();
         let (mut hits, mut misses, mut ineligible) = (0, 0, 0);
         // From the output down: look a node up only if still needed; a hit's inputs are then needed

@@ -23,6 +23,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use alpha2_model::Project;
+pub use alpha2_text::TextFont;
 use serde::{Deserialize, Serialize};
 
 pub use diagnose::{diagnose_json, diagnose_json_with_fonts, diagnose_spec, diagnose_template};
@@ -116,10 +117,29 @@ impl Serialize for Warning {
     }
 }
 
+/// Every face of each of `files`, in fallback order, as an export registers them from the same
+/// font files.
+///
+/// # Errors
+/// Refuses, at `fonts`, a file with no face the engine draws.
+pub fn font_faces(
+    files: impl IntoIterator<Item = Arc<[u8]>>,
+) -> Result<Vec<TextFont>, ComposeError> {
+    let mut faces = Vec::new();
+    for (index, bytes) in files.into_iter().enumerate() {
+        let family = alpha2_text::font_family(&bytes, 0).unwrap_or_else(|| format!("font {index}"));
+        let checked = alpha2_text::check_font_file(&family, &bytes).map_err(|(face, error)| {
+            ComposeError::new("fonts", format!("{family} face {face}: {error}"))
+        })?;
+        faces.extend(checked.iter().map(|face| face.font().clone()));
+    }
+    Ok(faces)
+}
+
 /// Compiles `spec` with `facts` about its files.
 ///
-/// `fonts` are the font files an export registers, in fallback order; with them, text that
-/// must fit is measured and shrunk to fit.
+/// `fonts` are the faces an export registers, in fallback order; with them, text that must fit
+/// is measured and shrunk to fit, and a picture beside text in a box is placed.
 ///
 /// A spec either compiles to a project that [`Project::from_json`] loads, or fails here.
 ///
@@ -128,7 +148,7 @@ impl Serialize for Warning {
 pub fn compile(
     spec: &VideoSpec,
     facts: &Facts,
-    fonts: &[Arc<[u8]>],
+    fonts: &[TextFont],
 ) -> Result<Compiled, ComposeError> {
     if let Some(loudness) = spec.loudness {
         let (target, ceiling) = match loudness {
@@ -176,7 +196,7 @@ fn parse<T: serde::de::DeserializeOwned>(json: &str, root: &str) -> Result<T, Co
 ///
 /// # Panics
 /// Never; the parts besides the project always serialize.
-pub fn compile_json(spec: &str, facts: &str, fonts: &[Arc<[u8]>]) -> Result<String, ComposeError> {
+pub fn compile_json(spec: &str, facts: &str, fonts: &[TextFont]) -> Result<String, ComposeError> {
     let spec = parse_spec(&expand_builtins(spec)?)?;
     let facts = parse_facts(facts)?;
     let compiled = compile(&spec, &facts, fonts)?;

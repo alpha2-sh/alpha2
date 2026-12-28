@@ -138,11 +138,18 @@ fn units_of(layout: &TextLayout, based_on: TextUnit) -> (Vec<Option<u32>>, u32) 
 /// `e` in unit space, `s <= e`.
 #[allow(clippy::cast_precision_loss, clippy::many_single_char_names)]
 fn range_value(shape: RangeShape, unit: u32, s: f32, e: f32) -> f32 {
+    let i = unit as f32;
     #[allow(clippy::float_cmp)]
     if e == s {
-        return 0.0;
+        let after = if i + 0.5 > s { 1.0 } else { 0.0 };
+        return match shape {
+            RangeShape::RampUp => after,
+            RangeShape::RampDown => 1.0 - after,
+            RangeShape::Square | RangeShape::Triangle | RangeShape::Round | RangeShape::Smooth => {
+                0.0
+            }
+        };
     }
-    let i = unit as f32;
     let ramp = || (i + 0.5 - s) / (e - s);
     let triangle = |u: f32| {
         if (0.0..=1.0).contains(&u) {

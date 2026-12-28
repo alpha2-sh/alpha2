@@ -1,4 +1,5 @@
 pub(crate) mod corpus;
+pub(crate) mod cut;
 mod demux;
 mod layout;
 mod mux;

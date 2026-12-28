@@ -408,7 +408,7 @@
     },
     "BoxNode": {
       "additionalProperties": true,
-      "description": "A box laid out by CSS flexbox (the default) or grid, filling the node's area. Its fields are\nthe engine layout's container fields as CSS writes them (`flex_direction`, `gap`,\n`\"8px 16px\"` paddings, `\"repeat(3, 1fr)\"` tracks); `background` and `border` take theme\ncolors.\n\nText, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes\nand colors take their place from their item fields and have no `inset` or `motion_blur`. Any\nother child (a video, a group, a sequence) gets a place in the layout and is drawn there,\nclipped to its rounded corners; such a place keeps still.",
+      "description": "A box laid out by CSS flexbox (the default) or grid, filling the node's area. Its fields are\nthe engine layout's container fields as CSS writes them (`flex_direction`, `gap`,\n`\"8px 16px\"` paddings, `\"repeat(3, 1fr)\"` tracks); `background` and `border` take theme\ncolors.\n\nText, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes\nand colors take their place from their item fields and have no `inset` or `motion_blur`. Any\nother child (a video, a group, a sequence) gets a place in the layout and is drawn there,\nclipped to its rounded corners and to the boxes around it that hide their overflow; such a\nplace keeps still, and a box around one takes no `opacity`, transform, `blend_mode` or\n`clip_path`.",
       "properties": {
         "at": {
           "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.",
@@ -594,7 +594,7 @@
               "type": "null"
             }
           ],
-          "description": "The color `karaoke` and `pop` give the word being said. Default: the theme's accent."
+          "description": "The color `karaoke` and `pop` give the word being said; only with one of these styles.\nDefault: the theme's accent."
         },
         "id": {
           "description": "The node's name, for other nodes to refer to.",
@@ -604,7 +604,7 @@
           ]
         },
         "max_chars": {
-          "description": "The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42\non a wide one.",
+          "description": "The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on\na tall canvas, 42 on a wide one.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -749,6 +749,7 @@
     },
     "ClipId": {
       "description": "A stable timeline-clip identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -903,6 +904,7 @@
     },
     "DataSetId": {
       "description": "A stable data-set identifier.",
+      "maxLength": 256,
       "minLength": 1,
       "type": "string"
     },
@@ -2005,8 +2007,8 @@
             "midpoint": {
               "anyOf": [
                 {
-                  "maximum": 0.949999988079071,
-                  "minimum": 0.05000000074505806,
+                  "maximum": 0.95,
+                  "minimum": 0.05,
                   "title": "Midpoint",
                   "type": "number"
                 },
@@ -2168,7 +2170,7 @@
               "anyOf": [
                 {
                   "maximum": 10.0,
-                  "minimum": 0.10000000149011612,
+                  "minimum": 0.1,
                   "title": "Gamma",
                   "type": "number"
                 },
@@ -2730,7 +2732,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.05000000074505806,
+                  "minimum": 0.05,
                   "title": "Tonal Width",
                   "type": "number"
                 },
@@ -2794,7 +2796,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 1.1920928955078125e-7,
+                  "minimum": 1.1920929e-7,
                   "title": "Softness",
                   "type": "number"
                 },
@@ -2825,7 +2827,7 @@
             "threshold": {
               "anyOf": [
                 {
-                  "maximum": 1.7320507764816284,
+                  "maximum": 1.7320508,
                   "minimum": 0.0,
                   "title": "Threshold",
                   "type": "number"
@@ -2991,7 +2993,7 @@
               "anyOf": [
                 {
                   "maximum": 10.0,
-                  "minimum": 0.10000000149011612,
+                  "minimum": 0.1,
                   "title": "Gamma",
                   "type": "number"
                 },
@@ -3069,7 +3071,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.029999999329447746,
+                  "maximum": 0.03,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3373,7 +3375,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.10000000149011612,
+                  "maximum": 0.1,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3435,7 +3437,7 @@
             "blur": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Blur",
                   "type": "number"
@@ -3455,7 +3457,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Falloff",
                   "type": "number"
                 },
@@ -3535,7 +3537,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.019999999552965164,
+                  "maximum": 0.02,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3568,7 +3570,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.019999999552965164,
+                  "maximum": 0.02,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3585,7 +3587,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Threshold",
                   "type": "number"
                 },
@@ -3701,7 +3703,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.009999999776482582,
+                  "minimum": 0.01,
                   "title": "Softness",
                   "type": "number"
                 },
@@ -3779,7 +3781,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.05999999865889549,
+                  "maximum": 0.06,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -3906,7 +3908,7 @@
             "amount": {
               "anyOf": [
                 {
-                  "maximum": 0.05000000074505806,
+                  "maximum": 0.05,
                   "minimum": 0.0,
                   "title": "Amount",
                   "type": "number"
@@ -3989,7 +3991,7 @@
               "anyOf": [
                 {
                   "maximum": 0.5,
-                  "minimum": 0.004999999888241291,
+                  "minimum": 0.005,
                   "title": "Block Size",
                   "type": "number"
                 },
@@ -4004,7 +4006,7 @@
             "color_split": {
               "anyOf": [
                 {
-                  "maximum": 0.05000000074505806,
+                  "maximum": 0.05,
                   "minimum": 0.0,
                   "title": "Color Split",
                   "type": "number"
@@ -4373,7 +4375,7 @@
             "distance": {
               "anyOf": [
                 {
-                  "maximum": 0.009999999776482582,
+                  "maximum": 0.01,
                   "minimum": 0.0,
                   "title": "Distance",
                   "type": "number"
@@ -4487,8 +4489,8 @@
             "width": {
               "anyOf": [
                 {
-                  "maximum": 0.009999999776482582,
-                  "minimum": 0.00019999999494757503,
+                  "maximum": 0.01,
+                  "minimum": 0.0002,
                   "title": "Width",
                   "type": "number"
                 },
@@ -4543,7 +4545,7 @@
             "distance": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Distance",
                   "type": "number"
@@ -4592,7 +4594,7 @@
             "softness": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Softness",
                   "type": "number"
@@ -4643,7 +4645,7 @@
             "width": {
               "anyOf": [
                 {
-                  "maximum": 0.029999999329447746,
+                  "maximum": 0.03,
                   "minimum": 0.0,
                   "title": "Width",
                   "type": "number"
@@ -4740,7 +4742,7 @@
               "anyOf": [
                 {
                   "maximum": 2.0,
-                  "minimum": 0.05000000074505806,
+                  "minimum": 0.05,
                   "title": "Size",
                   "type": "number"
                 },
@@ -4835,7 +4837,7 @@
             "radius": {
               "anyOf": [
                 {
-                  "maximum": 0.014999999664723873,
+                  "maximum": 0.015,
                   "minimum": 0.0,
                   "title": "Radius",
                   "type": "number"
@@ -5066,7 +5068,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.009999999776482582,
+                  "minimum": 0.01,
                   "title": "Size",
                   "type": "number"
                 },
@@ -5178,7 +5180,7 @@
             "edge_thickness": {
               "anyOf": [
                 {
-                  "maximum": 0.05000000074505806,
+                  "maximum": 0.05,
                   "minimum": 0.0,
                   "title": "Edge Thickness",
                   "type": "number"
@@ -5236,7 +5238,7 @@
               "anyOf": [
                 {
                   "maximum": 2.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Width",
                   "type": "number"
                 },
@@ -5335,7 +5337,7 @@
             "feather": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Feather",
                   "type": "number"
@@ -5612,7 +5614,7 @@
             "amplitude": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Amplitude",
                   "type": "number"
@@ -5723,7 +5725,7 @@
               "anyOf": [
                 {
                   "maximum": 2.0,
-                  "minimum": 0.009999999776482582,
+                  "minimum": 0.01,
                   "title": "Wavelength",
                   "type": "number"
                 },
@@ -5748,7 +5750,7 @@
             "amplitude": {
               "anyOf": [
                 {
-                  "maximum": 0.10000000149011612,
+                  "maximum": 0.1,
                   "minimum": 0.0,
                   "title": "Amplitude",
                   "type": "number"
@@ -5844,7 +5846,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.004999999888241291,
+                  "minimum": 0.005,
                   "title": "Wavelength",
                   "type": "number"
                 },
@@ -6180,7 +6182,7 @@
             "amplitude": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Amplitude",
                   "type": "number"
@@ -6219,7 +6221,7 @@
               "anyOf": [
                 {
                   "maximum": 30.0,
-                  "minimum": 0.10000000149011612,
+                  "minimum": 0.1,
                   "title": "Frequency",
                   "type": "number"
                 },
@@ -6296,7 +6298,7 @@
             "amount": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
+                  "maximum": 0.2,
                   "minimum": 0.0,
                   "title": "Amount",
                   "type": "number"
@@ -6383,7 +6385,7 @@
               "anyOf": [
                 {
                   "maximum": 2.0,
-                  "minimum": 0.009999999776482582,
+                  "minimum": 0.01,
                   "title": "Size",
                   "type": "number"
                 },
@@ -6412,8 +6414,8 @@
             "amount_x": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
-                  "minimum": -0.20000000298023224,
+                  "maximum": 0.2,
+                  "minimum": -0.2,
                   "title": "Amount X",
                   "type": "number"
                 },
@@ -6428,8 +6430,8 @@
             "amount_y": {
               "anyOf": [
                 {
-                  "maximum": 0.20000000298023224,
-                  "minimum": -0.20000000298023224,
+                  "maximum": 0.2,
+                  "minimum": -0.2,
                   "title": "Amount Y",
                   "type": "number"
                 },
@@ -6654,7 +6656,7 @@
                 {
                   "items": {
                     "maximum": 32.0,
-                    "minimum": 0.10000000149011612,
+                    "minimum": 0.1,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -6752,7 +6754,7 @@
             "edge_width": {
               "anyOf": [
                 {
-                  "maximum": 0.05000000074505806,
+                  "maximum": 0.05,
                   "minimum": 0.0,
                   "title": "Edge Width",
                   "type": "number"
@@ -7305,7 +7307,7 @@
                 {
                   "items": {
                     "maximum": 20.0,
-                    "minimum": 0.05000000074505806,
+                    "minimum": 0.05,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -7589,7 +7591,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Size",
                   "type": "number"
                 },
@@ -7703,7 +7705,7 @@
               "anyOf": [
                 {
                   "maximum": 1.0,
-                  "minimum": 0.0010000000474974513,
+                  "minimum": 0.001,
                   "title": "Size",
                   "type": "number"
                 },
@@ -8194,7 +8196,7 @@
       "description": "Colors spread over a gradient.",
       "properties": {
         "angle": {
-          "description": "A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's\nstart. Default 180 for linear (downward), 0 for conic.",
+          "description": "A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's\nstart. Default 180 for linear (downward), 0 for conic. A radial one takes none.",
           "format": "float",
           "type": [
             "number",
@@ -8202,7 +8204,7 @@
           ]
         },
         "center": {
-          "description": "A radial or conic gradient's center. Default `[0.5, 0.5]`.",
+          "description": "A radial or conic gradient's center. Default `[0.5, 0.5]`. A linear one takes none.",
           "items": {
             "format": "float",
             "type": "number"
@@ -8215,7 +8217,7 @@
           ]
         },
         "radius": {
-          "description": "A radial gradient's radius. Default 0.5.",
+          "description": "A radial gradient's radius. Default 0.5. Only a radial one takes it.",
           "format": "float",
           "type": [
             "number",
@@ -9730,7 +9732,7 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "stagger": {
-              "description": "Seconds between the children's entrances. With it, the node's `enter` and `exit` move\neach child rather than the whole, and child `i`'s entrance (its own `enter` too) starts\n`i * stagger` after the child does.",
+              "description": "Seconds between the children's entrances. With it, the node's `enter` and `exit` move\neach child rather than the whole, and child `i`'s entrance (its own `enter` too) starts\n`i * stagger` after the child does. Only where one of them has a motion.",
               "format": "double",
               "type": [
                 "number",
@@ -9837,7 +9839,7 @@
               "description": "How long the grid lasts when its cells differ, and what a cell that ends early shows.\nDefault `shortest`."
             },
             "stagger": {
-              "description": "Seconds between the children's entrances. With it, the node's `enter` and `exit` move\neach child rather than the whole, and child `i`'s entrance (its own `enter` too) starts\n`i * stagger` after the child does.",
+              "description": "Seconds between the children's entrances. With it, the node's `enter` and `exit` move\neach child rather than the whole, and child `i`'s entrance (its own `enter` too) starts\n`i * stagger` after the child does. Only where one of them has a motion.",
               "format": "double",
               "type": [
                 "number",
@@ -9983,13 +9985,6 @@
               ],
               "description": "What the file holds. Default: by its extension."
             },
-            "label": {
-              "description": "A label a comparison grid shows on the cell.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "loop": {
               "description": "Plays a video again from its start while the node lasts. Its `speed` must be 1.",
               "type": "boolean"
@@ -10049,7 +10044,7 @@
               "type": "array"
             },
             "trim_end": {
-              "description": "Where in the file a video ends, in seconds. Default: its end.",
+              "description": "Where in the file a video ends, in seconds; past the end of the file it ends there.\nDefault: its end.",
               "format": "double",
               "type": [
                 "number",
@@ -10545,7 +10540,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The color `karaoke` and `pop` give the word being said. Default: the theme's accent."
+              "description": "The color `karaoke` and `pop` give the word being said; only with one of these styles.\nDefault: the theme's accent."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
@@ -10555,7 +10550,7 @@
               ]
             },
             "max_chars": {
-              "description": "The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42\non a wide one.",
+              "description": "The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on\na tall canvas, 42 on a wide one.",
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
@@ -10628,7 +10623,7 @@
               ]
             },
             "duck_depth_db": {
-              "description": "How far ducking lowers it, in dB (negative). Default -12.",
+              "description": "How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.",
               "format": "float",
               "type": [
                 "number",
@@ -10636,7 +10631,7 @@
               ]
             },
             "duck_under": {
-              "description": "The `id` of a node (or `body`) whose sound this ducks under.",
+              "description": "The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a\ngroup included.",
               "type": [
                 "string",
                 "null"
@@ -10682,7 +10677,7 @@
               "type": "string"
             },
             "trim_end": {
-              "description": "Where in the file it ends, in seconds. Default: its end.",
+              "description": "Where in the file it ends, in seconds; past the end of the file it ends there. Default:\nits end.",
               "format": "double",
               "type": [
                 "number",
@@ -10769,7 +10764,7 @@
               ]
             },
             "seconds": {
-              "description": "How long each slide shows, transitions included, in seconds. Default: `fit_to`'s length\nshared out, else the theme's still length.",
+              "description": "How long each slide shows, transitions included, in seconds; not with `fit_to`. Default:\n`fit_to`'s length shared out, else the theme's still length.",
               "format": "double",
               "type": [
                 "number",
@@ -10803,7 +10798,7 @@
           "description": "A video under its captions.",
           "properties": {
             "at": {
-              "description": "When it starts in its parent; its length is the video's.",
+              "description": "When it starts in its parent; it ends with the video. A still or a looped video without a\n`duration` lasts as long as the captions.",
               "format": "double",
               "type": [
                 "number",
@@ -10861,7 +10856,7 @@
               ]
             },
             "duck_depth_db": {
-              "description": "How far ducking lowers it, in dB (negative). Default -12.",
+              "description": "How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.",
               "format": "float",
               "type": [
                 "number",
@@ -10869,7 +10864,7 @@
               ]
             },
             "duck_under": {
-              "description": "The `id` of a node (or `body`) whose sound it ducks under.",
+              "description": "The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a\ngroup included.",
               "type": [
                 "string",
                 "null"
@@ -11443,7 +11438,7 @@
               "description": "What is shown."
             },
             "duration": {
-              "description": "Length in seconds. Default: the content's.",
+              "description": "Length in seconds. Default: to the end of the content.",
               "format": "double",
               "type": [
                 "number",
@@ -11512,7 +11507,7 @@
               "description": "What is shown."
             },
             "duration": {
-              "description": "Length in seconds. Default: the content's.",
+              "description": "Length in seconds. Default: to the end of the content.",
               "format": "double",
               "type": [
                 "number",
@@ -12869,6 +12864,7 @@
     },
     "NodeId": {
       "description": "A stable identifier of a node within one composition graph. It has no `/`, which joins the IDs of the group and media nodes a step was drawn through.",
+      "maxLength": 256,
       "minLength": 1,
       "pattern": "^[^/]*$",
       "type": "string"
@@ -12969,7 +12965,7 @@
       "properties": {
         "box": {
           "additionalProperties": true,
-          "description": "Item fields of an engine layout box, as it writes them; lengths may be theme lengths.\n`children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.",
+          "description": "Item fields of an engine layout box, as it writes them; lengths may be theme lengths.\n`children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.\n\nA child the layout does not draw itself (a video, a group, a sequence) takes `width`,\n`height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,\n`flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`,\n`grid_row` and `border_radius`; any other field is refused.",
           "type": "object"
         },
         "node": {
@@ -13150,7 +13146,7 @@
           ]
         },
         "duration": {
-          "description": "Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.",
+          "description": "Seconds each unit takes. 0 shows the text at once. Default: a spring's settling time, else\nthe theme's fade length.",
           "format": "double",
           "type": [
             "number",
@@ -14250,7 +14246,7 @@
       "type": "integer"
     },
     "duration": {
-      "description": "The video's length in seconds. Default: the body's.",
+      "description": "The video's length in seconds. Default: to the end of the body.",
       "format": "double",
       "type": [
         "number",

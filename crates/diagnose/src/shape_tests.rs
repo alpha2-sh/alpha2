@@ -73,6 +73,7 @@ fn problems(text: &str) -> Vec<(String, String)> {
         ..CheckOptions::default()
     };
     check(&schema(), &tree, &root, &options)
+        .into_kept()
         .into_iter()
         .map(|finding| (finding.diagnostic.code, finding.diagnostic.path.to_string()))
         .collect()
@@ -132,7 +133,7 @@ fn an_unknown_field_is_placed_at_its_key() {
     let root = Path::root("doc");
     let text = "{\n  \"nmae\": 1}";
     let tree = read::json(text, &root).tree.unwrap();
-    let found = check(&schema(), &tree, &root, &CheckOptions::default());
+    let found = check(&schema(), &tree, &root, &CheckOptions::default()).into_kept();
     let span = found[0].diagnostic.span.unwrap();
     assert_eq!((span.line, span.column, span.length), (2, 3, 6));
     assert_eq!(
@@ -146,7 +147,8 @@ fn an_unknown_field_is_placed_at_its_key() {
             .unwrap(),
         &root,
         &CheckOptions::default(),
-    );
+    )
+    .into_kept();
     assert_eq!(found[0].diagnostic.message, "Size has no field \"w\".");
     let reference = found[0].diagnostic.reference.as_ref().unwrap();
     assert_eq!(
@@ -193,7 +195,7 @@ fn a_whole_fraction_says_its_integer() {
     let tree = read::json(r#"{"size": {"width": 1920.0, "height": 1}}"#, &root)
         .tree
         .unwrap();
-    let found = check(&schema(), &tree, &root, &CheckOptions::default());
+    let found = check(&schema(), &tree, &root, &CheckOptions::default()).into_kept();
     assert_eq!(
         found[0].diagnostic.datum("whole"),
         Some(&Node::text("1920"))
@@ -344,7 +346,7 @@ fn nested_untagged_unions_stay_linear() {
     let root = Path::root("doc");
     let tree = read::json(&document, &root).tree.unwrap();
     let started = std::time::Instant::now();
-    let found = check(&schema, &tree, &root, &CheckOptions::default());
+    let found = check(&schema, &tree, &root, &CheckOptions::default()).into_kept();
     assert!(!found.is_empty());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
@@ -370,6 +372,7 @@ fn a_closed_form_keeps_its_findings_beside_an_open_form_with_a_pattern() {
             &root,
             &CheckOptions::default(),
         )
+        .into_kept()
         .into_iter()
         .map(|finding| (finding.diagnostic.code, finding.diagnostic.path.to_string()))
         .collect::<Vec<_>>()
@@ -384,4 +387,42 @@ fn a_closed_form_keeps_its_findings_beside_an_open_form_with_a_pattern() {
     );
     assert_eq!(found(r#"{"effect": "blur", "r": 1}"#), []);
     assert_eq!(found(r#"{"effect": "x.y", "anything": 1}"#), []);
+}
+
+#[test]
+fn a_repeated_map_key_reports_a_path_that_leads_to_the_reported_value() {
+    let text = r#"{"inputs": {"a": 1, "a": "x"}}"#;
+    let tree = read::json(text, &Path::root("doc")).tree.unwrap();
+    for (code, path) in problems(text) {
+        let node = tree.at(&Path::parse(&path).unwrap());
+        assert!(
+            code != "shape.wrong_type" || node.is_some_and(|node| node.as_str().is_none()),
+            "{code} at {path} leads to {node:?}, which is a string"
+        );
+    }
+}
+
+fn map_of(value: &str) -> Schema {
+    let schema = format!(r#"{{"type": "object", "additionalProperties": {value}}}"#);
+    let read = read::json(&schema, &Path::root("schema"));
+    Schema::compile(&read.tree.unwrap(), "test").unwrap()
+}
+
+#[test]
+fn a_repeated_map_key_reports_a_path_that_names_a_value() {
+    let schema = map_of(
+        r#"{"type": "object", "additionalProperties": false, "properties": {"n": {"type": "integer"}}}"#,
+    );
+    let root = Path::root("doc");
+    let tree = read::json(r#"{"a": {"n": 1.5}, "a": {}}"#, &root)
+        .tree
+        .unwrap();
+    for finding in check(&schema, &tree, &root, &CheckOptions::default()).into_kept() {
+        let path = &finding.diagnostic.path;
+        assert!(
+            tree.at(path).is_some(),
+            "{} at {path} names no value",
+            finding.diagnostic.code
+        );
+    }
 }

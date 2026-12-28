@@ -11,6 +11,7 @@ pub use prepare::{
     GpuSource, SurfaceImport, SurfaceImportError, prepare_cpu, prepare_gpu, prepare_gpu_planes,
 };
 pub use run::{
-    EncoderTargets, ExportError, ExportRenderer, LentPlanes, MAX_EXPORT_REFILLS, SourceFrame,
-    SourceFrameCache, SourceFrames, SourceStream, StreamSources, SurfaceFrame, export_video,
+    EncoderTargets, ExportError, ExportHost, ExportRenderer, LentPlanes, MAX_EXPORT_REFILLS,
+    SourceError, SourceFrame, SourceFrameCache, SourceFrames, SourceStream, StreamSources,
+    SurfaceFrame, export_video,
 };

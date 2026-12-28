@@ -127,6 +127,19 @@ pub struct Submitted {
     pub timings: SubmitTimings,
 }
 
+/// A device made outside [`wgpu::Adapter::request_device`], as [`GpuContext`] adopts it.
+#[derive(Debug)]
+#[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
+pub struct OpenedDevice {
+    /// The logical device.
+    pub device: wgpu::Device,
+    /// Its queue.
+    pub queue: wgpu::Queue,
+    /// The lock of a queue shared with another API
+    /// ([`GpuContext::from_parts_with_queue_lock`]).
+    pub queue_lock: Option<Arc<dyn ExternalQueueLock>>,
+}
+
 struct QueueGuard<'a>(&'a dyn ExternalQueueLock);
 
 impl Drop for QueueGuard<'_> {
@@ -400,13 +413,49 @@ impl GpuContext {
     /// under [`SoftwareAdapters::Refuse`], or the first device error.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn request_product_with(request: &ProductRequest) -> Result<Self, GpuError> {
+        Self::request_product_opened(request, refuse_every_adapter)
+            .await
+            .map(|opened| opened.context)
+    }
+
+    /// [`Self::request_product_with`], asking `open` for each adapter's device first.
+    ///
+    /// `open` makes the device of the adapter from the descriptor a plain request would use, with
+    /// what a platform import needs besides. An adapter it refuses opens as in a plain request;
+    /// the result then has no `accepted` value and holds the reason in `refusals`.
+    ///
+    /// # Errors
+    /// As [`Self::request_product_with`].
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
+    pub async fn request_product_opened<T, E>(
+        request: &ProductRequest,
+        mut open: impl FnMut(
+            &wgpu::Adapter,
+            &wgpu::DeviceDescriptor<'_>,
+        ) -> Result<(OpenedDevice, T), E>,
+    ) -> Result<AcceptedDevice<T, E>, GpuError> {
         let _turn = crate::serialize_acquisition();
         let (candidates, seen) = product_candidates(request).await?;
         let mut tried = ProductAttempt::seeing(seen);
-        for adapter in candidates {
-            match Self::open_device(adapter.adapter, request.withheld).await {
-                Ok(context) => return Ok(context),
-                Err(error) => tried.refused(adapter.record, adapter.name, error),
+        let mut refusals = AdapterRefusals(Vec::new());
+        for candidate in candidates {
+            match Self::open_device_by(
+                candidate.adapter,
+                request.withheld,
+                &mut refusals,
+                &mut open,
+            )
+            .await
+            {
+                Ok((context, accepted)) => {
+                    return Ok(AcceptedDevice {
+                        context,
+                        accepted,
+                        refusals,
+                    });
+                }
+                Err(error) => tried.refused(candidate.record, candidate.name, error),
             }
         }
         Err(tried.into_error(request))
@@ -540,12 +589,29 @@ impl GpuContext {
         instance: &wgpu::Instance,
         compatible_surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, GpuError> {
+        Self::request_compatible_opened(instance, compatible_surface, refuse_every_adapter)
+            .await
+            .map(|opened| opened.context)
+    }
+
+    /// [`Self::request_compatible`], asking `open` for each adapter's device first, as
+    /// [`Self::request_product_opened`] does.
+    ///
+    /// # Errors
+    /// Returns [`GpuError`] when adapter or device acquisition fails.
+    #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
+    pub async fn request_compatible_opened<T, E>(
+        instance: &wgpu::Instance,
+        compatible_surface: Option<&wgpu::Surface<'_>>,
+        open: impl FnMut(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Result<(OpenedDevice, T), E>,
+    ) -> Result<AcceptedDevice<T, E>, GpuError> {
         let preference = wgpu::PowerPreference::from_env().unwrap_or_default();
         Self::request_compatible_with_preference(
             instance,
             compatible_surface,
             preference,
             wgpu::Features::empty(),
+            open,
         )
         .await
     }
@@ -554,12 +620,16 @@ impl GpuContext {
     ///
     /// A listed adapter can still fail every device request (such as a GL driver beside a
     /// lavapipe-only Vulkan loader). On failure of all, the preferred adapter's error is returned.
-    async fn request_compatible_with_preference(
+    async fn request_compatible_with_preference<T, E>(
         instance: &wgpu::Instance,
         compatible_surface: Option<&wgpu::Surface<'_>>,
         power_preference: wgpu::PowerPreference,
         withheld: wgpu::Features,
-    ) -> Result<Self, GpuError> {
+        mut open: impl FnMut(
+            &wgpu::Adapter,
+            &wgpu::DeviceDescriptor<'_>,
+        ) -> Result<(OpenedDevice, T), E>,
+    ) -> Result<AcceptedDevice<T, E>, GpuError> {
         let _turn = crate::serialize_acquisition();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -571,8 +641,15 @@ impl GpuContext {
             .map_err(GpuError::adapter)?;
         #[cfg(not(target_arch = "wasm32"))]
         let preferred = adapter.get_info();
-        let error = match Self::open_device(adapter, withheld).await {
-            Ok(context) => return Ok(context),
+        let mut refusals = AdapterRefusals(Vec::new());
+        let error = match Self::open_device_by(adapter, withheld, &mut refusals, &mut open).await {
+            Ok((context, accepted)) => {
+                return Ok(AcceptedDevice {
+                    context,
+                    accepted,
+                    refusals,
+                });
+            }
             Err(error) => error,
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -589,35 +666,65 @@ impl GpuContext {
             others
                 .sort_by_key(|other| fallback_rank(other.get_info().device_type, power_preference));
             for other in others {
-                if let Ok(context) = Self::open_device(other, withheld).await {
-                    return Ok(context);
+                if let Ok((context, accepted)) =
+                    Self::open_device_by(other, withheld, &mut refusals, &mut open).await
+                {
+                    return Ok(AcceptedDevice {
+                        context,
+                        accepted,
+                        refusals,
+                    });
                 }
             }
         }
         Err(error)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn open_device(
         adapter: wgpu::Adapter,
         withheld: wgpu::Features,
     ) -> Result<Self, GpuError> {
+        Self::open_described(&device_descriptor(&adapter, withheld), adapter).await
+    }
+
+    async fn open_described(
+        descriptor: &wgpu::DeviceDescriptor<'_>,
+        adapter: wgpu::Adapter,
+    ) -> Result<Self, GpuError> {
         let (device, queue) = adapter
-            .request_device(&device_descriptor(&adapter, withheld))
+            .request_device(descriptor)
             .await
             .map_err(GpuError::device)?;
-        let capabilities = Arc::new(Capabilities::from_device(&adapter, &device));
-        #[cfg(feature = "validation-log")]
-        crate::validation_log::watch_device(&device, &capabilities.summary());
-        let diagnostics = Arc::new(DiagnosticHook::new());
-        install_device_callbacks(&device, &diagnostics);
-        Ok(Self {
-            adapter,
-            device,
-            queue: LockedQueue::shared(queue, None),
-            capabilities,
-            diagnostics,
-            rate: Arc::default(),
-        })
+        Ok(Self::from_parts(adapter, device, queue))
+    }
+
+    async fn open_device_by<T, E>(
+        adapter: wgpu::Adapter,
+        withheld: wgpu::Features,
+        refusals: &mut AdapterRefusals<E>,
+        mut open: impl FnMut(
+            &wgpu::Adapter,
+            &wgpu::DeviceDescriptor<'_>,
+        ) -> Result<(OpenedDevice, T), E>,
+    ) -> Result<(Self, Option<T>), GpuError> {
+        let descriptor = device_descriptor(&adapter, withheld);
+        match open(&adapter, &descriptor) {
+            Ok((opened, value)) => {
+                let context = Self::from_parts_with_queue_lock(
+                    adapter,
+                    opened.device,
+                    opened.queue,
+                    opened.queue_lock,
+                );
+                Ok((context, Some(value)))
+            }
+            Err(refusal) => {
+                refusals.0.push((adapter.get_info().name, refusal));
+                let context = Self::open_described(&descriptor, adapter).await?;
+                Ok((context, None))
+            }
+        }
     }
 
     /// Routes uncaptured errors and device-loss notifications to `handler`.
@@ -696,15 +803,23 @@ impl GpuContext {
     }
 }
 
-/// The result of [`GpuContext::request_product_accepted`].
+const fn refuse_every_adapter(
+    _: &wgpu::Adapter,
+    _: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(OpenedDevice, std::convert::Infallible), ()> {
+    Err(())
+}
+
+/// The result of [`GpuContext::request_product_accepted`] or
+/// [`GpuContext::request_product_opened`].
 #[derive(Debug)]
 #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
 pub struct AcceptedDevice<T, E> {
-    /// The device `accept` took, or the preferred adapter's when none was.
+    /// The device the callback took or made, or the preferred adapter's when there is none.
     pub context: GpuContext,
-    /// What `accept` made of `context`; `None` when it took no device.
+    /// What the callback returned with `context`; `None` when it took no device.
     pub accepted: Option<T>,
-    /// Each adapter `accept` refused before, in the order they were tried.
+    /// Each adapter the callback refused before, in the order they were tried.
     pub refusals: AdapterRefusals<E>,
 }
 
@@ -1310,6 +1425,36 @@ mod tests {
                 && error.contains("tried GPU: device lost")
                 && error.contains("tried AMD Radeon: out of memory"),
             "{error}"
+        );
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_opener_is_asked_for_each_adapter() {
+        let backends = super::product_backends()[0];
+        let adapters = pollster::block_on(super::GpuContext::adapters_by_preference_on(backends));
+        assert!(!adapters.is_empty(), "a GPU adapter");
+        let names: Vec<_> = adapters
+            .iter()
+            .map(|(_, adapter)| adapter.get_info().name)
+            .collect();
+        let mut refusals = super::AdapterRefusals(Vec::new());
+        for (index, adapter) in adapters {
+            let _turn = crate::serialize_acquisition();
+            let opened = pollster::block_on(super::GpuContext::open_device_by(
+                adapter,
+                wgpu::Features::empty(),
+                &mut refusals,
+                |_, _| Err::<(super::OpenedDevice, ()), _>(index),
+            ));
+            assert!(opened.is_ok_and(|(_, accepted)| accepted.is_none()));
+        }
+        assert_eq!(
+            refusals
+                .0
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            names
         );
     }
 }

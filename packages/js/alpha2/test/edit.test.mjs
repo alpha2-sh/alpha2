@@ -131,6 +131,294 @@ test("edits in deferValidation leave the check of their result to the caller", (
   assert.equal(move(fixture.project, "C", 200_000).ok, false);
 });
 
+test("clips and transitions pasted together are renamed together", () => {
+  const range = { start: 0, end: 10 };
+  const through = (clip) => ({
+    mode: "data",
+    data: "d",
+    channel: "c",
+    via: { clip },
+  });
+  const ids = new Map([
+    ["a", "a2"],
+    ["b", "b2"],
+  ]);
+  const clip = {
+    id: "a",
+    source_id: "s",
+    timeline_range: range,
+    source_range: range,
+    matte: { source: "b", mode: "luma" },
+    visual: { opacity: through("b"), position: through("other") },
+  };
+  const renamed = edit.withClipIds(clip, ids);
+  assert.equal(renamed.id, "a2");
+  assert.deepEqual(renamed.matte, { source: "b2", mode: "luma" });
+  assert.deepEqual(renamed.visual, {
+    opacity: through("b2"),
+    position: through("other"),
+  });
+  const transition = {
+    from_clip: "a",
+    to_clip: "c",
+    timeline_range: range,
+    effect: { id: "x", version: 1, params: { p: through("b") } },
+  };
+  assert.deepEqual(edit.withTransitionClipIds(transition, ids), {
+    ...transition,
+    from_clip: "a2",
+    effect: { ...transition.effect, params: { p: through("b2") } },
+  });
+});
+
+const solid = {
+  type: "solid",
+  color: { red: 1, green: 0, blue: 0, alpha: 1 },
+};
+const rectangle = (width = { mode: "constant", value: { x: 0.5, y: 0.5 } }) => [
+  {
+    type: "rectangle",
+    center: { mode: "constant", value: { x: 0.5, y: 0.5 } },
+    size: width,
+  },
+  { type: "fill", paint: { mode: "constant", value: solid } },
+];
+const generated = (generator, extra) => ({
+  source: { kind: "generated", generator },
+  ...extra,
+});
+const title = (text, extra = {}) =>
+  generated({ type: "text", text, style: { font_size: 0.1, ...extra } });
+
+const stills = {
+  "an image": { source: { kind: "image", locator: "s.png" } },
+  "an adjustment": { source: { kind: "adjustment" } },
+  "a fill": generated({ type: "fill", paint: solid }),
+  "a plain text": title("Hello"),
+  "plain shapes": generated({ type: "shapes", items: rectangle() }),
+  "a plain layout": generated({
+    type: "layout",
+    root: { children: [{ width: { mode: "constant", value: 0.5 } }] },
+  }),
+};
+const moving = {
+  "a video": { source: { kind: "video", locator: "s.mp4" } },
+  "keyframed shapes": generated({
+    type: "shapes",
+    items: rectangle({
+      mode: "keyframes",
+      keyframes: [
+        {
+          time: 0,
+          value: { x: 0.1, y: 0.1 },
+          interpolation: { type: "linear" },
+        },
+        {
+          time: 500,
+          value: { x: 0.5, y: 0.5 },
+          interpolation: { type: "linear" },
+        },
+      ],
+    }),
+  }),
+  "a text with animators": title("Hello", {
+    animators: [
+      {
+        selector: { type: "class", class: "k" },
+        properties: { opacity: { mode: "constant", value: 0.5 } },
+      },
+    ],
+  }),
+  "a text with timed runs": title([
+    { text: "Hello", time: { start: 0, end: 500 } },
+  ]),
+  "a runtime generator": generated({
+    type: "effect",
+    effect: { id: "example.generator", version: 1 },
+  }),
+  "a composition source": {
+    source: { kind: "composition", composition: "scene" },
+  },
+  "an image a data set is anchored to": {
+    ...stills["an image"],
+    data: [
+      {
+        id: "words",
+        kind: "words",
+        anchor: { type: "source", source_id: "s" },
+        words: [{ start: 0, end: 100, text: "Hi" }],
+      },
+    ],
+  },
+};
+
+function besideAGap({ source, data }) {
+  const at = (id, source_id, start, end) => ({
+    id,
+    source_id,
+    timeline_range: { start, end },
+    source_range: { start: 0, end: end - start },
+  });
+  return {
+    schema_version: 1,
+    id: "p",
+    name: "P",
+    settings: {
+      width: 64,
+      height: 64,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [
+      { id: "v", kind: "video", locator: "v.mp4" },
+      { id: "s", ...source },
+    ],
+    ...(source.composition
+      ? {
+          compositions: [
+            {
+              id: "scene",
+              output: "fill",
+              nodes: [
+                {
+                  id: "fill",
+                  op: {
+                    type: "generator",
+                    generator: { type: "fill", paint: solid },
+                  },
+                },
+              ],
+            },
+          ],
+        }
+      : {}),
+    ...(data ? { data } : {}),
+    timeline: {
+      tracks: [
+        {
+          id: "main",
+          name: "Main",
+          kind: "video",
+          clips: [
+            at("first", "v", 1000, 2000),
+            at("middle", "v", 2000, 3000),
+            at("still", "s", 3000, 4000),
+          ],
+        },
+      ],
+    },
+  };
+}
+
+test("the head of a source that shows one picture can be lengthened", () => {
+  for (const [name, given] of Object.entries(stills)) {
+    const project = besideAGap(given);
+    assert.deepEqual(validateProject(project), [], name);
+    const alone = {
+      ...project,
+      timeline: {
+        tracks: [
+          {
+            ...project.timeline.tracks[0],
+            clips: project.timeline.tracks[0].clips.slice(2),
+          },
+        ],
+      },
+    };
+    const ranges = (result, id) => {
+      assert.ok(result.ok, `${name}: ${result.error?.message}`);
+      assert.deepEqual(validateProject(result.project), [], name);
+      const { timeline_range, source_range } =
+        result.project.timeline.tracks[0].clips.find((c) => c.id === id);
+      return [timeline_range, source_range];
+    };
+    assert.deepEqual(ranges(trim(alone, "still", "start", 400), "still"), [
+      { start: 400, end: 4000 },
+      { start: 0, end: 3600 },
+    ]);
+    assert.deepEqual(
+      ranges(rollTrim(project, "middle", "still", 2500), "still"),
+      [
+        { start: 2500, end: 4000 },
+        { start: 0, end: 1500 },
+      ],
+    );
+    assert.deepEqual(ranges(slide(project, "middle", -300), "still"), [
+      { start: 2700, end: 4000 },
+      { start: 0, end: 1300 },
+    ]);
+    const limits = slideLimits(project, "middle");
+    assert.equal(limits.min, -999, name);
+    const back = trim(
+      trim(alone, "still", "start", 3400).project,
+      "still",
+      "start",
+      3200,
+    );
+    assert.deepEqual(ranges(back, "still"), [
+      { start: 3200, end: 4000 },
+      { start: 200, end: 1000 },
+    ]);
+  }
+});
+
+test("the head of a source with its own time stays inside the source", () => {
+  for (const [name, given] of Object.entries(moving)) {
+    const project = besideAGap(given);
+    assert.deepEqual(validateProject(project), [], name);
+    for (const result of [
+      trim(project, "still", "start", 2500),
+      rollTrim(project, "middle", "still", 2500),
+      slide(project, "middle", -300),
+    ])
+      assert.equal(result.error?.code, "outside_source", name);
+    assert.equal(slideLimits(project, "middle").min + 0, 0, name);
+  }
+});
+
+test("removing a matte is left to the caller of deferValidation", () => {
+  const range = { start: 0, end: 1000 };
+  const clip = (id, extra = {}) => ({
+    id,
+    source_id: "v",
+    timeline_range: range,
+    source_range: range,
+    ...extra,
+  });
+  const track = (id, clips) => ({ id, name: id, kind: "video", clips });
+  const project = {
+    schema_version: 1,
+    id: "p",
+    name: "P",
+    settings: {
+      width: 64,
+      height: 64,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [{ id: "v", kind: "video", locator: "v.mp4" }],
+    timeline: {
+      tracks: [
+        track("mattes", [clip("m")]),
+        track("main", [clip("c", { matte: { source: "m", mode: "luma" } })]),
+      ],
+    },
+  };
+  assert.deepEqual(validateProject(project), []);
+  const removals = () => [
+    edit.rippleDelete(project, "m"),
+    edit.overwrite(project, "mattes", clip("n"), 0),
+  ];
+  assert.deepEqual(
+    removals().map((result) => result.error?.code),
+    ["matte_source", "matte_source"],
+  );
+  for (const result of edit.deferValidation(removals)) {
+    assert.equal(result.ok, true);
+    assert.match(validateProject(result.project).join(), /invalid matte/);
+  }
+});
+
 test("slip and slide limits are the deltas the edits take", () => {
   for (const [name, limits, edit, clip] of [
     ["slip-past-the-recorded-source-end", slipLimits, slip, "B"],
@@ -331,6 +619,29 @@ test("a split clip's right part draws its own copies of the groups in its compos
       ["look", "look~B"],
       ["soft", "soft~B"],
     ],
+  );
+});
+
+test("a copied composition's id fits the limit whatever ids it is made of", () => {
+  const { project } = corpus.find(
+    (entry) => entry.name === "split-numbers-a-taken-composition-copy",
+  );
+  const root = "\u20ac".repeat(85) + "r";
+  const clip = "\u{1f600}".repeat(64);
+  const composition = { id: root, nodes: [{ id: "n", op: { type: "clip" } }] };
+  let copied = { ...project, compositions: [composition] };
+  const ids = new Set([root]);
+  for (let n = 1; n <= 11; n += 1) {
+    const result = edit.copyComposition(copied, root, clip);
+    copied = result.project;
+    ids.add(result.id);
+    assert.ok(Buffer.byteLength(result.id) <= 256, result.id);
+    assert.ok(result.id.isWellFormed(), result.id);
+  }
+  assert.equal(ids.size, 12);
+  assert.equal(
+    edit.copyComposition(copied, root, "c").id,
+    `${"\u20ac".repeat(84)}~c`,
   );
 });
 
@@ -1110,4 +1421,613 @@ test("a sync track id that names no track is refused", () => {
     start: 60_000,
     end: 180_000,
   });
+});
+
+const second = 120000;
+const fade = { id: "alpha2.transition.fade", version: 1 };
+
+function faded(incoming = {}, extra = {}) {
+  const at = (id, start, end, head = second) => ({
+    id,
+    source_id: "v",
+    timeline_range: { start: start * second, end: end * second },
+    source_range: { start: head, end: head + (end - start) * second },
+  });
+  return {
+    schema_version: 1,
+    id: "p",
+    name: "P",
+    settings: {
+      width: 64,
+      height: 64,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [
+      { id: "v", kind: "video", locator: "v.mp4" },
+      {
+        id: "short",
+        kind: "video",
+        locator: "short.mp4",
+        fingerprint: { duration_ticks: 3.5 * second },
+      },
+      { id: "i", kind: "image", locator: "i.png" },
+      { id: "m", kind: "audio", locator: "m.wav" },
+    ],
+    timeline: {
+      tracks: [
+        {
+          id: "main",
+          name: "Main",
+          kind: "video",
+          clips: [
+            at("a", 0, 2),
+            { ...at("b", 2, 4), ...incoming },
+            at("c", 4, 6),
+          ],
+        },
+        { id: "over", name: "Over", kind: "video", clips: [at("t", 3, 5)] },
+        {
+          id: "sound",
+          name: "Sound",
+          kind: "audio",
+          clips: [
+            { ...at("m1", 0, 2), source_id: "m" },
+            { ...at("m2", 2, 4), source_id: "m" },
+          ],
+        },
+      ],
+    },
+    ...extra,
+  };
+}
+const clipOf = (project, id) =>
+  project.timeline.tracks.flatMap((t) => t.clips).find((c) => c.id === id);
+const accepted = (result) => {
+  assert.ok(result.ok, `${result.error?.code}: ${result.error?.message}`);
+  assert.deepEqual(validateProject(result.project), []);
+  return result.project;
+};
+
+test("a transition takes its overlap from the incoming clip's trimmed head", () => {
+  const keyed = {
+    audio: {
+      gain: {
+        mode: "keyframes",
+        keyframes: [
+          {
+            time: 2 * second,
+            value: 0,
+            interpolation: { type: "linear" },
+          },
+          {
+            time: 4 * second,
+            value: 1,
+            interpolation: { type: "linear" },
+          },
+        ],
+      },
+    },
+  };
+  const project = faded(keyed);
+  assert.deepEqual(validateProject(project), []);
+  const added = accepted(
+    edit.addTransition(project, "a", "b", second / 2, fade),
+  );
+  const expected = structuredClone(project);
+  Object.assign(expected.timeline.tracks[0].clips[1], {
+    timeline_range: { start: 1.5 * second, end: 4 * second },
+    source_range: { start: second / 2, end: 3 * second },
+  });
+  expected.timeline.tracks[0].transitions = [
+    {
+      from_clip: "a",
+      to_clip: "b",
+      timeline_range: { start: 1.5 * second, end: 2 * second },
+      effect: fade,
+      easing: { type: "linear" },
+    },
+  ];
+  assert.deepEqual(added, expected);
+
+  const removed = accepted(edit.removeTransition(added, "a", "b"));
+  assert.deepEqual(removed.timeline.tracks[0].transitions, []);
+  assert.deepEqual(
+    removed.timeline.tracks[0].clips,
+    project.timeline.tracks[0].clips,
+  );
+});
+
+test("the head a transition shows follows the incoming clip's time map", () => {
+  const source = (start, end) => ({
+    source_range: { start: start * second, end: end * second },
+  });
+  const curve = {
+    type: "curve",
+    keyframes: [
+      {
+        time: 2 * second,
+        source_time: second,
+        interpolation: { type: "linear" },
+      },
+      {
+        time: 4 * second,
+        source_time: 3 * second,
+        interpolation: { type: "linear" },
+      },
+    ],
+  };
+  const rows = [
+    ["speed 1", source(1, 3), [0.5, 3]],
+    ["speed 2", source(1, 5), [0, 5]],
+    ["reversed", { ...source(1, 3), time_map: { type: "reverse" } }, [1, 3.5]],
+    [
+      "reversed up to the recorded end",
+      { ...source(1, 3), source_id: "short", time_map: { type: "reverse" } },
+      [1, 3.5],
+    ],
+    [
+      "reversed past the recorded end",
+      {
+        ...source(1.25, 3.25),
+        source_id: "short",
+        time_map: { type: "reverse" },
+      },
+      "outside_source",
+    ],
+    [
+      "frozen",
+      { ...source(1, 3), time_map: { type: "freeze", source_time: second } },
+      [1, 3],
+    ],
+    ["on a curve", { ...source(1, 3), time_map: curve }, [1, 3]],
+    [
+      "looped",
+      { ...source(1, 2), time_map: { type: "loop", mode: "repeat" } },
+      "unsupported_time_map",
+    ],
+    ["too short a head", source(0.25, 2.25), "outside_source"],
+    ["a still", { ...source(0, 2), source_id: "i" }, [0, 2.5]],
+  ];
+  for (const [name, incoming, expected] of rows) {
+    const project = faded(incoming);
+    assert.deepEqual(validateProject(project), [], name);
+    const added = edit.addTransition(project, "a", "b", second / 2, fade);
+    if (typeof expected === "string") {
+      assert.equal(added.error?.code, expected, name);
+      continue;
+    }
+    const range = (of) => {
+      const { start, end } = clipOf(accepted(of), "b").source_range;
+      return [start / second, end / second];
+    };
+    assert.deepEqual(range(added), expected, name);
+    const shorter = edit.resizeTransition(added.project, "a", "b", second / 4);
+    const again = edit.resizeTransition(shorter.project, "a", "b", second / 2);
+    assert.deepEqual(range(again), expected, name);
+    assert.deepEqual(
+      again.project.timeline.tracks[0].transitions[0].timeline_range,
+      { start: 1.5 * second, end: 2 * second },
+    );
+    const removed = accepted(edit.removeTransition(again.project, "a", "b"));
+    if (name !== "a still")
+      assert.deepEqual(clipOf(removed, "b"), clipOf(project, "b"), name);
+  }
+});
+
+test("a transition is refused where it cannot be, and accepted right beside", () => {
+  const code = (result) => (result.ok ? "ok" : result.error.code);
+  const add = (project, from, to, duration = second / 2) =>
+    code(edit.addTransition(project, from, to, duration, fade));
+  const plain = faded();
+  assert.equal(add(plain, "a", "b"), "ok");
+  assert.equal(add(plain, "a", "none"), "unknown_clip");
+  assert.equal(add(plain, "a", "a"), "not_adjacent");
+  assert.equal(add(plain, "a", "c"), "not_adjacent");
+  assert.equal(add(plain, "b", "a"), "not_adjacent");
+  assert.equal(add(plain, "a", "t"), "not_adjacent");
+  assert.equal(add(plain, "m1", "m2"), "incompatible_track");
+  assert.equal(add(plain, "a", "b", 0.5), "invalid_time");
+  assert.equal(add(plain, "a", "b", 0), "outside_clip");
+  assert.equal(add(plain, "a", "b", -1), "outside_clip");
+  assert.equal(add(plain, "a", "b", second), "ok");
+  assert.equal(add(plain, "a", "b", second + 1), "outside_source");
+  const deep = faded({
+    source_range: { start: 2 * second, end: 4 * second },
+  });
+  assert.equal(add(deep, "a", "b", 2 * second - 1), "ok");
+  assert.equal(add(deep, "a", "b", 2 * second), "outside_clip");
+
+  const joined = accepted(
+    edit.addTransition(deep, "a", "b", 1.5 * second, fade),
+  );
+  assert.equal(add(joined, "a", "b"), "not_adjacent");
+  assert.equal(add(joined, "b", "c", second), "ok");
+  const long = structuredClone(joined);
+  clipOf(long, "c").source_range = { start: 3 * second, end: 5 * second };
+  assert.equal(add(long, "b", "c", 2 * second), "ok");
+  assert.equal(add(long, "b", "c", 2 * second + 1), "in_transition");
+  assert.equal(
+    code(edit.resizeTransition(joined, "b", "c", second)),
+    "unknown_transition",
+  );
+  assert.equal(
+    code(edit.removeTransition(joined, "b", "c")),
+    "unknown_transition",
+  );
+  assert.equal(
+    code(edit.resizeTransition(joined, "a", "b", 2 * second)),
+    "outside_clip",
+  );
+
+  for (const matte of ["a", "b"]) {
+    const matted = structuredClone(plain);
+    clipOf(matted, "t").matte = { source: matte, mode: "luma" };
+    assert.equal(add(matted, "a", "b"), "matte_source");
+  }
+});
+
+test("a transition keeps the graph's time at every moment of the incoming clip", () => {
+  const project = faded(
+    { composition: { id: "look", offset: 7, scale: { num: 3, den: 2 } } },
+    {
+      compositions: [
+        {
+          id: "look",
+          output: "clip",
+          nodes: [{ id: "clip", op: { type: "clip" } }],
+        },
+      ],
+    },
+  );
+  assert.deepEqual(validateProject(project), []);
+  const added = accepted(
+    edit.addTransition(project, "a", "b", second / 2, fade),
+  );
+  const { composition, timeline_range } = clipOf(added, "b");
+  assert.equal(composition.offset, 7 - 0.75 * second);
+  assert.equal(timeline_range.start, 1.5 * second);
+});
+
+const spans = (project, id) =>
+  project.timeline.tracks
+    .find((t) => t.id === id)
+    .clips.map((c) => [
+      c.id,
+      c.timeline_range.start / second,
+      c.timeline_range.end / second,
+    ]);
+
+test("deleting several clips closes the time of each", () => {
+  const project = faded();
+  const both = accepted(
+    edit.deleteClips(project, ["a", "c"], { ripple: true }),
+  );
+  assert.deepEqual(spans(both, "main"), [["b", 0, 2]]);
+  assert.deepEqual(spans(both, "sound"), spans(project, "sound"));
+
+  const plain = accepted(edit.deleteClips(project, ["c", "a"]));
+  assert.deepEqual(spans(plain, "main"), [["b", 2, 4]]);
+
+  const joined = accepted(
+    edit.addTransition(project, "a", "b", second / 2, fade),
+  );
+  const pair = edit.deleteClips(joined, ["b", "a"], { ripple: true });
+  assert.deepEqual(spans(accepted(pair), "main"), [["c", 0, 2]]);
+  assert.deepEqual(pair.timeline, {
+    removed: [{ start: 0, end: 4 * second }],
+    everyTrack: false,
+  });
+  assert.deepEqual(pair.project.timeline.tracks[0].transitions, []);
+
+  assert.deepEqual(edit.deleteClips(project, []), { ok: true, project });
+  assert.equal(
+    edit.deleteClips(project, ["a", "none"]).error.code,
+    "unknown_clip",
+  );
+});
+
+test("linked picture and sound are deleted together under sync locks", () => {
+  const project = faded();
+  project.timeline.tracks.splice(1, 1);
+  const sync = { syncTracks: ["main", "sound"] };
+  for (const id of ["a", "m1"])
+    assert.equal(
+      rippleDelete(project, id, sync).error.code,
+      "sync_conflict",
+      id,
+    );
+  const deleted = edit.deleteClips(project, ["a", "m1"], {
+    ripple: true,
+    ...sync,
+  });
+  accepted(deleted);
+  assert.deepEqual(spans(deleted.project, "main"), [
+    ["b", 0, 2],
+    ["c", 2, 4],
+  ]);
+  assert.deepEqual(spans(deleted.project, "sound"), [["m2", 0, 2]]);
+  assert.deepEqual(deleted.timeline, {
+    removed: [{ start: 0, end: 2 * second }],
+    everyTrack: true,
+  });
+  const conflict = edit.deleteClips(project, ["a", "m2"], {
+    ripple: true,
+    ...sync,
+  });
+  assert.equal(conflict.error.code, "sync_conflict");
+});
+
+test("a deleted clip may be the matte of, or be read by, a clip deleted with it", () => {
+  const project = faded();
+  clipOf(project, "t").matte = { source: "a", mode: "luma" };
+  assert.equal(edit.deleteClips(project, ["a"]).error.code, "matte_source");
+  assert.equal(edit.deleteClips(project, ["a", "t"]).ok, true);
+});
+
+test("deleting a selection leaves what deleting its clips one by one from the end leaves", () => {
+  let seed = 7;
+  const random = (below) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return Math.floor((seed / 2147483648) * below);
+  };
+  for (let round = 0; round < 200; round += 1) {
+    const project = faded();
+    const clips = [];
+    const transitions = [];
+    let end = 0;
+    for (let i = 0; i < 12; i += 1) {
+      const previous = clips.at(-1);
+      const overlap = previous && random(3) === 0 ? 1000 * (1 + random(5)) : 0;
+      const start = end - overlap + (overlap ? 0 : 2000 * random(3));
+      const length = 20000 + 1000 * random(20);
+      const source = 30000 + 1000 * random(9);
+      clips.push({
+        id: `c${i}`,
+        source_id: "v",
+        timeline_range: { start, end: start + length },
+        source_range: { start: source, end: source + length },
+      });
+      if (overlap)
+        transitions.push({
+          from_clip: previous.id,
+          to_clip: `c${i}`,
+          timeline_range: { start, end },
+          easing: { type: "linear" },
+          effect: fade,
+        });
+      end = start + length;
+    }
+    project.timeline.tracks = [
+      { id: "main", name: "Main", kind: "video", clips, transitions },
+    ];
+    project.data = [
+      {
+        id: "said",
+        kind: "words",
+        anchor: { type: "timeline" },
+        words: clips.map(({ timeline_range }) => ({
+          ...timeline_range,
+          text: "word",
+        })),
+      },
+    ];
+    assert.deepEqual(validateProject(project), []);
+    const chosen = clips.filter(() => random(3) === 0).map((c) => c.id);
+    const together = accepted(
+      edit.deleteClips(project, chosen, { ripple: true }),
+    );
+    const inTurn = chosen.reduceRight(
+      (left, id) => accepted(rippleDelete(left, id)),
+      project,
+    );
+    assert.deepEqual(together.timeline, inTurn.timeline, chosen.join());
+    assert.deepEqual(together.data, inTurn.data, chosen.join());
+  }
+});
+
+const layered = (soundTracks) =>
+  tracksProject([
+    ...soundTracks,
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [span("V", "v", 240_000, 360_000)],
+    },
+  ]);
+const sound = (id, ...clips) => ({ id, name: id, kind: "audio", clips });
+const A = span("A", "au", 0, 240_000);
+const B = span("B", "au", 200_000, 400_000);
+
+test("content of a sync track in the time an end trim closes is refused", () => {
+  const project = layered([sound("a1", A), sound("a2", B)]);
+  assert.deepEqual(validateProject(project), []);
+  const result = rippleTrim(project, "A", "end", 220_000, {
+    syncTracks: ["a2", "v1"],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "sync_conflict");
+});
+
+test("with nothing in the time it closes, an end trim moves the sync tracks", () => {
+  const project = layered([sound("a1", A)]);
+  const result = rippleTrim(project, "A", "end", 220_000, {
+    syncTracks: ["v1"],
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.error));
+  assert.equal(rangeOf(result.project, "V").start, 220_000);
+});
+
+test("content of the clip's own track in the time an end trim closes is refused", () => {
+  const project = layered([sound("a1", A, B)]);
+  assert.deepEqual(validateProject(project), []);
+  const result = rippleTrim(project, "A", "end", 220_000, {
+    syncTracks: ["v1"],
+  });
+  assert.equal(
+    result.ok,
+    false,
+    `V starts at ${result.ok && rangeOf(result.project, "V").start}, ` +
+      `B at ${result.ok && rangeOf(result.project, "B").start}`,
+  );
+  assert.equal(result.error.code, "sync_conflict");
+});
+
+test("a ripple retime that closes time under own-track content is refused", () => {
+  const project = layered([sound("a1", A, B)]);
+  const result = retime(project, "A", 220_000, {
+    ripple: true,
+    syncTracks: ["v1"],
+  });
+  assert.equal(result.error?.code, "sync_conflict");
+});
+
+test("an end trim that opens time under content of its own track is refused", () => {
+  const lengthen = (...clips) =>
+    rippleTrim(layered([sound("a1", ...clips)]), "A", "end", 260_000, {
+      syncTracks: ["v1"],
+    });
+  assert.equal(lengthen(A, B).error?.code, "sync_conflict");
+  const alone = lengthen(A);
+  assert.equal(alone.ok, true, JSON.stringify(alone.error));
+  assert.equal(rangeOf(alone.project, "V").start, 260_000);
+});
+
+function visited(run) {
+  const names = [
+    "find",
+    "filter",
+    "map",
+    "some",
+    "every",
+    "flatMap",
+    "forEach",
+  ];
+  const kept = names.map((name) => Array.prototype[name]);
+  let steps = 0;
+  names.forEach((name, i) => {
+    Array.prototype[name] = function (callback, ...rest) {
+      return kept[i].call(
+        this,
+        function (...args) {
+          steps += 1;
+          return callback.apply(this, args);
+        },
+        ...rest,
+      );
+    };
+  });
+  try {
+    run();
+  } finally {
+    for (let i = 0; i < names.length; i += 1)
+      Array.prototype[names[i]] = kept[i];
+  }
+  return steps;
+}
+
+test("moving many clips together visits each clip a few times", () => {
+  const S = 120_000;
+  const steps = (count, selected) => {
+    const { project } = corpus.find((entry) => entry.name === "move-a-clip");
+    const cuts = {
+      ...project,
+      timeline: {
+        tracks: [
+          {
+            ...project.timeline.tracks[0],
+            transitions: [],
+            clips: Array.from({ length: count }, (_, i) => ({
+              ...project.timeline.tracks[0].clips[0],
+              id: `c${i}`,
+              timeline_range: { start: i * S, end: (i + 1) * S },
+            })),
+          },
+        ],
+      },
+    };
+    const moves = Array.from({ length: selected }, (_, k) => ({
+      clip: `c${count - selected + k}`,
+      to: (count - selected + k) * S + 100,
+    }));
+    return visited(() =>
+      edit.deferValidation(() => {
+        const result = edit.moveClips(cuts, moves);
+        assert.equal(result.ok, true, JSON.stringify(result.error));
+        assert.equal(
+          result.project.timeline.tracks[0].clips.at(-1).timeline_range.start,
+          (count - 1) * S + 100,
+        );
+      }),
+    );
+  };
+  const one = steps(1000, 1);
+  assert.ok(one < 5 * 1000, `control: moving one clip takes ${one} steps`);
+  const half = steps(1000, 500);
+  const doubled = steps(2000, 1000);
+  assert.ok(
+    doubled < 3 * half,
+    `500 of 1000 clips take ${half} steps, 1000 of 2000 take ${doubled}`,
+  );
+  assert.ok(half < 20 * 1000, `500 of 1000 clips take ${half} steps`);
+});
+
+test("a batch of moves refuses each move with the answer a single one gets", () => {
+  const project = faded();
+  project.timeline.tracks.push({
+    id: "words",
+    name: "Words",
+    kind: "caption",
+    captions: { cues: [] },
+  });
+  const joined = accepted(
+    edit.addTransition(project, "a", "b", second / 2, fade),
+  );
+  const other = { clip: "c", to: 10 * second };
+  for (const [entry, code, message] of [
+    [{ clip: "t", to: 0.5 }, "invalid_time", /the move target 0.5/],
+    [{ clip: "none", to: 0.5 }, "invalid_time", /the move target 0.5/],
+    [{ clip: "none", to: 0 }, "unknown_clip", /no clip none/],
+    [{ clip: "a", to: 0 }, "in_transition", /clip a is in a transition/],
+    [{ clip: "t", track: "no" }, "unknown_track", /no track no/],
+    [
+      { clip: "t", track: "words" },
+      "incompatible_track",
+      /clip t cannot sit on caption track words/,
+    ],
+    [
+      { clip: "t", track: "sound" },
+      "incompatible_track",
+      /clip t cannot sit on audio track sound/,
+    ],
+    [
+      { clip: "m1", track: "over" },
+      "incompatible_track",
+      /clip m1 cannot sit on video track over/,
+    ],
+    [{ clip: "t", to: -1 }, "invalid_result", /timeline/],
+  ]) {
+    const single = entry.track
+      ? moveToTrack(joined, entry.clip, entry.track, entry.to)
+      : move(joined, entry.clip, entry.to);
+    const batch = edit.moveClips(joined, [other, entry]);
+    assert.equal(single.error?.code, code);
+    assert.match(single.error.message, message);
+    assert.equal(batch.error?.code, code);
+    assert.equal(batch.error.message, single.error.message);
+  }
+  const arrived = accepted(
+    edit.moveClips(project, [
+      { clip: "c", track: "over", to: 6 * second },
+      { clip: "a", track: "over" },
+      { clip: "b", track: "main", to: 0 },
+    ]),
+  );
+  assert.deepEqual(spans(arrived, "over"), [
+    ["t", 3, 5],
+    ["c", 6, 8],
+    ["a", 0, 2],
+  ]);
+  assert.deepEqual(spans(arrived, "main"), [["b", 0, 2]]);
 });

@@ -154,7 +154,7 @@ fn a_two_point_radial_takes_the_larger_circle_through_a_point() {
 
 #[test]
 fn a_solid_paint_is_premultiplied_and_a_transform_undoes() {
-    let fill = Fill::of(&Paint::Solid(RgbaColor::new(255, 0, 0, 255)));
+    let fill = Fill::of(&Paint::Solid(RgbaColor::new(255, 0, 0, 255)), &[]);
     assert!(matches!(fill, Fill::Solid(color) if color == RED));
     let transform = Transform {
         a: 2.0,
@@ -400,4 +400,224 @@ fn layered_and_clipped_painting_peak_memory() {
         grown <= 2 * counted,
         "the peak grew by {grown} bytes against {counted} counted"
     );
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a clamped channel is a byte"
+)]
+fn draw_over_the_whole_box(
+    painting: &Painting,
+    origin: [f32; 2],
+    scale: f32,
+    pixels: PixelBox,
+) -> Vec<u8> {
+    let place = Place::of(origin, scale, pixels);
+    let count = place.width * place.height;
+    let coverage = |shape: Shape| {
+        let raster = painting.outlines[shape.outline].raster(place.width, place.height, |at| {
+            place.pixel(apply(shape.transform, at))
+        });
+        let mut coverage = vec![0.0_f32; count];
+        raster.read(|index, value| coverage[index] = value.min(1.0));
+        coverage
+    };
+    let pop_layer = |layers: &mut Vec<(Vec<Color>, CompositeMode)>, clip: Option<&Vec<f32>>| {
+        if layers.len() < 2 {
+            return;
+        }
+        let (source, mode) = layers.pop().expect("two layers");
+        let backdrop = &mut layers.last_mut().expect("one layer").0;
+        for (index, (pixel, source)) in backdrop.iter_mut().zip(source).enumerate() {
+            let mixed = composite(mode, source, *pixel);
+            let within = clip.map_or(1.0, |clip| clip[index]);
+            *pixel = if within >= 1.0 {
+                mixed
+            } else {
+                std::array::from_fn(|channel| {
+                    pixel[channel] + (mixed[channel] - pixel[channel]) * within
+                })
+            };
+        }
+    };
+    let mut layers = vec![(vec![[0.0_f32; 4]; count], CompositeMode::SourceOver)];
+    let mut clips = Vec::<Vec<f32>>::new();
+    for command in &painting.commands {
+        match command {
+            Command::Fill {
+                shape,
+                transform,
+                fill,
+            } => {
+                let Some(inverse) = invert(*transform) else {
+                    continue;
+                };
+                let within = shape.map(coverage);
+                let clip = clips.last();
+                let layer = &mut layers.last_mut().expect("the base layer stays").0;
+                for (index, pixel) in layer.iter_mut().enumerate() {
+                    let mut covered = clip.map_or(1.0, |clip| clip[index]);
+                    if let Some(within) = &within {
+                        covered *= within[index];
+                    }
+                    if covered <= 0.0 {
+                        continue;
+                    }
+                    let at = place.font_point(index % place.width, index / place.width);
+                    *pixel = composite(
+                        CompositeMode::SourceOver,
+                        fill.at(apply(inverse, at)).map(|channel| channel * covered),
+                        *pixel,
+                    );
+                }
+            }
+            Command::PushClip(shape) => {
+                let mut coverage = coverage(*shape);
+                if let Some(outer) = clips.last() {
+                    for (value, outer) in coverage.iter_mut().zip(outer) {
+                        *value *= outer;
+                    }
+                }
+                clips.push(coverage);
+            }
+            Command::PopClip => {
+                clips.pop();
+            }
+            Command::PushLayer(mode) => layers.push((vec![[0.0; 4]; count], *mode)),
+            Command::PopLayer => pop_layer(&mut layers, clips.last()),
+        }
+    }
+    while layers.len() > 1 {
+        pop_layer(&mut layers, None);
+    }
+    layers[0]
+        .0
+        .iter()
+        .flat_map(|color| color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8))
+        .collect()
+}
+
+const EVERY_MODE: [CompositeMode; 28] = [
+    CompositeMode::Clear,
+    CompositeMode::Source,
+    CompositeMode::Destination,
+    CompositeMode::SourceOver,
+    CompositeMode::DestinationOver,
+    CompositeMode::SourceIn,
+    CompositeMode::DestinationIn,
+    CompositeMode::SourceOut,
+    CompositeMode::DestinationOut,
+    CompositeMode::SourceAtop,
+    CompositeMode::DestinationAtop,
+    CompositeMode::Xor,
+    CompositeMode::Plus,
+    CompositeMode::Screen,
+    CompositeMode::Overlay,
+    CompositeMode::Darken,
+    CompositeMode::Lighten,
+    CompositeMode::ColorDodge,
+    CompositeMode::ColorBurn,
+    CompositeMode::HardLight,
+    CompositeMode::SoftLight,
+    CompositeMode::Difference,
+    CompositeMode::Exclusion,
+    CompositeMode::Multiply,
+    CompositeMode::Hue,
+    CompositeMode::Saturation,
+    CompositeMode::Color,
+    CompositeMode::Luminosity,
+];
+
+#[test]
+fn a_painting_draws_the_same_bytes_and_a_large_one_the_same_to_rounding() {
+    let origin = [0.375, 40.25];
+    let same = |painting: &Painting, scale: f32, what: &str| {
+        let pixels = PixelBox::of(painting.bounds().expect("bounds"), origin, scale);
+        let drawn = painting.draw(origin, scale, pixels);
+        let whole = draw_over_the_whole_box(painting, origin, scale, pixels);
+        let apart = drawn
+            .iter()
+            .zip(&whole)
+            .filter(|(drawn, whole)| drawn != whole)
+            .map(|(drawn, whole)| drawn.abs_diff(*whole))
+            .collect::<Vec<_>>();
+        let large = painting.commands.len() * drawn.len() / 4 > WHOLE_BOX_PIXELS;
+        let allowed = if large { drawn.len() / 1_000 } else { 0 };
+        assert!(
+            apart.len() <= allowed && apart.iter().all(|apart| *apart == 1),
+            "{what} at {scale}: {apart:?}"
+        );
+        large
+    };
+    let bytes = std::fs::read("../../tests/fonts/Alpha2FixtureEmojiColr.ttf").expect("fixture");
+    let face = ttf_parser::Face::parse(&bytes, 0).expect("parses");
+    let mut paintings = [0, 0];
+    for glyph in 0..face.number_of_glyphs() {
+        for (size, shear) in [(17.0, 0.25), (90.0, 0.0)] {
+            if let Some(painting) = Painting::of(&face, glyph, [40, 80, 120, 255], shear) {
+                let scale = size / f32::from(face.units_per_em());
+                let large = same(&painting, scale, &format!("glyph {glyph}"));
+                paintings[usize::from(large)] += 1;
+            }
+        }
+    }
+    assert!(paintings.iter().all(|count| *count > 4), "{paintings:?}");
+
+    let square = |x: f32, y: f32, side: f32| {
+        let corners = [[x, y], [x + side, y], [x + side, y + side], [x, y + side]];
+        Outline {
+            segments: (0..4)
+                .map(|index| Segment::Line(corners[index], corners[(index + 1) % 4]))
+                .collect(),
+            bounds: Some([x, y, x + side, y + side]),
+            contours: vec![0],
+        }
+    };
+    let shape = |outline: usize| Shape {
+        outline,
+        transform: Transform {
+            b: 0.125,
+            ..Transform::default()
+        },
+    };
+    let fill = |outline: usize, color: Color| Command::Fill {
+        shape: Some(shape(outline)),
+        transform: Transform::default(),
+        fill: Fill::Solid(color),
+    };
+    for mode in EVERY_MODE {
+        for clipped in [false, true] {
+            let mut commands = vec![
+                fill(0, [0.5, 0.25, 0.125, 0.75]),
+                Command::PushLayer(CompositeMode::SourceOver),
+                fill(1, [0.0, 0.5, 0.25, 0.5]),
+                Command::PushLayer(mode),
+                fill(2, [0.6, 0.1, 0.3, 0.8]),
+            ];
+            if clipped {
+                commands.insert(4, Command::PushClip(shape(3)));
+                commands.push(Command::PushClip(shape(1)));
+            }
+            commands.extend([
+                Command::PopLayer,
+                Command::PushLayer(mode),
+                fill(3, [0.2, 0.2, 0.2, 0.4]),
+            ]);
+            let painting = Painting {
+                outlines: vec![
+                    square(0.0, 0.0, 40.0),
+                    square(5.0, 5.0, 20.0),
+                    square(15.0, 10.0, 24.0),
+                    square(12.0, 2.0, 9.0),
+                ],
+                commands,
+                bounds: Some([0.0, 0.0, 40.0, 45.0]),
+            };
+            for (scale, large) in [(0.9, false), (6.5, true)] {
+                let what = format!("{mode:?}, clipped {clipped}");
+                assert_eq!(same(&painting, scale, &what), large);
+            }
+        }
+    }
 }

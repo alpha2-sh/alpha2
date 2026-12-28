@@ -37,6 +37,9 @@ import {
   validRange,
   validRgb,
   type Canvas,
+  sameReads,
+  sourceKind,
+  utf8Bytes,
 } from "./primitives.js";
 import {
   isAdjustment,
@@ -46,7 +49,7 @@ import {
 } from "./tracks.js";
 import {
   compositionExpansion,
-  compositionProblems,
+  checkComposition,
   compositionUsingItself,
   frameEdges,
   frameNodesOver,
@@ -293,12 +296,6 @@ function canvasOf(project: Project): Canvas {
   return [Number(settings.width), Number(settings.height)];
 }
 
-const utf8Encoder = new TextEncoder();
-
-function utf8Bytes(value: string): number {
-  return utf8Encoder.encode(value).length;
-}
-
 /** Mirrors `SourceMadeBy::is_valid`. */
 function validSourceMadeBy(madeBy: unknown): boolean {
   if (!isRecord(madeBy)) return false;
@@ -533,15 +530,14 @@ function catalogOf(
     return found;
   };
   for (const composition of compositionList) {
-    const found = compositionProblems(
-      composition,
+    const found = checkComposition(composition, {
       sources,
       effectResources,
-      compositionsById,
+      compositions: compositionsById,
       controlNamesOf,
       builtinControlsOf,
       canvas,
-    );
+    });
     for (const problem of found) problems.push(problem);
   }
   for (const [sourceId, source] of sources)
@@ -618,7 +614,7 @@ function catalogFor(
 
 /** What the cross-track checks read of a track that passed `trackProblems`. */
 interface TrackSummary {
-  readonly catalog: Catalog;
+  readonly reads: CatalogReads;
   readonly kind: unknown;
   readonly clips: readonly Record<string, unknown>[];
   readonly ids: readonly string[];
@@ -630,28 +626,90 @@ interface TrackSummary {
   byId?: ReadonlyMap<string, Record<string, unknown>>;
 }
 
+interface CatalogReads {
+  readonly sources: ReadonlySet<string>;
+  readonly compositions: ReadonlySet<string>;
+  readonly resources: ReadonlySet<string>;
+  readonly values: readonly unknown[];
+}
+
+function catalogValues(
+  { sources, compositions, resources }: Omit<CatalogReads, "values">,
+  catalog: Catalog,
+): unknown[] {
+  const values: unknown[] = [];
+  const composition = (id: string) =>
+    values.push(
+      catalog.compositions.has(id),
+      catalog.shiftedClipReads.has(id),
+      catalog.inlined?.get(id),
+    );
+  for (const id of sources) {
+    const source = catalog.sources.get(id);
+    values.push(sourceKind(catalog.sources, id));
+    if (isRecord(source) && source.composition != null) {
+      values.push(source.composition);
+      composition(text(source.composition));
+    }
+  }
+  for (const id of compositions) composition(id);
+  for (const id of resources) values.push(catalog.effectResources.has(id));
+  return values;
+}
+
+function readsOf(
+  clips: readonly Record<string, unknown>[],
+  transitions: readonly unknown[],
+  catalog: Catalog,
+): CatalogReads {
+  const sources = new Set<string>();
+  const compositions = new Set<string>();
+  const resources = new Set<string>();
+  for (const clip of clips) {
+    sources.add(text(clip.source_id));
+    if (isRecord(clip.composition)) compositions.add(text(clip.composition.id));
+  }
+  for (const transition of transitions)
+    if (
+      isRecord(transition) &&
+      isRecord(transition.effect) &&
+      isRecord(transition.effect.resources)
+    )
+      for (const id of Object.values(transition.effect.resources))
+        resources.add(text(id));
+  const named = { sources, compositions, resources };
+  return { ...named, values: catalogValues(named, catalog) };
+}
+
 function summaryOf(
   track: Record<string, unknown>,
   catalog: Catalog,
 ): TrackSummary | undefined {
   const known = trackSummaries.get(track);
-  if (known?.catalog === catalog) return known;
+  if (
+    known !== undefined &&
+    sameReads(known.reads.values, catalogValues(known.reads, catalog))
+  )
+    return known;
   const ids = new Set<string>();
   if (trackProblems(track, catalog, ids, true).length > 0) return undefined;
   const clips = (Array.isArray(track.clips) ? track.clips : []) as Record<
     string,
     unknown
   >[];
+  const transitions = (
+    Array.isArray(track.transitions) ? track.transitions : []
+  ) as unknown[];
   const video = track.kind === "video";
   const joined = new Set<string>();
-  if (video && Array.isArray(track.transitions))
-    for (const transition of track.transitions as unknown[]) {
+  if (video)
+    for (const transition of transitions) {
       if (!isRecord(transition)) continue;
       joined.add(text(transition.from_clip));
       joined.add(text(transition.to_clip));
     }
   const summary: TrackSummary = {
-    catalog,
+    reads: readsOf(clips, transitions, catalog),
     kind: track.kind,
     clips,
     ids: [...ids],
@@ -713,7 +771,7 @@ function invariantsHold(value: unknown): boolean {
   const routed = routedAudio(project.audio, loads);
   return (
     clipIdsUnique(summaries) &&
-    mattesHold(summaries) &&
+    mattesHold(summaries, catalog.sources) &&
     projectDataProblems(project).length === 0 &&
     frameNodesOver(summaries.map((summary) => summary.frames)) === undefined &&
     busProblems(project.audio, tracks).length === 0 &&
@@ -771,7 +829,10 @@ function clipIdsUnique(summaries: readonly TrackSummary[]): boolean {
 }
 
 // Must agree with `matteProblems` for a project whose clip ids are distinct.
-function mattesHold(summaries: readonly TrackSummary[]): boolean {
+function mattesHold(
+  summaries: readonly TrackSummary[],
+  sources: Catalog["sources"],
+): boolean {
   const video = summaries.filter((summary) => summary.kind === "video");
   for (const summary of video)
     for (const { id, source } of summary.mattes) {
@@ -786,7 +847,7 @@ function mattesHold(summaries: readonly TrackSummary[]): boolean {
       if (
         target === undefined ||
         target.matte != null ||
-        isAdjustment(summary.catalog.sources.get(text(target.source_id))) ||
+        isAdjustment(sources.get(text(target.source_id))) ||
         video.some((other) => other.joined.has(source))
       )
         return false;

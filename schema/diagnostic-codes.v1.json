@@ -24,6 +24,11 @@
     "severity": "warning",
     "summary": "A text animator that sets no property, which changes nothing."
   },
+  "lint.field_without_effect": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A field of a video on a node that shows a still, where it changes nothing."
+  },
   "lint.hdr_source": {
     "level": 2,
     "severity": "warning",
@@ -52,7 +57,7 @@
   "lint.off_frame_boundary": {
     "level": 2,
     "severity": "warning",
-    "summary": "A boundary that is not where a project frame starts, so the change shows at the next frame."
+    "summary": "A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame."
   },
   "lint.overlapping_motions": {
     "level": 2,
@@ -87,7 +92,12 @@
   "lint.sub_frame_clip": {
     "level": 2,
     "severity": "warning",
-    "summary": "A clip on the timeline for less than one project frame."
+    "summary": "A clip of a video track on the timeline for less than one project frame."
+  },
+  "lint.trim_past_end": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A trim ends after the file does, so it ends with the file."
   },
   "lint.unreached_keyframe": {
     "level": 2,
@@ -243,6 +253,11 @@
     "level": 1,
     "severity": "error",
     "summary": "The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition nodes together."
+  },
+  "model.identifier_too_long": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An ID is longer than an ID may be."
   },
   "model.incompatible_clip_source": {
     "level": 1,

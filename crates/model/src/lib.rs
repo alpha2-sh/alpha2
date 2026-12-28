@@ -50,6 +50,7 @@ mod time_offset;
 mod timeline;
 mod timeline_values;
 
+pub use alpha2_media::MAX_ID_BYTES;
 pub use animation::{
     Animated, AnimatedPoint, AnimatedValue, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
     MAX_MOTION_PATH_VERTICES, MotionPath, Orient, PointKeyframe, SegmentShape, Vec2,

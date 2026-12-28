@@ -23,7 +23,7 @@ pub use container::{
     resolve_export_format,
 };
 pub use failure::FailureClass;
-pub use ids::{IdError, SourceId};
+pub use ids::{IdError, MAX_ID_BYTES, SourceId};
 pub use io::{
     AudioBlock, AudioBlockProvider, AudioBlockSink, AudioSpan, CancelToken, ChromaLocation,
     DecodeError, DecodeEvent, DecodeRequest, DecodeRequestKind, DecodeResult, DecodedVideoFrame,

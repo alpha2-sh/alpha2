@@ -115,7 +115,7 @@ impl Alpha2 {
         });
         let cancel = handle.job.cancel_token().clone();
         handle.job.spawn("alpha2-waveform", move || {
-            summarize(&request, decoders.as_ref(), &cancel)
+            summarize(&request, decoders, &cancel)
         })?;
         Ok(handle)
     }
@@ -123,7 +123,7 @@ impl Alpha2 {
 
 pub(crate) fn summarize(
     request: &WaveformRequest,
-    decoders: &dyn AudioBackends,
+    decoders: Arc<dyn AudioBackends>,
     cancel: &CancelToken,
 ) -> Result<Waveform, Alpha2Error> {
     let path = Path::new(&request.path);

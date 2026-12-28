@@ -57,7 +57,7 @@ export type LintIssue =
       readonly from_clip: string;
       readonly to_clip: string;
     }
-  /** A boundary between frames: its change shows at the next frame. */
+  /** A boundary between frames, audio clips' left out: its change shows at the next frame. */
   | {
       readonly kind: "off_frame_boundary";
       readonly owner: LintOwner;
@@ -111,7 +111,7 @@ export type LintIssue =
       readonly kind: "motion_blur_without_motion";
       readonly owner: LintOwner;
     }
-  /** A clip on the timeline for less than one project frame. */
+  /** A clip of a video track on the timeline for less than one project frame. */
   | { readonly kind: "sub_frame_clip"; readonly clip: string }
   /** A highlight over a text with no timed run (a caption track: none in any cue), which draws nothing. */
   | {

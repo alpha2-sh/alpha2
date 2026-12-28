@@ -623,6 +623,12 @@ impl Renderer {
             .or_else(|| self.gpu.is_lost().then_some(RenderError::GpuDeviceLost))
     }
 
+    /// [`Self::gpu_lost`] after polling the device, which finds a loss since the last GPU work.
+    pub fn poll_gpu_lost(&self) -> Option<RenderError> {
+        let _ = self.gpu.poll(wgpu::PollType::Poll);
+        self.gpu_lost()
+    }
+
     /// Marks the frame later submissions render, for [`RenderError::GpuDeviceHung`] reports.
     pub fn mark_frame(&self, frame: Option<crate::FrameMark>) {
         self.submission_clock.mark_frame(frame);

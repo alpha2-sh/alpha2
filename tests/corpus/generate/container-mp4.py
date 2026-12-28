@@ -270,7 +270,7 @@ def main():
     global FFPROBE, FFMPEG
     corpus, FFPROBE, expected = sys.argv[1], sys.argv[2], sys.argv[3]
     FFMPEG = os.path.join(os.path.dirname(FFPROBE), "ffmpeg")
-    names = sorted(name for name in os.listdir(corpus) if name.endswith((".mp4", ".mov", ".m4a")))
+    names = sorted(name for name in os.listdir(corpus) if name.endswith((".mp4", ".mov", ".m4a")) and "-cut-" not in name)
     version = subprocess.run([FFPROBE, "-version"], capture_output=True, text=True, check=True).stdout.split()[2]
     files = {}
     with tempfile.TemporaryDirectory() as scratch:

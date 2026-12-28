@@ -34,6 +34,8 @@ mod extract_cases;
 mod frames;
 mod job;
 mod kept;
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod lossy;
 mod platform;
 mod player;
 mod player_events;
@@ -58,6 +60,10 @@ pub mod android;
 mod apple_frames_tests;
 #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
 mod device_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod lost_device_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod x11;
 
 pub use conform::{ConformHandle, ConformRequest};
 pub use diagnostics::{DiagnosticListener, ListenerFailure, set_diagnostic_listener};

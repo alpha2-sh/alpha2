@@ -458,6 +458,7 @@ impl<F: Framer> ContainerReader for ScanReader<F> {
             data: frame.data,
             discard: frame.discard,
             hidden: false,
+            description: 0,
         }))
     }
 

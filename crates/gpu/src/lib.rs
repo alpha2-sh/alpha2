@@ -51,7 +51,7 @@ pub use capabilities::{
     software_renderer_name,
 };
 pub use context::{
-    AcceptedDevice, AdapterRefusals, ExternalQueueLock, GpuContext, ProductRequest,
+    AcceptedDevice, AdapterRefusals, ExternalQueueLock, GpuContext, OpenedDevice, ProductRequest,
     SoftwareAdapters, SubmitTimings, Submitted, probe_plugin_gpu, product_backends,
 };
 pub use diagnostic::{

@@ -9,7 +9,7 @@ use crate::protocol::{
     AudioQualityRequest, ExportMedia, ExportRequest, HostError, LoudnessRequest, ProjectJson,
     RateRequest, Request, VideoQualityRequest,
 };
-use crate::{PROTOCOL_VERSION, create_host_with, write_stdout};
+use crate::{PROTOCOL_VERSION, create_host_that_encodes, write_stdout};
 use alpha2_assets::MediaPurpose;
 use alpha2_host_protocol::requests::StemRequest;
 use alpha2_media::{Container, ExportAudioCodec, VideoCodec};
@@ -139,9 +139,19 @@ pub fn export_cli(args: Vec<String>, host: &mut Option<Host>) -> Result<(), Host
         Request::Export(request) if !request.include_video => {
             crate::audio_export::handle(&request, policy, &mut report_progress)?
         }
-        request => host
-            .insert(create_host_with(policy, renderer)?)
-            .handle(request, &mut report_progress)?,
+        request => {
+            let codecs = match &request {
+                Request::Export(export) => vec![export.format()?.video],
+                _ => Vec::new(),
+            };
+            host.insert(create_host_that_encodes(
+                policy,
+                renderer,
+                &crate::adapter_choice::AdapterPolicy::from_env(),
+                &codecs,
+            )?)
+            .handle(request, &mut report_progress)?
+        }
     };
     write_stdout(&json!({
         "ok": true,

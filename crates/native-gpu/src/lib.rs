@@ -104,10 +104,17 @@ mod sync;
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
 mod vulkan;
 
+#[cfg(all(
+    target_os = "android",
+    feature = "ahb-import",
+    feature = "lossy-device"
+))]
+#[doc(hidden)]
+pub use android::open_lossy_for_ahb_import;
 #[cfg(all(target_os = "android", feature = "ahb-import"))]
 pub use android::{
-    AhbImportError, AhbImporter, AhbPlanes, ImportedAhbFrame, MAX_CONVERSIONS_IN_FLIGHT,
-    reopen_for_ahb_import,
+    AhbDevice, AhbImportError, AhbImporter, AhbPlanes, ImportedAhbFrame, MAX_CONVERSIONS_IN_FLIGHT,
+    open_for_ahb_import,
 };
 pub use context::NativeGpuIdentity;
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
