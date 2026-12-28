@@ -108,8 +108,7 @@ impl Extractor for Digest {
     }
 
     fn audio(&self, block: ExtractAudioBlock) -> Result<String, ExtractorFailure> {
-        let bytes = block.samples.iter().flat_map(|sample| sample.to_le_bytes());
-        let [hi, lo] = digest_values(fnv1a(bytes));
+        let [hi, lo] = digest_values(fnv1a(block.samples));
         Ok(
             serde_json::json!([{ "output": "digest", "time": block.start, "values": [hi, lo] }])
                 .to_string(),

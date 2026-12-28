@@ -45,8 +45,8 @@ pub struct WaveformLevel {
     /// Samples per bucket; the last bucket may cover fewer.
     pub bucket_samples: u64,
     /// Per channel in the stream's speaker order, `min`, `max` and `rms` of each bucket in time
-    /// order, three values per bucket.
-    pub channels: Vec<Vec<f32>>,
+    /// order: three little-endian 32-bit floats per bucket.
+    pub channels: Vec<Vec<u8>>,
 }
 
 /// A running waveform summary.
@@ -197,10 +197,11 @@ pub(crate) fn summarize(
                     .channels
                     .iter()
                     .map(|buckets| {
-                        buckets
-                            .iter()
-                            .flat_map(|bucket| [bucket.min, bucket.max, bucket.rms])
-                            .collect()
+                        crate::samples::bytes(
+                            buckets
+                                .iter()
+                                .flat_map(|bucket| [bucket.min, bucket.max, bucket.rms]),
+                        )
                     })
                     .collect(),
             })

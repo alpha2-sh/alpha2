@@ -6,6 +6,7 @@ use alpha2_host_media::audio_stream::{PcmOnly, WithPcm};
 use alpha2_media::CancelToken;
 
 use super::*;
+use crate::samples::floats;
 use crate::session::EngineConfig;
 
 const RATE: u32 = 48_000;
@@ -73,13 +74,13 @@ fn a_waveform_of_a_tone_has_its_peaks_and_rms() {
     let sizes = waveform
         .levels
         .iter()
-        .map(|level| (level.bucket_samples, level.channels[0].len() / 3))
+        .map(|level| (level.bucket_samples, level.channels[0].len() / 12))
         .collect::<Vec<_>>();
     assert_eq!(sizes, [(1_000, 48), (4_000, 12), (16_000, 3)]);
     for level in &waveform.levels {
         assert_eq!(level.channels.len(), 2);
         for (channel, amplitude) in level.channels.iter().zip([0.5_f32, 0.25]) {
-            for bucket in channel.chunks(3) {
+            for bucket in floats(channel).chunks(3) {
                 assert_eq!(bucket, [-amplitude, amplitude, amplitude]);
             }
         }
@@ -122,7 +123,12 @@ fn the_levels_are_the_browser_modules_summary_of_the_same_samples() {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        assert_eq!(level.channels, triples);
+        let channels = level
+            .channels
+            .iter()
+            .map(|channel| floats(channel))
+            .collect::<Vec<_>>();
+        assert_eq!(channels, triples);
     }
 }
 

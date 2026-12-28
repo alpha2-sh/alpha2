@@ -5568,7 +5568,7 @@ fn an_aac_streams_waveform_holds_each_channels_tone() {
     assert_eq!(finest.bucket_samples, 4_800);
     assert_eq!(finest.channels.len(), 4);
     for (channel, buckets) in finest.channels.iter().enumerate() {
-        let middle = &buckets[3 * 2..3 * 3];
+        let middle = &crate::samples::floats(buckets)[3 * 2..3 * 3];
         let (min, max, rms) = (middle[0], middle[1], middle[2]);
         assert!((0.25..0.35).contains(&max), "channel {channel}: max {max}");
         assert!(

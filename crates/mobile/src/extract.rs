@@ -60,7 +60,7 @@ pub struct ExtractVideoFrame {
     pub data: Vec<u8>,
 }
 
-/// A delivered audio block: planar f32, channel after channel.
+/// A delivered audio block: planar little-endian 32-bit floats, channel after channel.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ExtractAudioBlock {
     /// The tick at or before the first sample.
@@ -73,8 +73,8 @@ pub struct ExtractAudioBlock {
     pub rate: u32,
     /// Channels in the block.
     pub channels: u32,
-    /// `frames * channels` samples.
-    pub samples: Vec<f32>,
+    /// The bytes of `frames * channels` samples.
+    pub samples: Vec<u8>,
 }
 
 /// An extractor the app writes. Emits are a JSON array in the host protocol's form:
@@ -214,7 +214,7 @@ impl Engine for Foreign {
                 frames: block.frames,
                 rate: block.rate,
                 channels: block.channels,
-                samples: block.samples.clone(),
+                samples: crate::samples::bytes(block.samples.iter().copied()),
             })
             .map_err(failed)?;
         emits(&json, out)

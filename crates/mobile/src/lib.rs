@@ -49,6 +49,7 @@ mod probe;
 #[cfg(feature = "plugins")]
 mod process;
 mod run_progress;
+mod samples;
 mod services;
 mod session;
 mod stills;
