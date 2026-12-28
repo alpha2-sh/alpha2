@@ -1065,3 +1065,88 @@ fn a_settled_source_draws_the_same_bytes() {
     assert_eq!(draw(&settled), lazy);
     assert_eq!(settled.retained_bytes(), 172 * 108 * 8);
 }
+
+#[test]
+fn the_alpha_table_path_equals_the_per_pixel_path() {
+    use crate::RenderControls;
+
+    let bt2020 = sdr(
+        ColorMatrix::Bt2020Ncl,
+        ColorRange::Limited,
+        ColorPrimaries::Bt2020,
+    );
+    let bt709 = sdr(
+        ColorMatrix::Bt709,
+        ColorRange::Limited,
+        ColorPrimaries::Bt709,
+    );
+    let canvas = sized(24, 16);
+    let sources = [
+        (sized(16, 12), None),
+        (canvas, None),
+        (sized(60, 40), None),
+        (sized(96, 64), Some((5, 3, 80, 52))),
+        (sized(192, 128), None),
+    ];
+    let mut kinds = [0_usize; 3];
+    for budget in [64, 12] {
+        let renderer = crate::CpuRenderer::with_band_rows(2, 3);
+        renderer.set_quality_controls(budget);
+        for format in [
+            YuvFormat::I420.with_alpha(),
+            YuvFormat::planar(0, 0, 8).with_alpha(),
+            YuvFormat::planar(0, 0, 16).with_alpha(),
+            YuvFormat::planar(1, 0, 10).with_alpha(),
+        ] {
+            for color in [bt709, bt2020] {
+                for &(size, crop) in &sources {
+                    for exif in 1..=8 {
+                        let mut planes = frame(format, size, color);
+                        // Clear, then the ramp, then opaque, across the frame.
+                        let bytes = format.bytes_per_sample() as usize;
+                        let most = (1_u32 << format.bit_depth) - 1;
+                        let (alpha, stride) = planes.alpha.as_mut().expect("alpha");
+                        for line in alpha.chunks_mut(*stride as usize) {
+                            for (x, sample) in line.chunks_mut(bytes).enumerate() {
+                                let x = x as u32 * 3 / size.width;
+                                if x != 1 {
+                                    let code = if x == 0 { 0 } else { most };
+                                    sample.copy_from_slice(&code.to_le_bytes()[..bytes]);
+                                }
+                            }
+                        }
+                        let presentation = SourcePresentation {
+                            visible_rect: crop.map_or(
+                                SourcePresentation::identity(size).visible_rect,
+                                |(x, y, width, height)| Rect {
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                },
+                            ),
+                            orientation: Orientation::from_exif(exif).expect("orientation"),
+                            ..presentation(size, canvas)
+                        };
+                        let (source, _) = renderer
+                            .present_yuv(Arc::new(planes), presentation, ColorPolicy::RejectHdr)
+                            .expect("present");
+                        let tables = source.presented_by(&renderer, true).stored_bits();
+                        assert!(
+                            tables == source.presented_by(&renderer, false).stored_bits(),
+                            "{format:?} {size:?} crop {crop:?} exif {exif} budget {budget}"
+                        );
+                        for pixel in tables {
+                            kinds[match pixel[3] {
+                                0 => 0,
+                                0x3c00 => 1,
+                                _ => 2,
+                            }] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(kinds.iter().all(|count| *count > 1_000), "{kinds:?}");
+}
