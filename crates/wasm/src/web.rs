@@ -3542,11 +3542,7 @@ impl GpuState {
                 "available": diagnostics.uniform_buffers.available,
                 "availableBytes": diagnostics.uniform_buffers.available_bytes,
             },
-            "pipelineCreation": {
-                "created": diagnostics.pipeline_creation.created,
-                "createMicrosTotal": diagnostics.pipeline_creation.create_micros_total,
-                "createMicrosMax": diagnostics.pipeline_creation.create_micros_max,
-            },
+            "pipelineCreation": pipeline_creation_json(diagnostics.pipeline_creation),
             "pipelines": {
                 "runtimeEffects": diagnostics.pipelines.runtime_effects,
                 "builtins": diagnostics.pipelines.builtins,
@@ -4251,6 +4247,14 @@ enum PresentedPixels<'a> {
     },
     /// Premultiplied linear-light RGBA half floats in BT.709 primaries.
     Linear(&'a [u16]),
+}
+
+fn pipeline_creation_json(creation: alpha2_render::PipelineCreationStats) -> serde_json::Value {
+    serde_json::json!({
+        "created": creation.created,
+        "createMicrosTotal": creation.create_micros_total,
+        "createMicrosMax": creation.create_micros_max,
+    })
 }
 
 pub(crate) fn result_cache_json(cache: alpha2_render::ResultCacheStats) -> serde_json::Value {
