@@ -84,10 +84,16 @@ impl Scene {
         }
     }
 
+    fn gpu_draws_at_full_quality(&self) -> bool {
+        let widest_pass = 2.0 * crate::gaussian_blur::PASS_REACH;
+        f64::from(self.gpu.quality_controls().max_filter_samples) >= f64::from(widest_pass)
+            && self.gpu.intermediate_format() == wgpu::TextureFormat::Rgba16Float
+    }
+
     pub(super) fn drawn(
         &self,
         look: impl Fn(&mut RenderGraph<'_>, RenderNodeId) -> RenderNodeId,
-    ) -> [(&'static str, Vec<Rgb>); 2] {
+    ) -> Vec<(&'static str, Vec<Rgb>)> {
         let graph = |source| {
             let mut graph = RenderGraph::new(self.size);
             let source = graph.add_source(source);
@@ -102,13 +108,6 @@ impl Scene {
             graph.set_output(output).expect("output");
             graph
         };
-        let view = self
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let gpu = self
-            .gpu
-            .execute_graph(&graph(SourceView::from_wgpu(&view)))
-            .expect("the GPU draws it");
         let cpu = self
             .cpu
             .execute_graph(&graph(SourceView::cpu(&self.picture)))
@@ -127,10 +126,18 @@ impl Scene {
             .iter()
             .map(|bits| half_to_f32(*bits))
             .collect();
-        [
-            ("GPU", rgb(read_rgba16f(&self.gpu, &gpu))),
-            ("CPU", rgb(halves)),
-        ]
+        let mut drawn = vec![("CPU", rgb(halves))];
+        if self.gpu_draws_at_full_quality() {
+            let view = self
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let gpu = self
+                .gpu
+                .execute_graph(&graph(SourceView::from_wgpu(&view)))
+                .expect("the GPU draws it");
+            drawn.push(("GPU", rgb(read_rgba16f(&self.gpu, &gpu))));
+        }
+        drawn
     }
 
     fn inside(&self, sigma: f32) -> Vec<(u32, u32)> {
