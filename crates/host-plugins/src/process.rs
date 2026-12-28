@@ -223,6 +223,7 @@ impl ProcessTransport {
             KIND,
             spawn,
             cancel_check(cancel),
+            None,
             MAX_LOG_BYTES,
             move |line| {
                 errors_log
@@ -373,7 +374,7 @@ impl ProcessTransport {
                 codes::LIMIT,
                 format!("a plugin call ran longer than {} ms", deadline.as_millis()),
             ),
-            Some(Killed::Wire) => self
+            Some(Killed::Wire | Killed::Memory) => self
                 .broken
                 .clone()
                 .unwrap_or_else(|| wire_violation(&error.to_string())),

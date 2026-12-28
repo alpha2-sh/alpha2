@@ -134,7 +134,21 @@ impl KillOnCloseJob {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             #[cfg(windows)]
-            handle: platform::kill_on_close_job()?,
+            handle: platform::kill_on_close_job(None)?,
+        })
+    }
+
+    /// Creates a job each of whose processes may commit at most `bytes`; Windows refuses memory
+    /// past it.
+    ///
+    /// # Errors
+    /// When the operating system refuses the job.
+    pub fn with_memory_limit(bytes: u64) -> io::Result<Self> {
+        #[cfg(not(windows))]
+        let _ = bytes;
+        Ok(Self {
+            #[cfg(windows)]
+            handle: platform::kill_on_close_job(Some(bytes))?,
         })
     }
 
@@ -339,8 +353,8 @@ mod platform {
     };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, INFINITE, OpenProcess,
@@ -453,7 +467,7 @@ mod platform {
         Ok(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
     }
 
-    pub(super) fn kill_on_close_job() -> io::Result<OwnedHandle> {
+    pub(super) fn kill_on_close_job(memory_limit: Option<u64>) -> io::Result<OwnedHandle> {
         // SAFETY: an unnamed job with default security; the call returns a new handle or null.
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if job.is_null() {
@@ -462,6 +476,10 @@ mod platform {
         let job = OwnedHandle(job);
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if let Some(bytes) = memory_limit {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            limits.ProcessMemoryLimit = usize::try_from(bytes).unwrap_or(usize::MAX);
+        }
         // SAFETY: `limits` matches this information class and size, and outlives the call.
         let set = unsafe {
             SetInformationJobObject(

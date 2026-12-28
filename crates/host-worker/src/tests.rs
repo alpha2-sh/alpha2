@@ -51,6 +51,7 @@ fn start(program: impl AsRef<std::ffi::OsStr>) -> (LiveWorker, Frame) {
         KIND,
         helper(program, "run_as_ready_worker"),
         Arc::new(|| false),
+        None,
         4096,
         |line| eprintln!("{}", String::from_utf8_lossy(line)),
     )
@@ -60,6 +61,37 @@ fn start(program: impl AsRef<std::ffi::OsStr>) -> (LiveWorker, Frame) {
     let ready = worker.read(64).expect("ready");
     worker.disarm();
     (worker, ready)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "a worker that takes memory without end, which a test starts"]
+fn run_as_growing_worker() {
+    if std::env::var_os(HELPER).is_none() {
+        return;
+    }
+    let mut held = Vec::new();
+    loop {
+        held.push(vec![1_u8; 16 << 20]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_worker_past_its_footprint_limit_is_killed() {
+    let mut worker = LiveWorker::start(
+        KIND,
+        helper(own_program().expect("own program"), "run_as_growing_worker"),
+        Arc::new(|| false),
+        Some(64 << 20),
+        4096,
+        |_| {},
+    )
+    .expect("a worker");
+    worker.arm(START_DEADLINE);
+    while worker.read(64).is_ok() {}
+    assert_eq!(worker.killed(), Some(Killed::Memory));
 }
 
 #[test]

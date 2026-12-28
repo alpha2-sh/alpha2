@@ -155,6 +155,9 @@ const WORKER_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 /// What Linux and macOS give the main thread; Windows gives it an eighth of this.
 const COMMAND_STACK_BYTES: usize = 8 << 20;
 
+#[global_allocator]
+static ALLOCATOR: alpha2_os::LimitedAllocator = alpha2_os::LimitedAllocator;
+
 fn main() -> ExitCode {
     alpha2_os::stop_std_handle_inheritance();
     match on_command_thread(|| {

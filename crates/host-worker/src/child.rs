@@ -45,6 +45,9 @@ pub enum Killed {
     Cancelled,
     /// The exchange ran past its deadline.
     Deadline,
+    /// The process took more memory than its limit and
+    /// [`UNSEEN_MEMORY_BYTES`](alpha2_os::UNSEEN_MEMORY_BYTES) (macOS).
+    Memory,
     /// The worker broke the protocol.
     Wire,
 }
@@ -95,6 +98,7 @@ struct Watch {
     child: Option<Child>,
     job: Option<KillOnCloseJob>,
     cancel: Option<CancelCheck>,
+    footprint_limit: Option<u64>,
     /// When the running exchange must have ended.
     ends: Option<Instant>,
     killed: Option<Killed>,
@@ -113,6 +117,12 @@ impl Watch {
         self.child = None;
         self.job = None;
         status
+    }
+
+    fn is_past_footprint_limit(&self) -> bool {
+        self.footprint_limit
+            .zip(self.child.as_ref().and_then(alpha2_os::child_footprint))
+            .is_some_and(|(limit, footprint)| footprint > limit)
     }
 
     fn kill(&mut self, why: Killed) {
@@ -167,6 +177,8 @@ fn watcher(shared: &Shared) {
                 watch.kill(Killed::Cancelled);
             } else if watch.ends.is_some_and(|ends| Instant::now() >= ends) {
                 watch.kill(Killed::Deadline);
+            } else if watch.is_past_footprint_limit() {
+                watch.kill(Killed::Memory);
             }
         }
         watch = if watch.cancel.is_some() || watch.ends.is_some() {
@@ -184,8 +196,13 @@ fn watcher(shared: &Shared) {
     }
 }
 
-fn join_job(kind: WorkerKind, child: &mut Child) -> Result<KillOnCloseJob, StartError> {
-    KillOnCloseJob::new()
+fn join_job(
+    kind: WorkerKind,
+    child: &mut Child,
+    memory_ceiling: Option<u64>,
+) -> Result<KillOnCloseJob, StartError> {
+    memory_ceiling
+        .map_or_else(KillOnCloseJob::new, KillOnCloseJob::with_memory_limit)
         .and_then(|job| job.assign(child).map(|()| job))
         .map_err(|error| {
             let _ = alpha2_os::kill_process_tree(child);
@@ -307,12 +324,17 @@ impl LiveWorker {
     /// pipes and `cancel` watched. `error_line` gets each line of its standard error, cut after
     /// `longest_line` bytes and one more.
     ///
+    /// `memory_limit` is the limit the worker puts on itself with
+    /// [`alpha2_os::limit_own_memory`]. Past it and [`alpha2_os::UNSEEN_MEMORY_BYTES`], Windows
+    /// refuses the worker memory and, while an exchange runs, a host on macOS kills it.
+    ///
     /// # Errors
     /// When the process or one of its threads does not start.
     pub fn start(
         kind: WorkerKind,
         mut command: Command,
         cancel: CancelCheck,
+        memory_limit: Option<u64>,
         longest_line: usize,
         error_line: impl FnMut(&[u8]) + Send + 'static,
     ) -> Result<Self, StartError> {
@@ -331,7 +353,9 @@ impl LiveWorker {
                 program.display()
             ))
         })?;
-        let job = join_job(kind, &mut child)?;
+        let memory_ceiling =
+            memory_limit.map(|limit| limit.saturating_add(alpha2_os::UNSEEN_MEMORY_BYTES));
+        let job = join_job(kind, &mut child, memory_ceiling)?;
         let (Some((input, output)), Some(errors)) =
             (channel_ends(channel, &mut child), child.stderr.take())
         else {
@@ -346,6 +370,7 @@ impl LiveWorker {
                     child: Some(child),
                     job: Some(job),
                     cancel: Some(cancel),
+                    footprint_limit: memory_ceiling,
                     ends: None,
                     killed: None,
                     done: false,
