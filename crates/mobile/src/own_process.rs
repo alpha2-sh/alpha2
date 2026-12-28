@@ -4,7 +4,6 @@ use std::process::Command;
 
 const ALONE: &str = "ALPHA2_TEST_ALONE";
 
-/// Runs `body`, the whole of the calling test, in a new process of this test binary.
 pub(crate) fn in_own_process<Body: FnOnce()>(body: Body) {
     if std::env::var_os(ALONE).is_some() {
         body();

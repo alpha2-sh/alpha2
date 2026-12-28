@@ -1,0 +1,355 @@
+use std::path::{Path, PathBuf};
+
+use alpha2_host_media::audio_stream::{PcmOnly, WithPcm};
+
+use super::tests::{SECOND, silent_wav, test_session};
+use super::*;
+
+pub(super) struct Wav(pub(super) PathBuf);
+
+impl Wav {
+    pub(super) fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("alpha2-{}-{name}.wav", std::process::id()));
+        silent_wav(&path);
+        Self(path)
+    }
+}
+
+impl Drop for Wav {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(super) struct Said(
+    Mutex<mpsc::Sender<PlayerEvent>>,
+    Mutex<Receiver<PlayerEvent>>,
+);
+
+const LAST: PlayerEvent = PlayerEvent::Paused { position_ticks: -1 };
+
+impl Said {
+    pub(super) fn of(shared: &Shared) -> Arc<Self> {
+        let (sender, receiver) = mpsc::channel();
+        let said = Arc::new(Self(Mutex::new(sender), Mutex::new(receiver)));
+        shared
+            .events
+            .set_listener(Some(Arc::clone(&said) as Arc<dyn PlayerListener>));
+        said
+    }
+
+    pub(super) fn so_far(&self, shared: &Shared) -> Vec<PlayerEvent> {
+        shared.events.post(LAST);
+        let events = self.1.lock().expect("events");
+        std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(60)).ok())
+            .take_while(|event| *event != LAST)
+            .collect()
+    }
+}
+
+impl PlayerListener for Said {
+    fn on_event(&self, event: PlayerEvent) -> Result<(), crate::diagnostics::ListenerFailure> {
+        let _ = self.0.lock().expect("events").send(event);
+        Ok(())
+    }
+
+    fn on_end(&self) -> Result<(), crate::diagnostics::ListenerFailure> {
+        Ok(())
+    }
+}
+
+pub(super) fn sound_showing(sounds: &[&Path], fps: u32, revision: u64) -> Showing {
+    let second = serde_json::json!({"start": 0, "end": SECOND});
+    let clip = |clip: &str, source: &str| {
+        serde_json::json!({"id": clip, "source_id": source, "timeline_range": second,
+            "source_range": second})
+    };
+    let mut sources = vec![serde_json::json!({"id": "a", "locator": "a.mp4", "kind": "video"})];
+    let mut tracks = vec![serde_json::json!({"id": "v", "name": "V", "kind": "video",
+        "clips": [clip("c", "a")]})];
+    let mut assets = HashMap::new();
+    for path in sounds {
+        let name = path.file_name().expect("a file").to_string_lossy();
+        sources.push(serde_json::json!({"id": name, "locator": name, "kind": "audio"}));
+        tracks.push(
+            serde_json::json!({"id": format!("t-{name}"), "name": "S", "kind": "audio",
+                "clips": [clip(&format!("c-{name}"), &name)]}),
+        );
+        assets.insert(name.into_owned(), path.to_string_lossy().into_owned());
+    }
+    Showing::new(
+        PlayerRequest {
+            project_json: serde_json::json!({
+                "schema_version": 1, "id": "p", "name": "p",
+                "settings": {"width": 16, "height": 16, "sample_rate": 48_000,
+                    "frame_rate": {"num": fps, "den": 1}},
+                "sources": sources, "timeline": {"tracks": tracks}
+            })
+            .to_string(),
+            assets,
+            ..PlayerRequest::default()
+        },
+        Vec::new(),
+        revision,
+    )
+    .expect("loads")
+}
+
+pub(super) fn sounded_picture(audio: Option<&Path>, opacity: f64, revision: u64) -> Showing {
+    let tests = crate::extract_cases::tests_dir();
+    let mut project: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(tests.join("cases/host-audio-export-project.json"))
+            .expect("project"),
+    )
+    .expect("JSON");
+    for track in project["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+    {
+        for clip in track["clips"].as_array_mut().expect("clips") {
+            clip["timeline_range"]["end"] = (60 * SECOND).into();
+            clip["source_range"]["end"] = (60 * SECOND).into();
+        }
+    }
+    project["timeline"]["tracks"][0]["clips"][0]["visual"] =
+        serde_json::json!({"opacity": {"mode": "constant", "value": opacity}});
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+    let mut assets = HashMap::from([(
+        "image-source".to_owned(),
+        path(&tests.join("corpus/cross_topology_parity.png")),
+    )]);
+    assets.extend(audio.map(|audio| ("audio-source".to_owned(), path(audio))));
+    Showing::new(
+        PlayerRequest {
+            project_json: project.to_string(),
+            assets,
+            ..PlayerRequest::default()
+        },
+        Vec::new(),
+        revision,
+    )
+    .expect("loads")
+}
+
+pub(super) fn pcm_session(engine: &Alpha2) -> Session {
+    Session {
+        audio: Some(Arc::new(WithPcm(PcmOnly))),
+        ..test_session(engine)
+    }
+}
+
+pub(super) struct Preview {
+    pub(super) session: Session,
+    pub(super) shared: Arc<Shared>,
+    pub(super) state: State,
+}
+
+impl Preview {
+    pub(super) fn new(showing: Showing) -> Self {
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let session = pcm_session(&engine);
+        let shared = Arc::new(Shared::default());
+        let state = State::new(&session, showing, &shared);
+        Self {
+            session,
+            shared,
+            state,
+        }
+    }
+
+    pub(super) fn apply(&mut self, command: Command) {
+        self.state.apply(command, &self.session, &self.shared);
+    }
+
+    pub(super) fn update(&mut self, showing: Showing) {
+        self.apply(Command::Update(Box::new(showing), CancelToken::default()));
+    }
+
+    pub(super) fn play(&mut self) {
+        self.apply(Command::Play(PlayOptions::default()));
+    }
+
+    fn watch(&mut self) {
+        self.state.watch_audio(&self.session, &self.shared);
+    }
+
+    pub(super) fn sounds(&self) -> bool {
+        self.shared.sounding.load(Ordering::Acquire)
+    }
+
+    pub(super) fn epoch(&self) -> Instant {
+        self.state.run.as_ref().expect("plays").epoch
+    }
+
+    fn lose_output(&self, disconnected: bool) {
+        self.state
+            .audio
+            .as_ref()
+            .expect("an output")
+            .lose_output(disconnected);
+    }
+
+    fn falls_silent(&mut self) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while self.state.audio.is_some() {
+            assert!(Instant::now() < until, "the sound plays on");
+            self.watch();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+pub(super) fn an_output_opens(wav: &Wav) -> bool {
+    let mut preview = Preview::new(sound_showing(&[&wav.0], 30, 0));
+    preview.play();
+    let opens = preview.sounds();
+    if !opens {
+        eprintln!("no audio output opens here; skipped");
+    }
+    opens
+}
+
+fn a_play_sounds_after(name: &str, lose: impl Fn(&Preview)) {
+    let wav = Wav::new(name);
+    if !an_output_opens(&wav) {
+        return;
+    }
+    let mut preview = Preview::new(sound_showing(&[&wav.0], 30, 0));
+    preview.play();
+    preview.apply(Command::Pause);
+    lose(&preview);
+    for play in ["the next", "the one after it"] {
+        preview.play();
+        preview.watch();
+        assert!(preview.sounds(), "{play}");
+        let audio = preview.state.audio.as_ref().expect("an output");
+        assert_eq!(audio.stream_error(), None, "{play}");
+        preview.apply(Command::Pause);
+    }
+}
+
+#[test]
+fn the_play_after_a_pause_sounds() {
+    a_play_sounds_after("pause", |_| {});
+}
+
+#[test]
+fn the_play_after_the_output_reported_an_error_while_paused_sounds() {
+    a_play_sounds_after("reported", |preview| preview.lose_output(false));
+}
+
+#[test]
+fn the_play_after_the_output_was_disconnected_while_paused_sounds() {
+    a_play_sounds_after("disconnected", |preview| preview.lose_output(true));
+}
+
+#[test]
+fn a_dead_output_is_opened_again_once_in_a_run() {
+    let wav = Wav::new("dead-output");
+    if !an_output_opens(&wav) {
+        return;
+    }
+    let mut preview = Preview::new(sound_showing(&[&wav.0], 30, 0));
+    let said = Said::of(&preview.shared);
+    preview.play();
+    preview.lose_output(true);
+    preview.watch();
+    assert!(preview.sounds(), "opened again");
+    preview.lose_output(true);
+    preview.watch();
+    assert!(preview.state.audio.is_none(), "opened a third time");
+    assert_eq!(
+        said.so_far(&preview.shared),
+        [true, false].map(|sounding| PlayerEvent::Playing { sounding })
+    );
+}
+
+fn picture_updates_of_a_silent_run_keep_the_clock(audio: Option<&Path>) {
+    let mut preview = Preview::new(sounded_picture(audio, 1.0, 0));
+    preview.play();
+    preview.falls_silent();
+    let epoch = preview.epoch();
+    for revision in 1..=10 {
+        let opacity = if revision % 2 == 0 { 1.0 } else { 0.5 };
+        preview.update(sounded_picture(audio, opacity, revision));
+        assert!(preview.state.audio.is_none(), "update {revision}");
+        assert_eq!(preview.epoch(), epoch, "update {revision}");
+    }
+}
+
+#[test]
+fn picture_updates_of_a_preview_without_sound_keep_the_clock() {
+    let aac = crate::extract_cases::tests_dir().join("corpus/audio-only-aac-priming.m4a");
+    picture_updates_of_a_silent_run_keep_the_clock(Some(&aac));
+}
+
+#[test]
+fn picture_updates_of_a_preview_whose_sound_has_no_file_keep_the_clock() {
+    picture_updates_of_a_silent_run_keep_the_clock(None);
+}
+
+#[test]
+fn picture_updates_of_a_sounding_preview_keep_the_clock() {
+    let wav = Wav::new("sounding");
+    let mut preview = Preview::new(sounded_picture(Some(&wav.0), 1.0, 0));
+    preview.play();
+    let (epoch, sounds) = (preview.epoch(), preview.sounds());
+    for revision in 1..=10 {
+        let opacity = if revision % 2 == 0 { 1.0 } else { 0.5 };
+        preview.update(sounded_picture(Some(&wav.0), opacity, revision));
+        assert_eq!((preview.epoch(), preview.sounds()), (epoch, sounds));
+    }
+}
+
+#[test]
+fn a_clip_with_a_new_sound_file_starts_the_sound_of_a_silent_run() {
+    let wav = Wav::new("new-file");
+    if !an_output_opens(&wav) {
+        return;
+    }
+    let aac = crate::extract_cases::tests_dir().join("corpus/audio-only-aac-priming.m4a");
+    let mut preview = Preview::new(sound_showing(&[&aac], 30, 0));
+    preview.play();
+    preview.falls_silent();
+    assert!(!preview.sounds());
+    preview.update(sound_showing(&[&wav.0], 30, 1));
+    assert!(preview.sounds());
+}
+
+fn events_around_an_update(name: &str, sound_first: bool) -> Option<Vec<PlayerEvent>> {
+    let wav = Wav::new(name);
+    if !an_output_opens(&wav) {
+        return None;
+    }
+    let with = |sound: bool, revision| {
+        let wavs = [wav.0.as_path()];
+        sound_showing(&wavs[..usize::from(sound)], 30, revision)
+    };
+    let mut preview = Preview::new(with(sound_first, 0));
+    let said = Said::of(&preview.shared);
+    preview.play();
+    assert_eq!(preview.sounds(), sound_first);
+    preview.update(with(!sound_first, 1));
+    assert_eq!(preview.sounds(), !sound_first);
+    Some(said.so_far(&preview.shared))
+}
+
+#[test]
+fn an_update_that_starts_the_sound_says_so() {
+    if let Some(said) = events_around_an_update("starts", false) {
+        assert_eq!(
+            said,
+            [false, true].map(|sounding| PlayerEvent::Playing { sounding })
+        );
+    }
+}
+
+#[test]
+fn an_update_that_stops_the_sound_says_so() {
+    if let Some(said) = events_around_an_update("stops", true) {
+        assert_eq!(
+            said,
+            [true, false].map(|sounding| PlayerEvent::Playing { sounding })
+        );
+    }
+}

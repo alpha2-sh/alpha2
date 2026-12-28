@@ -25,7 +25,7 @@ pub enum PlayerEvent {
         /// not a held earlier picture.
         exact: bool,
     },
-    /// Playing started.
+    /// Playing started, or its sound started or stopped.
     Playing {
         /// Whether the project's sound plays with the picture.
         sounding: bool,

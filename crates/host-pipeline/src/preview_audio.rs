@@ -571,7 +571,10 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     fn begin(&self) -> Result<(), CpalHostError> {
         let until = Instant::now() + Duration::from_millis(200);
         let wanted = self.origin + (MIX_BLOCK * 2) as u64;
-        while self.mix.ring.written.load(Ordering::Acquire) < wanted && Instant::now() < until {
+        while self.mix.ring.written.load(Ordering::Acquire) < wanted
+            && self.stopped().is_none()
+            && Instant::now() < until
+        {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.host.play()
@@ -671,6 +674,19 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     #[must_use]
     pub fn last_error(&self) -> Option<MixFailure> {
         lock(&self.mix.failure).clone()
+    }
+
+    /// The failure the mix gave up on, `None` while it goes on. A mix that gave up stays silent
+    /// at every place.
+    #[must_use]
+    pub fn stopped(&self) -> Option<MixFailure> {
+        self.last_error().filter(|failure| failure.stopped)
+    }
+
+    /// Ends the output as a device that went away does; see [`CpalOutputHost::lose_output`].
+    #[cfg(feature = "test-hooks")]
+    pub fn lose_output(&self, disconnected: bool) {
+        self.host.lose_output(disconnected);
     }
 
     /// Measures the levels of every track, bus and the master in each block mixed from now on,

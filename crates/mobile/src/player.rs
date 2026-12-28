@@ -6,7 +6,7 @@
 //! without an attached window or while the session is paused for the background. A window, resize,
 //! seek or update sent while paused takes effect, with one frame drawn, when the session resumes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -1231,7 +1231,7 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
             state.show(session, shared, &token);
             continue;
         }
-        state.watch_audio(shared);
+        state.watch_audio(session, shared);
         state.post_levels(shared);
         let Some(turn) = state.turn() else {
             continue;
@@ -1290,7 +1290,7 @@ fn contained(shared: &Shared, body: impl FnOnce()) {
             ),
         );
         shared.playing.store(false, Ordering::Release);
-        shared.sounding.store(false, Ordering::Release);
+        set_sounding(shared, false);
     }
 }
 
@@ -1340,6 +1340,7 @@ struct State {
     /// The project's audio on the output, opened on the first play and kept while it plays: its
     /// heard position is the clock while playing.
     audio: Option<PreviewAudio<AudioWindows>>,
+    replacement_from: Option<i64>,
     /// What the session's pause held back, done when it resumes.
     deferred: Option<Deferred>,
     held: Option<PlayOptions>,
@@ -1505,6 +1506,7 @@ impl State {
             sources_lost_device: false,
             index: 0,
             audio: None,
+            replacement_from: None,
             deferred: None,
             held: None,
             levels: false,
@@ -1542,23 +1544,21 @@ impl State {
         };
         self.position = self.clock_time_of(&run).min(self.showing.end);
         self.played_frame = None;
-        self.silence(shared);
+        self.quiet_output();
+        set_sounding(shared, false);
         self.held = Some(run.options);
     }
 
     /// Pauses the audio output, keeping its stream for the next play.
-    fn silence(&mut self, shared: &Shared) {
+    fn quiet_output(&mut self) {
         if let Some(audio) = self.audio.as_mut()
             && let Err(error) = audio.pause()
         {
             alpha2_os::diagnostic!("alpha2 preview: the audio output did not pause: {error}");
             self.audio = None;
         }
-        shared.sounding.store(false, Ordering::Release);
     }
 
-    /// Lets the picture keep time by the wall clock from the heard position when the audio output
-    /// stopped taking samples or reported an error.
     fn post_levels(&self, shared: &Shared) {
         let Some(audio) = self.audio.as_ref().filter(|_| self.levels) else {
             return;
@@ -1570,10 +1570,15 @@ impl State {
         }
     }
 
-    fn watch_audio(&mut self, shared: &Shared) {
+    fn watch_audio(&mut self, session: &Session, shared: &Shared) {
         let (Some(audio), Some(run)) = (self.audio.as_ref(), self.run.as_ref()) else {
             return;
         };
+        let options = run.options;
+        let proven = audio
+            .heard_run_sample()
+            .saturating_sub(i64::from(self.rate));
+        self.replacement_from.take_if(|from| *from <= proven);
         let at = run.epoch;
         let heard = audio.heard_sample();
         if let Some(error) = audio.take_replacement_error() {
@@ -1581,11 +1586,14 @@ impl State {
         }
         #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
         shared.shortfall.store(audio.shortfall(), Ordering::Release);
-        if let Some(failure) = audio.last_error().filter(|failure| failure.stopped) {
+        let stopped = audio.stopped();
+        let from = self.clock_time();
+        if let Some(failure) = stopped {
             record(
                 shared,
                 format!("the project's audio stopped mixing: {}", failure.message),
             );
+            self.audio = None;
         } else {
             let reason = audio.stream_error().or_else(|| {
                 self.heard
@@ -1595,15 +1603,53 @@ impl State {
             let Some(reason) = reason else {
                 return;
             };
-            alpha2_os::diagnostic!(
-                "alpha2 preview: the audio output stopped ({reason}); playing on silent"
-            );
+            alpha2_os::diagnostic!("alpha2 preview: the audio output stopped ({reason})");
+            self.audio = None;
+            if self.replacement_from.is_none() {
+                self.open_sound(from, options, session);
+                self.replacement_from = Some(self.sample_at(from));
+            }
         }
-        let from = self.clock_time();
-        self.audio = None;
-        shared.sounding.store(false, Ordering::Release);
-        shared.events.post(PlayerEvent::Playing { sounding: false });
         self.restart_clock(from);
+        set_sounding(shared, self.audio.is_some());
+    }
+
+    fn open_sound(&mut self, from: MediaTime, options: PlayOptions, session: &Session) {
+        let sample = self.sample_at(from);
+        let looped = options.looping.then(|| {
+            let (start, end) = options.range(self.showing.end, self.showing.frame_rate);
+            (self.sample_at(start), self.sample_at(end))
+        });
+        let kept = self.audio.take();
+        self.replacement_from = None;
+        if let Some(mut audio) = kept {
+            audio.set_loop(looped);
+            let dead = audio
+                .stream_error()
+                .or_else(|| audio.stopped().map(|failure| failure.message))
+                .or_else(|| {
+                    audio
+                        .reposition(sample)
+                        .err()
+                        .map(|error| error.to_string())
+                });
+            match dead {
+                None => {
+                    self.audio = Some(audio);
+                    return;
+                }
+                Some(error) => {
+                    alpha2_os::diagnostic!(
+                        "alpha2 preview: opening the audio output again: {error}"
+                    );
+                    self.replacement_from = Some(sample);
+                }
+            }
+        }
+        match open_audio(session, &self.showing, sample, looped, self.levels) {
+            Ok(audio) => self.audio = audio,
+            Err(error) => alpha2_os::diagnostic!("alpha2 preview: no audio: {error}"),
+        }
     }
 
     /// Restarts playing the pause held, then applies the deferred window or size and draws a frame.
@@ -1829,8 +1875,10 @@ impl State {
     }
 
     fn restart_clock(&mut self, from: MediaTime) {
+        let sounding = self.audio.is_some();
         if let Some(run) = self.run.as_mut() {
             *run = Run::new(from, run.options, self.showing.frame_rate);
+            run.gapless = run.options.looping && run.options.audible() && sounding;
         }
     }
 
@@ -1886,8 +1934,9 @@ impl State {
         self.held = None;
         self.run = None;
         self.played_frame = None;
-        self.silence(shared);
+        self.quiet_output();
         shared.playing.store(false, Ordering::Release);
+        set_sounding(shared, false);
     }
 
     fn detach(&mut self, ack: SyncSender<()>, generation: u64, seek: Option<i64>, shared: &Shared) {
@@ -1900,7 +1949,7 @@ impl State {
                 .clamp(frame_start(rate, start), last_frame(rate, end));
         }
         self.held = None;
-        self.silence(shared);
+        self.quiet_output();
         if let Some(ticks) = seek {
             let time = MediaTime::from_ticks(ticks.clamp(0, self.showing.end.ticks()));
             self.sought_back = time < self.position;
@@ -1909,7 +1958,9 @@ impl State {
         shared
             .position
             .store(self.position.ticks(), Ordering::Release);
-        if shared.playing.swap(false, Ordering::AcqRel) {
+        let playing = shared.playing.swap(false, Ordering::AcqRel);
+        set_sounding(shared, false);
+        if playing {
             shared.events.post(PlayerEvent::Paused {
                 position_ticks: self.position.ticks(),
             });
@@ -1965,11 +2016,10 @@ impl State {
             Command::Update(next, token) => self.update(*next, session, shared, &token),
             Command::Play(options) => {
                 let from = self.play_from(&options);
-                self.start_playing(from, options, session, shared);
+                let sounding = self.start_run(from, options, session);
+                shared.sounding.store(sounding, Ordering::Release);
                 shared.playing.store(true, Ordering::Release);
-                shared.events.post(PlayerEvent::Playing {
-                    sounding: shared.sounding.load(Ordering::Acquire),
-                });
+                shared.events.post(PlayerEvent::Playing { sounding });
             }
             Command::PreviewScale(scale) => {
                 self.quality = self.quality.with_resolution_scale(scale);
@@ -2003,7 +2053,6 @@ impl State {
         }
     }
 
-    /// Starts the clock, and the project's audio with it, at `from`.
     fn start_playing(
         &mut self,
         from: MediaTime,
@@ -2011,10 +2060,15 @@ impl State {
         session: &Session,
         shared: &Shared,
     ) {
+        let sounding = self.start_run(from, options, session);
+        set_sounding(shared, sounding);
+    }
+
+    fn start_run(&mut self, from: MediaTime, options: PlayOptions, session: &Session) -> bool {
         if session.paused.is_paused() {
             self.position = from;
             self.held = Some(options);
-            return;
+            return false;
         }
         // Frames from `from` on count: one the clock passes before the first draw (audio that
         // starts a little in) is dropped like any other.
@@ -2023,38 +2077,12 @@ impl State {
         self.heard = HeardClock::default();
         self.run = Some(Run::new(from, options, self.showing.frame_rate));
         if !options.audible() {
-            self.silence(shared);
-            return;
+            self.quiet_output();
+            return false;
         }
-        shared.sounding.store(false, Ordering::Release);
-        let sample = self.sample_at(from);
-        let looped = options.looping.then(|| {
-            let (start, end) = options.range(self.showing.end, self.showing.frame_rate);
-            (self.sample_at(start), self.sample_at(end))
-        });
-        let sounding = match self.audio.as_mut() {
-            Some(audio) => {
-                audio.set_loop(looped);
-                audio.reposition(sample).map_err(|error| error.to_string())
-            }
-            None => open_audio(session, &self.showing, sample, looped, self.levels).map(|audio| {
-                self.audio = audio;
-            }),
-        };
-        match sounding {
-            Ok(()) => shared
-                .sounding
-                .store(self.audio.is_some(), Ordering::Release),
-            // Without an output the picture keeps time by the wall clock.
-            Err(error) => {
-                alpha2_os::diagnostic!("alpha2 preview: no audio: {error}");
-                self.audio = None;
-            }
-        }
+        self.open_sound(from, options, session);
         self.restart_clock(from);
-        if let Some(run) = self.run.as_mut() {
-            run.gapless = looped.is_some() && self.audio.is_some();
-        }
+        self.audio.is_some()
     }
 
     fn sample_at(&self, time: MediaTime) -> i64 {
@@ -2274,6 +2302,9 @@ impl State {
         let rate = next.project.settings.sample_rate;
         let previous_rate = self.showing.frame_rate;
         let previous_end = self.showing.end;
+        let gains_audio = self.audio.is_none()
+            && playing.is_some()
+            && sound_changed(&self.showing, &next, &stale);
         self.showing = next;
         let end = self.showing.end;
         let time = now.min(end).max(MediaTime::ZERO);
@@ -2286,20 +2317,27 @@ impl State {
             let had_audio = self.audio.is_some();
             if !audible(&self.showing.project) {
                 self.audio = None;
-                shared.sounding.store(false, Ordering::Release);
             } else if let Err(error) = self.replace_audio(session, &stale) {
                 alpha2_os::diagnostic!("alpha2 preview: no audio: {error}");
                 self.audio = None;
-                shared.sounding.store(false, Ordering::Release);
             }
             if let Some(options) = playing {
                 let previous = (previous_end, previous_rate);
-                self.follow_update(options, time, previous, had_audio, session, shared);
+                self.follow_update(
+                    options,
+                    time,
+                    previous,
+                    (had_audio, gains_audio),
+                    session,
+                    shared,
+                );
+            }
+            if self.audio.is_none() {
+                set_sounding(shared, false);
             }
         } else {
             self.rate = rate;
             self.audio = None;
-            shared.sounding.store(false, Ordering::Release);
             if let Some(options) = playing {
                 self.start_playing(time, options, session, shared);
             }
@@ -2314,18 +2352,15 @@ impl State {
         options: PlayOptions,
         time: MediaTime,
         (previous_end, previous_rate): (MediaTime, FrameRate),
-        had_audio: bool,
+        (had_audio, gains_audio): (bool, bool),
         session: &Session,
         shared: &Shared,
     ) {
         let rate = self.showing.frame_rate;
         let range = options.range(self.showing.end, rate);
         let range_moved = options.looping && options.range(previous_end, previous_rate) != range;
-        let gains_audio = !had_audio
-            && options.audible()
-            && self.audio.is_none()
-            && audible(&self.showing.project);
-        if range_moved || gains_audio {
+        let opens_audio = gains_audio && options.audible() && audible(&self.showing.project);
+        if range_moved || opens_audio {
             let target = if range_moved {
                 time.clamp(range.0, last_frame(rate, range.1))
             } else {
@@ -2381,6 +2416,26 @@ fn audible(project: &Project) -> bool {
         .sources
         .iter()
         .any(alpha2_model::MediaSource::is_audible)
+}
+
+fn sound_changed(previous: &Showing, next: &Showing, stale: &HashSet<SourceId>) -> bool {
+    let inputs = sound_inputs(next);
+    inputs != sound_inputs(previous)
+        || inputs.iter().any(|(source, _)| stale.contains(source))
+        || !next.snapshot.has_audio_graph_of(&previous.snapshot)
+}
+
+fn sound_inputs(showing: &Showing) -> BTreeSet<(SourceId, Option<&String>)> {
+    showing
+        .project
+        .used_sources()
+        .into_iter()
+        .filter(|source| source.is_audible())
+        .map(|source| {
+            let path = showing.request.assets.get(source.id.as_str());
+            (source.id.clone(), path)
+        })
+        .collect()
 }
 
 fn asset_paths(request: &PlayerRequest) -> HashMap<String, PathBuf> {
@@ -2522,12 +2577,23 @@ fn register_resources(
     }
 }
 
+fn set_sounding(shared: &Shared, sounding: bool) {
+    if shared.sounding.swap(sounding, Ordering::AcqRel) != sounding
+        && shared.playing.load(Ordering::Acquire)
+    {
+        shared.events.post(PlayerEvent::Playing { sounding });
+    }
+}
+
 fn record(shared: &Shared, error: String) {
     alpha2_os::diagnostic!("alpha2 preview: {error}");
     *shared.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
     shared.events.post(PlayerEvent::Failed { message: error });
 }
 
+#[cfg(test)]
+#[path = "player_sound_tests.rs"]
+mod sound_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2569,7 +2635,7 @@ mod tests {
         Command::Seek { ticks, number: 0 }
     }
 
-    const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
+    pub(super) const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
 
     #[test]
     fn a_seek_continues_one_in_flight_when_it_is_ahead_within_the_gap() {
@@ -2872,7 +2938,7 @@ mod tests {
         (player, dropped)
     }
 
-    fn silent_wav(path: &std::path::Path) {
+    pub(super) fn silent_wav(path: &std::path::Path) {
         let frames: u32 = 48_000;
         let bytes = frames * 4;
         let mut wav = Vec::new();
@@ -3476,7 +3542,7 @@ mod tests {
         (state, shared)
     }
 
-    fn test_session(engine: &Alpha2) -> Session {
+    pub(super) fn test_session(engine: &Alpha2) -> Session {
         Session {
             video: engine.video_backends(),
             audio: engine.audio_backends(),

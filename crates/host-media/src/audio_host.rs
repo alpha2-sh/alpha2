@@ -316,7 +316,7 @@ mod realtime {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::{SampleFormat, Stream, StreamConfig};
+    use cpal::{SampleFormat, Stream, StreamConfig, StreamError};
 
     use super::{
         HostAudioConfig, HostSampleFormat, MediaTime, ProcessCtx, TICKS_PER_SECOND, TransportState,
@@ -373,6 +373,8 @@ mod realtime {
         stream: Stream,
         underruns: Arc<AtomicU64>,
         stream_error: Arc<Mutex<Option<String>>>,
+        #[cfg(feature = "test-hooks")]
+        disconnected: std::sync::atomic::AtomicBool,
         sample_rate: u32,
         channels: u16,
         latency_samples: u32,
@@ -454,6 +456,9 @@ mod realtime {
                     },
                     move |error| {
                         error_underruns.fetch_add(1, Ordering::Relaxed);
+                        if matches!(error, StreamError::BufferUnderrun) {
+                            return;
+                        }
                         *error_text.lock().unwrap_or_else(PoisonError::into_inner) =
                             Some(error.to_string());
                     },
@@ -464,6 +469,8 @@ mod realtime {
                 stream,
                 underruns,
                 stream_error,
+                #[cfg(feature = "test-hooks")]
+                disconnected: std::sync::atomic::AtomicBool::new(false),
                 sample_rate: device_rate,
                 channels: config.channels,
                 latency_samples,
@@ -474,6 +481,10 @@ mod realtime {
         /// # Errors
         /// Returns the device error reported by cpal.
         pub fn play(&self) -> Result<(), CpalHostError> {
+            #[cfg(feature = "test-hooks")]
+            if self.disconnected.load(Ordering::Acquire) {
+                return Err(CpalHostError::Device("the stream is disconnected".into()));
+            }
             self.stream
                 .play()
                 .map_err(|error| CpalHostError::Device(error.to_string()))
@@ -493,14 +504,25 @@ mod realtime {
         pub fn underruns(&self) -> u64 {
             self.underruns.load(Ordering::Relaxed)
         }
-        /// The last error the stream reported (a device that went away, for one), `None` while
-        /// it reported none.
+        /// The last error that ended the stream (a device that went away, for one), `None` while
+        /// it reported none. An underrun ends nothing and counts in [`Self::underruns`] only.
         #[must_use]
         pub fn stream_error(&self) -> Option<String> {
             self.stream_error
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
+        }
+        /// Reports the error a device that went away reports. With `disconnected` the stream also
+        /// refuses to play again.
+        #[cfg(feature = "test-hooks")]
+        pub fn lose_output(&self, disconnected: bool) {
+            *self
+                .stream_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) =
+                Some(StreamError::DeviceNotAvailable.to_string());
+            self.disconnected.store(disconnected, Ordering::Release);
         }
         /// Negotiated device sample rate.
         #[must_use]
