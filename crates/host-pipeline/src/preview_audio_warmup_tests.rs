@@ -513,20 +513,25 @@ fn a_mix_slower_than_it_plays_is_taken_over_at_the_start_of_a_loop() {
 
 #[test]
 fn a_new_mix_past_the_end_of_its_source_plays_the_tail() {
-    let rate = i64::from(RATE);
-    let start = 14 * rate - rate / 4;
-    let preview = Preview::start("source-end", start, None, 10);
-    let listener = Listener::start(&preview.ring);
-    preview.plays_on(RATE as usize / 2);
-    preview.replace(reverberant(0.5), 10);
+    let source_end = 14 * i64::from(RATE);
+    let start = source_end - frames(4 * MIX_BLOCK);
+    let preview = Preview::start("source-end", start, None, 0);
+    preview.replace(reverberant(0.5), 0);
+    wait_for("the new mix waits for its place", || {
+        matches!(lock(&preview.mix.control.0).second, SecondMix::Ready(_))
+    });
+    let taken_over = preview.ring.written.load(Ordering::Acquire);
+    preview.ring.read.store(taken_over, Ordering::Release);
     preview.old_mix_closes();
-    preview.plays_on(RING_FRAMES + 6 * MIX_BLOCK);
-    let heard = listener.stop();
-    assert_eq!((preview.short(), preview.failure()), (0, None));
-    let new = preview.reference(reverberant(0.5), start, heard.len());
-    let tail = heard.len() - 4 * MIX_BLOCK..heard.len();
-    assert!(new[tail.clone()].iter().any(|sample| sample.abs() > 1e-4));
-    let gap = widest_gap(&heard[tail.clone()], &new[tail]);
+    let tail = taken_over + 2 * MIX_BLOCK as u64;
+    mixed(&preview.ring, tail, 4);
+    let heard = ring_left(&preview.ring, tail..tail + 4 * MIX_BLOCK as u64);
+    assert_eq!(preview.failure(), None);
+    let before = usize::try_from(tail).expect("small");
+    assert!(start + frames(before) > source_end);
+    let new = preview.reference(reverberant(0.5), start, before + heard.len());
+    assert!(new[before..].iter().any(|sample| sample.abs() > 1e-4));
+    let gap = widest_gap(&heard, &new[before..]);
     assert!(gap < 1e-5, "{gap}");
     preview.end();
 }
