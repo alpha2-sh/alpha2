@@ -1019,6 +1019,15 @@ async function decodedOrElementThumbnail(
       await loadElement(video, signal);
     } catch {
       if (signal?.aborted) throw signal.reason;
+      if (error instanceof DecodeUnavailableError)
+        throw new EditorError(
+          "unsupported_media",
+          decodeRefusalMessage(asset.name, error.facts),
+          "import",
+          undefined,
+          true,
+          { cause: error },
+        );
       throw new Error(
         "the media element could not open it, and decoding it with WebCodecs failed too",
         { cause: error },
