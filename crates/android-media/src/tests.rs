@@ -526,3 +526,77 @@ fn he_aac_v2_files_decode_to_their_stereo_pair() {
         "(file, decoded channels and frames): {outcomes:#?}"
     );
 }
+
+#[allow(clippy::cast_precision_loss)]
+fn tone_offset(samples: &[f32], begins: i64, frequency: f64, rate: u32) -> f64 {
+    let step = std::f64::consts::TAU * frequency / f64::from(rate);
+    let window = rate as usize / 10..rate as usize * 3 / 10;
+    let (mut sine, mut cosine) = (0.0, 0.0);
+    for (index, sample) in samples
+        .iter()
+        .enumerate()
+        .take(window.end)
+        .skip(window.start)
+    {
+        let angle = step * (begins as f64 + index as f64);
+        sine += f64::from(*sample) * angle.sin();
+        cosine += f64::from(*sample) * angle.cos();
+    }
+    -cosine.atan2(sine) / step
+}
+
+#[test]
+fn mp3_tones_keep_their_timing() {
+    use alpha2_host_media::audio_stream::AudioStream;
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder as _, Speaker};
+    use alpha2_time::{MediaTime, TICKS_PER_SECOND};
+    let cancel = CancelToken::default();
+    let mut wrong = Vec::new();
+    for (name, speaker, frequency, rate) in [
+        ("audio-mp3-lame.mp3", Speaker::FrontCenter, 440.0, 44_100),
+        ("audio-aac-5.1.mp4", Speaker::FrontLeft, 300.0, 48_000),
+        ("audio-flac-4.0.flac", Speaker::FrontLeft, 300.0, 48_000),
+        ("audio-opus-5.1.ogg", Speaker::FrontLeft, 300.0, 48_000),
+    ] {
+        let mut stream = AudioStream::open_file(
+            &alpha2_backend_conformance::corpus(name),
+            std::sync::Arc::new(WithPcm(AndroidAudio)),
+            rate,
+            None,
+            alpha2_host_media::DecodePolicy::default(),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let channel = stream
+            .speakers()
+            .speakers()
+            .iter()
+            .position(|named| *named == speaker)
+            .expect("speaker");
+        let mut first = None;
+        let mut samples = Vec::new();
+        while let DecodeEvent::Audio(block) = stream
+            .decode_next(&cancel)
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+        {
+            first.get_or_insert(block.start_sample);
+            samples.extend_from_slice(&block.channels[channel]);
+        }
+        let offset = tone_offset(&samples, 0, frequency, rate);
+        let target = MediaTime::from_ticks(TICKS_PER_SECOND * 15 / 100);
+        let mut next = stream.seek(target, &cancel).map(Some);
+        let (mut begins, mut later) = (None, Vec::new());
+        while let Some(block) = next.unwrap_or_else(|error| panic!("{name}: {error}")) {
+            begins.get_or_insert(block.start_sample);
+            later.extend_from_slice(&block.channels[channel]);
+            next = stream.next_block(&cancel);
+        }
+        let from = begins.unwrap_or(0) - first.unwrap_or(0);
+        let sought = tone_offset(&later, from, frequency, rate);
+        if offset.abs() > 1.0 || sought.abs() > 1.0 {
+            wrong.push(format!(
+                "{name}: {offset:.2} samples late, {sought:.2} after a seek"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
