@@ -21,7 +21,6 @@ import {
   type Processor,
   type ProcessProgress,
   type ProcessRun,
-  schemaProblem,
 } from "./extractor.js";
 import {
   type MadeByPlugin,
@@ -595,9 +594,6 @@ async function processing(
       `plugin ${descriptor.id} is an extractor and cannot run with runProcessor`,
     );
   const params = request.request.params ?? {};
-  const problem = schemaProblem(descriptor.params_schema, params);
-  if (problem !== undefined)
-    throw coded("INVALID_INPUT", `invalid params: ${problem}`);
   const wantedNames =
     request.request.outputs ?? descriptor.outputs.map((output) => output.name);
   if (wantedNames.length === 0)

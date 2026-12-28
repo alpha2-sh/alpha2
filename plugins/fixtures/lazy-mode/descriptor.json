@@ -12,7 +12,7 @@
     "properties": {
       "mode": {
         "type": "string",
-        "enum": ["a", "b"],
+        "enum": ["a", "b", "none"],
         "default": "a"
       }
     },

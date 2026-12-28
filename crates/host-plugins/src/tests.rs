@@ -2892,7 +2892,7 @@ fn lazy_mode_fetches_only_matched_resource_and_hides_unmatched() {
                 (params_json, expected_file, forbidden_file, expected_text),
             );
         }
-        let unmatched_params = json!({ "mode": "neither" })
+        let unmatched_params = json!({ "mode": "none" })
             .as_object()
             .cloned()
             .expect("object");

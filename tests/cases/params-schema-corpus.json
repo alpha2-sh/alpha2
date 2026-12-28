@@ -543,6 +543,36 @@
       "problem": "params.bits must be one of [[0,1]]"
     },
     {
+      "name": "integer-written-with-a-fraction",
+      "params": {
+        "mode": "fast",
+        "bands": [
+          2.0
+        ]
+      },
+      "problem": null
+    },
+    {
+      "name": "integer-with-a-fraction",
+      "params": {
+        "mode": "fast",
+        "bands": [
+          2.5
+        ]
+      },
+      "problem": "params.bands[0] must be integer"
+    },
+    {
+      "name": "two-code-unit-characters-at-the-longest",
+      "params": {
+        "mode": "fast",
+        "label": {
+          "text": "\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89"
+        }
+      },
+      "problem": null
+    },
+    {
       "name": "enum-longer-list-differs",
       "params": {
         "mode": "fast",

@@ -11,7 +11,6 @@ import {
   type ExtractResult,
   type ExtractRun,
   type Extractor,
-  schemaProblem,
 } from "./extractor.js";
 export type {
   ExtractAudio,
@@ -395,12 +394,6 @@ async function extraction(
       "PLUGIN_LOAD_FAILED",
       `plugin ${descriptor.id} is a processor and cannot run with runExtractor`,
     );
-  const problem = schemaProblem(
-    descriptor.params_schema,
-    request.request.params ?? {},
-  );
-  if (problem !== undefined)
-    throw coded("INVALID_INPUT", `invalid params: ${problem}`);
   const session = new request.binding.ExtractSession(
     JSON.stringify(request.project),
     JSON.stringify(descriptor),

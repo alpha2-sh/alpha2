@@ -7,6 +7,7 @@ use super::descriptor::{
     VideoFormat, plain_text,
 };
 use super::manifest::{PlaceStep, PluginKind, Refusal};
+use super::params::params_problem;
 use super::pixels::{luma8_from_rgba8, luma8_into};
 use crate::AudioTap;
 use alpha2_media::SourceId;
@@ -260,6 +261,8 @@ pub enum RequestError {
     WrongExtractor,
     /// The descriptor breaks a rule (outputs, block size, size).
     InvalidDescriptor(String),
+    /// The params break the descriptor's `params_schema`.
+    InvalidParams(String),
     /// The request reads an input the descriptor does not, or a source the project lacks or
     /// that cannot feed the input.
     InvalidInput(String),
@@ -282,6 +285,7 @@ impl fmt::Display for RequestError {
                 formatter.write_str("the request names another extractor or version")
             }
             Self::InvalidDescriptor(why) => write!(formatter, "invalid descriptor: {why}"),
+            Self::InvalidParams(why) => write!(formatter, "invalid params: {why}"),
             Self::InvalidInput(why) => write!(formatter, "invalid input: {why}"),
             Self::InvalidRange => {
                 formatter.write_str("the range is empty or negative, or a pass starts outside it")
@@ -1513,6 +1517,9 @@ impl ExtractSession {
         validate_descriptor(descriptor, PluginKind::Extractor)?;
         if request.extractor != descriptor.id || request.version != descriptor.version {
             return Err(RequestError::WrongExtractor);
+        }
+        if let Some(why) = params_problem(&descriptor.params_schema, &request.params) {
+            return Err(RequestError::InvalidParams(why));
         }
         let (stepper, source) = InputStepper::new(project, descriptor, &request.input)?;
         let mut ids = HashSet::new();

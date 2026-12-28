@@ -152,7 +152,7 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
 - `video`: `{ "size", "format" }` (longer delivered edge and pixel format) for video plugins; `null` otherwise.
 - `audio`: `{ "rate", "channels", "block_frames" }` (`channels`: `mono` or `source`) for audio plugins; `null` otherwise.
 - `frame_rate`: `{ "num", "den" }` for timeline video and gridded source video; `null` otherwise.
-- `params`: request parameters forwarded unchecked by the host or browser plugin runner; plugins must validate what they read.
+- `params`: request parameters. Every host checks them against the descriptor's `params_schema` before it fetches the artifact or a resource and refuses a run that breaks it with `INVALID_INPUT`; a plugin still checks what the schema cannot say.
 - `supplied`: sorted map of filled slots (`{}` if none). A `file` slot exposes `<slot>`; a `directory` slot exposes each regular file as `<slot>/<relative path>` (with `/` separators, following symlinks such as Hugging Face `blobs/`, skipping `.`-prefixed names). Plugins should verify expected files/schemas in `begin` and fail with a clear message on mismatch.
 - `gpu` (optional additive object): host GPU policy and probed adapter hints. Missing or `null` (including on older hosts and in wasm) means `{ "allowed": false, "preference": "cpu", "adapter_class": "none", "backend": "none" }`.
 

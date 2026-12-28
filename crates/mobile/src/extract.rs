@@ -1125,6 +1125,32 @@ mod tests {
     }
 
     #[test]
+    fn params_the_schema_forbids_are_refused() {
+        use crate::extract_cases::{Digest, case, request, settled, table};
+        let table = table();
+        let mut case = case(&table, "digest-timeline-audio");
+        case["extractor"]["client"]["params_schema"] = serde_json::json!({
+            "type": "object", "properties": {}, "additionalProperties": false
+        });
+        let mut refused = request(&table, &case);
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(&refused.request_json).expect("request");
+        parsed["params"] = serde_json::json!({ "gian": 1 });
+        refused.request_json = parsed.to_string();
+        let handle = engine()
+            .extract(refused, Arc::new(Digest::new(&case)), None)
+            .expect("started");
+        let error = settled(handle, 60).expect_err("refused");
+        assert_eq!(error.code(), "INVALID_INPUT");
+        assert!(
+            error
+                .to_string()
+                .contains("invalid params: params.gian is not allowed"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn an_unknown_node_is_refused_before_anything_is_decoded() {
         use crate::extract_cases::{Digest, case, request, settled, table};
         let table = table();
