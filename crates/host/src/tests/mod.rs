@@ -103,6 +103,10 @@ pub(crate) fn sources<K: Eq + std::hash::Hash>(
         .collect()
 }
 
+pub(crate) fn request_project(document: &impl ToString) -> crate::request_project::RequestProject {
+    crate::request_project::RequestProject::read(&document.to_string()).expect("project")
+}
+
 pub(crate) fn locations<K: Eq + std::hash::Hash + Clone>(
     files: &HashMap<K, PathBuf>,
 ) -> HashMap<K, alpha2_host_media::remote::SourceLocation> {

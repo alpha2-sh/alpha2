@@ -29,7 +29,7 @@ use alpha2_host_pipeline::export::{
 use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
 use alpha2_host_pipeline::providers::{ProviderMedia, is_drawn_at_its_stored_size};
 use alpha2_media::{CancelToken, SourceId};
-use alpha2_model::{Project, ProviderSource};
+use alpha2_model::{Project, ProviderSource, ValidProject};
 use alpha2_render::{RenderedTexture, Renderer, SurfacePresenter};
 use alpha2_time::{FrameRate, MediaTime};
 
@@ -944,7 +944,7 @@ impl Given {
 }
 
 struct Showing {
-    project: Project,
+    project: ValidProject,
     snapshot: Arc<EngineProject>,
     request: Arc<PlayerRequest>,
     fonts: Arc<[LoadedFont]>,
@@ -986,9 +986,9 @@ impl Showing {
         revision: u64,
     ) -> Result<Self, Alpha2Error> {
         let effects = EffectSet::parse(request.effects_json.as_deref())?;
-        let project = Project::from_json(&request.project_json)
+        let project = ValidProject::from_json(&request.project_json)
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-        let snapshot = EngineProject::new(project.clone())
+        let snapshot = EngineProject::of_valid(project.clone())
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         if let Some(scale) = request.preview_scale {
             check_scale(scale)?;
@@ -1001,14 +1001,12 @@ impl Showing {
         let (decoder_peak, kept_peak, reads) = range.map_or_else(
             || (1, 0, CursorReads::default()),
             |range| {
-                let reads = alpha2_eval::ActiveIndex::build(&project)
-                    .map(|index| index.source_reads(range, |_| true))
-                    .unwrap_or_default();
+                let reads = snapshot.index().source_reads(range, |_| true);
                 let alpha2_host_pipeline::cursor::VisualDecodeReads {
                     decoder_peak,
                     kept_peak,
                     ..
-                } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+                } = alpha2_host_pipeline::cursor::visual_decode_reads(&snapshot, range);
                 (decoder_peak, kept_peak, CursorReads::new(reads))
             },
         );

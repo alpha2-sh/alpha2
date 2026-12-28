@@ -325,7 +325,7 @@ fn with_timeline_frames(
         crate::config::RendererPolicy::Cpu,
     )
     .expect("host");
-    let project = project.to_string();
+    let project = crate::tests::request_project(project);
     let (paths, _) = host
         .extract_media(
             &project,
@@ -340,8 +340,7 @@ fn with_timeline_frames(
             alpha2_host_protocol::requests::RemoteContentHash::default(),
         )
         .expect("media");
-    let project = Project::from_json(&project).expect("project");
-    let range = project.default_export_range().expect("range");
+    let range = project.document().default_export_range().expect("range");
     let mut frames = crate::extract_request::TimelineFrames {
         host: &mut host,
         project,

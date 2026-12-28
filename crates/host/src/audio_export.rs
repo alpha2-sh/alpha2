@@ -24,6 +24,7 @@ use crate::error::HostPipelineError;
 use crate::failure::{ExportPhase, FailureContext};
 use crate::heartbeat::{RequestSide, request_step};
 use crate::protocol::{AudioQualityRequest, ExportRequest, HostError, LoudnessRequest, Progress};
+use crate::request_project::RequestProject;
 
 const AUDIO_BLOCK_FRAMES: usize = 4_096;
 
@@ -499,6 +500,7 @@ pub(crate) fn handle(
 }
 
 struct Prepared {
+    project: RequestProject,
     paths: HashMap<String, SourceLocation>,
     selections: serde_json::Map<String, Value>,
     format: AudioFileFormat,
@@ -566,8 +568,10 @@ impl AudioExport {
                 .map_err(|error| self.attach_failure(error, None))?;
         }
         request_step(RequestSide::Input, "conform");
+        let project = RequestProject::read(request.project.text())
+            .map_err(|error| self.attach_failure(error.into(), None))?;
         let resolved = crate::host::request_media(
-            request.project.text(),
+            project.document(),
             &request.assets,
             &request.proxies,
             &request.frames,
@@ -586,6 +590,7 @@ impl AudioExport {
             return Err(self.attach_failure(error, None));
         }
         Ok(Prepared {
+            project,
             selections: crate::host::media_selections(&resolved.report),
             paths: resolved.paths,
             format,
@@ -603,10 +608,8 @@ impl AudioExport {
         progress: &mut dyn FnMut(Progress) -> Result<(), HostError>,
     ) -> Result<Value, HostPipelineError> {
         let started = Instant::now();
-        let project =
-            Project::from_json(request.project.text()).map_err(HostPipelineError::from_error)?;
-        let snapshot =
-            EngineProject::new(project.clone()).map_err(HostPipelineError::from_error)?;
+        let snapshot = prepared.project.snapshot()?;
+        let project = prepared.project.document();
         let rate = FrameRate::new(request.frame_rate.num, request.frame_rate.den)
             .map_err(HostPipelineError::from_error)?;
         let range = TimeRange::new(
@@ -637,7 +640,7 @@ impl AudioExport {
             ExistingOutput::Refuse
         };
         let mut stems = Stems::open(
-            &project,
+            project,
             request.stems.clone(),
             request.audio_quality,
             existing,
@@ -648,9 +651,8 @@ impl AudioExport {
             existing,
         };
         let opened = AudioFile::open(&output, encoding, sample_rate).and_then(|main| {
-            let renderer =
-                AudioRenderer::with_taps(&snapshot, 2, AUDIO_BLOCK_FRAMES, &stems.taps())
-                    .map_err(HostPipelineError::from_error)?;
+            let renderer = AudioRenderer::with_taps(snapshot, 2, AUDIO_BLOCK_FRAMES, &stems.taps())
+                .map_err(HostPipelineError::from_error)?;
             Ok((main, renderer))
         });
         let (mut main, mut renderer) = match opened {
@@ -664,8 +666,8 @@ impl AudioExport {
         self.failure.note("videoEncoder", Value::Null);
         self.failure.note("audioEncoder", json!(main.encoder));
         let pass = AudioPass {
-            snapshot: &snapshot,
-            project: &project,
+            snapshot,
+            project,
             assets: &prepared.paths,
             start_sample: window.start_sample,
             frames: window.frames,

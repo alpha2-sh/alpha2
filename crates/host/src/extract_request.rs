@@ -22,6 +22,7 @@ use crate::HostError;
 use crate::PROTOCOL_VERSION;
 use crate::error::HostPipelineError;
 use crate::host::Host;
+use crate::request_project::RequestProject;
 use crate::serve_io::Responder;
 use crate::still_session::{StillInputs, StillSession, StillTimes};
 pub use alpha2_host_protocol::requests::{ExtractHostRequest, PluginRequest};
@@ -459,7 +460,7 @@ pub(crate) type TimelineAudio =
 
 pub(crate) struct TimelineFrames<'a> {
     pub(crate) host: &'a mut Host,
-    pub(crate) project: Project,
+    pub(crate) project: RequestProject,
     pub(crate) assets: &'a HashMap<String, alpha2_host_media::remote::SourceLocation>,
     pub(crate) effect_assets: &'a HashMap<String, PathBuf>,
     pub(crate) effects: Vec<crate::protocol::EffectRequest>,
@@ -469,10 +470,11 @@ pub(crate) struct TimelineFrames<'a> {
 
 impl TimelineFrames<'_> {
     fn open(&mut self, size: u32) -> Result<StillSession, HostPipelineError> {
-        let mut project = self.project.clone();
-        let settings = &mut project.settings;
-        (settings.width, settings.height) =
-            alpha2_engine::extract::delivered_size((settings.width, settings.height), size);
+        let settings = &self.project.document().settings;
+        let project = self.project.at(alpha2_engine::extract::delivered_size(
+            (settings.width, settings.height),
+            size,
+        ))?;
         StillSession::open(
             self.host,
             StillInputs {
@@ -634,16 +636,16 @@ fn extract(
         }
         (None, None) => unreachable!("checked: one of descriptor and plugin"),
     };
-    let parsed = Project::from_json(project.text())
-        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
-    let session = ExtractSession::new(&parsed, &descriptor, request.clone()).map_err(|error| {
+    let project = RequestProject::read(project.text())?;
+    let parsed = project.document();
+    let session = ExtractSession::new(parsed, &descriptor, request.clone()).map_err(|error| {
         HostError::new(
             "INVALID_REQUEST",
             format!("invalid extract request: {error}"),
         )
     })?;
     let (paths, original) = host.extract_media(
-        project.text(),
+        &project,
         &assets,
         &proxies,
         &frames,
@@ -662,7 +664,7 @@ fn extract(
             let path = path(id).ok_or_else(|| {
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
-            Some(source_video_reader(&parsed, id, &path, &cancel)?)
+            Some(source_video_reader(parsed, id, &path, &cancel)?)
         }
         _ => None,
     };
@@ -686,18 +688,16 @@ fn extract(
     let timeline_audio = match (&source, session.context().audio) {
         (None, Some((rate, _, _))) => {
             let sources = crate::audio::windowed_audio_sources(
-                &parsed,
+                parsed,
                 &paths,
                 parsed.settings.sample_rate,
                 host.memory.audio_window.byte_budget(),
                 host.failure.decoding(),
             )
             .map_err(HostError::from)?;
-            let snapshot = alpha2_engine::EngineProject::new(parsed.clone())
-                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
             Some(
                 TimelineAudio::new(
-                    snapshot,
+                    project.snapshot()?.clone(),
                     request.input.audio_tap().as_ref(),
                     rate,
                     sources,
@@ -710,7 +710,7 @@ fn extract(
     };
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
-        project: parsed,
+        project,
         assets: &paths,
         effect_assets: &effect_assets,
         effects,

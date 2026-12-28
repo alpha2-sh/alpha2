@@ -13,7 +13,7 @@ use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
 use alpha2_host_pipeline::export::{FrameBudget, SourceFrameCache, StreamSources};
 use alpha2_host_pipeline::providers::ProviderMedia;
 use alpha2_media::CancelToken;
-use alpha2_model::Project;
+use alpha2_model::ValidProject;
 use alpha2_time::MediaTime;
 use serde_json::{Value, json};
 
@@ -99,13 +99,14 @@ fn paths(files: &HashMap<String, String>) -> HashMap<String, PathBuf> {
         .collect()
 }
 
-fn projects(request: &StillsRequest) -> Result<(Project, EngineProject), Alpha2Error> {
-    let mut project = Project::from_json(&request.project_json)
-        .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-    if let Some(size) = request.size {
-        project.settings.width = size.width;
-        project.settings.height = size.height;
-    }
+fn projects(request: &StillsRequest) -> Result<(ValidProject, EngineProject), Alpha2Error> {
+    let project = ValidProject::from_json_with(&request.project_json, |project| {
+        if let Some(size) = &request.size {
+            project.settings.width = size.width;
+            project.settings.height = size.height;
+        }
+    })
+    .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     request.inputs().require(
         &project,
         Reads {
@@ -113,7 +114,7 @@ fn projects(request: &StillsRequest) -> Result<(Project, EngineProject), Alpha2E
             ..Reads::default()
         },
     )?;
-    let snapshot = EngineProject::new(project.clone())
+    let snapshot = EngineProject::of_valid(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     Ok((project, snapshot))
 }
@@ -137,7 +138,7 @@ pub(crate) fn render_each(
     let assets = paths(&request.assets);
     let effect_assets = paths(&request.effect_assets);
     let kept_peak = snapshot.timeline_range().map_or(0, |range| {
-        alpha2_host_pipeline::cursor::visual_decode_reads(&project, range).kept_peak
+        alpha2_host_pipeline::cursor::visual_decode_reads(&snapshot, range).kept_peak
     });
     let mut pending = times.into_iter();
     let mut retry = None;

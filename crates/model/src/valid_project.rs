@@ -13,15 +13,26 @@ impl ValidProject {
     /// # Errors
     /// [`ProjectLoadError`] for a malformed, unsupported, or structurally invalid document.
     pub fn from_json(json: &str) -> Result<Self, ProjectLoadError> {
+        Self::from_json_with(json, |_| {})
+    }
+
+    /// Parses a document, applies `change`, and validates the result.
+    ///
+    /// # Errors
+    /// As [`Self::from_json`]; an invalid part that `change` replaces is no error.
+    pub fn from_json_with(
+        json: &str,
+        change: impl FnOnce(&mut Project),
+    ) -> Result<Self, ProjectLoadError> {
         if json.len() > MAX_PROJECT_JSON_BYTES {
             return Err(ProjectLoadError::TooLarge {
                 bytes: json.len(),
                 maximum: MAX_PROJECT_JSON_BYTES,
             });
         }
-        Project::from_json_unvalidated(json)?
-            .try_into()
-            .map_err(ProjectLoadError::InvalidProject)
+        let mut project = Project::from_json_unvalidated(json)?;
+        change(&mut project);
+        project.try_into().map_err(ProjectLoadError::InvalidProject)
     }
 
     /// The document, for changing it. Copies it only while a clone still shares it.

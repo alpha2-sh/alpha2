@@ -249,7 +249,7 @@ fn a_still_session_gives_the_same_pixels_in_any_order() {
         let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
         let (paths, _) = host
             .extract_media(
-                &text,
+                &crate::tests::request_project(&text),
                 &assets()
                     .into_iter()
                     .map(|(id, path)| (id, path.into()))
@@ -267,7 +267,7 @@ fn a_still_session_gives_the_same_pixels_in_any_order() {
         let mut session = crate::still_session::StillSession::open(
             &mut host,
             crate::still_session::StillInputs {
-                project: Project::from_json(&text).expect("project"),
+                project: crate::tests::request_project(&text),
                 assets: &paths,
                 effect_assets: &HashMap::new(),
                 effects: Vec::new(),
@@ -308,6 +308,64 @@ fn a_still_renders_at_the_size_it_asks_for() {
     assert_eq!(result["stills"][0]["width"], 47);
     let ((width, height), _) = read_png(&output);
     assert_eq!((width, height), (47, 31));
+}
+
+#[test]
+fn a_still_and_an_export_read_the_project_once() {
+    use crate::request_project::{INDEXED, READS};
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("request-project");
+    let mut asked = titled_project();
+    let still = |host: &mut Host, project: &Value, name: &str, fields: &Value| {
+        let output = directory.join(name);
+        let request = still_request(project, &[(40_000, &output)], fields);
+        READS.set(0);
+        INDEXED.set(0);
+        host.handle(request, &mut |_| Ok(())).expect("a still");
+        assert_eq!((READS.get(), INDEXED.get()), (1, 1), "{name}");
+        std::fs::read(&output).expect("a picture")
+    };
+    let resized = still(
+        &mut host,
+        &asked,
+        "resized.png",
+        &json!({"size": {"width": 48, "height": 32}}),
+    );
+    asked["settings"]["width"] = json!(48);
+    asked["settings"]["height"] = json!(32);
+    assert_eq!(resized, still(&mut host, &asked, "asked.png", &json!({})));
+
+    let largest = alpha2_model::MAX_CANVAS_DIMENSION;
+    let mut refused = |project: &Value, fields: &Value| {
+        let request = still_request(project, &[(0, &directory.join("refused.png"))], fields);
+        let error = host.handle(request, &mut |_| Ok(())).expect_err("refused");
+        (error.code, error.message)
+    };
+    let by_size = refused(
+        &asked,
+        &json!({"size": {"width": largest, "height": largest}}),
+    );
+    asked["settings"]["width"] = json!(largest);
+    asked["settings"]["height"] = json!(largest);
+    assert_eq!(by_size, refused(&asked, &json!({})));
+
+    let request = parse_request(
+        &json!({
+            "protocolVersion": 2, "requestId": "export", "operation": "export",
+            "project": titled_project(), "assets": assets(), "fonts": [font()],
+            "startTicks": 0, "endTicks": 12_000, "frameRate": {"num": 30, "den": 1},
+            "includeAudio": true, "videoCodec": "mpeg4-part2",
+            "stems": [{"node": {"track": "titles"}, "output": directory.join("stem.wav")}],
+            "output": directory.join("export.mp4")
+        })
+        .to_string(),
+    )
+    .expect("an export request");
+    READS.set(0);
+    INDEXED.set(0);
+    host.handle(request, &mut |_| Ok(())).expect("an export");
+    assert_eq!((READS.get(), INDEXED.get()), (1, 1), "the export");
 }
 
 #[test]

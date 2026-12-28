@@ -29,7 +29,7 @@ use alpha2_media::{
     CancelToken, Container, DecodeError, EncodeError, EncoderRefusal, OpenFailureKind, SourceId,
     SpeakerLayout,
 };
-use alpha2_model::{MediaKind, MediaSource, Project};
+use alpha2_model::{MediaKind, MediaSource, Project, ValidProject};
 use alpha2_render::{CpuRenderer, Renderer};
 use serde_json::json;
 
@@ -316,9 +316,9 @@ fn attempt(
     let request = &job.request;
     export_audio::check(request)?;
     let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
-    let project = Project::from_json(&request.project_json)
+    let project = ValidProject::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-    let mut snapshot = EngineProject::new(project.clone())
+    let mut snapshot = EngineProject::of_valid(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let output = PathBuf::from(&request.output_path);
     let format = alpha2_media::resolve_export_format(&alpha2_media::ExportFormatRequest {
@@ -586,7 +586,7 @@ fn attempt(
         kept_peak,
         reads,
         ..
-    } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+    } = alpha2_host_pipeline::cursor::visual_decode_reads(&snapshot, range);
     providers.share_budget(kept_peak);
     let mut sources = StreamSources::new(source_opener(
         &project,

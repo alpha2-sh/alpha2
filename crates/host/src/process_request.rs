@@ -17,7 +17,6 @@ use alpha2_host_protocol::requests::ProcessPluginHostRequest;
 use alpha2_media::{
     AudioBlock, AudioBlockSink, CancelToken, EncodeError, PcmSampleFormat, SpeakerLayout,
 };
-use alpha2_model::Project;
 use alpha2_native::{
     ExistingOutput, MatteEncodeConfig, NativeMatteEncodeSink, NativeWavEncodeSink, OutputTarget,
     PartialOutput, SealedFileReport, SeekNeed,
@@ -34,6 +33,7 @@ use crate::extract_request::{
 };
 use crate::host::Host;
 use crate::request_inputs::RequestInputs;
+use crate::request_project::RequestProject;
 use crate::serve_io::Responder;
 
 const SILENCE_GAP_CHUNK_FRAMES: usize = 4096;
@@ -609,8 +609,8 @@ fn process(
         alpha2_host_plugins::load_processor,
     )?;
     let descriptor = loaded.describe().clone();
-    let parsed = Project::from_json(project.text())
-        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
+    let project = RequestProject::read(project.text())?;
+    let parsed = project.document();
     let process_request = ProcessRequest {
         processor: descriptor.id.clone(),
         version: descriptor.version,
@@ -618,14 +618,14 @@ fn process(
         input: input.clone(),
         outputs: outputs.keys().cloned().collect(),
     };
-    let session = ProcessSession::new(&parsed, &descriptor, process_request).map_err(|error| {
+    let session = ProcessSession::new(parsed, &descriptor, process_request).map_err(|error| {
         HostError::new(
             "INVALID_REQUEST",
             format!("invalid processPlugin request: {error}"),
         )
     })?;
     let (paths, original) = host.extract_media(
-        project.text(),
+        &project,
         &assets,
         &proxies,
         &frames,
@@ -645,7 +645,7 @@ fn process(
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
             Some(crate::extract_request::source_video_reader(
-                &parsed, id, &path, &cancel,
+                parsed, id, &path, &cancel,
             )?)
         }
         _ => None,
@@ -669,18 +669,16 @@ fn process(
     let timeline_audio = match (&source, session.context().audio) {
         (None, Some((rate, _, _))) => {
             let sources = crate::audio::windowed_audio_sources(
-                &parsed,
+                parsed,
                 &paths,
                 parsed.settings.sample_rate,
                 host.memory.audio_window.byte_budget(),
                 host.failure.decoding(),
             )
             .map_err(HostError::from)?;
-            let snapshot = alpha2_engine::EngineProject::new(parsed.clone())
-                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
             Some(
                 TimelineAudio::new(
-                    snapshot,
+                    project.snapshot()?.clone(),
                     input.audio_tap().as_ref(),
                     rate,
                     sources,
@@ -697,7 +695,7 @@ fn process(
         .unwrap_or(parsed.settings.frame_rate);
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
-        project: parsed,
+        project,
         assets: &paths,
         effect_assets: &effect_assets,
         effects,

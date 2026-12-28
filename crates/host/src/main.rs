@@ -67,6 +67,7 @@ mod remote_media;
 mod render_cache;
 mod renderer_backend;
 mod request_inputs;
+mod request_project;
 mod serve_io;
 #[cfg(all(target_os = "linux", feature = "hwencode"))]
 mod smaller_export;

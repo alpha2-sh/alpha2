@@ -508,7 +508,7 @@ fn exported_av_offset_samples(
     ));
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),
@@ -718,7 +718,7 @@ fn export_normalized(
 ) -> (Value, alpha2_audio::LoudnessReport) {
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(assets),
             &HashMap::new(),
             Vec::new(),

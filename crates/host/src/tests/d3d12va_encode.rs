@@ -28,7 +28,7 @@ fn export_fill(
     let frames = 6;
     host.input_policy = policy;
     let result = host.export(
-        &fill_project(frames).to_string(),
+        crate::tests::request_project(&fill_project(frames)),
         &HashMap::new(),
         &HashMap::new(),
         Vec::new(),
@@ -104,7 +104,7 @@ fn software_decode_does_not_decode_on_the_encode_device() {
     });
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::sources([("video".to_owned(), corpus("h264-long-gop.mp4"))]),
             &HashMap::new(),
             Vec::new(),
