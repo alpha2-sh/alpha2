@@ -187,10 +187,12 @@ export interface ExportDocumentSettings {
 }
 
 export interface ExportProgressUpdate {
-  readonly phase: "video" | "finalizing";
+  readonly phase: "measuring" | "video" | "finalizing";
   readonly ratio: number;
   readonly frame?: number;
   readonly frameCount?: number;
+  readonly samples?: number;
+  readonly sampleCount?: number;
 }
 
 export interface StemArtifact {
@@ -657,6 +659,7 @@ export async function exportTimeline({
         signal,
         metrics,
         enter,
+        onProgress,
       });
     const pendingReadbacks: {
       readback: Promise<ExportReadbackStep>;

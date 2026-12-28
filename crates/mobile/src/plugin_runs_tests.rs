@@ -127,6 +127,7 @@ fn run(
                 resources: HashMap::new(),
             },
             plugin,
+            None,
         )
         .expect("the run starts");
     let sets = settled(handle, RUN_SECONDS);
@@ -463,7 +464,8 @@ mod derived_media_fixture_tests {
     use super::*;
     use crate::platform::{ExportJob, Platform};
     use crate::process::tests::{RecordingState, RecordingVideoEncoders};
-    use crate::process::{MATTE_COLOR, ProcessHandle, ProcessProgress, ProcessProgressEvent};
+    use crate::process::{MATTE_COLOR, ProcessHandle};
+    use crate::run_progress::{RunProgress, RunProgressEvent};
     use crate::{Alpha2Error, ExportOutcome, ProcessRequest, ProgressFailure};
 
     fn fixture_dir(name: &str) -> ScratchDir {
@@ -500,12 +502,12 @@ mod derived_media_fixture_tests {
 
     #[derive(Default)]
     struct RecordingProgress {
-        events: Mutex<Vec<ProcessProgressEvent>>,
+        events: Mutex<Vec<RunProgressEvent>>,
         fail_after: Option<usize>,
     }
 
-    impl ProcessProgress for RecordingProgress {
-        fn on_progress(&self, event: ProcessProgressEvent) -> Result<(), ProgressFailure> {
+    impl RunProgress for RecordingProgress {
+        fn on_progress(&self, event: RunProgressEvent) -> Result<(), ProgressFailure> {
             let mut events = self
                 .events
                 .lock()
@@ -556,6 +558,24 @@ mod derived_media_fixture_tests {
                 std::fs::copy(&from, &to).expect("copy");
             }
         }
+    }
+
+    fn assert_two_frames_reported(progress: &RecordingProgress) {
+        let events = progress.events.lock().expect("lock");
+        let stages = events
+            .iter()
+            .map(|event| (event.stage.as_str(), event.completed, event.covered))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stages,
+            [
+                ("begin", 0, 0),
+                ("pass", 0, 0),
+                ("pass", 1, 0),
+                ("pass", 2, 4_000),
+                ("end", 2, 8_000)
+            ]
+        );
     }
 
     #[test]
@@ -613,6 +633,7 @@ mod derived_media_fixture_tests {
                 json!({ "selected": "selected" }),
                 params,
             );
+            let progress = Arc::new(RecordingProgress::default());
             let handle = Arc::clone(&engine)
                 .extract_plugin(
                     ExtractRequest {
@@ -626,9 +647,14 @@ mod derived_media_fixture_tests {
                         resources: HashMap::new(),
                     },
                     plugin,
+                    Some(Arc::clone(&progress) as Arc<dyn RunProgress>),
                 )
                 .expect("started");
-            settled(handle, 120)
+            let sets = settled(handle, 120);
+            if sets.is_ok() {
+                assert_two_frames_reported(&progress);
+            }
+            sets
         };
 
         let sets_a: Value = serde_json::from_str(
@@ -762,7 +788,7 @@ mod derived_media_fixture_tests {
             .process_plugin(
                 audio_gain_request(&proj, &input_wav, &output_wav),
                 Arc::clone(&plugin),
-                Some(Arc::clone(&progress) as Arc<dyn ProcessProgress>),
+                Some(Arc::clone(&progress) as Arc<dyn RunProgress>),
             )
             .expect("process starts");
         let result: Value =

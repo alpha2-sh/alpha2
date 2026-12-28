@@ -29,7 +29,11 @@ import type { PlaybackPolicy } from "alpha2";
 import { containerPolicy } from "alpha2/containers";
 import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
 import type { ApplyEditBinding } from "alpha2/apply-edit";
-import { engineTimelineAudio, runExtractor } from "alpha2/extract";
+import {
+  engineTimelineAudio,
+  runExtractor,
+  schemaProblem,
+} from "alpha2/extract";
 import type { TimelineAudio } from "alpha2/extract";
 import { raceAbort } from "alpha2/abort";
 import { loadPlugin } from "alpha2/plugins";
@@ -3950,10 +3954,23 @@ export function createBrowserBridge(
               readonly ratio: number;
               readonly frame?: number;
               readonly frameCount?: number;
+              readonly samples?: number;
+              readonly sampleCount?: number;
             }) =>
               progress({
-                phase: p.phase === "finalizing" ? "finalizing" : "rendering",
+                phase:
+                  p.phase === "finalizing" || p.phase === "measuring"
+                    ? p.phase
+                    : "rendering",
                 fraction: p.ratio,
+                ...(p.phase !== "measuring" || p.sampleCount === undefined
+                  ? {}
+                  : {
+                      samples: {
+                        completed: p.samples ?? 0,
+                        total: p.sampleCount,
+                      },
+                    }),
                 ...(p.frameCount === undefined
                   ? {}
                   : {
@@ -4037,7 +4054,8 @@ export function createBrowserBridge(
           } as unknown as ExportArtifact;
         } catch (error) {
           // Count this loss for the page too; the next attempt's policy reads it.
-          if (renderer.deviceLost) pageGpuLosses.add();
+          if (renderer.deviceLost)
+            pageGpuLosses.add(renderer.lossReport()?.lostAt);
           throw error;
         } finally {
           await Promise.allSettled([audio.close()]);
@@ -4463,6 +4481,15 @@ export function createBrowserBridge(
                       signal: aborted,
                     },
                   );
+          const params = run.params ?? {};
+          if (
+            loaded &&
+            schemaProblem(loaded.descriptor.params_schema, params) === undefined
+          )
+            await loaded.prefetch(params, {
+              ...(onProgress ? { onProgress } : {}),
+              signal: aborted,
+            });
           const factory = runtimeAssets.extractWorkerFactory;
           const inWorker =
             loaded && typeof factory === "function"

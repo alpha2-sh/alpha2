@@ -73,6 +73,21 @@ pub fn memory_capacity() -> MemoryCapacity {
     }
 }
 
+/// The memory the system charges to `child` (its physical footprint) on macOS, which has no limit
+/// a process without rights can put on another; `None` elsewhere and once the child has ended.
+#[must_use]
+pub fn child_footprint(child: &std::process::Child) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::footprint(libc::pid_t::try_from(child.id()).ok()?)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = child;
+        None
+    }
+}
+
 /// [`memory_capacity`] with `root` standing in for `/`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[must_use]

@@ -339,7 +339,8 @@ fn sample_entries(
         if next_offset > current_offset
             && sample_size > 0
             && sample_size < stsz_size
-            && i64::from(per_chunk) * i64::from(stsz_size) > next_offset - current_offset
+            && i64::from(per_chunk).saturating_mul(i64::from(stsz_size))
+                > next_offset - current_offset
         {
             stsz_size = sample_size;
         }

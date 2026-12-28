@@ -436,30 +436,17 @@ impl HostSupplier<'_> {
     pub(crate) fn take_host_error(&mut self, fallback: String) -> HostError {
         self.last_error
             .take()
+            .or_else(|| {
+                self.reader
+                    .take_failure()
+                    .map(HostPipelineError::from_error)
+            })
             .map_or_else(|| HostError::new("ALPHA2_ERROR", fallback), HostError::from)
     }
 }
 
 pub(crate) type TimelineAudio =
     alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier<crate::audio::WindowedAudioSources>;
-
-pub(crate) fn timeline_audio_failure(
-    error: alpha2_host_pipeline::ProjectAudioError,
-) -> HostPipelineError {
-    use alpha2_host_pipeline::ProjectAudioError;
-    use alpha2_host_pipeline::audio_windows::AudioWindowError;
-    match error {
-        ProjectAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
-            Ok(error) => crate::audio::window_error(*error),
-            Err(error) => HostPipelineError::new(error.to_string()),
-        },
-        ProjectAudioError::MissingSources(sources) => HostPipelineError::missing_input(format!(
-            "the timeline's audio mix is missing sources: {sources:?}"
-        )),
-        ProjectAudioError::Engine(error) => HostPipelineError::from_error(error),
-        other => HostPipelineError::new(other.to_string()),
-    }
-}
 
 /// Timeline frames drawn through the host's still path.
 pub(crate) struct TimelineFrames<'a> {
@@ -579,7 +566,7 @@ impl Supplier for HostSupplier<'_> {
                     .timeline_audio
                     .as_mut()
                     .ok_or_else(|| HostPipelineError::new("no timeline mixer"))
-                    .and_then(|audio| audio.supply(need).map_err(timeline_audio_failure));
+                    .and_then(|audio| audio.supply(need).map_err(HostPipelineError::from));
                 result.map_err(|error| self.stash(error))
             }
             _ => self.reader.audio(need),
@@ -609,8 +596,19 @@ pub(crate) fn source_video_reader(
 ///
 /// # Errors
 /// The session's refusal of the request, a supplier or protocol failure, or the extractor's.
-#[allow(clippy::too_many_lines)]
 pub fn handle(
+    host: &mut Host,
+    request: ExtractHostRequest,
+    out: &Responder,
+    options: ExtractOptions,
+) -> Result<Value, HostError> {
+    let assets = request.assets.clone();
+    extract(host, request, out, options)
+        .map_err(|error| crate::remote_media::name_source(error, &assets))
+}
+
+#[allow(clippy::too_many_lines)]
+fn extract(
     host: &mut Host,
     request: ExtractHostRequest,
     out: &Responder,
@@ -718,7 +716,7 @@ pub fn handle(
                     sources,
                     (*cancel).clone(),
                 )
-                .map_err(|error| HostError::from(timeline_audio_failure(error)))?,
+                .map_err(|error| HostError::from(HostPipelineError::from(error)))?,
             )
         }
         _ => None,

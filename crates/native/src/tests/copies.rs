@@ -22,6 +22,7 @@ fn a_copy_refuses_a_source_whose_carried_display_a_render_would_not_show() {
             audio: None,
             container: alpha2_media::Container::Mp4,
         })
+        .map_err(|error| error.to_string())
     };
     plan("h264-bt709-copy.mp4").expect("the stream these are made from is copied");
     for (name, expected) in [
@@ -261,6 +262,7 @@ fn copy_plan(
         }),
         container: alpha2_media::Container::Mp4,
     })
+    .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -309,6 +311,7 @@ fn a_copy_takes_only_a_source_whose_container_and_stream_are_tagged_as_the_outpu
             audio: None,
             container: alpha2_media::Container::Mp4,
         })
+        .map_err(|error| error.to_string())
     };
     plan("h264-bt709-transcode.mp4").expect("the stream the next is made from is copied");
     let reason = plan("h264-bt709-transcode-vui-bt601.mp4")
@@ -342,7 +345,8 @@ fn a_copy_names_each_refusal_its_correctness_rests_on() {
         audio: None,
         container: alpha2_media::Container::Mp4,
     })
-    .expect_err("25 fps of a 30 fps source");
+    .expect_err("25 fps of a 30 fps source")
+    .to_string();
     assert!(
         reason.contains("time base") || reason.contains("not exactly its frames"),
         "{reason}"
@@ -387,46 +391,141 @@ fn a_cancelled_copy_leaves_nothing() {
         &mut progress,
     )
     .expect_err("cancelled");
-    assert_eq!(error, EncodeError::Cancelled);
+    assert_eq!(error, crate::CopyError::Cancelled);
     assert!(!output.exists() && !partial_beside(&output).exists());
+}
+
+fn picture_run<'a>(
+    source: &'a alpha2_host_media::remote::SourceLocation,
+    first: i64,
+    times: &'a [MediaTime],
+) -> crate::PacketCopyRequest<'a> {
+    crate::PacketCopyRequest {
+        source,
+        frame_times: times,
+        width: 128,
+        height: 96,
+        codec: NativeVideoCodec::H264,
+        color: alpha2_media::ColorMetadata::EXPORT,
+        output_start: MediaTime::from_ticks(first * alpha2_time::TICKS_PER_SECOND / 30),
+        audio: None,
+        container: alpha2_media::Container::Mp4,
+    }
 }
 
 #[test]
 fn a_planner_reads_each_source_once_and_stops_when_cancelled() {
-    fn request<'a>(
-        source: &'a alpha2_host_media::remote::SourceLocation,
-        first: i64,
-        times: &'a [MediaTime],
-    ) -> crate::PacketCopyRequest<'a> {
-        crate::PacketCopyRequest {
-            source,
-            frame_times: times,
-            width: 128,
-            height: 96,
-            codec: NativeVideoCodec::H264,
-            color: alpha2_media::ColorMetadata::EXPORT,
-            output_start: MediaTime::from_ticks(first * alpha2_time::TICKS_PER_SECOND / 30),
-            audio: None,
-            container: alpha2_media::Container::Mp4,
-        }
-    }
     let opened = || crate::decode::INPUTS_OPENED.with(std::cell::Cell::get);
     let source = alpha2_host_media::remote::SourceLocation::from(corpus("h264-bt709-copy.mp4"));
     let (early, late) = (copy_frame_times(0..30), copy_frame_times(30..60));
     let mut planner = crate::PacketCopyPlanner::new(CancelToken::default());
     let before = opened();
     planner
-        .plan(&request(&source, 0, &early))
+        .plan(&picture_run(&source, 0, &early))
         .expect("first run");
     let one = opened() - before;
     planner
-        .plan(&request(&source, 30, &late))
+        .plan(&picture_run(&source, 30, &late))
         .expect("second run");
     assert_eq!(opened() - before, one, "the second run reads nothing again");
     let cancel = CancelToken::default();
     cancel.cancel();
-    let reason = crate::PacketCopyPlanner::new(cancel)
-        .plan(&request(&source, 0, &early))
+    let error = crate::PacketCopyPlanner::new(cancel)
+        .plan(&picture_run(&source, 0, &early))
         .expect_err("cancelled");
-    assert!(reason.contains("cancelled"), "{reason}");
+    assert_eq!(error, crate::PlanError::Read(DecodeError::Cancelled));
+}
+
+#[test]
+fn a_later_run_of_a_source_reads_on_from_the_earlier_one() {
+    let source = alpha2_host_media::remote::SourceLocation::from(corpus("h264-bt709-copy.mp4"));
+    let times = [0..30, 30..60, 0..60].map(copy_frame_times);
+    let packets_read = |planner: &mut crate::PacketCopyPlanner, first, times: &[MediaTime]| {
+        let read = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let counter = std::rc::Rc::clone(&read);
+        let _watch = crate::watch_decode_progress(move || counter.set(counter.get() + 1));
+        planner
+            .plan(&picture_run(&source, first, times))
+            .expect("a run");
+        read.get()
+    };
+    let whole = packets_read(
+        &mut crate::PacketCopyPlanner::new(CancelToken::default()),
+        0,
+        &times[2],
+    );
+    let mut planner = crate::PacketCopyPlanner::new(CancelToken::default());
+    let early = packets_read(&mut planner, 0, &times[0]);
+    assert!(
+        early < whole,
+        "{early} of {whole} packets for half the video"
+    );
+    let late = packets_read(&mut planner, 30, &times[1]);
+    assert_eq!(early + late, whole);
+    assert_eq!(packets_read(&mut planner, 0, &times[0]), 0);
+    planner.release(&source);
+    assert_eq!(packets_read(&mut planner, 0, &times[0]), early);
+}
+
+#[test]
+fn a_run_that_ends_with_the_video_still_copies_its_sound() {
+    let source = alpha2_host_media::remote::SourceLocation::from(corpus("h264-bt709-copy.mp4"));
+    let mut planner = crate::PacketCopyPlanner::new(CancelToken::default());
+    for (frames, copied) in [(0..30, false), (0..60, true)] {
+        let times = copy_frame_times(frames);
+        let plan = planner
+            .plan(&crate::PacketCopyRequest {
+                audio: Some(crate::PacketCopyAudio {
+                    sample_rate: 48_000,
+                    channels: 2,
+                }),
+                ..picture_run(&source, 0, &times)
+            })
+            .expect("a run");
+        assert_eq!(
+            plan.copies_audio(),
+            copied,
+            "{} frames: {:?}",
+            times.len(),
+            plan.audio_copy_refusal()
+        );
+    }
+}
+
+fn source_showing_pictures_0_to_14_and_33_to_47(label: &str) -> PathBuf {
+    let path = output_path(label);
+    let mut bytes = fs::read(corpus("h264-two-edits.mp4")).expect("fixture");
+    let entries = bytes
+        .windows(4)
+        .position(|name| name == b"elst")
+        .expect("edit list")
+        + 12;
+    for (entry, media_time) in [(0, 1_024_u32), (1, 17_920)] {
+        let at = entries + entry * 12 + 4;
+        bytes[at..at + 4].copy_from_slice(&media_time.to_be_bytes());
+    }
+    fs::write(&path, bytes).expect("cut source");
+    path
+}
+
+#[test]
+fn a_copy_refuses_pictures_an_edit_list_hides() {
+    let source = source_showing_pictures_0_to_14_and_33_to_47("copy-hidden-pictures.mp4");
+    let mut decoder = NativeDecoder::open(&source).expect("open");
+    let cancel = CancelToken::default();
+    let mut shown = Vec::new();
+    loop {
+        match decoder.decode_next(&cancel).expect("decode") {
+            DecodeEvent::Video(frame) => shown.push(frame.pts.ticks() / 4_000),
+            DecodeEvent::EndOfStream => break,
+            _ => {}
+        }
+    }
+    assert_eq!(shown, (0..15).chain(17..32).collect::<Vec<_>>());
+    let name = source.to_str().expect("UTF-8");
+    copy_plan(name, 0..13, MediaTime::ZERO, false).expect("pictures 0-12 are shown and copied");
+    let reason =
+        copy_plan(name, 0..30, MediaTime::ZERO, false).expect_err("pictures 15-29 are hidden");
+    assert!(reason.contains("edit list"), "{reason}");
+    let _ = fs::remove_file(source);
 }

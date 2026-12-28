@@ -21,6 +21,7 @@ export {
 export {
   type AudioTrialDecode,
   type DecodableAudioTrack,
+  type HeaderRead,
   probeAudioDecode,
   probeAudioSource,
   probeAudioStreams,

@@ -224,6 +224,7 @@ macro_rules! conformance_tests {
             audio_timestamp_gap_is_silence,
             audio_streams_open_by_ordinal,
             audio_default_stream_is_the_default_flagged_one,
+            audio_joined_parts_decode_as_the_parts,
         );
     };
     (@cases $backend:expr; $($case:ident),* $(,)?) => {

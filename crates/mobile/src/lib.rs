@@ -28,11 +28,14 @@ mod error;
 )]
 mod export;
 mod export_audio;
+mod export_lanes;
 mod export_options;
 mod extract;
 #[cfg(test)]
 mod extract_cases;
 mod frames;
+mod handover;
+mod inputs;
 mod job;
 mod kept;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
@@ -47,6 +50,8 @@ mod plugin_runs_tests;
 mod probe;
 #[cfg(feature = "plugins")]
 mod process;
+mod run_progress;
+mod samples;
 mod services;
 mod session;
 mod stills;
@@ -89,7 +94,8 @@ pub use plugin::{
 };
 pub use probe::{ProbeHandle, ProbeRequest};
 #[cfg(feature = "plugins")]
-pub use process::{ProcessHandle, ProcessProgress, ProcessProgressEvent, ProcessRequest};
+pub use process::{ProcessHandle, ProcessRequest};
+pub use run_progress::{RunProgress, RunProgressEvent};
 pub use services::TextUnit;
 pub use session::{
     Alpha2, EngineConfig, ExportHandle, ExportOutcome, ExportProgress, ExportProgressEvent,

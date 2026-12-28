@@ -17,11 +17,12 @@ use crate::metrics::{VideoPipeline, frames_per_second};
 use crate::protocol::{HostError, LoudnessRequest};
 use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, EngineProject, PassthroughAudio};
+use alpha2_host_media::LoudnessOutcome;
 use alpha2_media::{AudioBlock, CancelToken, SpeakerLayout, YuvEncoding};
 use alpha2_model::Project;
 use alpha2_native::{
-    AudioBlockFeed, AudioStreamConfig, CopyAudio, NativeAudioCodec, NativeVideoCodec, PacketCopy,
-    PacketCopyAudio, PacketCopyPlanner, PacketCopyRequest,
+    AudioBlockFeed, AudioStreamConfig, CopyAudio, CopyError, NativeAudioCodec, NativeVideoCodec,
+    PacketCopy, PacketCopyAudio, PacketCopyPlanner, PacketCopyRequest, PlanError,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde_json::{Value, json};
@@ -73,8 +74,9 @@ fn copy_worker_watch(stage: &str) -> (Arc<WorkerHeartbeat>, Duration) {
 }
 
 /// # Errors
-/// The outer error is a failure no fallback to rendering can get past (a stalled source read, a
-/// worker that panicked or could not start); the inner error is the plan's reason not to copy.
+/// The outer error is a failure no fallback to rendering can get past (a source that cannot be read
+/// or a stalled read of it, a worker that panicked or could not start); the inner error is the
+/// plan's reason not to copy.
 pub(crate) fn watched_packet_copy_plan(
     request: CopyRequest,
 ) -> Result<Result<CopyPlan, String>, HostPipelineError> {
@@ -101,7 +103,7 @@ pub(crate) fn watched_packet_copy_plan(
             ))
             .with_phase(ExportPhase::Decode, None)
         },
-    )
+    )?
 }
 
 pub(crate) struct CopyPlan {
@@ -127,15 +129,30 @@ impl CopyPlan {
 }
 
 /// # Errors
-/// The first reason it cannot, from the request, the project, or the file.
-pub(crate) fn packet_copy_plan(request: &CopyRequest) -> Result<CopyPlan, String> {
+/// As [`watched_packet_copy_plan`]; the inner error is the first reason, from the request, the
+/// project, or the file.
+pub(crate) fn packet_copy_plan(
+    request: &CopyRequest,
+) -> Result<Result<CopyPlan, String>, HostPipelineError> {
+    match plan_runs(request) {
+        Ok(plan) => Ok(Ok(plan)),
+        Err(PlanError::Read(error)) => {
+            Err(HostPipelineError::from_error(error).with_phase(ExportPhase::Decode, None))
+        }
+        Err(ineligible) => Ok(Err(ineligible.to_string())),
+    }
+}
+
+fn plan_runs(request: &CopyRequest) -> Result<CopyPlan, PlanError> {
     if let Some(name) = &request.pinned_encoder {
-        return Err(format!(
-            "the request pins the encoder {name}, and a copy encodes no video"
-        ));
+        return Err(
+            format!("the request pins the encoder {name}, and a copy encodes no video").into(),
+        );
     }
     if crate::config::configured_frame_capture().is_some() {
-        return Err("ALPHA2_EXPORT_FRAMES_Y4M captures rendered frames".to_owned());
+        return Err("ALPHA2_EXPORT_FRAMES_Y4M captures rendered frames"
+            .to_owned()
+            .into());
     }
     let plan = alpha2_engine::passthrough_plan(
         &request.project,
@@ -157,7 +174,15 @@ pub(crate) fn packet_copy_plan(request: &CopyRequest) -> Result<CopyPlan, String
     let offer_audio = plan.audio == PassthroughAudio::Untouched && !request.loudness;
     let mut runs = Vec::with_capacity(plan.segments.len());
     let mut planner = PacketCopyPlanner::new(request.cancel.clone());
-    for segment in &plan.segments {
+    let last_segment_of_asset = plan
+        .segments
+        .iter()
+        .enumerate()
+        .filter_map(|(index, segment)| {
+            Some((request.assets.get(segment.source_id.as_str())?, index))
+        })
+        .collect::<HashMap<_, _>>();
+    for (index, segment) in plan.segments.iter().enumerate() {
         // A clip shorter than a frame shows none and copies nothing.
         let shown = timeline_times
             .iter()
@@ -173,13 +198,12 @@ pub(crate) fn packet_copy_plan(request: &CopyRequest) -> Result<CopyPlan, String
             .assets
             .get(segment.source_id.as_str())
             .ok_or_else(|| format!("source {} has no file", segment.source_id))?;
-        let source = alpha2_host_media::remote::SourceLocation::from(source);
         let frame_times = shown
             .iter()
             .map(|time| segment.source_time(*time))
             .collect::<Vec<_>>();
         let run = planner.plan(&PacketCopyRequest {
-            source: &source,
+            source,
             frame_times: &frame_times,
             width: request.project.settings.width,
             height: request.project.settings.height,
@@ -194,13 +218,15 @@ pub(crate) fn packet_copy_plan(request: &CopyRequest) -> Result<CopyPlan, String
                 channels: 2,
             }),
         });
-        runs.push(run.map_err(|reason| {
-            if plan.segments.len() == 1 {
-                reason
-            } else {
-                format!("clip {}: {reason}", segment.clip_id)
+        runs.push(run.map_err(|error| match error {
+            PlanError::Ineligible(reason) if plan.segments.len() > 1 => {
+                PlanError::Ineligible(format!("clip {}: {reason}", segment.clip_id))
             }
+            error => error,
         })?);
+        if last_segment_of_asset.get(source) == Some(&index) {
+            planner.release(source);
+        }
     }
     Ok(CopyPlan {
         video: PacketCopy::join(runs)?,
@@ -236,7 +262,8 @@ impl ExportAudioFeed {
         cancel: CancelToken,
         audio_window_bytes: crate::memory::ByteBudget,
         decoding: Arc<crate::recovery::ExportDecoding>,
-    ) -> Result<(Self, Option<Value>, Duration), HostPipelineError> {
+        progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
+    ) -> Result<(Self, Option<LoudnessOutcome>, Duration), HostPipelineError> {
         let sample_rate = project.settings.sample_rate;
         let window = alpha2_engine::export_audio_window(range, sample_rate)
             .map_err(HostPipelineError::from_error)?;
@@ -251,12 +278,12 @@ impl ExportAudioFeed {
                     &snapshot,
                     project,
                     assets,
-                    start_sample,
-                    frames,
+                    window,
                     request,
                     &cancel,
                     audio_window_bytes,
                     &decoding,
+                    progress,
                 )
             })
             .transpose()?;
@@ -291,6 +318,15 @@ impl ExportAudioFeed {
         let absolute = self
             .start_sample
             .saturating_add(i64::try_from(self.produced).unwrap_or(i64::MAX));
+        if self.produced == 0 {
+            crate::audio::settle_mix(
+                &mut self.renderer,
+                &self.snapshot,
+                &mut self.sources,
+                absolute,
+                &self.cancel,
+            )?;
+        }
         let needs = self
             .renderer
             .audio_needs(&self.snapshot, absolute, count)
@@ -361,6 +397,10 @@ fn copy_with_audio(
     let result = match (copied, feed_error) {
         (Ok(report), _) => Ok(report),
         (Err(_), Some(error)) => Err(error),
+        (Err(CopyError::Read(error)), None) => {
+            Err(HostPipelineError::from_error(error).with_phase(ExportPhase::Decode, None))
+        }
+        (Err(CopyError::Write(error)), None) => Err(HostPipelineError::from_error(error)),
         (Err(error), None) => Err(HostPipelineError::from_error(error)),
     };
     (result, feed.map(|feed| feed.renderer))
@@ -415,6 +455,7 @@ impl Host {
                     cancel.clone(),
                     self.memory.audio_window.byte_budget(),
                     self.failure.decoding(),
+                    progress,
                 )?;
                 loudness_report = report;
                 phases.loudness = loudness_time;
@@ -485,7 +526,7 @@ impl Host {
                     self.failure.enter(ExportPhase::Mux, None);
                     // The last packet is written and the publish follows; a progress message
                     // that cannot be written must not stop it.
-                    let _ = progress(crate::protocol::Progress::frames(copied, total));
+                    let _ = progress(crate::protocol::Progress::finalizing(copied, total));
                     return Ok(());
                 }
                 self.failure.enter(ExportPhase::Encode, Some(copied));
@@ -498,7 +539,7 @@ impl Host {
             &|stalled_for| copy_stall(phase.get(), stalled_for, limit),
         )?;
         let (report, renderer) = copied;
-        let loudness = crate::host::finish_loudness(loudness_report, renderer.as_ref());
+        let loudness = crate::host::finish_loudness(loudness_report.as_ref(), renderer.as_ref());
         Ok(self.copy_result(export, &report?, audio_strategy, loudness, &phases))
     }
 

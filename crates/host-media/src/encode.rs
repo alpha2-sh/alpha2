@@ -9,8 +9,8 @@ use alpha2_container::{
     AudioCodec, ContainerWriter, Packet, TrackId, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
 use alpha2_media::{
-    CancelToken, ColorMetadata, EncodeError, Orientation, PixelLayout, SpeakerLayout,
-    VideoRateControl,
+    CancelToken, ColorMetadata, EncodeError, EncoderRefusal, Orientation, PixelLayout,
+    SpeakerLayout, VideoRateControl,
 };
 use alpha2_time::FrameRate;
 use bytes::Bytes;
@@ -90,6 +90,12 @@ pub trait VideoEncodeBackend: Send {
 
     /// Whether it runs on hardware.
     fn hardware(&self) -> bool;
+
+    /// The encoders that refused the configuration before this one took it, in the order they
+    /// were tried. The default has none.
+    fn refused(&self) -> &[EncoderRefusal] {
+        &[]
+    }
 
     /// Units per second of the timestamps it takes and gives.
     fn timescale(&self) -> u32;
@@ -820,6 +826,20 @@ pub trait VideoSink {
         Ok(())
     }
 
+    /// Whether the sink takes the next picture now. While it does not, the export waits with
+    /// [`Self::wait_for_sound`]. The default always does.
+    fn takes_picture(&self) -> bool {
+        true
+    }
+
+    /// Waits up to `limit` for the sound the pictures wait for. The default has none.
+    ///
+    /// # Errors
+    /// A sound that failed, or an output failure.
+    fn wait_for_sound(&mut self, _limit: Duration) -> Result<(), EncodeError> {
+        Ok(())
+    }
+
     /// The encoder's buffers to render frames into, when it lends them. The default lends none.
     fn lender(&mut self) -> Option<&mut dyn SinkLender> {
         None
@@ -860,6 +880,14 @@ impl VideoSink for EncodeSink {
 
     fn settle(&mut self) -> Result<(), EncodeError> {
         Self::settle(self)
+    }
+
+    fn takes_picture(&self) -> bool {
+        Self::takes_picture(self)
+    }
+
+    fn wait_for_sound(&mut self, limit: Duration) -> Result<(), EncodeError> {
+        Self::wait_for_sound(self, limit)
     }
 
     fn lender(&mut self) -> Option<&mut dyn SinkLender> {

@@ -184,7 +184,13 @@ export type AudioQuality = QualityLevel | { readonly bitrate: number };
 /** The rate an export actually encoded video at, as the host resolved it. */
 export interface ResolvedVideoRateControl {
   readonly bitrate: number;
+  /** The mode asked for; see `modeRefused`. */
   readonly mode: "constant" | "variable";
+  /**
+   * Why the encoder runs the bitrate in another mode than `mode`, or null. OpenH264 does not hold a
+   * constant rate, and a Media Foundation encoder runs its own mode for a variable one.
+   */
+  readonly modeRefused: string | null;
   readonly quantizer: number | null;
   /**
    * What the encoder ran. `quality` means the quantizer was mapped to an encoder without QP (such
@@ -209,16 +215,18 @@ export interface ExportProgress {
   /**
    * `frames` while encoding, `finalizing` while the output is flushed and closed. An export
    * without video reports `samples` instead of `frames`; an export with video and `stems` reports
-   * `samples` while the stems are mixed, then `frames` from 0. The export is complete only when
-   * `exportProject` resolves.
+   * `samples` while the stems are mixed, then `frames` from 0. An export with a `loudness` target
+   * reports `loudness` while it measures the mix, before the phases that write. The export is
+   * complete only when `exportProject` resolves.
    */
   readonly phase: ProgressPhase;
   /**
-   * Frames encoded so far (samples per channel written in a `samples` report), at most `total`;
-   * back to 0 only in a report with `restarted` or at the first `frames` report after `samples`.
+   * Frames encoded so far (samples per channel written in a `samples` report, or measured in a
+   * `loudness` report), at most `total`; back to 0 only in a report with `restarted` or where the
+   * phase changes.
    */
   readonly completed: number;
-  /** Frames in the export, or samples per channel in a `samples` report. */
+  /** Frames in the export, or samples per channel in a `samples` or `loudness` report. */
   readonly total: number;
   /**
    * The export started over: the host moved it to the readback path after the GPU-resident
@@ -831,6 +839,8 @@ export interface ExportProjectRequest {
    *   size, BT.709 limited 8-bit 4:2:0, square pixels, grid-aligned); falls back to render with
    *   `copyIneligible` if ineligible. Untouched full-file audio is copied; otherwise mixed.
    * - `require-copy`: like `prefer-copy`, but fails with `COPY_INELIGIBLE` instead of rendering.
+   *
+   * A source that cannot be read fails the export with its own code (`MEDIA_*`) under both.
    */
   readonly strategy?: ExportStrategy;
   /** Output video quality. Defaults to `high`. */
@@ -877,7 +887,10 @@ export interface ExportProjectRequest {
    * An `output` that is also one of the request's inputs is always refused.
    */
   readonly overwrite?: boolean;
-  /** Cancels the export, removes its partial file, and rejects with `Alpha2AbortError`. */
+  /**
+   * Cancels the export, removes its partial file, and rejects with `Alpha2AbortError`. An export
+   * whose file was already finished resolves.
+   */
   readonly signal?: AbortSignal;
   /**
    * A throw or rejection fails the export with `PROGRESS_CALLBACK_FAILED`. The export settles only

@@ -451,6 +451,7 @@ dependencies = [
  "alpha2-host-pipeline",
  "alpha2-host-plugins",
  "alpha2-host-protocol",
+ "alpha2-host-worker",
  "alpha2-layout",
  "alpha2-media",
  "alpha2-model",
@@ -529,6 +530,7 @@ name = "alpha2-host-plugins"
 version = "0.14.0"
 dependencies = [
  "alpha2-engine",
+ "alpha2-host-worker",
  "alpha2-media",
  "alpha2-model",
  "alpha2-os",
@@ -558,6 +560,13 @@ dependencies = [
  "alpha2-time",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "alpha2-host-worker"
+version = "0.14.0"
+dependencies = [
+ "alpha2-os",
 ]
 
 [[package]]
@@ -874,6 +883,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
  "wgpu",
 ]
 

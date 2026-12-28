@@ -219,6 +219,8 @@ class ExportResult(TypedDict):
     yuvTranscodeIneligible: str | None
     videoEncoderLibrary: NotRequired[dict[str, Any] | None]
     videoRateControl: dict[str, Any] | None
+    """The rate asked for and what the encoder ran. ``modeRefused`` says why it runs another mode
+    than ``mode``, else ``None``."""
     audioRateControl: dict[str, Any] | None
     loudness: dict[str, Any] | None
     color: dict[str, Any]

@@ -10,6 +10,7 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 - A file whose first packet starts late is as long as its last packet's end, not that end minus the late start.
 - A packet without a stated duration lasts what its codec says.
 - A file cut short, such as a download that stopped, ends where the last packet it holds whole ends. A packet its index lists beyond that does not count.
+- A read that fails, or is stopped, is an error of the whole measurement and never the end of the file. Nothing of it is kept, so the next request measures again.
 - The length a header states is never used on its own, and a length is never estimated from a bit rate.
 - A length that cannot be measured is absent, and so is one at or below zero.
 

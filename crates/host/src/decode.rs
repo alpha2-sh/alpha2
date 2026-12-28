@@ -1601,6 +1601,7 @@ impl ExportDecodeState {
                     &decode_cursor_key(need),
                     need.media_time,
                     self.frame_index,
+                    cancel,
                     Some(&crate::heartbeat::ProviderHeartbeat(&self.heartbeat)),
                 )
                 .map_err(crate::providers::provider_error)?;
@@ -1611,6 +1612,7 @@ impl ExportDecodeState {
                         &decode_cursor_key(need),
                         &frame,
                         self.frame_index,
+                        cancel,
                         Some(&crate::heartbeat::ProviderHeartbeat(&self.heartbeat)),
                     )
                     .map_err(crate::providers::provider_error)?

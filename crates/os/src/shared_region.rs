@@ -1,6 +1,8 @@
-//! Memory a host writes and a worker process it started reads, never named on disk.
+//! Memory a host shares with a worker process it started, never named on disk: written by one of
+//! them and read by the other.
 
 use std::io;
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
 #[derive(Debug)]
@@ -20,7 +22,7 @@ impl Drop for Mapping {
     }
 }
 
-/// The host's side of a region, mapped read-write: a sealed `memfd` on Linux, a POSIX shared
+/// The host's side of a region the host writes, mapped read-write: a sealed `memfd` on Linux, a POSIX shared
 /// memory object unlinked at once on macOS, an unnamed section on Windows.
 #[derive(Debug)]
 pub struct SharedRegion {
@@ -36,12 +38,9 @@ impl SharedRegion {
     /// shared regions (`Unsupported`).
     pub fn create(len: usize) -> io::Result<Self> {
         if len == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a region of no bytes",
-            ));
+            return Err(empty_mapping(len));
         }
-        let (mapping, share) = platform::create(len)?;
+        let (mapping, share) = platform::create(len, Writer::Host)?;
         Ok(Self { mapping, share })
     }
 
@@ -70,7 +69,7 @@ impl SharedRegion {
     #[must_use]
     pub fn descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
         use std::os::fd::AsFd;
-        self.share.reader.as_fd()
+        self.share.worker.as_fd()
     }
 
     /// Duplicates a read-only handle of the region into `process`, for it to map with
@@ -85,7 +84,140 @@ impl SharedRegion {
     }
 }
 
-/// A worker's side of a region: mapped read-only.
+/// The host's side of a region its worker writes. The host only copies out of it, since the
+/// worker may write at any time.
+#[derive(Debug)]
+pub struct WorkerRegion {
+    mapping: Mapping,
+    share: platform::Share,
+}
+
+impl WorkerRegion {
+    /// Makes a region of `len` bytes, zeroed, which the worker can write but not resize.
+    ///
+    /// # Errors
+    /// As [`SharedRegion::create`].
+    pub fn create(len: usize) -> io::Result<Self> {
+        if len == 0 {
+            return Err(empty_mapping(len));
+        }
+        let (mapping, share) = platform::create(len, Writer::Worker)?;
+        Ok(Self { mapping, share })
+    }
+
+    /// The region's length in bytes.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.mapping.len
+    }
+
+    /// Whether the region holds no bytes, which [`Self::create`] refuses.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.mapping.len == 0
+    }
+
+    /// The descriptor to send a worker, which maps it with [`MappedRegionMut::open`].
+    #[cfg(unix)]
+    #[must_use]
+    pub fn descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd;
+        self.share.worker.as_fd()
+    }
+
+    /// As [`SharedRegion::share_with`], for [`MappedRegionMut::open`].
+    ///
+    /// # Errors
+    /// When the handle cannot be duplicated into `process`.
+    #[cfg(windows)]
+    pub fn share_with(&self, process: &std::process::Child) -> io::Result<u64> {
+        platform::share_with(&self.share, process)
+    }
+
+    /// Copies the bytes from `offset` on into the whole of `into`. Bytes the worker writes
+    /// meanwhile arrive old or new.
+    ///
+    /// # Errors
+    /// `InvalidInput` when the region ends before `into` is full; then nothing is copied.
+    pub fn copy_out(&self, offset: usize, into: &mut [MaybeUninit<u8>]) -> io::Result<()> {
+        if offset
+            .checked_add(into.len())
+            .is_none_or(|end| end > self.len())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} bytes at {offset} of a region of {}",
+                    into.len(),
+                    self.len()
+                ),
+            ));
+        }
+        // SAFETY: the source range lies in the mapping, as checked, and is read through a pointer
+        // only, since another process may write it; `into` is this process's own memory.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.mapping.start.as_ptr().add(offset),
+                into.as_mut_ptr().cast::<u8>(),
+                into.len(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A worker's side of a [`WorkerRegion`]: mapped read-write.
+#[derive(Debug)]
+pub struct MappedRegionMut {
+    mapping: Mapping,
+}
+
+impl MappedRegionMut {
+    /// Maps the first `len` bytes of the region `descriptor` names and closes the descriptor; the
+    /// mapping keeps the region.
+    ///
+    /// # Errors
+    /// When the region is shorter than `len` or cannot be mapped for writing.
+    #[cfg(unix)]
+    pub fn open(descriptor: std::os::fd::OwnedFd, len: usize) -> io::Result<Self> {
+        let mapping = platform::open(&descriptor, len, true)?;
+        drop(descriptor);
+        Ok(Self { mapping })
+    }
+
+    /// Maps the first `len` bytes of the region whose handle [`WorkerRegion::share_with`] gave
+    /// this process and closes the handle, which this call owns.
+    ///
+    /// # Errors
+    /// When `handle` names no region of at least `len` bytes or it cannot be mapped for writing.
+    #[cfg(windows)]
+    pub fn open(handle: u64, len: usize) -> io::Result<Self> {
+        Ok(Self {
+            mapping: platform::open(handle, len, true)?,
+        })
+    }
+
+    /// The region's length in bytes.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.mapping.len
+    }
+
+    /// Whether the region holds no bytes.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.mapping.len == 0
+    }
+
+    /// The region's bytes.
+    pub const fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: the mapping is `len` readable and writable bytes, borrowed mutably with `self`;
+        // the host only reads them.
+        unsafe { std::slice::from_raw_parts_mut(self.mapping.start.as_ptr(), self.mapping.len) }
+    }
+}
+
+/// A worker's side of a region the host writes: mapped read-only.
 #[derive(Debug)]
 pub struct MappedRegion {
     mapping: Mapping,
@@ -99,7 +231,7 @@ impl MappedRegion {
     /// When the region is shorter than `len` or cannot be mapped.
     #[cfg(unix)]
     pub fn open(descriptor: std::os::fd::OwnedFd, len: usize) -> io::Result<Self> {
-        let mapping = platform::open(&descriptor, len)?;
+        let mapping = platform::open(&descriptor, len, false)?;
         drop(descriptor);
         Ok(Self { mapping })
     }
@@ -112,7 +244,7 @@ impl MappedRegion {
     #[cfg(windows)]
     pub fn open(handle: u64, len: usize) -> io::Result<Self> {
         Ok(Self {
-            mapping: platform::open(handle, len)?,
+            mapping: platform::open(handle, len, false)?,
         })
     }
 
@@ -135,6 +267,12 @@ impl MappedRegion {
         // reads them.
         unsafe { std::slice::from_raw_parts(self.mapping.start.as_ptr(), self.mapping.len) }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writer {
+    Host,
+    Worker,
 }
 
 fn empty_mapping(len: usize) -> io::Error {
@@ -197,7 +335,7 @@ mod unix {
         Ok(())
     }
 
-    pub(super) fn open(descriptor: &OwnedFd, len: usize) -> io::Result<Mapping> {
+    pub(super) fn open(descriptor: &OwnedFd, len: usize, writable: bool) -> io::Result<Mapping> {
         // SAFETY: an all-zero `stat` is a valid value for the call to fill.
         let mut status: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: `status` outlives the call.
@@ -213,7 +351,7 @@ mod unix {
                 ),
             ));
         }
-        map(descriptor.as_fd(), len, false)
+        map(descriptor.as_fd(), len, writable)
     }
 }
 
@@ -223,16 +361,16 @@ mod platform {
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 
     pub(super) use super::unix::{open, unmap};
-    use super::{Mapping, unix};
+    use super::{Mapping, Writer, unix};
 
     #[derive(Debug)]
     pub(super) struct Share {
-        pub(super) reader: OwnedFd,
+        pub(super) worker: OwnedFd,
     }
 
     const SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
 
-    pub(super) fn create(len: usize) -> io::Result<(Mapping, Share)> {
+    pub(super) fn create(len: usize, writer: Writer) -> io::Result<(Mapping, Share)> {
         // SAFETY: the name is a valid C string; the call returns a new descriptor or fails.
         let descriptor = unsafe {
             libc::memfd_create(
@@ -246,12 +384,12 @@ mod platform {
         // SAFETY: `descriptor` is new and owned by nothing else.
         let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
         unix::set_len(descriptor.as_fd(), len)?;
-        let mapping = unix::map(descriptor.as_fd(), len, true)?;
-        seal(&descriptor)?;
-        Ok((mapping, Share { reader: descriptor }))
+        let mapping = unix::map(descriptor.as_fd(), len, writer == Writer::Host)?;
+        seal(&descriptor, writer)?;
+        Ok((mapping, Share { worker: descriptor }))
     }
 
-    fn seal(descriptor: &OwnedFd) -> io::Result<()> {
+    fn seal(descriptor: &OwnedFd, writer: Writer) -> io::Result<()> {
         use std::os::fd::AsRawFd;
         let add = |seals: libc::c_int| {
             // SAFETY: `fcntl` reads no memory; `descriptor` is open.
@@ -261,6 +399,9 @@ mod platform {
                 Err(io::Error::last_os_error())
             }
         };
+        if writer == Writer::Worker {
+            return add(SEALS);
+        }
         // Linux 5.1 adds `F_SEAL_FUTURE_WRITE`; older kernels refuse it with `EINVAL`.
         match add(SEALS | libc::F_SEAL_FUTURE_WRITE) {
             Err(error) if error.raw_os_error() == Some(libc::EINVAL) => add(SEALS),
@@ -276,16 +417,16 @@ mod platform {
     use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
     pub(super) use super::unix::{open, unmap};
-    use super::{Mapping, unix};
+    use super::{Mapping, Writer, unix};
 
     #[derive(Debug)]
     pub(super) struct Share {
-        pub(super) reader: OwnedFd,
+        pub(super) worker: OwnedFd,
     }
 
     const NAME_ATTEMPTS: usize = 8;
 
-    pub(super) fn create(len: usize) -> io::Result<(Mapping, Share)> {
+    pub(super) fn create(len: usize, writer: Writer) -> io::Result<(Mapping, Share)> {
         let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
         for _ in 0..NAME_ATTEMPTS {
             let mut random = [0_u8; 8];
@@ -293,7 +434,7 @@ mod platform {
             unsafe { libc::arc4random_buf(random.as_mut_ptr().cast(), random.len()) };
             let name = format!("/a2f-{:016x}\0", u64::from_ne_bytes(random));
             let name = CStr::from_bytes_with_nul(name.as_bytes()).map_err(io::Error::other)?;
-            match create_named(name, len) {
+            match create_named(name, len, writer) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = error,
                 made => return made,
             }
@@ -317,13 +458,21 @@ mod platform {
         Ok(descriptor)
     }
 
-    pub(super) fn create_named(name: &CStr, len: usize) -> io::Result<(Mapping, Share)> {
-        let writer = shm_open(name, libc::O_CREAT | libc::O_EXCL | libc::O_RDWR)?;
+    pub(super) fn create_named(
+        name: &CStr,
+        len: usize,
+        writer: Writer,
+    ) -> io::Result<(Mapping, Share)> {
+        let own = shm_open(name, libc::O_CREAT | libc::O_EXCL | libc::O_RDWR)?;
         let made = (|| {
-            let reader = shm_open(name, libc::O_RDONLY)?;
-            unix::set_len(writer.as_fd(), len)?;
-            let mapping = unix::map(writer.as_fd(), len, true)?;
-            Ok((mapping, Share { reader }))
+            let reader = match writer {
+                Writer::Host => Some(shm_open(name, libc::O_RDONLY)?),
+                Writer::Worker => None,
+            };
+            unix::set_len(own.as_fd(), len)?;
+            let mapping = unix::map(own.as_fd(), len, writer == Writer::Host)?;
+            let worker = reader.unwrap_or(own);
+            Ok((mapping, Share { worker }))
         })();
         // SAFETY: `name` is a valid C string.
         unsafe { libc::shm_unlink(name.as_ptr()) };
@@ -339,15 +488,15 @@ mod platform {
     use std::io;
     use std::os::fd::OwnedFd;
 
-    use super::Mapping;
     pub(super) use super::unix::{open, unmap};
+    use super::{Mapping, Writer};
 
     #[derive(Debug)]
     pub(super) struct Share {
-        pub(super) reader: OwnedFd,
+        pub(super) worker: OwnedFd,
     }
 
-    pub(super) fn create(_len: usize) -> io::Result<(Mapping, Share)> {
+    pub(super) fn create(_len: usize, _writer: Writer) -> io::Result<(Mapping, Share)> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 }
@@ -367,11 +516,12 @@ mod platform {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    use super::Mapping;
+    use super::{Mapping, Writer};
 
     #[derive(Debug)]
     pub(super) struct Share {
         section: OwnedHandle,
+        access: u32,
     }
 
     fn view(section: HANDLE, access: u32, len: usize) -> io::Result<Mapping> {
@@ -384,7 +534,7 @@ mod platform {
         Ok(Mapping { start, len })
     }
 
-    pub(super) fn create(len: usize) -> io::Result<(Mapping, Share)> {
+    pub(super) fn create(len: usize, writer: Writer) -> io::Result<(Mapping, Share)> {
         let size = u64::try_from(len).map_err(io::Error::other)?;
         let high = u32::try_from(size >> 32).map_err(io::Error::other)?;
         let low = u32::try_from(size & u64::from(u32::MAX)).map_err(io::Error::other)?;
@@ -405,8 +555,12 @@ mod platform {
         }
         // SAFETY: `section` is new and owned by nothing else.
         let section = unsafe { OwnedHandle::from_raw_handle(section) };
-        let mapping = view(section.as_raw_handle(), FILE_MAP_WRITE, len)?;
-        Ok((mapping, Share { section }))
+        let (own, access) = match writer {
+            Writer::Host => (FILE_MAP_WRITE, FILE_MAP_READ),
+            Writer::Worker => (FILE_MAP_READ, FILE_MAP_WRITE),
+        };
+        let mapping = view(section.as_raw_handle(), own, len)?;
+        Ok((mapping, Share { section, access }))
     }
 
     pub(super) fn share_with(share: &Share, process: &std::process::Child) -> io::Result<u64> {
@@ -418,7 +572,7 @@ mod platform {
                 share.section.as_raw_handle(),
                 process.as_raw_handle(),
                 &raw mut duplicated,
-                FILE_MAP_READ,
+                share.access,
                 0,
                 0,
             )
@@ -429,10 +583,15 @@ mod platform {
         u64::try_from(duplicated.addr()).map_err(io::Error::other)
     }
 
-    pub(super) fn open(handle: u64, len: usize) -> io::Result<Mapping> {
+    pub(super) fn open(handle: u64, len: usize, writable: bool) -> io::Result<Mapping> {
         let handle: HANDLE =
             std::ptr::without_provenance_mut(usize::try_from(handle).map_err(io::Error::other)?);
-        let mapped = view(handle, FILE_MAP_READ, len);
+        let access = if writable {
+            FILE_MAP_WRITE
+        } else {
+            FILE_MAP_READ
+        };
+        let mapped = view(handle, access, len);
         // SAFETY: the caller hands this call the handle it owns.
         unsafe { CloseHandle(handle) };
         mapped

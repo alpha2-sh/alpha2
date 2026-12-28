@@ -326,6 +326,8 @@ pub enum ExtensionError {
     MissingResource(String),
     /// The media is not what the project says it is.
     Mismatch(String),
+    /// The caller cancelled the call ([`crate::watch_cancel`]).
+    Cancelled,
 }
 
 impl fmt::Display for ExtensionError {
@@ -336,6 +338,7 @@ impl fmt::Display for ExtensionError {
             Self::Budget(message) => write!(formatter, "too large: {message}"),
             Self::MissingResource(locator) => write!(formatter, "missing resource {locator}"),
             Self::Mismatch(message) => write!(formatter, "mismatch: {message}"),
+            Self::Cancelled => formatter.write_str("cancelled"),
         }
     }
 }

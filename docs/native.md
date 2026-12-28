@@ -62,7 +62,7 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
 
 ## `alpha2-host`
 
-`alpha2-host` renders projects on the GPU (or CPU) to MP4, MOV, Matroska, WebM, or audio-only WAVE. Run `alpha2-host` with no arguments to print all flags.
+`alpha2-host` renders projects on the GPU (or CPU) to MP4, MOV, Matroska, WebM, or audio-only WAVE. MP4 and MOV files have their index first ([Containers, codecs, and color](host-protocol.md#containers-codecs-and-color)). Run `alpha2-host` with no arguments to print all flags.
 
 ### Subcommands
 
@@ -141,7 +141,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `ALPHA2_GPU_ADAPTER` | Adapter policy: `auto`, `performance`, an index or a name substring | `auto` | [Which GPU adapter](#which-gpu-adapter) |
 | `ALPHA2_RENDER_THREADS` | CPU renderer threads | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
 | `ALPHA2_GPU_TIMEOUT_MS` | Longest GPU wait in milliseconds; the single-step stall limit is 10 s plus this | `30000` | [Host protocol: Progress, stalls, fatal errors, and exit codes](host-protocol.md#progress-stalls-fatal-errors-and-exit-codes) |
-| `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission running half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
+| `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission seen running for half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
 | `ALPHA2_GPU_STRICT` | `1` panics on an uncaptured GPU error instead of dropping it (always on in debug builds) | off | - |
 | `ALPHA2_VALIDATION_LOG` | GPU validation messages: `off`, `report` or `fail` (an error fails the turn); another value panics | `report` | - |
 | `ALPHA2_VALIDATION_REPORT` | File the validation messages are written to | none | - |
@@ -308,7 +308,7 @@ For the pinned FFmpeg runtime, use the release archives.
 
 ### Native crate layout
 
-- Host support is split into four acyclic crates: `alpha2-host-media` (media probing, encode/decode glue, remote range reader), `alpha2-host-plugins` (wasm/native plugin loading and worker isolation), `alpha2-host-protocol` (wire framing and request types), and `alpha2-host-pipeline` (export, still, audio, and extraction pipelines).
+- Host support is split into five acyclic crates: `alpha2-host-media` (media probing, encode/decode glue, remote range reader), `alpha2-host-plugins` (wasm/native plugin loading and worker isolation), `alpha2-host-worker` (worker processes: pipes, deadlines, reaping, idle pool), `alpha2-host-protocol` (wire framing and request types), and `alpha2-host-pipeline` (export, still, audio, and extraction pipelines).
 - `alpha2-host` accesses FFmpeg through `alpha2-native` with no direct dependency on `alpha2-ffmpeg-bridge`.
 - `alpha2-gpu`'s `validation_log` module is gated behind the opt-in `validation-log` feature (enabled only in workspace dev-dependencies); default builds enforce `forbid(unsafe_code)`.
 

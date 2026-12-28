@@ -305,6 +305,11 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     return this.#resampler.resampler;
   }
 
+  /** Planes of every block. */
+  get channelCount(): number {
+    return this.#channelCount;
+  }
+
   /**
    * Decodes the interval at `projectSampleRate`, plus two samples each side; silence outside the
    * stream. Rejects when closed, for another source or empty interval, at once on abort, or when

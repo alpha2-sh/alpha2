@@ -1,6 +1,7 @@
 import { TICKS_PER_SECOND } from "alpha2/project";
 import { ADTS, EncodedPacketSink, MP3, OGG } from "mediabunny";
 import { isRangeFile } from "./range-file.js";
+import { isReadFailure, orUnstated } from "./read-failure.js";
 
 const MAX_COUNTED_REMOTE_BYTES = 64 * 1024 * 1024;
 const MP3_HEAD_BYTES = 128 * 1024;
@@ -24,8 +25,8 @@ export function engineLoader(wasmUrl) {
 
 /**
  * Where the last presented packet of `file` ends, in ticks, measured as docs/media-facts.md says;
- * null when it cannot be measured. `input` reads `file`; `engine` loads the wasm module, called
- * only for a file whose demuxer leaves the end open.
+ * null when it cannot be measured. Rejects when the file could not be read. `input` reads `file`;
+ * `engine` loads the wasm module, called only for a file whose demuxer leaves the end open.
  * @param {import("mediabunny").Input} input
  * @param {MediaFile} file
  * @param {() => Promise<EngineWasm>} engine
@@ -50,7 +51,8 @@ export async function mediaEndTicks(input, file, engine) {
     if (ends.some((end) => end === null)) return null;
     const ticks = Math.round(Math.max(...ends) * TICKS_PER_SECOND);
     return ticks > 0 && Number.isSafeInteger(ticks) ? ticks : null;
-  } catch {
+  } catch (error) {
+    if (isReadFailure(error)) throw error;
     return null;
   }
 }
@@ -76,7 +78,7 @@ async function lastPacketEnd(track, engine) {
   if (packet === null) return cutTrackEnd(track);
   if (last.duration > 0 || !track.isAudioTrack())
     return last.timestamp + last.duration;
-  const config = await track.getDecoderConfig().catch(() => null);
+  const config = await orUnstated(track.getDecoderConfig());
   const { audioPacketSeconds } = await engine();
   const seconds = audioPacketSeconds(
     String(track.codec ?? track.internalCodecId),
@@ -168,7 +170,7 @@ async function oggEnd(track, file) {
   const last = await lastPacket(track);
   if (granule === null || !track.isAudioTrack() || last === null)
     return last && last.timestamp + last.duration;
-  const config = await track.getDecoderConfig().catch(() => null);
+  const config = await orUnstated(track.getDecoderConfig());
   const head = bytesOf(config?.description);
   const preSkip = track.codec === "opus" ? head[10] | (head[11] << 8) : 0;
   const rate = track.codec === "opus" ? 48_000 : track.sampleRate;

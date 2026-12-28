@@ -155,8 +155,15 @@ fn deliveries(
     };
     let renderer = CpuRenderer::new(1);
     let mut supplier = ReaderSupplier::<Boxed, Boxed>::new(&renderer, Some(reader), None);
-    alpha2_host_pipeline::extract::run(&project(), request, &mut extractor, &mut supplier, None)
-        .map_err(|error| error.to_string())?;
+    alpha2_host_pipeline::extract::run(
+        &project(),
+        request,
+        &mut extractor,
+        &mut supplier,
+        None,
+        &mut |_| Ok(()),
+    )
+    .map_err(|error| error.to_string())?;
     extractor.frames.sort_unstable();
     Ok(Some(extractor.frames))
 }

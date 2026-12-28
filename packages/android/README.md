@@ -26,7 +26,7 @@ dependencies {
 - Requires Android 10 (API 29) or later on `arm64-v8a` or `x86_64`.
 - Native libraries are linked for 16 KB page sizes, and the AAR bundles R8 keep rules for JNA and `sh.alpha2`.
 - `META-INF/alpha2/` contains `LICENSE.md`, `THIRD_PARTY_NOTICES.md`, and Rust crate licenses (when built with `ALPHA2_NOTICES`).
-- Compose is built in. Plugins (`Plugin.load(manifestPath, sha256, supplied)`, `Plugin.loadBundled(manifestPath, sha256, nativeDir, supplied)`, `extractPlugin(request, plugin)`, `processPlugin(request, plugin, progress)`) require the `-plugins` AAR. For bundled native Android `.so` plugins, package them as `lib*.so` under `jniLibs/<abi>/`, enable native library extraction (`packaging { jniLibs { useLegacyPackaging = true } }` in Gradle or `android:extractNativeLibs="true"` in `AndroidManifest.xml`) so `applicationInfo.nativeLibraryDir` holds extracted files, and check `plugin.selectedArtifact()` (`target`, `kind`) to confirm `"cdylib"` rather than wasm fallback; see [Derived media and bundled plugins](https://github.com/alpha2-sh/alpha2/blob/main/docs/mobile.md#derived-media-and-bundled-plugins). Copy `content:` URIs from the Storage Access Framework into app storage before passing paths in `supplied`.
+- Compose is built in. Plugins (`Plugin.load(manifestPath, sha256, supplied)`, `Plugin.loadBundled(manifestPath, sha256, nativeDir, supplied)`, `extractPlugin(request, plugin, progress)`, `processPlugin(request, plugin, progress)`) require the `-plugins` AAR. For bundled native Android `.so` plugins, package them as `lib*.so` under `jniLibs/<abi>/`, enable native library extraction (`packaging { jniLibs { useLegacyPackaging = true } }` in Gradle or `android:extractNativeLibs="true"` in `AndroidManifest.xml`) so `applicationInfo.nativeLibraryDir` holds extracted files, and check `plugin.selectedArtifact()` (`target`, `kind`) to confirm `"cdylib"` rather than wasm fallback; see [Derived media and bundled plugins](https://github.com/alpha2-sh/alpha2/blob/main/docs/mobile.md#derived-media-and-bundled-plugins). Copy `content:` URIs from the Storage Access Framework into app storage before passing paths in `supplied`.
 
 ### Build from source
 
@@ -73,7 +73,7 @@ val request = ExportRequest(
 )
 val progress = object : ExportProgress {
     override fun onProgress(event: ExportProgressEvent) {
-        Log.i("export", "${event.framesDone} of ${event.framesTotal}")
+        Log.i("export", "${event.framesDone} of ${event.framesTotal} frames, ${event.soundDone} of ${event.soundTotal} samples")
     }
 }
 val outcome = engine.export(request, progress).use { handle -> handle.outcome() }

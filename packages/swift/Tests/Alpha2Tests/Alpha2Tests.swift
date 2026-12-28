@@ -191,4 +191,39 @@ final class Alpha2Tests: XCTestCase {
         player.end()
         XCTAssertTrue(paused, "the newer stream heard nothing after the older one ended")
     }
+
+    func testSamplesAndWaveformsReadAsFloats() async throws {
+        func little<T: FixedWidthInteger>(_ value: T) -> Data {
+            withUnsafeBytes(of: value.littleEndian) { Data($0) }
+        }
+        let frames = 1_000
+        let header: [Data] = [
+            Data("RIFF".utf8), little(UInt32(36 + frames * 4)), Data("WAVEfmt ".utf8), little(UInt32(16)),
+            little(UInt16(1)), little(UInt16(2)), little(UInt32(8_000)), little(UInt32(32_000)),
+            little(UInt16(4)), little(UInt16(16)), Data("data".utf8), little(UInt32(frames * 4)),
+        ]
+        var wav = header.reduce(into: Data()) { $0.append($1) }
+        for _ in 0..<frames {
+            wav.append(little(Int16(16_384)))
+            wav.append(little(Int16(-8_192)))
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("levels.wav")
+        try wav.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let waveform = try await engine().waveform(request: WaveformRequest(
+            path: url.path, stream: nil, baseBucket: 500, levels: 1
+        )).outcome()
+        let level = try XCTUnwrap(waveform.levels.first)
+        XCTAssertEqual(level.channels.count, 2)
+        XCTAssertEqual(level.channel(0), [0.5, 0.5, 0.5, 0.5, 0.5, 0.5])
+        XCTAssertEqual(level.channel(1), [-0.25, -0.25, 0.25, -0.25, -0.25, 0.25])
+
+        let samples: [Float] = [0.5, -1, 0.25, 3]
+        let block = ExtractAudioBlock(
+            start: 0, startSample: 0, frames: 2, rate: 48_000, channels: 2,
+            samples: samples.reduce(into: Data()) { $0.append(little($1.bitPattern)) }
+        )
+        XCTAssertEqual(block.channel(0), [0.5, -1])
+        XCTAssertEqual(block.channel(1), [0.25, 3])
+    }
 }

@@ -228,6 +228,7 @@ fn a_session_encodes_what_the_renderer_drew_into_its_surfaces() {
     session
         .finish(&alpha2_media::CancelToken::default())
         .expect("finish");
+    assert!(session.stage_timings().video_mux_write > std::time::Duration::ZERO);
     let stats = input.stats();
     input.finish().expect("the input finishes");
     assert_eq!(stats.acquired, 10);

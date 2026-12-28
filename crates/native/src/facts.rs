@@ -14,7 +14,7 @@ use rsmpeg::ffi;
 
 use crate::convert::tick_base;
 use crate::decode::{
-    ProbeResult, demux_failure, interrupt_on_cancel, open_input, probe_context, still_info,
+    ProbeResult, interrupt_on_cancel, open_input, probe_context, read_failure, still_info,
 };
 
 /// `FFmpeg`'s `DURATION_MAX_READ_SIZE`, the first tail read; doubled up to five times while it
@@ -66,9 +66,20 @@ pub fn file_facts(
             byte_length,
         });
     }
-    let mut input = open_input(&source)?;
+    let input = open_input(&source)?;
     interrupt_on_cancel(&input, cancel);
-    let probe = probe_context(&input, &source);
+    input_facts(input, &source, still, byte_length, cancel)
+}
+
+pub(crate) fn input_facts(
+    mut input: DemuxInput,
+    source: &SourceLocation,
+    still: bool,
+    byte_length: u64,
+    cancel: &CancelToken,
+) -> Result<FileFacts, DecodeError> {
+    let probe = probe_context(&input, source)?;
+    every_read_succeeded(&input, cancel)?;
     let mut facts = FileFacts {
         probe,
         frame_rate: None,
@@ -82,21 +93,33 @@ pub fn file_facts(
     if let Some(video) = facts.probe.selected_video {
         facts.frame_rate = measured_rate(&mut input, video, cancel)?;
     }
-    let ends = match media_ends(&source, cancel) {
-        Ok(ends) => Ends {
+    let ends = if let Some(ends) = media_ends(source, cancel)? {
+        Ends {
             file: ends.file,
             video: facts
                 .probe
                 .selected_video
                 .and_then(|video| container_position(&input, video, ends.tracks.len()))
                 .and_then(|position| ends.tracks[position]),
-        },
-        Err(error @ (DecodeError::Cancelled | DecodeError::Source(_))) => return Err(error),
-        Err(_) => demuxer_ends(&mut input, &facts.probe, &source, byte_length, cancel)?,
+        }
+    } else {
+        let ends = demuxer_ends(&mut input, &facts.probe, source, byte_length, cancel)?;
+        every_read_succeeded(&input, cancel)?;
+        ends
     };
     facts.end = ends.file;
     facts.video_end = ends.video;
     Ok(facts)
+}
+
+fn every_read_succeeded(input: &DemuxInput, cancel: &CancelToken) -> Result<(), DecodeError> {
+    if cancel.is_cancelled() {
+        return Err(DecodeError::Cancelled);
+    }
+    match input.failed_read() {
+        Some(error) => Err(read_failure(&error)),
+        None => Ok(()),
+    }
 }
 
 fn still_probe(still: &StillInfo) -> ProbeResult {
@@ -153,16 +176,12 @@ fn visit_presented_packets(
 ) -> Result<(), DecodeError> {
     loop {
         beat_request();
-        let packet = match input.read_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) => return Ok(()),
-            Err(error) => {
-                return demux_failure(input, error, cancel).map(|_| ());
-            }
+        let Ok(Some(packet)) = input.read_packet() else {
+            return every_read_succeeded(input, cancel);
         };
         let outside_edits = packet.flags & ffi::AV_PKT_FLAG_DISCARD.cast_signed() != 0;
         if !outside_edits && !visit(&packet) {
-            return Ok(());
+            return every_read_succeeded(input, cancel);
         }
     }
 }

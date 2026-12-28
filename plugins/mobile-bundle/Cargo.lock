@@ -281,6 +281,7 @@ name = "alpha2-host-plugins"
 version = "0.14.0"
 dependencies = [
  "alpha2-engine",
+ "alpha2-host-worker",
  "alpha2-media",
  "alpha2-model",
  "alpha2-os",
@@ -299,6 +300,13 @@ version = "0.14.0"
 dependencies = [
  "alpha2-host-media",
  "serde_json",
+]
+
+[[package]]
+name = "alpha2-host-worker"
+version = "0.14.0"
+dependencies = [
+ "alpha2-os",
 ]
 
 [[package]]

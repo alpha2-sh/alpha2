@@ -21,7 +21,7 @@ dependencies: [.package(path: "../alpha2/packages/swift")]
 
 - Requires iOS 17 or later (simulator slice is `arm64` only).
 - Each framework slice includes `PrivacyInfo.xcprivacy`, `LICENSE.md`, `THIRD_PARTY_NOTICES.md`, and Rust crate licenses (when built with `ALPHA2_NOTICES`).
-- Compose is built in. Plugins (`Plugin.load(manifestPath:sha256:supplied:)`, `Plugin.loadBundled(manifestPath:sha256:nativeDir:supplied:)`, `extractPlugin(request:plugin:)`, `processPlugin(request:plugin:progress:)`) require the `-plugins` build, which statically links and registers the eight pure-Rust first-party plugins on CPU (`alpha2.transcribe` is not bundled). Inspect `plugin.selectedArtifact()` (`target`, `kind`) to confirm `"staticlib"` rather than `"wasm"`, and see [Derived media and bundled plugins](https://github.com/alpha2-sh/alpha2/blob/main/docs/mobile.md#derived-media-and-bundled-plugins). For security-scoped document-picker URLs in `supplied`, wrap plugin runs with `startAccessingSecurityScopedResource()` / `stopAccessingSecurityScopedResource()`.
+- Compose is built in. Plugins (`Plugin.load(manifestPath:sha256:supplied:)`, `Plugin.loadBundled(manifestPath:sha256:nativeDir:supplied:)`, `extractPlugin(request:plugin:progress:)`, `processPlugin(request:plugin:progress:)`) require the `-plugins` build, which statically links and registers the eight pure-Rust first-party plugins on CPU (`alpha2.transcribe` is not bundled). Inspect `plugin.selectedArtifact()` (`target`, `kind`) to confirm `"staticlib"` rather than `"wasm"`, and see [Derived media and bundled plugins](https://github.com/alpha2-sh/alpha2/blob/main/docs/mobile.md#derived-media-and-bundled-plugins). For security-scoped document-picker URLs in `supplied`, wrap plugin runs with `startAccessingSecurityScopedResource()` / `stopAccessingSecurityScopedResource()`.
 
 ### Build from source
 
@@ -38,14 +38,14 @@ let engine = Alpha2(config: EngineConfig(renderer: .auto, videoDecode: .auto, vi
 try engine.setFonts(fonts: [FontFile(bytes: fontData, faceIndex: 0)])
 ```
 
-- Under `VideoFrameMode.auto`, Metal samples `VideoToolbox` pixel buffers directly on the GPU and renders H.264/HEVC export frames directly into encoder pixel buffers (`surfaceFrames`, `surfaceFallbacks`, and `framesRenderedInPlace` in the export report). Use `.cpu` to copy frames through system memory instead.
+- Under `VideoFrameMode.auto`, Metal samples `VideoToolbox` pixel buffers directly on the GPU and renders 8-bit and 10-bit H.264/HEVC export frames directly into encoder pixel buffers (`surfaceFrames`, `surfaceFallbacks`, and `framesRenderedInPlace` in the export report). Use `.cpu` to copy frames through system memory instead.
 
 ## Export
 
 ```swift
 final class Progress: ExportProgress {
     func onProgress(event: ExportProgressEvent) throws {
-        print("\(event.framesDone) of \(event.framesTotal)")
+        print("\(event.framesDone) of \(event.framesTotal) frames, \(event.soundDone) of \(event.soundTotal) samples")
     }
 }
 

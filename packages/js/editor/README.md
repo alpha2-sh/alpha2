@@ -96,7 +96,7 @@ editor.applyExtraction({ dataSets, timings: {} }, { read });
 ```
 
 - In a page, `bridge.extract(run, { plugin, signal, onProgress })` reads original media held by the bridge and resolves with `{ result, read }` for `applyExtraction`.
-- `plugin` accepts a preloaded `loadPlugin` instance or `{ manifest, sha256, fetch? }` (`onProgress` reports `phase: "load"` while fetching, then extraction progress). `bridge.extractCapabilities()` reports supported capabilities for `pluginProblem` in `alpha2/plugins`.
+- `plugin` accepts a preloaded `loadPlugin` instance or `{ manifest, sha256, fetch? }` (`onProgress` reports `phase: "load"` while fetching, then extraction progress). The files a run's parameters ask for are fetched on the page with the same `fetch`, also when the run itself is in a worker, and kept for the next run of that instance. `bridge.extractCapabilities()` reports supported capabilities for `pluginProblem` in `alpha2/plugins`.
 - Timeline extractions draw frames on a dedicated CPU renderer and mix audio on a dedicated engine instance (master output or `input.node`).
 - `bridge.conform()` lists data sets whose source media changed in `stale_data`; their `made_by` metadata describes how to re-run them.
 

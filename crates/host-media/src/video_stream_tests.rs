@@ -1540,3 +1540,303 @@ fn a_cut_off_file_fails_a_strict_decode_and_ends_a_tolerant_one() {
     assert_eq!(recorded.corrupt_packets[0].pts, Some(20));
     assert_eq!(recorded.video_gaps, []);
 }
+
+struct FallsSilent {
+    inner: FakeBackends,
+    after: usize,
+    error: Option<BackendError>,
+}
+
+struct Silent {
+    inner: Box<dyn VideoDecodeBackend>,
+    left: usize,
+    error: Option<BackendError>,
+}
+
+impl VideoBackends for FallsSilent {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        let inner = self.inner.open(track, kind)?;
+        if kind == BackendKind::Software {
+            return Ok(inner);
+        }
+        Ok(Box::new(Silent {
+            inner,
+            left: self.after,
+            error: self.error.clone(),
+        }))
+    }
+}
+
+impl VideoDecodeBackend for Silent {
+    fn kind(&self) -> BackendKind {
+        self.inner.kind()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        if self.left == 0 {
+            return self.error.take().map_or(Ok(Submit::Busy), Err);
+        }
+        self.left -= 1;
+        self.inner.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        if self.left == 0 {
+            crate::recovery::VIRTUAL_CLOCK.with(|clock| {
+                clock.set(clock.get().map(|now| now + Duration::from_millis(10)));
+            });
+            return Ok(Poll::Pending);
+        }
+        self.inner.receive(wait)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.inner.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.inner.flush()
+    }
+}
+
+fn falling_silent<T>(
+    preference: DecodePreference,
+    error: Option<BackendError>,
+    read: impl FnOnce(&mut VideoStream) -> T,
+) -> (T, Vec<BackendKind>) {
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(Some(Duration::ZERO)));
+    let backends = Arc::new(FallsSilent {
+        inner: FakeBackends::default(),
+        after: 4,
+        error,
+    });
+    let packets = (0..9)
+        .map(|index| packet(index, index, index == 0))
+        .collect::<Vec<_>>();
+    let mut stream = VideoStream::open(
+        FakeReader::boxed(&packets, false),
+        0,
+        Arc::clone(&backends) as Arc<dyn VideoBackends>,
+        StreamOptions {
+            preference,
+            ..StreamOptions::default()
+        },
+    )
+    .expect("opens");
+    let answer = read(&mut stream);
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(None));
+    let opened = backends.inner.opened.lock().expect("lock").clone();
+    (answer, opened)
+}
+
+#[test]
+fn a_silent_hardware_decoder_is_replaced_like_one_that_fails() {
+    let both = vec![BackendKind::Hardware, BackendKind::Software];
+    for error in [Some(BackendError::Failed("decoder fault".into())), None] {
+        let (shown, opened) = falling_silent(DecodePreference::Auto, error.clone(), frames);
+        assert_eq!(shown, (0..9).collect::<Vec<_>>(), "{error:?}");
+        assert_eq!(opened, both, "{error:?}");
+        let (found, opened) = falling_silent(DecodePreference::Auto, error.clone(), |stream| {
+            let frame = stream
+                .seek(ticks(6), &CancelToken::default())
+                .expect("seek");
+            stream.track_units(frame.facts.pts)
+        });
+        assert_eq!((found, opened), (6, both.clone()), "{error:?}");
+    }
+}
+
+#[test]
+fn a_silent_decoder_without_a_replacement_ends_the_decode() {
+    let (error, opened) = falling_silent(DecodePreference::Hardware, None, |stream| {
+        let cancel = CancelToken::default();
+        loop {
+            match stream.next(&cancel) {
+                Ok(frame) => assert!(frame.is_some(), "ended as if it were whole"),
+                Err(error) => break error.to_string(),
+            }
+        }
+    });
+    assert!(error.contains("decode progress budget exceeded"), "{error}");
+    assert_eq!(opened, [BackendKind::Hardware]);
+}
+
+struct NoHardware(FakeBackends);
+
+impl VideoBackends for NoHardware {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        if kind == BackendKind::Hardware {
+            return Err(BackendError::Unsupported("profile 110".into()));
+        }
+        self.0.open(track, kind)
+    }
+}
+
+#[test]
+fn the_refusal_of_the_hardware_reaches_the_user() {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&lines);
+    alpha2_os::set_diagnostic_sink(Some(Arc::new(move |line: &str| {
+        kept.lock().expect("lines").push(line.to_owned());
+    })));
+    let refused = NoHardware(FakeBackends::default());
+    let mut stream = VideoStream::open(
+        FakeReader::boxed(&intra(5), false),
+        0,
+        Arc::new(refused),
+        StreamOptions::default(),
+    )
+    .expect("software opens");
+    let at_the_opening = stream.decoder_report();
+    assert_eq!(frames(&mut stream), [0, 1, 2, 3, 4]);
+    let (mut stream, _) = open(
+        &intra(9),
+        false,
+        Behavior {
+            fail_after: Some((4, BackendError::Failed("fault at packet 4".into()))),
+            ..Behavior::default()
+        },
+    );
+    let whole = stream.decoder_report();
+    assert_eq!(frames(&mut stream).len(), 9);
+    let midway = stream.decoder_report();
+    alpha2_os::set_diagnostic_sink(None);
+
+    let fallback = |error: BackendError| DecoderFallback {
+        kind: BackendKind::Hardware,
+        component: None,
+        reason: error.to_string(),
+    };
+    let report = |kind, fallbacks| DecoderReport {
+        kind,
+        component: None,
+        fallbacks,
+    };
+    assert_eq!(
+        at_the_opening,
+        report(
+            BackendKind::Software,
+            vec![fallback(BackendError::Unsupported("profile 110".into()))]
+        )
+    );
+    assert_eq!(whole, report(BackendKind::Hardware, vec![]));
+    assert_eq!(
+        midway,
+        report(
+            BackendKind::Software,
+            vec![fallback(BackendError::Failed("fault at packet 4".into()))]
+        )
+    );
+    let lines = lines.lock().expect("lines");
+    for reason in ["profile 110", "fault at packet 4"] {
+        let told = lines.iter().filter(|line| line.contains(reason)).count();
+        assert_eq!(told, 1, "{reason}: {lines:?}");
+    }
+}
+
+struct Freezes(FakeBackends, Duration, usize);
+
+struct Freezing(Box<dyn VideoDecodeBackend>, Duration, usize);
+
+impl VideoBackends for Freezes {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        Ok(Box::new(Freezing(
+            self.0.open(track, kind)?,
+            self.1,
+            self.2,
+        )))
+    }
+}
+
+impl VideoDecodeBackend for Freezing {
+    fn kind(&self) -> BackendKind {
+        self.0.kind()
+    }
+
+    fn presentation_order(&self) -> bool {
+        self.0.presentation_order()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        self.0.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        let answer = self.0.receive(wait)?;
+        if matches!(answer, Poll::Frame(_)) {
+            self.2 = self.2.wrapping_sub(1);
+            if self.2 == 0 {
+                crate::recovery::VIRTUAL_CLOCK
+                    .with(|clock| clock.set(clock.get().map(|now| now + self.1)));
+            }
+        }
+        Ok(answer)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.0.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.0.flush()
+    }
+}
+
+fn read_frozen(presentation_order: bool, seconds: u64, at: usize) -> Result<usize, String> {
+    let mut stream = VideoStream::open(
+        FakeReader::boxed(&B_FRAMES, false),
+        0,
+        Arc::new(Freezes(
+            FakeBackends {
+                behavior: Behavior {
+                    presentation_order,
+                    ..Behavior::default()
+                },
+                ..FakeBackends::default()
+            },
+            Duration::from_secs(seconds),
+            at,
+        )),
+        StreamOptions::default(),
+    )
+    .expect("open");
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(Some(Duration::ZERO)));
+    let cancel = CancelToken::default();
+    let mut shown = 0;
+    let outcome = loop {
+        match stream.next(&cancel) {
+            Ok(Some(_)) => shown += 1,
+            Ok(None) => break Ok(shown),
+            Err(error) => break Err(error.to_string()),
+        }
+    };
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(None));
+    outcome
+}
+
+#[test]
+fn a_video_decode_goes_on_after_the_app_was_frozen_for_eleven_seconds() {
+    for presentation_order in [false, true] {
+        for seconds in [9, 11] {
+            for at in 1..=B_FRAMES.len() {
+                assert_eq!(
+                    read_frozen(presentation_order, seconds, at),
+                    Ok(B_FRAMES.len()),
+                    "{seconds} s at picture {at}, presentation order {presentation_order}"
+                );
+            }
+        }
+    }
+}

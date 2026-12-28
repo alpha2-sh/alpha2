@@ -113,8 +113,9 @@ mod wire;
 pub use descriptor::{
     AudioChannels, AudioFormat, BLOCK_FRAMES_RANGE, BackendRecommendation, DEFAULT_BLOCK_FRAMES,
     DEFAULT_MAX_SIZE, DataOutputSpec, Descriptor, Direction, ExtractRequest, InputFrom, InputSpec,
-    MAX_EXTRACTOR_OUTPUTS, MAX_EXTRACTOR_PASSES, MAX_OUTPUT_DESCRIPTION_CHARS,
-    MAX_OUTPUT_LABEL_CHARS, MaskFormat, OutputSpec, Pass, RequestInput, Suggest, VideoFormat,
+    MAX_EXTRACTOR_OUTPUTS, MAX_EXTRACTOR_PASSES, MAX_MEDIA_RECORDS_PER_CALL,
+    MAX_OUTPUT_DESCRIPTION_CHARS, MAX_OUTPUT_LABEL_CHARS, MaskFormat, OutputCap, OutputKind,
+    OutputSpec, Pass, RequestInput, Suggest, VideoFormat,
 };
 pub use diagnose::{
     MANIFEST_CODES, MANIFEST_REFUSED, MANIFEST_TOO_LARGE, MANIFEST_UNSUPPORTED_ABI,
@@ -122,7 +123,7 @@ pub use diagnose::{
 };
 pub use drive::{
     DriveError, Emitter, Extractor, ExtractorError, FramePlace, PassInfo, Supplier, drive,
-    supply_frame,
+    drive_with_progress, supply_frame,
 };
 pub use manifest::{
     ArtifactKind, MAX_ABOUT_AUTHOR_CHARS, MAX_ABOUT_HOMEPAGE_CHARS, MAX_ABOUT_LICENSE_CHARS,

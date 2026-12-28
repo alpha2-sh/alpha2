@@ -1,14 +1,9 @@
 // `runExtractor` drives the engine's session in wasm over media the page or a worker decodes.
 // Re-exports the shared contract from `alpha2/extractor`.
 
+import { coded } from "./coded-error.js";
 import type { AudioTap, WasmCanvasRenderer } from "./effects.js";
-import {
-  coded,
-  type SessionNeed,
-  type SourceFrames,
-  supplySessionNeed,
-  TICKS_PER_SECOND,
-} from "./extract-io.js";
+import { type SessionNeed, supplySessionNeed } from "./extract-io.js";
 import {
   collectEmits,
   type ExtractContext,
@@ -32,8 +27,15 @@ export type {
 } from "./extractor.js";
 export { collectEmits, schemaProblem } from "./extractor.js";
 import type { AudioDecoderBinding, MediabunnyInput } from "./audio-binding.js";
-import type { DataSet, Project } from "./generated/project-schema.js";
+import {
+  type DataSet,
+  type Project,
+  TICKS_PER_SECOND,
+} from "./generated/project-schema.js";
 import { MediabunnyAudioDecoder } from "./mediabunny.js";
+import { beginStep, endingAborted, step } from "./run-steps.js";
+import type { SourceAudio } from "./source-audio.js";
+import type { SourceFrames } from "./source-frames.js";
 
 /** Stepping and input-supply methods shared by wasm `ExtractSession` and `ProcessSession`. */
 export interface WasmStepSession {
@@ -142,22 +144,6 @@ export interface RunExtractorRequest {
   readonly onProgress?: (progress: ExtractProgress) => void;
 }
 
-/** Calls an extractor step, turning its failure into `EXTRACTOR_FAILED`. */
-async function step<T>(call: () => T | Promise<T>): Promise<T> {
-  try {
-    return await call();
-  } catch (cause) {
-    // A plugin's failure already carries the code every surface reports it with.
-    if (
-      cause instanceof Error &&
-      typeof (cause as { code?: unknown }).code === "string"
-    )
-      throw cause;
-    const message = cause instanceof Error ? cause.message : String(cause);
-    throw coded("EXTRACTOR_FAILED", `the extractor failed: ${message}`, cause);
-  }
-}
-
 /** The engine calls {@link engineTimelineAudio} mixes with. */
 export type TimelineAudioEngine = Pick<
   WasmCanvasRenderer,
@@ -238,11 +224,34 @@ const SUPPLY_AHEAD_TICKS = 2n * BigInt(TICKS_PER_SECOND);
 const KEEP_BEHIND_TICKS = 2n * BigInt(TICKS_PER_SECOND);
 const INTERPOLATION_MARGIN_SAMPLES = 2;
 
+interface AudioSupplyNeed {
+  readonly sourceId: string;
+  readonly stream?: number;
+  readonly startTicks: string;
+  readonly endTicks: string;
+}
+
+function supplyAhead(
+  needs: readonly AudioSupplyNeed[],
+  need: AudioSupplyNeed,
+): bigint {
+  const end = BigInt(need.endTicks);
+  let ahead = SUPPLY_AHEAD_TICKS;
+  for (const other of needs) {
+    if (other.sourceId !== need.sourceId || other.stream !== need.stream)
+      continue;
+    const halfWay = (BigInt(other.startTicks) - end) / 2n;
+    if (halfWay > 0n && halfWay < ahead) ahead = halfWay;
+  }
+  return ahead;
+}
+
 /**
  * A {@link TimelineAudioSupply} that decodes what `engine` asks for from `media`, the file of
- * each audible source, with `binding`'s resampler, and uploads it at the project rate two
- * seconds ahead of each read, dropping what lies two seconds behind the earliest. `close`
- * releases the decoders. A source without a file rejects with `MISSING_INPUT`.
+ * each audible source, with `binding`'s resampler, and uploads it at the project rate up to two
+ * seconds ahead of each read, or half way to the next read of the source, dropping what lies two
+ * seconds behind the earliest. `close` releases the decoders. A source without a file rejects with
+ * `MISSING_INPUT`.
  */
 export function mediaAudioSupply(
   engine: AudioSupplyEngine,
@@ -255,12 +264,9 @@ export function mediaAudioSupply(
   const ticksPerSecond = BigInt(TICKS_PER_SECOND);
   return {
     async supply(startSample, frames, again) {
-      const needs = JSON.parse(engine.audioNeeds(startSample, frames)) as {
-        sourceId: string;
-        stream?: number;
-        startTicks: string;
-        endTicks: string;
-      }[];
+      const needs = JSON.parse(
+        engine.audioNeeds(startSample, frames),
+      ) as AudioSupplyNeed[];
       const earliest = new Map<string, bigint>();
       for (const need of needs) {
         const start = BigInt(need.startTicks);
@@ -319,7 +325,7 @@ export function mediaAudioSupply(
           {
             sourceId: need.sourceId,
             startMediaTimeTicks: start,
-            endMediaTimeTicks: end + SUPPLY_AHEAD_TICKS,
+            endMediaTimeTicks: end + supplyAhead(needs, need),
             generation: 0,
           },
           Number(rate),
@@ -366,7 +372,16 @@ export function mediaAudioSupply(
  * planes, `FRAME_UNREADABLE` for planes that cannot be read back, and `ABORTED` on
  * `request.signal`. A decoder failure after the first frame rejects with the browser's error.
  */
-export async function runExtractor(
+export function runExtractor(
+  request: RunExtractorRequest,
+  extractor: Extractor,
+): Promise<ExtractResult> {
+  return endingAborted(request.signal, "the extraction was cancelled", () =>
+    extraction(request, extractor),
+  );
+}
+
+async function extraction(
   request: RunExtractorRequest,
   extractor: Extractor,
 ): Promise<ExtractResult> {
@@ -406,11 +421,11 @@ export async function runExtractor(
       throw coded("ABORTED", "the extraction was cancelled");
   };
   const sources = new Map<string, SourceFrames>();
-  const audio = new Map<string, MediabunnyAudioDecoder>();
+  const audio = new Map<string, SourceAudio>();
   try {
     const context = JSON.parse(session.context()) as ExtractContext;
     report();
-    await step(() => extractor.begin?.(context));
+    await beginStep("extractor", extractor, context, request.signal);
     for (;;) {
       stopIfAborted();
       const next = JSON.parse(session.next()) as {
@@ -444,7 +459,7 @@ export async function runExtractor(
       if (next.step === "pass") {
         report();
         const pass = next.pass ?? 0;
-        await step(() =>
+        await step("extractor", () =>
           extractor.pass?.({
             pass,
             direction: next.direction === "backward" ? "backward" : "forward",
@@ -452,7 +467,7 @@ export async function runExtractor(
         );
       } else if (next.step === "video") {
         const data = session.videoBytes();
-        await step(() =>
+        await step("extractor", () =>
           extractor.video?.(
             {
               time: next.time ?? 0,
@@ -466,7 +481,7 @@ export async function runExtractor(
         );
       } else {
         const samples = session.audioSamples();
-        await step(() =>
+        await step("extractor", () =>
           extractor.audio?.(
             {
               start: next.start ?? 0,
@@ -485,7 +500,7 @@ export async function runExtractor(
     }
     report();
     const { emits, out } = collectEmits();
-    await step(() => extractor.end?.(out));
+    await step("extractor", () => extractor.end?.(out));
     session.emit(JSON.stringify(emits));
     const dataSets = JSON.parse(
       session.finish(

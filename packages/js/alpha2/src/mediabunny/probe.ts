@@ -54,16 +54,20 @@ const SILENT_PLANE_RMS = 1e-4;
 
 type StreamHeader = Parameters<typeof chromaSitingForStream>;
 
+/** What a read of a track's header settles to: null for what the file does not state. */
+export type HeaderRead = <T>(reading: Promise<T>) => Promise<T | null>;
+
+const nullOnFailure: HeaderRead = (reading) => reading.catch(() => null);
+
 async function streamHeader(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
+  read = nullOnFailure,
 ): Promise<StreamHeader> {
-  const config = await track.getDecoderConfig().catch(() => null);
+  const config = await read(track.getDecoderConfig());
   const description = config?.description ?? undefined;
   const first =
-    description === undefined
-      ? await packets.getFirstPacket().catch(() => null)
-      : null;
+    description === undefined ? await read(packets.getFirstPacket()) : null;
   return [config?.codec ?? track.codec, description, first?.data];
 }
 
@@ -77,27 +81,30 @@ export async function streamChromaSiting(
 /**
  * The shape of `track`'s samples, `undefined` for square ones: the container's ratio when it
  * declares a non-square one, else the H.264 or HEVC parameter sets' (FFmpeg's
- * `av_guess_sample_aspect_ratio`), since mediabunny reads only the container's.
+ * `av_guess_sample_aspect_ratio`), since mediabunny reads only the container's. A `read` that rejects
+ * makes a failed read an error, where the default takes it as not stated.
  */
 export async function streamSampleAspect(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
+  read = nullOnFailure,
 ): Promise<SampleAspect | undefined> {
-  const declared = await track.getPixelAspectRatio().catch(() => null);
+  const declared = await read(track.getPixelAspectRatio());
   if (declared && declared.num !== declared.den) return declared;
-  return sampleAspectForStream(...(await streamHeader(track, packets)));
+  return sampleAspectForStream(...(await streamHeader(track, packets, read)));
 }
 
 /**
  * The size of `track`'s picture before its rotation: less the crop its H.264 or HEVC parameter sets
- * declare, where mediabunny may state the coded size.
+ * declare, where mediabunny may state the coded size. `read` is as in {@link streamSampleAspect}.
  */
 export async function streamVisibleSize(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
+  read = nullOnFailure,
 ): Promise<PictureSize> {
   return (
-    visibleSizeForStream(...(await streamHeader(track, packets))) ?? {
+    visibleSizeForStream(...(await streamHeader(track, packets, read))) ?? {
       width: track.codedWidth,
       height: track.codedHeight,
     }
