@@ -702,6 +702,7 @@ fn process(
         effect_assets: &effect_assets,
         effects,
         range: input.range,
+        rate: frame_rate,
         session: None,
     });
     let mut supplier = HostSupplier {

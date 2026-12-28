@@ -344,11 +344,12 @@ fn with_timeline_frames(
     let range = project.default_export_range().expect("range");
     let mut frames = crate::extract_request::TimelineFrames {
         host: &mut host,
-        project,
         assets: &paths,
         effect_assets: &HashMap::new(),
         effects: Vec::new(),
         range,
+        rate: project.settings.frame_rate,
+        project,
         session: None,
     };
     read(&mut frames);
@@ -370,6 +371,36 @@ fn a_timeline_run_keeps_one_decoder_open() {
         let metrics = &frames.session.as_ref().expect("one session").metrics;
         assert_eq!(metrics.software_decoded_frames, 15);
         assert_eq!(metrics.decoder_session_reopens, 0);
+    });
+}
+
+#[test]
+fn a_backward_timeline_pass_decodes_from_windows() {
+    let _gpu = gpu_test_lock();
+    let end = 60 * 4_000;
+    let mut project = project();
+    project["timeline"]["tracks"][0]["clips"][0]["timeline_range"]["end"] = json!(end);
+    project["timeline"]["tracks"][0]["clips"][0]["source_range"]["end"] = json!(end);
+    with_timeline_frames("h264-4k-long-gop.mp4", &project, |frames| {
+        let mut pass = |order: &mut dyn Iterator<Item = i64>| {
+            order
+                .map(|frame| {
+                    let time = MediaTime::from_ticks(frame * 4_000);
+                    frames.frame(time, 64, None).expect("a frame").rgba
+                })
+                .collect::<Vec<_>>()
+        };
+        let forward = pass(&mut (0..60));
+        let mut backward = pass(&mut (0..60).rev());
+        backward.reverse();
+        assert!(forward == backward, "the way back differs");
+        let metrics = &frames.session.as_ref().expect("one session").metrics;
+        let (hits, windows) = (metrics.reverse_cache_hits, metrics.reverse_windows_built);
+        assert!(
+            hits >= 58,
+            "{hits} of 60 frames came from {windows} windows"
+        );
+        assert!(windows <= 8, "{windows} windows for 60 frames");
     });
 }
 

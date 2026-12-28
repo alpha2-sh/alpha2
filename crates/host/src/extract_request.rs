@@ -14,7 +14,7 @@ use alpha2_engine::extract::{
 use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
 use alpha2_model::{MediaFingerprint, Project};
-use alpha2_time::{MediaTime, TimeRange};
+use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -464,6 +464,7 @@ pub(crate) struct TimelineFrames<'a> {
     pub(crate) effect_assets: &'a HashMap<String, PathBuf>,
     pub(crate) effects: Vec<crate::protocol::EffectRequest>,
     pub(crate) range: TimeRange,
+    pub(crate) rate: FrameRate,
     pub(crate) session: Option<StillSession>,
 }
 
@@ -482,7 +483,10 @@ impl TimelineFrames<'_> {
                 effects: self.effects.clone(),
                 alpha: false,
             },
-            &StillTimes::Within(self.range),
+            &StillTimes::Passes {
+                range: self.range,
+                rate: self.rate,
+            },
         )
     }
 
@@ -710,6 +714,10 @@ fn extract(
     };
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
+        rate: session
+            .context()
+            .frame_rate
+            .unwrap_or(parsed.settings.frame_rate),
         project: parsed,
         assets: &paths,
         effect_assets: &effect_assets,
