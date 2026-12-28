@@ -1206,6 +1206,48 @@ fn an_export_without_video_writes_an_m4a_and_a_stem_pair() {
     let _ = std::fs::remove_file(path);
 }
 
+#[test]
+fn an_export_with_video_finishes_its_encoded_stems() {
+    let assets = [
+        ("image-source", "cross_topology_parity.png"),
+        ("audio-source", "audio-only-aac-priming.m4a"),
+    ];
+    let stems = (0..6)
+        .map(|index| {
+            let path = std::env::temp_dir().join(format!("video-stem-{index}.m4a"));
+            let _ = std::fs::remove_file(&path);
+            crate::StemRequest {
+                node: crate::AudioNode::Track { id: "audio".into() },
+                tap: Some(crate::StemTap::PreFader),
+                output_path: path.to_string_lossy().into_owned(),
+                audio_codec: Some("aac".into()),
+                audio_quality: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    for _ in 0..3 {
+        let (path, report) = try_export_request(
+            EngineConfig::default(),
+            "host-audio-export-project.json",
+            (&assets, &[]),
+            &[],
+            "video-with-stems.mp4",
+            ExportRequest {
+                stems: stems.clone(),
+                ..ExportRequest::default()
+            },
+        );
+        let report = report.expect("export");
+        assert!(report["frames"].as_u64().expect("frames") > 0);
+        for stem in &stems {
+            let stem_path = std::path::Path::new(&stem.output_path);
+            check_sound(stem_path);
+            let _ = std::fs::remove_file(stem_path);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Counts the frames an export reports.
 struct Counting(std::sync::atomic::AtomicU64);
 
