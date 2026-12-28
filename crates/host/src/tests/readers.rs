@@ -286,3 +286,73 @@ fn documents_are_read_here_when_the_operator_asks() {
     assert_eq!(answered["ok"], true, "{answered}");
     assert_eq!(serving.finish(), Some(0));
 }
+
+#[test]
+#[cfg(feature = "extensions")]
+fn conform_reports_a_source_that_ends_its_reader_as_unsupported_and_goes_on() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("readers-conform");
+    let mut serving = serve("");
+    let clip = |id: &str, at: i64| {
+        json!({"id": format!("clip-{id}"), "source_id": id,
+               "timeline_range": {"start": at, "end": at + 48_000},
+               "source_range": {"start": 0, "end": 48_000}})
+    };
+    let logo = |id: &str| json!({"id": id, "locator": format!("asset://{id}"), "kind": "image", "provider": {"format": "svg"}});
+    let mut project = project();
+    project["sources"] = json!([logo("a"), logo("b"), logo("c")]);
+    project["timeline"]["tracks"][0]["clips"] =
+        json!([clip("a", 0), clip("b", 48_000), clip("c", 96_000)]);
+    serving.write(
+        &json!({
+            "protocolVersion": 2, "requestId": "conform", "operation": "conform",
+            "project": project,
+            "assets": {
+                "a": svg(&directory, "a.svg", "never"),
+                "b": svg(&directory, "b.svg", "probe abort"),
+                "c": svg(&directory, "c.svg", "never"),
+            },
+        })
+        .to_string(),
+    );
+    let answered = answer(&serving, "conform");
+    assert_eq!(answered["ok"], true, "{answered}");
+    let issues = |id: &str| {
+        answered["result"]["report"]["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["source_id"] == id)
+            .expect("the source")["issues"]
+            .clone()
+    };
+    assert_eq!(issues("a"), json!([]), "{answered}");
+    assert_eq!(issues("c"), json!([]), "{answered}");
+    assert_eq!(issues("b")[0]["kind"], "unsupported", "{answered}");
+    let reason = issues("b")[0]["reason"].to_string();
+    assert!(reason.contains("the process that reads it"), "{reason}");
+    assert_eq!(answered["hostState"], "ready", "{answered}");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn a_reader_that_cannot_start_fails_a_conform() {
+    let directory = scratch_directory("readers-conform-missing");
+    let mut serving = ServeChild::start(SERVE_CHILD, &[(TEST_PROGRAM_ENV, "no-such-program")]);
+    serving.write(
+        &json!({
+            "protocolVersion": 2, "requestId": "one", "operation": "conform",
+            "project": project(),
+            "assets": {"logo": svg(&directory, "sound.svg", "never")},
+        })
+        .to_string(),
+    );
+    let answered = answer(&serving, "one");
+    assert_eq!(answered["error"]["code"], "INTERNAL", "{answered}");
+    assert_eq!(
+        answered["error"]["details"]["reader"]["ended"], "not-started",
+        "{answered}"
+    );
+    assert_eq!(answered["hostState"], "ready", "{answered}");
+    assert_eq!(serving.finish(), Some(0));
+}
