@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use alpha2_extensions::{
     DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, FrameShare, MAX_RESOURCE_BYTES,
-    Registry, ResourceResolver, SharedResolver, VisualSource, check_document_size, document_limit,
+    OpenSource as SourceToOpen, ReaderEnd, Registry, ResourceResolver, SharedResolver,
+    SourceOpener, VisualSource, check_document_size, document_limit,
 };
 use alpha2_media::{
     CancelToken, ChromaLocation, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect,
@@ -67,6 +68,8 @@ pub struct ProviderError {
     pub code: Option<&'static str>,
     /// What failed.
     pub message: String,
+    /// More about it, as the members of an answer's `details`.
+    pub details: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl std::fmt::Display for ProviderError {
@@ -82,13 +85,14 @@ impl From<String> for ProviderError {
         Self {
             code: None,
             message,
+            details: None,
         }
     }
 }
 
 /// Opened on first use and shared by every decode session.
 pub struct ProviderMedia {
-    registry: Registry,
+    opener: Arc<dyn SourceOpener>,
     specs: HashMap<SourceId, ProviderSource>,
     files: ProviderFiles,
     fit: (u32, u32),
@@ -155,11 +159,17 @@ struct Slot {
 }
 
 impl ProviderMedia {
-    /// The provider sources `project` uses, reading `files`, with `budget` bytes for the open
-    /// sources. Vector ones are rasterized to fit `fit`, or the share of it that
+    /// The provider sources `project` uses, reading `files` through `opener`, with `budget` bytes
+    /// for the open sources. Vector ones are rasterized to fit `fit`, or the share of it that
     /// [`alpha2_eval::raster_scales`] gives.
     #[must_use]
-    pub fn new(project: &Project, files: ProviderFiles, fit: (u32, u32), budget: u64) -> Self {
+    pub fn new(
+        opener: Arc<dyn SourceOpener>,
+        project: &Project,
+        files: ProviderFiles,
+        fit: (u32, u32),
+        budget: u64,
+    ) -> Self {
         let specs = project
             .used_sources()
             .into_iter()
@@ -171,7 +181,7 @@ impl ProviderMedia {
             })
             .collect();
         Self {
-            registry: Registry::with_defaults(),
+            opener,
             specs,
             files,
             fit,
@@ -191,7 +201,7 @@ impl ProviderMedia {
     #[must_use]
     pub fn none() -> Arc<Self> {
         Arc::new(Self {
-            registry: Registry::default(),
+            opener: Arc::new(Registry::default()),
             specs: HashMap::new(),
             files: ProviderFiles::default(),
             fit: (0, 0),
@@ -364,6 +374,11 @@ impl ProviderMedia {
             let cancelled = cancel.clone();
             let _cancel =
                 alpha2_extensions::watch_cancel(Arc::new(move || cancelled.is_cancelled()));
+            let limited = self
+                .specs
+                .get(source)
+                .is_some_and(|spec| self.opener.limits_its_calls(spec));
+            let _limited = heartbeat.filter(|_| limited).map(ProviderWatch::waiting);
             if visual.is_none() {
                 let opened = match &slot.readers {
                     Some(readers) => self.open_reader(source, readers, heartbeat),
@@ -503,6 +518,7 @@ impl ProviderMedia {
             Some(remote) => ProviderError {
                 code: Some(remote.failure.code()),
                 message: format!("extension source {}: {}", source.as_str(), remote.message),
+                details: None,
             },
             None => refused(source, error),
         }
@@ -528,8 +544,13 @@ impl ProviderMedia {
             &self.files.fonts,
             Arc::clone(&self.remote_failure),
         )?);
-        self.registry
-            .open_within(spec, own, resolver, &self.frame_share)
+        self.opener.open(SourceToOpen {
+            source: spec,
+            bytes: own,
+            resolver,
+            share: &self.frame_share,
+            fit: Some(self.fit_of(source)),
+        })
     }
 }
 
@@ -895,17 +916,50 @@ pub fn frame_files(
     Ok(files)
 }
 
-/// A missing resource is `MISSING_INPUT`; a file the provider will not draw is `INVALID_INPUT`.
+/// A missing resource is `MISSING_INPUT`; a file the provider will not draw is `INVALID_INPUT`, and
+/// so is one that crashes its reader, as it does again.
 fn refused(source: &SourceId, error: &ExtensionError) -> ProviderError {
     let code = match error {
         ExtensionError::MissingResource(_) => "MISSING_INPUT",
         ExtensionError::Cancelled => "CANCELLED",
+        ExtensionError::Reader { end, .. } => match end {
+            ReaderEnd::MemoryLimit { .. } | ReaderEnd::TimeLimit { .. } => "RESOURCE_LIMIT",
+            ReaderEnd::NotStarted => "INTERNAL",
+            _ => "INVALID_INPUT",
+        },
         _ => "INVALID_INPUT",
     };
     ProviderError {
         code: Some(code),
         message: format!("extension source {}: {error}", source.as_str()),
+        details: match error {
+            ExtensionError::Reader { end, .. } => Some(reader_details(*end)),
+            _ => None,
+        },
     }
+}
+
+/// `{"reader": {"ended": ...}}` for an answer's `details`.
+#[must_use]
+pub fn reader_details(end: ReaderEnd) -> serde_json::Map<String, serde_json::Value> {
+    let reader = match end {
+        ReaderEnd::Crashed {
+            signal: Some(signal),
+            ..
+        } => serde_json::json!({"ended": "crashed", "signal": signal}),
+        ReaderEnd::Crashed {
+            exit: Some(exit), ..
+        } => serde_json::json!({"ended": "crashed", "exit": exit}),
+        ReaderEnd::MemoryLimit { limit_bytes } => {
+            serde_json::json!({"ended": "memory-limit", "limitBytes": limit_bytes})
+        }
+        ReaderEnd::TimeLimit { limit_ms } => {
+            serde_json::json!({"ended": "time-limit", "limitMs": limit_ms})
+        }
+        ReaderEnd::NotStarted => serde_json::json!({"ended": "not-started"}),
+        _ => serde_json::json!({"ended": "crashed"}),
+    };
+    serde_json::Map::from_iter([("reader".to_owned(), reader)])
 }
 
 /// On a little-endian target the halves already are the plane's bytes, so the plane shares the
@@ -929,3 +983,7 @@ impl AsRef<[u8]> for LittleEndianHalves {
         bytemuck::cast_slice(&self.0)
     }
 }
+
+#[cfg(test)]
+#[path = "providers_tests.rs"]
+mod tests;

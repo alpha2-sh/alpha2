@@ -150,6 +150,7 @@ impl Host {
         size: RenderSize,
     ) -> Arc<alpha2_host_pipeline::providers::ProviderMedia> {
         let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
+            std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
             project,
             self.provider_files.clone(),
             (size.width, size.height),

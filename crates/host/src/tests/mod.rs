@@ -637,6 +637,11 @@ fn names_written_file(named: &Path, written: &Path) -> bool {
         && named.is_file()
 }
 
+#[cfg(feature = "extensions")]
+fn source_opener() -> Arc<dyn alpha2_extensions::SourceOpener> {
+    Arc::new(alpha2_extensions::Registry::with_defaults())
+}
+
 fn scratch_directory(name: &str) -> alpha2_test_support::ScratchDir {
     alpha2_native::require_pinned_ffmpeg_for_tests();
     alpha2_test_support::scratch_dir(name)

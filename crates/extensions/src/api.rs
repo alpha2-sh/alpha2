@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use alpha2_model::{LinearPrimaries, ProviderSource};
 use alpha2_time::{FrameRate, MediaTime};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::budget::FrameShare;
 
@@ -16,7 +16,7 @@ pub const MAX_NORMALIZED_DELAY_MS: u32 = 10;
 pub const NORMALIZED_DELAY_MS: u32 = 100;
 
 /// A format a provider reads.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Format {
@@ -45,7 +45,7 @@ pub enum Format {
 }
 
 /// When a source's frames are shown, in source time.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Timing {
@@ -136,7 +136,7 @@ fn frame_start(rate: FrameRate, index: usize) -> MediaTime {
 }
 
 /// Something a provider did that the user should know about.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Diagnostic {
@@ -202,7 +202,7 @@ pub enum Diagnostic {
 }
 
 /// The primaries of linear-light media and where they came from.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct LinearColor {
     /// The named primaries the chromaticities are, if any.
@@ -214,7 +214,7 @@ pub struct LinearColor {
 }
 
 /// Where a source's color description comes from.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorOrigin {
     /// The file declares it.
@@ -226,7 +226,7 @@ pub enum ColorOrigin {
 }
 
 /// What probing a file finds.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct ProbeReport {
     /// The format.
@@ -312,6 +312,29 @@ pub struct VisualFrame {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+impl VisualFrame {
+    /// A frame of `size` (width, height), for a source whose frames are made elsewhere.
+    #[must_use]
+    pub const fn new(
+        size: (u32, u32),
+        pixels: FramePixels,
+        index: usize,
+        start: MediaTime,
+        end: Option<MediaTime>,
+        diagnostics: Vec<Diagnostic>,
+    ) -> Self {
+        Self {
+            width: size.0,
+            height: size.1,
+            pixels,
+            index,
+            start,
+            end,
+            diagnostics,
+        }
+    }
+}
+
 /// Why a provider could not answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -328,6 +351,38 @@ pub enum ExtensionError {
     Mismatch(String),
     /// The caller cancelled the call ([`crate::watch_cancel`]).
     Cancelled,
+    /// The process a host reads the source in ended before it answered.
+    Reader {
+        /// How it ended.
+        end: ReaderEnd,
+        /// The same, for a person.
+        message: String,
+    },
+}
+
+/// How a process that reads sources for a host ended before it answered.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ReaderEnd {
+    /// A crash, or an answer that broke the protocol.
+    Crashed {
+        /// The signal that ended it, where the system has signals.
+        signal: Option<i32>,
+        /// The code it exited with.
+        exit: Option<i64>,
+    },
+    /// It needed more memory than it may use.
+    MemoryLimit {
+        /// The limit, in bytes.
+        limit_bytes: u64,
+    },
+    /// One call took longer than it may.
+    TimeLimit {
+        /// The limit, in milliseconds.
+        limit_ms: u64,
+    },
+    /// It could not be started, or is another version. Says nothing about the source.
+    NotStarted,
 }
 
 impl fmt::Display for ExtensionError {
@@ -339,6 +394,7 @@ impl fmt::Display for ExtensionError {
             Self::MissingResource(locator) => write!(formatter, "missing resource {locator}"),
             Self::Mismatch(message) => write!(formatter, "mismatch: {message}"),
             Self::Cancelled => formatter.write_str("cancelled"),
+            Self::Reader { message, .. } => formatter.write_str(message),
         }
     }
 }

@@ -23,7 +23,7 @@ pub(crate) use document::REFERENCE_LEVELS;
 use std::collections::HashMap;
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use alpha2_time::MediaTime;
 use resvg::tiny_skia::{Pixmap, Transform};
@@ -368,14 +368,13 @@ fn parse(
     text: usize,
     images: u64,
 ) -> Result<(Tree, Rasters, ProbeReport, usize), ExtensionError> {
-    let registered_fonts = resolver.fonts();
     let missing_fonts = Mutex::new(Vec::<String>::new());
     let image_reports = Mutex::new(Vec::<Diagnostic>::new());
     let reading = Reading::new(text, images);
     let options = Options {
         // Filled on the first font request, so documents without text load no fonts.
         fontdb: Arc::new(usvg::fontdb::Database::new()),
-        font_resolver: font_resolver(&registered_fonts, &missing_fonts),
+        font_resolver: font_resolver(resolver, &missing_fonts),
         image_href_resolver: image_resolver(resolver, &image_reports, &reading),
         ..Options::default()
     };
@@ -433,18 +432,19 @@ fn parse(
     ))
 }
 
-/// Selects fonts from `registered`, loading them on the first request, and records unmatched
+/// Selects fonts from `resolver`, asking it on the first request, and records unmatched
 /// families in `missing`. usvg asks only for text it actually draws.
 fn font_resolver<'a>(
-    registered: &'a [Arc<[u8]>],
+    resolver: &'a dyn ResourceResolver,
     missing: &'a Mutex<Vec<String>>,
 ) -> FontResolver<'a> {
     let select_font = FontResolver::default_font_selector();
+    let registered = OnceLock::new();
     FontResolver {
         select_font: Box::new(move |font, fontdb| {
             if fontdb.is_empty() {
                 let fontdb = Arc::make_mut(fontdb);
-                for font in registered {
+                for font in registered.get_or_init(|| resolver.fonts()) {
                     // Shared, not copied; the source keeps its fonts as long as its tree.
                     fontdb
                         .load_font_source(usvg::fontdb::Source::Binary(Arc::new(Arc::clone(font))));
