@@ -1195,8 +1195,8 @@ fn raw_track_id(bytes: &[u8], payload: usize, end: usize) -> Option<u32> {
     None
 }
 
-/// Speakers declared by a `chan` or version-0 `chnl` box inside a `moov` box for `track_id`,
-/// falling back to the first track with a layout box if `track_id` does not match.
+/// Speakers declared by the `chan` or version-0 `chnl` box of track `track_id` in a `moov` box;
+/// `None` when the track has none. The first box of any track counts when no track has the id.
 #[must_use]
 pub fn mp4_moov_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<SpeakerLayout> {
     if moov.len() < 8 {
@@ -1207,30 +1207,25 @@ pub fn mp4_moov_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<Sp
     if children_start > moov.len() {
         return None;
     }
-    let mut first = None;
-    let mut chosen = None;
+    let mut declared = None;
     for (kind, payload, end) in iter_raw_boxes(moov, children_start, moov.len()) {
         if &kind != b"trak" {
             continue;
         }
-        let Some(found) = find_raw_layout_box(
+        let found = find_raw_layout_box(
             moov,
             payload,
             end,
             MAX_RAW_LAYOUT_DEPTH,
             RawBoxContext::Track,
-        ) else {
-            continue;
-        };
+        );
         if raw_track_id(moov, payload, end) == Some(track_id) {
-            chosen = Some(found);
+            declared = found;
             break;
         }
-        if first.is_none() {
-            first = Some(found);
-        }
+        declared = declared.or(found);
     }
-    match chosen.or(first)? {
+    match declared? {
         RawLayoutBox::Chan(body) => mov_chan_speakers(body, channels),
         RawLayoutBox::Chnl(body) => iso_chnl_speakers(body, channels),
     }
