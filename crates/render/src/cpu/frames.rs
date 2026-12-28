@@ -11,13 +11,14 @@ use crate::recent_use::RecentPeaks;
 const MIN_BYTES: usize = 1 << 20;
 /// A 4K frame holds two or three frame-sized buffers at once.
 const MAX_BUFFERS: usize = 8;
+const CLASSES_PER_DOUBLING: usize = 8;
 const DEFAULT_BUDGET_BYTES: u64 = 768 << 20;
 
 pub(crate) type HalfPixel = [u16; 4];
 
-/// Idle half-float pixel buffers of one CPU renderer, reused by exact length.
+/// Idle half-float pixel buffers of one CPU renderer, reused by size class.
 ///
-/// Per length it keeps as many buffers as any of the last
+/// Per class it keeps as many buffers as any of the last
 /// [`crate::recent_use::RECENT_FRAMES`] frames took from it at once, whatever the limits; the
 /// count and byte limits bound only the idle buffers beyond that, oldest first.
 #[derive(Debug)]
@@ -60,20 +61,30 @@ impl FramePool {
     /// picture, so the caller writes every pixel.
     pub(crate) fn take(&self, len: usize) -> Vec<HalfPixel> {
         if bytes_of(len) >= MIN_BYTES as u64 {
+            let class = size_class(len);
             let mut state = self.lock();
-            let taken = state.recent_use.entry(len).or_insert(RecentTakes {
+            let taken = state.recent_use.entry(class).or_insert(RecentTakes {
                 out_this_frame: 0,
                 peaks: RecentPeaks::new(),
             });
             taken.out_this_frame = taken.out_this_frame.saturating_add(1);
             taken.peaks.raise(taken.out_this_frame);
-            if let Some(index) = state.idle.iter().rposition(|buffer| buffer.len() == len) {
-                let buffer = state.idle.remove(index).expect("the index is in range");
-                state.bytes -= bytes_of(len);
+            if let Some(index) = state
+                .idle
+                .iter()
+                .rposition(|buffer| buffer.capacity() == class)
+            {
+                let mut buffer = state.idle.remove(index).expect("the index is in range");
+                state.bytes -= bytes_of(class);
                 drop(state);
                 self.reused.fetch_add(1, Ordering::Relaxed);
+                buffer.resize(len, [0; 4]);
                 return buffer;
             }
+            drop(state);
+            let mut buffer = vec![[0; 4]; class];
+            buffer.truncate(len);
+            return buffer;
         }
         vec![[0; 4]; len]
     }
@@ -81,12 +92,13 @@ impl FramePool {
     /// Keeps `buffer` for a later [`Self::take`], evicting the oldest spare buffers past the
     /// limits.
     pub(crate) fn give_back(&self, buffer: Vec<HalfPixel>) {
-        let bytes = bytes_of(buffer.len());
-        if bytes < MIN_BYTES as u64 || buffer.capacity() != buffer.len() {
+        let class = buffer.capacity();
+        let bytes = bytes_of(class);
+        if bytes < MIN_BYTES as u64 || class != size_class(class) {
             return;
         }
         let mut state = self.lock();
-        if let Some(taken) = state.recent_use.get_mut(&buffer.len()) {
+        if let Some(taken) = state.recent_use.get_mut(&class) {
             taken.out_this_frame = taken.out_this_frame.saturating_sub(1);
         }
         state.idle.push_back(buffer);
@@ -144,7 +156,7 @@ impl State {
         let mut evicted = Vec::new();
         let mut index = 0;
         while self.idle.len() > MAX_BUFFERS || self.bytes > self.budget {
-            let Some(len) = self.idle.get(index).map(Vec::len) else {
+            let Some(len) = self.idle.get(index).map(Vec::capacity) else {
                 break;
             };
             if self.idle_of(len) <= self.kept_idle(len) {
@@ -167,9 +179,14 @@ impl State {
     fn idle_of(&self, len: usize) -> usize {
         self.idle
             .iter()
-            .filter(|buffer| buffer.len() == len)
+            .filter(|buffer| buffer.capacity() == len)
             .count()
     }
+}
+
+fn size_class(len: usize) -> usize {
+    let class_step = len.next_power_of_two() / 2 / CLASSES_PER_DOUBLING;
+    len.next_multiple_of(class_step.max(1))
 }
 
 const fn bytes_of(len: usize) -> u64 {
@@ -189,7 +206,7 @@ mod tests {
         buffer[0] = [1, 2, 3, 4];
         let address = buffer.as_ptr();
         pool.give_back(buffer);
-        assert_eq!(pool.take(LARGE + 1).len(), LARGE + 1);
+        assert_eq!(pool.take(LARGE * 2).len(), LARGE * 2);
         let again = pool.take(LARGE);
         assert_eq!(again.as_ptr(), address);
         assert_eq!(again[0], [1, 2, 3, 4]);
@@ -206,13 +223,14 @@ mod tests {
     #[test]
     fn the_oldest_buffers_go_first_past_the_count_and_byte_limits() {
         let pool = FramePool::default();
-        for extra in 0..=MAX_BUFFERS {
-            pool.give_back(vec![[0; 4]; LARGE + extra]);
+        let length = |step: usize| size_class(LARGE + step * LARGE / 4);
+        for step in 0..=MAX_BUFFERS {
+            pool.give_back(vec![[0; 4]; length(step)]);
         }
         assert_eq!(pool.take(LARGE).len(), LARGE);
         assert_eq!(pool.reused(), 0, "the first buffer was evicted");
-        pool.set_budget(bytes_of(LARGE + MAX_BUFFERS));
-        assert_eq!(pool.release(), bytes_of(LARGE + MAX_BUFFERS));
+        pool.set_budget(bytes_of(length(MAX_BUFFERS)));
+        assert_eq!(pool.release(), bytes_of(length(MAX_BUFFERS)));
     }
 
     fn frame(pool: &FramePool, len: usize, at_once: usize) {
@@ -244,16 +262,16 @@ mod tests {
     #[test]
     fn a_length_no_frame_takes_any_more_leaves_after_the_recent_frames() {
         let pool = FramePool::default();
-        pool.set_budget(bytes_of(LARGE + 1));
+        pool.set_budget(bytes_of(2 * LARGE));
         frame(&pool, LARGE, 3);
         assert_eq!(pool.release(), 3 * bytes_of(LARGE));
         frame(&pool, LARGE, 3);
         for _ in 0..crate::recent_use::RECENT_FRAMES {
-            frame(&pool, LARGE + 1, 1);
+            frame(&pool, 2 * LARGE, 1);
         }
         assert_eq!(
             pool.release(),
-            bytes_of(LARGE + 1),
+            bytes_of(2 * LARGE),
             "only the length the recent frames took stays"
         );
     }
@@ -266,5 +284,39 @@ mod tests {
         assert_eq!(pool.release(), 0);
         pool.take(LARGE);
         assert_eq!(pool.reused(), 0);
+    }
+
+    #[test]
+    fn varying_lengths_stay_within_the_budget() {
+        let pool = FramePool::default();
+        let budget = 16 * bytes_of(LARGE);
+        pool.set_budget(budget);
+        for frame in 0..16 {
+            pool.next_frame();
+            for pass in 0..4 {
+                pool.give_back(pool.take(LARGE + 1 + frame * 4 + pass * 1000));
+            }
+        }
+        let (reused, held) = (pool.reused(), pool.release());
+        assert!(
+            held <= budget,
+            "{held} bytes idle over a budget of {budget}"
+        );
+        assert!(reused >= 32, "only {reused} of 64 takes reused a buffer");
+    }
+
+    #[test]
+    fn a_fixed_length_stays_within_the_budget() {
+        let pool = FramePool::default();
+        let budget = 16 * bytes_of(LARGE);
+        pool.set_budget(budget);
+        for _ in 0..16 {
+            pool.next_frame();
+            for _ in 0..4 {
+                pool.give_back(pool.take(LARGE + 1));
+            }
+        }
+        assert_eq!(pool.reused(), 63);
+        assert!(pool.release() <= budget);
     }
 }

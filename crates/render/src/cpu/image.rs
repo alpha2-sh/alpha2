@@ -202,10 +202,9 @@ impl CpuImage {
     /// Bytes the picture holds.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
-        let pixels = self.bounds.pixels() as u64;
-        match self.pixels {
-            Pixels::Half(_) => pixels * 8,
-            Pixels::Unorm8(_) => pixels * 4,
+        match &self.pixels {
+            Pixels::Half(pixels) => pixels.capacity() as u64 * 8,
+            Pixels::Unorm8(pixels) => pixels.len() as u64 * 4,
         }
     }
 
