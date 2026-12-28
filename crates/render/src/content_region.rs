@@ -49,9 +49,7 @@ impl RenderGraph<'_> {
             } => {
                 let read = match effect.as_str() {
                     SHADOW_OFFSET_ID => vec2(params, "offset").map(Resampling::moved_by),
-                    GAUSSIAN_BLUR_PASS_ID => vec2(params, "step")
-                        .zip(float(params, "sigma"))
-                        .map(|(step, sigma)| Resampling::blurred(step, sigma)),
+                    GAUSSIAN_BLUR_PASS_ID => Resampling::blurred(params),
                     REDUCE_ID => Resampling::with_reach(params, "reach"),
                     ENLARGE_ID => Resampling::with_reach(params, "texel"),
                     _ => None,
@@ -105,9 +103,11 @@ impl Resampling {
         Self::placed([1.0, 1.0], offset.map(|by| -by), [0.0, 0.0])
     }
 
-    fn blurred(step: [f32; 2], sigma: f32) -> Self {
-        let taps = crate::gaussian_blur::pass_reach_taps(sigma);
-        Self::placed([1.0, 1.0], [0.0, 0.0], step.map(|step| step.abs() * taps))
+    fn blurred(params: &EffectParams<'_>) -> Option<Self> {
+        let taps = crate::gaussian_blur::pass_reach_taps(float(params, "sigma")?);
+        let mut placed = Self::with_reach(params, "step")?;
+        placed.reach = placed.reach.map(|step| step.abs() * taps);
+        Some(placed)
     }
 
     fn with_reach(params: &EffectParams<'_>, reach: &str) -> Option<Self> {

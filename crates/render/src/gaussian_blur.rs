@@ -32,6 +32,8 @@ const MOST_REDUCED_GAIN: f32 = 2.0;
 
 pub(crate) const MOST_REDUCING_TAPS: f32 = 16.0;
 
+pub(crate) const MARGIN: u32 = 13;
+
 /// More than any canvas needs; a 4320-pixel deviation takes six.
 const MAX_PASSES_PER_AXIS: usize = 16;
 
@@ -527,18 +529,36 @@ impl RenderGraph<'_> {
         runtime: EffectRuntime,
     ) -> Result<RenderNodeId, GraphError> {
         let factor = reduction(sigma_pixels, gain).filter(|_| !self.blurs_at_full_size);
-        let (picture, passes) = match factor {
-            Some(factor) => (
-                self.add_reduced(source, factor, runtime)?,
-                reduced_cascade(sigma_pixels, factor),
-            ),
-            None => (source, cascade(sigma_pixels)),
+        let full = self.extent(source);
+        if let Some(factor) = factor {
+            let passes = reduced_cascade(sigma_pixels, factor);
+            let picture = self.add_reduced(source, factor, runtime)?;
+            let extent = self.extent(picture);
+            let across = self.add_gaussian_passes(picture, &passes, [1.0, 0.0], runtime, extent)?;
+            let blurred = self.add_gaussian_passes(across, &passes, [0.0, 1.0], runtime, extent)?;
+            return self.add_enlarged(blurred, factor, full, runtime);
+        }
+        let passes = cascade(sigma_pixels);
+        let wider = if passes.len() > 1 {
+            self.with_margin(full)
+        } else {
+            full
         };
-        let across = self.add_gaussian_passes(picture, &passes, [1.0, 0.0], runtime)?;
-        let blurred = self.add_gaussian_passes(across, &passes, [0.0, 1.0], runtime)?;
-        match factor {
-            Some(factor) => self.add_enlarged(blurred, factor, self.extent(source), runtime),
-            None => Ok(blurred),
+        let across = self.add_gaussian_passes(source, &passes, [1.0, 0.0], runtime, wider)?;
+        let (last, first) = passes.split_last().ok_or(GraphError::InvalidDependency)?;
+        let down = self.add_gaussian_passes(across, first, [0.0, 1.0], runtime, wider)?;
+        self.add_gaussian_passes(down, &[*last], [0.0, 1.0], runtime, full)
+    }
+
+    fn with_margin(&self, extent: RenderSize) -> RenderSize {
+        let wider = RenderSize {
+            width: extent.width + 2 * MARGIN,
+            height: extent.height + 2 * MARGIN,
+        };
+        if wider.width.max(wider.height) <= self.longest_side {
+            wider
+        } else {
+            extent
         }
     }
 
@@ -550,11 +570,11 @@ impl RenderGraph<'_> {
     ) -> Result<RenderNodeId, GraphError> {
         let full = self.extent(source);
         let across = RenderSize {
-            width: full.width.div_ceil(u32::from(factor)),
+            width: full.width.div_ceil(u32::from(factor)) + 2 * MARGIN,
             height: full.height,
         };
         let both = RenderSize {
-            height: full.height.div_ceil(u32::from(factor)),
+            height: full.height.div_ceil(u32::from(factor)) + 2 * MARGIN,
             ..across
         };
         let taps = 2.0 * f32::from(factor);
@@ -566,7 +586,10 @@ impl RenderGraph<'_> {
                     "scale",
                     ParamValue::Vec2([share(across.width, factor, full.width), 1.0]),
                 )
-                .with("origin", ParamValue::Vec2([0.0, 0.0]))
+                .with(
+                    "origin",
+                    ParamValue::Vec2([-share(MARGIN, factor, full.width), 0.0]),
+                )
                 .with(
                     "reach",
                     ParamValue::Vec2([share(1, factor, full.width), 0.0]),
@@ -583,7 +606,10 @@ impl RenderGraph<'_> {
                     "scale",
                     ParamValue::Vec2([1.0, share(both.height, factor, full.height)]),
                 )
-                .with("origin", ParamValue::Vec2([0.0, 0.0]))
+                .with(
+                    "origin",
+                    ParamValue::Vec2([0.0, -share(MARGIN, factor, full.height)]),
+                )
                 .with(
                     "reach",
                     ParamValue::Vec2([0.0, share(1, factor, full.height)]),
@@ -611,7 +637,10 @@ impl RenderGraph<'_> {
             source,
             EffectParams::new()
                 .with("scale", ParamValue::Vec2(scale))
-                .with("origin", ParamValue::Vec2([0.0, 0.0]))
+                .with(
+                    "origin",
+                    ParamValue::Vec2([share(MARGIN, 1, from.width), share(MARGIN, 1, from.height)]),
+                )
                 .with(
                     "texel",
                     ParamValue::Vec2([share(1, 1, from.width), share(1, 1, from.height)]),
@@ -631,7 +660,8 @@ impl RenderGraph<'_> {
         direction: [f32; 2],
         runtime: EffectRuntime,
     ) -> Result<RenderNodeId, GraphError> {
-        self.add_gaussian_passes(source, &cascade(sigma_pixels), direction, runtime)
+        let extent = self.extent(source);
+        self.add_gaussian_passes(source, &cascade(sigma_pixels), direction, runtime, extent)
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -641,26 +671,49 @@ impl RenderGraph<'_> {
         passes: &[(f32, f32)],
         direction: [f32; 2],
         runtime: EffectRuntime,
+        to: RenderSize,
     ) -> Result<RenderNodeId, GraphError> {
-        let extent = self.extent(source);
         let mut node = source;
         for &(pass, spacing) in passes {
+            let from = self.extent(node);
             let step = [
-                direction[0] * spacing / extent.width as f32,
-                direction[1] * spacing / extent.height as f32,
+                direction[0] * spacing / from.width as f32,
+                direction[1] * spacing / from.height as f32,
             ];
             node = self.add_internal_effect(
                 GAUSSIAN_BLUR_PASS_ID,
                 node,
                 EffectParams::new()
+                    .with(
+                        "scale",
+                        ParamValue::Vec2([
+                            share(to.width, 1, from.width),
+                            share(to.height, 1, from.height),
+                        ]),
+                    )
+                    .with(
+                        "origin",
+                        ParamValue::Vec2([
+                            centered(to.width, from.width),
+                            centered(to.height, from.height),
+                        ]),
+                    )
                     .with("step", ParamValue::Vec2(step))
                     .with("sigma", ParamValue::Float(pass / spacing)),
                 runtime,
-                extent,
+                to,
             )?;
         }
         Ok(node)
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "pixels of one picture as a share of another"
+)]
+fn centered(to: u32, from: u32) -> f32 {
+    ((f64::from(from) - f64::from(to)) / 2.0 / f64::from(from)) as f32
 }
 
 #[expect(

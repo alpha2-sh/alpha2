@@ -358,6 +358,10 @@ impl EffectCatalog for CpuRenderer {
     fn stores_half_floats(&self) -> bool {
         true
     }
+
+    fn longest_side(&self) -> u32 {
+        crate::RenderSize::MAX_DIMENSION
+    }
 }
 
 impl RenderControls for CpuRenderer {

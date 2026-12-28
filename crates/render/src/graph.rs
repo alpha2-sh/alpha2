@@ -125,6 +125,7 @@ pub struct RenderGraph<'a> {
     /// Blend space for this graph's composites; `None` uses the renderer's.
     pub(crate) blend_space: Option<crate::BlendSpace>,
     pub(crate) blurs_at_full_size: bool,
+    pub(crate) longest_side: u32,
     pub(crate) extents: Vec<RenderSize>,
     pub(crate) content_regions: Vec<crate::composite::PixelRect>,
 }
@@ -281,6 +282,7 @@ impl<'a> RenderGraph<'a> {
             output: None,
             blend_space: None,
             blurs_at_full_size: false,
+            longest_side: RenderSize::MAX_DIMENSION,
             extents: Vec::new(),
             content_regions: Vec::new(),
         }
@@ -291,6 +293,13 @@ impl<'a> RenderGraph<'a> {
     /// [store half floats](crate::EffectCatalog::stores_half_floats).
     pub const fn keep_blurs_at_full_size(&mut self) {
         self.blurs_at_full_size = true;
+    }
+
+    /// Bounds the pictures between the passes added from here on by the
+    /// [longest side](crate::EffectCatalog::longest_side) a renderer can store. A blur of an
+    /// output that leaves no room for a margin repeats what each pass drew at the border.
+    pub fn set_longest_side(&mut self, pixels: u32) {
+        self.longest_side = pixels.min(RenderSize::MAX_DIMENSION);
     }
 
     /// The size every rendered node of this graph has.

@@ -1221,6 +1221,7 @@ fn frame_graph<'a>(
     captions: &[CaptionLayer<'a>],
 ) -> Result<RenderGraph<'a>, RenderError> {
     let mut graph = RenderGraph::new(size);
+    graph.set_longest_side(renderer.longest_side());
     if !renderer.stores_half_floats() {
         graph.keep_blurs_at_full_size();
     }

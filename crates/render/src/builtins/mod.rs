@@ -257,6 +257,8 @@ pub(crate) fn gaussian_blur_pass_definition() -> EffectDef {
         kind: EffectKind::Effect,
         inputs: Vec::new(),
         params: vec![
+            vec2("scale", [1.0, 1.0]),
+            vec2("origin", [0.0, 0.0]),
             vec2("step", [0.0, 0.0]),
             float_step(
                 "sigma",

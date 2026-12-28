@@ -21,6 +21,7 @@ use crate::{
 use golden::{assert_rgba8_golden, assert_rgba8_golden_tiles};
 
 mod blend_reference;
+mod blur_border;
 mod golden;
 
 mod antialiasing;

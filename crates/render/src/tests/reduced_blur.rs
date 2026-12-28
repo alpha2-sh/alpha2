@@ -15,10 +15,10 @@ const NEAR: f32 = 0.6;
 
 const HALF_FLOATS: f32 = 0.2;
 
-type Rgb = [f32; 3];
+pub(super) type Rgb = [f32; 3];
 
-struct Scene {
-    size: RenderSize,
+pub(super) struct Scene {
+    pub(super) size: RenderSize,
     texels: Vec<Rgb>,
     gpu: Renderer,
     texture: wgpu::Texture,
@@ -62,13 +62,13 @@ fn cpu_picture(size: RenderSize, pixels: &[u8]) -> CpuSource {
 }
 
 impl Scene {
-    fn show(&mut self, pixels: &[u8]) {
+    pub(super) fn show(&mut self, pixels: &[u8]) {
         self.texels = channels(pixels);
         self.texture = rgba_image_texture(&self.gpu, self.size, pixels);
         self.picture = cpu_picture(self.size, pixels);
     }
 
-    fn new(width: u32, height: u32) -> Self {
+    pub(super) fn new(width: u32, height: u32) -> Self {
         let size = RenderSize::new(width, height).expect("size");
         let pixels = lines_noise_and_shapes(size);
         let [gpu, _] = gpus_by_intermediate();
@@ -84,7 +84,7 @@ impl Scene {
         }
     }
 
-    fn drawn(
+    pub(super) fn drawn(
         &self,
         look: impl Fn(&mut RenderGraph<'_>, RenderNodeId) -> RenderNodeId,
     ) -> [(&'static str, Vec<Rgb>); 2] {
@@ -211,7 +211,7 @@ impl Scene {
     }
 }
 
-fn blur(graph: &mut RenderGraph<'_>, source: RenderNodeId, sigma: f32) -> RenderNodeId {
+pub(super) fn blur(graph: &mut RenderGraph<'_>, source: RenderNodeId, sigma: f32) -> RenderNodeId {
     graph
         .add_gaussian_pixels(source, sigma, EffectRuntime::default())
         .expect("the blur")
@@ -221,12 +221,8 @@ fn reduction_of(sigma: f32) -> u32 {
     let mut graph = RenderGraph::new(RenderSize::new(4096, 4096).expect("size"));
     let source = graph.add_composite(Vec::new()).expect("an empty composite");
     blur(&mut graph, source, sigma);
-    4096 / graph
-        .extents
-        .iter()
-        .map(|extent| extent.width)
-        .min()
-        .expect("nodes")
+    let narrowest = graph.extents.iter().map(|extent| extent.width).min();
+    4096_u32.div_ceil(narrowest.expect("nodes") - 2 * crate::gaussian_blur::MARGIN)
 }
 
 #[test]
