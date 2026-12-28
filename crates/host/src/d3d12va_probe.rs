@@ -2,12 +2,11 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use alpha2_gpu::GpuContext;
 use alpha2_host_media::probe_cache::{
-    ChildProbeEnd, KeptAnswers, LostEncoder, record_lost_encoder,
+    ChildProbeEnd, Keep, LostEncoder, SharedAnswers, record_lost_encoder,
 };
 use alpha2_native::{D3D12EncodeProbe, NativeVideoCodec};
 use alpha2_native_gpu::{D3D12EncodeCodec, SharedD3D12Context};
@@ -26,7 +25,7 @@ type Key = (u64, NativeVideoCodec);
 
 type Answer = Result<D3D12EncodeProbe, String>;
 
-static ANSWERS: Mutex<KeptAnswers<Key, Answer>> = Mutex::new(KeptAnswers::new());
+static ANSWERS: SharedAnswers<Key, Answer> = SharedAnswers::new();
 
 pub const fn d3d12_codec(codec: NativeVideoCodec) -> Option<D3D12EncodeCodec> {
     match codec {
@@ -54,100 +53,62 @@ fn test_encode(
     shared: &SharedD3D12Context,
     codec: NativeVideoCodec,
 ) -> Result<D3D12EncodeProbe, String> {
-    let luid = shared
-        .adapter()
-        .ok_or_else(|| "the renderer's adapter has no DXGI identity".to_owned())?
-        .luid;
-    // Held across the child, so one adapter and codec is only ever asked once.
-    let mut answers = ANSWERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(answer) = answers.get(&(luid, codec)) {
-        return answer;
-    }
-    let (answer, end) = run_child(luid, codec, alpha2_native_gpu::d3d12_wait_timeout(), None);
-    keep(
-        &mut answers,
-        (luid, codec),
-        &shared.gpu().capabilities().adapter_name,
-        &answer,
-        end,
-    );
-    answer
+    let device = ProbedDevice::of(shared)
+        .ok_or_else(|| "the renderer's adapter has no DXGI identity".to_owned())?;
+    ANSWERS.ask(&(device.luid, codec), || {
+        device.answer(codec, alpha2_native_gpu::d3d12_wait_timeout())
+    })
 }
 
-fn keep(
-    answers: &mut KeptAnswers<Key, Answer>,
-    key: Key,
-    adapter: &str,
-    answer: &Answer,
-    end: ChildProbeEnd,
-) {
+#[derive(Clone, Debug)]
+struct ProbedDevice {
+    luid: u64,
+    adapter: String,
+}
+
+impl ProbedDevice {
+    fn of(shared: &SharedD3D12Context) -> Option<Self> {
+        let identity = shared.adapter()?;
+        Some(Self {
+            luid: identity.luid,
+            adapter: shared.gpu().capabilities().adapter_name.clone(),
+        })
+    }
+
+    fn answer(&self, codec: NativeVideoCodec, timeout: Duration) -> (Answer, Keep) {
+        let (answer, end) = run_child(self.luid, codec, timeout, None);
+        note_loss(codec, &self.adapter, &answer, end);
+        (answer, end.keep())
+    }
+}
+
+fn note_loss(codec: NativeVideoCodec, adapter: &str, answer: &Answer, end: ChildProbeEnd) {
     if let (ChildProbeEnd::TimedOut, Err(reason)) = (end, answer) {
         record_lost_encoder(LostEncoder {
-            name: format!("{}_d3d12va", key.1.as_str()),
+            name: format!("{}_d3d12va", codec.as_str()),
             on: adapter.to_owned(),
             reason: reason.clone(),
         });
     }
-    answers.record(key, answer, end.keep());
-}
-
-pub struct Prewarm {
-    adapter: String,
-    children: Vec<std::thread::JoinHandle<(Key, Answer, ChildProbeEnd)>>,
 }
 
 /// A child spends most of its time opening the device (`wgpu` asks every DX12 adapter, which wakes
 /// a sleeping discrete GPU), so it runs while the host makes its renderer.
-pub fn start_prewarm(
-    shared: &SharedD3D12Context,
-    codecs: &[NativeVideoCodec],
-    timeout: Duration,
-) -> Prewarm {
-    let adapter = shared.gpu().capabilities().adapter_name.clone();
-    let Some(identity) = shared.adapter() else {
-        return Prewarm {
-            adapter,
-            children: Vec::new(),
-        };
+pub fn start_prewarm(shared: &SharedD3D12Context, codecs: &[NativeVideoCodec], timeout: Duration) {
+    let Some(device) = ProbedDevice::of(shared) else {
+        return;
     };
-    let luid = identity.luid;
-    let answers = ANSWERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Prewarm {
-        adapter,
-        children: codecs
-            .iter()
-            .copied()
-            .filter(|codec| answers.get(&(luid, *codec)).is_none())
-            .filter_map(|codec| {
-                std::thread::Builder::new()
-                    .name(format!("alpha2 {} test encode", codec.as_str()))
-                    .spawn(move || {
-                        let (answer, end) = run_child(luid, codec, timeout, None);
-                        ((luid, codec), answer, end)
-                    })
-                    .ok()
-            })
-            .collect(),
-    }
-}
-
-impl Prewarm {
-    pub fn finish(self) {
-        let answered: Vec<(Key, Answer, ChildProbeEnd)> = self
-            .children
-            .into_iter()
-            .filter_map(|child| child.join().ok())
-            .collect();
-        let mut answers = ANSWERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (key, answer, end) in answered {
-            keep(&mut answers, key, &self.adapter, &answer, end);
-        }
+    for &codec in codecs {
+        let Some(running) = ANSWERS.begin((device.luid, codec)) else {
+            continue;
+        };
+        let device = device.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("alpha2 {} test encode", codec.as_str()))
+            .spawn(move || {
+                let (answer, keep) = device.answer(codec, timeout);
+                running.answer(&answer, keep);
+            });
     }
 }
 
@@ -337,10 +298,7 @@ fn child_arguments(luid: u64, codec: NativeVideoCodec, size: Option<(u32, u32)>)
 
 #[cfg(test)]
 pub fn answer(luid: u64, codec: NativeVideoCodec) -> Option<Result<D3D12EncodeProbe, String>> {
-    ANSWERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&(luid, codec))
+    ANSWERS.kept(&(luid, codec))
 }
 
 #[cfg(test)]
@@ -733,22 +691,30 @@ mod tests {
 
     #[test]
     fn a_busy_child_is_asked_again_and_a_hung_one_is_kept() {
-        let mut answers = KeptAnswers::new();
+        let answers = SharedAnswers::new();
         let key = (0xAB12C, NativeVideoCodec::H264);
-        let (answer, end) = run_child(key.0, key.1, Duration::from_secs(60), Some("busy"));
-        assert_eq!(end, ChildProbeEnd::Answered { busy: true }, "{answer:?}");
         let adapter = "an adapter with a hung child";
-        keep(&mut answers, key, adapter, &answer, end);
-        assert_eq!(answers.get(&key), None, "a busy device is asked again");
+        let ask = |timeout, fault, expected| {
+            answers.ask(&key, || {
+                let (answer, end) = run_child(key.0, key.1, timeout, Some(fault));
+                assert_eq!(end, expected, "{answer:?}");
+                note_loss(key.1, adapter, &answer, end);
+                (answer, end.keep())
+            })
+        };
+        let _ = ask(
+            Duration::from_secs(60),
+            "busy",
+            ChildProbeEnd::Answered { busy: true },
+        );
+        assert_eq!(answers.kept(&key), None, "a busy device is asked again");
         let lost = || {
             alpha2_host_media::probe_cache::lost_encoders()
                 .into_iter()
                 .find(|lost| lost.on == adapter)
         };
         assert_eq!(lost(), None);
-        let (answer, end) = run_child(key.0, key.1, Duration::from_millis(200), Some("hang"));
-        assert_eq!(end, ChildProbeEnd::TimedOut, "{answer:?}");
-        keep(&mut answers, key, adapter, &answer, end);
+        let answer = ask(Duration::from_millis(200), "hang", ChildProbeEnd::TimedOut);
         assert_eq!(
             lost(),
             Some(LostEncoder {
@@ -758,7 +724,7 @@ mod tests {
             })
         );
         assert_eq!(
-            answers.get(&key),
+            answers.kept(&key),
             Some(answer),
             "a hung child turns the path off"
         );

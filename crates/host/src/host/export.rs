@@ -475,8 +475,8 @@ impl Host {
             #[cfg(feature = "hwencode")]
             Ok((device, capability)) => {
                 let attempt = self
-                    .gpu_output_capability()
-                    .and_then(|_| readback_only_switches(pipeline_enabled))
+                    .gpu_encode_gate()
+                    .and_then(|()| readback_only_switches(pipeline_enabled))
                     .map_err(GpuEncodeOutcome::Unavailable)
                     .and_then(|()| {
                         let transcode = crate::yuv_transcode::yuv_transcode_plan(

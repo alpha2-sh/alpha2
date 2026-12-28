@@ -182,6 +182,9 @@ impl Host {
         pinned: Option<&str>,
     ) -> Result<(HardwareEncodeDevice, HardwareEncodeCapability), GpuOutputRefusal> {
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Output, "encoder probe");
+        if self.input_policy == crate::config::VideoInputPolicy::CpuReadback && pinned.is_none() {
+            return Err(GpuOutputRefusal::unavailable("inputPolicy is cpu-readback"));
+        }
         // macOS has one encoder, whose codec is checked below.
         let asked = cfg!(any(target_os = "windows", target_os = "linux")).then_some(codec);
         let device = self.hardware_encode_device();
@@ -262,7 +265,7 @@ impl Host {
 
     /// On Linux also whatever keeps `FFmpeg` from opening a video session on the shared device.
     #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_self))]
-    fn gpu_encode_gate(&self) -> Result<(), String> {
+    pub(crate) fn gpu_encode_gate(&self) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         let hazard = self
             .shared_vulkan
