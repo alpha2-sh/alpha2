@@ -321,7 +321,8 @@ interface PreviewEngine {
     options: {
       readonly generation: number;
       readonly context: PreviewRenderContext;
-      readonly onProvisional?: () => void;
+      readonly onProvisional?: () => void | Promise<void>;
+      readonly capture?: boolean;
     },
   ): Promise<{
     readonly rendered: boolean;
@@ -2198,20 +2199,14 @@ export function createBrowserBridge(
     }
     if (!engine) return false;
     const renderer = engine;
-    let exact = false;
-    let nearestCopied: Promise<void> | undefined;
-    const copyNearest = (): void => {
-      if (!copySurface) return;
-      nearestCopied = createImageBitmap(renderer.canvas)
-        .then((bitmap) => (exact ? bitmap.close() : showBitmap(bitmap)))
-        .catch(onError);
-    };
+    const capture = copySurface;
     const draw = (
-      onProvisional?: () => void,
+      onProvisional?: () => Promise<void>,
     ): ReturnType<PreviewEngine["render"]> =>
       renderer.render(at / 120000, {
         generation: renderer.generation,
         context: context(project, library),
+        capture,
         ...(onProvisional ? { onProvisional } : {}),
       });
     const {
@@ -2223,21 +2218,20 @@ export function createBrowserBridge(
           at,
           () => renderer.invalidate(),
           (nearestShown) =>
-            draw(() => {
-              copyNearest();
+            draw(async () => {
+              if (capture) showBitmap(await createImageBitmap(renderer.canvas));
               nearestShown();
             }),
         )
       : draw());
-    exact = rendered;
     if (rendered) {
       seekUnfinished = false;
       degradedShown = degradedSources;
-    } else await nearestCopied;
+    }
     // Unchanged frames were not presented. Copy the frame instead of transferring the canvas:
     // Chrome on macOS crashes the page when an engine WebGL2 canvas gives up its buffer with
     // `transferToImageBitmap`.
-    if (rendered && !unchanged && copySurface && boundCanvas)
+    if (rendered && !unchanged && capture && boundCanvas)
       showBitmap(await createImageBitmap(engine.canvas));
     return rendered;
   }

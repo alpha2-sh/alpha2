@@ -485,9 +485,14 @@ export class Engine {
   /**
    * Requests one frame. Concurrent requests collapse to the newest so scrubbing never queues stale
    * frames. Resolves `{ rendered, unchanged }`: `rendered` is false when superseded, and
-   * `unchanged` means the frame equals the one shown, so nothing was drawn or presented.
+   * `unchanged` means the frame equals the one shown, so nothing was drawn or presented. With
+   * `capture`, the GPU has finished the picture when this resolves and when `onProvisional` is
+   * called, and nothing else is drawn until the promise `onProvisional` returns settled.
    */
-  render(seconds, { generation = null, context, onProvisional } = {}) {
+  render(
+    seconds,
+    { generation = null, context, onProvisional, capture = false } = {},
+  ) {
     if (!this.#registry)
       return Promise.reject(new Error("the renderer is not initialized"));
     return new Promise((resolve, reject) => {
@@ -496,6 +501,7 @@ export class Engine {
         this.#pending.generation = generation;
         this.#pending.context = context;
         this.#pending.onProvisional = onProvisional;
+        this.#pending.capture ||= capture;
         this.#pending.waiters.push({ resolve, reject });
       } else {
         this.#pending = {
@@ -503,6 +509,7 @@ export class Engine {
           generation,
           context,
           onProvisional,
+          capture,
           waiters: [{ resolve, reject }],
         };
       }
@@ -528,7 +535,7 @@ export class Engine {
     }
   }
 
-  async #renderOnce({ seconds, generation, context, onProvisional }) {
+  async #renderOnce({ seconds, generation, context, onProvisional, capture }) {
     const revision = this.#revision;
     const isCurrent = () =>
       revision === this.#revision &&
@@ -539,6 +546,12 @@ export class Engine {
     const superseded = onProvisional ? new AbortController() : null;
     if (!isCurrent()) superseded?.abort();
     this.#superseded = superseded;
+    let nearestDrawn = false;
+    const showNearest = async () => {
+      nearestDrawn = true;
+      if (capture) await this.#registry.submittedWorkDone();
+      if (isCurrent()) await onProvisional();
+    };
     const playback = await this.#supply
       .render(BigInt(secondsToTicks(seconds)), {
         width: context.width,
@@ -550,15 +563,23 @@ export class Engine {
         pixelsFor: this.sources.pixelsFor,
         retainVideoConsumers: this.sources.retainConsumers,
         isCurrent,
-        ...(superseded ? { signal: superseded.signal, onProvisional } : {}),
+        ...(superseded
+          ? { signal: superseded.signal, onProvisional: showNearest }
+          : {}),
       })
       .finally(() => {
         this.#superseded = null;
       });
-    if (!playback) return { rendered: false, unchanged: false };
+    if (!playback) {
+      if (nearestDrawn) this.#registry.resetPlayer();
+      return { rendered: false, unchanged: false };
+    }
     const unchanged = playback.unchanged === true;
     if (unchanged) this.#unchanged += 1;
-    else this.#renders += 1;
+    else {
+      if (capture) await this.#registry.submittedWorkDone();
+      this.#renders += 1;
+    }
     this.lastRenderMs = performance.now() - started;
     this.#sampleDiagnostics();
     this.#prepareAhead(seconds, context);

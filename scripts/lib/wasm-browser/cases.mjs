@@ -147,6 +147,7 @@ import {
   wasmMemoryBound,
 } from "./memory.mjs";
 import {
+  editorPreviewCapturesFinishedWork,
   playerCutToAnotherFile,
   previewEveryAnimationFrame,
   previewFullResolution,
@@ -221,6 +222,8 @@ export const cases = {
   "editor-drag-title-lookups": editorDragTitleLookups,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
+  "editor-preview-captures-finished-work": () =>
+    editorPreviewCapturesFinishedWork(),
   "webgpu-smoke": () => smoke(false),
   "webgl2-smoke": () => smoke(true),
   "webgl-context-loss": webglContextLoss,
@@ -394,6 +397,12 @@ export const cases = {
       videoDisplayAspect(["display-aspect-ignored"]),
       `(result) => globalThis.squaredFrames > 0 ? { ...result, squaredFrames: globalThis.squaredFrames } : { ...result, ok: false, simulation: "no frame lost its display size" }`,
     ),
+  "safari-sim-preview-capture": () =>
+    underSimulation(
+      ["capture-before-gpu"],
+      editorPreviewCapturesFinishedWork(["capture-before-gpu"]),
+      `(result) => globalThis.finishedCaptures > 0 ? { ...result, finishedCaptures: globalThis.finishedCaptures } : { ...result, ok: false, simulation: "no capture went through the simulation" }`,
+    ),
   "safari-sim-transparent-frames": () =>
     underSimulation(
       ["alpha-draws-over"],
@@ -501,6 +510,7 @@ export const fastTierExcluded = new Set([
   "safari-sim-decode-order",
   "safari-sim-stream-color",
   "safari-sim-display-aspect",
+  "safari-sim-preview-capture",
   "safari-sim-transparent-frames",
 ]);
 
