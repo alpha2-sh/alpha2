@@ -1196,3 +1196,92 @@ test("a proxy cancelled while it is set up is never converted, and a cancel reje
     opfs.close();
   }
 });
+
+function placeClip(editor, id) {
+  const trackId = crypto.randomUUID();
+  const span = { start: 0, end: 120000 };
+  const placed = editor.dispatch({
+    type: "transaction",
+    commands: [
+      {
+        type: "track.add",
+        track: { id: trackId, kind: "video", name: "V", clips: [] },
+      },
+      {
+        type: "clip.insert",
+        trackId,
+        clip: {
+          id: crypto.randomUUID(),
+          source_id: id,
+          timeline_range: span,
+          source_range: span,
+          time_map: { type: "forward" },
+        },
+      },
+    ],
+  });
+  assert.ok(placed.ok, placed.error?.message);
+}
+
+for (const [what, media, offline] of [
+  ["an online source's proxy the preview shows", "proxies", false],
+  ["an online source's proxy the preview does not show", "original", false],
+  ["the proxy that stands in for an offline source", "original", true],
+])
+  test(`removeProxies removes ${what}`, { skip }, async () => {
+    const { FakeCanvas } = await import("./support/preview-stubs.mjs");
+    const opfs = origin();
+    try {
+      const { editor, bridge, id, close } = await clipSession();
+      placeClip(editor, id);
+      await bridge.bindPreview(new FakeCanvas(WIDTH, HEIGHT));
+      await bridge.generateProxy(id);
+      if (offline) {
+        const asset = editor.document.assets[id];
+        const put = editor.dispatch({
+          type: "asset.put",
+          asset: { ...asset, missing: true },
+        });
+        assert.ok(put.ok, put.error?.message);
+      }
+      bridge.setPreviewMedia(media);
+      assert.equal(await bridge.seek(0), true);
+      assert.equal(
+        bridge.proxyStatus(id).reading,
+        offline || media === "proxies" ? "proxy" : "original",
+      );
+      assert.deepEqual(await bridge.removeProxies([hashA]), {
+        removed: [hashA],
+        inUse: [],
+      });
+      assert.deepEqual(opfs.files(), []);
+      assert.equal(bridge.proxyStatus(id).available, false);
+      await close();
+    } finally {
+      opfs.close();
+    }
+  });
+
+test(
+  "removing a proxy while it is being adopted removes it",
+  { skip },
+  async () => {
+    const opfs = origin();
+    try {
+      const first = await clipSession();
+      await first.bridge.generateProxy(first.id);
+      await first.close();
+      const { editor, bridge, id, close } = await clipSession();
+      placeClip(editor, id);
+      const conform = bridge.conform("preview_proxy");
+      const removal = bridge.removeProxies([hashA]);
+      await conform;
+      assert.deepEqual(await removal, { removed: [hashA], inUse: [] });
+      assert.deepEqual(opfs.files(), []);
+      assert.equal(bridge.proxyStatus(id).available, false);
+      await close();
+    } finally {
+      opfs.close();
+    }
+  },
+);
