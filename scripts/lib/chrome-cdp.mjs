@@ -311,6 +311,8 @@ export function chromeArguments({
           "--enable-logging=stderr",
           ...gpuFlags,
         ]),
+    // macOS Chrome hides pages behind another page's window and slows their timers.
+    "--disable-backgrounding-occluded-windows",
     // A headed Chrome would otherwise stop at the first-run dialog or a keyring prompt.
     "--no-first-run",
     "--password-store=basic",

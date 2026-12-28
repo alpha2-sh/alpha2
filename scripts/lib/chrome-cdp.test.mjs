@@ -274,6 +274,7 @@ test("stock settings pass no harness or GPU flag", () => {
   });
   assert.deepEqual(stock, [
     "--headless=new",
+    "--disable-backgrounding-occluded-windows",
     "--no-first-run",
     "--password-store=basic",
     "--remote-debugging-port=0",
