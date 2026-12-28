@@ -13,6 +13,7 @@ import {
   type AudioLayoutBinding,
   decoderOrderKeyFromWasm,
 } from "./audio-layout.js";
+import { withinActiveTime } from "./active-clock.js";
 import { defaultAudioTrack } from "./mediabunny/shared.js";
 
 /**
@@ -136,17 +137,15 @@ export interface DecodedFixture {
 
 export type FixtureDecode = (file: Uint8Array) => Promise<DecodedFixture>;
 
-/** Plane order of `fixture` as `decode` delivers it, or `null` when it cannot be measured. */
+/**
+ * Plane order of `fixture` as `decode` delivers it, or `null` when the tones do not tell it. Rejects
+ * as `decode` does.
+ */
 export async function measurePlaneOrder(
   fixture: DecoderOrderFixture,
   decode: FixtureDecode,
 ): Promise<number[] | null> {
-  let decoded: DecodedFixture;
-  try {
-    decoded = await decode(base64Bytes(fixture.file));
-  } catch {
-    return null;
-  }
+  const decoded = await decode(base64Bytes(fixture.file));
   return planeOrderOfTones(
     decoded.planes,
     fixture.tones,
@@ -163,72 +162,95 @@ function base64Bytes(text: string): Uint8Array {
   return bytes;
 }
 
+const FIXTURE_DECODE_TIMEOUT_MS = 2_000;
+
 /** Decodes through the same mediabunny path a source of this codec uses. */
 async function decodeWithMediabunny(file: Uint8Array): Promise<DecodedFixture> {
   const input = new Input({
     source: new BufferSource(file),
     formats: ALL_FORMATS,
   });
-  try {
+  let samples: AudioSamples | undefined;
+  const decode = async (): Promise<DecodedFixture> => {
     const track = await defaultAudioTrack(input);
     if (track === null) throw new Error("the fixture has no audio track");
-    const chunks: Float32Array[][] = [];
-    let sampleRate = track.sampleRate;
-    for await (const sample of new AudioSampleSink(track).samples()) {
-      try {
-        sampleRate = sample.sampleRate;
-        const planes: Float32Array[] = [];
-        for (let plane = 0; plane < sample.numberOfChannels; plane += 1) {
-          const data = new Float32Array(sample.numberOfFrames);
-          sample.copyTo(data, { planeIndex: plane, format: "f32-planar" });
-          planes.push(data);
-        }
-        chunks.push(planes);
-      } finally {
-        sample.close();
-      }
-    }
-    const channels = chunks[0]?.length ?? 0;
-    if (chunks.some((planes) => planes.length !== channels))
-      throw new Error("the fixture changed channel count");
-    const planes = Array.from({ length: channels }, (_, plane) => {
-      const joined = new Float32Array(
-        chunks.reduce((frames, planes) => frames + planes[plane].length, 0),
-      );
-      let at = 0;
-      for (const chunk of chunks) {
-        joined.set(chunk[plane], at);
-        at += chunk[plane].length;
-      }
-      return joined;
-    });
-    return { planes, sampleRate };
+    samples = new AudioSampleSink(track).samples();
+    return joinedPlanes(samples, track.sampleRate);
+  };
+  try {
+    return await withinActiveTime(
+      decode(),
+      FIXTURE_DECODE_TIMEOUT_MS,
+      () => new Error("the fixture did not decode in time"),
+    );
   } finally {
+    void samples?.return(undefined).catch(() => {});
     input.dispose();
   }
 }
 
-/** Cached orders by fixture key; failed measurements cache `null`. */
-const measured = new Map<string, Promise<readonly number[] | null>>();
+type AudioSamples = ReturnType<AudioSampleSink["samples"]>;
+
+async function joinedPlanes(
+  samples: AudioSamples,
+  trackRate: number,
+): Promise<DecodedFixture> {
+  const chunks: Float32Array[][] = [];
+  let sampleRate = trackRate;
+  for await (const sample of samples) {
+    try {
+      sampleRate = sample.sampleRate;
+      const planes: Float32Array[] = [];
+      for (let plane = 0; plane < sample.numberOfChannels; plane += 1) {
+        const data = new Float32Array(sample.numberOfFrames);
+        sample.copyTo(data, { planeIndex: plane, format: "f32-planar" });
+        planes.push(data);
+      }
+      chunks.push(planes);
+    } finally {
+      sample.close();
+    }
+  }
+  const channels = chunks[0]?.length ?? 0;
+  if (chunks.some((planes) => planes.length !== channels))
+    throw new Error("the fixture changed channel count");
+  const planes = Array.from({ length: channels }, (_, plane) => {
+    const joined = new Float32Array(
+      chunks.reduce((frames, planes) => frames + planes[plane].length, 0),
+    );
+    let at = 0;
+    for (const chunk of chunks) {
+      joined.set(chunk[plane], at);
+      at += chunk[plane].length;
+    }
+    return joined;
+  });
+  return { planes, sampleRate };
+}
+
+const orderByFixtureKey = new Map<string, Promise<readonly number[] | null>>();
 
 /**
  * Decoder plane order for streams with this key, measured once and cached. Resolves `null` (use
- * `FFmpeg`'s order) when there is no key or fixture, or measurement fails. Never rejects.
+ * `FFmpeg`'s order) when there is no key or fixture, or the measurement fails, which is then done
+ * again for the next stream. Never rejects.
  */
 export function decoderPlaneOrder(
   key: string | null,
 ): Promise<readonly number[] | null> {
   if (key === null) return Promise.resolve(null);
-  let order = measured.get(key);
-  if (order === undefined) {
-    order = decoderOrderFixture(key).then(
-      (fixture) =>
-        fixture === null
-          ? null
-          : measurePlaneOrder(fixture, decodeWithMediabunny),
-      () => null,
-    );
-    measured.set(key, order);
-  }
+  const known = orderByFixtureKey.get(key);
+  if (known !== undefined) return known;
+  const order = decoderOrderFixture(key)
+    .then((fixture) =>
+      fixture === null
+        ? null
+        : measurePlaneOrder(fixture, decodeWithMediabunny),
+    )
+    .catch(() => {
+      orderByFixtureKey.delete(key);
+      return null;
+    });
+  orderByFixtureKey.set(key, order);
   return order;
 }
