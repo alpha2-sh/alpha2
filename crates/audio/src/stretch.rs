@@ -13,6 +13,15 @@ pub const STRETCH_JOIN_GRAINS: i64 = 16;
 
 const JOIN_SCORE_SHARE: f64 = 0.99;
 
+/// What the grains of a segment are aligned on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchSignal {
+    /// The mean of the channels.
+    Mean,
+    /// Half the difference of the first two channels, which carries what their mean cancels.
+    HalfDifference,
+}
+
 /// WSOLA's grid at one sample rate.
 #[derive(Clone, Debug)]
 pub struct Stretch {
@@ -143,6 +152,32 @@ impl Stretch {
         offsets
     }
 
+    fn louder(
+        &self,
+        segment: i64,
+        position: impl Fn(i64) -> i64,
+        mut search: impl FnMut(SearchSignal, i64, &mut [f32]),
+    ) -> SearchSignal {
+        let (first, last) = Self::chain(segment);
+        let mut window = vec![0.0; self.window.len() + 2 * place(self.tolerance)];
+        let mut energy = |signal| {
+            let mut sum = 0.0_f64;
+            for grain in first + 1..=last {
+                search(signal, position(grain) - self.tolerance, &mut window);
+                silence_non_finite(&mut window);
+                for &sample in &window {
+                    sum += f64::from(sample) * f64::from(sample);
+                }
+            }
+            sum
+        };
+        if energy(SearchSignal::HalfDifference) > energy(SearchSignal::Mean) {
+            SearchSignal::HalfDifference
+        } else {
+            SearchSignal::Mean
+        }
+    }
+
     fn join_shift(
         &self,
         segment: i64,
@@ -164,6 +199,7 @@ impl Stretch {
 #[derive(Clone, Debug)]
 struct Segment {
     index: i64,
+    signal: SearchSignal,
     offsets: Vec<i64>,
     shift: Option<i64>,
 }
@@ -172,15 +208,17 @@ struct Segment {
 #[derive(Clone, Debug)]
 pub struct StretchReader {
     stretch: Stretch,
+    channels: usize,
     segments: Vec<Segment>,
 }
 
 impl StretchReader {
-    /// An empty reader at `sample_rate`.
+    /// An empty reader at `sample_rate` of a signal with `channels` channels.
     #[must_use]
-    pub fn new(sample_rate: u32) -> Self {
+    pub fn new(sample_rate: u32, channels: usize) -> Self {
         Self {
             stretch: Stretch::new(sample_rate),
+            channels,
             segments: Vec::new(),
         }
     }
@@ -194,7 +232,8 @@ impl StretchReader {
     /// Adds output samples from `first` into each of `outputs`, which should start silent.
     ///
     /// `channel(output, from, samples)` writes the signal of one output from index `from`, and
-    /// `mono(from, samples)` the signal the offsets are searched on. Only the windows a read uses
+    /// `search(signal, from, samples)` a signal the offsets are searched on. Each segment is
+    /// searched on the louder one; a single channel has no difference. Only the windows a read uses
     /// are asked for, each inside one of [`Stretch::reach_grains`]. Samples that are not finite are
     /// silent.
     pub fn render(
@@ -203,7 +242,7 @@ impl StretchReader {
         outputs: &mut [&mut [f32]],
         position: impl Fn(i64) -> i64,
         mut channel: impl FnMut(usize, i64, &mut [f32]),
-        mut mono: impl FnMut(i64, &mut [f32]),
+        mut search: impl FnMut(SearchSignal, i64, &mut [f32]),
     ) {
         let Some(length) = outputs.first().map(|output| output.len()) else {
             return;
@@ -218,14 +257,17 @@ impl StretchReader {
             .retain(|kept| (first_read - 1..=last_read).contains(&kept.index));
         for index in first_read..=last_read {
             let first_grain = low.max(index * STRETCH_SEGMENT_GRAINS);
-            let own = self.searched(index, &position, &mut mono);
+            let own = self.searched(index, &position, &mut search);
             if self.segments[own].shift.is_none() && joining(first_grain) > 0 {
-                let before = self.searched(index - 1, &position, &mut mono);
+                let before = self.searched(index - 1, &position, &mut search);
                 let last = self.segments[before].offsets.last().copied().unwrap_or(0);
                 let first = self.segments[own].offsets.first().copied().unwrap_or(0);
-                let shift = self
-                    .stretch
-                    .join_shift(index, (last, first), &position, &mut mono);
+                let signal = self.segments[own].signal;
+                let shift =
+                    self.stretch
+                        .join_shift(index, (last, first), &position, |from, samples| {
+                            search(signal, from, samples);
+                        });
                 self.segments[own].shift = Some(shift);
             }
         }
@@ -255,14 +297,25 @@ impl StretchReader {
         &mut self,
         index: i64,
         position: impl Fn(i64) -> i64,
-        mono: impl FnMut(i64, &mut [f32]),
+        mut search: impl FnMut(SearchSignal, i64, &mut [f32]),
     ) -> usize {
         if let Some(at) = self.segments.iter().position(|kept| kept.index == index) {
             return at;
         }
+        let signal = if self.channels > 1 {
+            self.stretch.louder(index, &position, &mut search)
+        } else {
+            SearchSignal::Mean
+        };
+        let offsets = self
+            .stretch
+            .chain_offsets(index, position, |from, samples| {
+                search(signal, from, samples);
+            });
         self.segments.push(Segment {
             index,
-            offsets: self.stretch.chain_offsets(index, position, mono),
+            signal,
+            offsets,
             shift: None,
         });
         self.segments.len() - 1

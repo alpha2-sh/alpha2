@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use alpha2_audio::{Interpolator, Stretch, StretchReader};
+use alpha2_audio::{Interpolator, SearchSignal, Stretch, StretchReader};
 use alpha2_eval::{ActiveAudioClip, TimeCurve};
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId};
 use alpha2_model::{AudioRead, ClipId, TimeMap};
@@ -346,6 +346,34 @@ impl<'a> GrainMap<'a> {
         if self.reversed { -at } else { at }
     }
 
+    fn fold_for_search(
+        &self,
+        signal: SearchSignal,
+        from: i64,
+        channels: usize,
+        pieces: &[SourcePiece<'_>],
+        plane: &mut Vec<f32>,
+        out: &mut [f32],
+    ) {
+        #[allow(clippy::cast_precision_loss)]
+        let (read, scale, sign) = match signal {
+            SearchSignal::Mean => (channels, 1.0 / channels as f32, 1.0),
+            SearchSignal::HalfDifference => (channels.min(2), 0.5, -1.0),
+        };
+        out.fill(0.0);
+        plane.resize(out.len(), 0.0);
+        for channel in 0..read {
+            self.fold(from, channel, pieces, plane);
+            let weight = if channel == 0 { 1.0 } else { sign };
+            for (out, sample) in out.iter_mut().zip(&*plane) {
+                *out += weight * sample;
+            }
+        }
+        for out in out {
+            *out *= scale;
+        }
+    }
+
     fn fold(&self, from: i64, channel: usize, pieces: &[SourcePiece<'_>], out: &mut [f32]) {
         let to = from.saturating_add(i64::try_from(out.len()).unwrap_or(i64::MAX));
         let low = self.bounds.0.clamp(from, to);
@@ -518,7 +546,7 @@ fn reader_for<'a>(
     slots: &'a mut HashMap<(ClipId, usize), StretchSlot>,
     clip: &ActiveAudioClip,
     run: usize,
-    rate: u32,
+    (rate, channels): (u32, usize),
     block: u64,
 ) -> &'a mut StretchReader {
     let fresh = || StretchSlot {
@@ -529,7 +557,7 @@ fn reader_for<'a>(
         source_range: clip.source_range,
         time_map: clip.time_map.clone(),
         read: read_of(clip),
-        reader: StretchReader::new(rate),
+        reader: StretchReader::new(rate, channels),
         used_in: block,
     };
     let slot = slots
@@ -606,7 +634,7 @@ impl AudioRenderer {
             &mut self.stretch_slots,
             clip,
             run.map_or(0, |run| run.number),
-            rate,
+            (rate, channels),
             self.blocks_mixed,
         );
         let mut stretched = match window.resampling {
@@ -622,26 +650,14 @@ impl AudioRenderer {
                 .map(|plane| &mut plane[offset..offset + count])
                 .collect()
         };
-        #[allow(clippy::cast_precision_loss)]
-        let scale = 1.0 / channels as f32;
         let mut plane = Vec::new();
         reader.render(
             window.first,
             &mut outputs,
             |grain| grains.position(grain).unwrap_or(0),
             |channel, from, out| grains.fold(from, channel, &pieces, out),
-            |from, mean| {
-                mean.fill(0.0);
-                plane.resize(mean.len(), 0.0);
-                for channel in 0..channels {
-                    grains.fold(from, channel, &pieces, &mut plane);
-                    for (mean, sample) in mean.iter_mut().zip(&plane) {
-                        *mean += sample;
-                    }
-                }
-                for mean in mean {
-                    *mean *= scale;
-                }
+            |signal, from, out| {
+                grains.fold_for_search(signal, from, channels, &pieces, &mut plane, out);
             },
         );
         let Some(resampling) = &window.resampling else {

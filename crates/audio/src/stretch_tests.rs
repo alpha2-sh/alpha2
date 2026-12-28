@@ -47,14 +47,14 @@ fn read(
         &mut outputs,
         position,
         |_, from, out| copy(from, out),
-        copy,
+        |_, from, out| copy(from, out),
     );
     output
 }
 
 /// `length` output samples from `first` of `source` at `speed`, in one read.
 fn stretched(source: &[f32], speed: f64, first: i64, length: usize) -> Vec<f32> {
-    let mut reader = StretchReader::new(RATE);
+    let mut reader = StretchReader::new(RATE, 1);
     let position = at_speed(reader.stretch(), speed);
     read(&mut reader, source, position, first, length)
 }
@@ -294,7 +294,7 @@ fn blocks_and_seeks_give_the_same_samples() {
         .collect();
     for speed in [0.75, 1.5] {
         let straight = stretched(&source, speed, 0, 120_000);
-        let mut reader = StretchReader::new(RATE);
+        let mut reader = StretchReader::new(RATE, 1);
         let position = at_speed(reader.stretch(), speed);
         let mut random = Lcg(7);
         let mut at = 0_u64;
@@ -412,7 +412,7 @@ fn a_windowed_read_gives_the_bits_of_the_plain_one() {
         (11_025, 0.75),
         (8_000, 7.0),
     ] {
-        let mut reader = StretchReader::new(rate);
+        let mut reader = StretchReader::new(rate, 1);
         let position = at_speed(reader.stretch(), speed);
         let mut searched = std::collections::HashMap::new();
         let mut joined = std::collections::HashSet::new();
