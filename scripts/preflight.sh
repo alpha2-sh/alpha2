@@ -25,7 +25,8 @@ RUN=$$
 passed=()
 MOBILE_PACKAGES=(
   -p alpha2-os -p alpha2-native-gpu -p alpha2-extensions -p alpha2-text -p alpha2-host-media
-  -p alpha2-host-plugins -p alpha2-host-protocol -p alpha2-host-pipeline -p alpha2-container
+  -p alpha2-host-plugins -p alpha2-host-protocol -p alpha2-host-pipeline
+  -p alpha2-host-worker -p alpha2-container
   -p alpha2-backend-conformance -p alpha2-android-media -p alpha2-apple-media -p alpha2-mobile
 )
 
@@ -184,7 +185,7 @@ check_clippy_android() {
   export "BINDGEN_EXTRA_CLANG_ARGS_$var=--sysroot=$tc/sysroot"
   cargo clippy --locked "${MOBILE_PACKAGES[@]}" --all-targets --target "$target" -- -D warnings
   cargo clippy --locked -p alpha2 -p alpha2-compose -p alpha2-host-media -p alpha2-host-plugins \
-    -p alpha2-host-protocol -p alpha2-host-pipeline -p alpha2-mobile --all-features \
+    -p alpha2-host-protocol -p alpha2-host-pipeline -p alpha2-host-worker -p alpha2-mobile --all-features \
     --all-targets --target "$target" -- -D warnings
 }
 check_check_no_default_features() {

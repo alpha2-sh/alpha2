@@ -722,6 +722,7 @@ impl Host {
                     &project,
                     assets,
                     self.failure.decoding(),
+                    cancel.clone(),
                 )
             })
             .transpose()?;

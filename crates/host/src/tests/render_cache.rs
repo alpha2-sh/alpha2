@@ -183,6 +183,7 @@ fn the_synchronous_frame_supply_keys_a_frame_by_its_picture() {
         &project,
         &crate::tests::locations(&assets),
         std::sync::Arc::default(),
+        CancelToken::default(),
     )
     .expect("frames");
     let mut key_at = |ticks: i64| {

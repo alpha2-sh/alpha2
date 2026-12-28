@@ -2522,6 +2522,69 @@ fn update_while_playing(player: &Arc<crate::Player>, wait: Wait<'_>) {
     assert_eq!(player.last_error(), None);
 }
 
+/// A 20 s 1080p animation of plain frames, which decodes slowly and stays small.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn long_animation() -> PathBuf {
+    let path = std::env::temp_dir().join("alpha2-long-animation.png");
+    let file = std::fs::File::create(&path).expect("animation file");
+    let (width, height) = (1920_u32, 1080_u32);
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_animated(600, 0).expect("animated");
+    encoder.set_frame_delay(1, 30).expect("delay");
+    let mut writer = encoder.write_header().expect("header");
+    let mut pixels = vec![255_u8; (width * height * 4) as usize];
+    for frame in 0..600_u32 {
+        let level = frame.to_le_bytes()[0];
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[0] = level;
+        }
+        writer.write_image_data(&pixels).expect("frame");
+    }
+    writer.finish().expect("animation");
+    path
+}
+
+/// `end()` stops the frame decode the preview is working on, also when an extension provider
+/// decodes. The control ends a player whose sources are all open.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn ending_while_an_animation_opens(player: &crate::Player, control: &crate::Player) {
+    use std::time::{Duration, Instant};
+
+    let path = long_animation();
+    let end = 2 * alpha2_time::TICKS_PER_SECOND;
+    let range = serde_json::json!({"start": 0, "end": end});
+    player
+        .update(crate::PlayerRequest {
+            project_json: serde_json::json!({
+                "schema_version": 1, "id": "animation", "name": "animation",
+                "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+                    "sample_rate": 48_000},
+                "sources": [{"id": "long", "locator": "long.png", "kind": "video",
+                    "provider": {"format": "animated_image"}}],
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                    {"id": "c", "source_id": "long", "timeline_range": range, "source_range": range}
+                ]}]}
+            })
+            .to_string(),
+            assets: HashMap::from([("long".to_owned(), path.to_string_lossy().into_owned())]),
+            ..crate::PlayerRequest::default()
+        })
+        .expect("update");
+    std::thread::sleep(Duration::from_millis(300));
+    let timed = |player: &crate::Player| {
+        let started = Instant::now();
+        player.end();
+        started.elapsed()
+    };
+    let (took, usual) = (timed(player), timed(control));
+    let _ = std::fs::remove_file(path);
+    eprintln!("end() while an animation opened took {took:?}, usually {usual:?}");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn update_shortening_the_timeline(player: &crate::Player, wait: Wait<'_>) {
     player.seek(100_000);
@@ -4506,6 +4569,18 @@ mod reader_window {
     }
 
     #[test]
+    fn ending_while_an_animation_opens_stops_the_decode() {
+        let engine = Alpha2::new(EngineConfig::default());
+        let control = crate::Player::new(Arc::clone(&engine), super::video_request(120_000, None))
+            .expect("player");
+        on_window(
+            engine,
+            super::video_request(120_000, None),
+            |player, _, _| super::ending_while_an_animation_opens(player, &control),
+        );
+    }
+
+    #[test]
     fn an_update_while_playing_goes_on_playing() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -5031,6 +5106,18 @@ mod metal_layer {
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
             |player, wait, mean| super::update_while_paused(player, wait, mean),
+        );
+    }
+
+    #[test]
+    fn ending_while_an_animation_opens_stops_the_decode() {
+        let engine = Alpha2::new(EngineConfig::default());
+        let control = crate::Player::new(Arc::clone(&engine), super::video_request(120_000, None))
+            .expect("player");
+        on_layer(
+            engine,
+            super::video_request(120_000, None),
+            |player, _, _| super::ending_while_an_animation_opens(player, &control),
         );
     }
 

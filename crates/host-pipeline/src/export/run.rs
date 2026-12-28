@@ -160,6 +160,7 @@ impl From<DecodeError> for SourceError {
 impl From<crate::providers::ProviderError> for SourceError {
     fn from(error: crate::providers::ProviderError) -> Self {
         match error.code {
+            Some("CANCELLED") => Self::Cancelled,
             Some(code) => Self::Coded {
                 code,
                 message: error.message,
@@ -1758,7 +1759,7 @@ where
             .filter(|providers| providers.supplies(&need.source_id))
         {
             return providers
-                .frame(&cursor, need.media_time, index)
+                .frame(&cursor, need.media_time, index, cancel)
                 .map(|frame| Some(SourceFrame::Cpu(Arc::new(frame))))
                 .map_err(SourceError::from);
         }
@@ -1902,9 +1903,15 @@ where
             .as_ref()
             .filter(|providers| providers.supplies(&need.source_id))
         {
-            let shown = providers.frame(&cursor, need.media_time, index)?;
+            let shown = providers.frame(&cursor, need.media_time, index, cancel)?;
             return providers
-                .following_watched(&cursor, &shown, index, None::<&crate::providers::Unwatched>)
+                .following_watched(
+                    &cursor,
+                    &shown,
+                    index,
+                    cancel,
+                    None::<&crate::providers::Unwatched>,
+                )
                 .map(|frame| frame.map(|frame| SourceFrame::Cpu(Arc::new(frame))))
                 .map_err(SourceError::from);
         }

@@ -351,7 +351,7 @@ fn decode_whole(
                 "the animation ended before a frame it listed".into(),
             ));
         }
-        crate::progress::progressed();
+        crate::progress::progressed()?;
         if at < kept.capacity() {
             kept.insert(at, premultiplied(cursor.canvas()));
         }
@@ -462,9 +462,9 @@ impl AnimatedSource {
                     "the animation ended before a frame it listed".into(),
                 ));
             }
-            crate::progress::progressed();
             let at = *next;
             *next += 1;
+            crate::progress::progressed()?;
             // Every frame on the way is drawn; only those the budget keeps are copied.
             if at != index && (at < window || shared.kept()?.contains(at)) {
                 continue;
