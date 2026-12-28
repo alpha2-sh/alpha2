@@ -41,6 +41,8 @@ mod lottie_documents;
 #[cfg(feature = "pdf")]
 mod pdf_documents;
 #[cfg(feature = "pdf")]
+mod pdf_glyphs;
+#[cfg(feature = "pdf")]
 mod pdf_pages;
 mod providers;
 #[cfg(feature = "image-sequence")]

@@ -2,6 +2,7 @@
 //! reads in full and interprets a form or glyph procedure every time it is invoked.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::rc::Rc;
@@ -17,7 +18,8 @@ use hayro_svg::hayro_syntax::page::Page;
 use hayro_svg::hayro_syntax::xref::XRef;
 
 use super::MAX_IMAGE_DATA_BYTES;
-use super::content::{Color, Colors, Content, Cost, NOTHING, Recorder};
+use super::content::{Color, Colors, Content, Cost, NOTHING, Recorder, TextMode};
+use super::glyphs::{MAX_OUTLINE_STEPS, Outlines, too_many_steps};
 use crate::api::ExtensionError;
 use crate::budget::MAX_SOURCE_IMAGE_PIXELS;
 use crate::svg::jpeg_size;
@@ -44,8 +46,6 @@ const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_MARKUP_BYTES: u64 = 64 * 1024 * 1024;
 
 const ELEMENT_BYTES: u64 = 128;
-
-const GLYPH_OUTLINE_BYTES: u64 = 1024;
 
 const MAX_NESTED_VALUES: usize = 64;
 
@@ -122,6 +122,7 @@ enum Drawn {
     Object(ObjectIdentifier),
     Glyph(usize),
     AnyGlyph,
+    Outlines(usize),
     Value(usize),
 }
 
@@ -179,6 +180,8 @@ struct Walk<'a> {
     values: Vec<MaybeRef<Object<'a>>>,
     longest_dash: u64,
     strokes_text: bool,
+    text_modes: HashSet<TextMode>,
+    outlines: RefCell<Outlines<'a>>,
     pixels_of_named_spaces: u64,
     most_device_n_components: u64,
     resources: HashMap<ObjectIdentifier, Names>,
@@ -220,7 +223,7 @@ pub(super) fn check_page(page: &Page<'_>) -> Result<Vec<String>, ExtensionError>
     Ok(walk.substituted)
 }
 
-fn is_named(dict: &Dict<'_>, key: &[u8], name: &[u8]) -> bool {
+pub(super) fn is_named(dict: &Dict<'_>, key: &[u8], name: &[u8]) -> bool {
     dict.get::<Name<'_>>(key)
         .is_some_and(|value| value.as_ref() == name)
 }
@@ -270,6 +273,8 @@ impl<'a> Walk<'a> {
             values: Vec::new(),
             longest_dash: 0,
             strokes_text: false,
+            text_modes: HashSet::from([TextMode::default()]),
+            outlines: RefCell::new(Outlines::new()),
             pixels_of_named_spaces: 0,
             most_device_n_components: 0,
             resources: HashMap::new(),
@@ -638,11 +643,13 @@ impl<'a> Walk<'a> {
         if let Some(known) = id.and_then(|id| self.fonts.get(&id)) {
             return *known;
         }
-        let glyphs = self
-            .dict_of(font)
-            .filter(|font| is_named(font, b"Subtype", b"Type3"))
-            .and_then(|font| font.get_raw::<Object<'_>>(b"CharProcs"))
-            .map(|procedures| self.procedures_of(&procedures));
+        let glyphs = match self.dict_of(font) {
+            Some(font) if is_named(&font, b"Subtype", b"Type3") => font
+                .get_raw::<Object<'_>>(b"CharProcs")
+                .map(|procedures| self.procedures_of(&procedures)),
+            Some(font) => Some(Drawn::Outlines(self.outlines.get_mut().add(font))),
+            None => None,
+        };
         if let Some(id) = id {
             self.fonts.insert(id, glyphs);
         }
@@ -892,6 +899,7 @@ impl<'a> Walk<'a> {
         }
         self.unbalanced |= recorder.lost_a_state;
         self.strokes_text |= recorder.strokes_text;
+        self.text_modes.extend(&recorder.text_modes);
         Ok(recorder.finish(is_page))
     }
 
@@ -952,10 +960,13 @@ impl<'a> Walk<'a> {
                 "the page's image draws write more than {MAX_IMAGE_DATA_BYTES} bytes of image data"
             )));
         }
+        if total.outline_steps > MAX_OUTLINE_STEPS {
+            return Err(too_many_steps());
+        }
         if self.markup(total) > MAX_MARKUP_BYTES {
             return Err(ExtensionError::Budget(format!(
-                "drawing the page writes more than {MAX_MARKUP_BYTES} bytes of paths and dashes, \
-                 each form, pattern, and glyph procedure counted every time it is drawn"
+                "drawing the page writes more than {MAX_MARKUP_BYTES} bytes of paths, stroked glyphs, \
+                 and dashes, each form, pattern, and glyph procedure counted every time it is drawn"
             )));
         }
         if total.read > MAX_READ_BYTES {
@@ -984,7 +995,7 @@ impl<'a> Walk<'a> {
             .saturating_mul(ELEMENT_BYTES)
             .saturating_add(total.path_text)
             .saturating_add(dashes)
-            .saturating_add(stroked_glyphs.saturating_mul(GLYPH_OUTLINE_BYTES))
+            .saturating_add(total.outline_text)
     }
 
     fn any_pattern<'w>(
@@ -1143,6 +1154,7 @@ impl<'a> Walk<'a> {
                     total = total.max(self.cost(Drawn::Glyph(font), depth + 1, costs)?);
                 }
             }
+            Drawn::Outlines(_) => {}
             Drawn::Value(value) => {
                 total.read = self.value_cost(&self.values[value], 0, costs)?;
             }
@@ -1185,12 +1197,17 @@ impl<'a> Walk<'a> {
         }
         // A glyph of outlines is one path; a Type 3 glyph draws its costliest procedure.
         let mut state_glyph = ONE_GLYPH;
+        let mut state_fonts = Vec::new();
         for (name, times) in &content.states {
             let each = self.name_cost(names, Kind::State, word(*name), depth, costs)?;
             total = total.add(each.with_colors_of_its_own().times(*times));
             for lead in self.leads(names, Kind::State, word(*name)) {
-                if matches!(lead, Drawn::Glyph(_)) {
-                    state_glyph = state_glyph.max(self.cost(*lead, depth + 1, costs)?);
+                match lead {
+                    Drawn::Glyph(_) => {
+                        state_glyph = state_glyph.max(self.cost(*lead, depth + 1, costs)?);
+                    }
+                    Drawn::Outlines(font) => state_fonts.push(*font),
+                    _ => {}
                 }
             }
         }
@@ -1208,6 +1225,37 @@ impl<'a> Walk<'a> {
             glyph.places_in_callers_stroke = glyph.places;
             let glyph = self.colored(content, glyph, *colors, depth, costs)?;
             total = total.add(glyph.times(*bytes));
+        }
+        self.outlines_cost(content, &state_fonts)
+            .map(|outlines| total.add(outlines))
+    }
+
+    fn outlines_cost(
+        &self,
+        content: &Content,
+        state_fonts: &[usize],
+    ) -> Result<Cost, ExtensionError> {
+        let mut outlines = self.outlines.borrow_mut();
+        let any_mode: Vec<TextMode> = self.text_modes.iter().copied().collect();
+        let mut total = NOTHING;
+        for ((font, mode), text) in &content.texts {
+            let mut fonts = state_fonts.to_vec();
+            if self.unbalanced || font.is_none() && content.is_form {
+                fonts.extend(outlines.fonts());
+            } else if let Some(font) = font {
+                let named = self.leads(content.names.as_ref(), Kind::Font, &content.words[*font]);
+                fonts.extend(named.iter().filter_map(|lead| match lead {
+                    Drawn::Outlines(font) => Some(*font),
+                    _ => None,
+                }));
+            }
+            fonts.sort_unstable();
+            fonts.dedup();
+            let modes = match mode {
+                Some(mode) if !self.unbalanced => std::slice::from_ref(mode),
+                _ => &any_mode,
+            };
+            total = total.add(outlines.cost(fonts, text, modes)?);
         }
         Ok(total)
     }
@@ -1236,7 +1284,7 @@ impl<'a> Walk<'a> {
         let mut most = Cost::default();
         for lead in self.leads(names, kind, name) {
             most = most.max(match (kind, lead) {
-                (Kind::State, Drawn::Glyph(_)) => Cost::default(),
+                (Kind::State, Drawn::Glyph(_)) | (_, Drawn::Outlines(_)) => Cost::default(),
                 _ => self.cost_of(kind, *lead, depth, costs)?,
             });
         }
