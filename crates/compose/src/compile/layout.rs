@@ -576,6 +576,20 @@ impl Context<'_> {
                 }
             };
             if let Some(object) = child.as_object_mut() {
+                if matches!(kid.content, BoxContent::Native(_))
+                    && let Some(field) = ["opacity", "translate", "scale"]
+                        .into_iter()
+                        .find(|field| object.contains_key(*field) && kid.item.contains_key(*field))
+                {
+                    return Err(ComposeError::new(
+                        &format!("{}.box.{field}", kid.path),
+                        format!(
+                            "`{field}` would replace what the node's own opacity, times, fades \
+                             and motions make of it; put the node in a box of its own and give \
+                             it to that box"
+                        ),
+                    ));
+                }
                 object.extend(kid.item.clone());
             }
             children.push(child);

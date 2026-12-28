@@ -4465,6 +4465,85 @@ fn an_item_field_of_a_box_in_a_box_clips_its_picture() {
 }
 
 #[test]
+fn an_item_field_never_replaces_what_its_node_writes() {
+    let boxed = |item: &Value, node: &Value| json!({"duration": 3, "body": {"type": "box", "children": [{"box": item, "node": node}]}});
+    let motion = |kind: &str| json!({"type": kind, "duration": 0.5});
+    let text = |field: &str, value: Value| {
+        let mut text = json!({"type": "text", "text": "Hi"});
+        text[field] = value;
+        text
+    };
+    let half = json!({"opacity": 0.5});
+    let aside = json!({"translate": {"x": "10px", "y": "0px"}});
+    for (item, node) in [
+        (&half, text("enter", motion("fade"))),
+        (&half, text("fade", json!(0.5))),
+        (&half, text("opacity", json!(0.5))),
+        (&half, text("at", json!(1))),
+        (&aside, text("enter", motion("slide"))),
+        (&aside, text("exit", motion("slide"))),
+        (
+            &json!({"scale": {"x": 2, "y": 2}}),
+            text("enter", motion("scale")),
+        ),
+        (
+            &json!({"fill": {"type": "solid", "color": "#ff0000"}}),
+            text("color", json!("#00ff00")),
+        ),
+        (&json!({"font_size": "20px"}), text("font_size", json!(40))),
+        (&json!({"text_align": "end"}), text("align", json!("left"))),
+        (
+            &json!({"background": "#ff0000"}),
+            json!({"type": "color", "color": "#00ff00"}),
+        ),
+        (&half, json!({"type": "box", "opacity": 0.2})),
+        (
+            &json!({"background": "#ff0000"}),
+            json!({"type": "box", "background": "#00ff00"}),
+        ),
+    ] {
+        let field = item
+            .as_object()
+            .and_then(|item| item.keys().next())
+            .expect("a field");
+        let error = compile_error(&boxed(item, &node));
+        assert!(
+            error.starts_with(&format!(
+                "spec.body.children[0].box.{field}: `{field}` would"
+            )),
+            "{item} on {node}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_item_field_its_node_leaves_open_is_drawn() {
+    let leaf = |item: Value, node: Value| {
+        let compiled = compile(&json!({"duration": 3, "body": {"type": "box", "children": [
+            {"box": item, "node": node}]}}));
+        layout_roots(&compiled)[0]["children"][0]["children"][0].clone()
+    };
+    let text = json!({"type": "text", "text": "Hi"});
+    let faded = leaf(json!({"opacity": 0.5}), text.clone());
+    assert!(
+        (opacity_at(&faded["opacity"], 0) - 0.5).abs() < 1e-6,
+        "{faded}"
+    );
+    assert_eq!(
+        leaf(json!({"text_align": "end"}), text)["text_align"],
+        "end"
+    );
+    let sliding = json!({"type": "text", "text": "Hi",
+        "enter": {"type": "slide", "duration": 0.5, "fade": false}});
+    let both = leaf(json!({"opacity": 0.5}), sliding);
+    assert!(both["translate"]["keyframes"].is_array(), "{both}");
+    assert!(
+        (opacity_at(&both["opacity"], SECOND) - 0.5).abs() < 1e-6,
+        "{both}"
+    );
+}
+
+#[test]
 fn a_keyed_radius_of_a_placed_picture_or_a_box_that_cuts_it_is_refused() {
     let keyed = json!({"from": "0px", "to": "20px"});
     let refused = |outer: Value, item: Value| {

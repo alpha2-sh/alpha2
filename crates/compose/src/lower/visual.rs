@@ -21,6 +21,26 @@ fn set_by_the_box(field: &str) -> bool {
     LAYOUT_CONTENT_FIELDS.contains(&field) || ["position", "inset", "type"].contains(&field)
 }
 
+fn own_field_for(node: &Node, item_field: &str) -> Option<&'static str> {
+    let (own, written) = match (node, item_field) {
+        (Node::Text(text), "font_size") => ("font_size", text.font_size.is_some()),
+        (Node::Text(text), "font_family") => ("font_family", text.font_family.is_some()),
+        (Node::Text(text), "fill") => ("color", text.color.is_some()),
+        (Node::Text(text), "text_align") => ("align", text.align.is_some()),
+        (Node::Text(text), "strokes") => ("strokes", !text.strokes.is_empty()),
+        (Node::Text(text), "shadows") => ("shadows", !text.shadows.is_empty()),
+        (Node::Text(text), "line_clamp") => ("max_lines", text.max_lines.is_some()),
+        (Node::Text(text), "font_size_fit") => ("fit", text.fit.is_some()),
+        (Node::Text(text), "text_animators") => ("reveal", text.reveal.is_some()),
+        (Node::Text(text), "background") => ("background", text.background.is_some()),
+        (Node::Color(fill), "background") => ("color", fill.color.is_some()),
+        (Node::Box(inner), "background") => ("background", inner.background.is_some()),
+        (Node::Box(inner), "border") => ("border", inner.border.is_some()),
+        _ => return None,
+    };
+    written.then_some(own)
+}
+
 fn instead_of_item_field(field: &str) -> Option<&'static str> {
     Some(match field {
         "opacity" => "use the node's own `opacity`, or put it in a `group`",
@@ -474,6 +494,18 @@ impl Context<'_> {
                 &format!("{at}.box.{field}"),
                 format!("a box child's item fields place it; `{field}` is not one"),
             ));
+        }
+        for field in item.keys() {
+            let own = match child.node() {
+                Node::Box(inner) if inner.css.contains_key(field) => Some(field.as_str()),
+                node => own_field_for(node, field),
+            };
+            if let Some(own) = own {
+                return Err(Self::error(
+                    &format!("{at}.box.{field}"),
+                    format!("`{field}` would replace the node's own `{own}`; write one of them"),
+                ));
+            }
         }
         let node = match child {
             BoxChild::Placed(_) => format!("{at}.node"),
