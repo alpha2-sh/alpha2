@@ -33,6 +33,7 @@ mod image_boxes;
 mod layers;
 mod layout;
 mod missing_sources;
+mod moved_boxes;
 mod player;
 mod recipes;
 mod rich_text;

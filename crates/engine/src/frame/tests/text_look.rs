@@ -892,8 +892,8 @@ fn outlines_end_at_the_same_place_at_every_render_size() {
     let renderer = alpha2_render::CpuRenderer::new(4);
     let ends = [540_usize, 1080, 2160].map(|height| {
         let width = height * 16 / 9;
-        let side = |value: usize| u32::try_from(value).expect("small");
-        let size = RenderSize::new(side(width), side(height)).expect("size");
+        let count = |value: usize| u32::try_from(value).expect("small");
+        let size = RenderSize::new(count(width), count(height)).expect("size");
         let pixels = cpu_pixels(&renderer, &project, size);
         [0, 1].map(|channel| {
             let other = 1 - channel;
@@ -901,7 +901,8 @@ fn outlines_end_at_the_same_place_at_every_render_size() {
                 pixel[channel] > 200 && pixel[other] < 60 && pixel[2] < 60
             })
             .expect("an outline");
-            [low, high + 1].map(|column| f64::from(side(column)) * 540.0 / f64::from(side(height)))
+            [low, high + 1]
+                .map(|column| f64::from(count(column)) * 540.0 / f64::from(count(height)))
         })
     });
     let [smallest, larger @ ..] = ends.map(|channels| channels.concat());

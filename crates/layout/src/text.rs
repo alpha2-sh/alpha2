@@ -1436,6 +1436,18 @@ pub struct ShadowPixels {
     pub color: [f32; 4],
 }
 
+impl ShadowPixels {
+    /// This shadow on a picture `scale` times as large.
+    #[must_use]
+    pub fn scaled(self, scale: f32) -> Self {
+        Self {
+            offset: self.offset.map(|axis| axis * scale),
+            sigma: self.sigma * scale,
+            ..self
+        }
+    }
+}
+
 /// `shadows` in pixels of a `font_size`-pixel font (lengths are fractions of the font size),
 /// first on top.
 #[must_use]
