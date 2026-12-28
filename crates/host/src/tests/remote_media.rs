@@ -1003,31 +1003,8 @@ fn failed_extraction(
             "outputs": {"digest": "frames"}
         }
     });
-    let Ok(crate::protocol::Request::Extract(request)) = parse_request(&request.to_string()) else {
-        panic!("not an extract request");
-    };
-    let out = crate::serve_io::Responder::new(Box::new(std::io::sink()));
-    let answered = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            for seq in (1..=8).cycle() {
-                if answered.load(std::sync::atomic::Ordering::Acquire) {
-                    return;
-                }
-                let ack = json!({"seq": seq, "emits": []}).to_string();
-                out.acks().route("gone-extract", ack);
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        });
-        let answer = crate::extract_request::handle(
-            host,
-            *request,
-            &out,
-            crate::extract_request::ExtractOptions::DEFAULT,
-        );
-        answered.store(true, std::sync::atomic::Ordering::Release);
-        answer.expect_err("a source that goes away")
-    })
+    super::extract::extract_through_ack_routes(host, &request, |_, _| ())
+        .expect_err("a source that goes away")
 }
 
 #[test]
