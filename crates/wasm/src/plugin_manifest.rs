@@ -116,6 +116,7 @@ pub fn prepare_plugin_module(bytes: &[u8], memory_bytes: f64) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alpha2_engine::extract::fixtures::WasmPluginModule;
 
     fn complete() -> serde_json::Value {
         let corpus: Vec<serde_json::Value> = serde_json::from_str(include_str!(
@@ -195,7 +196,7 @@ mod tests {
         descriptor["outputs"] = serde_json::json!([
             { "name": "at", "kind": "points", "channels": ["a", "b"] },
             { "name": "said", "kind": "words" },
-            { "name": "mask", "kind": "video_matte" },
+            { "name": "mask", "kind": "video_matte", "format": "luma8" },
         ]);
         let caps = read_output_caps(&descriptor.to_string()).expect("caps");
         assert_eq!(
@@ -212,14 +213,19 @@ mod tests {
 
     #[test]
     fn a_module_takes_the_plugin_load_codes_and_the_memory_cap() {
-        const HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-        let plain = [&HEADER[..], &[0x05, 0x03, 0x01, 0x00, 0x01]].concat();
-        let shared = [&HEADER[..], &[0x05, 0x04, 0x01, 0x03, 0x01, 0x01]].concat();
+        let plain = WasmPluginModule::default().bytes();
+        let shared = WasmPluginModule {
+            memory: vec![0x01, 0x03, 0x01, 0x01],
+            ..WasmPluginModule::default()
+        }
+        .bytes();
         let capped = prepare_module(&plain, f64::from(1 << 20)).expect("capped");
-        assert_eq!(
-            capped,
-            [&HEADER[..], &[0x05, 0x04, 0x01, 0x01, 0x01, 0x10]].concat()
-        );
+        let expected = WasmPluginModule {
+            memory: vec![0x01, 0x01, 0x01, 0x10],
+            ..WasmPluginModule::default()
+        }
+        .bytes();
+        assert_eq!(capped, expected);
         let refused = prepare_module(&shared, f64::from(1 << 20)).expect_err("shared");
         assert_eq!(refused.code.as_str(), "PLUGIN_UNSUPPORTED_FEATURE");
         let refused = prepare_module(b"nope", f64::from(1 << 20)).expect_err("garbage");
