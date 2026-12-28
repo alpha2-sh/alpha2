@@ -337,6 +337,18 @@ impl Codec {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn input_capacity(&mut self) -> Result<Option<usize>, BackendError> {
+        let Some(index) = self.dequeue_input(1_000_000)? else {
+            return Ok(None);
+        };
+        let mut capacity = 0_usize;
+        // SAFETY: `index` came from `dequeue_input` on this started codec.
+        let buffer =
+            unsafe { sys::AMediaCodec_getInputBuffer(self.raw.as_ptr(), index, &raw mut capacity) };
+        Ok((!buffer.is_null()).then_some(capacity))
+    }
+
     /// Copies `bytes` into input buffer `index` and queues it.
     pub(crate) fn queue_input(
         &mut self,

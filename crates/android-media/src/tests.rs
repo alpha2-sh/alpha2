@@ -145,6 +145,43 @@ fn a_cut_off_file_fails_a_strict_decode() {
         .expect("sound");
 }
 
+fn largest_and_capacity(name: &str, kind: BackendKind) -> (usize, usize, usize) {
+    let mut reader = alpha2_container::open(&alpha2_backend_conformance::corpus(name)).expect(name);
+    let track = reader
+        .tracks()
+        .iter()
+        .find(|track| track.video.is_some())
+        .cloned()
+        .expect(name);
+    let mut largest = 0;
+    while let Some(packet) = reader.next_packet(track.id).expect(name) {
+        largest = largest.max(packet.data.len());
+    }
+    let capacity = MediaCodecVideo::open(&track, kind, VideoOutput::ByteBuffers)
+        .expect(name)
+        .input_capacity()
+        .expect(name)
+        .expect(name);
+    let video = track.video.expect(name);
+    let picture = video.width as usize * video.height as usize * 3 / 2;
+    (largest, capacity, picture)
+}
+
+#[test]
+fn input_buffers_follow_the_largest_packet() {
+    for name in ["h264-long-gop.mp4", "h264-4k-long-gop.mp4"] {
+        let (largest, capacity, _) = largest_and_capacity(name, BackendKind::Software);
+        assert!(capacity >= largest, "{name}: {largest} in {capacity}");
+    }
+    let name = "h264-4k-long-gop.mp4";
+    let (largest, capacity, picture) = largest_and_capacity(name, BackendKind::Hardware);
+    eprintln!("{name}: the hardware decoder gives {capacity} bytes for packets up to {largest}");
+    assert!(
+        (largest..picture).contains(&capacity),
+        "{name}: {largest} in {capacity}, a raw picture is {picture}"
+    );
+}
+
 mod encode {
     //! Exports a synthetic clip through the encoders into MP4 or `WebM` and reads it back.
 
