@@ -86,6 +86,34 @@ pub(crate) fn es_specific_info(descriptor: &[u8]) -> Option<&[u8]> {
     (tag == 5).then_some(specific)
 }
 
+/// `packet`, a raw AAC-LC frame of the `AudioSpecificConfig` `config`, behind an ADTS header
+/// (ISO/IEC 13818-7 6.2). `None` for a config ADTS cannot name.
+pub(crate) fn adts_packet(config: &[u8], packet: &[u8]) -> Option<Vec<u8>> {
+    let (first, second) = (*config.first()?, *config.get(1)?);
+    let object_type = first >> 3;
+    let rate_index = (first & 7) << 1 | second >> 7;
+    let channels = second >> 3 & 0xf;
+    if object_type != 2 || rate_index > 12 || !(1..=7).contains(&channels) {
+        return None;
+    }
+    let size = u32::try_from(packet.len() + 7)
+        .ok()
+        .filter(|size| *size < 1 << 13)?;
+    let [_, high, middle, low] = (size << 5).to_be_bytes();
+    let mut out = Vec::with_capacity(size as usize);
+    out.extend_from_slice(&[
+        0xff,
+        0xf1,
+        1 << 6 | rate_index << 2 | channels >> 2,
+        channels << 6 | high,
+        middle,
+        low | 0x1f,
+        0xfc,
+    ]);
+    out.extend_from_slice(packet);
+    Some(out)
+}
+
 /// Samples at 48 kHz an Opus packet decodes to, from its TOC byte (RFC 6716 3.1).
 pub(crate) fn opus_packet_frames(packet: &[u8]) -> Option<usize> {
     let toc = *packet.first()?;
@@ -149,6 +177,16 @@ mod tests {
         assert_eq!(mp3_packet_frames(&[0xff, 0xf3]), Some(576));
         assert_eq!(mp3_packet_frames(&[0xff, 0xe3]), Some(576));
         assert_eq!(mp3_packet_frames(&[0x49, 0x44]), None);
+    }
+
+    #[test]
+    fn an_adts_header_names_the_config_and_the_size() {
+        let packet = adts_packet(&[0x13, 0x10], &[0xab; 300]).expect("stereo at 24 kHz");
+        assert_eq!(packet.len(), 307);
+        assert_eq!(packet[..7], [0xff, 0xf1, 0x58, 0x80, 0x26, 0x7f, 0xfc]);
+        assert_eq!(adts_packet(&[0x2b, 0x11, 0x88], &[0xab; 300]), None);
+        assert_eq!(adts_packet(&[0x13, 0x00], &[0xab; 300]), None);
+        assert_eq!(adts_packet(&[0x13, 0x10], &[0xab; 8_185]), None);
     }
 
     #[test]
