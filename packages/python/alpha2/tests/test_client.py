@@ -12,7 +12,7 @@ import sys
 import textwrap
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
@@ -2224,6 +2224,65 @@ def test_a_cancelled_still_request_names_the_stills_already_in_place(
     assert lines_in(log)[-1] == "cancel"
     assert Path(first).read_text() == "first still"
     assert caught.value.details == {"outputsInPlace": [first]}
+
+
+@pytest.fixture
+def writes_report_late(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    from alpha2 import _wire
+
+    write = _wire.write
+    report = threading.Event()
+
+    def late(stream: Any, framed: bytes) -> None:
+        write(stream, framed)
+        report.wait(30)
+
+    monkeypatch.setattr(_wire, "write", late)
+    yield report
+    report.set()
+
+
+def test_a_request_the_host_reported_on_is_cancelled_by_message_before_its_write_reports(
+    tmp_path: Path,
+    fake_host: FakeHost,
+    started_pids: list[int],
+    writes_report_late: threading.Event,
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, cancellable_host(log)))
+    cancel = threading.Event()
+
+    def progress(_: object) -> None:
+        cancel.set()
+        threading.Timer(0.5, writes_report_late.set).start()
+
+    with pytest.raises(Alpha2AbortError):
+        client.export(**export_args("out.mp4", cancel=cancel, on_progress=progress))
+    lines = lines_in(log)
+    assert len(lines) == 4, lines
+    assert re.fullmatch(r"cancel python-\d+-\d+-\d+", lines[2]), lines
+    assert lines[3] == "partial removed"
+    assert len(started_pids) == 1 and not pid_exited(started_pids[0])
+
+
+def test_a_request_the_host_reported_on_is_not_run_again_when_the_host_exits_before_its_write_reports(
+    tmp_path: Path, fake_host: FakeHost, writes_report_late: threading.Event
+) -> None:
+    log = tmp_path / "log"
+    host_path = fake_host(
+        tmp_path,
+        f"""
+        request, _ = read_request()
+        record({str(log)!r}, request["operation"])
+        send(request, type="progress", phase="frames", completed=0, total=1)
+        os._exit(3)
+        """,
+    )
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=host_path).export(**export_args("out.mp4"))
+    assert caught.value.code == "HOST_EXITED"
+    assert caught.value.exit_code == 3
+    assert lines_in(log) == ["export"]
 
 
 def test_a_host_that_does_not_answer_a_cancel_within_the_timeout_is_ended(

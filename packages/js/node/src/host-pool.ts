@@ -477,7 +477,7 @@ class Host {
       let answer: ResponseMessage | undefined;
       let answerAttachments: readonly Attachment[] = [];
       let failure: FailureBuilder | undefined;
-      let written = false;
+      let taken = false;
       let writeFailed = false;
       let settled = false;
       let cancelTimer: NodeJS.Timeout | undefined;
@@ -519,7 +519,12 @@ class Host {
         code: number | null,
         exitSignal: string | null,
       ): void => {
-        if (!writeFailed || answer !== undefined || failure !== undefined)
+        if (
+          !writeFailed ||
+          taken ||
+          answer !== undefined ||
+          failure !== undefined
+        )
           return;
         settle(() => ({
           kind: "unsent",
@@ -554,12 +559,12 @@ class Host {
           : error;
       };
       // A running request is sent a cancel so the host removes its partial file; the host is
-      // ended if it does not answer in time, or at once when the request is not fully written.
+      // ended if it does not answer in time, or at once when it cannot have read the request.
       const cancel = (error: StopError, keepFinished: boolean): void => {
         if (settled || answer !== undefined || failure !== undefined) return;
         failure = () => error(hostDetails);
         keepsFinished = keepFinished;
-        if (!written || this.#inputClosed || !this.#alive()) {
+        if (!taken || this.#inputClosed || !this.#alive()) {
           this.#kill();
           return;
         }
@@ -600,6 +605,7 @@ class Host {
         phase,
         progress: (message) => {
           if (message.requestId !== requestId) return;
+          taken = true;
           if (message.phase === "extract") {
             if (extraction === undefined) return;
             try {
@@ -646,8 +652,9 @@ class Host {
           notifyProgress(message, onProgress, callbackFailed, track);
         },
         step: (message, attachments) => {
-          if (message.requestId !== requestId || extraction === undefined)
-            return;
+          if (message.requestId !== requestId) return;
+          taken = true;
+          if (extraction === undefined) return;
           const unsendable = (cause: unknown): Alpha2HostError =>
             new Alpha2HostError(
               "EXTRACTOR_FAILED",
@@ -716,7 +723,7 @@ class Host {
               phase(),
               true,
             );
-            return written ? error : { kind: "unsent", error };
+            return taken ? error : { kind: "unsent", error };
           }),
       };
       signal?.addEventListener("abort", abort, { once: true });
@@ -727,7 +734,7 @@ class Host {
       }
       wire.write(frame, (error) => {
         if (!error) {
-          written = true;
+          taken = true;
           return;
         }
         writeFailed = true;

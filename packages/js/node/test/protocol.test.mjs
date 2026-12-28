@@ -3378,6 +3378,70 @@ test("a cancelled still request names the stills that are already in place", asy
   assert.deepEqual(error.details, { outputsInPlace: [first] });
 });
 
+async function whileWritesReportLate(run) {
+  const write = HostWire.prototype.write;
+  HostWire.prototype.write = function (written, callback) {
+    write.call(
+      this,
+      written,
+      callback && ((error) => setTimeout(() => callback(error), 1_000)),
+    );
+  };
+  try {
+    return await run();
+  } finally {
+    HostWire.prototype.write = write;
+  }
+}
+
+test("a request the host reported on is cancelled by message although its write has not reported", async () => {
+  const root = await scratch("alpha2-node-late-write-cancel-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, CANCELLABLE_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath });
+  const controller = new AbortController();
+  await assert.rejects(
+    whileWritesReportLate(() =>
+      client.exportProject(
+        exportRequest("out.mp4", {
+          signal: controller.signal,
+          onProgress: () => controller.abort(),
+        }),
+      ),
+    ),
+    (error) => error instanceof Alpha2AbortError,
+  );
+  const lines = await startsIn(log);
+  assert.match(lines[2] ?? "", /^cancel node-/, lines.join());
+  assert.equal(lines[3], "partial removed");
+  assert.ok(alive(Number(lines[0].split(" ")[1])), "the host was ended");
+});
+
+test("a request the host reported on is not run again when the host exits before its write has reported", async () => {
+  const root = await scratch("alpha2-node-late-write-exit-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(
+    root,
+    `import { appendFileSync } from "node:fs";
+import { progress, serve } from ${IO};
+serve((request) => {
+  appendFileSync(${JSON.stringify(log)}, request.operation + "\\n");
+  progress(request, { phase: "frames", completed: 0, total: 1 }, () => process.exit(3));
+});
+`,
+  );
+  const client = new Alpha2NodeClient({ hostPath });
+  const error = await whileWritesReportLate(() =>
+    client.exportProject(exportRequest("out.mp4")).then(
+      () => assert.fail("the export resolved"),
+      (cause) => cause,
+    ),
+  );
+  assert.equal(error.code, "HOST_EXITED", error.message);
+  assert.equal(error.exitCode, 3);
+  assert.deepEqual(await startsIn(log), ["export"]);
+});
+
 test(
   "a host that does not answer a cancel within the timeout is ended",
   { timeout: 30_000 },

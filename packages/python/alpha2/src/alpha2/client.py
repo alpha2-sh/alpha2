@@ -1831,6 +1831,7 @@ class _Host:
         self._writes: queue.Queue[bytes | None] = queue.Queue()
         self._queued = 0
         self._written = 0
+        self._named_request: str | None = None
         self._readers = [
             threading.Thread(target=self._read_stdout, daemon=True),
             threading.Thread(target=self._read_stderr, daemon=True),
@@ -1994,8 +1995,11 @@ class _Host:
         self._writes.put(framed)
         return self._queued
 
-    def wrote(self, sent: int) -> bool:
-        return self._written >= sent
+    def name_request(self, request_id: str) -> None:
+        self._named_request = request_id
+
+    def took(self, sent: int, request_id: str) -> bool:
+        return self._written >= sent or self._named_request == request_id
 
     def close_input(self) -> None:
         self._writes.put(None)
@@ -2088,6 +2092,8 @@ class _Pool:
     def received(self, host: _Host, kind: str, value: Any) -> None:
         with self._condition:
             if kind == "message":
+                if "requestId" in value:
+                    host.name_request(value["requestId"])
                 if value.get("type") == "state":
                     if host.start_timed_out:
                         return
@@ -2436,7 +2442,7 @@ class _Pool:
                     # A process the host started may keep its stdout open, so the exit event that
                     # waits for stdout can come late; the process itself says it has ended.
                     returncode = host.process.poll()
-                    if returncode is not None and not host.wrote(sent):
+                    if returncode is not None and not host.took(sent, request_id):
                         exit_status = _ended(returncode)
                         host.running = False
                         break
@@ -2671,7 +2677,7 @@ class _Pool:
         error = _exit_error(
             code, signal_name, tail, oom_kills_before, phase_now(), was_ready=host.ready
         )
-        if sent and not host.wrote(sent):
+        if sent and not host.took(sent, request_id):
             raise _Unsent(error)
         raise error
 
@@ -2686,7 +2692,7 @@ class _Pool:
         request_id: str,
         sent: int,
     ) -> dict[str, Any] | None:
-        if not host.wrote(sent):
+        if not host.took(sent, request_id):
             # The host cannot have started a request it has not read in full.
             self._end(host)
             return None
