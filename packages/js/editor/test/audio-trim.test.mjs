@@ -25,17 +25,19 @@ const sampleAt = (tick) => Number((tick * BigInt(RATE)) / TICKS_PER_SECOND);
 function storeEngine(needsAt) {
   const windows = new Map();
   const trims = [];
+  const audioNeeds = (start, frames) =>
+    JSON.stringify(
+      needsAt(Number(start), frames).map(({ sourceId, start, end }) => ({
+        sourceId,
+        startTicks: String(ticks(start)),
+        endTicks: String(ticks(end)),
+      })),
+    );
   return {
     windows,
     trims,
-    audioNeeds: (start, frames) =>
-      JSON.stringify(
-        needsAt(Number(start), frames).map(({ sourceId, start, end }) => ({
-          sourceId,
-          startTicks: String(ticks(start)),
-          endTicks: String(ticks(end)),
-        })),
-      ),
+    audioNeeds,
+    audioNeedsAhead: audioNeeds,
     audioRetainedWindows: (sourceId) =>
       JSON.stringify(
         (windows.get(sourceId) ?? []).map(({ start, end }) => ({

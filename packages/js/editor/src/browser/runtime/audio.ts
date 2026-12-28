@@ -72,6 +72,7 @@ export interface AudioAssetLookup {
 
 export interface AudioSupplyEngine {
   audioNeeds(startSample: bigint, frames: number): string;
+  audioNeedsAhead(startSample: bigint, frames: number): string;
   audioRetainedWindows(sourceId: string, stream?: number): string;
   trimAudioBefore(sourceId: string, beforeTicks: bigint): void;
   releaseAudioSource(sourceId: string): boolean;
@@ -452,7 +453,7 @@ export class AudioWindowSupplier {
     startSample: number,
   ): (TickRange & { sourceId: string; stream: number | undefined })[] {
     const needs = JSON.parse(
-      engine.audioNeeds(BigInt(startSample), PREPARED_FRAMES),
+      engine.audioNeedsAhead(BigInt(startSample), PREPARED_FRAMES),
     ) as AudioNeedRecord[];
     return needs.map(({ sourceId, stream, startTicks, endTicks }) => ({
       sourceId,
