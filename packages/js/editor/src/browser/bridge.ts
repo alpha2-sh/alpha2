@@ -4275,7 +4275,9 @@ export function createBrowserBridge(
       if (!items.includes(animation))
         throw new EditorError(
           "unsupported_media",
-          `The package has no animation ${animation}`,
+          items.length > 0
+            ? `The package has no animation ${animation}; it has ${items.join(", ")}`
+            : `The file is not a package, so it has no animation ${animation} to choose`,
           "provider",
           id,
         );

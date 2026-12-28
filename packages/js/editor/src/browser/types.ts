@@ -19,7 +19,7 @@ import type { EditorSession } from "../core/session.js";
 import type { CapabilityReport, PlaybackPolicy } from "alpha2";
 import type { Capability } from "../ports/index.js";
 import type { Json } from "../core/document.js";
-import type { ExtensionWasmUrls } from "alpha2/extensions";
+import type { ExtensionReport, ExtensionWasmUrls } from "alpha2/extensions";
 import type { ExportJob } from "./jobs.js";
 /** Bundled locations of the runtime's code and data. Each URL defaults to the packaged one. */
 export interface RuntimeAssets {
@@ -196,6 +196,14 @@ export interface RuntimeAsset {
   readonly peaks?: Float32Array | null;
   /** `native`: drawn centred at its own pixel size (text); otherwise contained. */
   readonly fit?: "native" | "contain";
+  /**
+   * What the engine found in a picture that is not a plain still: an SVG, a Lottie file, an
+   * animated image, an image sequence, an OpenEXR picture or a page of a PDF. For an SVG
+   * `diagnostics` names what does not draw as written, such as text without a font, and follows the
+   * fonts of the document. For a Lottie package `items` holds the names
+   * {@link BrowserBridge.selectAnimation} takes and `item` the one shown.
+   */
+  readonly report?: ExtensionReport;
 }
 /** A file decoded and probed for import, before it enters the document. */
 export interface StagedAsset {
@@ -699,8 +707,9 @@ export interface BrowserBridge {
    */
   getAsset(id: string): RuntimeAsset | null;
   /**
-   * Notifies when derived runtime data (such as waveform peaks) arrives for an imported asset. What
-   * a listener throws becomes an uncaught error.
+   * Notifies when derived runtime data (such as waveform peaks, or a changed
+   * {@link RuntimeAsset.report}) arrives for an imported asset. What a listener throws becomes an
+   * uncaught error.
    */
   subscribeAssets(listener: () => void): () => void;
   /**
@@ -1027,8 +1036,9 @@ export interface BrowserBridge {
     },
   ): Promise<{ assetId: string }>;
   /**
-   * Shows another animation of a dotLottie source, keeping its clips. Throws `EditorError`
-   * `unsupported_media` for another kind of source or an animation the package lacks.
+   * Shows another animation of a dotLottie source, one of the `items` of its
+   * {@link RuntimeAsset.report}, keeping its clips. Throws `EditorError` `unsupported_media` for
+   * another kind of source or an animation the package lacks.
    */
   selectAnimation(id: string, animation: string): void;
   /**
