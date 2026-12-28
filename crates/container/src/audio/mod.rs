@@ -13,12 +13,13 @@ use crate::{
     TrackKind,
 };
 
-mod adts;
+pub(crate) mod adts;
 pub(crate) mod crc;
 pub(crate) mod flac;
 pub mod layout;
 pub(crate) mod mpeg;
 pub(crate) mod ogg;
+pub(crate) mod preroll;
 mod wav;
 mod wav_write;
 

@@ -38,12 +38,6 @@ import {
 
 const SOURCE_SAMPLE_RATES = { min: 1_000, max: 768_000 } as const;
 
-// Decoding starts this early because each mediabunny iteration starts a fresh decoder without
-// history (AAC's first frame lacks the previous frame's overlap).
-const AUDIO_PREROLL_SECONDS = 0.1;
-// Opus converges slowly after a seek: 100 ms early is still 2e-2 off, 400 ms is under 1e-6.
-const OPUS_PREROLL_SECONDS = 0.4;
-
 function opusPreSkip(description: Uint8Array | null): number {
   if (
     description === null ||
@@ -268,7 +262,11 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
         : planeOrder,
       sourceRate,
       grid,
-      track.codec === "opus" ? OPUS_PREROLL_SECONDS : AUDIO_PREROLL_SECONDS,
+      binding.audioSeekPreroll(
+        track.codec ?? undefined,
+        description ?? undefined,
+        track.sampleRate,
+      ),
       delay,
       binding,
       {

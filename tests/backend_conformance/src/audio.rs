@@ -315,11 +315,18 @@ pub fn audio_seek_matches_a_linear_decode_in_every_container(backend: &dyn Backe
         "audio-seek-opus.webm",
         "audio-seek-opus.mp4",
         "audio-seek-libopus.webm",
+        "audio-mp3-lame.mp3",
+        "audio-mp3-mpeg25-info.mp3",
+        "audio-mp3-mpeg2-id3v1.mp3",
     ] {
         let Some((start, samples)) = linear(backend, name, 48_000)? else {
             continue;
         };
+        let end = start + i64::try_from(samples.len()).expect("small");
         for ms in [150_i64, 250, 333, 500, 777, 1_000, 1_234] {
+            if ms * 48 + 8_192 > end {
+                continue;
+            }
             let (first, seeked) = after_seek(backend, name, 48_000, ms * 120, 8_192)?;
             if first != ms * 48 {
                 failures.check(false, || format!("{name} seek {ms} ms: starts at {first}"));
@@ -360,6 +367,43 @@ pub fn audio_seek_matches_a_linear_decode_in_every_container(backend: &dyn Backe
             rounded_samples.get(skip..skip + 48_000) == exact_samples.get(..48_000),
             || format!("{rounded} against {exact}: the samples do not line up"),
         );
+    }
+    failures.outcome()
+}
+
+/// A decoder that starts inside an HE-AAC v2 file gives the file's left channel, not the mix of
+/// both, from its first sample.
+///
+/// # Errors
+/// What differed.
+pub fn audio_seek_in_he_aac_keeps_the_stereo_picture(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    for name in ["audio-he-aac-v2.m4a", "audio-he-aac-v2.aac"] {
+        let Some((start, samples)) = linear(backend, name, 48_000)? else {
+            continue;
+        };
+        for ms in [150_i64, 250, 333, 500, 777, 1_000, 1_234] {
+            let (first, seeked) = after_seek(backend, name, 48_000, ms * 120, 28_800)?;
+            let level = rms_between(&samples, start, first, first + 24_000);
+            let from = usize::try_from(first - start).expect("inside");
+            let wrong = seeked
+                .as_chunks::<480>()
+                .0
+                .iter()
+                .zip(samples[from..].as_chunks::<480>().0)
+                .map(|(got, whole)| {
+                    let difference: Vec<f32> = got.iter().zip(whole).map(|(a, b)| a - b).collect();
+                    rms_between(&difference, 0, 0, 480)
+                })
+                .collect::<Vec<_>>();
+            let lasts = wrong.iter().rposition(|error| *error > level / 10.0);
+            failures.check(lasts.is_none(), || {
+                format!(
+                    "{name} seek {ms} ms: the left channel differs for {} ms",
+                    lasts.map_or(0, |last| (last + 1) * 10)
+                )
+            });
+        }
     }
     failures.outcome()
 }
