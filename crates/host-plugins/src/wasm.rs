@@ -31,6 +31,43 @@ const CHECK_TICKS: u64 = 5;
 const KEPT_MODULES: usize = 8;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
+struct RunningCalls {
+    count: Mutex<usize>,
+    begun: Condvar,
+}
+
+static RUNNING_CALLS: RunningCalls = RunningCalls {
+    count: Mutex::new(0),
+    begun: Condvar::new(),
+};
+
+impl RunningCalls {
+    fn wait_for_one(&self) {
+        drop(
+            self.begun
+                .wait_while(locked(&self.count), |count| *count == 0)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+}
+
+#[must_use]
+struct EpochTicks;
+
+impl EpochTicks {
+    fn while_running() -> Self {
+        *locked(&RUNNING_CALLS.count) += 1;
+        RUNNING_CALLS.begun.notify_one();
+        Self
+    }
+}
+
+impl Drop for EpochTicks {
+    fn drop(&mut self) {
+        *locked(&RUNNING_CALLS.count) -= 1;
+    }
+}
+
 fn engine() -> Result<&'static Engine, PluginError> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
     ENGINE
@@ -54,9 +91,15 @@ fn engine() -> Result<&'static Engine, PluginError> {
             std::thread::Builder::new()
                 .name("alpha2-plugin-epoch".to_owned())
                 .spawn(move || {
-                    while let Some(engine) = ticking.upgrade() {
+                    loop {
+                        RUNNING_CALLS.wait_for_one();
+                        let Some(engine) = ticking.upgrade() else {
+                            return;
+                        };
                         engine.increment_epoch();
                         drop(engine);
+                        #[cfg(test)]
+                        test_hooks::ticked();
                         std::thread::sleep(EPOCH_TICK);
                     }
                 })
@@ -194,9 +237,11 @@ fn compiled(sha256: &str, bytes: &[u8], cancel: &CancelToken) -> Compiled {
 pub(super) mod test_hooks {
     use std::collections::HashMap;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     static HELD: Mutex<Option<HashMap<String, Receiver<()>>>> = Mutex::new(None);
+    static TICKS: AtomicU64 = AtomicU64::new(0);
     static COMPILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     pub(in super::super) fn hold_next_compile_until_dropped(sha256: &str) -> Sender<()> {
@@ -205,6 +250,14 @@ pub(super) mod test_hooks {
             .get_or_insert_default()
             .insert(sha256.to_owned(), held);
         release
+    }
+
+    pub(super) fn ticked() {
+        TICKS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(in super::super) fn ticks() -> u64 {
+        TICKS.load(Ordering::SeqCst)
     }
 
     pub(in super::super) fn compiles(sha256: &str) -> usize {
@@ -497,6 +550,7 @@ impl WasmTransport {
         store.limiter(|state| &mut state.limiter);
         store.epoch_deadline_callback(|mut state| Ok(check_call(state.data_mut())));
         store.set_epoch_deadline(CHECK_TICKS);
+        let _ticks = EpochTicks::while_running();
         let instance: Instance = match linker()?.instantiate(&mut store, &module) {
             Ok(instance) => instance,
             Err(error) => {
@@ -572,18 +626,19 @@ impl WasmTransport {
     }
 
     /// Starts a call: a fresh deadline, and no refusal left from an earlier call.
-    fn start_call(&mut self) {
+    fn start_call(&mut self) -> EpochTicks {
         self.store.set_epoch_deadline(CHECK_TICKS);
         let state = self.store.data_mut();
         state.ends = deadline_from_now(self.deadline);
         state.cancelled = false;
         state.limiter.hit = None;
         state.reader.start_call(Some((state.ends, self.deadline)));
+        EpochTicks::while_running()
     }
 
     /// Runs `call` and turns its status into the call's outcome.
     fn run(&mut self, call: impl FnOnce(&mut Self) -> wasmtime::Result<i32>) -> Call {
-        self.start_call();
+        let _ticks = self.start_call();
         match call(self) {
             Ok(status) => {
                 let state = self.store.data_mut();
@@ -605,7 +660,7 @@ impl WasmTransport {
         call: impl FnOnce(&mut Self, i32) -> wasmtime::Result<i32>,
     ) -> Call {
         let len = to_i32(bytes.len())?;
-        self.start_call();
+        let _ticks = self.start_call();
         let alloc = self.exports.alloc.clone();
         let offset = match alloc.call(&mut self.store, (len, align)) {
             Ok(0) if len > 0 => {
@@ -650,7 +705,7 @@ fn deadline_from_now(deadline: Duration) -> Instant {
 impl Transport for WasmTransport {
     fn describe(&mut self) -> Result<String, PluginError> {
         let failed = |why: String| PluginError::new(codes::DESCRIPTOR_MISMATCH, why);
-        self.start_call();
+        let _ticks = self.start_call();
         let describe = self.exports.describe.clone();
         let packed = match describe.call(&mut self.store, ()) {
             Ok(packed) => packed.cast_unsigned(),

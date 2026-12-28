@@ -1745,6 +1745,49 @@ fn a_wasm_describe_that_traps_or_runs_too_long_fails_as_trapped_or_limit() {
 }
 
 #[test]
+#[ignore = "run as a child of the_epoch_stands_still_between_calls"]
+fn count_epoch_ticks_in_and_between_calls() {
+    let looping = hostcall_module(&[0x03, 0x40, 0x0c, 0x00, 0x0b, 0x00], &[0x41, 0x00]);
+    let mut transport = wasm::WasmTransport::new(
+        "test",
+        &looping,
+        &sha256_hex(&looping),
+        resources::ResourceReader::new(resources::ResourceSet::default(), CancelToken::default()),
+        Vec::new(),
+        &Policy {
+            call_deadline: Duration::from_millis(300),
+            ..Policy::default()
+        },
+        CancelToken::default(),
+    )
+    .expect("loads");
+    let before = wasm::test_hooks::ticks();
+    transport.describe().expect_err("runs past the deadline");
+    let after = wasm::test_hooks::ticks();
+    assert!(after > before, "the epoch advances during a call");
+    std::thread::sleep(Duration::from_millis(500));
+    let idle = wasm::test_hooks::ticks() - after;
+    assert!(idle <= 1, "{idle} ticks without a call");
+}
+
+#[test]
+fn the_epoch_stands_still_between_calls() {
+    let child = Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "tests::count_epoch_ticks_in_and_between_calls",
+            "--ignored",
+        ])
+        .output()
+        .expect("child");
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+}
+
+#[test]
 fn a_wasm_describe_that_traps_after_a_refused_grow_fails_as_limit() {
     let mut body = vec![0x41];
     sleb128(2_000, &mut body);
