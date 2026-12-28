@@ -2560,7 +2560,7 @@ impl State {
                 let previous = (previous_end, previous_rate);
                 self.follow_update(
                     options,
-                    time,
+                    now,
                     previous,
                     (had_audio, gains_audio),
                     session,
@@ -2585,7 +2585,7 @@ impl State {
     fn follow_update(
         &mut self,
         options: PlayOptions,
-        time: MediaTime,
+        now: MediaTime,
         (previous_end, previous_rate): (MediaTime, FrameRate),
         (had_audio, gains_audio): (bool, bool),
         session: &Session,
@@ -2593,18 +2593,20 @@ impl State {
     ) {
         let rate = self.showing.frame_rate;
         let range = options.range(self.showing.end, rate);
+        let time = now.min(self.showing.end).max(MediaTime::ZERO);
+        let in_range = now.clamp(range.0, last_frame(rate, range.1));
         let range_moved = options.looping && options.range(previous_end, previous_rate) != range;
         let opens_audio = gains_audio && options.audible() && audible(&self.showing.project);
         if range_moved || opens_audio {
-            let target = if range_moved {
-                time.clamp(range.0, last_frame(rate, range.1))
-            } else {
-                time
-            };
+            let target = if range_moved { in_range } else { time };
             self.start_playing(target, options, session, shared);
             return;
         }
-        if rate != previous_rate {
+        if now < range.0 || now >= range.1 {
+            let step = if options.forward() { -1 } else { 1 };
+            self.played_frame = Some(frame_index(rate, in_range) + step);
+            self.restart_clock(in_range);
+        } else if rate != previous_rate {
             self.played_frame = Some(frame_index(rate, time));
             self.restart_clock(time);
         }
@@ -4585,5 +4587,48 @@ mod tests {
             playing < idle + LONGEST_WAIT / 2,
             "{playing:?} and {idle:?}"
         );
+    }
+
+    fn after_a_cut(rate: f64) -> (Option<Turn>, Option<Turn>) {
+        let three = [("a", "a.mp4"), ("b", "b.mp4"), ("c", "c.mp4")];
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let session = test_session(&engine);
+        let shared = Arc::new(Shared::default());
+        let mut state = State::new(&session, showing(&three, &[], 0), &shared);
+        let options = PlayOptions {
+            start_ticks: Some(0),
+            rate,
+            ..PlayOptions::default()
+        };
+        let from = MediaTime::from_ticks(3 * SECOND - TENTH);
+        state.run = Some(Run::new(from, options, state.showing.frame_rate));
+        let cut = Box::new(showing(&three[..1], &[], 1));
+        state.apply(Command::Update(cut, 0), &session, &shared);
+        let first = state.turn();
+        if let Some(run) = state.run.as_mut() {
+            run.epoch = run
+                .epoch
+                .checked_sub(Duration::from_millis(100))
+                .expect("the clock is older");
+        }
+        (first, state.turn())
+    }
+
+    #[test]
+    fn playing_backwards_goes_on_at_once_after_an_update_cuts_the_timeline() {
+        let last = MediaTime::from_ticks(SECOND - SECOND / 30);
+        let (first, after) = after_a_cut(-1.0);
+        assert!(matches!(first, Some(Turn::Show(time)) if time <= last));
+        assert!(
+            matches!(after, Some(Turn::Show(time)) if time < last),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn playing_forwards_ends_after_an_update_cuts_the_timeline() {
+        let (_, after) = after_a_cut(1.0);
+        let last = MediaTime::from_ticks(SECOND - SECOND / 30);
+        assert_eq!(after, Some(Turn::End(last)));
     }
 }
