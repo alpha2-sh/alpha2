@@ -155,7 +155,7 @@ pub struct Host {
     pub shared_metal: Option<SharedMetalContext>,
     #[cfg(all(target_os = "windows", feature = "hwdevice"))]
     pub shared_d3d12: Option<SharedD3D12Context>,
-    /// The runtime effects this request defined, as [`Host::register_request_effects`] took them.
+    /// The runtime effects this request defined, as [`Host::hold_definitions`] took them.
     pub runtime_effects: HashMap<(String, u32), RuntimeEffect>,
     /// What this request holds of [`HostDevice::registrations`].
     held: Vec<crate::registrations::Key>,
