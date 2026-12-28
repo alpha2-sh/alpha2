@@ -16,11 +16,15 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
@@ -642,5 +646,30 @@ class Alpha2Test {
         player.setAudioOffset(-2_000)
         player.pause()
         player.clearListener(token)
+    }
+
+    @Test
+    fun aSlowCollectorOfTheEventsFlowGetsTheLatestFrame() = onSurface(longRequest(20, sound = false)) { player ->
+        val behindTicks = AtomicLong(Long.MAX_VALUE)
+        val paused = CountDownLatch(1)
+        runBlocking {
+            val collector = launch(Dispatchers.Default) {
+                player.events().collect { event ->
+                    if (event is PlayerEvent.Frame) behindTicks.set(player.positionTicks() - event.positionTicks)
+                    if (event is PlayerEvent.Paused) paused.countDown()
+                    delay(50)
+                }
+            }
+            delay(200)
+            player.play()
+            delay(10_000)
+            player.pause()
+            val asked = System.nanoTime()
+            assertTrue("no Paused event in 60 s", paused.await(60, TimeUnit.SECONDS))
+            val late = (System.nanoTime() - asked) / 1_000_000
+            collector.cancelAndJoin()
+            val behind = behindTicks.get() / 120
+            assertTrue("$behind ms behind, Paused after $late ms", behind <= 200 && late <= 500)
+        }
     }
 }

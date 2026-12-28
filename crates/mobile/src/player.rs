@@ -35,7 +35,7 @@ use alpha2_time::{FrameRate, MediaTime};
 
 use crate::effects::{EffectSet, RuntimeEffects};
 use crate::error::Alpha2Error;
-use crate::player_events::{AudioLevels, Notifier, PlayerEvent, PlayerListener};
+use crate::player_events::{AudioLevels, Notifier, PlayerEvent, PlayerEventReader, PlayerListener};
 use crate::session::{Alpha2, LoadedFont, PauseGate};
 use crate::surface::NativeWindow;
 use crate::zero_copy::{DeviceRequest, GpuFrames};
@@ -603,6 +603,13 @@ impl Player {
     /// with none would; does nothing when another listener has replaced it or `token` is 0.
     pub fn clear_listener(&self, token: u64) {
         self.shared.events.clear(token);
+    }
+
+    /// Reads the player's events from now on, each when the app asks for the next, so a slow
+    /// reader is given the latest frame. Takes the place of the listener or reader before it, as
+    /// [`Player::set_listener`] does.
+    pub fn event_reader(&self) -> Arc<PlayerEventReader> {
+        Arc::new(self.shared.events.reader())
     }
 
     /// The timeline tick of the frame shown last.

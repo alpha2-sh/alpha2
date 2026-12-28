@@ -86,7 +86,9 @@ pub use frames::{
     FrameEntry, FrameResult, FramesFrom, FramesHandle, FramesListener, FramesRequest, FramesSummary,
 };
 pub use player::{PlayOptions, Player, PlayerRequest};
-pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListener};
+pub use player_events::{
+    AudioLevels, AudioNodeLevels, PlayerEvent, PlayerEventReader, PlayerListener,
+};
 #[cfg(feature = "linked-plugins")]
 pub use plugin::LinkedPluginEntry;
 #[cfg(feature = "plugins")]

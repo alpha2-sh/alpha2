@@ -1,11 +1,14 @@
-//! What a player tells its listener, on a thread of its own.
+//! What a player tells its listener, on a thread of its own, or the reader that asks for it.
 //!
 //! Frame, level and failure events coalesce: a newer one replaces an older one of its kind that
 //! still waits behind only coalescing events, and a full queue drops its oldest coalescing event.
 //! Playing, pause and end events are never dropped.
 
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::thread::{JoinHandle, ThreadId};
 
 use crate::diagnostics::ListenerFailure;
@@ -123,22 +126,43 @@ pub trait PlayerListener: Send + Sync {
 
 const MOST_WAITING: usize = 64;
 
+#[derive(Clone)]
+enum Target {
+    Listener(Arc<dyn PlayerListener>),
+    Reader,
+}
+
 #[derive(Default)]
 struct Queue {
-    listener: Option<(u64, Arc<dyn PlayerListener>)>,
+    target: Option<(u64, Target)>,
     issued: u64,
     waiting: VecDeque<PlayerEvent>,
     ending: VecDeque<Arc<dyn PlayerListener>>,
-    delivering: bool,
+    listeners_retired: u64,
+    listeners_ended: u64,
+    readers: Vec<Waker>,
     ended: bool,
 }
 
 impl Queue {
-    fn retire_listener(&mut self) {
-        if let Some((_, listener)) = self.listener.take() {
+    fn replace_target(&mut self, target: Option<Target>) -> u64 {
+        if let Some((_, Target::Listener(listener))) = self.target.take() {
             self.ending.push_back(listener);
+            self.listeners_retired += 1;
         }
         self.waiting.clear();
+        let Some(target) = target else {
+            return 0;
+        };
+        self.issued += 1;
+        self.target = Some((self.issued, target));
+        self.issued
+    }
+
+    fn is_current(&self, token: u64) -> bool {
+        self.target
+            .as_ref()
+            .is_some_and(|(current, _)| *current == token)
     }
 }
 
@@ -151,6 +175,21 @@ enum Call {
 struct Shared {
     queue: Mutex<Queue>,
     changed: Condvar,
+}
+
+impl Shared {
+    fn change<T>(&self, change: impl FnOnce(&mut Queue) -> T) -> T {
+        let (changed, readers) = {
+            let mut queue = lock(&self.queue);
+            let changed = change(&mut queue);
+            (changed, std::mem::take(&mut queue.readers))
+        };
+        self.changed.notify_all();
+        for reader in readers {
+            reader.wake();
+        }
+        changed
+    }
 }
 
 #[derive(Default)]
@@ -176,79 +215,74 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Notifier {
     pub(crate) fn post(&self, event: PlayerEvent) {
-        let mut queue = lock(&self.shared.queue);
-        if queue.listener.is_none() || queue.ended {
-            return;
-        }
-        let waiting = &mut queue.waiting;
-        let replaced = coalesces(&event)
-            .then(|| {
-                waiting
-                    .iter()
-                    .rev()
-                    .take_while(|waiting| coalesces(waiting))
-                    .position(|waiting| same_kind(waiting, &event))
-            })
-            .flatten();
-        if let Some(back) = replaced {
-            waiting.remove(waiting.len() - 1 - back);
-        } else if waiting.len() >= MOST_WAITING
-            && let Some(oldest) = waiting.iter().position(coalesces)
-        {
-            waiting.remove(oldest);
-        }
-        waiting.push_back(event);
-        self.shared.changed.notify_all();
+        self.shared.change(|queue| {
+            if queue.target.is_none() || queue.ended {
+                return;
+            }
+            let waiting = &mut queue.waiting;
+            let replaced = coalesces(&event)
+                .then(|| {
+                    waiting
+                        .iter()
+                        .rev()
+                        .take_while(|waiting| coalesces(waiting))
+                        .position(|waiting| same_kind(waiting, &event))
+                })
+                .flatten();
+            if let Some(back) = replaced {
+                waiting.remove(waiting.len() - 1 - back);
+            } else if waiting.len() >= MOST_WAITING
+                && let Some(oldest) = waiting.iter().position(coalesces)
+            {
+                waiting.remove(oldest);
+            }
+            waiting.push_back(event);
+        });
     }
 
     pub(crate) fn set_listener(&self, listener: Option<Arc<dyn PlayerListener>>) -> u64 {
-        let token = {
-            let mut queue = lock(&self.shared.queue);
-            if queue.ended {
-                drop(queue);
-                if let Some(listener) = listener {
-                    call(Call::End(listener));
-                }
-                return 0;
-            }
-            queue.retire_listener();
-            let token = listener.map(|listener| {
-                queue.issued += 1;
-                queue.listener = Some((queue.issued, listener));
-                queue.issued
-            });
-            self.shared.changed.notify_all();
-            token
-        };
-        self.start();
-        self.settle();
+        let token = self.hand_over(listener.clone().map(Target::Listener));
+        if token.is_none()
+            && let Some(listener) = listener
+        {
+            call(Call::End(listener));
+        }
         token.unwrap_or(0)
     }
 
-    pub(crate) fn clear(&self, token: u64) {
-        {
-            let mut queue = lock(&self.shared.queue);
-            if token == 0
-                || queue
-                    .listener
-                    .as_ref()
-                    .is_none_or(|(current, _)| *current != token)
-            {
-                return;
-            }
-            queue.retire_listener();
-            self.shared.changed.notify_all();
+    pub(crate) fn reader(&self) -> PlayerEventReader {
+        PlayerEventReader {
+            token: self.hand_over(Some(Target::Reader)).unwrap_or(0),
+            shared: Arc::clone(&self.shared),
         }
-        self.settle();
+    }
+
+    fn hand_over(&self, target: Option<Target>) -> Option<u64> {
+        let (token, retired) = self.shared.change(|queue| {
+            (!queue.ended).then(|| (queue.replace_target(target), queue.listeners_retired))
+        })?;
+        self.start();
+        self.wait_for_ends(retired);
+        Some(token)
+    }
+
+    pub(crate) fn clear(&self, token: u64) {
+        let retired = self.shared.change(|queue| {
+            queue.is_current(token).then(|| {
+                queue.replace_target(None);
+                queue.listeners_retired
+            })
+        });
+        if let Some(retired) = retired {
+            self.wait_for_ends(retired);
+        }
     }
 
     pub(crate) fn end(&self) {
-        {
-            let mut queue = lock(&self.shared.queue);
+        self.shared.change(|queue| {
             queue.ended = true;
-            queue.retire_listener();
-            self.shared.changed.notify_all();
-        }
+            queue.replace_target(None);
+        });
         let thread = lock(&self.thread).take();
         match thread {
             Some((thread, id)) if id != std::thread::current().id() => {
@@ -265,7 +299,8 @@ impl Notifier {
         }
         {
             let queue = lock(&self.shared.queue);
-            if queue.listener.is_none() && queue.ending.is_empty() {
+            let listens = matches!(queue.target, Some((_, Target::Listener(_))));
+            if !listens && queue.ending.is_empty() {
                 return;
             }
         }
@@ -284,7 +319,7 @@ impl Notifier {
         }
     }
 
-    fn settle(&self) {
+    fn wait_for_ends(&self, retired: u64) {
         let (running, on_notifier) = {
             let thread = lock(&self.thread);
             let on_notifier = thread
@@ -301,10 +336,11 @@ impl Notifier {
                     return;
                 };
                 call(Call::End(listener));
+                lock(&self.shared.queue).listeners_ended += 1;
             }
         }
         let mut queue = lock(&self.shared.queue);
-        while queue.delivering || !queue.ending.is_empty() {
+        while queue.listeners_ended < retired {
             queue = self
                 .shared
                 .changed
@@ -326,16 +362,14 @@ fn deliver(shared: &Shared) {
             let mut queue = lock(&shared.queue);
             loop {
                 if let Some(listener) = queue.ending.pop_front() {
-                    queue.delivering = true;
                     break Call::End(listener);
                 }
                 if queue.ended {
                     return;
                 }
-                if let Some((_, listener)) = queue.listener.clone()
+                if let Some((_, Target::Listener(listener))) = queue.target.clone()
                     && let Some(event) = queue.waiting.pop_front()
                 {
-                    queue.delivering = true;
                     break Call::Event(listener, event);
                 }
                 queue = shared
@@ -344,9 +378,67 @@ fn deliver(shared: &Shared) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
+        let ends = matches!(next, Call::End(_));
         call(next);
-        lock(&shared.queue).delivering = false;
-        shared.changed.notify_all();
+        if ends {
+            shared.change(|queue| queue.listeners_ended += 1);
+        }
+    }
+}
+
+/// Reads a player's events in order, each when the app asks for it. Dropping it ends it.
+#[derive(uniffi::Object)]
+pub struct PlayerEventReader {
+    token: u64,
+    shared: Arc<Shared>,
+}
+
+#[uniffi::export]
+impl PlayerEventReader {
+    /// The next event, waiting for one. Frame, level and failure events that came since the last
+    /// call are the latest of each; every other event comes in turn. `None` once another reader
+    /// or listener took this one's place, it was ended or the player ended.
+    pub async fn next(&self) -> Option<PlayerEvent> {
+        NextEvent(self).await
+    }
+
+    /// Ends the reader: waiting and later calls of [`PlayerEventReader::next`] give `None`.
+    pub fn end(&self) {
+        self.shared.change(|queue| {
+            if queue.is_current(self.token) {
+                queue.replace_target(None);
+            }
+        });
+    }
+}
+
+impl Drop for PlayerEventReader {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+struct NextEvent<'a>(&'a PlayerEventReader);
+
+impl Future for NextEvent<'_> {
+    type Output = Option<PlayerEvent>;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut queue = lock(&self.0.shared.queue);
+        if !queue.is_current(self.0.token) {
+            return Poll::Ready(None);
+        }
+        if let Some(event) = queue.waiting.pop_front() {
+            return Poll::Ready(Some(event));
+        }
+        if !queue
+            .readers
+            .iter()
+            .any(|reader| reader.will_wake(context.waker()))
+        {
+            queue.readers.push(context.waker().clone());
+        }
+        Poll::Pending
     }
 }
 
@@ -735,5 +827,121 @@ mod tests {
         });
         notifier.end();
         assert_eq!(last.ends(), [1]);
+    }
+
+    #[test]
+    fn replacing_a_listener_returns_once_the_old_one_ended_also_when_the_new_one_is_slow() {
+        let notifier = Arc::new(Notifier::default());
+        let (old, new) = (Arc::new(Latched::default()), Arc::new(Latched::default()));
+        notifier.set_listener(Some(Arc::clone(&old) as Arc<dyn PlayerListener>));
+        notifier.post(frame(1));
+        until("the old listener is busy", || {
+            old.entered.load(Ordering::Acquire)
+        });
+        let (returned, wait) = std::sync::mpsc::channel();
+        let setting = std::thread::spawn({
+            let (notifier, new) = (Arc::clone(&notifier), Arc::clone(&new));
+            move || {
+                notifier.set_listener(Some(new as Arc<dyn PlayerListener>));
+                returned.send(()).expect("the test waits");
+            }
+        });
+        until("the new listener is set", || {
+            lock(&notifier.shared.queue).issued == 2
+        });
+        notifier.post(frame(2));
+        old.open();
+        let returned = wait.recv_timeout(Duration::from_secs(10));
+        until("the new listener is busy", || {
+            new.entered.load(Ordering::Acquire)
+        });
+        new.open();
+        setting.join().expect("set");
+        assert_eq!(returned, Ok(()), "it waited for the new listener");
+        assert_eq!(old.ends(), [1]);
+        notifier.end();
+    }
+
+    #[derive(Default)]
+    struct Woken(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn poll(reader: &PlayerEventReader, woken: &Arc<Woken>) -> Poll<Option<PlayerEvent>> {
+        let waker = Waker::from(Arc::clone(woken));
+        Pin::new(&mut NextEvent(reader)).poll(&mut Context::from_waker(&waker))
+    }
+
+    #[test]
+    fn a_slow_reader_gets_the_latest_frame_and_every_pause() {
+        let notifier = Notifier::default();
+        let reader = notifier.reader();
+        let paused = |position_ticks| PlayerEvent::Paused { position_ticks };
+        for second in 0..3 {
+            for position in 0..30 {
+                notifier.post(frame(second * 30 + position));
+                notifier.post(levels(second * 30 + position));
+            }
+            notifier.post(paused(second));
+        }
+        notifier.post(frame(90));
+        for second in 0..3 {
+            let last = second * 30 + 29;
+            for event in [frame(last), levels(last), paused(second)] {
+                assert_eq!(pollster::block_on(reader.next()), Some(event));
+            }
+        }
+        assert_eq!(pollster::block_on(reader.next()), Some(frame(90)));
+        assert!(poll(&reader, &Arc::default()).is_pending());
+        notifier.end();
+        assert_eq!(pollster::block_on(reader.next()), None);
+    }
+
+    #[test]
+    fn a_reader_ends_when_a_listener_takes_its_place() {
+        let notifier = Notifier::default();
+        let first = notifier.reader();
+        let woken = Arc::default();
+        assert!(poll(&first, &woken).is_pending());
+        let second = notifier.reader();
+        assert_eq!(woken.0.load(Ordering::Acquire), 1);
+        assert_eq!(poll(&first, &woken), Poll::Ready(None));
+        drop(first);
+        assert!(poll(&second, &woken).is_pending());
+        let listener = listening();
+        notifier.set_listener(Some(Arc::clone(&listener) as Arc<dyn PlayerListener>));
+        assert_eq!(poll(&second, &woken), Poll::Ready(None));
+        second.end();
+        notifier.post(frame(1));
+        until("the listener hears the frame", || {
+            listener.heard() == [frame(1)]
+        });
+        let third = notifier.reader();
+        assert_eq!(listener.ends(), [1]);
+        assert!(poll(&third, &woken).is_pending());
+        third.end();
+        assert_eq!(poll(&third, &woken), Poll::Ready(None));
+        notifier.end();
+        assert_eq!(poll(&notifier.reader(), &woken), Poll::Ready(None));
+    }
+
+    #[test]
+    fn dropping_a_waiting_next_loses_no_event() {
+        let notifier = Notifier::default();
+        let reader = notifier.reader();
+        let woken = Arc::default();
+        assert!(poll(&reader, &woken).is_pending());
+        notifier.post(PlayerEvent::Playing { sounding: false });
+        notifier.post(frame(1));
+        assert_eq!(woken.0.load(Ordering::Acquire), 1);
+        assert_eq!(
+            pollster::block_on(reader.next()),
+            Some(PlayerEvent::Playing { sounding: false })
+        );
+        assert_eq!(pollster::block_on(reader.next()), Some(frame(1)));
     }
 }
