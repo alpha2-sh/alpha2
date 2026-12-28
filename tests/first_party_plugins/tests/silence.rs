@@ -9,7 +9,9 @@ use alpha2_engine::extract::{
 };
 use alpha2_eval::edit::{DataRef, EditRequest, Ranges, Ripple, Target, apply};
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, packed};
-use alpha2_host_plugins::{LoadRequest, Policy, load, parse_manifest};
+use alpha2_host_plugins::{
+    INVALID_INPUT, LoadRequest, PluginError, PluginExtractor, Policy, load, parse_manifest,
+};
 use alpha2_media::CancelToken;
 use alpha2_model::{DataSet, DataValues, Project};
 use alpha2_time::MediaTime;
@@ -127,17 +129,14 @@ fn packed_manifest() -> PluginManifest {
     .expect("manifest")
 }
 
-/// The data set the artifact `policy` picks makes from `samples` over `start..end` (ticks).
-fn extract(
-    samples: &[f32],
-    (start, end): (i64, i64),
+fn loaded(
+    manifest: &PluginManifest,
     params: &Value,
     policy: &Policy,
-) -> Result<DataSet, DriveError> {
-    let manifest = packed_manifest();
-    let mut plugin = load(
+) -> Result<PluginExtractor, PluginError> {
+    load(
         LoadRequest {
-            manifest: &manifest,
+            manifest,
             manifest_sha256: MANIFEST_SHA256,
             params: &params.as_object().cloned().unwrap_or_default(),
             supplied: &BTreeMap::new(),
@@ -146,7 +145,17 @@ fn extract(
         &mut Packed("silence"),
         &CancelToken::default(),
     )
-    .expect("plugin loads");
+}
+
+/// The data set the artifact `policy` picks makes from `samples` over `start..end` (ticks).
+fn extract(
+    samples: &[f32],
+    (start, end): (i64, i64),
+    params: &Value,
+    policy: &Policy,
+) -> Result<DataSet, DriveError> {
+    let manifest = packed_manifest();
+    let mut plugin = loaded(&manifest, params, policy).expect("plugin loads");
     let duration = ticks(i64::try_from(samples.len()).expect("small")).max(end);
     let request = silence_request(
         &json!({ "from": "source", "source_id": "a", "range": { "start": start, "end": end } }),
@@ -290,39 +299,19 @@ fn a_range_starting_off_the_sample_grid_keeps_the_leading_silence_inside_it() {
 }
 
 #[test]
-fn params_outside_the_schema_fail_the_run_naming_the_key() {
-    let (samples, _) = fixture();
+fn params_outside_the_schema_are_refused_naming_the_key() {
     for (params, key) in [
         (json!({ "threshold": "0.7" }), "threshold"),
         (json!({ "threshold": 2 }), "threshold"),
         (json!({ "x": 1 }), "x"),
     ] {
-        let failed = extract(
-            &samples[..512 * 4],
-            (0, ticks(512 * 4)),
-            &params,
-            &Policy::default(),
-        )
-        .expect_err("refused");
-        let DriveError::Extractor(error) = failed else {
-            panic!("an extractor failure, not {failed:?}");
-        };
-        assert_eq!(error.code, None);
+        let refused = loaded(&packed_manifest(), &params, &Policy::default()).expect_err("refused");
+        assert_eq!(refused.code, INVALID_INPUT);
         assert!(
-            error.message.contains(&format!("params.{key}")),
-            "{}",
-            error.message
+            refused.message.contains(&format!("params.{key}")),
+            "{refused}"
         );
     }
-    assert!(
-        extract(
-            &samples[..512 * 4],
-            (0, ticks(512 * 4)),
-            &json!({}),
-            &Policy::default()
-        )
-        .is_ok()
-    );
 }
 
 #[test]
