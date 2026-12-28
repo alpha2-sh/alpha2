@@ -4894,6 +4894,122 @@ fn a_music_bed_ducks_under_all_it_names_or_is_refused() {
     );
 }
 
+fn heard_beside(compiled: &Value, track: &Value) -> Vec<String> {
+    let clips = tracks(compiled)
+        .iter()
+        .find(|candidate| candidate["id"] == *track)
+        .expect("the track")["clips"]
+        .as_array()
+        .expect("clips")
+        .clone();
+    clips
+        .iter()
+        .filter(|clip| clip["audio"]["muted"] == false)
+        .map(|clip| {
+            compiled["assets"][clip["source_id"].as_str().expect("a source")]
+                .as_str()
+                .expect("a file")
+                .to_owned()
+        })
+        .collect()
+}
+
+fn files_ducked_under(spec: &Value) -> Vec<String> {
+    let compiled = compile(spec);
+    let sidechain = tracks(&compiled)
+        .iter()
+        .find_map(|track| track["audio"]["effects"][0]["sidechain"]["track"].as_str())
+        .expect("a ducker");
+    heard_beside(&compiled, &json!(sidechain))
+}
+
+fn talk_then_broll(transition: &Value) -> Value {
+    json!({
+        "body": {"type": "sequence", "transition": transition, "children": [
+            {"type": "media", "id": "talk", "path": "talk.mp4", "trim_end": 4},
+            {"type": "media", "path": "wide.mp4", "trim_end": 4},
+            {"type": "media", "path": "wide.mp4", "trim_start": 4, "trim_end": 8},
+        ]},
+        "audio": [{"type": "music_bed", "path": "music.m4a", "duck_under": "talk"}],
+    })
+}
+
+#[test]
+fn a_music_bed_ducks_under_one_node_of_a_sequence_and_not_the_next() {
+    for transition in [
+        json!("cut"),
+        json!({"type": "bounce", "duration": 0.5}),
+        json!("crossfade"),
+    ] {
+        assert_eq!(
+            files_ducked_under(&talk_then_broll(&transition)),
+            ["talk.mp4"],
+            "{transition}"
+        );
+    }
+}
+
+#[test]
+fn a_transition_out_of_a_ducked_under_node_keeps_its_pictures_and_sound() {
+    let mut spec = talk_then_broll(&json!({"type": "bounce", "duration": 0.5}));
+    let apart = compile(&spec);
+    spec["audio"][0]["duck_under"] = json!("body");
+    let together = compile(&spec);
+    let pictures = |compiled: &Value| {
+        let track = tracks(compiled)[0].clone();
+        assert_eq!(track["transitions"].as_array().map(Vec::len), Some(2));
+        track["clips"]
+            .as_array()
+            .expect("clips")
+            .iter()
+            .map(|clip| (clip["timeline_range"].clone(), clip["visual"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pictures(&apart), pictures(&together));
+    let sounds = |compiled: &Value| {
+        let mut sounds = tracks(compiled)
+            .iter()
+            .flat_map(|track| track["clips"].as_array().expect("clips").clone())
+            .filter(|clip| clip["audio"]["muted"] == false)
+            .map(|clip| {
+                let file = &compiled["assets"][clip["source_id"].as_str().expect("a source")];
+                json!([
+                    file,
+                    clip["timeline_range"],
+                    clip["source_range"],
+                    clip["audio"]
+                ])
+                .to_string()
+            })
+            .collect::<Vec<_>>();
+        sounds.sort();
+        sounds
+    };
+    assert_eq!(sounds(&apart), sounds(&together));
+}
+
+#[test]
+fn only_a_ducked_under_sound_takes_a_track_of_its_own() {
+    let video_tracks = |under: &str, second: Value| {
+        let compiled = compile(&json!({
+            "body": {"type": "sequence", "children": [
+                {"type": "media", "id": "talk", "path": "talk.mp4", "trim_end": 4},
+                second,
+            ]},
+            "audio": [{"type": "music_bed", "path": "music.m4a", "duck_under": under}],
+        }));
+        tracks(&compiled)
+            .iter()
+            .filter(|track| track["kind"] == "video")
+            .count()
+    };
+    let broll = json!({"type": "media", "path": "wide.mp4"});
+    let still = json!({"type": "media", "path": "logo.png", "duration": 2});
+    assert_eq!(video_tracks("talk", broll.clone()), 2);
+    assert_eq!(video_tracks("body", broll), 1);
+    assert_eq!(video_tracks("talk", still), 1);
+}
+
 #[test]
 fn the_children_of_an_entering_stack_move_as_one() {
     let offsets = |at: f64| {

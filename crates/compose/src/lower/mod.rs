@@ -363,6 +363,9 @@ impl Context<'_> {
         self.open_nodes += 1;
         let mut prim = self.lower_node(node, path)?;
         self.open_nodes -= 1;
+        if let Prim::Audio(audio) = &prim {
+            self.duck_targets.extend(audio.duck_under.clone());
+        }
         let (enter, exit, stagger) = motion_fields(node);
         let preset = |field: &str, motion: Option<&Motion>| {
             motion

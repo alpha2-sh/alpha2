@@ -251,15 +251,7 @@ fn assemble(
             track.captions.clone_from(&lane.captions);
         }
         if let Some((target, depth, path)) = &lane.duck {
-            let audible = |other: &Lane| {
-                other.clips.iter().any(|clip| {
-                    !clip.audio.muted
-                        && context
-                            .sources
-                            .get(&clip.source_id)
-                            .is_some_and(MediaSource::is_audible)
-                })
-            };
+            let audible = |other: &Lane| other.clips.iter().any(|clip| context.sounds(clip));
             let found = ordered
                 .iter()
                 .enumerate()
