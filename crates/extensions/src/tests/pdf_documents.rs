@@ -1645,3 +1645,15 @@ fn an_encrypted_object_stream_whose_key_cannot_be_known_is_refused() {
         "in more than 8 ways",
     );
 }
+
+#[test]
+fn patterns_nested_deeper_than_the_converter_draws_are_refused_on_a_small_stack() {
+    const BROWSER_STACK: usize = 1 << 20;
+    let refuse = || refused_saying(super::hostile::pdf_nested_tiles(250), "nests forms");
+    let thread = std::thread::Builder::new().stack_size(BROWSER_STACK);
+    thread
+        .spawn(refuse)
+        .expect("thread")
+        .join()
+        .expect("refused");
+}

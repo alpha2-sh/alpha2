@@ -813,7 +813,7 @@ impl Structure<'_> {
             for (index, mask) in masks.iter_mut().enumerate() {
                 let path = format!("{path}/masksProperties/{index}");
                 if let Some(mask) = mask.as_object_mut() {
-                    self.easings(mask.get_mut("pt"), &format!("{path}/pt"));
+                    self.path(mask.get_mut("pt"), &format!("{path}/pt"));
                     self.scalars(mask, &["o", "x"], &path);
                     let vertices = mask
                         .get("pt")
@@ -981,7 +981,7 @@ impl Structure<'_> {
                 bounds.with(2.0 * points, length)
             }
             "sh" => {
-                self.easings(item.get_mut("ks"), &format!("{path}/ks"));
+                self.path(item.get_mut("ks"), &format!("{path}/ks"));
                 item.get("ks").map_or_else(Outline::unknown, path_bounds)
             }
             "rc" => {
@@ -1187,6 +1187,14 @@ impl Structure<'_> {
         }
     }
 
+    fn path(&mut self, property: Option<&mut Value>, path: &str) {
+        let Some(property) = property else { return };
+        self.easings(Some(property), path);
+        if let Some(keyframes) = property.get_mut("k").and_then(Value::as_array_mut) {
+            hold_where_velato_divides_by_zero(keyframes);
+        }
+    }
+
     /// Keeps the first value of each easing handle of a one-dimensional property, as lottie-web
     /// does.
     fn easings(&mut self, property: Option<&mut Value>, path: &str) {
@@ -1213,6 +1221,23 @@ impl Structure<'_> {
                     }
                 }
             }
+        }
+    }
+}
+
+/// velato 0.12 divides by the time to the next keyframe, which it takes as 0 after the last.
+fn hold_where_velato_divides_by_zero(keyframes: &mut [Value]) {
+    let times: Vec<Option<f64>> = keyframes
+        .iter()
+        .map(|keyframe| keyframe.get("t").and_then(Value::as_f64))
+        .collect();
+    for (index, keyframe) in keyframes.iter_mut().enumerate() {
+        let next = times.get(index + 1).copied().flatten();
+        let length = times[index].zip(next).map_or(0.0, |(from, to)| to - from);
+        if (length == 0.0 || length.is_infinite())
+            && let Some(keyframe) = keyframe.as_object_mut()
+        {
+            keyframe.insert("h".into(), Value::from(1));
         }
     }
 }
@@ -1543,6 +1568,7 @@ fn path_bounds(property: &Value) -> Outline {
         None => false,
     };
     match boxed.size() {
+        None if known => Outline::of(0.0, 0.0).with(0.0, 0.0),
         Some((width, height)) if known => Outline::of(width, height).with(most_vertices, longest),
         _ => Outline::unknown().with(most_vertices.max(4.0), f64::INFINITY),
     }
@@ -1558,6 +1584,9 @@ impl Bounds {
     }
 
     fn grow(&mut self, times: f64) {
+        if times <= 0.0 {
+            return;
+        }
         if let Some((left, top, right, bottom)) = self.0 {
             let (dx, dy) = ((right - left) * times, (bottom - top) * times);
             self.0 = Some((left - dx, top - dy, right + dx, bottom + dy));

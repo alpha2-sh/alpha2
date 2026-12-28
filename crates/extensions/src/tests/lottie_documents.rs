@@ -1491,3 +1491,60 @@ fn missing_lottie_images_are_reported_in_the_order_of_their_ids() {
         assert_eq!(reported, expected);
     }
 }
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_trimmed_path_draws_at_the_frame_of_its_last_keyframe() {
+    use super::hostile::{lottie_group, lottie_half_trim, lottie_red_fill};
+    let square = |keyframes: serde_json::Value| {
+        lottie_group(vec![
+            serde_json::json!({"ty": "sh", "ks": {"a": 1, "k": keyframes}}),
+            lottie_half_trim(),
+            lottie_red_fill(),
+        ])
+    };
+    let side = |side: u32| {
+        let zero = [[0, 0]; 4];
+        serde_json::json!([{"c": true, "v": [[0, 0], [side, 0], [side, side], [0, side]],
+                            "i": zero, "o": zero}])
+    };
+    let half_of_a_square = |file: Vec<u8>| {
+        let mut source = lottie_opened(file).expect("opens");
+        let frame = source.render(ms(400), (0, 0)).expect("draws");
+        assert_eq!(pixel(&frame, 300, 100), [255, 0, 0, 255]);
+        assert_eq!(pixel(&frame, 100, 300), [0; 4]);
+    };
+    half_of_a_square(square(serde_json::json!([
+        {"t": 0, "s": side(200)}, {"t": 12, "s": side(400)},
+    ])));
+    half_of_a_square(square(serde_json::json!([
+        {"t": 0, "s": side(200)}, {"t": 12, "s": side(400)}, {"t": 12, "s": side(400)},
+        {"t": 20, "s": side(200)},
+    ])));
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_trim_of_an_endless_line_is_refused() {
+    use super::hostile::lottie_trimmed_line;
+    lottie_timed(lottie_trimmed_line([-1e8, 1e8]), (0, 0)).expect("opens");
+    lottie_refused_for(
+        lottie_trimmed_line([-1e308, 1e308]),
+        "a Lottie trim measures a path larger than",
+    );
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_trim_of_a_path_without_vertices_opens() {
+    use super::hostile::{lottie_group, lottie_half_trim, lottie_red_fill};
+    let empty = serde_json::json!({"c": false, "v": [], "i": [], "o": []});
+    for path in [
+        serde_json::json!({"a": 0, "k": empty}),
+        serde_json::json!({"a": 1, "k": [{"t": 0, "s": [empty]}, {"t": 9, "s": [empty]}]}),
+    ] {
+        let path = serde_json::json!({"ty": "sh", "ks": path});
+        let file = lottie_group(vec![path, lottie_half_trim(), lottie_red_fill()]);
+        lottie_timed(file, (0, 0)).expect("opens");
+    }
+}

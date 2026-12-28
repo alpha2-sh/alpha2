@@ -19,7 +19,7 @@ use hayro_svg::hayro_syntax::xref::XRef;
 
 use super::content::{Color, Colors, Content, Cost, NOTHING, Recorder, TextMode};
 use super::glyphs::{MAX_OUTLINE_STEPS, Outlines, too_many_steps};
-use super::{MAX_IMAGE_DATA_BYTES, jbig2};
+use super::{MAX_IMAGE_DATA_BYTES, font_tables, jbig2};
 use crate::api::ExtensionError;
 use crate::budget::MAX_SOURCE_IMAGE_PIXELS;
 use crate::svg::jpeg_size;
@@ -36,7 +36,7 @@ const MAX_CONTENT_BYTES: u64 = MAX_SVG_DOCUMENT_BYTES as u64;
 const MAX_DRAWS: u64 = MAX_SVG_DOCUMENT_BYTES as u64 / 128;
 
 /// Deepest chain of forms, patterns, and glyph procedures counted; hayro stops at 50.
-const MAX_INVOCATION_DEPTH: usize = 256;
+const MAX_INVOCATION_DEPTH: usize = 64;
 
 /// Most objects, direct or not, the walk from one page visits.
 const MAX_VISITS: usize = 1 << 21;
@@ -177,6 +177,7 @@ struct Walk<'a> {
     sized: HashMap<ObjectIdentifier, Sized>,
     globals: HashMap<ObjectIdentifier, Rc<Globals>>,
     data_lengths: HashMap<ObjectIdentifier, u64>,
+    font_streams: Vec<ObjectIdentifier>,
     values: Vec<MaybeRef<Object<'a>>>,
     longest_dash: u64,
     strokes_text: bool,
@@ -223,6 +224,7 @@ pub(super) fn check_page(page: &Page<'_>) -> Result<Vec<String>, ExtensionError>
     walk.page_contents(page)?;
     let appearances = walk.appearances(page)?;
     walk.objects()?;
+    walk.streams_read_for_each_font()?;
     walk.named_color_spaces()?;
     walk.check_drawing(&appearances)?;
     Ok(walk.substituted)
@@ -275,6 +277,7 @@ impl<'a> Walk<'a> {
             sized: HashMap::new(),
             globals: HashMap::new(),
             data_lengths: HashMap::new(),
+            font_streams: Vec::new(),
             values: Vec::new(),
             longest_dash: 0,
             strokes_text: false,
@@ -395,6 +398,14 @@ impl<'a> Walk<'a> {
         self.add_decoded(self.pixels_of_named_spaces.saturating_mul(beyond))
     }
 
+    fn streams_read_for_each_font(&mut self) -> Result<(), ExtensionError> {
+        for id in std::mem::take(&mut self.font_streams) {
+            let length = self.data_lengths.get(&id).copied().unwrap_or(0);
+            self.add_decoded(length.saturating_mul(font_tables::HELD_BYTES_A_STREAM_BYTE))?;
+        }
+        Ok(())
+    }
+
     fn objects(&mut self) -> Result<(), ExtensionError> {
         while let Some((value, role)) = self.stack.pop() {
             self.visit()?;
@@ -433,6 +444,9 @@ impl<'a> Walk<'a> {
             }
             (Role::Font, Object::Dict(dict)) => {
                 self.font(&dict);
+                self.add_decoded(font_tables::width_bytes(&dict))?;
+                self.font_streams
+                    .extend(font_tables::streams_read_for(&dict));
                 self.resources_of(&dict);
                 for (key, value) in dict.entries() {
                     match key.as_ref() {
@@ -1262,6 +1276,13 @@ impl<'a> Walk<'a> {
         let any_mode: Vec<TextMode> = self.text_modes.iter().copied().collect();
         let mut total = NOTHING;
         for ((font, mode), text) in &content.texts {
+            let modes = match mode {
+                Some(mode) if !self.unbalanced => std::slice::from_ref(mode),
+                _ => &any_mode,
+            };
+            if modes.iter().all(|mode| mode.outlines_computed() == 0) {
+                continue;
+            }
             let mut fonts = state_fonts.to_vec();
             if self.unbalanced || font.is_none() && content.is_form {
                 fonts.extend(outlines.fonts());
@@ -1274,10 +1295,6 @@ impl<'a> Walk<'a> {
             }
             fonts.sort_unstable();
             fonts.dedup();
-            let modes = match mode {
-                Some(mode) if !self.unbalanced => std::slice::from_ref(mode),
-                _ => &any_mode,
-            };
             total = total.add(outlines.cost(fonts, text, modes)?);
         }
         Ok(total)
