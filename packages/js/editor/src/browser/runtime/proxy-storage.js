@@ -7,7 +7,7 @@
 import { holdShared, whenUnheld, withExclusive } from "./locks.js";
 
 /** The origin-private directory proxies are kept in. */
-export const PROXY_DIRECTORY = "alpha2-proxies";
+const PROXY_DIRECTORY = "alpha2-proxies";
 const NAME = /^([0-9a-f]{64})\.(mp4|json)$/;
 const lockName = (hash) => `alpha2-proxy:${hash}`;
 const makeLockName = (hash) => `alpha2-proxy-make:${hash}`;

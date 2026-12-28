@@ -173,21 +173,3 @@ export async function openParityServer({
     },
   };
 }
-
-/**
- * ALPHA2_CASE_TIMEOUT_MS defaults to 120 s because the effects page draws over 600 frames. A page
- * not on WebGPU records a `webgpu` skip but its checks still run.
- */
-export async function browserParity(
-  browser,
-  nativeFramePath,
-  page = "/parity",
-  files = {},
-) {
-  const server = await openParityServer();
-  try {
-    return await server.runPage(browser, nativeFramePath, page, files);
-  } finally {
-    await server.close();
-  }
-}

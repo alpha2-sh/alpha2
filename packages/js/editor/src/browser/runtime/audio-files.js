@@ -81,7 +81,7 @@ export async function chooseAudioCodec(
  * this browser encodes at. `bitrate` is what the file's size is estimated from. Refuses, as
  * `INVALID_INPUT`, a codec the container does not offer or this browser cannot encode.
  */
-export async function audioFileEncoding(
+async function audioFileEncoding(
   sampleRate,
   audioQuality,
   { container = "mp4", codec } = {},

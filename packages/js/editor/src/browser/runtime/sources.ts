@@ -63,12 +63,12 @@ const WARM_FILES = 4;
 const IDLE_FLUSH_MS = 2_000;
 const IDLE_CLOSE_MS = 10_000;
 /** Default byte budget of still and text rasters, matching the frame supply's image cache. */
-export const DEFAULT_RASTER_BUDGET_BYTES = 256 * 1024 * 1024;
+const DEFAULT_RASTER_BUDGET_BYTES = 256 * 1024 * 1024;
 /**
  * Default byte budget for open extension sources (decoded frames in the provider module plus the
  * last shown frame), matching the native host's `providerSourceBytes`.
  */
-export const DEFAULT_PROVIDER_SOURCE_BYTES = 512 * 1024 * 1024;
+const DEFAULT_PROVIDER_SOURCE_BYTES = 512 * 1024 * 1024;
 
 export type VideoDecodeMode = "auto" | "software";
 

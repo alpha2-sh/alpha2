@@ -34,7 +34,7 @@ import {
 } from "./proxy-storage.js";
 
 /** A proxy's longer displayed edge, in pixels, unless its maker asks for another. */
-export const PROXY_LONG_EDGE = 960;
+const PROXY_LONG_EDGE = 960;
 
 /**
  * `longEdge`, or {@link PROXY_LONG_EDGE} when left out. Throws `EditorError`
@@ -76,7 +76,7 @@ export function proxyTargetSize(shown, longEdge = PROXY_LONG_EDGE) {
  * How long a proxy conversion may go without progress before it fails as `proxy_stalled`. Some
  * browser encoders stop emitting chunks without an error.
  */
-export const PROXY_STALL_MS = 30_000;
+const PROXY_STALL_MS = 30_000;
 
 /**
  * @typedef {{

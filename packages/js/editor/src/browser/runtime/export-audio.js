@@ -42,13 +42,7 @@ export function exportAudioWindow(engine) {
  * @param {{ engine: any, audioSupplier: any, signal?: AbortSignal, metrics: any, enter: any }} params
  * @returns {(startSample: number, frames: number) => Promise<[Float32Array, Float32Array]>}
  */
-export function exportAudioSupply({
-  engine,
-  audioSupplier,
-  signal,
-  metrics,
-  enter,
-}) {
+function exportAudioSupply({ engine, audioSupplier, signal, metrics, enter }) {
   return async function supply(startSample, frames) {
     const decodeStarted = performance.now();
     enter("decode", undefined);
