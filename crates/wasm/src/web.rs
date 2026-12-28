@@ -2041,8 +2041,8 @@ impl WebEffectRegistry {
     ///
     /// The audio mix starts fresh, as after `resetAudio`, except under `"continue-small-gaps"`
     /// (`setAudioContinuity`): there a project with the same audio graph (tracks, buses, routing,
-    /// effects, clips and which faders are animated) keeps every processor's state, unless an
-    /// export runs or loudness was metered or normalized.
+    /// effects, clips with effects and which faders are animated) keeps every processor's state,
+    /// unless an export runs or loudness was metered or normalized.
     ///
     /// Loading ends a running export (`endExport`), so its next step is refused.
     #[wasm_bindgen(js_name = loadProject)]

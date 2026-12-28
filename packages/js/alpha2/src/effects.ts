@@ -241,7 +241,8 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * Loads a project document and ends a running export. Uploaded frames and audio stay for sources
    * that did not change. The audio mix starts fresh, except under `"continue-small-gaps"`
    * ({@link setAudioContinuity}), where an unchanged audio graph (tracks, buses, routing, effects,
-   * clips, which faders are animated) keeps its effects' state; call {@link resetAudio} to clear it.
+   * clips with effects, which faders are animated) keeps its effects' state; call
+   * {@link resetAudio} to clear it.
    */
   loadProject(projectJson: string): void;
   /**

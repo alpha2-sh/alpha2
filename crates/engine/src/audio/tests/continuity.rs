@@ -431,17 +431,12 @@ fn a_project_with_another_audio_graph_is_not_followed_and_the_mix_goes_on() {
     let whole = low_rate_window(&sources, 0, total);
     let snapshot = settling_project();
     let at = 12 * i64::from(RATE_LOW);
-    let edits: [fn(&mut Project); 7] = [
+    let edits: [fn(&mut Project); 6] = [
         |project| project.timeline.tracks[0].audio.effects.clear(),
         |project| project.timeline.tracks[1].clips[0].audio.effects.clear(),
         |project| project.timeline.tracks[2].audio.muted = true,
         |project| project.audio.limiter = None,
         |project| project.settings.sample_rate = RATE,
-        |project| {
-            project.timeline.tracks[0]
-                .clips
-                .push(audio_clip("c4", "bursts", 0, 10));
-        },
         |project| {
             project.timeline.tracks[0].audio.gain =
                 keyframed(&[0, TICKS_PER_SECOND], &[1.0, 0.5], &Interpolation::Linear);
@@ -611,4 +606,63 @@ fn a_replay_goes_on_with_the_faders_of_a_followed_project() {
         next_block(&mut followed, &quieter, target),
         next_block(&mut fresh, &quieter, target)
     );
+}
+
+fn plain_clip(id: &str, from: i64, to: i64) -> Clip {
+    let ticks = |ms: i64| MediaTime(ms * TICKS_PER_SECOND / 1_000);
+    let mut clip = audio_clip(id, "bursts", ticks(from).ticks(), ticks(to).ticks());
+    clip.source_range = TimeRange::new(ticks(from), ticks(to)).expect("range");
+    clip
+}
+
+#[test]
+fn edits_of_clips_without_effects_are_followed() {
+    let total = RATE_LOW as usize * 14;
+    let sources = settling_sources(total);
+    let whole = low_rate_window(&sources, 0, total);
+    let at = 12 * i64::from(RATE_LOW);
+    let plain = settling_project();
+    let longer = edited(|project| {
+        project.timeline.tracks[0]
+            .clips
+            .push(plain_clip("c4", 12_500, 13_000));
+    });
+    let split = edited(|project| {
+        project.timeline.tracks[0].clips = vec![
+            plain_clip("c1", 0, 12_500),
+            plain_clip("c1-second-half", 12_500, 26_000),
+        ];
+    });
+    for (name, before, after) in [
+        ("add", &plain, &longer),
+        ("delete", &longer, &plain),
+        ("split", &plain, &split),
+        ("join", &split, &plain),
+    ] {
+        let mut followed = AudioRenderer::new(before, 2, 512).expect("renderer");
+        let mut fresh = AudioRenderer::new(after, 2, 512).expect("renderer");
+        for (renderer, snapshot) in [(&mut followed, before), (&mut fresh, after)] {
+            renderer
+                .render(snapshot, at - 512, 512, &whole, TransportState::Playing)
+                .expect("render");
+        }
+        assert!(followed.follow(after), "{name}");
+        let mixed = followed.blocks_mixed;
+        for block in 0..24 {
+            for renderer in [&mut followed, &mut fresh] {
+                let start = at + block * 512;
+                renderer
+                    .render(after, start, 512, &whole, TransportState::Playing)
+                    .expect("render");
+            }
+            for channel in 0..2 {
+                assert_eq!(
+                    bits(followed.channel(channel)),
+                    bits(fresh.channel(channel)),
+                    "{name}, block {block}"
+                );
+            }
+        }
+        assert_eq!(followed.blocks_mixed - mixed, 24, "{name}");
+    }
 }

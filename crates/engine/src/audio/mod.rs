@@ -494,7 +494,7 @@ impl AudioRenderer {
 
     /// Mixes `snapshot` from the next block on with every processor's state kept, when its audio
     /// graph is the one the renderer was built for: the same tracks, buses, routing and effects,
-    /// the same clips with the same effects, and faders and pans that move where they moved.
+    /// the same clips with effects, and faders and pans that move where they moved.
     /// Their values come from `snapshot`. Returns `false` and changes nothing otherwise.
     ///
     /// For live preview: a renderer built for `snapshot` replays its settling history first, so
