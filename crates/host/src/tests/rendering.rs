@@ -865,6 +865,7 @@ fn a_declared_color_wins_on_the_native_frame_paths() {
         &project,
         &crate::tests::locations(&assets),
         std::sync::Arc::default(),
+        CancelToken::default(),
     )
     .expect("frames");
     frames

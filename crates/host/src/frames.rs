@@ -807,6 +807,7 @@ pub struct NativeFrames {
     /// Index of the frame being supplied, which the provider sources' budget keeps open.
     supplied: u64,
     decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
+    cancel: CancelToken,
 }
 
 pub(crate) fn declared_video_colors(
@@ -826,6 +827,7 @@ impl NativeFrames {
         project: &Project,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
+        cancel: CancelToken,
     ) -> Result<Self, HostPipelineError> {
         let mut paths = HashMap::new();
         let mut kinds = HashMap::new();
@@ -863,6 +865,7 @@ impl NativeFrames {
             images: HashMap::new(),
             supplied: 0,
             decoding,
+            cancel,
         })
     }
 
@@ -942,13 +945,14 @@ impl NativeFrames {
         let frame = if self.providers.supplies(&need.source_id) {
             let shown = self
                 .providers
-                .frame(&cursor, need.media_time, self.supplied)
+                .frame(&cursor, need.media_time, self.supplied, &self.cancel)
                 .map_err(crate::providers::provider_error)?;
             self.providers
                 .following_watched(
                     &cursor,
                     &shown,
                     self.supplied,
+                    &self.cancel,
                     None::<&alpha2_host_pipeline::providers::Unwatched>,
                 )
                 .map_err(crate::providers::provider_error)?
@@ -961,11 +965,11 @@ impl NativeFrames {
         ) {
             if position.following.is_none()
                 && decoder
-                    .peek_video_pts(&CancelToken::default())
+                    .peek_video_pts(&self.cancel)
                     .map_err(HostPipelineError::from_error)?
                     .is_some()
                 && let DecodeEvent::Video(frame) = decoder
-                    .decode_next(&CancelToken::default())
+                    .decode_next(&self.cancel)
                     .map_err(HostPipelineError::from_error)?
             {
                 metrics.software_decoded_frames = metrics.software_decoded_frames.saturating_add(1);
@@ -1056,7 +1060,7 @@ impl NativeFrames {
         let decode_started = Instant::now();
         let frame = Arc::new(
             self.providers
-                .frame(cursor, requested, self.supplied)
+                .frame(cursor, requested, self.supplied, &self.cancel)
                 .map_err(crate::providers::provider_error)?,
         );
         metrics.decode = metrics.decode.saturating_add(decode_started.elapsed());
@@ -1108,7 +1112,7 @@ impl NativeFrames {
             .ok_or_else(|| HostPipelineError::new("decoder disappeared"))?;
         let decode_started = Instant::now();
         let DecodeEvent::Video(frame) = decoder
-            .decode_next(&CancelToken::default())
+            .decode_next(&self.cancel)
             .map_err(HostPipelineError::from_error)?
         else {
             return Err(HostPipelineError::new(format!(
@@ -1161,7 +1165,7 @@ impl NativeFrames {
                         kind: DecodeRequestKind::Seek,
                         generation: 0,
                     },
-                    &CancelToken::default(),
+                    &self.cancel,
                 )
                 .map_err(HostPipelineError::from_error)?;
             let DecodeEvent::Video(frame) = result.event else {
@@ -1184,12 +1188,12 @@ impl NativeFrames {
         }
         while position.following.is_none()
             && decoder
-                .peek_video_pts(&CancelToken::default())
+                .peek_video_pts(&self.cancel)
                 .map_err(HostPipelineError::from_error)?
                 .is_some_and(|pts| pts <= deadline)
         {
             match decoder
-                .decode_next(&CancelToken::default())
+                .decode_next(&self.cancel)
                 .map_err(HostPipelineError::from_error)?
             {
                 DecodeEvent::Video(frame) => {

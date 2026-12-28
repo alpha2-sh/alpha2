@@ -565,7 +565,12 @@ fn a_small_sticker_is_drawn_small() {
             u64::MAX,
         );
         let drawn = media
-            .frame(&provider_reader("sticker", "c0"), MediaTime::ZERO, 0)
+            .frame(
+                &provider_reader("sticker", "c0"),
+                MediaTime::ZERO,
+                0,
+                &CancelToken::default(),
+            )
             .expect("a frame");
         assert_eq!(drawn.visible_rect.width, width, "{scales:?}");
     }
@@ -601,9 +606,16 @@ fn an_exr_frame_is_handed_over_without_copying_its_halves() {
         u64::MAX,
     );
     let still = provider_reader("still", "a");
-    let first = media.frame(&still, MediaTime::ZERO, 0).expect("frame 0");
+    let first = media
+        .frame(&still, MediaTime::ZERO, 0, &CancelToken::default())
+        .expect("frame 0");
     let second = media
-        .frame(&still, MediaTime::from_ticks(12_000), 1)
+        .frame(
+            &still,
+            MediaTime::from_ticks(12_000),
+            1,
+            &CancelToken::default(),
+        )
         .expect("frame 1");
     assert_eq!(first.pixel_format, PixelFormat::LinearRgbaF16);
     let (plane, again) = (&first.planes[0], &second.planes[0]);
@@ -639,9 +651,16 @@ fn a_sequence_frame_is_handed_over_premultiplied_without_copying_its_pixels() {
         u64::MAX,
     );
     let seq = provider_reader("seq", "a");
-    let first = media.frame(&seq, MediaTime::ZERO, 0).expect("frame 0");
+    let first = media
+        .frame(&seq, MediaTime::ZERO, 0, &CancelToken::default())
+        .expect("frame 0");
     let held = media
-        .frame(&seq, MediaTime::from_ticks(4_000), 1)
+        .frame(
+            &seq,
+            MediaTime::from_ticks(4_000),
+            1,
+            &CancelToken::default(),
+        )
         .expect("frame 1");
     assert_eq!(first.pixel_format, PixelFormat::Rgba8Premultiplied);
     let (plane, again) = (&first.planes[0], &held.planes[0]);
@@ -722,7 +741,7 @@ fn a_sequence_frame_file_past_the_image_limit_is_refused_before_it_is_read() {
     let seq = provider_reader("seq", "a");
     let before = bytes_this_thread_read();
     let error = media
-        .frame(&seq, MediaTime::ZERO, 0)
+        .frame(&seq, MediaTime::ZERO, 0, &CancelToken::default())
         .expect_err("not a picture");
     let read = bytes_this_thread_read() - before;
     std::fs::remove_dir_all(&directory).ok();
@@ -862,16 +881,28 @@ fn a_sequence_reads_each_frame_file_when_the_export_shows_it() {
     );
     let seq = provider_reader("seq", "seq-clip");
     std::fs::remove_file(paths[3].as_ref().expect("path")).expect("remove");
-    let first = media.frame(&seq, MediaTime::ZERO, 0).expect("frame 0");
+    let first = media
+        .frame(&seq, MediaTime::ZERO, 0, &CancelToken::default())
+        .expect("frame 0");
     assert_eq!(
         (first.visible_rect.width, first.visible_rect.height),
         (48, 32)
     );
     media
-        .frame(&seq, MediaTime::from_ticks(24_000), 2)
+        .frame(
+            &seq,
+            MediaTime::from_ticks(24_000),
+            2,
+            &CancelToken::default(),
+        )
         .expect("frame 2");
     let error = media
-        .frame(&seq, MediaTime::from_ticks(36_000), 3)
+        .frame(
+            &seq,
+            MediaTime::from_ticks(36_000),
+            3,
+            &CancelToken::default(),
+        )
         .expect_err("frame 3 is gone");
     assert!(error.message.contains("sequence_0010.png"), "{error}");
     std::fs::remove_dir_all(&directory).ok();
@@ -1116,7 +1147,12 @@ fn svg_sources_holding_images_are_closed_for_the_budget_once_off_screen() {
     let media =
         alpha2_host_pipeline::providers::ProviderMedia::new(&project, files, (96, 64), 3 << 19);
     media
-        .frame(&provider_reader("a", "ca"), MediaTime::ZERO, 0)
+        .frame(
+            &provider_reader("a", "ca"),
+            MediaTime::ZERO,
+            0,
+            &CancelToken::default(),
+        )
         .expect("a");
     assert!(
         media.resident_bytes() > 1 << 20,
@@ -1124,7 +1160,12 @@ fn svg_sources_holding_images_are_closed_for_the_budget_once_off_screen() {
         media.resident_bytes()
     );
     media
-        .frame(&provider_reader("b", "cb"), MediaTime::ZERO, 5)
+        .frame(
+            &provider_reader("b", "cb"),
+            MediaTime::ZERO,
+            5,
+            &CancelToken::default(),
+        )
         .expect("b");
     assert_eq!(media.open_sources(), 1, "a was last shown at frame 0");
     assert!(
@@ -1210,7 +1251,12 @@ fn readers_of_one_animated_image_keep_their_own_positions() {
     for frame in 0..30_u64 {
         for (clip, index) in [("a", frame), ("b", frame + 30)] {
             let shown = media
-                .frame(&provider_reader("anim", clip), at(index), frame)
+                .frame(
+                    &provider_reader("anim", clip),
+                    at(index),
+                    frame,
+                    &CancelToken::default(),
+                )
                 .expect("frame");
             assert_eq!(
                 shown.planes[0].bytes[0],
@@ -1222,7 +1268,12 @@ fn readers_of_one_animated_image_keep_their_own_positions() {
     assert_eq!(media.open_sources(), 2, "one animation per reader");
     for clip in ["l", "m"] {
         media
-            .frame(&provider_reader("logo", clip), MediaTime::ZERO, 30)
+            .frame(
+                &provider_reader("logo", clip),
+                MediaTime::ZERO,
+                30,
+                &CancelToken::default(),
+            )
             .expect("logo");
     }
     assert_eq!(media.open_sources(), 3, "one SVG for its readers");
@@ -1254,7 +1305,12 @@ fn readers_of_one_animated_image_share_its_decode_and_kept_frames() {
                  index: u64,
                  frame| {
         let shown = media
-            .frame(&reader(reader_index), at(index), frame)
+            .frame(
+                &reader(reader_index),
+                at(index),
+                frame,
+                &CancelToken::default(),
+            )
             .expect("frame");
         assert_eq!(
             shown.planes[0].bytes[0],
@@ -1368,7 +1424,12 @@ fn readers_opening_at_once_decode_an_animated_image_once() {
                     released.recv().ok();
                 }
             });
-            media.frame(&provider_reader("anim", "a"), MediaTime::ZERO, 0)
+            media.frame(
+                &provider_reader("anim", "a"),
+                MediaTime::ZERO,
+                0,
+                &CancelToken::default(),
+            )
         })
     };
     entered_rx
@@ -1387,6 +1448,7 @@ fn readers_opening_at_once_decode_an_animated_image_once() {
                 &provider_reader("anim", "b"),
                 MediaTime::from_ticks(12_000),
                 0,
+                &CancelToken::default(),
             )
         })
     };
@@ -1448,7 +1510,12 @@ fn different_provider_sources_are_drawn_at_once() {
                     released.recv().ok();
                 }
             });
-            media.frame(&provider_reader("anim", "a"), MediaTime::ZERO, 0)
+            media.frame(
+                &provider_reader("anim", "a"),
+                MediaTime::ZERO,
+                0,
+                &CancelToken::default(),
+            )
         })
     };
     entered_rx
@@ -1456,7 +1523,14 @@ fn different_provider_sources_are_drawn_at_once() {
         .expect("the animation started decoding");
     let logo = {
         let media = Arc::clone(&media);
-        std::thread::spawn(move || media.frame(&provider_reader("logo", "l"), MediaTime::ZERO, 0))
+        std::thread::spawn(move || {
+            media.frame(
+                &provider_reader("logo", "l"),
+                MediaTime::ZERO,
+                0,
+                &CancelToken::default(),
+            )
+        })
     };
     let started = Instant::now();
     while !logo.is_finished() && started.elapsed() < Duration::from_secs(10) {
@@ -1524,10 +1598,14 @@ fn the_provider_sources_an_export_keeps_open_hold_at_most_their_budget() {
     let at = |ms: i64| MediaTime::from_ticks(ms * 120);
     let unbounded =
         alpha2_host_pipeline::providers::ProviderMedia::new(&project, files(), (96, 64), u64::MAX);
-    unbounded.frame(&source("gif"), at(0), 0).expect("gif");
+    unbounded
+        .frame(&source("gif"), at(0), 0, &CancelToken::default())
+        .expect("gif");
     let one_gif = unbounded.resident_bytes();
     assert!(one_gif > 0);
-    unbounded.frame(&source("logo"), at(0), 0).expect("logo");
+    unbounded
+        .frame(&source("logo"), at(0), 0, &CancelToken::default())
+        .expect("logo");
     let logo = unbounded.resident_bytes() - one_gif;
     assert!(logo > 0 && logo < one_gif);
     let media =
@@ -1549,9 +1627,11 @@ fn the_provider_sources_an_export_keeps_open_hold_at_most_their_budget() {
     ];
     for (frame, shown, time, open) in frames {
         for id in shown {
-            let got = media.frame(&source(id), at(time), frame).expect("frame");
+            let got = media
+                .frame(&source(id), at(time), frame, &CancelToken::default())
+                .expect("frame");
             let expected = reference
-                .frame(&source(id), at(time), frame)
+                .frame(&source(id), at(time), frame, &CancelToken::default())
                 .expect("reference");
             assert_eq!(
                 got.planes[0].bytes, expected.planes[0].bytes,
@@ -1951,7 +2031,9 @@ fn sequences_shown_together_keep_their_share_of_the_provider_budget() {
     let peak_after_playing = |media: &ProviderMedia, ids: &[&str]| {
         for frame in 0..4 {
             for id in ids {
-                media.frame(&reader(id), at(frame), frame).expect("frame");
+                media
+                    .frame(&reader(id), at(frame), frame, &CancelToken::default())
+                    .expect("frame");
             }
         }
         media.peak_bytes() / SEQUENCE_FRAME_BYTES
@@ -1971,8 +2053,12 @@ fn sequences_shown_together_keep_their_share_of_the_provider_budget() {
     let tight = media(1);
     tight.share_budget(4);
     assert_eq!(peak_after_playing(&tight, &FOUR_SEQUENCES), 4);
-    let held = tight.frame(&reader("s1"), at(3), 4).expect("held");
-    let again = tight.frame(&reader("s1"), at(3), 5).expect("held again");
+    let held = tight
+        .frame(&reader("s1"), at(3), 4, &CancelToken::default())
+        .expect("held");
+    let again = tight
+        .frame(&reader("s1"), at(3), 5, &CancelToken::default())
+        .expect("held again");
     assert_eq!(
         held.planes[0].bytes.as_ptr(),
         again.planes[0].bytes.as_ptr(),
