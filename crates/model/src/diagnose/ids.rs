@@ -80,6 +80,7 @@ pub struct IdIndex {
     places: HashMap<Key, Vec<Path>>,
     listed: HashMap<Namespace, Vec<String>>,
     nodes_of: HashMap<String, Vec<String>>,
+    composition_of: HashMap<String, String>,
     kinds: HashMap<String, Vec<Namespace>>,
     transitions: Vec<TransitionPlace>,
     transitions_at: HashMap<(String, String, String), usize>,
@@ -164,6 +165,9 @@ impl IdIndex {
         if namespace == Namespace::Node {
             let nodes = self.nodes_of.entry(scope.to_owned()).or_default();
             nodes.push(id.to_owned());
+            self.composition_of
+                .entry(id.to_owned())
+                .or_insert_with(|| scope.to_owned());
         }
         let kinds = self.kinds.entry(id.to_owned()).or_default();
         if let Err(at) = kinds.binary_search(&namespace) {
@@ -207,6 +211,12 @@ impl IdIndex {
     #[must_use]
     pub fn node_ids(&self, composition: &str) -> &[String] {
         self.nodes_of.get(composition).map_or(&[], Vec::as_slice)
+    }
+
+    /// The first composition with a node `node`.
+    #[must_use]
+    pub fn composition_of(&self, node: &str) -> Option<&str> {
+        self.composition_of.get(node).map(String::as_str)
     }
 
     /// The namespaces that hold `id`, for an id written where another kind is expected.

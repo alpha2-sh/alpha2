@@ -710,6 +710,43 @@ pub fn serde_refusal(diagnostic: Diagnostic, tree: &Node) -> Diagnostic {
     diagnostic
 }
 
+/// A parser's refusal that quotes the value it refuses, moved to that value below its path; kept
+/// as it is when that is not found exactly once.
+#[must_use]
+pub fn quoted_refusal(mut diagnostic: Diagnostic, tree: &Node) -> Diagnostic {
+    let refused = diagnostic
+        .message
+        .split("expected ")
+        .next()
+        .and_then(|text| text.split('"').nth(1))
+        .map(str::to_owned);
+    if let Some(value) = refused {
+        move_to_value(&mut diagnostic, tree, &value);
+    }
+    diagnostic
+}
+
+fn move_to_value(diagnostic: &mut Diagnostic, tree: &Node, value: &str) -> bool {
+    let is_value = |node: &Node| {
+        node.as_str()
+            .is_some_and(|text| text.trim_matches(' ') == value)
+    };
+    let Some(path) = tree.at(&diagnostic.path).and_then(|written| {
+        if is_value(written) {
+            return Some(diagnostic.path.clone());
+        }
+        below(written, &diagnostic.path, |_, node| is_value(node)).map(|(path, _)| path)
+    }) else {
+        return false;
+    };
+    diagnostic.span = tree
+        .at(&path)
+        .and_then(|node| node.span)
+        .or(diagnostic.span);
+    diagnostic.path = path;
+    true
+}
+
 fn unknown_field_refusal(
     mut diagnostic: Diagnostic,
     tree: &Node,
@@ -776,22 +813,9 @@ fn unknown_variant_refusal(
     value: &str,
     expected: &[String],
 ) -> Diagnostic {
-    let Some(path) = tree.at(&diagnostic.path).and_then(|written| {
-        if written.as_str() == Some(value) {
-            return Some(diagnostic.path.clone());
-        }
-        below(written, &diagnostic.path, |_, node| {
-            node.as_str() == Some(value)
-        })
-        .map(|(path, _)| path)
-    }) else {
+    if !move_to_value(&mut diagnostic, tree, value) {
         return diagnostic;
-    };
-    diagnostic.span = tree
-        .at(&path)
-        .and_then(|node| node.span)
-        .or(diagnostic.span);
-    diagnostic.path = path;
+    }
     let names: Vec<&str> = expected.iter().map(String::as_str).collect();
     let at = diagnostic.path.clone();
     let fix = |name: &str| {

@@ -50,6 +50,7 @@ const SCHEMA: &str = r##"{
     "blend": {"enum": ["normal", "multiply"]},
     "version": {"const": 1},
     "paint": {"$ref": "#/$defs/Paint"},
+    "fill": {"anyOf": [{"$ref": "#/$defs/Paint"}, {"$ref": "#/$defs/Anim"}]},
     "either": {"$ref": "#/$defs/Either"},
     "pair": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "string"}], "items": false},
     "tags": {"type": "array", "items": {"type": "string"}, "maxItems": 2},
@@ -251,6 +252,19 @@ fn a_partly_tagged_union_uses_the_tag_where_it_is_given() {
         "doc.paint.r",
     );
     one(r#"{"paint": 3}"#, "shape.wrong_type", "doc.paint");
+}
+
+#[test]
+fn an_untagged_union_follows_the_tag_that_is_written() {
+    let unknown = |path: &str| ("shape.unknown_field".to_owned(), path.to_owned());
+    assert_eq!(
+        problems(r#"{"fill": {"type": "linear", "stop": 1, "ends": 2}}"#),
+        [unknown("doc.fill.stop"), unknown("doc.fill.ends")]
+    );
+    assert_eq!(
+        problems(r#"{"fill": {"mode": "constant", "valeu": 1}}"#)[0],
+        unknown("doc.fill.valeu")
+    );
 }
 
 #[test]

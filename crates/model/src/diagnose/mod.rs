@@ -209,10 +209,8 @@ fn refused(tree: &Node, path: Path, error: &serde_json::Error) -> Diagnostic {
         .unwrap_or(&sentence)
         .to_owned();
     let span = span_of(tree, &path);
-    advise::serde_refusal(
-        Diagnostic::new(&codes::LOAD_REFUSED, path, message).at(span),
-        tree,
-    )
+    let refusal = Diagnostic::new(&codes::LOAD_REFUSED, path, message).at(span);
+    advise::quoted_refusal(advise::serde_refusal(refusal, tree), tree)
 }
 
 fn with_locus(mut diagnostic: Diagnostic, locator: &Locator<'_>, locus: &Locus) -> Diagnostic {
