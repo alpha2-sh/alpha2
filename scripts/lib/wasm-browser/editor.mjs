@@ -1719,6 +1719,60 @@ report({ ok: Object.values(seen).every(({ walksPerRefresh, assets, errors }) => 
 `;
 }
 
+export function editorTitleThumbnailPerStep() {
+  return `${prelude}${workerPreview}
+const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");
+const STEPS = 30;
+let pictures = 0;
+const toDataURL = HTMLCanvasElement.prototype.toDataURL;
+HTMLCanvasElement.prototype.toDataURL = function (/** @type {any[]} */ ...values) {
+  pictures += 1;
+  return toDataURL.apply(this, /** @type {any} */ (values));
+};
+const span = { start: 0, end: 240000 };
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [width, height] of [[1920, 1080], [3840, 2160]])
+  for (const inWorker of [true, false]) {
+    /** @type {string[]} */
+    const errors = [];
+    /** @type {(step: number) => import("/packages/js/editor/dist/index.js").Command} */
+    const put = (step) => ({ type: "asset.put", asset: { id: "t", kind: "text", name: "Title", contentRevision: 0,
+      authoring: { text: { content: "Lower third no. 10 " + String(step).padStart(2, "0"), fontSize: Math.round(height / 9), fontFamily: "sans-serif", color: "#ffffff" } } },
+      source: { id: "t", kind: "image", locator: "browser://t" } });
+    const editor = createEditor({ document: createEmptyDocument({ width, height }) });
+    const made = editor.dispatch({ type: "transaction", commands: [put(0), { type: "track.add", track: { id: "v", kind: "video", name: "V",
+      clips: [{ id: "c", source_id: "t", timeline_range: span, source_range: span }] } }] });
+    if (made.ok === false) throw made.error;
+    const bridge = createBrowserBridge({ editor, audio: false, runtimeAssets: inWorker ? { ...runtimeAssets, workerFactory: recordedWorker } : runtimeAssets,
+      onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+    const canvas = document.createElement("canvas");
+    document.body.replaceChildren(canvas);
+    await bridge.bindPreview(canvas);
+    await bridge.seek(0);
+    pictures = 0;
+    const gesture = editor.beginGesture();
+    for (let step = 1; step <= STEPS; step += 1) {
+      const changed = gesture.update(put(step));
+      if (changed.ok === false) throw changed.error;
+      await bridge.seek(0);
+    }
+    const unread = pictures;
+    const read = bridge.getAsset("t")?.thumbnail;
+    const again = bridge.getAsset("t")?.thumbnail;
+    gesture.cancel();
+    seen[width + "x" + height + " " + bridge.previewBackend] = { unread, made: pictures - unread, same: read === again,
+      png: String(read && "dataUrl" in read ? read.dataUrl : null).startsWith("data:image/png;base64,"), errors };
+    await bridge.dispose();
+    editor.dispose();
+  }
+report({
+  ok: Object.values(seen).every(({ unread, made, same, png, errors }) => unread === 0 && made === 1 && same && png && errors.length === 0),
+  steps: STEPS, seen,
+});
+`;
+}
+
 export function editorRangeCacheAndCancel() {
   return `${prelude}${workerPreview}
 const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
