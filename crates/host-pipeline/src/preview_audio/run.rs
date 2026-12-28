@@ -198,11 +198,11 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
                 });
                 self.warm_up_waiting();
             } else {
-                let replaced =
-                    self.mixer
-                        .replace_shared(Arc::clone(&replacement.snapshot), |sources| {
-                            replacement.rebind(sources);
-                        });
+                let replaced = self
+                    .mixer
+                    .replace(Arc::clone(&replacement.snapshot), |sources| {
+                        replacement.rebind(sources);
+                    });
                 let mut state = lock(&self.control.0);
                 match replaced {
                     Ok(()) => state.forget_replacement_error(),
@@ -319,7 +319,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
             return;
         };
         self.drop_second();
-        match Mixer::over(waiting.snapshot, waiting.unopened) {
+        match Mixer::new(waiting.snapshot, waiting.unopened) {
             Ok(mixer) => self.take_over(mixer),
             Err(error) => lock(&self.control.0).refuse_replacement(&error),
         }

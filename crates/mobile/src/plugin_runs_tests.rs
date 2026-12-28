@@ -255,8 +255,13 @@ fn fill(id: &str, [red, green, blue]: [f64; 3]) -> Value {
                 "color": { "red": red, "green": green, "blue": blue, "alpha": 1.0 } } } })
 }
 
-fn request(extractor: &str, input: Value, outputs: Value, params: Value) -> Value {
-    json!({ "version": 1, "extractor": extractor, "input": input, "outputs": outputs,
+fn request(
+    (extractor, version): (&str, u32),
+    input: Value,
+    outputs: Value,
+    params: Value,
+) -> Value {
+    json!({ "version": version, "extractor": extractor, "input": input, "outputs": outputs,
             "params": params })
 }
 
@@ -328,7 +333,7 @@ fn the_beats_plugin_over_a_minute_of_clicks_gives_the_desktop_data() {
     );
     let assets = HashMap::from([("a".to_owned(), wav.to_string_lossy().into_owned())]);
     let request = request(
-        "alpha2.beats",
+        ("alpha2.beats", 1),
         timeline_audio(),
         json!({ "beats": "beats", "onsets": "onsets", "envelope": "envelope" }),
         json!({}),
@@ -351,7 +356,7 @@ fn the_silence_plugin_over_a_minute_of_speech_gives_the_desktop_data() {
     );
     let assets = HashMap::from([("a".to_owned(), speech.to_string_lossy().into_owned())]);
     let request = request(
-        "alpha2.silence",
+        ("alpha2.silence", 1),
         timeline_audio(),
         json!({ "silence": "silence" }),
         json!({}),
@@ -410,7 +415,7 @@ fn the_scenes_plugin_over_a_minute_of_shots_gives_the_desktop_data() {
         ] }]),
     );
     let request = request(
-        "alpha2.scenes",
+        ("alpha2.scenes", 1),
         timeline_video(160),
         json!({ "cuts": "cuts", "black": "black" }),
         json!({}),
@@ -441,9 +446,9 @@ fn the_track_plugin_over_a_minute_of_a_moving_picture_gives_the_desktop_data() {
         ]),
     );
     let request = request(
-        "alpha2.track",
+        ("alpha2.track", 2),
         timeline_video(320),
-        json!({ "center": "center", "motion": "motion" }),
+        json!({ "center": "center", "correction": "correction" }),
         json!({ "region": { "x": 0.23, "y": 0.29, "width": 0.24, "height": 0.32 } }),
     );
     let Some(sets) = run("track", &project, bars_asset(), &request) else {
@@ -623,7 +628,7 @@ mod derived_media_fixture_tests {
         });
         let run_mode = |plugin: Arc<Plugin>, params: Value| {
             let req = request(
-                "alpha2.test.lazy_mode",
+                ("alpha2.test.lazy_mode", 1),
                 json!({
                     "from": "timeline",
                     "range": { "start": 0, "end": 8000 },

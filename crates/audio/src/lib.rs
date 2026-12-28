@@ -33,7 +33,9 @@ pub use loudness::{
     LoudnessReport,
 };
 pub use matrix::{MAX_MATRIX_GAIN, Matrix};
-pub use processor::{ChannelLayout, ProcessCtx, Processor, StateBlob, StateError, TransportState};
+pub use processor::{
+    ChannelLayout, ProcessCtx, Processor, SettlingHorizon, StateBlob, StateError, TransportState,
+};
 pub use resample::{
     Interpolator, MAX_DOWNSAMPLE_FACTOR, MAX_FILTERED_SPEED, MAX_RESAMPLE_RATE, ResampleError,
     Resampler,

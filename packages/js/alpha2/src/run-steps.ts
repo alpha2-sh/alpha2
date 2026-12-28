@@ -1,5 +1,13 @@
 import { raceAbort } from "./abort.js";
 import { coded } from "./coded-error.js";
+import type { Extractor, Processor } from "./extractor.js";
+import type { LoadedPlugin } from "./plugins.js";
+
+export function isLoadedPlugin(
+  target: Extractor | Processor | LoadedPlugin,
+): target is LoadedPlugin {
+  return "manifestSha256" in target;
+}
 
 function codeOf(cause: unknown): unknown {
   return cause instanceof Error

@@ -2041,8 +2041,8 @@ impl WebEffectRegistry {
     ///
     /// The audio mix starts fresh, as after `resetAudio`, except under `"continue-small-gaps"`
     /// (`setAudioContinuity`): there a project with the same audio graph (tracks, buses, routing,
-    /// effects, clips and which faders are animated) keeps every processor's state, unless an
-    /// export runs or loudness was metered or normalized.
+    /// effects, clips with effects and which faders are animated) keeps every processor's state,
+    /// unless an export runs or loudness was metered or normalized.
     ///
     /// Loading ends a running export (`endExport`), so its next step is refused.
     #[wasm_bindgen(js_name = loadProject)]
@@ -2159,10 +2159,10 @@ impl WebEffectRegistry {
     ///
     /// `"exact"` (default) resets and replays the settling history, mixing what a fresh
     /// renderer would. `"continue-small-gaps"` is for live preview: a jump of at most
-    /// `audioMaxBlock` samples continues from the previous state instead of replaying up to
-    /// 30 s, and `loadProject` keeps the state of an unchanged audio graph, so its output is not
-    /// reproducible. Exports are always exact. Changing the policy resets the audio, as
-    /// `resetAudio` does.
+    /// `audioMaxBlock` samples continues from the previous state, a longer one replays less than
+    /// half of the history (what is left out is 122 dB down), and `loadProject` keeps the state of
+    /// an unchanged audio graph, so its output is not reproducible. Exports are always exact.
+    /// Changing the policy resets the audio, as `resetAudio` does.
     ///
     /// # Errors
     /// Rejects any other policy name (`INVALID_INPUT`, not fatal).

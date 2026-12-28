@@ -252,7 +252,7 @@
         },
         "params_schema": {
           "default": {},
-          "description": "JSON Schema of the request's `params`, for interfaces and validation by surface helpers."
+          "description": "JSON Schema of the request's `params`, for interfaces and for the check of every run."
         },
         "recommended_backend": {
           "anyOf": [

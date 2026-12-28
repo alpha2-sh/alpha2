@@ -5,7 +5,8 @@
 )]
 
 use crate::biquad::flush_denormal;
-use crate::{ProcessCtx, Processor, StateBlob, StateError};
+use crate::processor::settling_samples;
+use crate::{ProcessCtx, Processor, SettlingHorizon, StateBlob, StateError};
 
 /// Allocation-free prepared Schroeder reverb with four combs and two allpasses.
 ///
@@ -206,7 +207,7 @@ impl SchroederReverb {
 }
 
 impl Processor for SchroederReverb {
-    fn history_samples(&self) -> u32 {
+    fn history_samples(&self, horizon: SettlingHorizon) -> u32 {
         let delay = self
             .combs
             .iter()
@@ -220,14 +221,14 @@ impl Processor for SchroederReverb {
         } else {
             let damping = f64::from(self.damping_coefficient);
             let feedback = f64::from(self.feedback());
-            (f64::from(delay) + 1.0 / (1.0 - damping)) * 32.0 / (1.0 - feedback)
+            (f64::from(delay) + 1.0 / (1.0 - damping)) * horizon.time_constants() / (1.0 - feedback)
         };
         let comb = libm::ceil(comb) as u32;
         self.allpasses.iter().fold(comb, |total, line| {
             total.saturating_add(
                 u32::try_from(line.samples.len())
                     .unwrap_or(u32::MAX)
-                    .saturating_mul(crate::processor::settling_samples(0.5)),
+                    .saturating_mul(settling_samples(0.5, horizon)),
             )
         })
     }

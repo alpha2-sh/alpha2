@@ -1760,3 +1760,55 @@ test("a matte counts from the range start, also when the first frame begins befo
   assert.deepEqual(await from(4000, [4000, 8000, 12000]), [0, 4000, 8000]);
   assert.deepEqual(await from(2000, [0, 4000, 8000]), [0, 2000, 6000]);
 });
+
+test("a processor run gives the plugin its request's params, whatever form it was passed in", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
+  const gain = await loadPackedFixture("audio-gain");
+  if (gain === null)
+    return t.skip(
+      recordSkip({
+        suite: suiteOf(import.meta.url),
+        test: t.name,
+        capability: "packed-plugins",
+        reason: "packed fixture plugins are not available",
+      }),
+    );
+  const run = (target, params) =>
+    runProcessor(
+      {
+        binding: wasm,
+        project: BASE_PROJECT,
+        request: {
+          ...(params === undefined ? {} : { params }),
+          input: { from: "timeline", range: { start: 0, end: 12_000 } },
+        },
+        timelineAudio: (_start, frames) => ({
+          left: new Float32Array(frames).fill(0.5),
+          right: new Float32Array(frames).fill(0.5),
+        }),
+      },
+      target,
+    );
+  const { plugin } = gain;
+  for (const [target, params, sample] of [
+    [plugin, { gain: 1 }, 0.5],
+    [plugin.processor(), { gain: 1 }, 0.5],
+    [plugin.processor({ gain: 1 }), { gain: 1 }, 0.5],
+    [plugin.processor(), undefined, 0.25],
+  ]) {
+    const { outputs, madeBy } = await run(target, params);
+    const wav = new DataView(await outputs.audio.blob.arrayBuffer());
+    assert.equal(wav.getFloat32(44, true), sample);
+    assert.deepEqual(madeBy.params, params ?? {});
+  }
+  for (const [target, params] of [
+    [plugin.processor({ gain: 1 }), { gain: 2 }],
+    [plugin.processor({ gain: 1 }), undefined],
+    [plugin.processor({}), { gain: 1 }],
+  ])
+    await assert.rejects(run(target, params), {
+      code: "INVALID_INPUT",
+      message: /other params than the request's/,
+    });
+});

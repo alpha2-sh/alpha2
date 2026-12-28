@@ -2,7 +2,7 @@
 //! missed. Both browser renderers (GPU and CPU) answer audio calls through it, so mixing never
 //! needs a GPU.
 
-use alpha2_audio::TransportState;
+use alpha2_audio::{SettlingHorizon, TransportState};
 use alpha2_engine::{AudioContinuity, AudioRenderer, AudioTap, EngineProject};
 use alpha2_media::{Speaker, SpeakerLayout};
 use alpha2_time::MediaTime;
@@ -31,6 +31,14 @@ fn speaker_layout(layout: &JsValue) -> Option<SpeakerLayout> {
         .map(|name| name.as_string().and_then(|name| Speaker::from_name(&name)))
         .collect::<Option<Vec<_>>>()?;
     SpeakerLayout::new(&speakers)
+}
+
+fn follow_policy(audio: &mut AudioRenderer, continuity: AudioContinuity) {
+    audio.set_continuity(continuity);
+    audio.set_settling_horizon(match continuity {
+        AudioContinuity::Exact => SettlingHorizon::Exact,
+        AudioContinuity::ContinueSmallGaps => SettlingHorizon::Live,
+    });
 }
 
 pub(crate) struct ProjectAudio {
@@ -85,7 +93,7 @@ impl ProjectAudio {
             .or_else(|_| AudioRenderer::new(snapshot, 2, crate::AUDIO_BLOCK))
             .map_err(|error| typed_error(&error))?;
         // Loading ends any export, so the renderer mixes for preview.
-        audio.set_continuity(self.continuity);
+        follow_policy(&mut audio, self.continuity);
         audio.set_levels(self.levels);
         Ok(audio)
     }
@@ -223,7 +231,7 @@ impl ProjectAudio {
         };
         self.continuity = continuity;
         if !exporting && let Some(audio) = self.audio.as_mut() {
-            audio.set_continuity(continuity);
+            follow_policy(audio, continuity);
         }
         Ok(())
     }
@@ -424,7 +432,7 @@ impl ProjectAudio {
         // The renderer resets on any jump itself; this covers an export starting exactly where
         // preview stopped.
         if let Some(audio) = self.audio.as_mut() {
-            audio.set_continuity(AudioContinuity::Exact);
+            follow_policy(audio, AudioContinuity::Exact);
             audio.reset();
             audio.set_hold_incomplete_blocks(true);
         }
@@ -433,7 +441,7 @@ impl ProjectAudio {
     pub(crate) fn end_export(&mut self) {
         if let Some(audio) = self.audio.as_mut() {
             audio.set_hold_incomplete_blocks(false);
-            audio.set_continuity(self.continuity);
+            follow_policy(audio, self.continuity);
             let removed = audio.set_normalization_gain_db(0.0);
             debug_assert!(removed.is_ok(), "zero is a gain");
         }
