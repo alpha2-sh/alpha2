@@ -1235,6 +1235,11 @@ const placeSound = (editor, id) => {
     clips: [{ id: "c", source_id: id, timeline_range: { start: 0, end: 120000 }, source_range: { start: SOUND_START, end: SOUND_START + 120000 } }] } });
   if (placed.ok === false) throw placed.error;
 };
+const placeUnread = (editor, id) => {
+  const placed = editor.dispatch({ type: "track.add", track: { id: "unread", kind: "video", name: "Unread",
+    clips: [{ id: "u", source_id: id, timeline_range: { start: 0, end: 60000 }, source_range: { start: 400 * 120000, end: 400 * 120000 + 60000 } }] } });
+  if (placed.ok === false) throw placed.error;
+};
 const readsOf = async (url) => (await (await fetch(url + "?ranges")).json()).length;
 const within = (promise, ms) => Promise.race([
   promise.then(() => "settled", (/** @type {any} */ error) => "rejected " + (error?.code ?? error?.name ?? error)),
@@ -1247,10 +1252,11 @@ const run = async ({ hangs, waveforms = false, sound = false }) => {
   if (!sound) await bridge.bindPreview(document.createElement("canvas"));
   const { assetIds: [id] } = await bridge.importFiles([{ url, name: sound ? "sound.wav" : "clip.mp4" }]);
   (sound ? placeSound : place)(editor, id);
-  if (!sound) await bridge.seek(0);
+  if (!sound) await bridge.seek(90000);
   await bridge.conform("export_original");
   if (hangs) await fetch(url + "?hang", { method: "POST" });
   const before = await readsOf(url);
+  if (!sound) placeUnread(editor, id);
   const options = { ...(sound ? { video: false, container: "wav" } : {}), output: { kind: "memory" } };
   const job = bridge.startExport(/** @type {any} */ (options));
   void job.result.catch(() => {});
@@ -1710,6 +1716,60 @@ for (const [media, titles] of [[40, 15], [120, 50]]) {
   editor.dispose();
 }
 report({ ok: Object.values(seen).every(({ walksPerRefresh, assets, errors }) => walksPerRefresh.visited <= 10 * assets && errors.length === 0), steps: STEPS, seen });
+`;
+}
+
+export function editorTitleThumbnailPerStep() {
+  return `${prelude}${workerPreview}
+const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");
+const STEPS = 30;
+let pictures = 0;
+const toDataURL = HTMLCanvasElement.prototype.toDataURL;
+HTMLCanvasElement.prototype.toDataURL = function (/** @type {any[]} */ ...values) {
+  pictures += 1;
+  return toDataURL.apply(this, /** @type {any} */ (values));
+};
+const span = { start: 0, end: 240000 };
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [width, height] of [[1920, 1080], [3840, 2160]])
+  for (const inWorker of [true, false]) {
+    /** @type {string[]} */
+    const errors = [];
+    /** @type {(step: number) => import("/packages/js/editor/dist/index.js").Command} */
+    const put = (step) => ({ type: "asset.put", asset: { id: "t", kind: "text", name: "Title", contentRevision: 0,
+      authoring: { text: { content: "Lower third no. 10 " + String(step).padStart(2, "0"), fontSize: Math.round(height / 9), fontFamily: "sans-serif", color: "#ffffff" } } },
+      source: { id: "t", kind: "image", locator: "browser://t" } });
+    const editor = createEditor({ document: createEmptyDocument({ width, height }) });
+    const made = editor.dispatch({ type: "transaction", commands: [put(0), { type: "track.add", track: { id: "v", kind: "video", name: "V",
+      clips: [{ id: "c", source_id: "t", timeline_range: span, source_range: span }] } }] });
+    if (made.ok === false) throw made.error;
+    const bridge = createBrowserBridge({ editor, audio: false, runtimeAssets: inWorker ? { ...runtimeAssets, workerFactory: recordedWorker } : runtimeAssets,
+      onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+    const canvas = document.createElement("canvas");
+    document.body.replaceChildren(canvas);
+    await bridge.bindPreview(canvas);
+    await bridge.seek(0);
+    pictures = 0;
+    const gesture = editor.beginGesture();
+    for (let step = 1; step <= STEPS; step += 1) {
+      const changed = gesture.update(put(step));
+      if (changed.ok === false) throw changed.error;
+      await bridge.seek(0);
+    }
+    const unread = pictures;
+    const read = bridge.getAsset("t")?.thumbnail;
+    const again = bridge.getAsset("t")?.thumbnail;
+    gesture.cancel();
+    seen[width + "x" + height + " " + bridge.previewBackend] = { unread, made: pictures - unread, same: read === again,
+      png: String(read && "dataUrl" in read ? read.dataUrl : null).startsWith("data:image/png;base64,"), errors };
+    await bridge.dispose();
+    editor.dispose();
+  }
+report({
+  ok: Object.values(seen).every(({ unread, made, same, png, errors }) => unread === 0 && made === 1 && same && png && errors.length === 0),
+  steps: STEPS, seen,
+});
 `;
 }
 
@@ -2208,9 +2268,13 @@ const drawn = async (/** @type {boolean} */ named) => {
 const control = await drawn(true);
 const alone = await drawn(false);
 const inverted = (/** @type {number[] | undefined} */ pixel) => [204, 153, 51].every((value, i) => Math.abs((pixel?.[i] ?? -99) - value) <= 6);
+const previewed = [control, alone].every((run) => run.sought === "true" && run.reported.length === 0);
+const presents = previewed || (await presentsWebgpu());
+const refused = (/** @type {string} */ message) => /^(effect_unavailable|EFFECT_ERROR): /.test(message);
 report({
-  ok: [control, alone].every((run) => run.sought === "true" && run.exported === "ok" && inverted(run.pixel)),
-  control, alone,
+  ok: [control, alone].every((run) => run.exported === "ok" && inverted(run.pixel)
+    && (previewed || (!presents && run.reported.length > 0 && run.reported.every(refused)))),
+  presents, control, alone,
 });
 `;
 }

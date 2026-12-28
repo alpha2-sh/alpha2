@@ -1,3 +1,4 @@
+import { notify } from "../core/notify.js";
 import { frameAt, frameStart } from "../core/time.js";
 import {
   compileEditorDocument,
@@ -261,6 +262,7 @@ interface PlaybackClockHandle {
   step(
     now: number,
     heard: number | undefined,
+    waiting: boolean,
     presented: boolean,
   ): { readonly tick: number; readonly waitForFrame: boolean; free(): void };
   free(): void;
@@ -446,6 +448,7 @@ const DEGRADED_PREVIEW_ISSUE =
  * audio worklet and decodes the first block, about 1.5 s on Firefox.
  */
 const AUDIO_START_TIMEOUT_MS = 3000;
+const MAX_RECOVERIES_PER_FRAME = 2;
 
 /**
  * The default media adapter. Each file stages in its own `AssetLibrary`, apart from the bridge's
@@ -1146,11 +1149,11 @@ export function createBrowserBridge(
   const assetListeners = new Set<() => void>();
   const levelListeners = new Set<(levels: AudioLevels) => void>();
   const notifyLevels = (levels: AudioLevels): void => {
-    for (const listener of levelListeners) listener(levels);
+    notify(levelListeners, levels);
   };
   let analysis = Promise.resolve();
   const notifyAssets = (): void => {
-    for (const listener of assetListeners) listener();
+    notify(assetListeners);
   };
   /** Running waveform analyses by runtime, aborted when the runtime is released. */
   const analyses = new Map<BridgeRuntime, AbortController>();
@@ -2088,7 +2091,7 @@ export function createBrowserBridge(
   const setPreviewIssue = (issue: string | null): void => {
     if (issue === previewIssue) return;
     previewIssue = issue;
-    for (const listener of previewListeners) listener();
+    notify(previewListeners);
   };
   /**
    * Renders the frame at `at`. A composition that cannot draw its output yet keeps the previous
@@ -2097,11 +2100,11 @@ export function createBrowserBridge(
   async function renderAt(
     at: number,
     project: Project,
-    recovered = false,
+    recoveries = 0,
     sought = false,
   ): Promise<boolean> {
     try {
-      const rendered = await renderFrame(at, project, recovered, sought);
+      const rendered = await renderFrame(at, project, recoveries > 0, sought);
       setPreviewIssue(degradedShown.length > 0 ? DEGRADED_PREVIEW_ISSUE : null);
       return rendered;
     } catch (error) {
@@ -2122,7 +2125,13 @@ export function createBrowserBridge(
         throw error;
       }
       const lost = failed === "gpu" && (deviceLost || isGpuLoss(error));
-      if (recovered || !lost || !boundCanvas || disposed) throw error;
+      if (
+        !lost ||
+        !boundCanvas ||
+        disposed ||
+        recoveries >= MAX_RECOVERIES_PER_FRAME
+      )
+        throw error;
       // The worker's report travels with its error; the main renderer reads its own.
       const report =
         lossReportOf(error) ??
@@ -2134,7 +2143,7 @@ export function createBrowserBridge(
         webgpuAdapter: false,
       });
       if (!(await recoverPreview(step))) return false;
-      return renderAt(at, await loaded(), true);
+      return renderAt(at, await loaded(), recoveries + 1);
     }
   }
   let seekInFlight: SeekInFlight | null = null;
@@ -2149,7 +2158,7 @@ export function createBrowserBridge(
   function stopRendering(): void {
     seekInFlight = null;
     engine?.invalidate();
-    if (workerPreview) void workerPreview.cancel().catch(onError);
+    if (workerPreview) void workerPreview.cancel().catch(() => {});
   }
   async function renderAsked<T>(render: () => Promise<T>): Promise<T> {
     unfinished = true;
@@ -2191,7 +2200,7 @@ export function createBrowserBridge(
     sought: boolean,
   ): ReturnType<WorkerPreview["seek"]> {
     if (!sought) return renderAsked(() => preview.seek(at));
-    const stop = (): void => void preview.cancel().catch(onError);
+    const stop = (): void => void preview.cancel().catch(() => {});
     return renderSought(at, stop, (nearestShown) =>
       preview.seek(at, {
         onProvisional: (bitmap) => {
@@ -2344,7 +2353,7 @@ export function createBrowserBridge(
       if (!(await previewReady())) return false;
       const project = await loaded();
       if (requested !== tick) return false;
-      return renderAt(requested, project, false, true);
+      return renderAt(requested, project, 0, true);
     });
   }
   function pause(): void {
@@ -2496,10 +2505,8 @@ export function createBrowserBridge(
     let presented = false;
     const step = (now: number): void => {
       if (!playing || disposed || generation !== playGeneration) return;
-      // At 1x under the default policy the audio clock leads while output consumes samples; the
-      // engine falls back to the wall clock while it stands still.
       const heard = audible && mixer ? (mixer.tick ?? undefined) : undefined;
-      const wanted = clock.step(now, heard, presented);
+      const wanted = clock.step(now, heard, mixer?.waiting ?? false, presented);
       tick = wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();
@@ -2982,6 +2989,8 @@ export function createBrowserBridge(
       skippedRequests = 0;
       bitmapTransfers = 0;
       if (!(await buildPreview(canvas, token))) return;
+      if (token === binding && !disposed)
+        globalThis.document?.addEventListener("visibilitychange", visibility);
       // The surface is bound; a failing first frame is reported like any later one.
       try {
         await renderAt(tick, await loaded());
@@ -2989,7 +2998,6 @@ export function createBrowserBridge(
         onError(error);
       }
     });
-    globalThis.document?.addEventListener("visibilitychange", visibility);
     let released = false;
     return {
       get canvas() {
@@ -4638,8 +4646,6 @@ export function createBrowserBridge(
         return false;
       };
       if (adoptedFits()) return;
-      proxyJobs.set(id, 0);
-      notifyAssets();
       // A conversion lives as long as the bridge, not the project: a proxy serves every project
       // with the same media.
       const stop = signal
@@ -4647,6 +4653,8 @@ export function createBrowserBridge(
         : lifetime.signal;
       let hold: ProxyHold | null = null;
       try {
+        proxyJobs.set(id, 0);
+        notifyAssets();
         for (;;) {
           // One proxy at a time and none during an export; a starting export preempts it.
           const turn = await proxyTurn(stop);

@@ -62,7 +62,7 @@ pub use frame::{
 pub use layers::{Corners, EvaluatedLayer};
 pub use layout::PreparedLayout;
 pub use passthrough::{PassthroughAudio, PassthroughPlan, PassthroughSegment, passthrough_plan};
-pub use playback::{ClockStep, PlaybackClock, PlaybackPolicy};
+pub use playback::{ClockStep, Heard, PlaybackClock, PlaybackPolicy};
 pub use player::{PlaybackFrame, Player};
 pub use policy::{MissingFramePolicy, color_policy};
 pub use project_cache::{StalePresentations, stale_presentations, stale_sources};
