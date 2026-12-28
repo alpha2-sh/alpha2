@@ -836,7 +836,7 @@ test("extractors refuse media emits and processor plugins refuse extractor handl
   await ext.begin(CONTEXT);
   assert.throws(() => ext.end({ sample() {}, word() {}, interval() {} }), {
     code: "INVALID_EMIT",
-    message: /extractor plugins cannot emit mask_frame/,
+    message: /incompatible record to sample output levels/,
   });
 
   const processorDesc = {
@@ -897,7 +897,7 @@ test("extractors refuse media emits and processor plugins refuse extractor handl
   await proc.begin(CONTEXT);
   assert.throws(() => proc.end({ audioBlock() {}, maskFrame() {} }), {
     code: "INVALID_EMIT",
-    message: /processor plugins cannot emit sample/,
+    message: /incompatible record to audio output audio/,
   });
 });
 

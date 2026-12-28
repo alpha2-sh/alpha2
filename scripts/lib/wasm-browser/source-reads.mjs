@@ -4,18 +4,14 @@ await wasm.default();
 const { runExtractor } = await import("alpha2/extract");
 const { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } = await import("mediabunny");
 const count = { decoders: 0, packets: 0 };
-/** @template T @param {T} Original @returns {T} */
-const counted = (Original) => new Proxy(Original, {
-  construct(target, [init]) {
-    count.decoders += 1;
-    const decoder = new target(init);
-    const decode = decoder.decode.bind(decoder);
-    decoder.decode = (chunk) => { count.packets += 1; decode(chunk); };
-    return decoder;
-  },
-});
-globalThis.VideoDecoder = counted(globalThis.VideoDecoder);
-globalThis.AudioDecoder = counted(globalThis.AudioDecoder);
+globalThis.VideoDecoder = class extends VideoDecoder {
+  constructor(init) { super(init); count.decoders += 1; }
+  decode(chunk) { count.packets += 1; super.decode(chunk); }
+};
+globalThis.AudioDecoder = class extends AudioDecoder {
+  constructor(init) { super(init); count.decoders += 1; }
+  decode(chunk) { count.packets += 1; super.decode(chunk); }
+};
 const media = async (name) => (await fetch("/tests/corpus/" + name)).blob();
 const packetsOf = async (blob, kind) => {
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
@@ -142,11 +138,11 @@ for (const name of ["audio-seek-aac.mp4", "audio-seek-opus.mp4"]) {
   const packets = await packetsOf(blob, "audio");
   const whole = await heard(blob, 48_000);
   if (!whole.result.some((sample) => Math.abs(sample) > 0.1)) wrong.push(name + " is silent");
-  for (const [label, run, from] of [
-    ["in blocks of 48000", whole, 0],
-    ["in blocks of 1024", await heard(blob, 1024), 0],
-    ["in blocks of 441", await heard(blob, 441), 0],
-    ["from 0.5 s", await heard(blob, 1024, 0.5), 0.5 * rate],
+  for (const { label, run, from } of [
+    { label: "in blocks of 48000", run: whole, from: 0 },
+    { label: "in blocks of 1024", run: await heard(blob, 1024), from: 0 },
+    { label: "in blocks of 441", run: await heard(blob, 441), from: 0 },
+    { label: "from 0.5 s", run: await heard(blob, 1024, 0.5), from: 0.5 * rate },
   ]) {
     const { result, ...cost } = run;
     const differs = result.findIndex((sample, index) => sample !== (index < from ? 0 : whole.result[index]));
