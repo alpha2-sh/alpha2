@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use alpha2_model::{
-    AnimatedPoint, Clip, ClipComposition, ClipEffect, Composition, CompositionNode, Generator,
-    MediaKind as ModelKind, MediaSource, MergeLayer, NodeId, NodeOp, Paint, Rgba, ShapeMask,
-    TimeMap, TimeScale, TrackKind, Vec2, VisualProperties,
+    AnimatedPoint, Clip, ClipComposition, ClipEffect, ClipId, Composition, CompositionNode,
+    Generator, MediaKind as ModelKind, MediaSource, MergeLayer, NodeId, NodeOp, Paint, Rgba,
+    ShapeMask, TimeMap, TimeScale, TrackKind, Vec2, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -175,6 +175,7 @@ impl Context<'_> {
 
     /// Places a matte's or mask's content with every visual clip of it matted by one coverage
     /// clip. Content that layers pictures over each other is first drawn as one picture.
+    #[inline(never)]
     pub(super) fn emit_coverage(
         &mut self,
         coverage: &CoveragePrim,
@@ -233,36 +234,8 @@ impl Context<'_> {
                 (id, *mode)
             }
             Coverage::Mask(shapes) => {
-                let (start, end) = (still.start, still.start + still.len);
-                let source = self.generated_source(Generator::Fill {
-                    paint: Paint::Solid {
-                        color: Rgba::new(1.0, 1.0, 1.0, 1.0),
-                    },
-                });
-                let mut clip = Clip::new(
-                    self.clip_id(),
-                    source,
-                    range(start, end),
-                    range(0, still.len),
-                );
-                clip.masks = self.placed_masks(shapes, rect, clip.timeline_range, path)?;
-                if !still.motions.is_empty() {
-                    let opacity = Opacity {
-                        base: 1.0,
-                        start,
-                        end,
-                        fade_in: 0,
-                        fade_out: 0,
-                        ramp: None,
-                    };
-                    let whole = clip.timeline_range;
-                    self.apply_motion(&mut clip.visual, &opacity, &still.motions, whole);
-                }
-                let id = clip.id.clone();
-                let mut lane = Lane::new(TrackKind::Video, &slot.owners, self.here());
-                lane.clips.push(clip);
-                out.visual.push(lane);
-                (id, alpha2_model::MatteMode::Alpha)
+                let clip = self.emit_mask(shapes, &still, path, out)?;
+                (clip, alpha2_model::MatteMode::Alpha)
             }
         };
         for clip in content.visual.iter_mut().flat_map(|lane| &mut lane.clips) {
@@ -276,6 +249,46 @@ impl Context<'_> {
         }
         out.stack(content);
         Ok(())
+    }
+
+    #[inline(never)]
+    fn emit_mask(
+        &mut self,
+        shapes: &[MaskShapePrim],
+        still: &Slot,
+        path: &str,
+        out: &mut Lanes,
+    ) -> Result<ClipId, ComposeError> {
+        let (start, end) = (still.start, still.start + still.len);
+        let source = self.generated_source(Generator::Fill {
+            paint: Paint::Solid {
+                color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+        });
+        let mut clip = Clip::new(
+            self.clip_id(),
+            source,
+            range(start, end),
+            range(0, still.len),
+        );
+        clip.masks = self.placed_masks(shapes, still.rect, clip.timeline_range, path)?;
+        if !still.motions.is_empty() {
+            let opacity = Opacity {
+                base: 1.0,
+                start,
+                end,
+                fade_in: 0,
+                fade_out: 0,
+                ramp: None,
+            };
+            let whole = clip.timeline_range;
+            self.apply_motion(&mut clip.visual, &opacity, &still.motions, whole);
+        }
+        let id = clip.id.clone();
+        let mut lane = Lane::new(TrackKind::Video, &still.owners, self.here());
+        lane.clips.push(clip);
+        out.visual.push(lane);
+        Ok(id)
     }
 
     fn emit_side(
@@ -301,6 +314,7 @@ impl Context<'_> {
         self.isolate(prim, slot).map(Some)
     }
 
+    #[inline(never)]
     fn emit_masked_adjustment(
         &mut self,
         coverage: &CoveragePrim,

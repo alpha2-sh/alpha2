@@ -4,13 +4,15 @@
 //! the data, then replaces `{"$param": name}` values, `{{name}}` in strings, and the `$if`,
 //! `$switch` and `$each` directives, and expands `owner/name` template nodes, leaving a spec
 //! with no `$` left in it. Binding is logic-less and works on the JSON before it is parsed, so
-//! every compose field can be a parameter. One binding makes at most [`MAX_BOUND_VALUES`] values.
+//! every compose field can be a parameter. One binding makes at most [`MAX_BOUND_VALUES`] values,
+//! and with its templates expanded nests no deeper than the JSON reader reads: 127 levels.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::rc::Rc;
 
+use alpha2_diagnose::read::MAX_DEPTH as MAX_LEVELS;
 use alpha2_diagnose::shape::Finding;
 use alpha2_diagnose::{Code, Diagnostic, Findings, Path, Segment, Severity};
 use serde_json::{Map, Value, json};
@@ -23,7 +25,7 @@ use crate::diagnose::{
 };
 
 /// Template nodes nest at most this deep.
-const MAX_DEPTH: usize = 16;
+const MAX_OPEN_TEMPLATES: usize = 16;
 
 /// Values one binding may make in template bodies and copy from defaults. A string counts one
 /// per 64 bytes, and so does a key past its first 64.
@@ -723,6 +725,14 @@ fn cost(value: &Value, limit: usize) -> usize {
     }
 }
 
+fn nested_levels(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(nested_levels).max().unwrap_or(0),
+        Value::Object(object) => 1 + object.values().map(nested_levels).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 const fn string_cost(text: &str) -> usize {
     1 + text.len() / STRING_BYTES_PER_VALUE
 }
@@ -786,10 +796,25 @@ enum Data {
 struct Binder<'a> {
     templates: BTreeMap<String, Rc<Known<'a>>>,
     stack: Vec<String>,
+    open_levels: usize,
     budget: Budget,
 }
 
 impl Binder<'_> {
+    fn a_level_down<T>(
+        &mut self,
+        trail: &mut Trail,
+        read: impl FnOnce(&mut Self, &mut Trail) -> Result<T, ComposeError>,
+    ) -> Result<T, ComposeError> {
+        if self.open_levels >= MAX_LEVELS {
+            return Err(nested_too_deep(trail.render()));
+        }
+        self.open_levels += 1;
+        let read = read(self, trail)?;
+        self.open_levels -= 1;
+        Ok(read)
+    }
+
     fn eval(
         &mut self,
         value: &Value,
@@ -801,12 +826,14 @@ impl Binder<'_> {
             self.budget.make(1, trail.render())?;
         }
         match value {
-            Value::Object(object) => self.eval_object(object, scope, trail),
-            Value::Array(items) => {
+            Value::Object(object) => self.a_level_down(trail, |binder, trail| {
+                binder.eval_object(object, scope, trail)
+            }),
+            Value::Array(items) => self.a_level_down(trail, |binder, trail| {
                 let mut out = Vec::with_capacity(items.len());
                 for (index, item) in items.iter().enumerate() {
                     trail.index(index);
-                    match self.eval(item, scope, None, trail)? {
+                    match binder.eval(item, scope, None, trail)? {
                         Eval::Value(value) => out.push(value),
                         Eval::Absent => {}
                         Eval::Splice(values) => out.extend(values),
@@ -814,7 +841,7 @@ impl Binder<'_> {
                     trail.pop();
                 }
                 Ok(Eval::Value(Value::Array(out)))
-            }
+            }),
             Value::String(text) if scope.template => {
                 let text = if key.is_some_and(|key| NAME_KEYS.contains(&key)) {
                     text.clone()
@@ -852,6 +879,10 @@ impl Binder<'_> {
                     // The directive object itself was counted as one value.
                     let copied = cost(value, self.budget.room()).saturating_sub(1);
                     self.budget.make(copied, trail.render())?;
+                    let around_the_directive = self.open_levels - 1;
+                    if around_the_directive + nested_levels(value) > MAX_LEVELS {
+                        return Err(nested_too_deep(trail.render()));
+                    }
                     Ok(Some(Eval::Value(value.clone())))
                 }
             };
@@ -1025,11 +1056,11 @@ impl Binder<'_> {
                 format!("{id} is version {}, not {version}", header.version),
             ));
         }
-        if self.stack.iter().any(|open| open == id) || self.stack.len() >= MAX_DEPTH {
+        if self.stack.iter().any(|open| open == id) || self.stack.len() >= MAX_OPEN_TEMPLATES {
             return Err(error(
                 trail.render(),
                 format!(
-                    "{id} names itself through its templates, or they nest deeper than {MAX_DEPTH}"
+                    "{id} names itself through its templates, or they nest deeper than {MAX_OPEN_TEMPLATES}"
                 ),
             ));
         }
@@ -1051,7 +1082,8 @@ impl Binder<'_> {
             Data::Beside => resolve(params, &data, trail, &mut self.budget)?,
         };
         trail.template(id);
-        let node = self.body(&template, values, trail)?;
+        let node =
+            self.a_level_down(trail, |binder, trail| binder.body(&template, values, trail))?;
         trail.pop();
         self.stack.pop();
         let mut stack = Map::new();
@@ -1104,6 +1136,15 @@ impl Binder<'_> {
             }
         }
     }
+}
+
+fn nested_too_deep(path: &str) -> ComposeError {
+    error(
+        path,
+        format!(
+            "with its templates expanded, arrays and objects nest deeper than {MAX_LEVELS} levels here"
+        ),
+    )
 }
 
 fn too_many_values(path: &str) -> ComposeError {
@@ -1213,6 +1254,7 @@ pub fn bind(document: &Value, data: &Value, options: &BindOptions) -> Result<Val
     let mut binder = Binder {
         templates: index(&options.templates)?,
         stack: Vec::new(),
+        open_levels: 0,
         budget: Budget::default(),
     };
     let template = header(document)?.map(|header| Known::new(document, header));
@@ -1238,6 +1280,15 @@ pub fn bind(document: &Value, data: &Value, options: &BindOptions) -> Result<Val
         object.insert("theme".to_owned(), theme.clone());
     }
     Ok(bound)
+}
+
+pub(crate) fn bind_as_compiled(
+    document: &Value,
+    data: &Value,
+    options: &BindOptions,
+) -> Result<Value, ComposeError> {
+    let bound = bind(document, data, options)?;
+    bind(&bound, &Value::Null, &BindOptions::default())
 }
 
 /// Fields of a template node that place it, beside its template's data.
@@ -1623,7 +1674,7 @@ fn sample_binding(
         theme: None,
         templates: templates.to_vec(),
     };
-    let bound = bind(template, &sample, &options).map_err(refused)?;
+    let bound = bind_as_compiled(template, &sample, &options).map_err(refused)?;
     let parsed = match kind {
         Kind::Video => crate::parse_spec(&bound.to_string())
             .map(|_| ())

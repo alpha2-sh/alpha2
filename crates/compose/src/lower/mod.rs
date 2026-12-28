@@ -24,6 +24,7 @@ pub(crate) fn ticks_scaled(ticks: i64, factor: f64) -> i64 {
 }
 
 const CLIP_END_KEYFRAMES: usize = 2;
+const MAX_NODES_AROUND_ONE: usize = alpha2_model::MAX_COMPOSITION_DEPTH;
 const MAX_SPEED_POINTS: usize = alpha2_model::MAX_KEYFRAMES - CLIP_END_KEYFRAMES;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
@@ -351,7 +352,18 @@ impl Context<'_> {
 
     /// Lowers `node` and adds its entrance, exit and stagger.
     pub(crate) fn lower(&mut self, node: &Node, path: &str) -> Result<Prim, ComposeError> {
+        if self.open_nodes > MAX_NODES_AROUND_ONE {
+            return Err(Self::error(
+                path,
+                format!("nodes nest at most {MAX_NODES_AROUND_ONE} deep"),
+            ));
+        }
+        self.open_nodes += 1;
         let mut prim = self.lower_node(node, path)?;
+        self.open_nodes -= 1;
+        if let Prim::Audio(audio) = &prim {
+            self.duck_targets.extend(audio.duck_under.clone());
+        }
         let (enter, exit, stagger) = motion_fields(node);
         let preset = |field: &str, motion: Option<&Motion>| {
             motion

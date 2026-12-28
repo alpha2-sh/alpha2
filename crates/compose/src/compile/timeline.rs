@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use alpha2_model::{ClipEffect, ClipId, ClipTransition, MediaSource, TimeMap};
+use alpha2_model::{ClipEffect, ClipId, ClipTransition, TimeMap};
 use alpha2_time::{MediaTime, TimeRange};
 
 use crate::ComposeError;
@@ -11,7 +11,7 @@ use crate::spec::{GridLength, Transition, WhenLong, WhenShort};
 
 use super::layout::box_prims;
 use super::motion::Ramp;
-use super::{Context, Hold, Lanes, Length, Rect, Slot, range, seconds};
+use super::{Context, Hold, Lane, Lanes, Length, Rect, Slot, range, seconds};
 
 impl Context<'_> {
     /// `prim`'s own length, or the one it takes by default, refused at its path past the latest
@@ -223,6 +223,7 @@ impl Context<'_> {
     }
 
     #[allow(clippy::too_many_lines)]
+    #[inline(never)]
     fn emit_sequence(
         &mut self,
         sequence: &SequencePrim,
@@ -344,11 +345,19 @@ impl Context<'_> {
                 if joined { overlap } else { 0 },
                 if followed { overlap } else { 0 },
             );
+            for lane in fresh.visual.iter_mut().chain(&mut fresh.audio) {
+                self.mark_sound_owners(lane);
+            }
             let placed = if engine_transition {
                 let from = outgoing.take().expect("a transition follows a picture");
                 let mut visual = std::mem::take(&mut fresh.visual).into_iter();
-                let incoming = visual.next().expect("a picture makes one lane");
+                let mut incoming = visual.next().expect("a picture makes one lane");
                 let to = incoming.clips[0].id.clone();
+                let before = &mut lanes.visual[from.lane];
+                if !before.keys_the_same_duckers(&incoming) {
+                    self.take_sound_out(before, &mut fresh.audio);
+                    self.take_sound_out(&mut incoming, &mut fresh.audio);
+                }
                 lanes.visual[from.lane].absorb(incoming);
                 let transition = transition.expect("joined");
                 lanes.visual[from.lane].transitions.push(ClipTransition {
@@ -397,6 +406,23 @@ impl Context<'_> {
         Ok(())
     }
 
+    fn take_sound_out(&mut self, lane: &mut Lane, audio: &mut Vec<Lane>) {
+        let mut moved = Lanes::default();
+        let pictures = Lanes {
+            visual: vec![lane.clone()],
+            audio: Vec::new(),
+        };
+        self.move_sound(&pictures, 0, &mut moved);
+        for clip in &mut lane.clips {
+            clip.audio.muted = true;
+        }
+        self.mark_sound_owners(lane);
+        for mut lane in moved.audio {
+            self.mark_sound_owners(&mut lane);
+            audio.push(lane);
+        }
+    }
+
     /// Fades in the sound of every clip of `lanes` that starts at `start` over `fade_in`, and
     /// fades out every one that ends at `end` over `fade_out`, each at most the clip's length.
     /// A clip without fades of its own fades at equal power.
@@ -411,13 +437,7 @@ impl Context<'_> {
             .filter(|lane| lane.raw.is_none())
             .flat_map(|lane| &mut lane.clips)
         {
-            let sounds = !clip.audio.muted
-                && !matches!(clip.time_map, TimeMap::Freeze { .. })
-                && self
-                    .sources
-                    .get(&clip.source_id)
-                    .is_some_and(MediaSource::is_audible);
-            if !sounds {
+            if !self.sounds(clip) || matches!(clip.time_map, TimeMap::Freeze { .. }) {
                 continue;
             }
             let (from, to) = (

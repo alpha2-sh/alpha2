@@ -336,7 +336,7 @@ pub enum WhenLong {
     Error,
 }
 
-/// One part of a video.
+/// One part of a video. Nodes nest at most 64 deep, those of expanded templates included.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -1119,7 +1119,9 @@ pub enum BoxChild {
 #[serde(deny_unknown_fields)]
 pub struct PlacedChild {
     /// Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
-    /// `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
+    /// `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused, and so is
+    /// a field that would replace one the node writes itself, or an `opacity`, `translate` or
+    /// `scale` that its fades and motions change.
     ///
     /// A child the layout does not draw itself (a video, a group, a sequence) takes `width`,
     /// `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,

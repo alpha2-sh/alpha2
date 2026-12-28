@@ -927,18 +927,36 @@ impl Opacity {
         (f64::from(self.base) * fade_in * fade_out * entry) as f32
     }
 
-    fn keyframes(&self) -> Vec<Keyframe<f32>> {
-        let mut times = BTreeSet::new();
-        if self.fade_in > 0 {
-            times.extend([self.start, self.start + self.fade_in]);
-        }
-        if self.fade_out > 0 {
-            times.extend([self.end - self.fade_out, self.end]);
-        }
-        if let Some((from, length)) = self.ramp {
-            times.extend([from, from + length]);
+    fn times(&self) -> BTreeSet<i64> {
+        let ramps = [
+            (self.start, self.fade_in),
+            (self.end - self.fade_out, self.fade_out),
+        ]
+        .into_iter()
+        .chain(self.ramp)
+        .filter(|(_, length)| *length > 0)
+        .map(|(from, length)| (from, from + length))
+        .collect::<Vec<_>>();
+        let mut times = ramps
+            .iter()
+            .flat_map(|&(from, to)| [from, to])
+            .collect::<BTreeSet<_>>();
+        let corners = times.iter().copied().collect::<Vec<_>>();
+        for pair in corners.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let multiplied = ramps
+                .iter()
+                .filter(|&&(from, to)| from <= a && b <= to)
+                .count();
+            if multiplied > 1 {
+                times.extend((1..SUBDIVISIONS).map(|piece| a + (b - a) * piece / SUBDIVISIONS));
+            }
         }
         times
+    }
+
+    fn keyframes(&self) -> Vec<Keyframe<f32>> {
+        self.times()
             .into_iter()
             .map(|time| linear(MediaTime::from_ticks(time), self.at(time)))
             .collect()
@@ -947,16 +965,8 @@ impl Opacity {
     /// The opacity over `clip`: keyframes where it changes, else constant.
     pub(super) fn animation(&self, clip: TimeRange) -> Animated<f32> {
         let (start, end) = (clip.start().ticks(), clip.end().ticks());
-        let mut times = BTreeSet::from([start, end]);
-        if self.fade_in > 0 {
-            times.extend([self.start, self.start + self.fade_in]);
-        }
-        if self.fade_out > 0 {
-            times.extend([self.end - self.fade_out, self.end]);
-        }
-        if let Some((from, length)) = self.ramp {
-            times.extend([from, from + length]);
-        }
+        let mut times = self.times();
+        times.extend([start, end]);
         let keyframes = times
             .into_iter()
             .filter(|time| (start..=end).contains(time))

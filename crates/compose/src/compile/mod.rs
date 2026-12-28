@@ -174,6 +174,7 @@ struct Lane {
     captions: Option<Captions>,
     /// The ids of the nodes whose content it holds.
     owners: BTreeSet<String>,
+    sounds: bool,
     /// A ducked audio lane's sidechain: the node it ducks under, the depth, and the request's
     /// path.
     duck: Option<(String, f32, String)>,
@@ -191,6 +192,7 @@ impl Lane {
             transitions: Vec::new(),
             captions: None,
             owners: owners.clone(),
+            sounds: false,
             duck: None,
             raw: None,
             path: path.to_owned(),
@@ -211,6 +213,10 @@ impl Lane {
         })
     }
 
+    fn keys_the_same_duckers(&self, other: &Self) -> bool {
+        !self.sounds || !other.sounds || self.owners == other.owners
+    }
+
     /// Whether `other` can join this lane: same kind and style, starting after everything here.
     fn takes(&self, other: &Self) -> bool {
         let style = |lane: &Self| {
@@ -223,6 +229,7 @@ impl Lane {
             && other.raw.is_none()
             && self.duck.is_none()
             && other.duck.is_none()
+            && self.keys_the_same_duckers(other)
             && style(self) == style(other)
             && match (self.extent(), other.extent()) {
                 (Some((_, end)), Some((start, _))) => end <= start,
@@ -240,6 +247,7 @@ impl Lane {
             }
         }
         self.owners.extend(other.owners);
+        self.sounds |= other.sounds;
     }
 }
 
@@ -308,11 +316,13 @@ pub(crate) struct Context<'a> {
     next_clip: u32,
     next_composition: u32,
     warnings: Vec<crate::Warning>,
+    pub(crate) open_nodes: usize,
     /// The paths of the nodes being emitted, innermost last.
     here: Vec<String>,
     /// The path of the node that made each generated or raw id.
     made_by: HashMap<String, String>,
     made: Vec<Made>,
+    pub(crate) duck_targets: BTreeSet<String>,
     next_coverage: u32,
     apart: HashSet<(u32, Side)>,
 }
@@ -480,9 +490,11 @@ impl<'a> Context<'a> {
             next_clip: 0,
             next_composition: 0,
             warnings: Vec::new(),
+            open_nodes: 0,
             here: Vec::new(),
             made_by: HashMap::new(),
             made: Vec::new(),
+            duck_targets: BTreeSet::new(),
             next_coverage: 0,
             apart: HashSet::new(),
         })
@@ -631,6 +643,24 @@ impl<'a> Context<'a> {
         self.assets.insert(id.to_string(), path.to_owned());
         self.made.push(Made::MediaSource(path.to_owned(), name));
         id
+    }
+
+    fn sounds(&self, clip: &Clip) -> bool {
+        !clip.audio.muted
+            && self
+                .sources
+                .get(&clip.source_id)
+                .is_some_and(MediaSource::is_audible)
+    }
+
+    fn mark_sound_owners(&self, lane: &mut Lane) {
+        lane.sounds = lane.clips.iter().any(|clip| self.sounds(clip));
+        if lane.sounds {
+            lane.owners
+                .retain(|owner| self.duck_targets.contains(owner));
+        } else {
+            lane.owners.clear();
+        }
     }
 
     fn add_source(&mut self, source: MediaSource) {

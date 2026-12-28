@@ -24,7 +24,7 @@ A whole video: a body, what is drawn over it, and what plays under it.
 
 ## Node
 
-One part of a video.
+One part of a video. Nodes nest at most 64 deep, those of expanded templates included.
 
 Each node is an object whose `type` names its kind:
 

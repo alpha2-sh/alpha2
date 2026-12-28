@@ -2762,7 +2762,7 @@ NodeVariant38.__doc__ = "A node template by its id, bound to `with`."
 
 
 Node: TypeAlias = "NodeSequence | NodeStack | NodeGrid | NodeMedia | NodeText | NodeColor | NodeGenerator | NodeCaptions | NodeLayout | NodeAudio | NodeRaw | NodeSlideshow | NodeCaptionedVideo | NodeMusicBed | NodeCounter | NodeGroup | NodeAdjustment | NodeShape | NodeMatte | NodeMask | dict[str, Any] | NodeAlpha2CircleReveal | NodeAlpha2WipeReveal | NodeTitle | NodeAlpha2Title | NodeTitleCard | NodeAlpha2TitleCard | NodeLowerThird | NodeAlpha2LowerThird | NodeEndCard | NodeAlpha2EndCard | NodeLogo | NodeAlpha2Logo | NodeReframe | NodeAlpha2Reframe | NodeComparisonGrid | NodeAlpha2ComparisonGrid | NodeVariant38"
-"""One part of a video."""
+"""One part of a video. Nodes nest at most 64 deep, those of expanded templates included."""
 
 
 class NumberFormat(TypedDict):
@@ -2798,7 +2798,9 @@ class PlacedChild(TypedDict):
 
     box: dict[str, Never]
     """Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
-    `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
+    `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused, and so is
+    a field that would replace one the node writes itself, or an `opacity`, `translate` or
+    `scale` that its fades and motions change.
 
     A child the layout does not draw itself (a video, a group, a sequence) takes `width`,
     `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,
