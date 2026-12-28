@@ -95,15 +95,13 @@ impl RemoteInputs {
         self.session.counts()
     }
 
-    /// The `performance` counters of the request's remote reads.
-    pub fn performance(&self) -> [(&'static str, Value); 4] {
+    pub fn add_performance(&self, result: &mut Value) {
         let counts = self.counts();
-        [
-            ("remoteBytes", json!(counts.bytes)),
-            ("remoteRequests", json!(counts.requests)),
-            ("remoteRetries", json!(counts.retries)),
-            ("remoteReadWaitMs", json!(counts.read_wait_ms)),
-        ]
+        let performance = &mut result["performance"];
+        performance["remoteBytes"] = json!(counts.bytes);
+        performance["remoteRequests"] = json!(counts.requests);
+        performance["remoteRetries"] = json!(counts.retries);
+        performance["remoteReadWaitMs"] = json!(counts.read_wait_ms);
     }
 }
 

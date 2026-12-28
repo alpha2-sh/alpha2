@@ -1037,3 +1037,78 @@ fn conform_names_the_source_that_failed_among_two_of_one_path() {
     let details = error.details.expect("details");
     assert_eq!(details["source"], "z-second", "{details}");
 }
+
+#[test]
+fn every_export_path_reports_its_remote_reads() {
+    const COUNTERS: [&str; 4] = [
+        "remoteBytes",
+        "remoteRequests",
+        "remoteRetries",
+        "remoteReadWaitMs",
+    ];
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("remote-counters");
+    let file = corpus("h264-bt709-copy.mp4");
+    std::fs::write(directory.join("tone.wav"), wav(4)).expect("tone");
+    let (video, _) = serving(std::fs::read(&file).expect("the file"));
+    let (tone, _) = serving(wav(4));
+    let _policy = listing(&[&video, &tone], PrivateAddresses::Allow);
+    let remote = json!({"video": video.url("/video.mp4"), "tone": tone.url("/tone.wav")});
+    let local = json!({"video": file, "tone": directory.join("tone.wav")});
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    for (path, fields, width, output) in [
+        ("default", json!({}), 320, "default.mp4"),
+        (
+            "readback",
+            json!({"inputPolicy": "cpu-readback"}),
+            320,
+            "readback.mp4",
+        ),
+        ("copy", json!({"strategy": "require-copy"}), 128, "copy.mp4"),
+        ("audio", json!({"includeVideo": false}), 320, "audio.wav"),
+    ] {
+        for (assets, is_remote) in [(&remote, true), (&local, false)] {
+            let mut project = picture_and_tone_project(0);
+            project["settings"]["width"] = json!(width);
+            project["settings"]["height"] = json!(width * 3 / 4);
+            let mut request = json!({
+                "protocolVersion": 2, "operation": "export", "requestId": path,
+                "project": project, "assets": assets,
+                "startTicks": 0, "endTicks": 2 * alpha2_time::TICKS_PER_SECOND,
+                "frameRate": {"num": 30, "den": 1},
+                "videoCodec": "h264", "overwrite": true,
+                "output": directory.join(output),
+            });
+            for (name, value) in fields.as_object().expect("fields") {
+                request[name] = value.clone();
+            }
+            if path == "audio" {
+                request
+                    .as_object_mut()
+                    .expect("request")
+                    .remove("videoCodec");
+            }
+            let exported = match parse_request(&request.to_string()).expect("a request") {
+                crate::protocol::Request::Export(request) if path == "audio" => {
+                    crate::audio_export::handle(&request, VideoDecodePolicy::Software, &mut |_| {
+                        Ok(())
+                    })
+                }
+                request => host.handle(request, &mut |_| Ok(())),
+            };
+            let result = exported.unwrap_or_else(|error| panic!("{path}: {error:?}"));
+            let performance = &result["performance"];
+            for counter in COUNTERS {
+                assert_eq!(
+                    performance.get(counter).is_some(),
+                    is_remote,
+                    "{path}: {counter} in {performance}"
+                );
+            }
+            assert!(
+                !is_remote || performance["remoteBytes"].as_u64() > Some(0),
+                "{path}: {performance}"
+            );
+        }
+    }
+}

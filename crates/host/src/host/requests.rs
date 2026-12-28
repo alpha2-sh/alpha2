@@ -294,6 +294,9 @@ impl Host {
             .map(|mut result| {
                 result["media"] = Value::Object(selections);
                 result["memoryPolicy"] = self.memory.to_json();
+                if let Some(remote) = &self.remote {
+                    remote.add_performance(&mut result);
+                }
                 result["idleBytesReleasedAtStart"] = json!(released);
                 let (diagnostics, omitted) = self.failure.provider_diagnostics();
                 result["providerDiagnostics"] = diagnostics;
