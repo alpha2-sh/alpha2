@@ -11,9 +11,10 @@
 /** GPU loss details, read before the lost renderer is freed. */
 export interface GpuLossReport {
   /**
-   * A recent submission ran for at least half the GPU watchdog, or submissions completed together
-   * did and ran more than twice their predicted time, so the loss was most likely caused by this
-   * work and would recur. The other fields describe that submission, else the longest.
+   * A recent submission was seen running for at least half the GPU watchdog, or submissions
+   * completed together were and ran more than twice their predicted time, so the loss was most
+   * likely caused by this work and would recur. The other fields describe that submission, else the
+   * longest.
    */
   readonly hung: boolean;
   /** Export frame index of the submission, the first one's for several, when known. */

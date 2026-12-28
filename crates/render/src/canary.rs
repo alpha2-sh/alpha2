@@ -333,6 +333,14 @@ impl Drop for Canary {
 }
 
 impl Canary {
+    pub(crate) fn poll(
+        &self,
+        gpu: &alpha2_gpu::GpuContext,
+        poll: wgpu::PollType,
+    ) -> Result<(), RenderError> {
+        self.lost.clock.poll(gpu, poll)
+    }
+
     fn expected(&self) -> [u8; 16] {
         let mut expected = [0; 16];
         expected[..8].copy_from_slice(&TAG.to_le_bytes());

@@ -1235,7 +1235,7 @@ impl Rgba8Readback {
             let _ = sender.send(mapped);
         });
         self.submission.wait(&self.gpu, self.timeout)?;
-        receive_mapped(&self.gpu, &receiver, self.timeout)?
+        receive_mapped(&self.canary, &self.gpu, &receiver, self.timeout)?
     }
 
     /// Waits for this readback and returns tightly packed RGBA8 pixels.
@@ -1261,7 +1261,7 @@ impl Rgba8Readback {
     /// [`RenderError::GpuDeviceLost`] when the device is lost, after which the mapping may never
     /// resolve.
     pub fn poll(&self) -> Result<(), RenderError> {
-        poll_mapping(&self.gpu)
+        self.canary.poll(&self.gpu, wgpu::PollType::Poll)
     }
 
     /// Packs the mapped rows into tightly packed premultiplied RGBA8.
@@ -1517,7 +1517,7 @@ impl Yuv420pReadback {
     /// [`ReadbackFailure::CallbackDropped`] when the callback was dropped without sending.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_for_mapped<T>(&self, receiver: &mpsc::Receiver<T>) -> Result<T, RenderError> {
-        receive_mapped(&self.gpu, receiver, self.timeout)
+        receive_mapped(&self.canary, &self.gpu, receiver, self.timeout)
     }
 
     /// Blocks until this readback's submission completes; may follow an earlier
@@ -1553,7 +1553,7 @@ impl Yuv420pReadback {
     /// [`RenderError::GpuDeviceLost`] when the device is lost, after which the mapping may never
     /// resolve.
     pub fn poll(&self) -> Result<(), RenderError> {
-        poll_mapping(&self.gpu)
+        self.canary.poll(&self.gpu, wgpu::PollType::Poll)
     }
 
     /// Packs mapped planes into caller-owned, possibly strided, plane buffers, avoiding the
@@ -1740,17 +1740,12 @@ impl Yuv420pReadback {
 /// thread's own wait returned.
 #[cfg(not(target_arch = "wasm32"))]
 fn receive_mapped<T>(
+    canary: &Canary,
     gpu: &GpuContext,
     receiver: &mpsc::Receiver<T>,
     timeout: std::time::Duration,
 ) -> Result<T, RenderError> {
-    crate::settle::receive_polling(receiver, timeout, || poll_mapping(gpu))
-}
-
-fn poll_mapping(gpu: &GpuContext) -> Result<(), RenderError> {
-    gpu.poll(wgpu::PollType::Poll)
-        .map(drop)
-        .map_err(crate::error::poll_error)
+    crate::settle::receive_polling(receiver, timeout, || canary.poll(gpu, wgpu::PollType::Poll))
 }
 
 /// How the next [`map_staging`] on this thread delivers its callback in tests.

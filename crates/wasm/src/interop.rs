@@ -33,7 +33,7 @@ extern "C" {
     fn yield_task() -> web_sys::js_sys::Promise;
 
     #[wasm_bindgen(js_name = alpha2Sleep)]
-    fn sleep_ms(milliseconds: f64) -> web_sys::js_sys::Promise;
+    pub(crate) fn sleep_ms(milliseconds: f64) -> web_sys::js_sys::Promise;
 
     #[wasm_bindgen(js_name = alpha2Now)]
     fn now_ms() -> f64;

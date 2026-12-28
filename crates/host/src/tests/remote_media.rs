@@ -12,7 +12,10 @@ fn serving(bytes: Vec<u8>) -> (HttpsServer, Arc<Mutex<String>>) {
     (server, etag)
 }
 
-fn listing(origins: &[&HttpsServer], private: PrivateAddresses) -> crate::media_policy::TestPolicy {
+pub(super) fn listing(
+    origins: &[&HttpsServer],
+    private: PrivateAddresses,
+) -> crate::media_policy::TestPolicy {
     crate::media_policy::set_for_test(MediaPolicy {
         origins: MediaOrigins::List(
             origins
@@ -43,7 +46,7 @@ fn conform(project: &Value, assets: &Value, hash: &str) -> Result<Value, HostErr
 }
 
 /// Stereo 16-bit PCM at 48 kHz, `seconds` long.
-fn wav(seconds: u32) -> Vec<u8> {
+pub(super) fn wav(seconds: u32) -> Vec<u8> {
     let frames = 48_000 * seconds;
     let data = frames * 4;
     let mut bytes = Vec::with_capacity(44 + data as usize);

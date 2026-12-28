@@ -73,6 +73,7 @@ import {
   webgl2UploadFallback,
   webgl2WithoutFloatColorBuffers,
   webglContextLoss,
+  webglWorkerLossAfterPause,
   webglWorkerLostCalls,
   webglWorkerRecovery,
   webgpuAdapterInfo,
@@ -187,6 +188,8 @@ export const cases = {
   "webgl2-smoke": () => smoke(true),
   "webgl-context-loss": webglContextLoss,
   "webgl-worker-recovery": webglWorkerRecovery,
+  "webgl-worker-loss-while-drawing": () => webglWorkerLossAfterPause(0),
+  "webgl-worker-loss-after-a-pause": () => webglWorkerLossAfterPause(2000),
   "webgl-worker-lost-calls": webglWorkerLostCalls,
   "binding-browser-exceptions": bindingBrowserExceptions,
   "webgpu-dropped-work": webgpuDroppedWork,
@@ -376,6 +379,8 @@ export const isolatedCases = new Set([
   "export-survives-frozen-page",
   "webgl-context-loss",
   "webgl-worker-recovery",
+  "webgl-worker-loss-while-drawing",
+  "webgl-worker-loss-after-a-pause",
   "webgl-worker-lost-calls",
 ]);
 

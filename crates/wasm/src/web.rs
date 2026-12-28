@@ -241,6 +241,7 @@ enum Backend {
 
 struct GpuState {
     renderer: Renderer,
+    ticks: std::rc::Rc<crate::submission_ticks::SubmissionTicks>,
     device: wgpu::Device,
     gpu: GpuContext,
     frames: FrameStore<UploadedTexture>,
@@ -692,8 +693,10 @@ impl WebEffectRegistry {
         let context = gpu.clone();
         let health = watch_device(&device);
         let device_lost = Arc::clone(&health.lost);
+        let renderer = renderer_with_builtins(gpu, &health)?;
         Ok(Self::from_backend(Backend::Gpu(Box::new(GpuState {
-            renderer: renderer_with_builtins(gpu, &health)?,
+            ticks: crate::submission_ticks::SubmissionTicks::new(&renderer),
+            renderer,
             device,
             gpu: context,
             frames: FrameStore::sized(
@@ -909,6 +912,7 @@ impl WebEffectRegistry {
         let presenter = alpha2_render::SurfacePresenter::new(&device, config.format);
         let renderer = renderer_with_builtins(gpu, &health)?;
         Ok(Self::from_backend(Backend::Gpu(Box::new(GpuState {
+            ticks: crate::submission_ticks::SubmissionTicks::new(&renderer),
             renderer,
             device,
             gpu: context,
@@ -3325,6 +3329,7 @@ impl GpuState {
         if let Some(pending) = source.pending.as_ref() {
             self.renderer.submit_pending_source(pending);
         }
+        self.ticks.follow();
         present_texture(
             self.surface.as_ref(),
             self.surface_config.as_ref(),
@@ -3385,6 +3390,7 @@ impl GpuState {
         };
         self.frames.unpin();
 
+        self.ticks.follow();
         let (readback, _) = export_readback_promise(
             readback,
             self.health.clone(),
@@ -3447,6 +3453,7 @@ impl GpuState {
             } => (index, time, readback),
         };
         self.frames.unpin();
+        self.ticks.follow();
         let (readback, retained_bytes) = export_readback_promise(
             readback,
             self.health.clone(),
@@ -3519,6 +3526,7 @@ impl GpuState {
             } => (index, time, texture),
         };
         self.frames.unpin();
+        self.ticks.follow();
         present_texture(
             self.surface.as_ref(),
             self.surface_config.as_ref(),
@@ -3608,6 +3616,7 @@ impl GpuState {
             return export_waiting(project, time, &missing);
         };
         self.frames.unpin();
+        self.ticks.follow();
         let (readback, retained_bytes) = export_readback_promise(
             readback_handle,
             self.health.clone(),
@@ -3707,6 +3716,7 @@ impl GpuState {
             unchanged: playback.unchanged,
         };
         if let Some(texture) = playback.texture.filter(|_| !playback.unchanged) {
+            self.ticks.follow();
             present_texture(
                 self.surface.as_ref(),
                 self.surface_config.as_ref(),

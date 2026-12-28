@@ -361,6 +361,26 @@ impl LossClassifier {
     }
 }
 
+/// Follows a renderer's running submissions on an event loop, where a poll sees no completions.
+#[derive(Clone, Debug)]
+pub struct SubmissionWatch {
+    clock: Arc<crate::submission_clock::SubmissionClock>,
+    gpu: GpuContext,
+}
+
+impl SubmissionWatch {
+    /// Counts the submissions with no completion yet as running at `since`, a time after which the
+    /// event loop has delivered completions, and returns whether any is left to follow.
+    #[must_use]
+    pub fn check(&self, since: web_time::Instant) -> bool {
+        if self.clock.poll(&self.gpu, wgpu::PollType::Poll).is_err() {
+            return false;
+        }
+        self.clock.still_open(since);
+        self.clock.has_open()
+    }
+}
+
 struct SubmittedBuffers {
     index: wgpu::SubmissionIndex,
     earlier: Vec<(wgpu::SubmissionIndex, u64)>,
@@ -549,7 +569,7 @@ impl Renderer {
         let timer = self
             .frame_gpu_timer()
             .ok_or("the device has no timestamp queries")?;
-        let _ = self.gpu.poll(wgpu::PollType::Poll);
+        let _ = self.poll(wgpu::PollType::Poll);
         Ok(timer.take())
     }
 
@@ -625,8 +645,21 @@ impl Renderer {
 
     /// [`Self::gpu_lost`] after polling the device, which finds a loss since the last GPU work.
     pub fn poll_gpu_lost(&self) -> Option<RenderError> {
-        let _ = self.gpu.poll(wgpu::PollType::Poll);
+        let _ = self.poll(wgpu::PollType::Poll);
         self.gpu_lost()
+    }
+
+    /// Polls the device, or waits as `poll` asks.
+    ///
+    /// A submission counts as hung ([`Self::hung_submission`]) only when polls saw it running that
+    /// long, so work that waits for something else polls meanwhile.
+    ///
+    /// # Errors
+    /// [`RenderError::GpuDeviceLost`] on a lost device and [`RenderError::GpuTimeout`] when a wait
+    /// ends early.
+    #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
+    pub fn poll(&self, poll: wgpu::PollType) -> Result<(), RenderError> {
+        self.submission_clock.poll(&self.gpu, poll)
     }
 
     /// Marks the frame later submissions render, for [`RenderError::GpuDeviceHung`] reports.
@@ -649,9 +682,9 @@ impl Renderer {
     /// Classifies `error` using this renderer's submission times.
     ///
     /// A device loss or timeout becomes [`RenderError::GpuDeviceHung`] when a recent submission
-    /// ran for at least half the GPU watchdog ([`alpha2_gpu::hung_threshold_ms`]), or submissions
-    /// completed together did and ran more than [`alpha2_gpu::MARGIN`] times their predicted
-    /// time. Other errors pass through.
+    /// was seen running for at least half the GPU watchdog ([`alpha2_gpu::hung_threshold_ms`]), or
+    /// submissions completed together were and ran more than [`alpha2_gpu::MARGIN`] times their
+    /// predicted time. Other errors pass through.
     #[must_use]
     pub fn classify_loss(&self, error: RenderError) -> RenderError {
         self.loss_classifier().classify(error)
@@ -663,6 +696,15 @@ impl Renderer {
         LossClassifier(Arc::clone(&self.submission_clock))
     }
 
+    /// The renderer's submissions, to follow while the host's event loop runs.
+    #[must_use]
+    pub fn submission_watch(&self) -> SubmissionWatch {
+        SubmissionWatch {
+            clock: Arc::clone(&self.submission_clock),
+            gpu: self.gpu.clone(),
+        }
+    }
+
     pub(crate) fn ensure_gpu_runs_work(&self) -> Result<(), RenderError> {
         self.gpu_lost().map_or(Ok(()), Err)
     }
@@ -670,9 +712,7 @@ impl Renderer {
     /// Checks canaries of earlier NV12 packs and repacks that have mapped, without waiting.
     pub(crate) fn check_submitted_work(&self) -> Result<(), RenderError> {
         // Map callbacks run only on poll; a hardware-encoder frame loop may not poll otherwise.
-        self.gpu
-            .poll(wgpu::PollType::Poll)
-            .map_err(crate::error::poll_error)?;
+        self.poll(wgpu::PollType::Poll)?;
         self.submission_canaries.check_mapped()?;
         self.ensure_gpu_runs_work()
     }
@@ -691,12 +731,10 @@ impl Renderer {
     pub fn confirm_gpu_work(&self) -> Result<(), RenderError> {
         let later = self.submission_canaries.next();
         let deadline = web_time::Instant::now() + self.gpu_wait_timeout;
-        self.gpu
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(self.gpu_wait_timeout),
-            })
-            .map_err(crate::error::poll_error)?;
+        self.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(self.gpu_wait_timeout),
+        })?;
         let settled = self.settle(&self.submission_canaries.reports, deadline, || {
             self.check_submitted_work()?;
             Ok(!self.submission_canaries.outstanding_before(later))
@@ -728,13 +766,11 @@ impl Renderer {
         let later = self.retired_leases.next();
         let deadline = web_time::Instant::now() + self.gpu_wait_timeout;
         let finished = self
-            .gpu
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(self.gpu_wait_timeout),
             })
-            .map_err(crate::error::poll_error)
-            .and_then(|_| {
+            .and_then(|()| {
                 self.settle(&self.retired_leases.parks, deadline, || {
                     Ok(!self.retired_leases.awaited_before(later))
                 })
