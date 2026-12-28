@@ -27,6 +27,7 @@ export {
   probePlanarDecode,
   streamChromaSiting,
   streamSampleAspect,
+  streamVisibleSize,
   videoDecodeRefusal,
   videoTrackFacts,
 } from "./mediabunny/probe.js";

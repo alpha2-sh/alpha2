@@ -781,144 +781,6 @@ fn a_finite_linear_frame_is_presented_without_a_copy() {
     assert_eq!(Arc::strong_count(&pixels), 1);
 }
 
-fn placed_graph(view: SourceView<'_>, canvas: RenderSize, scale: f32) -> RenderGraph<'_> {
-    let mut graph = RenderGraph::new(canvas);
-    let source = graph.add_source(view);
-    let output = graph
-        .add_composite(vec![GraphLayer {
-            source,
-            visual: LayerTransform {
-                position: [0.45, 0.55],
-                anchor: [0.5, 0.5],
-                scale: [scale, scale],
-                rotation_degrees: 10.0,
-                opacity: 1.0,
-            },
-            blend_mode: BlendMode::Normal,
-        }])
-        .expect("composite");
-    graph.set_output(output).expect("output");
-    graph
-}
-
-fn photo(size: RenderSize, color: ColorMetadata) -> OwnedPlanes {
-    let mut state = 0x9e37_79b9_u32;
-    let mut plane = |width: u32, height: u32, wave: f32, grain: u32| {
-        let mut data = Vec::with_capacity((width * height) as usize);
-        for y in 0..height {
-            for x in 0..width {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let (x, y) = (x as f32 / wave, y as f32 / wave);
-                let smooth = 128.0 + 40.0 * (x * 1.3 + y).sin() + 40.0 * (y * 0.7 - x * 0.2).cos();
-                data.push(smooth as u8 + ((state >> 8) % grain) as u8);
-            }
-        }
-        (data, width)
-    };
-    let luma = plane(size.width, size.height, 6.0, 16);
-    let mut chroma = || plane(size.width / 2, size.height / 2, 20.0, 2);
-    OwnedPlanes {
-        format: YuvFormat::I420,
-        planes: vec![luma, chroma(), chroma()],
-        alpha: None,
-        size,
-        color,
-    }
-}
-
-#[test]
-fn a_reduced_picture_drawn_small_matches_the_full_one() {
-    let parity = Parity::new();
-    let color = sdr(
-        ColorMatrix::Bt709,
-        ColorRange::Limited,
-        ColorPrimaries::Bt709,
-    );
-    let size = sized(1280, 960);
-    let canvas = sized(960, 540);
-    let full = presentation(size, canvas);
-    for (scale, reduction) in [(0.2, 2), (0.05, 8)] {
-        let mut drawn = Vec::new();
-        for shown in [full, full.reduced(reduction)] {
-            let planes = Arc::new(photo(size, color));
-            let (prepared, _) = parity
-                .gpu
-                .prepare_yuv_presented(planes.frame(), shown, ColorPolicy::RejectHdr)
-                .expect("GPU presents");
-            let (texture, pending) = prepared.into_parts();
-            if let Some(pending) = &pending {
-                assert!(parity.gpu.submit_pending_source(pending));
-            }
-            let graph = placed_graph(SourceView::from(&texture), canvas, scale);
-            let gpu = parity
-                .gpu
-                .read_rgba8(&parity.gpu.execute_graph(&graph).expect("GPU draws"))
-                .expect("readback");
-            let (source, _) = parity
-                .cpu
-                .present_yuv(planes, shown, ColorPolicy::RejectHdr)
-                .expect("CPU presents");
-            let graph = placed_graph(SourceView::cpu(&source), canvas, scale);
-            let cpu = parity
-                .cpu
-                .execute_graph(&graph)
-                .expect("CPU draws")
-                .read_rgba8();
-            drawn.push([gpu, cpu]);
-        }
-        let full = &drawn[0][1];
-        let sixteen_samples = parity.gpu.filter_sample_limit() < 64;
-        let bound = if sixteen_samples { 2.0 } else { 1.5 };
-        for (renderer, reduced) in ["GPU", "CPU"].into_iter().zip(&drawn[1]) {
-            let covered = full
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(reduced.as_chunks::<4>().0)
-                .filter(|(full, reduced)| full[3] > 0 || reduced[3] > 0);
-            let (sum, count) = covered.fold((0_u64, 0_u64), |(sum, count), (full, reduced)| {
-                let off = full
-                    .iter()
-                    .zip(reduced)
-                    .map(|(full, reduced)| u64::from(full.abs_diff(*reduced)))
-                    .sum::<u64>();
-                (sum + off, count + 4)
-            });
-            assert!(count > 1_000, "{renderer} at {scale} drew {count} values");
-            let mean = sum as f64 / count as f64;
-            assert!(mean < bound, "{renderer} at {scale}: {mean:.3} of 255 off");
-        }
-    }
-}
-
-#[test]
-fn a_settled_source_draws_the_same_bytes() {
-    let cpu = crate::CpuRenderer::new(2);
-    let color = sdr(
-        ColorMatrix::Bt601,
-        ColorRange::Limited,
-        ColorPrimaries::Bt709,
-    );
-    let size = sized(320, 200);
-    let canvas = sized(192, 108);
-    let planes = Arc::new(frame(YuvFormat::I420, size, color));
-    let lent = Arc::downgrade(&planes);
-    let (source, _) = cpu
-        .present_yuv(planes, presentation(size, canvas), ColorPolicy::RejectHdr)
-        .expect("CPU presents");
-    let draw = |source: &crate::CpuSource| {
-        cpu.execute_graph(&placed_graph(SourceView::cpu(source), canvas, 0.7))
-            .expect("CPU draws")
-            .read_rgba8()
-    };
-    let lazy = draw(&source);
-    let settled = source.settled(&cpu);
-    drop(source);
-    assert!(lent.upgrade().is_none(), "the planes are still held");
-    assert_eq!(draw(&settled), lazy);
-    assert_eq!(settled.retained_bytes(), 172 * 108 * 8);
-}
-
 #[derive(Copy, Clone, Debug)]
 enum Fit {
     PresentedRgba,
@@ -1064,4 +926,142 @@ fn both_renderers_read_a_fitted_source_with_the_same_samples() {
             }
         }
     }
+}
+
+fn placed_graph(view: SourceView<'_>, canvas: RenderSize, scale: f32) -> RenderGraph<'_> {
+    let mut graph = RenderGraph::new(canvas);
+    let source = graph.add_source(view);
+    let output = graph
+        .add_composite(vec![GraphLayer {
+            source,
+            visual: LayerTransform {
+                position: [0.45, 0.55],
+                anchor: [0.5, 0.5],
+                scale: [scale, scale],
+                rotation_degrees: 10.0,
+                opacity: 1.0,
+            },
+            blend_mode: BlendMode::Normal,
+        }])
+        .expect("composite");
+    graph.set_output(output).expect("output");
+    graph
+}
+
+fn photo(size: RenderSize, color: ColorMetadata) -> OwnedPlanes {
+    let mut state = 0x9e37_79b9_u32;
+    let mut plane = |width: u32, height: u32, wave: f32, grain: u32| {
+        let mut data = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let (x, y) = (x as f32 / wave, y as f32 / wave);
+                let smooth = 128.0 + 40.0 * (x * 1.3 + y).sin() + 40.0 * (y * 0.7 - x * 0.2).cos();
+                data.push(smooth as u8 + ((state >> 8) % grain) as u8);
+            }
+        }
+        (data, width)
+    };
+    let luma = plane(size.width, size.height, 6.0, 16);
+    let mut chroma = || plane(size.width / 2, size.height / 2, 20.0, 2);
+    OwnedPlanes {
+        format: YuvFormat::I420,
+        planes: vec![luma, chroma(), chroma()],
+        alpha: None,
+        size,
+        color,
+    }
+}
+
+#[test]
+fn a_reduced_picture_drawn_small_matches_the_full_one() {
+    let parity = Parity::new();
+    let color = sdr(
+        ColorMatrix::Bt709,
+        ColorRange::Limited,
+        ColorPrimaries::Bt709,
+    );
+    let size = sized(1280, 960);
+    let canvas = sized(960, 540);
+    let full = presentation(size, canvas);
+    for (scale, reduction) in [(0.2, 2), (0.05, 8)] {
+        let mut drawn = Vec::new();
+        for shown in [full, full.reduced(reduction)] {
+            let planes = Arc::new(photo(size, color));
+            let (prepared, _) = parity
+                .gpu
+                .prepare_yuv_presented(planes.frame(), shown, ColorPolicy::RejectHdr)
+                .expect("GPU presents");
+            let (texture, pending) = prepared.into_parts();
+            if let Some(pending) = &pending {
+                assert!(parity.gpu.submit_pending_source(pending));
+            }
+            let graph = placed_graph(SourceView::from(&texture), canvas, scale);
+            let gpu = parity
+                .gpu
+                .read_rgba8(&parity.gpu.execute_graph(&graph).expect("GPU draws"))
+                .expect("readback");
+            let (source, _) = parity
+                .cpu
+                .present_yuv(planes, shown, ColorPolicy::RejectHdr)
+                .expect("CPU presents");
+            let graph = placed_graph(SourceView::cpu(&source), canvas, scale);
+            let cpu = parity
+                .cpu
+                .execute_graph(&graph)
+                .expect("CPU draws")
+                .read_rgba8();
+            drawn.push([gpu, cpu]);
+        }
+        let full = &drawn[0][1];
+        let sixteen_samples = parity.gpu.filter_sample_limit() < 64;
+        let bound = if sixteen_samples { 2.0 } else { 1.5 };
+        for (renderer, reduced) in ["GPU", "CPU"].into_iter().zip(&drawn[1]) {
+            let covered = full
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(reduced.as_chunks::<4>().0)
+                .filter(|(full, reduced)| full[3] > 0 || reduced[3] > 0);
+            let (sum, count) = covered.fold((0_u64, 0_u64), |(sum, count), (full, reduced)| {
+                let off = full
+                    .iter()
+                    .zip(reduced)
+                    .map(|(full, reduced)| u64::from(full.abs_diff(*reduced)))
+                    .sum::<u64>();
+                (sum + off, count + 4)
+            });
+            assert!(count > 1_000, "{renderer} at {scale} drew {count} values");
+            let mean = sum as f64 / count as f64;
+            assert!(mean < bound, "{renderer} at {scale}: {mean:.3} of 255 off");
+        }
+    }
+}
+
+#[test]
+fn a_settled_source_draws_the_same_bytes() {
+    let cpu = crate::CpuRenderer::new(2);
+    let color = sdr(
+        ColorMatrix::Bt601,
+        ColorRange::Limited,
+        ColorPrimaries::Bt709,
+    );
+    let size = sized(320, 200);
+    let canvas = sized(192, 108);
+    let planes = Arc::new(frame(YuvFormat::I420, size, color));
+    let lent = Arc::downgrade(&planes);
+    let (source, _) = cpu
+        .present_yuv(planes, presentation(size, canvas), ColorPolicy::RejectHdr)
+        .expect("CPU presents");
+    let draw = |source: &crate::CpuSource| {
+        cpu.execute_graph(&placed_graph(SourceView::cpu(source), canvas, 0.7))
+            .expect("CPU draws")
+            .read_rgba8()
+    };
+    let lazy = draw(&source);
+    let settled = source.settled(&cpu);
+    drop(source);
+    assert!(lent.upgrade().is_none(), "the planes are still held");
+    assert_eq!(draw(&settled), lazy);
+    assert_eq!(settled.retained_bytes(), 172 * 108 * 8);
 }

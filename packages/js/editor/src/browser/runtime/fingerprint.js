@@ -4,12 +4,12 @@ import { sha256Blob } from "alpha2/assets";
 import {
   colorMetadataFromVideoColorSpace,
   squarePixelSize,
-  visibleSizeForStream,
 } from "alpha2/hdr-frames";
 import {
   defaultAudioTrack,
   defaultVideoTrack,
   streamSampleAspect,
+  streamVisibleSize,
 } from "alpha2/mediabunny";
 import { validFrameRate } from "alpha2/project";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
@@ -124,24 +124,13 @@ function decodesTo(header, decoded) {
 
 /**
  * A video track's displayed size in square pixels, rotated as shown, as every host computes it
- * ({@link streamSampleAspect}): the H.264 or HEVC parameter sets' crop applied, where the container
- * may state the coded size.
+ * ({@link streamVisibleSize}, {@link streamSampleAspect}).
  * @param {import("mediabunny").InputVideoTrack} track
  * @returns {Promise<{ width: number, height: number }>}
  */
 export async function displaySize(track) {
   const packets = new EncodedPacketSink(track);
-  const config = await track.getDecoderConfig().catch(() => null);
-  const description = config?.description ?? undefined;
-  const first =
-    description === undefined
-      ? await packets.getFirstPacket().catch(() => null)
-      : null;
-  const visible = visibleSizeForStream(
-    config?.codec ?? track.codec,
-    description,
-    first?.data,
-  ) ?? { width: track.codedWidth, height: track.codedHeight };
+  const visible = await streamVisibleSize(track, packets);
   const { width, height } = squarePixelSize(
     visible.width,
     visible.height,

@@ -523,13 +523,13 @@ export interface FrameSupplyEngine {
   readonly deviceLost: boolean;
   readonly supportsExternalVideoFrame: boolean;
   frameNeeds(timeTicks: bigint): string;
+  /** A JSON object of {@link OpaquePicture} by source ID, replacing the last one. */
+  setOpaqueSources?(sourcesJson: string): void;
   /**
    * `frameNeeds`, and keeps the frame's sources from eviction until it is drawn or another frame
    * is held. Throws `RESOURCE_LIMIT` when they do not fit the engine's limit for one frame.
    */
   holdFrame(timeTicks: bigint): string;
-  /** A JSON object of {@link OpaquePicture} by source ID, replacing the last one. */
-  setOpaqueSources?(sourcesJson: string): void;
   uploadRgbaImage(
     sourceId: string,
     width: number,

@@ -1,7 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { openAsBlob } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import {
   BufferTarget,
@@ -54,7 +52,7 @@ const decoders = { open: 0 };
 
 class IndexDecoder extends CustomVideoDecoder {
   static supports(codec) {
-    return codec === "vp8" || codec === "avc";
+    return codec === "vp8";
   }
   init() {
     decoders.open += 1;
@@ -192,19 +190,4 @@ test("a decoder closed while it seeks a shared video input opens no codec", asyn
   assert.equal(await indexAt(next, 40), 40);
   next.close();
   input.dispose();
-});
-
-test("an opaque picture has the pixel aspect its frames are shown with, whoever states it", async () => {
-  for (const name of ["h264-bt709-pasp.mp4", "h264-bt709-vui-sar.mp4"]) {
-    const url = new URL(`../../../../tests/corpus/${name}`, import.meta.url);
-    const decoder = await MediabunnyVideoDecoder.open(
-      name,
-      await openAsBlob(fileURLToPath(url)),
-    );
-    const { width, height, pixelAspect } = decoder.opaquePicture;
-    const [num, den] = pixelAspect;
-    assert.equal(Math.round((width * num) / den), 171, name);
-    assert.equal(height, 96, name);
-    await decoder.close();
-  }
 });

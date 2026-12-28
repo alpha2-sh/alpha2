@@ -161,12 +161,11 @@ export class MediabunnyVideoInput {
 async function opaquePictureOf(
   track: InputVideoTrack,
   { rotationDegrees }: VideoOrientation,
-  sampleAspect: SampleAspect | undefined,
 ): Promise<OpaquePicture | null> {
   if (await track.canBeTransparent()) return null;
   const width = await track.getCodedWidth();
   const height = await track.getCodedHeight();
-  const { num, den } = sampleAspect ?? { num: 1, den: 1 };
+  const { num, den } = await track.getPixelAspectRatio();
   return rotationDegrees % 180 === 0
     ? { width, height, pixelAspect: [num, den] }
     : { width: height, height: width, pixelAspect: [den, num] };
@@ -188,15 +187,14 @@ async function openVideoTrack(
       mirror: false,
     };
     const packets = new EncodedPacketSink(track);
-    const sampleAspect = await streamSampleAspect(track, packets);
     const decoding = {
       packets,
       chromaSiting: await streamChromaSiting(track, packets),
       streamColor: await track.getColorSpace(),
-      sampleAspect,
+      sampleAspect: await streamSampleAspect(track, packets),
       orientation,
       slack: await trackPresentationSlack(track, packets),
-      opaquePicture: await opaquePictureOf(track, orientation, sampleAspect),
+      opaquePicture: await opaquePictureOf(track, orientation),
     };
     return { input, track, decoding };
   } catch (error) {

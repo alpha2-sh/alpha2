@@ -18,8 +18,10 @@ import {
 import {
   type ChromaSiting,
   chromaSitingForStream,
+  type PictureSize,
   type SampleAspect,
   sampleAspectForStream,
+  visibleSizeForStream,
 } from "../chroma-siting.js";
 import type { ColorMetadata } from "../generated/project-schema.js";
 import {
@@ -84,6 +86,22 @@ export async function streamSampleAspect(
   const declared = await track.getPixelAspectRatio().catch(() => null);
   if (declared && declared.num !== declared.den) return declared;
   return sampleAspectForStream(...(await streamHeader(track, packets)));
+}
+
+/**
+ * The size of `track`'s picture before its rotation: less the crop its H.264 or HEVC parameter sets
+ * declare, where mediabunny may state the coded size.
+ */
+export async function streamVisibleSize(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+): Promise<PictureSize> {
+  return (
+    visibleSizeForStream(...(await streamHeader(track, packets))) ?? {
+      width: track.codedWidth,
+      height: track.codedHeight,
+    }
+  );
 }
 
 function codecBitDepth(codec: string | null): number | undefined {
