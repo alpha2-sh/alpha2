@@ -93,6 +93,8 @@ pub struct VisualDecodeReads {
     pub kept_peak: usize,
     /// When each decoder cursor reads.
     pub reads: CursorReads,
+    /// The reads `reads` is made from.
+    pub source_reads: Vec<alpha2_eval::SourceRead>,
 }
 
 /// [`VisualDecodeReads`] over `export_range`.
@@ -137,11 +139,13 @@ pub fn visual_decode_reads(
             provider_peak: 0,
             kept_peak: 0,
             reads: CursorReads::default(),
+            source_reads: Vec::new(),
         };
     };
     let decoder_peak = index
         .peak_source_reads(export_range, |source| decoded.contains(source))
         .max(1);
+    let source_reads = index.source_reads(export_range, |source| decoded.contains(source));
     VisualDecodeReads {
         decoder_peak,
         frame_peak: index
@@ -149,9 +153,8 @@ pub fn visual_decode_reads(
             .max(decoder_peak),
         provider_peak: index.peak_source_reads(export_range, |source| provided.contains(source)),
         kept_peak: index.peak_source_reads(export_range, |source| keeping_frames.contains(source)),
-        reads: CursorReads::new(
-            index.source_reads(export_range, |source| decoded.contains(source)),
-        ),
+        reads: CursorReads::new(source_reads.clone()),
+        source_reads,
     }
 }
 

@@ -1434,3 +1434,151 @@ fn a_hardware_frame_reports_whether_its_color_is_the_declaration() {
     assert!(frame.metadata().color_declared);
     assert_eq!(frame.metadata().color, Some(declared));
 }
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwencode",
+    feature = "hwdecode"
+))]
+fn layered_request(layers: usize, mixed: bool, frames: i64) -> Value {
+    let end = alpha2_time::TICKS_PER_SECOND / 30 * frames;
+    let name = |index: usize| format!("v{index:02}");
+    let span = |start: i64, length: i64| json!({"start": start, "end": start + length});
+    let clip = |index: usize| {
+        let start = i64::try_from(index % 6).unwrap_or(0) * alpha2_time::TICKS_PER_SECOND / 30;
+        let mut clip = json!({
+            "id": format!("clip-{}", name(index)), "source_id": name(index),
+            "timeline_range": span(0, end), "source_range": span(start, end),
+            "visual": {"opacity": {"mode": "constant", "value": 0.5}}
+        });
+        if mixed && index > 0 {
+            clip["source_range"] = span(start, end / 2);
+            clip["frame_interpolation"] = json!("mix");
+        }
+        clip
+    };
+    json!({
+        "protocolVersion": 2, "requestId": "layers",
+        "project": {
+            "schema_version": 1, "id": "layers", "name": "Layers",
+            "settings": {"width": 512, "height": 288, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": (0..layers)
+                .map(|index| json!({"id": name(index), "locator": "fixture://video", "kind": "video"}))
+                .collect::<Vec<_>>(),
+            "timeline": {"tracks": (0..layers)
+                .map(|index| json!({"id": name(index), "name": "V", "kind": "video", "clips": [clip(index)]}))
+                .collect::<Vec<_>>()}
+        },
+        "assets": (0..layers)
+            .map(|index| (name(index), json!(corpus("h264-bt709-transcode.mp4"))))
+            .collect::<serde_json::Map<_, _>>(),
+    })
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwencode",
+    feature = "hwdecode"
+))]
+fn export_layers(
+    host: &mut Host,
+    layers: usize,
+    mixed: bool,
+    output: &Path,
+) -> Result<Value, HostError> {
+    let mut request = layered_request(layers, mixed, 3);
+    request["operation"] = json!("export");
+    request["startTicks"] = json!(0);
+    request["endTicks"] = json!(alpha2_time::TICKS_PER_SECOND / 10);
+    request["frameRate"] = json!({"num": 30, "den": 1});
+    request["videoCodec"] = json!("mpeg4-part2");
+    request["output"] = json!(output);
+    host.handle(
+        parse_request(&request.to_string()).expect("export request"),
+        &mut |_| Ok(()),
+    )
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwencode",
+    feature = "hwdecode"
+))]
+#[test]
+fn more_video_layers_than_decoder_surfaces_still_export() {
+    let _gpu = gpu_test_lock();
+    let Some(mut host) = surface_importing_gpu_output_host() else {
+        return;
+    };
+    let directory = scratch_directory("surface-budget-layers");
+    let mut export = |layers: usize, mixed: bool| {
+        let output = directory.join(format!("{layers}-{mixed}.mp4"));
+        let result = export_layers(&mut host, layers, mixed, &output)
+            .unwrap_or_else(|error| panic!("{layers} layers: {}", error.message));
+        let performance = &result["performance"];
+        (
+            performance["hardwareFallbackReasons"].clone(),
+            performance["hardwareDecodedFrames"].clone(),
+            performance["softwareDecodedFrames"].clone(),
+        )
+    };
+    let one_layer = json!({"surfaceBudget": 1});
+    assert_eq!(export(32, false), (json!({}), json!(96), json!(0)));
+    assert_eq!(export(33, false), (one_layer.clone(), json!(96), json!(3)));
+    assert_eq!(export(16, true).0, json!({}));
+    assert_eq!(export(17, true).0, one_layer);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwencode",
+    feature = "hwdecode"
+))]
+#[test]
+fn a_still_of_more_layers_than_decoder_surfaces_renders() {
+    let _gpu = gpu_test_lock();
+    let Some(mut host) = surface_importing_gpu_output_host() else {
+        return;
+    };
+    let directory = scratch_directory("surface-budget-still");
+    let output = directory.join("still.png");
+    let mut request = layered_request(33, false, 3);
+    request["operation"] = json!("still");
+    request["stills"] = json!([{"time": 4_000, "output": output}]);
+    host.handle(
+        parse_request(&request.to_string()).expect("still request"),
+        &mut |_| Ok(()),
+    )
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    assert!(output.exists());
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwencode",
+    feature = "hwdecode"
+))]
+#[test]
+fn required_hardware_decode_refuses_layers_past_the_surface_budget_before_the_output() {
+    let _gpu = gpu_test_lock();
+    if surface_importing_gpu_output_host().is_none() {
+        return;
+    }
+    let mut host = create_gpu_test_host(VideoDecodePolicy::HardwareRequired).expect("host");
+    let directory = scratch_directory("surface-budget-required");
+    let output = directory.join("layers.mp4");
+    let error =
+        export_layers(&mut host, 33, false, &output).expect_err("33 pictures and 32 surfaces");
+    assert_eq!(error.code, "RESOURCE_LIMIT", "{}", error.message);
+    assert!(
+        error.message.contains("reads 33 hardware pictures"),
+        "{}",
+        error.message
+    );
+    let files = std::fs::read_dir(&directory).expect("directory").count();
+    assert_eq!(files, 0, "nothing is written");
+    export_layers(&mut host, 32, false, &output).expect("32 pictures and 32 surfaces");
+    let _ = std::fs::remove_dir_all(directory);
+}

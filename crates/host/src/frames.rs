@@ -1293,8 +1293,8 @@ fn reserve_surface(
         SurfaceError::Device(HostPipelineError::new(format!(
             "the decoder surface budget cannot hold this frame: {bytes} more bytes are needed \
              while {} surfaces and {} bytes are retained by work in flight. Raise \
-             ALPHA2_DECODE_SURFACES or ALPHA2_DECODE_SURFACE_BYTES, or lower \
-             ALPHA2_DECODE_LOOKAHEAD.",
+             ALPHA2_DECODE_SURFACES or ALPHA2_DECODE_SURFACE_BYTES, or decode with \
+             --video-decode software.",
             usage.surfaces, usage.bytes
         )))
     })?;
@@ -1491,7 +1491,9 @@ pub fn upload_native_frame(
                 let (reservation, stalled, surface_budget_wait) = reserve_surface(
                     renderer,
                     surface_budget,
-                    surface.retained_bytes().saturating_mul(2),
+                    surface
+                        .retained_bytes()
+                        .saturating_mul(crate::surface_plan::SURFACE_HOLDINGS),
                 )?;
                 let import_started = Instant::now();
                 let imported = context
@@ -2184,7 +2186,7 @@ impl NativeGpuFrames {
             let (reservation, stalled, surface_budget_wait) = reserve_surface(
                 renderer,
                 &self.surface_budget,
-                retained_bytes.saturating_mul(2),
+                retained_bytes.saturating_mul(crate::surface_plan::SURFACE_HOLDINGS),
             )?;
             let import_started = Instant::now();
             let imported = context

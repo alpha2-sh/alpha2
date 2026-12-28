@@ -4,24 +4,33 @@
 //! so the GPU output path does not assume hardware decode and a software-decoded export can still
 //! encode from the GPU.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::assets::VideoFrameSize;
+use crate::assets::{HardwareVideoDecode, VideoFrameSize};
 use crate::config::{
     DecoderSessionCount, configured_decode_concurrency, configured_decode_lookahead,
     configured_decode_shards, configured_decoder_session_override,
     configured_reverse_hardware_surfaces, decoder_session_bytes, decoder_session_count,
 };
-use crate::decode::{CursorReads, DecodeWorkerConfig};
+use crate::decode::{CursorReads, DecodeWorkerConfig, HardwareFallbackCounts};
+use crate::error::HostPipelineError;
 use crate::frames::NativeGpuFrames;
 use crate::host::Host;
+use crate::surface_plan::PastBudget;
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+use crate::surface_plan::{HardwareSource, SurfaceLimits};
 use alpha2_media::SourceId;
 use alpha2_model::{MediaKind, Project};
-use alpha2_native::{CodecThreadAllocation, CodecThreadRequest, codec_thread_allocation};
+use alpha2_native::{
+    CodecThreadAllocation, CodecThreadRequest, HardwareDecodeFallback, codec_thread_allocation,
+};
 use alpha2_render::RenderSize;
-use alpha2_time::TimeRange;
+use alpha2_time::{MediaTime, TimeRange};
 
 pub struct DecodeSourcePlan {
     pipeline_enabled: bool,
@@ -34,6 +43,8 @@ pub struct DecodeSourcePlan {
     reads: Arc<CursorReads>,
     /// The most pixels and the most bytes of any picture, not always of one source.
     pub largest: VideoFrameSize,
+    software_only: Arc<HashSet<SourceId>>,
+    hardware_fallbacks: HardwareFallbackCounts,
     source_probe: Duration,
 }
 
@@ -43,6 +54,8 @@ pub struct ExportDecodePlan {
     pub decode_lookahead: usize,
     pub decoder_sessions: DecoderSessionCount,
     pub reads: Arc<CursorReads>,
+    pub software_only: Arc<HashSet<SourceId>>,
+    pub hardware_fallbacks: HardwareFallbackCounts,
     pub codec_threads: CodecThreadAllocation,
     pub decode_shards: usize,
     pub frame_peak: usize,
@@ -64,6 +77,8 @@ impl ExportDecodePlan {
             decode_lookahead: split.decode_lookahead,
             decoder_sessions: split.decoder_sessions,
             reads: split.reads,
+            software_only: split.software_only,
+            hardware_fallbacks: split.hardware_fallbacks,
             codec_threads: split.codec_threads,
             decode_shards: split.decode_shards,
             frame_peak: split.frame_peak,
@@ -80,6 +95,8 @@ pub struct ExportCodecSplit {
     pub decode_lookahead: usize,
     pub decoder_sessions: DecoderSessionCount,
     pub reads: Arc<CursorReads>,
+    pub software_only: Arc<HashSet<SourceId>>,
+    pub hardware_fallbacks: HardwareFallbackCounts,
     pub codec_threads: CodecThreadAllocation,
     pub decode_shards: usize,
     pub frame_peak: usize,
@@ -176,39 +193,118 @@ impl Host {
 
     pub(crate) fn decode_sources(
         &self,
-        project: &Project,
+        snapshot: &alpha2_engine::EngineProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         range: TimeRange,
         pipeline_enabled: bool,
-    ) -> DecodeSourcePlan {
+        times: impl Iterator<Item = MediaTime>,
+    ) -> Result<DecodeSourcePlan, HostPipelineError> {
+        let project = snapshot.project();
         let alpha2_host_pipeline::cursor::VisualDecodeReads {
             decoder_peak,
             frame_peak,
             provider_peak,
             kept_peak,
             reads,
+            source_reads,
         } = alpha2_host_pipeline::cursor::visual_decode_reads(project, range);
         let probe_started = Instant::now();
-        let frames = video_source_frames(project, assets, self.conformed_video_frames.as_ref());
+        let frames = video_source_frames(
+            project,
+            assets,
+            self.conformed_video_frames.as_ref(),
+            &self.hardware_video_decode(),
+        );
         let source_probe = probe_started.elapsed();
         let largest = frames
             .values()
             .fold(VideoFrameSize::default(), |largest, frame| VideoFrameSize {
                 pixels: largest.pixels.max(frame.pixels),
                 bytes: largest.bytes.max(frame.bytes),
+                surfaces: largest.surfaces || frame.surfaces,
             });
-        DecodeSourcePlan {
+        // The synchronous comparison path decodes in software on the coordinator.
+        let hardware_decode = pipeline_enabled && self.hardware_decode_ready();
+        let past_budget = if hardware_decode {
+            self.past_surface_budget(snapshot, &source_reads, &frames, times)?
+        } else {
+            Vec::new()
+        };
+        let mut hardware_fallbacks = HardwareFallbackCounts::default();
+        for past in &past_budget {
+            hardware_fallbacks.record(HardwareDecodeFallback::SurfaceBudget, &past.to_string());
+        }
+        Ok(DecodeSourcePlan {
             pipeline_enabled,
-            // The synchronous comparison path decodes in software on the coordinator.
-            hardware_decode: pipeline_enabled && self.hardware_decode_ready(),
+            hardware_decode,
             decoder_peak,
             frame_peak,
             provider_peak,
             kept_peak,
             reads: Arc::new(reads),
             largest,
+            software_only: Arc::new(past_budget.into_iter().map(|past| past.source).collect()),
+            hardware_fallbacks,
             source_probe,
+        })
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos", target_os = "windows"),
+        feature = "hwdecode"
+    ))]
+    fn past_surface_budget(
+        &self,
+        snapshot: &alpha2_engine::EngineProject,
+        reads: &[alpha2_eval::SourceRead],
+        frames: &HashMap<SourceId, VideoFrameSize>,
+        times: impl Iterator<Item = MediaTime>,
+    ) -> Result<Vec<PastBudget>, HostPipelineError> {
+        let (surfaces, bytes) = crate::config::configured_decode_surface_limits();
+        let limits = SurfaceLimits {
+            surfaces: u64::from(surfaces),
+            bytes,
+        };
+        let hardware = frames
+            .iter()
+            .filter(|(_, frame)| frame.surfaces)
+            .map(|(source, frame)| (source.clone(), HardwareSource::of(*frame)))
+            .collect();
+        let past =
+            crate::surface_plan::past_surface_budget(reads, hardware, limits, times, |time| {
+                snapshot.frame_needs(time).unwrap_or_default()
+            });
+        match past.first() {
+            Some(first) if self.decode_policy.requires_hardware() => {
+                Err(HostPipelineError::new(format!(
+                    "hardware decode is required, and {first}, more than ALPHA2_DECODE_SURFACES \
+                     ({surfaces}) or ALPHA2_DECODE_SURFACE_BYTES ({bytes}) allows. Raise them, \
+                     or decode with --video-decode auto."
+                ))
+                .with_code("RESOURCE_LIMIT")
+                .with_detail("stage", serde_json::json!("decoder-surfaces")))
+            }
+            _ => Ok(past),
         }
+    }
+
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos", target_os = "windows"),
+        feature = "hwdecode"
+    )))]
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the signature of the build with hardware decode"
+    )]
+    fn past_surface_budget(
+        &self,
+        _snapshot: &alpha2_engine::EngineProject,
+        _reads: &[alpha2_eval::SourceRead],
+        _frames: &HashMap<SourceId, VideoFrameSize>,
+        _times: impl Iterator<Item = MediaTime>,
+    ) -> Result<Vec<PastBudget>, HostPipelineError> {
+        Ok(Vec::new())
     }
 
     /// `encoder_fixed_threads` is the software encoder's own worker count when the picture fixes
@@ -294,6 +390,8 @@ impl Host {
             decode_lookahead,
             decoder_sessions,
             reads: Arc::clone(&sources.reads),
+            software_only: Arc::clone(&sources.software_only),
+            hardware_fallbacks: sources.hardware_fallbacks.clone(),
             codec_threads,
             decode_shards,
             frame_peak,
@@ -339,6 +437,7 @@ impl Host {
             hardware_decoder_threads: plan.codec_threads.hardware_decoder_threads,
             max_sessions: plan.decoder_sessions.sessions,
             reads: Arc::clone(&plan.reads),
+            software_only: Arc::clone(&plan.software_only),
             reverse_cache_bytes: self.memory.reverse_cache.bytes,
             reverse_hardware_surfaces: configured_reverse_hardware_surfaces(self.decode_policy),
             stall_timeout: crate::config::configured_stall_timeout(),
@@ -368,6 +467,7 @@ fn video_source_frames(
     project: &Project,
     assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
     conformed: Option<&HashMap<String, VideoFrameSize>>,
+    hardware: &HardwareVideoDecode,
 ) -> HashMap<SourceId, VideoFrameSize> {
     project
         .sources
@@ -380,7 +480,7 @@ fn video_source_frames(
                 #[cfg(test)]
                 SOURCE_REPROBES.with(|count| count.set(count.get() + 1));
                 let probed = alpha2_native::probe(assets.get(source.id.as_str())?).ok()?;
-                VideoFrameSize::of(probed.selected_video_stream()?)?
+                VideoFrameSize::decoded_by(probed.selected_video_stream()?, hardware)?
             };
             Some((source.id.clone(), frame))
         })

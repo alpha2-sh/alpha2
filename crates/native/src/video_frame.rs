@@ -64,6 +64,8 @@ pub enum HardwareDecodeFallback {
     /// The stream carries alpha, which a hardware session would drop (VP9 block additions, an HEVC
     /// auxiliary layer, or an alpha plane).
     AlphaChannel,
+    /// The decoder surfaces of one frame would not fit the host's surface budget.
+    SurfaceBudget,
 }
 
 impl HardwareDecodeFallback {
@@ -82,6 +84,7 @@ impl HardwareDecodeFallback {
             Self::UnsupportedCrop => "unsupportedCrop",
             Self::ImportFailed => "importFailed",
             Self::AlphaChannel => "alphaChannel",
+            Self::SurfaceBudget => "surfaceBudget",
         }
     }
 }

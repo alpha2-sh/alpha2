@@ -422,12 +422,14 @@ impl Host {
             }
         };
         // Refused before any output opens rather than killed by the kernel part way through.
+        let mut upcoming = exporter.clone();
         let decode_sources = self.decode_sources(
-            &project,
+            &snapshot,
             assets,
             exporter.effective_range(),
             pipeline_enabled,
-        );
+            std::iter::from_fn(|| upcoming.take_next().ok().flatten().map(|(_, time)| time)),
+        )?;
         self.admit_render(&decode_sources, (size, pixels))?;
         // On Linux the hardware encoder is not in `codec_capabilities` (the software sinks cannot
         // feed it), so the GPU path is decided here.
@@ -952,6 +954,7 @@ impl Host {
             encoder_threads: codec_threads.encoder_threads,
             source_frame_pixels: plan.source_frame_pixels,
             source_probe: plan.source_probe,
+            hardware_fallbacks: plan.hardware_fallbacks.clone(),
             trace: ExportTrace::from_env(started),
             phases: crate::metrics::PhaseTimings {
                 encoder_probe: Some(encoder_probe),

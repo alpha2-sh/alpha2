@@ -102,7 +102,7 @@ pub struct HardwareFallbackCounts {
 }
 
 impl HardwareFallbackCounts {
-    const REASONS: [HardwareDecodeFallback; 11] = [
+    const REASONS: [HardwareDecodeFallback; 12] = [
         HardwareDecodeFallback::ContextUnavailable,
         HardwareDecodeFallback::NoHardwareConfig,
         HardwareDecodeFallback::UnsupportedColor,
@@ -114,6 +114,7 @@ impl HardwareFallbackCounts {
         HardwareDecodeFallback::UnsupportedCrop,
         HardwareDecodeFallback::ImportFailed,
         HardwareDecodeFallback::AlphaChannel,
+        HardwareDecodeFallback::SurfaceBudget,
     ];
 
     fn slot(reason: HardwareDecodeFallback) -> usize {
@@ -388,6 +389,7 @@ pub struct DecodeWorkerConfig {
     pub hardware_decoder_threads: i64,
     pub max_sessions: usize,
     pub reads: Arc<CursorReads>,
+    pub software_only: Arc<HashSet<SourceId>>,
     pub reverse_cache_bytes: u64,
     pub reverse_hardware_surfaces: usize,
     pub stall_timeout: Duration,
@@ -460,6 +462,7 @@ impl DecodeWorker {
                 state.providers = Arc::clone(&config.providers);
                 state.decoding = Arc::clone(&config.decoding);
                 state.reads = Arc::clone(&config.reads);
+                state.software_only.clone_from(&config.software_only);
                 #[cfg(test)]
                 {
                     state.heartbeat = Arc::new(WorkerHeartbeat::stalling(config.stall));
@@ -952,7 +955,8 @@ pub struct ExportDecodeState {
     pub declared_colors: HashMap<SourceId, alpha2_media::ColorMetadata>,
     pub decoders: HashMap<DecodeCursorKey, NativeExportDecoder>,
     pub decoded: HashMap<DecodeCursorKey, ExportDecodedPosition>,
-    /// Sources whose hardware session already failed once this run.
+    /// Sources the surface plan moved to software, and those whose hardware session already failed
+    /// once this run.
     pub software_only: HashSet<SourceId>,
     /// Includes a fallback from hardware.
     pub decoder_threads: i64,

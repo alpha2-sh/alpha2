@@ -152,7 +152,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `ALPHA2_DECODE_POLICY` | Damaged input: `strict` or `tolerant`; another value is refused | `strict` | [`alpha2`](#alpha2) |
 | `ALPHA2_DECODE_CONCURRENCY` | Decode shards per export, 1 to 4 | `2` | - |
 | `ALPHA2_DECODE_LOOKAHEAD` | Frames decoded ahead, 1 to 3 | `2` | - |
-| `ALPHA2_DECODE_SURFACES`, `ALPHA2_DECODE_SURFACE_BYTES` | Hardware decode surfaces held at once, and their bytes | `32`, 512 MiB | - |
+| `ALPHA2_DECODE_SURFACES`, `ALPHA2_DECODE_SURFACE_BYTES` | Hardware decode surfaces held at once, and their bytes. Where one frame needs more, `auto` decodes the sources with the fewest pixels in software (`hardwareFallbackReasons.surfaceBudget`), and `hardware-required` refuses the export with `RESOURCE_LIMIT` before it writes output | `32`, 512 MiB | - |
 | `ALPHA2_REVERSE_DECODE_SURFACES` | Hardware surfaces for reverse playback, up to 16 | `0`, or `8` when hardware decode is required | - |
 | `ALPHA2_DECODER_SESSIONS` | Open decoder sessions, 1 to 32, replacing the workload, memory and cap limits | from the workload | [Decoder sessions](#decoder-sessions) |
 | `ALPHA2_EXPORT_IN_FLIGHT_FRAMES` | Frames rendered ahead of the encoder, 1 to 3 | `2` | - |

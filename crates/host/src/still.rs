@@ -74,7 +74,15 @@ impl Host {
         let first = exporters[order[0]].effective_range().start();
         let last = exporters[order[order.len() - 1]].effective_range().end();
         let range = TimeRange::new(first, last).map_err(HostPipelineError::from_error)?;
-        let decode_sources = self.decode_sources(&project, assets, range, true);
+        let decode_sources = self.decode_sources(
+            &snapshot,
+            assets,
+            range,
+            true,
+            order
+                .iter()
+                .filter_map(|&index| exporters[index].pending_time()),
+        )?;
         let plan = ExportDecodePlan::new(
             self.export_codec_split(&decode_sources, (false, None)),
             providers,
@@ -90,7 +98,10 @@ impl Host {
         let mut gpu_frames = self.export_gpu_frames(size, &project);
         let mut cpu_frames = crate::cpu_frames::NativeCpuFrames::new(size, self.cache_scope);
         cpu_frames.color = gpu_frames.color;
-        let mut metrics = ExportMetrics::default();
+        let mut metrics = ExportMetrics {
+            hardware_fallbacks: plan.hardware_fallbacks.clone(),
+            ..ExportMetrics::default()
+        };
         let mut timings = StillTimings::default();
         let mut answers = vec![Value::Null; stills.len()];
         let mut pngs: Vec<(usize, Vec<u8>)> = Vec::new();

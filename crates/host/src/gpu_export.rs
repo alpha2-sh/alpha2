@@ -486,6 +486,7 @@ impl Host {
             codec_threads_allocated: codec_threads.allocated_threads,
             source_frame_pixels: plan.source_frame_pixels,
             source_probe: plan.source_probe,
+            hardware_fallbacks: plan.hardware_fallbacks.clone(),
             trace: ExportTrace::from_env(started),
             phases: crate::metrics::PhaseTimings {
                 encoder_probe: Some(encoder_probe),

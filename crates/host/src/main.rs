@@ -68,6 +68,7 @@ mod serve_io;
 #[cfg(all(target_os = "linux", feature = "hwencode"))]
 mod smaller_export;
 mod still;
+mod surface_plan;
 mod teardown;
 mod termination;
 #[cfg(test)]
