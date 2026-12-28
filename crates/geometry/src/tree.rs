@@ -296,12 +296,27 @@ pub struct ItemPath {
 
 struct Builder<'a> {
     size: CanvasSize,
-    canvas: IRect,
+    canvas: Option<CanvasSize>,
     /// Whether to format item names, which only queries read.
     named: bool,
     records: Option<Vec<ItemPath>>,
     dashes: &'a mut DashBudget,
+    stop: &'a dyn Fn() -> bool,
 }
+
+/// The caller's stop function ended the build before the scene was whole.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the scene was stopped before it was whole")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+const NEVER: &dyn Fn() -> bool = &|| false;
 
 /// A group's drawing in item order; the scene emits it back to front.
 type Chunks = Vec<Vec<(VectorOp, String)>>;
@@ -309,36 +324,127 @@ type Chunks = Vec<Vec<(VectorOp, String)>>;
 /// The scene `items` draw on a picture of `size`.
 #[must_use]
 pub fn build_scene(items: &[EvaluatedItem], size: CanvasSize) -> VectorScene {
+    build_scene_until(items, size, NEVER)
+        .unwrap_or_else(|Stopped| VectorScene::new(Vec::new(), size.width, size.height))
+}
+
+/// [`build_scene`], asking `stop` before each item whether to end.
+///
+/// # Errors
+/// [`Stopped`] once `stop` answers true.
+pub fn build_scene_until(
+    items: &[EvaluatedItem],
+    size: CanvasSize,
+    stop: &dyn Fn() -> bool,
+) -> Result<VectorScene, Stopped> {
     let ops = build_scene_in(
         items,
         size,
         kurbo::Vec2::ZERO,
-        size,
+        Some(size),
         &mut DashBudget::default(),
-    );
-    VectorScene::new(ops, size.width, size.height)
+        stop,
+    )?;
+    Ok(VectorScene::new(ops, size.width, size.height))
 }
 
 /// The operations `items` draw in a `space`-sized box placed at `origin` on `canvas`, like an
-/// SVG viewBox. Positions and paints are normalized to `space`, and output is clipped to
-/// `canvas`, and dashes come out of `dashes`, which the boxes of one picture share.
-/// [`build_scene`] is the case `space == canvas` at the origin.
-#[must_use]
+/// SVG viewBox. Positions and paints are normalized to `space`, and dashes come out of `dashes`,
+/// which the boxes of one picture share. Output is clipped to `canvas`; without one it is whole,
+/// for [`place_ops`]. [`build_scene_until`] is the case `space == canvas` at the origin.
+///
+/// # Errors
+/// [`Stopped`] once `stop`, asked before each item, answers true.
 pub fn build_scene_in(
     items: &[EvaluatedItem],
     space: CanvasSize,
     origin: kurbo::Vec2,
-    canvas: CanvasSize,
+    canvas: Option<CanvasSize>,
     dashes: &mut DashBudget,
-) -> Vec<VectorOp> {
-    let mut builder = Builder::new(space, false, false, dashes);
-    builder.canvas = canvas_rect(canvas);
-    let (_, chunks) = builder.group(items, Affine::translate(origin), "");
-    back_to_front(chunks)
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<VectorOp>, Stopped> {
+    let mut builder = Builder::new(space, false, false, dashes, stop);
+    builder.canvas = canvas;
+    let (_, chunks) = builder.group(items, Affine::translate(origin), "")?;
+    Ok(back_to_front(chunks)
         .into_iter()
         .map(|(op, _)| op)
-        .collect()
+        .collect())
 }
+
+/// `ops` with paths and paints mapped by `at` and clipped to `canvas`: what falls outside is left
+/// out, and an identity `at` keeps every path as it is. A singular `at` leaves nothing.
+#[must_use]
+pub fn place_ops(ops: Vec<VectorOp>, at: Affine, canvas: CanvasSize) -> Vec<VectorOp> {
+    if !affine::is_invertible(at) {
+        return Vec::new();
+    }
+    let still = at == Affine::IDENTITY;
+    let mut placed = Vec::with_capacity(ops.len());
+    let mut layers = Vec::new();
+    for op in ops {
+        match op {
+            VectorOp::PushLayer { opacity, .. } => {
+                layers.push(placed.len());
+                placed.push(VectorOp::PushLayer {
+                    opacity,
+                    bounds: IRect::default(),
+                });
+            }
+            VectorOp::PopLayer => {
+                let Some(start) = layers.pop() else {
+                    continue;
+                };
+                let covered = fill_bounds(&placed[start..]);
+                if covered.is_empty() {
+                    placed.truncate(start);
+                    continue;
+                }
+                if let VectorOp::PushLayer { bounds, .. } = &mut placed[start] {
+                    *bounds = covered;
+                }
+                placed.push(VectorOp::PopLayer);
+            }
+            VectorOp::Fill {
+                path,
+                rule,
+                mut paint,
+                opacity,
+                ..
+            } => {
+                let path = if still {
+                    Arc::unwrap_or_clone(path)
+                } else {
+                    paint.inverse *= at.inverse();
+                    at * &*path
+                };
+                let path = project_far(path, canvas.width, canvas.height);
+                let bounds = IRect::covering(&path, canvas_rect(canvas));
+                if !bounds.is_empty() {
+                    placed.push(VectorOp::Fill {
+                        path: Arc::new(path),
+                        rule,
+                        paint,
+                        opacity,
+                        bounds,
+                    });
+                }
+            }
+        }
+    }
+    placed
+}
+
+fn fill_bounds(ops: &[VectorOp]) -> IRect {
+    ops.iter()
+        .filter_map(|op| match op {
+            VectorOp::Fill { bounds, .. } => Some(*bounds),
+            _ => None,
+        })
+        .fold(IRect::default(), IRect::union)
+}
+
+const WHOLE_PLANE: IRect = IRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
 
 fn canvas_rect(size: CanvasSize) -> IRect {
     IRect::new(
@@ -356,8 +462,10 @@ pub fn build_scene_with_items(
     size: CanvasSize,
 ) -> (VectorScene, Vec<String>) {
     let mut dashes = DashBudget::default();
-    let mut builder = Builder::new(size, true, false, &mut dashes);
-    let (_, chunks) = builder.group(items, Affine::IDENTITY, "items");
+    let mut builder = Builder::new(size, true, false, &mut dashes, NEVER);
+    let (_, chunks) = builder
+        .group(items, Affine::IDENTITY, "items")
+        .unwrap_or_default();
     let (ops, owners): (Vec<_>, Vec<_>) = back_to_front(chunks).into_iter().unzip();
     (VectorScene::new(ops, size.width, size.height), owners)
 }
@@ -366,9 +474,11 @@ pub fn build_scene_with_items(
 #[must_use]
 pub fn item_paths(items: &[EvaluatedItem], size: CanvasSize) -> Vec<ItemPath> {
     let mut dashes = DashBudget::default();
-    let mut builder = Builder::new(size, true, true, &mut dashes);
-    builder.group(items, Affine::IDENTITY, "items");
-    builder.records.unwrap_or_default()
+    let mut builder = Builder::new(size, true, true, &mut dashes, NEVER);
+    match builder.group(items, Affine::IDENTITY, "items") {
+        Ok(_) => builder.records.unwrap_or_default(),
+        Err(Stopped) => Vec::new(),
+    }
 }
 
 fn back_to_front(chunks: Chunks) -> Vec<(VectorOp, String)> {
@@ -376,21 +486,30 @@ fn back_to_front(chunks: Chunks) -> Vec<(VectorOp, String)> {
 }
 
 impl<'a> Builder<'a> {
-    fn new(size: CanvasSize, named: bool, records: bool, dashes: &'a mut DashBudget) -> Self {
+    fn new(
+        size: CanvasSize,
+        named: bool,
+        records: bool,
+        dashes: &'a mut DashBudget,
+        stop: &'a dyn Fn() -> bool,
+    ) -> Self {
         Self {
             size,
-            canvas: canvas_rect(size),
+            canvas: Some(size),
             named,
             records: records.then(Vec::new),
             dashes,
+            stop,
         }
     }
 
     /// `path` projected near the canvas output is clipped to, which a box placed on it may not
     /// share an origin or size with.
     fn project_far(&self, path: BezPath) -> BezPath {
-        let side = |edge: i32| u32::try_from(edge).unwrap_or(0);
-        project_far(path, side(self.canvas.x1), side(self.canvas.y1))
+        match self.canvas {
+            Some(canvas) => project_far(path, canvas.width, canvas.height),
+            None => path,
+        }
     }
 
     /// The pixel size of the space positions are normalized in.
@@ -424,10 +543,13 @@ impl<'a> Builder<'a> {
         items: &[EvaluatedItem],
         to_device: Affine,
         at: &str,
-    ) -> (Vec<Entry>, Chunks) {
+    ) -> Result<(Vec<Entry>, Chunks), Stopped> {
         let mut entries: Vec<Entry> = Vec::new();
         let mut chunks: Chunks = Vec::new();
         for (index, item) in items.iter().enumerate() {
+            if (self.stop)() {
+                return Err(Stopped);
+            }
             let at = if self.named {
                 format!("{at}[{index}]")
             } else {
@@ -442,7 +564,7 @@ impl<'a> Builder<'a> {
                     } else {
                         String::new()
                     };
-                    let (inner, drawing) = self.group(items, to_device * local, &inner_at);
+                    let (inner, drawing) = self.group(items, to_device * local, &inner_at)?;
                     if let (Some(records), Some(first)) = (&mut self.records, record_index) {
                         let bounds = records[first..]
                             .iter()
@@ -570,7 +692,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        (entries, chunks)
+        Ok((entries, chunks))
     }
 
     fn fill_op(
@@ -586,7 +708,7 @@ impl<'a> Builder<'a> {
         if opacity <= 0.0 || path.elements().is_empty() || !affine::is_invertible(to_device) {
             return None;
         }
-        let bounds = IRect::covering(&path, self.canvas);
+        let bounds = IRect::covering(&path, self.canvas.map_or(WHOLE_PLANE, canvas_rect));
         if bounds.is_empty() {
             return None;
         }

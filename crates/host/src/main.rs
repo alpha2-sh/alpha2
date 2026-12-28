@@ -30,6 +30,7 @@ mod dx12_adapters;
 mod encode;
 mod encoder_refusal;
 mod error;
+mod evidence;
 mod export_decode;
 mod extract_request;
 mod failure;
@@ -67,6 +68,7 @@ mod serve_io;
 #[cfg(all(target_os = "linux", feature = "hwencode"))]
 mod smaller_export;
 mod still;
+mod surface_plan;
 mod teardown;
 mod termination;
 #[cfg(test)]
@@ -153,6 +155,9 @@ const WORKER_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 
 /// What Linux and macOS give the main thread; Windows gives it an eighth of this.
 const COMMAND_STACK_BYTES: usize = 8 << 20;
+
+#[global_allocator]
+static ALLOCATOR: alpha2_os::LimitedAllocator = alpha2_os::LimitedAllocator;
 
 fn main() -> ExitCode {
     alpha2_os::stop_std_handle_inheritance();
@@ -278,8 +283,19 @@ fn exit_unflushed(code: u8) -> ! {
     std::process::exit(i32::from(code));
 }
 
+/// Never returns under a hidden subcommand this host starts its own workers with.
+fn run_as_worker() {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|command| command == crate::plugin_policy::PLUGIN_WORKER)
+    {
+        alpha2_host_plugins::worker::main();
+    }
+}
+
 /// Leaves the GPU host it made, if any, in `host` for [`conclude`] to release.
 fn run(host: &mut Option<Host>) -> Result<(), HostError> {
+    run_as_worker();
     #[cfg(windows)]
     configure_dx12_compiler();
     let mut arguments = decoder_policy(utf8_arguments(env::args_os().skip(1))?);
@@ -294,7 +310,6 @@ fn run(host: &mut Option<Host>) -> Result<(), HostError> {
         }
         Some("export") => export_cli(args.collect(), host),
         Some("conform") => conform_cli(args.collect()),
-        Some(crate::plugin_policy::PLUGIN_WORKER) => alpha2_host_plugins::worker::main(),
         #[cfg(all(target_os = "linux", feature = "hwencode"))]
         Some("probe-gpu-encode") => probe_gpu_encode(args.collect()),
         #[cfg(all(target_os = "macos", feature = "hwencode"))]
@@ -2618,6 +2633,8 @@ fn answer(
         .or(over_limit);
     if let Some(reason) = reason {
         lifecycle.drain(reason, out)?;
+    } else {
+        lifecycle.announce_degradations(out)?;
     }
     write_answer(out, request_id, response, attachments, lifecycle)
 }

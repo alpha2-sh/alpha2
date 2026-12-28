@@ -1525,13 +1525,13 @@ fn encryption_dictionary() -> Vec<u8> {
 }
 
 fn ciphertext(number: usize, object: &[u8]) -> Vec<u8> {
-    let mut objects = vec![b"null".to_vec(); 7];
+    let mut objects = vec![b"null".to_vec(); number.max(7)];
     objects[4] = encryption_dictionary();
     objects[5] = b"<< /Type /Catalog /Pages 7 0 R >>".to_vec();
     objects[6] = b"<< /Type /Pages /Kids [<< /Type /Page >>] /Count 1 >>".to_vec();
     objects[number - 1] = object.to_vec();
     let mut file = b"%PDF-1.4\n".to_vec();
-    let mut table = "xref\n0 8\n0000000000 65535 f \n".to_owned();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
     for (index, object) in objects.iter().enumerate() {
         writeln!(table, "{:010} 00000 n ", file.len()).expect("write");
         file.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
@@ -1555,6 +1555,15 @@ fn ciphertext(number: usize, object: &[u8]) -> Vec<u8> {
 }
 
 fn encrypted_page(kids: &str, extra: &[u8], held: &[(u32, u32, u16)]) -> Vec<u8> {
+    encrypted_page_with(kids, extra, held, &[])
+}
+
+fn encrypted_page_with(
+    kids: &str,
+    extra: &[u8],
+    held: &[(u32, u32, u16)],
+    from_16: &[Vec<u8>],
+) -> Vec<u8> {
     let tree = pdf_object_stream(&[
         (10, b"<< /Type /Catalog /Pages 11 0 R >>"),
         (11, format!("<< /Type /Pages {kids} /Count 1 >>").as_bytes()),
@@ -1572,7 +1581,9 @@ fn encrypted_page(kids: &str, extra: &[u8], held: &[(u32, u32, u16)]) -> Vec<u8>
         b"null".to_vec(),
         encryption_dictionary(),
     ];
-    let table_ending_like_the_encryption = 15;
+    objects.resize(15, b"null".to_vec());
+    objects.extend_from_slice(from_16);
+    let table_ending_like_the_encryption = objects.len().next_multiple_of(10) + 5;
     objects.resize(table_ending_like_the_encryption - 1, b"null".to_vec());
     pdf_of_object_streams_with(ENCRYPTED, &objects, &listed)
 }
@@ -1623,6 +1634,24 @@ fn an_object_stream_encrypted_under_a_part_of_its_number_is_measured() {
     let at = find(&file, b"\n3 0 obj").expect("object 3");
     file[at] = b'1';
     refused_saying(file, TABLES_TOO_LARGE);
+}
+
+#[test]
+fn a_stream_whose_number_ends_like_an_object_streams_is_not_read_as_one() {
+    let mut noise = 1_u32;
+    let noise: Vec<u8> = std::iter::repeat_with(|| {
+        noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        noise.to_be_bytes()[0]
+    })
+    .take(300 << 10)
+    .collect();
+    let mut from_16 = vec![b"null".to_vec(); 6];
+    from_16.push(ciphertext(
+        22,
+        &stream("/Filter /FlateDecode", &flate(&noise)),
+    ));
+    let file = encrypted_page_with(ONE_KID, b"null", &[], &from_16);
+    open(file.into(), &pdf_source(1, WHITE)).expect("object 22 is no object stream");
 }
 
 #[test]

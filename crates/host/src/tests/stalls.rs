@@ -48,6 +48,7 @@ fn stalling_job(index: u64) -> DecodeJob {
             source_id: SourceId::new("video-source").expect("source ID"),
             media_time: time,
             following: false,
+            reduction: 1,
         }],
         reverse_runs: HashMap::new(),
     }
@@ -287,7 +288,7 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
     }))
     .expect("project");
     let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals,
             ..alpha2_host_pipeline::providers::ProviderFiles::default()
@@ -315,6 +316,7 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
         source_id: SourceId::new(source).expect("source ID"),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     let started = Instant::now();
     worker
@@ -340,6 +342,85 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
         "the opens took only {:?}",
         started.elapsed()
     );
+}
+
+/// How long a pool with `stall_timeout` takes to end when it is cancelled early in the open of an
+/// animation, whose 60 frames each hold the open for 50 ms.
+#[cfg(feature = "extensions")]
+fn end_during_a_provider_open(stall_timeout: Duration) -> Duration {
+    let scratch = scratch_directory("cancelled-open");
+    let path = scratch.join("one.png");
+    write_noise_apng(&path, 256, 60);
+    let project: Project = serde_json::from_value(json!({
+        "schema_version": 1, "id": "long-animation", "name": "Long animation",
+        "settings": {"width": 256, "height": 256, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+        "sources": [
+            {"id": "one", "locator": "asset://one", "kind": "video", "provider": {"format": "animated_image"}}
+        ],
+        "timeline": {"tracks": [
+            {"id": "v1", "name": "V1", "kind": "video", "clips": [{"id": "a", "source_id": "one",
+                "timeline_range": {"start": 0, "end": 120_000},
+                "source_range": {"start": 0, "end": 120_000}}]}
+        ]}
+    }))
+    .expect("project");
+    let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
+        &engine_project(&project),
+        alpha2_host_pipeline::providers::ProviderFiles {
+            originals: HashMap::from([("one".to_owned(), path.into())]),
+            ..alpha2_host_pipeline::providers::ProviderFiles::default()
+        },
+        (256, 256),
+        u64::MAX,
+    ));
+    let config = crate::decode::DecodeWorkerConfig {
+        stall_timeout,
+        decoder_shards: 1,
+        stall: Some(crate::decode::InjectedStall::SlowProgress(
+            Duration::from_millis(50),
+        )),
+        ..decode_worker_config(providers, 1)
+    };
+    let cancel = CancelToken::default();
+    let worker = crate::decode::DecodeWorker::spawn(
+        &project,
+        &HashMap::new(),
+        &config,
+        cancel.clone(),
+        PipelineFailure::default(),
+    )
+    .expect("decode worker");
+    worker
+        .send(DecodeJob {
+            generation: 0,
+            index: 0,
+            time: MediaTime::ZERO,
+            needs: vec![FrameNeed {
+                reader: None,
+                clip_id: ClipId::new("a").expect("clip ID"),
+                source_id: SourceId::new("one").expect("source ID"),
+                media_time: MediaTime::ZERO,
+                following: false,
+                reduction: 1,
+            }],
+            reverse_runs: HashMap::new(),
+        })
+        .expect("the pool takes the job");
+    std::thread::sleep(Duration::from_millis(200));
+    cancel.cancel();
+    let cancelled = Instant::now();
+    drop(worker);
+    cancelled.elapsed()
+}
+
+/// A pool that waited for the open, or left its thread behind at the stall limit, takes 2 s.
+#[cfg(feature = "extensions")]
+#[test]
+fn a_cancelled_export_does_not_wait_for_the_rest_of_a_provider_open() {
+    for stall_timeout in [Duration::from_secs(20), Duration::from_secs(2)] {
+        let took = end_during_a_provider_open(stall_timeout);
+        assert!(took < Duration::from_millis(1500), "{took:?}");
+    }
 }
 
 /// A provider calls no `FFmpeg`, so a shard past the limit inside one is reported as inside the
@@ -371,7 +452,7 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
     }))
     .expect("project");
     let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([("animation".to_owned(), path.into())]),
             ..alpha2_host_pipeline::providers::ProviderFiles::default()
@@ -393,6 +474,7 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
         source_id: SourceId::new("animation").expect("source ID"),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     let worker = crate::decode::DecodeWorker::spawn(
         &project,

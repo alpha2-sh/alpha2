@@ -6,13 +6,15 @@
 
 use std::collections::HashMap;
 
-use alpha2_audio::{Interpolator, SearchSignal, Stretch, StretchReader};
+use alpha2_audio::{Interpolator, SearchSignal, Stretch, StretchReader, sound_sample};
 use alpha2_eval::{ActiveAudioClip, TimeCurve};
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId};
 use alpha2_model::{AudioRead, ClipId, TimeMap};
 use alpha2_time::{TICKS_PER_SECOND, TimeRange};
 
-use super::{AudioRenderer, Fill, SourceMap, filtered, mixed_sample, sample_at_or_after};
+use super::{
+    AudioRenderer, Fill, SourceMap, SourcePlanes, filtered, mixed_sample, sample_at_or_after,
+};
 use crate::downmix::Downmix;
 
 const JOIN_GAP_SECONDS: f64 = 0.25;
@@ -147,7 +149,7 @@ impl Resampling {
             };
             tap.interpolator.weights(tap.fraction, weights);
             for (output, plane) in outputs.iter_mut().zip(stretched) {
-                output[index] = filtered(plane, first_tap, weights);
+                output[index] = filtered(plane, first_tap, weights, true);
             }
         }
     }
@@ -384,19 +386,24 @@ impl<'a> GrainMap<'a> {
         let out = &mut out[place(low)..place(high)];
         let earliest = if self.reversed { 1 - high } else { low };
         let index = pieces.partition_point(|piece| piece.requested_end <= earliest);
-        let Some(SourcePiece { block, downmix, .. }) = pieces.get(index) else {
+        let Some(piece) = pieces.get(index) else {
             out.fill(0.0);
             return;
         };
-        let mix = downmix.channel(channel);
+        let SourcePiece { block, planes, .. } = piece;
+        let mix = piece.downmix.channel(channel);
         let covered = |plane: usize| {
             let first = usize::try_from(earliest - block.start_sample).ok()?;
             block.channels[plane].get(first..first.checked_add(out.len())?)
         };
         match mix.unity().and_then(covered) {
             Some(samples) => {
-                for (out, &sample) in out.iter_mut().zip(samples) {
-                    *out = if sample.is_finite() { sample } else { 0.0 };
+                if planes.sound {
+                    out.copy_from_slice(samples);
+                } else {
+                    for (out, &sample) in out.iter_mut().zip(samples) {
+                        *out = sound_sample(sample);
+                    }
                 }
                 if self.reversed {
                     out.reverse();
@@ -405,7 +412,7 @@ impl<'a> GrainMap<'a> {
             None => {
                 for (at, out) in (low..high).zip(out) {
                     let index = self.source(at) - block.start_sample;
-                    *out = mixed_sample(mix, &block.channels, index);
+                    *out = mixed_sample(mix, *planes, index);
                 }
             }
         }
@@ -428,6 +435,7 @@ impl<'a> GrainMap<'a> {
 struct SourcePiece<'a> {
     requested_end: i64,
     block: &'a AudioBlock,
+    planes: SourcePlanes<'a>,
     downmix: Downmix,
 }
 
@@ -617,6 +625,7 @@ impl AudioRenderer {
             pieces.push(SourcePiece {
                 requested_end: to,
                 block: span.block,
+                planes: SourcePlanes::of(span.block, from, to),
                 downmix,
             });
         }

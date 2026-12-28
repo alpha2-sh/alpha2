@@ -576,7 +576,7 @@ fn a_stroke_width_mixes_toward_its_reach_by_the_clamped_selection() {
         20.0,
     );
     assert!(negative.iter().all(|state| state.stroke_width.is_none()));
-    let (capped, _) = cluster_states(
+    let (wide, _) = cluster_states(
         &row(1),
         &[],
         &[widening([1.0, 1.0], 0.5)],
@@ -584,10 +584,10 @@ fn a_stroke_width_mixes_toward_its_reach_by_the_clamped_selection() {
         400.0,
     );
     assert_eq!(
-        capped[0].stroke_width,
+        wide[0].stroke_width,
         Some(StrokeWidthMix {
             keep: 0.0,
-            add: crate::MAX_STROKE_PIXELS
+            add: 200.0
         })
     );
     let (composed, _) = cluster_states(

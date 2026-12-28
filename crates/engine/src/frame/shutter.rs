@@ -61,7 +61,7 @@ impl FrameMotion {
         if samples.iter().all(|sample| *sample == samples[0]) {
             return Placement::Plain(samples.swap_remove(0));
         }
-        if samples.iter().all(|sample| sample.opacity <= 0.0) {
+        if !samples.iter().any(EvaluatedVisual::is_visible) {
             return Placement::Plain(EvaluatedVisual {
                 opacity: 0.0,
                 ..at_frame
@@ -109,8 +109,8 @@ fn sample_count(finest: &[EvaluatedVisual], canvas_pixels: (f64, f64), most: u32
 impl Placement {
     pub(super) fn is_invisible(&self) -> bool {
         match self {
-            Self::Plain(visual) => visual.opacity <= 0.0,
-            Self::Averaged(samples) => samples.iter().all(|sample| sample.opacity <= 0.0),
+            Self::Plain(visual) => !visual.is_visible(),
+            Self::Averaged(samples) => !samples.iter().any(EvaluatedVisual::is_visible),
         }
     }
 

@@ -14,6 +14,15 @@ export const SIMULATIONS = Object.freeze([
   "frame-layout-ignored",
   // A VideoDecoder puts out H.264 frames in decode order, not presentation order.
   "decode-order",
+  // A VideoDecoder puts H.264 and HEVC out as full-range NV12 labelled BT.709 with an sRGB
+  // transfer, whatever the stream says. The matrix of the stream stays in the planes.
+  "full-range-decoder",
+  // A VideoDecoder ignores displayAspectWidth and displayAspectHeight of its configuration.
+  "display-aspect-ignored",
+  // A VideoFrame with alpha is drawn source-over whatever the canvas operation is.
+  "alpha-draws-over",
+  // A capture of a WebGPU canvas does not wait for the GPU: it holds what the last one held.
+  "capture-before-gpu",
 ]);
 
 const AAC_FRAME = 1024;
@@ -39,6 +48,10 @@ export function installSimulations(names) {
     });
   if (on.has("frame-layout-ignored")) frameLayoutIgnored();
   if (on.has("decode-order")) decodeOrder();
+  if (on.has("full-range-decoder")) convertDecoded(fullRangeNv12);
+  if (on.has("display-aspect-ignored")) convertDecoded(squarePixels);
+  if (on.has("alpha-draws-over")) alphaDrawsOver();
+  if (on.has("capture-before-gpu")) captureBeforeGpu();
 }
 
 // Keeps `instanceof` and static methods working.
@@ -211,4 +224,219 @@ function decodeOrder() {
     };
     return decoder;
   });
+}
+
+/**
+ * @param {(frame: VideoFrame, codec: string) => VideoFrame | Promise<VideoFrame>} convert
+ *   returns the frame itself or closes it.
+ */
+function convertDecoded(convert) {
+  wrapConstructor("VideoDecoder", (Decoder, [init]) => {
+    let codec = "";
+    let generation = 0;
+    let outputs = Promise.resolve();
+    const decoder = new Decoder({
+      ...init,
+      output: (frame) => {
+        const started = generation;
+        const converting = Promise.resolve(convert(frame, codec));
+        outputs = outputs
+          .then(async () => {
+            const converted = await converting;
+            if (started === generation) init.output(converted);
+            else converted.close();
+          })
+          .catch(init.error);
+      },
+    });
+    const configure = decoder.configure.bind(decoder);
+    decoder.configure = (config) => {
+      codec = config.codec;
+      configure(config);
+    };
+    const flush = decoder.flush.bind(decoder);
+    decoder.flush = async () => {
+      await flush();
+      await outputs;
+    };
+    for (const end of ["reset", "close"]) {
+      const original = decoder[end].bind(decoder);
+      decoder[end] = () => {
+        generation += 1;
+        original();
+      };
+    }
+    return decoder;
+  });
+}
+
+function squarePixels(frame) {
+  const { width, height } = frame.visibleRect;
+  if (frame.displayWidth === width && frame.displayHeight === height)
+    return frame;
+  const square = new VideoFrame(frame, {
+    displayWidth: width,
+    displayHeight: height,
+  });
+  frame.close();
+  globalThis.squaredFrames = (globalThis.squaredFrames ?? 0) + 1;
+  return square;
+}
+
+const byte = (value) => Math.max(0, Math.min(255, Math.round(value)));
+
+async function fullRangeNv12(frame, codec) {
+  const { format, timestamp, duration, visibleRect } = frame;
+  if (
+    !/^(avc|hev|hvc)/.test(codec) ||
+    !/^(I420|NV12|I420P10)$/.test(format ?? "") ||
+    frame.colorSpace.fullRange === true
+  )
+    return frame;
+  const bytes = new Uint8Array(frame.allocationSize());
+  const planes = await frame.copyTo(bytes);
+  const wide = format === "I420P10";
+  const read = (plane, x, y) => {
+    const { offset, stride } = planes[plane];
+    const at = offset + y * stride + x * (wide ? 2 : 1);
+    return wide ? (bytes[at] + 256 * bytes[at + 1]) / 4 : bytes[at];
+  };
+  const { width, height } = visibleRect;
+  const columns = Math.ceil(width / 2);
+  const rows = Math.ceil(height / 2);
+  const out = new Uint8Array(width * height + columns * rows * 2);
+  for (let y = 0; y < height; y += 1)
+    for (let x = 0; x < width; x += 1)
+      out[y * width + x] = byte(((read(0, x, y) - 16) * 255) / 219);
+  for (let y = 0; y < rows; y += 1)
+    for (let x = 0; x < columns; x += 1)
+      for (const c of [0, 1]) {
+        const value =
+          format === "NV12" ? read(1, 2 * x + c, y) : read(1 + c, x, y);
+        out[width * height + (y * columns + x) * 2 + c] = byte(
+          ((value - 128) * 255) / 224 + 128,
+        );
+      }
+  const { displayWidth, displayHeight } = frame;
+  frame.close();
+  globalThis.fullRangeFrames = (globalThis.fullRangeFrames ?? 0) + 1;
+  return new VideoFrame(out, {
+    format: "NV12",
+    codedWidth: width,
+    codedHeight: height,
+    displayWidth,
+    displayHeight,
+    timestamp,
+    duration: duration ?? undefined,
+    colorSpace: {
+      primaries: "bt709",
+      transfer: "iec61966-2-1",
+      matrix: "bt709",
+      fullRange: true,
+    },
+  });
+}
+
+function alphaDrawsOver() {
+  for (const Context of [
+    globalThis.OffscreenCanvasRenderingContext2D,
+    globalThis.CanvasRenderingContext2D,
+  ]) {
+    if (Context === undefined) continue;
+    const draw = /** @type {(...args: any[]) => void} */ (
+      Context.prototype.drawImage
+    );
+    Context.prototype.drawImage = function (image, ...rest) {
+      const { globalCompositeOperation } = this;
+      if (
+        !(image instanceof VideoFrame) ||
+        !/^(I4..A|RGBA|BGRA)/.test(image.format ?? "") ||
+        globalCompositeOperation !== "copy"
+      )
+        return draw.call(this, image, ...rest);
+      this.globalCompositeOperation = "source-over";
+      globalThis.framesDrawnOver = (globalThis.framesDrawnOver ?? 0) + 1;
+      try {
+        return draw.call(this, image, ...rest);
+      } finally {
+        this.globalCompositeOperation = globalCompositeOperation;
+      }
+    };
+  }
+}
+
+function captureBeforeGpu() {
+  const { GPUQueue, GPUCanvasContext } = /** @type {any} */ (globalThis);
+  if (GPUQueue === undefined) return;
+  const submitted = new WeakMap();
+  const finished = new WeakMap();
+  const queues = new WeakMap();
+  const captured = new WeakMap();
+  const { submit, onSubmittedWorkDone } = GPUQueue.prototype;
+  GPUQueue.prototype.submit = function (...args) {
+    submitted.set(this, (submitted.get(this) ?? 0) + 1);
+    return submit.apply(this, args);
+  };
+  GPUQueue.prototype.onSubmittedWorkDone = async function () {
+    const waitedFor = submitted.get(this) ?? 0;
+    await onSubmittedWorkDone.call(this);
+    finished.set(this, Math.max(waitedFor, finished.get(this) ?? 0));
+  };
+  const { configure } = GPUCanvasContext.prototype;
+  GPUCanvasContext.prototype.configure = function (configuration) {
+    queues.set(this.canvas, configuration.device.queue);
+    return configure.call(this, configuration);
+  };
+  const working = (canvas) => {
+    const queue = queues.get(canvas);
+    return (
+      queue !== undefined &&
+      (submitted.get(queue) ?? 0) > (finished.get(queue) ?? 0)
+    );
+  };
+  const copyOf = (canvas, bitmap) => {
+    const copy = new OffscreenCanvas(canvas.width, canvas.height);
+    const context = /** @type {OffscreenCanvasRenderingContext2D} */ (
+      copy.getContext("2d")
+    );
+    if (bitmap !== undefined) context.drawImage(bitmap, 0, 0);
+    return copy;
+  };
+  const stale = (canvas) => {
+    globalThis.staleCaptures = (globalThis.staleCaptures ?? 0) + 1;
+    return copyOf(canvas, captured.get(canvas));
+  };
+  const captures = new BroadcastChannel("finished-captures");
+  const countCapture = () => {
+    globalThis.finishedCaptures = (globalThis.finishedCaptures ?? 0) + 1;
+  };
+  captures.onmessage = countCapture;
+  if ("unref" in captures && typeof captures.unref === "function")
+    captures.unref();
+  const keep = (canvas, bitmap) => {
+    countCapture();
+    captures.postMessage(null);
+    captured.set(canvas, copyOf(canvas, bitmap));
+  };
+  const { transferToImageBitmap } = OffscreenCanvas.prototype;
+  OffscreenCanvas.prototype.transferToImageBitmap = function () {
+    if (!queues.has(this)) return transferToImageBitmap.call(this);
+    const late = working(this);
+    const bitmap = transferToImageBitmap.call(this);
+    if (!late) {
+      keep(this, bitmap);
+      return bitmap;
+    }
+    bitmap.close();
+    return transferToImageBitmap.call(stale(this));
+  };
+  const create = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = async (source, ...rest) => {
+    if (!queues.has(source)) return create(source, ...rest);
+    if (working(source)) return create(stale(source), ...rest);
+    const whole = await create(source);
+    keep(source, whole);
+    whole.close();
+    return create(captured.get(source), ...rest);
+  };
 }

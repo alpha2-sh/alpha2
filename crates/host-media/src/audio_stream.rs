@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use alpha2_container::{
     AudioCodec, AudioTrack, ContainerReader, DemuxError, Packet, ParametricStereo, PcmFormat,
-    TrackId, TrackInfo, TrackKind,
+    TrackId, TrackInfo, TrackKind, audio_seek_preroll,
 };
 use alpha2_media::{
     AudioBlock, CancelToken, DecodeError, DecodeEvent, DecodeRequest, DecodeResult, Decoder,
@@ -216,20 +216,6 @@ impl AudioDecodeBackend for PcmSession {
         Ok(())
     }
 }
-
-/// Samples at 48 kHz an Opus decoder decodes before a seek target when the container declares no
-/// pre-roll: the 80 ms RFC 7845 section 4.6 asks for at least.
-const OPUS_SEEK_PREROLL: u32 = 3_840;
-
-/// The least Opus pre-roll, 400 ms at 48 kHz: the decoder keeps converging past the RFC's 80 ms,
-/// to under 1e-6 of a straight decode from 400 ms, the pre-roll of the desktop host.
-const OPUS_CONVERGED_PREROLL: u32 = 19_200;
-
-/// The least pre-roll for every codec, 100 ms: the desktop host's. A platform decoder resumed one
-/// frame before its target still differs from a straight decode by up to about 1e-4 for the next
-/// frames, so a codec's spec minimum alone would not give the samples the desktop host gives; the
-/// codec's own figure decides where it is longer (low sample rates).
-const SHARED_SEEK_PREROLL: MediaTime = MediaTime::from_ticks(TICKS_PER_SECOND / 10);
 
 /// Samples per block handed out.
 const BLOCK_FRAMES: usize = 1_024;
@@ -481,52 +467,27 @@ fn decodes_to_a_pair(
 /// How far before a seek target decoding starts, so samples from the target on come out as a
 /// straight decode gives them.
 ///
-/// The codec's own need, at least [`SHARED_SEEK_PREROLL`], comes first, then one timestamp unit
-/// (the reader seeks by rounded timestamps) and the resampler's reach before its first output when
-/// the project rate differs.
+/// The codec's own need ([`audio_seek_preroll`], or the pre-roll the container declares where that
+/// is longer) comes first, then one timestamp unit (the reader seeks by rounded timestamps) and the
+/// resampler's reach before its first output when the project rate differs.
 fn seek_preroll(audio: &AudioTrack, timescale: u32, project_rate: u32) -> MediaTime {
     let rate = audio.sample_rate.max(1);
-    // Samples and the rate they are counted at.
-    let codec = match audio.codec {
-        // Each frame's IMDCT output is overlap-added with the previous frame's (ISO/IEC 14496-3
-        // 4.6.11), so the frame before the target's decodes first.
-        AudioCodec::Aac => {
-            Some(crate::aac::core_frame(&audio.codec_private).unwrap_or((1_024, rate)))
-        }
-        AudioCodec::Opus => {
-            let declared = audio.seek_preroll.unwrap_or(OPUS_SEEK_PREROLL);
-            Some((declared.max(OPUS_CONVERGED_PREROLL), 48_000))
-        }
-        // A packet's window overlaps the previous packet's, and blocks reach 8192 samples
-        // (Vorbis I specification 4.2.2).
-        AudioCodec::Vorbis => Some((8_192, rate)),
-        // Layer III `main_data_begin` reaches up to 511 bytes back (ISO/IEC 11172-3), six 96-byte
-        // frames at its lowest rate, plus one frame of filterbank overlap: 7 x 1152.
-        AudioCodec::Mp3 => Some((8_064, rate)),
-        // Each block's MDCT overlaps the previous block's; a frame is 1536 samples (ATSC A/52).
-        AudioCodec::Ac3 | AudioCodec::Eac3 => Some((1_536, rate)),
-        // The core's QMF history spans less than one frame of at most 4096 samples
-        // (ETSI TS 102 114).
-        AudioCodec::Dts => Some((4_096, rate)),
-        // Frames decode alone.
-        AudioCodec::Pcm(_) | AudioCodec::Flac | AudioCodec::Alac => Some((0, rate)),
-        AudioCodec::Other(_) => None,
-    };
     let ticks = |samples: u64, rate: u32| {
         let ticks = (u128::from(samples) * u128::from(TICKS_PER_SECOND.unsigned_abs()))
             .div_ceil(u128::from(rate.max(1)));
         i64::try_from(ticks).unwrap_or(i64::MAX)
     };
-    let codec = codec
-        .map_or(0, |(samples, rate)| ticks(u64::from(samples), rate))
-        .max(SHARED_SEEK_PREROLL.ticks());
+    let config = Some(&audio.codec_private[..]).filter(|config| !config.is_empty());
+    let declared = audio
+        .seek_preroll
+        .filter(|_| audio.codec == AudioCodec::Opus)
+        .map_or(0, |samples| ticks(u64::from(samples), 48_000));
+    let codec = audio_seek_preroll(&audio.codec, config, rate)
+        .ticks()
+        .max(declared);
     let unit = ticks(1, timescale);
-    let resampler = alpha2_audio::Resampler::new(rate, project_rate)
-        .ok()
-        .filter(|resampler| !resampler.is_identity())
-        .map_or(0, |resampler| {
-            ticks(resampler.half_taps().unsigned_abs(), rate)
-        });
+    let reach = alpha2_audio::Resampler::half_taps_of(rate, project_rate);
+    let resampler = ticks(reach.unsigned_abs(), rate);
     MediaTime::from_ticks(codec.saturating_add(unit).saturating_add(resampler))
 }
 
@@ -886,7 +847,7 @@ impl AudioStream {
 
     fn restart(&mut self, first: Option<i64>) -> Result<(), DecodeError> {
         self.backend.flush()?;
-        self.timeline = SourceTimeline::new(self.project_rate, self.channels, first);
+        self.timeline.restart(self.channels, first);
         self.pending.iter_mut().for_each(VecDeque::clear);
         self.next_sample = None;
         self.input = Input::Open;

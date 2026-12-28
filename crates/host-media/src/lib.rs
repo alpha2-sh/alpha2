@@ -33,12 +33,13 @@ mod threads;
 pub mod tools;
 pub mod video_stream;
 pub mod vt_sei;
+pub mod watched;
 
 #[cfg(feature = "cpal-host")]
 pub use audio_host::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 pub use audio_host::{
     DEFAULT_TRUE_PEAK_CEILING_DBTP, DecodedAudioSources, HostAudioConfig, HostSampleFormat,
-    LoudnessOutcome, LoudnessTarget, OfflineAudioError, negotiate_output_config, render_offline,
+    LoudnessOutcome, LoudnessTarget, negotiate_output_config,
 };
 pub use encode_watch::{EncodeCallWatch, watch_encode_calls};
 pub use panic_text::panic_text;

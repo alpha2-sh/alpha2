@@ -26,6 +26,23 @@ impl Piece {
     fn end(&self) -> i64 {
         self.start.saturating_add(self.len())
     }
+
+    fn copy_into(&self, channel: usize, first: i64, output: &mut [f32]) {
+        let last = first.saturating_add(i64::try_from(output.len()).unwrap_or(i64::MAX));
+        let from = self.start.max(first);
+        let index = |position: i64, start: i64| usize::try_from(position - start).unwrap_or(0);
+        let count = index(self.end().min(last), from);
+        let skip = index(from, self.start);
+        let output = &mut output[index(from, first)..][..count];
+        let (head, tail) = self.planes[channel].as_slices();
+        let of_head = head.len().saturating_sub(skip).min(count);
+        let (first, second) = output.split_at_mut(of_head);
+        if of_head > 0 {
+            first.copy_from_slice(&head[skip..][..of_head]);
+        }
+        let skip = skip.saturating_sub(head.len());
+        second.copy_from_slice(&tail[skip..][..second.len()]);
+    }
 }
 
 /// Source audio at one rate: pieces in order, silence between them.
@@ -65,22 +82,19 @@ impl Segment {
             .pieces
             .iter()
             .filter(|piece| piece.start < span.end && piece.end() > span.start);
+        if self.resampler.is_identity() {
+            output.fill(0.0);
+            for piece in overlapping {
+                piece.copy_into(channel, span.start, output);
+            }
+            return;
+        }
         let mut scratch = None::<Vec<f32>>;
         for piece in overlapping {
             let scratch = scratch.get_or_insert_with(|| {
                 vec![0.0; usize::try_from(span.end - span.start).unwrap_or(0)]
             });
-            let from = piece.start.max(span.start);
-            let to = piece.end().min(span.end);
-            let skip = usize::try_from(from - piece.start).unwrap_or(0);
-            let count = usize::try_from(to - from).unwrap_or(0);
-            let at = usize::try_from(from - span.start).unwrap_or(0);
-            for (slot, sample) in scratch[at..at + count]
-                .iter_mut()
-                .zip(piece.planes[channel].range(skip..skip + count))
-            {
-                *slot = *sample;
-            }
+            piece.copy_into(channel, span.start, scratch);
         }
         match scratch {
             Some(scratch) => self.resampler.resample(&scratch, span.start, first, output),
@@ -128,6 +142,7 @@ pub struct SourceTimeline {
     target_rate: u32,
     channels: usize,
     segments: VecDeque<Segment>,
+    spare: Option<Box<Resampler>>,
     /// The next output sample [`produce`](Self::produce) gives; `None` until a sample is placed.
     next: Option<i64>,
     /// No output before this one is given: a seek's target.
@@ -144,10 +159,25 @@ impl SourceTimeline {
             target_rate,
             channels,
             segments: VecDeque::new(),
+            spare: None,
             next: None,
             first,
             peak_held: 0,
         }
+    }
+
+    /// Forgets every sample, as a new timeline of `channels` planes that gives no output before
+    /// sample `first` when set. The rate converter is kept for a source that goes on at its rate.
+    pub fn restart(&mut self, channels: usize, first: Option<i64>) {
+        let spare = self
+            .segments
+            .pop_back()
+            .map(|segment| Box::new(segment.resampler))
+            .or_else(|| self.spare.take());
+        *self = Self {
+            spare,
+            ..Self::new(self.target_rate, channels, first)
+        };
     }
 
     /// The most source samples per channel held at once so far.
@@ -208,8 +238,11 @@ impl SourceTimeline {
             if let Some(segment) = self.segments.back_mut() {
                 segment.ended = true;
             }
-            let resampler = Resampler::new(rate, self.target_rate)
-                .map_err(|error| DecodeError::Unsupported(error.to_string()))?;
+            let resampler = match self.spare.take() {
+                Some(spare) if spare.source_rate() == rate => *spare,
+                _ => Resampler::new(rate, self.target_rate)
+                    .map_err(|error| DecodeError::Unsupported(error.to_string()))?,
+            };
             self.segments.push_back(Segment {
                 resampler,
                 pieces: VecDeque::new(),
@@ -359,6 +392,31 @@ mod tests {
         assert!(continues(i64::MAX - 1, i64::MAX, 0, u32::MAX, 0));
         assert!(continues(i64::MIN + 1, i64::MIN, -5, 48_000, -5));
         assert!(continues(0, i64::MAX / 2, 0, 0, i64::MAX));
+    }
+
+    #[test]
+    fn a_restarted_timeline_gives_the_samples_of_a_new_one() {
+        let chunk = |from: i64| {
+            let planes = (from..from + 5_000)
+                .map(|n| f32::from(i8::try_from(n * 7 % 97).expect("small")))
+                .collect();
+            vec![planes]
+        };
+        for (before, after) in [(44_100, 44_100), (44_100, 48_000), (48_000, 48_000)] {
+            let mut restarted = SourceTimeline::new(48_000, 1, None);
+            restarted.place(before, 0, chunk(0)).expect("placed");
+            drain(&mut restarted);
+            restarted.restart(1, Some(12_345));
+            restarted.restart(1, Some(12_345));
+            let mut fresh = SourceTimeline::new(48_000, 1, Some(12_345));
+            for timeline in [&mut restarted, &mut fresh] {
+                timeline
+                    .place(after, 10_000, chunk(10_000))
+                    .expect("placed");
+                timeline.finish();
+            }
+            assert_eq!(drain(&mut restarted), drain(&mut fresh), "{after}");
+        }
     }
 
     fn drain(timeline: &mut SourceTimeline) -> (i64, Vec<f32>) {

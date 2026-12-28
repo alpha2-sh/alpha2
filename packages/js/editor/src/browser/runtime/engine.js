@@ -4,6 +4,7 @@ import { FrameSupply } from "alpha2/frame-supply";
 import { lossReportFromJson } from "alpha2/gpu-recovery";
 import { createRenderer } from "alpha2/renderer-choice";
 import { secondsToTicks } from "alpha2/project";
+import { wasmTrapCode } from "alpha2/worker-error";
 import { registerCaptionFonts } from "./caption-fonts.js";
 import { drawnEffectResources } from "../../core/compositions.js";
 import { EditorError } from "../../core/document.js";
@@ -26,6 +27,7 @@ const effectKey = (definition) => `${definition.id}@${definition.version}`;
  */
 export class Engine {
   #registry = null;
+  #crashed = false;
   #project = null;
   #supply = null;
   #revision = 0;
@@ -197,9 +199,8 @@ export class Engine {
 
   /** The `GpuLossReport` after a GPU loss; undefined before a loss and on the CPU renderer. */
   lossReport() {
-    const registry = this.#registry;
-    if (!registry?.deviceLost) return undefined;
-    return lossReportFromJson(registry.lossReport);
+    if (!this.deviceLost) return undefined;
+    return lossReportFromJson(this.#registry.lossReport);
   }
 
   /** A clock for one run of playback; see the engine's `PlaybackPolicy`. */
@@ -223,7 +224,23 @@ export class Engine {
   }
 
   get deviceLost() {
-    return this.#registry?.deviceLost ?? false;
+    if (this.#crashed) return false;
+    try {
+      return this.#registry?.deviceLost ?? false;
+    } catch {
+      this.#crashed = true;
+      return false;
+    }
+  }
+
+  /** Whether the wasm module trapped in this engine, which draws nothing after it. */
+  get crashed() {
+    return this.#crashed;
+  }
+
+  #noteCrash(error) {
+    for (const reason of [error, error?.cause])
+      if (wasmTrapCode(reason) !== undefined) this.#crashed = true;
   }
 
   /**
@@ -274,6 +291,15 @@ export class Engine {
    */
   loadProject(project, operation = "preview") {
     if (!this.#registry) throw new Error("the renderer is not initialized");
+    try {
+      this.#load(project, operation);
+    } catch (error) {
+      this.#noteCrash(error);
+      throw error;
+    }
+  }
+
+  #load(project, operation) {
     const drawn = project.effect_resources?.length
       ? drawnEffectResources(project)
       : new Set();
@@ -386,7 +412,7 @@ export class Engine {
   }
 
   resize(width, height) {
-    if (!this.#registry) return;
+    if (!this.#registry || this.#crashed) return;
     // Assigning `canvas.width` resets the drawing buffer and surface, so skip an unchanged size.
     if (this.canvas.width === width && this.canvas.height === height) return;
     this.canvas.width = width;
@@ -406,7 +432,7 @@ export class Engine {
    * engine owns the frame schedule. Uploads stay until `beginExportFrame` renders their frame;
    * retiring them earlier could make a frame evict its own first uploads and wait forever.
    */
-  async supply(seconds, { context }) {
+  async supply(seconds, { context, signal }) {
     if (!this.#registry) throw new Error("the renderer is not initialized");
     await this.sources.release(context.liveSourceIds);
     const supplied = await this.#supply.supply(
@@ -416,10 +442,12 @@ export class Engine {
         height: context.height,
         contentOf: this.#contentOf,
         liveSourceIds: context.liveSourceIds,
+        opaqueOf: this.#opaqueOf,
         getLayer: context.getLayer,
-        pixelsFor: this.sources.pixelsFor,
+        pixelsFor: (layer, at, options) =>
+          this.sources.pixelsFor(layer, at, { ...options, signal }),
         retainVideoConsumers: this.sources.retainConsumers,
-        isCurrent: () => true,
+        isCurrent: () => signal?.aborted !== true,
       },
     );
     if (supplied) this.#exportUploads.push(...supplied.uploaded);
@@ -465,6 +493,11 @@ export class Engine {
     return this.sources.contentOf ? this.sources.contentOf(asset) : asset;
   };
 
+  #opaqueOf = (id) => {
+    const asset = this.library.get(id);
+    return asset ? this.sources.opaqueOf?.(asset) : null;
+  };
+
   /** Invalidates outstanding playback renders, for example on seek or pause. */
   invalidate() {
     this.#generation += 1;
@@ -479,9 +512,14 @@ export class Engine {
   /**
    * Requests one frame. Concurrent requests collapse to the newest so scrubbing never queues stale
    * frames. Resolves `{ rendered, unchanged }`: `rendered` is false when superseded, and
-   * `unchanged` means the frame equals the one shown, so nothing was drawn or presented.
+   * `unchanged` means the frame equals the one shown, so nothing was drawn or presented. With
+   * `capture`, the GPU has finished the picture when this resolves and when `onProvisional` is
+   * called, and nothing else is drawn until the promise `onProvisional` returns settled.
    */
-  render(seconds, { generation = null, context, onProvisional } = {}) {
+  render(
+    seconds,
+    { generation = null, context, onProvisional, capture = false } = {},
+  ) {
     if (!this.#registry)
       return Promise.reject(new Error("the renderer is not initialized"));
     return new Promise((resolve, reject) => {
@@ -490,6 +528,7 @@ export class Engine {
         this.#pending.generation = generation;
         this.#pending.context = context;
         this.#pending.onProvisional = onProvisional;
+        this.#pending.capture ||= capture;
         this.#pending.waiters.push({ resolve, reject });
       } else {
         this.#pending = {
@@ -497,6 +536,7 @@ export class Engine {
           generation,
           context,
           onProvisional,
+          capture,
           waiters: [{ resolve, reject }],
         };
       }
@@ -513,6 +553,7 @@ export class Engine {
           const rendered = await this.#renderOnce(request);
           request.waiters.forEach(({ resolve }) => resolve(rendered));
         } catch (error) {
+          this.#noteCrash(error);
           request.waiters.forEach(({ reject }) => reject(error));
         }
       }
@@ -522,7 +563,7 @@ export class Engine {
     }
   }
 
-  async #renderOnce({ seconds, generation, context, onProvisional }) {
+  async #renderOnce({ seconds, generation, context, onProvisional, capture }) {
     const revision = this.#revision;
     const isCurrent = () =>
       revision === this.#revision &&
@@ -533,25 +574,40 @@ export class Engine {
     const superseded = onProvisional ? new AbortController() : null;
     if (!isCurrent()) superseded?.abort();
     this.#superseded = superseded;
+    let nearestDrawn = false;
+    const showNearest = async () => {
+      nearestDrawn = true;
+      if (capture) await this.#registry.submittedWorkDone();
+      if (isCurrent()) await onProvisional();
+    };
     const playback = await this.#supply
       .render(BigInt(secondsToTicks(seconds)), {
         width: context.width,
         height: context.height,
         contentOf: this.#contentOf,
         liveSourceIds: context.liveSourceIds,
+        opaqueOf: this.#opaqueOf,
         getLayer: context.getLayer,
         pixelsFor: this.sources.pixelsFor,
         retainVideoConsumers: this.sources.retainConsumers,
         isCurrent,
-        ...(superseded ? { signal: superseded.signal, onProvisional } : {}),
+        ...(superseded
+          ? { signal: superseded.signal, onProvisional: showNearest }
+          : {}),
       })
       .finally(() => {
         this.#superseded = null;
       });
-    if (!playback) return { rendered: false, unchanged: false };
+    if (!playback) {
+      if (nearestDrawn) this.#registry.resetPlayer();
+      return { rendered: false, unchanged: false };
+    }
     const unchanged = playback.unchanged === true;
     if (unchanged) this.#unchanged += 1;
-    else this.#renders += 1;
+    else {
+      if (capture) await this.#registry.submittedWorkDone();
+      this.#renders += 1;
+    }
     this.lastRenderMs = performance.now() - started;
     this.#sampleDiagnostics();
     this.#prepareAhead(seconds, context);
@@ -588,13 +644,14 @@ export class Engine {
       // The frame that needs them reports it.
       return;
     }
-    for (const { need, cursor, consumerId } of upcoming) {
+    for (const { need, cursor, consumerId, continues } of upcoming) {
       this.#prepareAsked.add(cursor);
       const layer = context.getLayer(need.sourceId);
       if (layer)
         void this.sources.prepare(layer, Number(need.mediaTimeTicks) / 120000, {
           consumerId,
           sourceId: need.sourceId,
+          continues,
         });
     }
   }
@@ -645,7 +702,12 @@ export class Engine {
   }
 
   free() {
-    this.#registry?.free();
+    const registry = this.#registry;
     this.#registry = null;
+    try {
+      registry?.free();
+    } catch (error) {
+      if (!this.#crashed) throw error;
+    }
   }
 }

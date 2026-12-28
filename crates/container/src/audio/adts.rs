@@ -46,6 +46,13 @@ fn parse_header(bytes: &[u8]) -> Option<Header> {
     })
 }
 
+/// The sample rate the ADTS header at the start of `packet` names, which in HE-AAC is the core's,
+/// half the rate it decodes to.
+#[must_use]
+pub fn adts_sample_rate(packet: &[u8]) -> Option<u32> {
+    parse_header(packet).map(|header| SAMPLE_RATES[header.rate_index])
+}
+
 impl Header {
     fn header_len(self) -> u64 {
         if self.protected { 9 } else { 7 }

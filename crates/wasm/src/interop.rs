@@ -33,7 +33,7 @@ extern "C" {
     fn yield_task() -> web_sys::js_sys::Promise;
 
     #[wasm_bindgen(js_name = alpha2Sleep)]
-    fn sleep_ms(milliseconds: f64) -> web_sys::js_sys::Promise;
+    pub(crate) fn sleep_ms(milliseconds: f64) -> web_sys::js_sys::Promise;
 
     #[wasm_bindgen(js_name = alpha2Now)]
     fn now_ms() -> f64;
@@ -141,17 +141,19 @@ const canvases = new Map();
 export function alpha2FrameCanvas(frame, width, height) {
   const key = `${width}x${height}`;
   let entry = canvases.get(key);
-  if (entry === undefined) {
+  canvases.delete(key);
+  if (entry === undefined || entry.context.isContextLost?.()) {
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext("2d");
     if (context === null) throw new Error("the VideoFrame import could not create a 2D canvas");
-    context.globalCompositeOperation = "copy";
     entry = { canvas, context };
     if (canvases.size >= 4) canvases.delete(canvases.keys().next().value);
-  } else {
-    canvases.delete(key);
   }
   canvases.set(key, entry);
+  // HTML: a restored 2D context has its default state.
+  entry.context.globalCompositeOperation = "copy";
+  // Safari draws a frame with alpha source-over in a "copy" context.
+  entry.context.clearRect(0, 0, width, height);
   entry.context.drawImage(frame, 0, 0, width, height);
   return entry.canvas;
 }
@@ -590,7 +592,7 @@ pub(crate) struct ReadbackFrame {
 /// submission caused it (`DEVICE_HUNG`).
 #[allow(clippy::too_many_lines)]
 pub(crate) fn export_readback_promise(
-    readback: alpha2_render::Yuv420pReadback,
+    mut readback: alpha2_render::Yuv420pReadback,
     health: DeviceHealth,
     loss: alpha2_render::LossClassifier,
     browser_webgpu: bool,
@@ -604,13 +606,30 @@ pub(crate) fn export_readback_promise(
     let size = readback.size();
     let completion = crate::completion::Completion::default();
     let mapped = Arc::new(Mutex::new(None::<Result<(), RenderError>>));
-    let signal = completion.clone();
+    let unsettled = Arc::new(std::sync::atomic::AtomicU8::new(2));
+    let settle = {
+        let signal = completion.clone();
+        move || {
+            if unsettled.fetch_sub(1, Ordering::AcqRel) == 1 {
+                signal.finish();
+            }
+        }
+    };
+    let mapping_settled = settle.clone();
     let outcome = Arc::clone(&mapped);
     readback.map_async(move |result| {
         *outcome
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-        signal.finish();
+        mapping_settled();
+    });
+    let errors = readback.take_errors();
+    let errors_to = health.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        for error in errors.await {
+            errors_to.report(&error);
+        }
+        settle();
     });
     let promise = wasm_bindgen_futures::future_to_promise(async move {
         let failure = |code: &str, stage: &str, message: &str| {
@@ -932,13 +951,20 @@ pub(crate) fn video_color_space(color: alpha2_media::ColorMetadata) -> Result<Js
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceHealth {
     pub(crate) lost: Arc<AtomicBool>,
+    pub(crate) lost_at: Arc<std::sync::OnceLock<f64>>,
     pub(crate) log: Arc<GpuDiagnosticLog>,
     pub(crate) reports: alpha2_render::GpuErrorReports,
 }
 
 impl DeviceHealth {
+    pub(crate) fn report(&self, error: &wgpu::Error) {
+        self.log.push(GpuDiagnostic::uncaptured(error));
+        self.reports.report(alpha2_gpu::GpuErrorKind::of(error));
+    }
+
     /// Records a loss reported outside wgpu, such as a WebGL context loss event.
     pub(crate) fn mark_lost(&self, reason: &str, message: &str) {
+        self.lost_at.get_or_init(web_sys::js_sys::Date::now);
         if !self.lost.swap(true, Ordering::AcqRel) {
             self.log.push(GpuDiagnostic::DeviceLost {
                 reason: reason.to_owned(),
@@ -953,16 +979,15 @@ impl DeviceHealth {
 pub(crate) fn watch_device(device: &wgpu::Device) -> DeviceHealth {
     let health = DeviceHealth {
         lost: Arc::new(AtomicBool::new(false)),
+        lost_at: Arc::default(),
         log: Arc::new(GpuDiagnosticLog::default()),
         reports: alpha2_render::GpuErrorReports::default(),
     };
-    let log = Arc::clone(&health.log);
-    let reports = health.reports.clone();
+    let errors_to = health.clone();
     // Browser WebGPU validation is asynchronous, so a successful `renderAt` does not prove the
     // frame passed; the renderer is told so it stops trusting what it kept.
     device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-        log.push(GpuDiagnostic::uncaptured(&error));
-        reports.report(alpha2_gpu::GpuErrorKind::of(&error));
+        errors_to.report(&error);
     }));
     let lost = health.clone();
     device.set_device_lost_callback(move |reason, message| {

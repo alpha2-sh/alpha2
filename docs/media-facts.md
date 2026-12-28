@@ -9,6 +9,8 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 - It is the latest `presentation time + duration - end discard` over all video and audio tracks, whatever their codec. Attached pictures, other tracks and packets outside every edit do not count. A packet that an edit cuts ends at the cut.
 - A file whose first packet starts late is as long as its last packet's end, not that end minus the late start.
 - A packet without a stated duration lasts what its codec says.
+- A file cut short, such as a download that stopped, ends where the last packet it holds whole ends. A packet its index lists beyond that does not count.
+- A read that fails, or is stopped, is an error of the whole measurement and never the end of the file. Nothing of it is kept, so the next request measures again.
 - The length a header states is never used on its own, and a length is never estimated from a bit rate.
 - A length that cannot be measured is absent, and so is one at or below zero.
 
@@ -16,7 +18,7 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 | --- | --- |
 | MP4, MOV | Sample tables and movie fragments |
 | WAV | Bytes of sound the file holds |
-| FLAC | The sample count of `STREAMINFO`; without one, the last frame |
+| FLAC | The last frame |
 | Ogg | The last page of each stream |
 | Matroska, WebM | The last clusters |
 | MPEG-TS | The last packets |
@@ -42,7 +44,7 @@ A still has the size and the turn its header gives.
 
 ## Sound
 
-A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, E-AC-3, DTS or PCM. A track of another codec is listed with the streams, and `audio.stream` counts it, but it gives the fingerprint no audio.
+A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, E-AC-3, DTS or PCM, A-law and mu-law included. A track of another codec is listed with the streams, and `audio.stream` counts it, but it gives the fingerprint no audio.
 
 Channels and sample rate are those of the decoded sound. Raw AAC does not say in its header whether spectral band replication or parametric stereo follows. A surface that did not decode records the header, and a comparison accepts twice the rate, with equal channels or mono against stereo.
 

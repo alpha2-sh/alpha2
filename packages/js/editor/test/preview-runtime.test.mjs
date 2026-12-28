@@ -391,17 +391,19 @@ test(
     const { editor, bridge, reported } = await session();
     addColor(editor);
     await bridge.bindPreview(new FakeCanvas(64, 36));
+    let failure = "injected render failure";
     latestEngine().render = async () => {
-      throw new Error("injected render failure");
+      throw new Error(failure);
     };
     await assert.rejects(bridge.seek(0), /injected render failure/);
     await settle();
     assert.deepEqual(reported, []);
+    failure = "another render failure";
     ok(editor.dispatch({ type: "project.update", patch: { name: "edited" } }));
     await settle(40);
     assert.deepEqual(
       reported.map((e) => e.message),
-      ["injected render failure"],
+      ["another render failure"],
     );
     await bridge.dispose();
     editor.dispose();
@@ -1993,3 +1995,312 @@ test(
     editor.dispose();
   },
 );
+
+function frameStepClock(policy, frameRate, rate, tick) {
+  let at = tick;
+  return {
+    step: () => ({ tick: (at += 4000), waitForFrame: false, free() {} }),
+    free() {},
+  };
+}
+
+async function workerOnStub() {
+  const { installEditorWorker } = await import("../dist/browser/worker.js");
+  const scope = { onmessage: null, postMessage: null };
+  const worker = {
+    onmessage: null,
+    onerror: null,
+    postMessage: (data) => queueMicrotask(() => scope.onmessage?.({ data })),
+    terminate() {},
+  };
+  scope.postMessage = (data) =>
+    queueMicrotask(() => worker.onmessage?.({ data }));
+  installEditorWorker(scope);
+  return worker;
+}
+
+async function until(reached) {
+  for (let wait = 0; wait < 200 && !reached(); wait += 1) await settle(10);
+}
+
+for (const threaded of [false, true])
+  test(
+    `a pause while a playback frame is being drawn leaves the frame at the playhead on screen${threaded ? ", drawn by a worker" : ""}`,
+    { skip },
+    async (t) => {
+      const worker = threaded ? await workerOnStub() : null;
+      const { editor, bridge, reported } = await session(
+        worker ? { workerFactory: () => worker } : {},
+      );
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.equal(bridge.previewBackend, threaded ? "worker" : "main-thread");
+      assert.equal(await bridge.seek(0), true);
+      const engine = globalThis.stubEngine.engines
+        .filter((made) => made.renders.length > 0)
+        .at(-1);
+      const onScreen = () => Math.round(engine.renders.at(-1).seconds * 120000);
+      assert.equal(onScreen(), 0);
+      globalThis.stubEngine.clock = frameStepClock;
+      t.after(() => (globalThis.stubEngine.clock = null));
+      const reached = heldRenders(t);
+      await bridge.play();
+      (await reached(1)).end();
+      const cut = await reached(2);
+      bridge.pause();
+      await settle(20);
+      assert.equal(cut.ended, true, "the pause stops the frame being drawn");
+      const again = await reached(3);
+      assert.equal(again.tick, bridge.tick);
+      again.end();
+      await settle(20);
+      assert.equal(onScreen(), bridge.tick);
+      assert.deepEqual(reported, []);
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
+
+test(
+  "a pause between two playback frames leaves nothing to draw",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    await bridge.seek(0);
+    const engine = latestEngine();
+    globalThis.stubEngine.clock = (policy, frameRate, rate, tick) => ({
+      step: () => ({ tick: tick + 4000, waitForFrame: false, free() {} }),
+      free() {},
+    });
+    t.after(() => (globalThis.stubEngine.clock = null));
+    const reached = heldRenders(t);
+    await bridge.play();
+    (await reached(1)).end();
+    await settle(20);
+    bridge.pause();
+    await settle(20);
+    await reached(1);
+    assert.equal(
+      Math.round(engine.renders.at(-1).seconds * 120000),
+      bridge.tick,
+    );
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "pauses at random moments of a 30 fps preview leave the frame at the playhead on screen",
+  { skip },
+  async (t) => {
+    const { PlaybackClock } = await engineWasm();
+    globalThis.stubEngine.clock = (policy, frameRate, rate, tick, now) =>
+      new PlaybackClock(policy, frameRate.num, frameRate.den, rate, tick, now);
+    t.after(() => (globalThis.stubEngine.clock = null));
+    t.after(() => (globalThis.stubEngine.render = null));
+    const wrong = {};
+    for (const drawMs of [2, 10, 20, 45]) {
+      const { editor, bridge } = await session();
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      const engine = latestEngine();
+      globalThis.stubEngine.render = async (made, seconds, options) => {
+        const until = performance.now() + drawMs;
+        while (performance.now() < until) {
+          await settle(1);
+          if (options.generation !== made.generation)
+            return { rendered: false, unchanged: false };
+        }
+      };
+      let behind = 0;
+      for (let turn = 0; turn < 10; turn += 1) {
+        await bridge.seek(0);
+        await bridge.play();
+        await settle(100 + ((turn * 37) % 67));
+        bridge.pause();
+        const shown = () => Math.round(engine.renders.at(-1).seconds * 120000);
+        await until(() => shown() === bridge.tick);
+        if (shown() !== bridge.tick) behind += 1;
+      }
+      wrong[drawMs] = behind;
+      await bridge.dispose();
+      editor.dispose();
+    }
+    assert.deepEqual(wrong, { 2: 0, 10: 0, 20: 0, 45: 0 });
+  },
+);
+
+function pageOf(t) {
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  globalThis.document = page;
+  t.after(() => delete globalThis.document);
+  return (hidden) => {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event("visibilitychange"));
+  };
+}
+
+async function shownPreview(threaded) {
+  const worker = threaded ? await workerOnStub() : null;
+  const made = await session(worker ? { workerFactory: () => worker } : {});
+  const { editor, bridge } = made;
+  addColor(editor);
+  await bridge.bindPreview(new FakeCanvas(64, 36));
+  assert.equal(bridge.previewBackend, threaded ? "worker" : "main-thread");
+  assert.equal(await bridge.seek(0), true);
+  const engine = globalThis.stubEngine.engines
+    .filter(({ renders }) => renders.length > 0)
+    .at(-1);
+  const clipOf = (project) => project.timeline.tracks[0].clips[0];
+  const opacityOf = (project) => clipOf(project).visual?.opacity?.value ?? 1;
+  return {
+    ...made,
+    fade: (value) =>
+      ok(
+        editor.dispatch({
+          type: "clip.update",
+          id: clipOf(editor.document.project).id,
+          patch: { visual: { opacity: { mode: "constant", value } } },
+        }),
+      ),
+    onScreen: () => opacityOf(engine.renders.at(-1).project),
+    wanted: () => opacityOf(editor.document.project),
+  };
+}
+
+function holdNextRender(t) {
+  const held = { started: false, cut: false, end: () => (ending = true) };
+  let ending = false;
+  globalThis.stubEngine.render = async (engine, _seconds, { generation }) => {
+    globalThis.stubEngine.render = null;
+    held.started = true;
+    while (!ending) {
+      if (generation !== engine.generation) {
+        held.cut = true;
+        return { rendered: false, unchanged: false };
+      }
+      await settle(1);
+    }
+  };
+  t.after(() => (globalThis.stubEngine.render = null));
+  return held;
+}
+
+const interruptions = {
+  "(control: nothing interrupts it)": () => {},
+  "when pause() is called while it is drawn": ({ bridge }) => bridge.pause(),
+  "when the page is hidden for a moment while it is drawn": ({ show }) => {
+    show(true);
+    show(false);
+  },
+};
+for (const threaded of [false, true])
+  for (const [when, interrupt] of Object.entries(interruptions))
+    test(
+      `an edit made while paused reaches the screen${threaded ? ", drawn by a worker" : ""} ${when}`,
+      { skip },
+      async (t) => {
+        const turn = pageOf(t);
+        const { editor, bridge, reported, fade, onScreen, wanted } =
+          await shownPreview(threaded);
+        assert.equal(bridge.playing, false);
+        const drawing = holdNextRender(t);
+        fade(0.5);
+        for (let i = 0; i < 200 && !drawing.started; i += 1) await settle(1);
+        assert.ok(drawing.started);
+        interrupt({ bridge, show: turn });
+        await settle(20);
+        drawing.end();
+        await until(() => onScreen() === wanted());
+        await bridge.dispose();
+        await editor.dispose();
+        assert.equal(onScreen(), wanted());
+        assert.deepEqual(reported, []);
+      },
+    );
+
+for (const threaded of [false, true])
+  test(
+    `a playback frame that fails is reported once${threaded ? ", drawn by a worker" : ""}`,
+    { skip },
+    async (t) => {
+      const { editor, bridge, reported } = await shownPreview(threaded);
+      globalThis.stubEngine.clock = (policy, frameRate, rate, tick) => {
+        let at = tick;
+        return {
+          step: () => ({
+            tick: (at += 4000) % 60000,
+            waitForFrame: false,
+            free() {},
+          }),
+          free() {},
+        };
+      };
+      t.after(() => {
+        globalThis.stubEngine.clock = null;
+        globalThis.stubEngine.render = null;
+      });
+      await bridge.play(1, { loop: true });
+      await settle(40);
+      globalThis.stubEngine.render = async () => {
+        throw Object.assign(new Error("the frame failed"), {
+          code: "GPU_VALIDATION",
+        });
+      };
+      await until(() => reported.length > 0);
+      await settle(50);
+      assert.equal(bridge.playing, false);
+      assert.deepEqual(
+        reported.map(({ code }) => code),
+        ["GPU_VALIDATION"],
+      );
+      await bridge.dispose();
+      await editor.dispose();
+    },
+  );
+
+for (const [what, code] of [
+  ["a source this browser cannot hand over", "PLANAR_DECODE_UNAVAILABLE"],
+  ["a video its media element refused", "unsupported_codec"],
+  ["a source whose bytes cannot be read", undefined],
+])
+  test(
+    `${what} is reported once by the main renderer, which holds the last frame and says why`,
+    { skip },
+    async (t) => {
+      const { editor, bridge, reported } = await session();
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.equal(await bridge.seek(0), true);
+      globalThis.stubEngine.clock = frameClock;
+      globalThis.stubEngine.render = async () => {
+        throw Object.assign(new Error("clip cannot be shown"), { code });
+      };
+      t.after(() => {
+        globalThis.stubEngine.clock = null;
+        globalThis.stubEngine.render = null;
+      });
+      const answers = [];
+      for (const tick of [4000, 8000, 12000])
+        answers.push(
+          await bridge.seek(tick).then(
+            (shown) => shown,
+            () => "rejected",
+          ),
+        );
+      const issue = bridge.previewIssue;
+      await bridge.play();
+      await settle(40);
+      const plays = bridge.playing;
+      bridge.pause();
+      assert.deepEqual(answers, ["rejected", false, false]);
+      assert.equal(issue, "clip cannot be shown");
+      assert.equal(plays, true);
+      assert.equal(reported.length, 0);
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );

@@ -1,6 +1,8 @@
 //! Audio speaker layout bindings backed by `alpha2-container`.
 
-use alpha2_container::{AacLayout, CodecLayout, ParametricStereo};
+use alpha2_container::{
+    AacLayout, AudioCodec, CodecLayout, FourCc, Mp3Edges, ParametricStereo, PcmFormat,
+};
 use alpha2_media::{Speaker, SpeakerLayout};
 use wasm_bindgen::prelude::*;
 
@@ -134,6 +136,30 @@ pub fn aac_parametric_stereo(config: Option<Vec<u8>>) -> String {
     .to_owned()
 }
 
+/// Seconds of sound a decoder decodes before a seek target so that the samples from the target on
+/// are those of a straight decode. `codec` is a short name as `codecAudioSpeakers` takes, `config`
+/// an AAC track's `AudioSpecificConfig` and `rate` the coded sample rate.
+#[wasm_bindgen(js_name = audioSeekPreroll)]
+#[must_use]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes optional strings and byte arrays by value."
+)]
+pub fn audio_seek_preroll(codec: Option<String>, config: Option<Vec<u8>>, rate: u32) -> f64 {
+    let codec = match codec.as_deref() {
+        Some("aac") => AudioCodec::Aac,
+        Some("mp3") => AudioCodec::Mp3,
+        Some("opus") => AudioCodec::Opus,
+        Some("vorbis") => AudioCodec::Vorbis,
+        Some("ac3") => AudioCodec::Ac3,
+        Some("eac3") => AudioCodec::Eac3,
+        Some("dts") => AudioCodec::Dts,
+        _ => AudioCodec::Other(FourCc([0; 4])),
+    };
+    let preroll = alpha2_container::audio_seek_preroll(&codec, config.as_deref(), rate);
+    f64::from(preroll.samples) / f64::from(preroll.rate)
+}
+
 /// Speakers `FFmpeg`'s AC-3 or E-AC-3 decoder produces for a packet.
 #[wasm_bindgen(js_name = ac3AudioSpeakers)]
 #[must_use]
@@ -207,6 +233,75 @@ pub fn decoder_audio_layout(
         CodecLayout::Unspecified => Some("null".to_owned()),
         CodecLayout::DeferToContainer => None,
     }
+}
+
+/// How long an audio packet lasts in seconds by its codec's framing, for a demuxer that found no
+/// stated duration. `codec` is `mediabunny`'s codec name or the container's codec ID; `undefined`
+/// when the packet does not parse.
+#[wasm_bindgen(js_name = audioPacketSeconds)]
+#[must_use]
+pub fn audio_packet_seconds(
+    codec: &str,
+    config: &[u8],
+    sample_rate: u32,
+    channels: u32,
+    packet: &[u8],
+) -> Option<f64> {
+    let codec = codec_named(codec)?;
+    alpha2_container::audio_packet_seconds(codec, config, sample_rate, channels, packet)
+}
+
+fn codec_named(name: &str) -> Option<AudioCodec> {
+    let pcm = |format: &str| {
+        let digits = format.trim_start_matches(|first: char| !first.is_ascii_digit());
+        let bits = digits.trim_end_matches("be").parse().ok()?;
+        Some(AudioCodec::Pcm(PcmFormat {
+            bits,
+            float: format.starts_with('f'),
+            big_endian: format.ends_with("be"),
+            signed: !format.starts_with('u'),
+        }))
+    };
+    match name {
+        "aac" => Some(AudioCodec::Aac),
+        "opus" => Some(AudioCodec::Opus),
+        "vorbis" => Some(AudioCodec::Vorbis),
+        "flac" => Some(AudioCodec::Flac),
+        "mp3" => Some(AudioCodec::Mp3),
+        "ac3" => Some(AudioCodec::Ac3),
+        "eac3" => Some(AudioCodec::Eac3),
+        "ulaw" | "alaw" => pcm("u8"),
+        _ if name.starts_with("A_MPEG/L2") || name == ".mp2" => Some(AudioCodec::Mp2),
+        _ if name.starts_with("A_DTS") || name.starts_with("dts") => Some(AudioCodec::Dts),
+        _ => name.strip_prefix("pcm-").and_then(pcm),
+    }
+}
+
+/// Where the sound of an MP3 file ends in seconds. `head` is the first 128 KiB after
+/// its `ID3v2` tags, `tail` the last 160 bytes and `byte_length` the length from `head` on.
+///
+/// `undefined` when the file has no frame count that agrees with its length; then pass the start
+/// and end of its last frame, which loses the encoder's padding.
+#[wasm_bindgen(js_name = mp3PresentedEnd)]
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "A file's length is a whole number of bytes."
+)]
+pub fn mp3_presented_end(
+    head: &[u8],
+    tail: &[u8],
+    byte_length: f64,
+    last_frame_start: Option<f64>,
+    last_frame_end: Option<f64>,
+) -> Option<f64> {
+    let edges = Mp3Edges {
+        head,
+        tail,
+        byte_length: byte_length as u64,
+    };
+    edges.presented_end(last_frame_start.zip(last_frame_end))
 }
 
 /// Fixture key for the stream property that decides browser decoder plane order.

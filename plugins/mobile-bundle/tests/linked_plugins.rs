@@ -372,6 +372,7 @@ fn linked_extractor_runs_via_staticlib_not_wasm() {
                 effect_assets: HashMap::new(),
             },
             beats,
+            None,
         )
         .expect("extract starts");
     let (extract_tx, extract_rx) = std::sync::mpsc::channel();

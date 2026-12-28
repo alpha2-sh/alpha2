@@ -150,6 +150,7 @@ function serveEditorWorker(scope) {
               : await engine.render(request.tick / 120000, {
                   generation,
                   context: context(),
+                  capture: bitmapOutput,
                   ...(request.provisional === true
                     ? {
                         onProvisional: () => {

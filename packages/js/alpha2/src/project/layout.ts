@@ -551,7 +551,7 @@ function layoutFieldsIssue(
     present(node.aspect_ratio) &&
     !(
       finiteNumber(node.aspect_ratio) &&
-      node.aspect_ratio >= MIN_ASPECT_RATIO &&
+      node.aspect_ratio >= Math.fround(MIN_ASPECT_RATIO) &&
       node.aspect_ratio <= MAX_ASPECT_RATIO
     )
   ) {

@@ -13,11 +13,11 @@ use super::{
     BoxExtent, Drawing, DrawingKey, Faces, GlyphLayer, HashMap, HostTexture, HostTexturePixels,
     Layout, PixelBox, PixelLook, Premultiplication, RasterColorSpace, RequestLook, TextFill,
     TextRasterError, TextRasterRequest, TextRasterResult, TextRasterizer, TextStroke, TextTexture,
-    decoration_extents, dilate, dilation_taps, disc_extent, drawing_key, gradient,
-    normalize_mapped, over, paint, raster_bytes_per_pixel, raster_pixels, stroke_radius,
-    validate_request,
+    band_radii, decoration_extents, disc_extent, drawing_key, gradient, normalize_mapped, over,
+    paint, raster_bytes_per_pixel, raster_pixels, stroke_radius, validate_request,
 };
 use crate::coverage::Window;
+use crate::distance::DISTANCE_BYTES;
 use crate::work::{self, Work};
 use std::ops::Range;
 use std::sync::Arc;
@@ -1042,6 +1042,7 @@ impl TextRasterizer {
         }
         let mut drawing = std::collections::HashSet::new();
         let mut tile_bytes = 0_u64;
+        let mut most_distance_bytes = 0_u64;
         let mut work = Work::default();
         for (index, cluster) in planned.iter().enumerate() {
             let Some(cluster) = cluster else {
@@ -1051,7 +1052,9 @@ impl TextRasterizer {
             let reach = stroke_radius(strokes).map_or(0, disc_extent);
             if !cache.contains(cluster.key) && drawing.insert(cluster.key) {
                 tile_bytes = tile_bytes.saturating_add(cluster.drawing_bytes(strokes.len(), reach));
-                work.charge(band_taps(cluster.bounds, strokes, reach))?;
+                most_distance_bytes =
+                    most_distance_bytes.max(distance_bytes(cluster.bounds, strokes.len(), reach));
+                work.charge_bands(padded_area(cluster.bounds, reach), strokes.len())?;
                 charge_draw_cluster(&mut work, &drawings, &placed[index].0, cluster.local)?;
             }
             let planes = if cluster.color_bytes == 0 { 1 } else { 2 };
@@ -1066,10 +1069,12 @@ impl TextRasterizer {
             let strokes = cluster_strokes(decoration.owner);
             let reach = stroke_radius(strokes).map_or(0, disc_extent);
             tile_bytes = tile_bytes.saturating_add(drawing_bytes(*bounds, 5, strokes.len(), reach));
-            work.charge(band_taps(*bounds, strokes, reach))?;
+            most_distance_bytes =
+                most_distance_bytes.max(distance_bytes(*bounds, strokes.len(), reach));
+            work.charge_bands(padded_area(*bounds, reach), strokes.len())?;
             work.charge(drawing_bytes(*bounds, 2, strokes.len(), reach))?;
         }
-        if tile_bytes > MAX_REQUEST_TILE_BYTES {
+        if tile_bytes.saturating_add(most_distance_bytes) > MAX_REQUEST_TILE_BYTES {
             return Err(TextRasterError::TooLarge);
         }
         let decorations = decorations
@@ -1933,7 +1938,7 @@ impl PlannedCluster {
     }
 }
 
-fn band_taps(bounds: Option<PixelBox>, strokes: &[TextStroke], reach: u32) -> u64 {
+fn padded_area(bounds: Option<PixelBox>, reach: u32) -> u64 {
     let Some(bounds) = bounds else {
         return 0;
     };
@@ -1942,32 +1947,23 @@ fn band_taps(bounds: Option<PixelBox>, strokes: &[TextStroke], reach: u32) -> u6
             .unwrap_or(0)
             .saturating_add(2 * u64::from(reach))
     };
-    dilation_taps(
-        side(bounds.left, bounds.right),
-        side(bounds.top, bounds.bottom),
-        strokes,
-    )
+    side(bounds.left, bounds.right).saturating_mul(side(bounds.top, bounds.bottom))
 }
 
 /// Bytes drawing a tile of `bounds` takes at `per_pixel`, and over the box padded by `reach` the
 /// ink plane and one band per stroke.
 fn drawing_bytes(bounds: Option<PixelBox>, per_pixel: u64, strokes: usize, reach: u32) -> u64 {
-    let Some(bounds) = bounds else {
-        return 0;
-    };
-    let side = |from: i64, to: i64| u64::try_from(to.saturating_sub(from)).unwrap_or(0);
-    let (width, height) = (
-        side(bounds.left, bounds.right),
-        side(bounds.top, bounds.bottom),
-    );
-    let pixels = width.saturating_mul(height);
-    let padded = width
-        .saturating_add(2 * u64::from(reach))
-        .saturating_mul(height.saturating_add(2 * u64::from(reach)));
     let planes = if strokes == 0 { 0 } else { strokes as u64 + 1 };
-    pixels
+    padded_area(bounds, 0)
         .saturating_mul(per_pixel)
-        .saturating_add(padded.saturating_mul(planes))
+        .saturating_add(padded_area(bounds, reach).saturating_mul(planes))
+}
+
+fn distance_bytes(bounds: Option<PixelBox>, strokes: usize, reach: u32) -> u64 {
+    if strokes == 0 {
+        return 0;
+    }
+    padded_area(bounds, reach).saturating_mul(DISTANCE_BYTES)
 }
 
 /// The tile box [`draw_cluster`] draws `glyphs` into through `affine`, and the most bytes per
@@ -2178,7 +2174,7 @@ fn sized_strokes(strokes: &[TextStroke], mix: StrokeWidthMix) -> Vec<TextStroke>
     let Some(base) = stroke_radius(strokes) else {
         return Vec::new();
     };
-    let reach = (base * mix.keep + mix.add).min(super::MAX_STROKE_EXTENT);
+    let reach = base * mix.keep + mix.add;
     if reach <= 0.0 {
         return Vec::new();
     }
@@ -2344,7 +2340,7 @@ fn with_bands(tile: Tile, strokes: &[TextStroke]) -> DrawnCluster {
         coverage: Vec::new(),
         colors: None,
     };
-    let mut bands = Vec::with_capacity(strokes.len());
+    let mut bands = Vec::new();
     if !strokes.is_empty() && tile.width > 0 && tile.height > 0 {
         let mut ink = vec![0_u8; padded.width * padded.height];
         for row in 0..tile.height {
@@ -2354,16 +2350,11 @@ fn with_bands(tile: Tile, strokes: &[TextStroke]) -> DrawnCluster {
                 ink[(row + reach) * padded.width + column + reach] = tile.coverage[at].max(alpha);
             }
         }
-        let mut radius = 0.0;
-        for stroke in strokes {
-            radius += stroke.width;
-            bands.push(dilate(
-                &ink,
-                u32::try_from(padded.width).unwrap_or(u32::MAX),
-                u32::try_from(padded.height).unwrap_or(u32::MAX),
-                radius,
-            ));
-        }
+        bands = crate::distance::bands(
+            &ink,
+            u32::try_from(padded.width).unwrap_or(u32::MAX),
+            &band_radii(strokes),
+        );
     }
     DrawnCluster {
         tile,

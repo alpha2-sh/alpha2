@@ -497,6 +497,20 @@ fn seeking_into_a_later_edit_starts_at_its_pre_roll_keyframe() {
     }
 }
 
+#[test]
+fn an_mp2_sample_entry_is_source_sound() {
+    let mut input = std::fs::read(corpus_dir().join("audio-disallowed-first.mov")).expect("read");
+    let at = input
+        .windows(4)
+        .position(|window| window == b"ima4")
+        .expect("ima4 entry");
+    input[at..at + 4].copy_from_slice(b".mp2");
+    let reader = Mp4Reader::new(Cursor::new(input)).expect("open");
+    let audio = reader.tracks()[0].audio.clone().expect("audio");
+    assert_eq!(audio.codec, AudioCodec::Mp2);
+    assert_eq!(reader.default_audio(), Some(0));
+}
+
 const TWO_ENTRIES: &str = "h264-bt709-two-stsd.mp4";
 
 #[test]

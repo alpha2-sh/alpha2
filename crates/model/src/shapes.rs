@@ -218,6 +218,7 @@ impl<'de> Deserialize<'de> for PathGeometry {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(deserialize_with = "crate::bounded::unique_value")]
             path: serde_json::Value,
         }
         let Wire { mut path } = Wire::deserialize(deserializer)?;

@@ -51,6 +51,7 @@ const shownFrom = ({ slack, frames }) => frames.map(([time, hash]) => [Math.max(
 // The digest fixture: one scalars sample per frame, the bytes' FNV-1a hash in two halves.
 export function extractDigest(decoderWrapper = "", wrapperRan = "true") {
   return `${prelude}${decoderWrapper}
+await skipConvertedPlanes();
 const fnv1a = (bytes) => {
   let hash = 0x811c9dc5;
   for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
@@ -257,6 +258,7 @@ report({ ok: set.times.length === 10 && set.values.every((value) => value === 1)
 // The digest fixture plugin's wasm artifact, loaded from its manifest, gives the native bytes.
 export function pluginDigest() {
   return `${prelude}
+await skipConvertedPlanes();
 const { loadPlugin } = await import("alpha2/plugins");
 const manifestUrl = "/plugins/target/browser-fixtures/fixtures/digest/manifest.json";
 const manifestBytes = await (await fetch(manifestUrl)).arrayBuffer();
@@ -297,6 +299,7 @@ report({
 
 export function pluginConformance() {
   return `${prelude}
+await skipConvertedPlanes();
 const { engineTimelineAudio, mediaAudioSupply } = await import("alpha2/extract");
 const { loadPlugin } = await import("alpha2/plugins");
 const { applyEdit } = await import("alpha2/apply-edit");
@@ -513,7 +516,7 @@ try {
     binding: wasm,
     project,
     request: {
-      input: { from: "timeline", range: { start: 1_200_000, end: 1_220_000 }, size: 64, frame_rate: { num: 30, den: 1 } },
+      input: { from: "timeline", range: { start: 1_200_000, end: 1_220_000 }, size: 64, frame_rate: { num: 24, den: 1 } },
     },
     timelineFrame: (_time, width, height) => ({ width, height, rgba: new Uint8Array(width * height * 4) }),
   }, matteBox);
@@ -530,12 +533,13 @@ if (skipped !== undefined) {
   const matteOut = matteResult.outputs.matte;
   if (matteOut?.kind !== "video_matte") throw new Error("expected video_matte output");
   const input = new Input({ source: new BlobSource(matteOut.blob), formats: ALL_FORMATS });
-  let firstTimestamp = -1;
+  const matteTicks = [];
   try {
     const track = await input.getPrimaryVideoTrack();
     if (track === null) throw new Error("matte MP4 has no video track");
-    const packet = await new EncodedPacketSink(track).getFirstPacket();
-    firstTimestamp = packet?.timestamp ?? -1;
+    for await (const packet of new EncodedPacketSink(track).packets())
+      matteTicks.push(Math.round(packet.timestamp * 120_000));
+    matteTicks.sort((a, b) => a - b);
   } finally {
     input.dispose();
   }
@@ -548,8 +552,8 @@ if (skipped !== undefined) {
       && (matteOut.codec === "h264" || matteOut.codec === "vp9" || matteOut.codec === "av1")
       && matteOut.width === 256
       && matteOut.height === 256
-      && matteOut.frames === 5
-      && firstTimestamp === 0,
+      && matteOut.frames === 4
+      && JSON.stringify(matteTicks) === JSON.stringify([0, 5000, 10_000, 15_000]),
     audioFrames: audioOut.frames,
     leadingZero,
     scaledLeft,
@@ -557,7 +561,7 @@ if (skipped !== undefined) {
     oddMatteCode,
     codec: matteOut.codec,
     matteFrames: matteOut.frames,
-    firstTimestamp,
+    matteTicks,
   });
 }
 `;

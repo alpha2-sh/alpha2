@@ -3,16 +3,16 @@
 use super::*;
 use crate::{EngineProject, FramesWithText, Player, QualityProfile, TextTextures};
 
-const W: u32 = 320;
-const H: u32 = 180;
+pub(super) const W: u32 = 320;
+pub(super) const H: u32 = 180;
 
-fn renderer() -> Renderer {
+pub(super) fn renderer() -> Renderer {
     let mut renderer = Renderer::new(gpu());
     renderer.register_builtins().expect("the built-ins compile");
     renderer
 }
 
-fn texts() -> TextTextures {
+pub(super) fn texts() -> TextTextures {
     let mut texts = TextTextures::new();
     texts
         .add_font(
@@ -24,21 +24,21 @@ fn texts() -> TextTextures {
     texts
 }
 
-fn c(value: &str) -> String {
+pub(super) fn c(value: &str) -> String {
     format!(r#"{{ "mode": "constant", "value": {value} }}"#)
 }
 
-fn len(value: f32) -> String {
+pub(super) fn len(value: f32) -> String {
     c(&value.to_string())
 }
 
-fn solid(red: f32, green: f32, blue: f32, alpha: f32) -> String {
+pub(super) fn solid(red: f32, green: f32, blue: f32, alpha: f32) -> String {
     c(&format!(
         r#"{{ "type": "solid", "color": {{ "red": {red}, "green": {green}, "blue": {blue}, "alpha": {alpha} }} }}"#
     ))
 }
 
-fn text(content: &str, size: f32, extra: &str) -> String {
+pub(super) fn text(content: &str, size: f32, extra: &str) -> String {
     format!(
         r#"{{ "text": {content}, "font_size": {size} {extra} }}"#,
         content = c(&format!("{content:?}")),
@@ -47,7 +47,7 @@ fn text(content: &str, size: f32, extra: &str) -> String {
 }
 
 /// A `W` by `H` project showing `generator` for two seconds on a mid-grey backdrop.
-fn project(generator: &str, compositions: &str, clip_extra: &str) -> EngineProject {
+pub(super) fn project(generator: &str, compositions: &str, clip_extra: &str) -> EngineProject {
     let json = format!(
         r#"{{
           "schema_version": 1, "id": "p", "name": "P",
@@ -78,7 +78,7 @@ fn project(generator: &str, compositions: &str, clip_extra: &str) -> EngineProje
     EngineProject::new(project).expect("indexed")
 }
 
-fn layout(root: &str) -> String {
+pub(super) fn layout(root: &str) -> String {
     format!(r#"{{ "type": "layout", "root": {root} }}"#)
 }
 
@@ -101,7 +101,7 @@ fn render(
     read_rgba8(renderer, &output.texture.expect("a complete frame"))
 }
 
-fn at(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
+pub(super) fn at(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
     let index = ((y * W + x) * 4) as usize;
     pixels[index..index + 4].try_into().expect("a pixel")
 }
@@ -754,7 +754,7 @@ fn two_animated_layouts_of_the_most_texts_shape_each_text_once() {
     assert_eq!(texts.layout_shapings(), shaped);
 }
 
-fn square(left: f32, top: f32, paint: &str, extra: &str) -> String {
+pub(super) fn square(left: f32, top: f32, paint: &str, extra: &str) -> String {
     format!(
         r#"{{ "position": "absolute", "inset": {{ "left": {left}, "top": {top} }},
              "width": {side}, "height": {side}, "background": {paint} {extra} }}"#,
@@ -920,7 +920,7 @@ fn a_clip_path_and_hidden_overflow_both_cut_the_content() {
     assert_eq!(at(&hidden, child_outside.0, child_outside.1), grey);
 }
 
-struct Both {
+pub(super) struct Both {
     gpu: Renderer,
     cpu: alpha2_render::CpuRenderer,
     gpu_texts: TextTextures,
@@ -928,7 +928,7 @@ struct Both {
 }
 
 impl Both {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             gpu: renderer(),
             cpu: alpha2_render::CpuRenderer::new(2),
@@ -937,7 +937,7 @@ impl Both {
         }
     }
 
-    fn draw(&mut self, project: &EngineProject) -> [(&'static str, Vec<u8>); 2] {
+    pub(super) fn draw(&mut self, project: &EngineProject) -> [(&'static str, Vec<u8>); 2] {
         [
             ("gpu", render(&self.gpu, &mut self.gpu_texts, project, 0)),
             (
@@ -1206,7 +1206,7 @@ fn a_later_box_covers_an_earlier_texts_shadow() {
     );
 }
 
-fn graph_nodes(
+pub(super) fn graph_nodes(
     renderer: &Renderer,
     texts: &mut TextTextures,
     project: &EngineProject,

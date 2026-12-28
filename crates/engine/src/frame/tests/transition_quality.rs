@@ -28,6 +28,7 @@ fn clip(id: &str, time: i64, visual: EvaluatedVisual, mode: ClipBlendMode) -> Ac
         masks: &[],
         matte: None,
         is_matte: false,
+        drawn: true,
         generator: None,
         plan: None,
         source_composition: None,

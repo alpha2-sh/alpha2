@@ -12,6 +12,7 @@ export type {
   AudioResamplerBinding,
   MediabunnyInput,
 } from "./mediabunny/shared.js";
+export { defaultAudioTrack, defaultVideoTrack } from "./mediabunny/shared.js";
 export {
   MediabunnyVideoDecoder,
   type MediabunnyVideoDecoderOptions,
@@ -20,11 +21,15 @@ export {
 export {
   type AudioTrialDecode,
   type DecodableAudioTrack,
+  type HeaderRead,
   probeAudioDecode,
   probeAudioSource,
   probeAudioStreams,
   probePlanarDecode,
   streamChromaSiting,
+  streamSampleAspect,
+  streamVisibleSize,
+  videoDecodeRefusal,
   videoTrackFacts,
 } from "./mediabunny/probe.js";
 export { MediabunnyAudioDecoder } from "./mediabunny/audio-decoder.js";

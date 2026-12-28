@@ -63,6 +63,7 @@ fn frame(source: &SourceId, cache: CacheIntent, opacity: f32) -> FrameDesc<'stat
             masks: &[],
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -432,7 +433,7 @@ impl KeepsResults for CpuRenderer {
     }
 }
 
-fn builtin_gpu_renderer() -> Renderer {
+pub(super) fn builtin_gpu_renderer() -> Renderer {
     let mut renderer = Renderer::new(gpu());
     renderer.register_builtins().expect("the built-ins compile");
     renderer
@@ -491,7 +492,7 @@ fn work_with_a_cache<R: KeepsResults>(
     work
 }
 
-fn over_a_moving_picture(clip: &str, tracks: &str) -> crate::EngineProject {
+pub(super) fn over_a_moving_picture(clip: &str, tracks: &str) -> crate::EngineProject {
     let document = r##"{
           "schema_version": 1, "id": "p", "name": "P",
           "settings": { "width": 160, "height": 90, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },
@@ -702,4 +703,51 @@ fn a_held_picture_stays_in_the_cache_beside_pictures_that_change_in_every_frame(
     let _lock = gpu_test_lock();
     a_held_picture_stays_beside_moving_ones(builtin_gpu_renderer, FOUR_HALF_FLOAT_FRAMES);
     a_held_picture_stays_beside_moving_ones(|| CpuRenderer::new(2), FOUR_FLOAT_FRAMES);
+}
+
+fn a_still_effect_is_drawn_once<R: KeepsResults>(renderer: impl Fn() -> R) {
+    for (effect, time_scale) in [
+        ("wave-warp", "speed"),
+        ("ripple", "speed"),
+        ("turbulent-displace", "evolution"),
+        ("glitch", "speed"),
+        ("vhs", "speed"),
+        ("light-leak", "speed"),
+    ] {
+        for (scale, held) in [(0.0, true), (1.0, false)] {
+            let document = r##"{ "schema_version": 1, "id": "p", "name": "P",
+              "settings": { "width": 160, "height": 90, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },
+              "sources": [ { "id": "s", "kind": "generated", "generator": { "type": "shapes", "items": [
+                { "type": "rectangle", "center": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } },
+                  "size": { "mode": "constant", "value": { "x": 0.6, "y": 0.6 } } },
+                { "type": "fill", "paint": { "mode": "constant", "value": "#e0c0a0" } } ] } } ],
+              "compositions": [ { "id": "k", "output": "e", "nodes": [
+                { "id": "clip", "op": { "type": "clip" } },
+                { "id": "e", "op": { "type": "effect", "input": "clip", "effect": { "id": "alpha2.effect.EFFECT", "version": 1,
+                    "params": { "PARAM": { "mode": "constant", "value": { "type": "float", "value": SCALE } } } } } } ] } ],
+              "timeline": { "tracks": [ { "id": "v", "name": "V", "kind": "video", "clips": [
+                { "id": "c", "source_id": "s", "timeline_range": { "start": 0, "end": 240000 },
+                  "source_range": { "start": 0, "end": 240000 }, "composition": { "id": "k" } } ] } ] } }"##
+                .replace("EFFECT", effect)
+                .replace("PARAM", time_scale)
+                .replace("SCALE", &format!("{scale:.1}"));
+            let project = alpha2_model::Project::from_json(&document).expect("a valid project");
+            let project = crate::EngineProject::new(project).expect("indexed");
+            let (work, _) = work_per_frame(&renderer(), &project, 1 << 24, &[30, 31, 32]);
+            for later in &work[1..] {
+                assert_eq!(
+                    later.drawn_nodes == 0,
+                    held,
+                    "{effect} at {scale}: {later:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_still_under_an_effect_whose_motion_is_off_is_found_in_later_frames() {
+    let _lock = gpu_test_lock();
+    a_still_effect_is_drawn_once(builtin_gpu_renderer);
+    a_still_effect_is_drawn_once(|| CpuRenderer::new(2));
 }

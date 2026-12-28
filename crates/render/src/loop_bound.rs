@@ -75,11 +75,6 @@ fn bound(code: &str, counters: &mut usize) -> Result<String, ShaderDiagnostics> 
     Ok(output)
 }
 
-/// Iterations of a loop whose header steps a variable by one between non-negative integer
-/// literals, if at most [`MAX_LOOP_ITERATIONS`] and `body` does not visibly write the variable.
-///
-/// The rewrite stops such a loop after this many iterations with a counter of its own, so the
-/// count holds even where `writes` misses a write. `writes` only keeps honest loops uncut.
 pub(crate) fn proven_count(init: &str, condition: &str, update: &str, body: &str) -> Option<u64> {
     let mut init = init.split_whitespace();
     if !matches!(init.next(), Some("var" | "let")) {
@@ -112,17 +107,17 @@ pub(crate) fn proven_count(init: &str, condition: &str, update: &str, body: &str
     }
     let count = end
         .saturating_sub(start)
-        .saturating_add(u64::from(inclusive));
+        .saturating_add(i64::from(inclusive));
+    let count = u64::try_from(count).unwrap_or(0);
     (count <= u64::from(MAX_LOOP_ITERATIONS)).then_some(count)
 }
 
-/// An integer literal such as `64`, `64u` or `64i`.
-fn integer_literal(text: &str) -> Option<u64> {
+fn integer_literal(text: &str) -> Option<i64> {
     let text = text.trim();
-    text.strip_suffix(['u', 'i'])
-        .unwrap_or(text)
-        .parse::<u64>()
-        .ok()
+    if let Some(unsigned) = text.strip_suffix('u') {
+        return unsigned.parse::<u32>().ok().map(i64::from);
+    }
+    text.strip_suffix('i').unwrap_or(text).parse().ok()
 }
 
 /// Whether `code` may write `name` by assignment, increment, address-of or a shadowing declaration.

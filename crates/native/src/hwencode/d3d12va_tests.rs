@@ -604,11 +604,7 @@ fn drive(
     let SessionBackend::D3D12(session) = &mut session.0;
     let mut encode = |surface: EncoderSurface| {
         let super::super::SurfaceBacking::D3D12(frame) = &surface.backing;
-        session
-            .context
-            .send_frame(Some(&frame.frame))
-            .expect("send");
-        while session.context.receive_packet().is_ok() {}
+        send_and_drop_packets(session, Some(frame));
     };
     let mut channel = VecDeque::new();
     let mut peak = 0;
@@ -621,9 +617,32 @@ fn drive(
         }
     }
     channel.into_iter().for_each(&mut encode);
-    session.context.send_frame(None).expect("flush");
-    while session.context.receive_packet().is_ok() {}
+    send_and_drop_packets(session, None);
     (peak, input.stats())
+}
+
+fn send_and_drop_packets(session: &mut D3D12EncodeSession, frame: Option<&D3D12EncoderFrame>) {
+    let mark = alpha2_ffmpeg_bridge::log_mark();
+    let sent = session.context.send_frame(frame.map(|frame| &frame.frame));
+    session.sent += u64::from(frame.is_some());
+    if let Err(error) = sent {
+        let call = if frame.is_some() {
+            "send_frame"
+        } else {
+            "the flush"
+        };
+        panic!("{}", session.call_failed(call, &error, frame, mark));
+    }
+    loop {
+        match session.context.receive_packet() {
+            Ok(_) => {}
+            Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => return,
+            Err(error) => panic!(
+                "{}",
+                session.call_failed("receive_packet", &error, frame, mark)
+            ),
+        }
+    }
 }
 
 #[test]
@@ -707,6 +726,7 @@ fn ten_frames_encode_with_parameter_sets_in_the_first_packet_only() {
     session
         .finish(&alpha2_media::CancelToken::default())
         .expect("finish");
+    assert!(session.stage_timings().video_mux_write > std::time::Duration::ZERO);
     let stats = input.stats();
     input.finish().expect("the input finishes");
     assert_eq!(stats.acquired, 10);

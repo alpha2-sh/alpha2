@@ -126,6 +126,14 @@ rm -f .rate-change-a.aac .rate-change-b.aac
 "${FFMPEG[@]}" -f lavfi -i sine=frequency=997:sample_rate=44100:duration=0.4 \
   -vn -c:a aac -b:a 96k audio-only-aac-priming.m4a
 
+"${FFMPEG[@]}" -f lavfi -i sine=frequency=440:sample_rate=44100:duration=1 \
+  -f lavfi -i sine=frequency=660:sample_rate=44100:duration=1 \
+  -filter_complex '[0][1]join=inputs=2:channel_layout=stereo,atrim=end_sample=44032' \
+  -c:a aac -b:a 96k -flags:a +bitexact -movie_timescale 44100 aac-joined-first.m4a
+"${FFMPEG[@]}" -f lavfi -i sine=frequency=880:sample_rate=48000:duration=1 \
+  -c:a aac -b:a 64k -flags:a +bitexact aac-joined-second.m4a
+python3 "$here/join-sound-mp4.py" aac-joined-first.m4a aac-joined-second.m4a aac-joined.m4a
+
 # Clean audio timestamp gaps: frames in [1 s, 2 s) dropped before encoding.
 "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=3,asetnsamples=n=960:p=0,aselect='not(between(t,1,1.999))'" \
   -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact audio-gap.mkv
@@ -251,6 +259,13 @@ done
 "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2" \
   -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" -map 0:a -map 1:a \
   -c:a:0 adpcm_ima_qt -c:a:1 aac -b:a:1 64k -flags:a +bitexact audio-disallowed-first.mov
+# Two default flags, and a flag on the second track only.
+for entry in audio-default-second:0 audio-two-defaults:default; do
+  "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=1" \
+    -f lavfi -i "sine=frequency=880:sample_rate=12000:duration=1" -map 0:a -map 1:a \
+    -disposition:a:0 "${entry#*:}" -disposition:a:1 default \
+    -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact "${entry%%:*}.mov"
+done
 # Codec-declared AAC layouts. Each speaker has its own tone so a decoded plane identifies it.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.3*sin(2*PI*300*t)|0.3*sin(2*PI*500*t)|0.3*sin(2*PI*700*t):c=3.0:s=48000:d=0.5" \
   -c:a aac -b:a 192k -flags:a +bitexact audio-aac-3.0.mp4
@@ -279,6 +294,9 @@ tones() {
   -c:a ac3 -b:a 384k -flags:a +bitexact audio-ac3-5.1.mp4
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC SL SR):c=5.0(side):s=48000:d=0.5" \
   -c:a eac3 -b:a 256k -flags:a +bitexact audio-eac3-5.0.mp4
+# At this bit rate the encoder writes syncframes of three blocks, and the muxer puts two in a packet.
+"${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC SL SR):c=5.0(side):s=48000:d=0.5" \
+  -c:a eac3 -b:a 1536k -flags:a +bitexact audio-eac3-three-blocks.mp4
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC LFE SL SR):c=5.1(side):s=48000:d=0.3" \
   -c:a dca -strict -2 -flags:a +bitexact -fflags +bitexact audio-dts-5.1.mkv
 # FFmpeg warns that FLAC names no 4.0; the muxer declares it in the comment.
@@ -502,12 +520,28 @@ PATCH
   # Audio that outlasts the video.
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2.5 \
     -map 0:v -map 1:a -c:v copy -c:a aac -ac 2 -b:a 96k -flags:a +bitexact h264-bt709-audio-longer.mp4
+  # The first half second under sound in a codec alpha2 does not play.
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=0.6" -map 0:v -map 1:a -t 0.5 \
+    -c:v copy -c:a adpcm_ima_qt -fflags +bitexact -flags:a +bitexact video-ima4.mov
+  # The same pictures 0.5 s after the start of a longer sound.
+  "${FFMPEG[@]}" -itsoffset 0.5 -i h264-bt709-copy.mp4 \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2.5" -map 0:v -map 1:a \
+    -c:v copy -c:a aac -b:a 32k -fflags +bitexact -flags:a +bitexact late-video.mp4
   # The same pictures at another level, then two sample descriptions (`two-stsd.py`).
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=level=4.1 h264-bt709-level.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .first.mp4
   python3 "$here/two-stsd.py" .first.mp4 h264-bt709-level.mp4 h264-bt709-two-stsd.mp4
   python3 "$here/two-edits.py" .first.mp4 h264-two-edits.mp4 2048:500 17920:500
   rm -f .first.mp4
+  "${ENCODE[@]}" -f lavfi -i testsrc2=size=160x96:rate=30 -frames:v 15 -an -c:v libx264 -profile:v high \
+    -pix_fmt yuv420p -crf 26 -bf 0 -g 30 -x264-params threads=1:sliced-threads=0:ref=3 \
+    -flags:v +bitexact -video_track_timescale 15360 .high.mp4
+  "${ENCODE[@]}" -f lavfi -i testsrc=size=160x96:rate=30 -frames:v 15 -an -c:v libx264 -profile:v baseline \
+    -pix_fmt yuv420p -crf 26 -g 30 -x264-params threads=1:sliced-threads=0:ref=1 \
+    -flags:v +bitexact -video_track_timescale 15360 .baseline.mp4
+  python3 "$here/join-mp4.py" .high.mp4 .baseline.mp4 h264-joined-profiles.mp4
+  rm -f .high.mp4 .baseline.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .no-vui.mp4
   python3 "$here/no-vui.py" .no-vui.mp4 h264-bt709-no-vui.mp4
   rm -f .no-vui.mp4
@@ -679,4 +713,74 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
     -metadata title=Tone audio-mp3-mpeg2-id3v1.mp3
   "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=8000:duration=0.5 -c:a libmp3lame \
     -b:a 16k -flags:a +bitexact -id3v2_version 0 audio-mp3-mpeg25-info.mp3
+
+  part() {
+    local target="$1" source="$2" format="$3"
+    shift 3
+    "${ENCODE[@]}" -f lavfi -i "$source" -vf "format=$format" -an "$@" -fflags +bitexact \
+      -flags:v +bitexact -video_track_timescale 15360 "$target"
+  }
+  HIGH=(-c:v libx264 -profile:v high -crf 24 -bf 0 -threads 1
+    -x264-params "cabac=1:8x8dct=1:ref=3:keyint=30:scenecut=0")
+  BASELINE=(-c:v libx264 -profile:v baseline -crf 24 -threads 1
+    -x264-params "keyint=30:scenecut=0:ref=1")
+  HEVC=(-c:v libx265 -crf 28 -tag:v hvc1 -x265-params)
+  X265="log-level=none:info=0:pools=none:frame-threads=1:bframes=0:keyint=30:min-keyint=30"
+  X265+=":scenecut=0:open-gop=0"
+  part h264-two-parts-first.mp4 testsrc2=size=320x192:rate=30:duration=1 yuv420p "${HIGH[@]}"
+  part h264-two-parts-second.mp4 testsrc=size=320x192:rate=30:duration=1 yuv420p "${BASELINE[@]}"
+  part hevc-two-parts-first.mp4 testsrc2=size=320x192:rate=30:duration=1 yuv420p "${HEVC[@]}" \
+    "$X265:ctu=32:sao=1:ref=3"
+  part hevc-two-parts-second.mp4 testsrc=size=320x192:rate=30:duration=1 yuv420p "${HEVC[@]}" \
+    "$X265:ctu=16:min-cu-size=8:sao=0:ref=1:amp=0:strong-intra-smoothing=0:tskip=1:signhide=0:weightp=0"
+  for codec in h264 hevc; do
+    python3 "$here/join-mp4.py" "$codec-two-parts-first.mp4" "$codec-two-parts-second.mp4" \
+      "$codec-two-parts.mp4"
+  done
+  printf "file '%s'\n" h264-two-parts-first.mp4 h264-two-parts-second.mp4 >.two-parts.txt
+  "${FFMPEG[@]}" -f concat -i .two-parts.txt -c copy -fflags +bitexact -video_track_timescale 15360 \
+    h264-two-parts-in-band.mp4
+  part .ten-bit.mp4 testsrc=size=320x192:rate=30:duration=1 yuv420p10le -c:v libx264 \
+    -profile:v high10 -crf 24 -bf 0 -threads 1 -x264-params "keyint=30:scenecut=0:ref=1"
+  python3 "$here/join-mp4.py" h264-two-parts-first.mp4 .ten-bit.mp4 h264-two-parts-ten-bit.mp4
+  part .tiny-first.mp4 testsrc2=size=64x48:rate=30:duration=3.32 yuv420p "${HIGH[@]}"
+  part .tiny-second.mp4 testsrc=size=64x48:rate=30:duration=3.32 yuv420p "${BASELINE[@]}"
+  python3 "$here/join-mp4.py" .tiny-first.mp4 .tiny-second.mp4 h264-two-parts-tiny.mp4
+  rm -f .two-parts.txt .ten-bit.mp4 .tiny-first.mp4 .tiny-second.mp4
+
+  BANDS=(-f rawvideo -pix_fmt rgba -s 256x144 -r 30 -i -)
+  BT709=setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709
+  BT601=setparams=colorspace=smpte170m:color_primaries=smpte170m:color_trc=smpte170m
+  HLG=(-colorspace bt2020nc -color_primaries bt2020 -color_trc arib-std-b67 -color_range tv)
+  X264=(-an -c:v libx264 -crf 2 -g 6 -bf 0 -x264-params threads=1:sliced-threads=0)
+  X265=(-an -c:v libx265 -x265-params log-level=0:pools=1:frame-threads=1:keyint=6:bframes=0:crf=2 -tag:v hvc1)
+  MP4_OUT=(-movflags +write_colr -flags:v +bitexact)
+  python3 "$here/bars.py" bands | "${ENCODE[@]}" "${BANDS[@]}" \
+    -vf "scale=out_color_matrix=smpte170m:out_range=tv,format=yuv420p,$BT601" \
+    "${X264[@]}" "${MP4_OUT[@]}" h264-bars-bt601.mp4
+  python3 "$here/bars.py" bands | "${ENCODE[@]}" "${BANDS[@]}" \
+    -vf "scale=out_color_matrix=smpte170m:out_range=tv,format=yuv420p,$BT601" \
+    "${X265[@]}" "${MP4_OUT[@]}" hevc-bars-bt601.mp4
+  python3 "$here/bars.py" bands | "${ENCODE[@]}" "${BANDS[@]}" \
+    -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=2/1,$BT709" \
+    "${X264[@]}" "${MP4_OUT[@]}" h264-bars-sar.mp4
+  python3 "$here/bars.py" bands | "${ENCODE[@]}" "${BANDS[@]}" \
+    -vf "scale=out_color_matrix=smpte170m:out_range=pc,format=yuva420p,setsar=2/1,$BT601" \
+    -an -c:v libvpx-vp9 -lossless 1 -g 6 -threads 1 -auto-alt-ref 0 \
+    -fflags +bitexact -flags:v +bitexact vp9-alpha-bars-bt601-full.webm
+  HLG_BANDS=(-f rawvideo -pix_fmt yuv420p10le -s 256x144 -r 30 "${HLG[@]}" -i -)
+  python3 "$here/bars.py" hlg-bands | "${ENCODE[@]}" "${HLG_BANDS[@]}" -pix_fmt yuv420p10le \
+    "${X264[@]}" "${HLG[@]}" "${MP4_OUT[@]}" h264-bars-hlg.mp4
+  python3 "$here/bars.py" hlg-bands | "${ENCODE[@]}" "${HLG_BANDS[@]}" -pix_fmt yuv420p10le \
+    "${X265[@]}" "${HLG[@]}" "${MP4_OUT[@]}" hevc-bars-hlg.mp4
+  for rate in 30:30 24000/1001:2398; do
+    python3 "$here/bars.py" count | "${ENCODE[@]}" -f rawvideo -pix_fmt rgba -s 160x96 \
+      -r "${rate%%:*}" -i - -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,$BT709" \
+      -an -c:v libx264 -crf 12 -g 10 -bf 2 -x264-params threads=1:sliced-threads=0 \
+      "${MP4_OUT[@]}" "h264-frame-count-${rate##*:}.mp4"
+  done
+  python3 "$here/bars.py" count-square | "${ENCODE[@]}" -f rawvideo -pix_fmt rgba -s 160x96 -r 30 \
+    -i - -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le,$BT709" \
+    -an -c:v prores_ks -profile:v 4 -alpha_bits 16 \
+    "${MP4_OUT[@]}" prores4444-frame-count.mov
 fi

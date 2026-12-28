@@ -145,8 +145,15 @@ fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
         _,
         alpha2_native::NativeAudioDecoder,
     >::new(&renderer, Some(reader), None);
-    alpha2_host_pipeline::extract::run(&project, request, &mut extractor, &mut supplier, None)
-        .expect("run")
+    alpha2_host_pipeline::extract::run(
+        &project,
+        request,
+        &mut extractor,
+        &mut supplier,
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect("run")
 }
 
 #[test]
@@ -805,6 +812,7 @@ fn a_source_extraction_reads_frames_with_the_declared_color() {
         &mut extractor,
         &mut supplier,
         None,
+        &mut |_| Ok(()),
     )
     .expect("run");
     assert_ne!(

@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::tests::{CountedReads, end_of_packets};
+use crate::tests::{CountedReads, check_failed_reads, end_of_packets};
 use crate::{AudioCodec, AudioTrack, CodecLayout, PcmFormat, codec_layout};
 
 const AUDIO_EXTENSIONS: [&str; 5] = ["wav", "aac", "flac", "ogg", "mp3"];
@@ -474,6 +474,56 @@ fn tags_after_the_audio_do_not_count_against_the_frame_count() {
         open_bytes(data).expect("open").tracks()[0]
             .duration
             .is_some()
+    );
+}
+
+fn seconds(ticks: i64, timescale: u32) -> f64 {
+    f64::from(i32::try_from(ticks).expect("ticks")) / f64::from(timescale)
+}
+
+fn end_from_edges(data: &[u8]) -> (Option<f64>, Option<f64>) {
+    let from = id3v2_len(data).map_or(0, |len| usize::try_from(len).expect("tag"));
+    let edges = mpeg::Mp3Edges {
+        head: &data[from..data.len().min(from + mpeg::MP3_HEAD_BYTES)],
+        tail: &data[data.len() - mpeg::MP3_TAIL_BYTES..],
+        byte_length: (data.len() - from) as u64,
+    };
+    let mut reader = open_bytes(data.to_vec()).expect("open");
+    let timescale = reader.tracks()[0].timescale;
+    let last = read_all(reader.as_mut()).pop().expect("a packet");
+    let last_frame = (
+        seconds(last.pts, timescale),
+        seconds(last.pts + last.duration, timescale),
+    );
+    (
+        edges.presented_end(None),
+        edges.presented_end(Some(last_frame)),
+    )
+}
+
+#[test]
+fn the_edges_of_an_mp3_say_where_the_whole_file_ends() {
+    let ticks = |end: Option<f64>| end.map(|end| (end * 120_000.0).round());
+    let tagged = read("audio-mp3-lame.mp3");
+    let (counted, walked) = end_from_edges(&tagged);
+    assert_eq!((ticks(counted), counted), (Some(63_007.0), walked));
+
+    let mut appended = tagged;
+    let junk = appended.len() / 4;
+    appended.resize(appended.len() + junk, 0);
+    let (counted, walked) = end_from_edges(&appended);
+    assert_eq!(counted, None);
+    let whole = end_ticks(appended).expect("end");
+    assert_eq!(
+        ticks(walked),
+        Some(f64::from(i32::try_from(whole).expect("ticks")))
+    );
+
+    let (counted, walked) = end_from_edges(&mp3_frames([9; 600]));
+    assert_eq!(counted, None);
+    assert_eq!(
+        ticks(walked),
+        Some((600.0 * 1152.0 * 120_000.0 / 44_100.0_f64).round())
     );
 }
 
@@ -1020,4 +1070,64 @@ fn a_wave_with_fewer_valid_bits_than_its_container_declares_the_samples_it_holds
             "{valid} bits in {bits}"
         );
     }
+}
+
+#[test]
+fn a_failed_read_of_a_sound_file_is_an_error_of_its_end() {
+    for (data, every_frame) in [
+        (read("audio-adts.aac").repeat(400), true),
+        (read("audio-mp3-mpeg2-id3v1.mp3").repeat(600), true),
+        (wave(16, 16, 3, 2, &vec![0; 2 << 20]), false),
+    ] {
+        let failures = check_failed_reads(&data);
+        assert!(failures > if every_frame { 8 } else { 0 }, "{failures}");
+    }
+}
+
+#[test]
+fn a_failed_read_leaves_no_bytes_to_read_again() {
+    let data = (0..1_u32 << 18)
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let far = data.len() - 8;
+    let (source, _) = alpha2_test_support::FailsOnce::at(far as u64, data.clone());
+    let mut input = Input::new(Box::new(source)).expect("input");
+    assert_eq!(input.peek(0, 8).expect("bytes"), &data[..8]);
+    assert!(input.peek(far as u64, 8).is_err());
+    assert_eq!(input.peek(0, 8).expect("bytes"), &data[..8]);
+    assert_eq!(input.peek(far as u64, 8).expect("bytes"), &data[far..]);
+}
+
+#[test]
+fn a_wav_holds_every_frame_its_riff_size_can_count() {
+    let shape = |channels, bytes_per_sample, extensible| crate::WavShape {
+        sample_rate: 48_000,
+        channels,
+        bytes_per_sample,
+        extensible,
+    };
+    for (shape, overhead) in [
+        (shape(2, 4, false), 36),
+        (shape(2, 2, false), 36),
+        (shape(1, 3, false), 36),
+        (shape(6, 4, true), 60),
+    ] {
+        let frame = u64::from(shape.channels) * u64::from(shape.bytes_per_sample);
+        let most = (u64::from(u32::MAX) - overhead) / frame;
+        assert_eq!(
+            shape.data_bytes(most).map(u64::from),
+            Ok(most * frame),
+            "{shape:?}"
+        );
+        assert!(shape.data_bytes(most + 1).is_err(), "{shape:?}");
+        assert!(shape.data_bytes(u64::MAX).is_err(), "{shape:?}");
+    }
+    let refused = shape(2, 4, false)
+        .data_bytes(4 * 3_600 * 48_000)
+        .expect_err("four hours");
+    assert_eq!(
+        refused.to_string(),
+        "4.00 hours of sound in 2 channels are more than the 4 GiB a WAV file holds, which are \
+         3.11 hours at 48000 Hz and 32 bits"
+    );
 }

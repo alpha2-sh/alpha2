@@ -33,6 +33,7 @@ mod image_boxes;
 mod layers;
 mod layout;
 mod missing_sources;
+mod moved_boxes;
 mod player;
 mod recipes;
 mod rich_text;
@@ -230,6 +231,7 @@ fn runtime_tint_effect(wgsl_body: &str) -> EffectDef {
         }],
         resources: Vec::new(),
         wgsl_body: wgsl_body.into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
         description: None,

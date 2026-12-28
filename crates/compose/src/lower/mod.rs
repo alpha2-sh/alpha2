@@ -143,16 +143,28 @@ impl Context<'_> {
     }
 
     /// The duration the facts give for `file`, refused at `field` of the node when absent or
-    /// out of range.
-    pub(crate) fn facts_duration(&self, file: &str, field: &str) -> Result<i64, ComposeError> {
-        let ticks = self
-            .facts
-            .media
-            .get(file)
-            .and_then(|facts| facts.duration_ticks)
-            .ok_or_else(|| Self::error(field, format!(
-                "no duration for \"{file}\" in the facts; gather them for every file `requirements` lists"
-            )))?;
+    /// out of range. A node with an `instead` field needs no duration.
+    pub(crate) fn facts_duration(
+        &self,
+        file: &str,
+        field: &str,
+        instead: &str,
+    ) -> Result<i64, ComposeError> {
+        let facts = self.facts.media.get(file).ok_or_else(|| {
+            Self::error(
+                field,
+                format!(
+                    "no duration for \"{file}\" in the facts; gather them for every file \
+                     `requirements` lists"
+                ),
+            )
+        })?;
+        let ticks = facts.duration_ticks.ok_or_else(|| {
+            Self::error(
+                field,
+                format!("\"{file}\" has no length that can be measured; give {instead}"),
+            )
+        })?;
         if !(0..=MAX_SERIALIZED_TICKS).contains(&ticks) {
             return Err(Self::error(
                 field,

@@ -2,13 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { CustomVideoDecoder, VideoSample, registerDecoder } from "mediabunny";
+import {
+  ALL_FORMATS,
+  BufferSource,
+  CustomVideoDecoder,
+  EncodedPacketSink,
+  Input,
+  VideoSample,
+  registerDecoder,
+} from "mediabunny";
 
 import {
   DecodeUnavailableError,
   PlanarDecodeUnavailableError,
+  squarePixelSize,
 } from "../dist/hdr-frames.js";
-import { probePlanarDecode } from "../dist/mediabunny.js";
+import { probePlanarDecode, streamSampleAspect } from "../dist/mediabunny.js";
 
 /** `format` null means an opaque hardware frame. */
 const browser = {
@@ -89,6 +98,19 @@ registerDecoder(StandInDecoder);
 
 const corpus = (name) =>
   readFile(new URL(`../../../../tests/corpus/${name}`, import.meta.url));
+
+async function aspectOf(name) {
+  const input = new Input({
+    source: new BufferSource(await corpus(name)),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    return await streamSampleAspect(track, new EncodedPacketSink(track));
+  } finally {
+    input.dispose();
+  }
+}
 
 function reset(changes = {}) {
   Object.assign(browser, {
@@ -190,4 +212,30 @@ test("a file without a video track is refused as undecodable", async () => {
       error instanceof DecodeUnavailableError &&
       error.code === "DECODE_UNAVAILABLE",
   );
+});
+
+test("the sample aspect of a track is the container's, else the stream's", async () => {
+  for (const [name, width] of [
+    ["h264-bt709-pasp.mp4", 171],
+    ["h264-bt709-vui-sar.mp4", 171],
+    ["h264-bt709-vui-sar.ts", 171],
+    ["h264-bt709-copy.mp4", 128],
+  ])
+    assert.deepEqual(
+      squarePixelSize(128, 96, await aspectOf(name)),
+      { width, height: 96 },
+      name,
+    );
+});
+
+test("a frame is shown at the size its track's samples give it", () => {
+  for (const [visible, aspect, shown] of [
+    [[720, 576], { num: 64, den: 45 }, [1024, 576]],
+    [[720, 480], { num: 8, den: 9 }, [720, 540]],
+    [[128, 96], { num: 1, den: 1 }, [128, 96]],
+  ])
+    assert.deepEqual(squarePixelSize(...visible, aspect), {
+      width: shown[0],
+      height: shown[1],
+    });
 });

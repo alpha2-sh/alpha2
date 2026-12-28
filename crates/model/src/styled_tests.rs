@@ -184,3 +184,41 @@ fn keyed_style_paints_require_matching_structure() {
     .expect("parses");
     assert!(!background.is_valid());
 }
+
+#[test]
+fn a_repeated_field_is_refused_in_a_styled_value() {
+    for (repeated, text) in [
+        ("red", r#"{"red":1,"red":0.5,"green":0,"blue":0,"alpha":1}"#),
+        (
+            "red",
+            r#"{"type":"solid","color":{"red":1,"red":0.5,"green":0,"blue":0,"alpha":1}}"#,
+        ),
+        (
+            "color",
+            r##"{"mode":"constant","value":{"type":"solid","color":"#fff","color":"#000"}}"##,
+        ),
+    ] {
+        let error = serde_json::from_str::<Styled<Paint>>(text)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("duplicate field `{repeated}`")),
+            "{text}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_value_without_repeats_reads_as_serde_json_reads_it() {
+    for text in [
+        "null",
+        r#"[1,-1,0.5,1e300,18446744073709551615,-9223372036854775808,true,"a\u00e9"]"#,
+        r#"{"b":{"a":[{}, []]},"a":null}"#,
+    ] {
+        let mut reader = serde_json::Deserializer::from_str(text);
+        assert_eq!(
+            crate::bounded::unique_value(&mut reader).unwrap(),
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        );
+    }
+}

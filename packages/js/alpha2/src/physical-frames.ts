@@ -10,6 +10,7 @@ export interface PhysicalFrameIdentity {
   readonly sourceHeight: number;
   readonly outputWidth: number;
   readonly outputHeight: number;
+  readonly reduction: number;
   readonly rotation: 0 | 90 | 180 | 270;
   readonly mirror: boolean;
 }
@@ -84,6 +85,7 @@ function physicalKey(identity: PhysicalFrameIdentity): string {
     identity.sourceHeight,
     identity.outputWidth,
     identity.outputHeight,
+    identity.reduction,
     identity.rotation,
     identity.mirror,
   ]);

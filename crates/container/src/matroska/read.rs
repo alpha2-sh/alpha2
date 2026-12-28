@@ -227,6 +227,19 @@ impl TrackState {
         }
     }
 
+    fn cluster_time(&self, ticks: u64) -> i64 {
+        let scale = i64::try_from(self.described.time_base.0).unwrap_or(1);
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            reason = "Matroska times are far below 2^52 ticks"
+        )]
+        let scaled = (ticks as f64 / self.track_scale) as i64;
+        scaled
+            .saturating_sub(self.described.delay)
+            .saturating_mul(scale)
+    }
+
     const fn is_played(&self) -> bool {
         self.described.info.video.is_some() || self.described.info.audio.is_some()
     }
@@ -244,6 +257,13 @@ impl TrackState {
             _ => 0,
         }
     }
+}
+
+fn start_at(starts: &[(u64, i64)], target: i64) -> usize {
+    starts
+        .iter()
+        .rposition(|(_, time)| *time <= target)
+        .unwrap_or(0)
 }
 
 fn is_reordered(described: &Described) -> bool {
@@ -1022,19 +1042,25 @@ impl MatroskaReader {
 
     /// Cluster positions a seek may start from, with their time in the track's units.
     fn seek_starts(&mut self, index: usize, target: i64) -> Result<Vec<(u64, i64)>, DemuxError> {
+        let known = self.known_starts(index);
+        let Some(&(from, _)) = known.get(start_at(&known, target)) else {
+            return Ok(known);
+        };
+        self.input.set_reads_only_headers(true);
+        let discovered = self.discover_clusters(index, from, target);
+        self.input.set_reads_only_headers(false);
+        if discovered? {
+            Ok(self.known_starts(index))
+        } else {
+            Ok(known)
+        }
+    }
+
+    fn known_starts(&self, index: usize) -> Vec<(u64, i64)> {
         let Some(first) = self.segment.first_cluster else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
-        self.discover_clusters(index, target)?;
-        let state = &self.states[index];
-        let scale = i64::try_from(state.described.time_base.0).unwrap_or(1);
-        let time = |ticks: u64| -> i64 {
-            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-            let scaled = (ticks as f64 / state.track_scale) as i64;
-            scaled
-                .saturating_sub(state.described.delay)
-                .saturating_mul(scale)
-        };
+        let time = |ticks: u64| self.states[index].cluster_time(ticks);
         let mut starts = vec![(first, i64::MIN)];
         starts.extend(self.cues.iter().map(|(pos, ticks)| (*pos, time(*ticks))));
         starts.extend(
@@ -1044,7 +1070,7 @@ impl MatroskaReader {
         );
         starts.sort_unstable();
         starts.dedup_by_key(|start| start.0);
-        Ok(starts)
+        starts
     }
 
     fn remember_cluster(&mut self, pos: u64, timestamp: u64) {
@@ -1060,47 +1086,42 @@ impl MatroskaReader {
             .collect();
     }
 
-    /// Finds clusters past the last one seen, by their headers alone, until one starts after
-    /// `target` or one has no size.
-    fn discover_clusters(&mut self, index: usize, target: i64) -> Result<(), DemuxError> {
-        let state = &self.states[index];
-        let (track_scale, delay) = (state.track_scale, state.described.delay);
-        let scale = i64::try_from(state.described.time_base.0).unwrap_or(1);
-        let Some(mut pos) = self
-            .clusters
-            .last_key_value()
-            .map(|(pos, _)| *pos)
-            .or(self.segment.first_cluster)
-        else {
-            return Ok(());
+    fn discover_clusters(
+        &mut self,
+        index: usize,
+        from: u64,
+        target: i64,
+    ) -> Result<bool, DemuxError> {
+        let is_cluster = header_at(&mut self.input, from)?.is_some_and(|at| at.id == id::CLUSTER);
+        let Some(mut pos) = is_cluster.then_some(from).or(self.segment.first_cluster) else {
+            return Ok(false);
         };
+        let mut new = false;
         while pos < self.segment.end {
             let Some(found) = header_at(&mut self.input, pos)? else {
-                return Ok(());
+                break;
             };
             let payload = pos + found.len as u64;
             let Some(size) = found.size else {
-                return Ok(());
+                break;
             };
             if found.id == id::CLUSTER {
                 let end = payload.saturating_add(size).min(self.segment.end);
                 let timestamp = self.cluster_timestamp(payload, Some(end))?;
+                new |= !self.clusters.contains_key(&pos);
                 self.remember_cluster(pos, timestamp);
-                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-                let time = ((timestamp as f64 / track_scale) as i64)
-                    .saturating_sub(delay)
-                    .saturating_mul(scale);
-                if time > target {
-                    return Ok(());
+                if self.states[index].cluster_time(timestamp) > target {
+                    break;
                 }
             }
             pos = payload.saturating_add(size);
         }
-        Ok(())
+        Ok(new)
     }
 
     /// The latest keyframe at or before `target` reached by reading from `pos` up to `stop`: its
-    /// block, lace and presentation time.
+    /// block, lace and presentation time. Blocks carry presentation times, so reading ends once
+    /// more packets in a row come after `target` than reordering holds back.
     fn keyframe_from(
         &mut self,
         index: usize,
@@ -1111,6 +1132,7 @@ impl MatroskaReader {
         let mut scan = Scan::new(pos, stop);
         let mut clock = self.states[index].clock_start.clone();
         let mut best = None;
+        let mut past_target = 0;
         let mut from_start = Some(pos) == self.segment.first_cluster;
         while let Some((found, block)) = self.next_track_block(index, &mut scan)? {
             let first = self.is_first_block(index, found.at);
@@ -1121,13 +1143,14 @@ impl MatroskaReader {
                 from_start = false;
             }
             for pending in produced {
-                if !pending.packet.keyframe {
-                    continue;
-                }
-                if pending.packet.pts > target {
+                let past = pending.packet.pts > target;
+                past_target = if past { past_target + 1 } else { 0 };
+                if past && (pending.packet.keyframe || past_target > MAX_HELD) {
                     return Ok(best);
                 }
-                best = Some((pending.origin, pending.packet.pts));
+                if pending.packet.keyframe {
+                    best = Some((pending.origin, pending.packet.pts));
+                }
             }
         }
         Ok(best)
@@ -1347,10 +1370,7 @@ impl ContainerReader for MatroskaReader {
         let index = self.state(track)?;
         let starts = self.seek_starts(index, pts)?;
         let begin = self.segment.first_cluster.unwrap_or(self.segment.end);
-        let mut at = starts
-            .iter()
-            .rposition(|(_, time)| *time <= pts)
-            .unwrap_or(0);
+        let mut at = start_at(&starts, pts);
         // A retry stops where the attempt after it started: that one already read the rest and
         // found no keyframe at or before `pts`, so one seek reads the file at most once.
         let mut stop = None;
@@ -1397,9 +1417,6 @@ impl ContainerReader for MatroskaReader {
         if !self.states[index].is_played() {
             return crate::walked_end(self, track);
         }
-        let gapless_from_first = std::mem::take(&mut self.clusters);
-        let end = self.tail_end(index);
-        self.clusters = gapless_from_first;
-        end
+        self.tail_end(index)
     }
 }

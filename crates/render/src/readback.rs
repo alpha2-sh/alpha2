@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use crate::bind_group::OffsetBindGroup;
 use crate::canary::{CANARY_BYTES, Canary};
 use crate::composite::PixelRect;
+use crate::prepared_frame::FramePack;
 use crate::renderer::PassEncoder;
 use crate::submission_planner::Piece;
 use crate::{
@@ -452,24 +453,18 @@ impl Renderer {
         target: &RenderedTexture,
         encoding: YuvEncoding,
     ) -> Result<Yuv420pReadback, RenderError> {
-        let mut command_encoder = self.command_encoder("alpha2 YUV420P readback encoder");
+        let mut command_encoder = self.readback_encoder("alpha2 YUV420P readback encoder");
         let mut uniforms = self
             .uniform_buffers
             .acquire(self.gpu.device(), YUV_PACK_UNIFORM_BYTES);
         let readback_work =
             self.encode_yuv420p_readback(target, encoding, &mut command_encoder, &mut uniforms)?;
         uniforms.flush(self.gpu.queue());
-        #[cfg(not(target_arch = "wasm32"))]
-        let submission = self.submit([command_encoder.finish()])?;
-        #[cfg(target_arch = "wasm32")]
-        self.submit([command_encoder.finish()])?;
+        let submission = self
+            .submit_measured([command_encoder.finish()], false)?
+            .into_readback();
         uniforms.recycle();
-        Ok(self.complete_yuv420p_readback(
-            readback_work,
-            #[cfg(not(target_arch = "wasm32"))]
-            submission,
-            true,
-        ))
+        Ok(self.complete_yuv420p_readback(readback_work, submission, true))
     }
 
     /// Packs a render result into `layout`'s planes on the GPU and submits an async readback of
@@ -488,24 +483,18 @@ impl Renderer {
         encoding: YuvEncoding,
         layout: PixelLayout,
     ) -> Result<Yuv420pReadback, RenderError> {
-        let mut encoder = self.command_encoder("alpha2 layout readback encoder");
+        let mut encoder = self.readback_encoder("alpha2 layout readback encoder");
         let mut uniforms = self
             .uniform_buffers
             .acquire(self.gpu.device(), LAYOUT_PACK_UNIFORM_BYTES);
         let readback_work =
             self.encode_layout_readback(target, encoding, layout, &mut encoder, &mut uniforms)?;
         uniforms.flush(self.gpu.queue());
-        #[cfg(not(target_arch = "wasm32"))]
-        let submission = self.submit([encoder.finish()])?;
-        #[cfg(target_arch = "wasm32")]
-        self.submit([encoder.finish()])?;
+        let submission = self
+            .submit_measured([encoder.finish()], false)?
+            .into_readback();
         uniforms.recycle();
-        Ok(self.complete_layout_readback(
-            readback_work,
-            #[cfg(not(target_arch = "wasm32"))]
-            submission,
-            true,
-        ))
+        Ok(self.complete_layout_readback(readback_work, submission, true))
     }
 
     pub(crate) fn encode_layout_readback(
@@ -526,56 +515,24 @@ impl Renderer {
             self.readback_buffers
                 .acquire(self.gpu.device(), buffer_size, "alpha2 layout readback");
         let [luma, chroma] = LayoutPackPass::of_layout(layout);
-        let chroma_size = layout_chroma_size(target.size, layout);
         let mut luma_planes = self.layout_pack_planes(luma, target.size);
-        let chroma_planes = self.layout_pack_planes(chroma, chroma_size);
-        let uniform = uniforms.write(bytemuck::cast_slice(&crate::layout_pack::gpu_params(
-            encoding, layout,
-        )))?;
-        let cached = self.layout_pack_pipeline()?;
-        let bind_group = OffsetBindGroup {
-            group: self.bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("alpha2 layout pack bind group"),
-                layout: &cached.bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(target.view()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: uniforms.dynamic_binding(uniform.size()),
-                    },
-                ],
-            }),
-            offsets: [uniform.dynamic_offset()],
-        };
-        let key = crate::submission_pilot::PassKind::Pack.key(target.size.pixels());
-        for (pass, label, planes, size, work) in [
-            (
-                luma,
-                "alpha2 GPU layout luma pack pass",
-                &luma_planes,
-                target.size,
-                layout_luma_work(target.size),
-            ),
-            (
-                chroma,
-                "alpha2 GPU layout chroma pack pass",
-                &chroma_planes,
-                chroma_size,
-                layout_chroma_work(target.size, layout),
-            ),
-        ] {
-            let pipeline = self.layout_pack_program(cached, pass)?;
-            let views = planes
+        let chroma_planes =
+            self.layout_pack_planes(chroma, layout_chroma_size(target.size, layout));
+        let views = [&luma_planes, &chroma_planes].map(|planes| {
+            planes
                 .iter()
                 .map(TextureLease::view)
-                .collect::<arrayvec::ArrayVec<_, 2>>();
-            encoder.placed_pass(work, PixelRect::whole(size), key, |encoder, piece| {
-                encode_yuv_render_pass(encoder, label, pipeline, &bind_group, &views, piece);
-            });
-        }
+                .collect::<arrayvec::ArrayVec<_, 2>>()
+        });
+        self.encode_layout_pack(
+            target,
+            [&views[0], &views[1]],
+            encoding,
+            layout,
+            encoder,
+            uniforms,
+        )?;
+        drop(views);
         let alpha_plane = layout.alpha.then(|| luma_planes.pop()).flatten();
         let planes = luma_planes
             .into_iter()
@@ -610,10 +567,67 @@ impl Renderer {
         })
     }
 
+    fn encode_layout_pack(
+        &self,
+        target: &RenderedTexture,
+        [luma_views, chroma_views]: [&[&wgpu::TextureView]; 2],
+        encoding: YuvEncoding,
+        layout: PixelLayout,
+        encoder: &mut impl PassEncoder,
+        uniforms: &mut UniformArenaLease,
+    ) -> Result<(), RenderError> {
+        let [luma, chroma] = LayoutPackPass::of_layout(layout);
+        let chroma_size = layout_chroma_size(target.size, layout);
+        let uniform = uniforms.write(bytemuck::cast_slice(&crate::layout_pack::gpu_params(
+            encoding, layout,
+        )))?;
+        let cached = self.layout_pack_pipeline()?;
+        let bind_group = OffsetBindGroup {
+            group: self.bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("alpha2 layout pack bind group"),
+                layout: &cached.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(target.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: uniforms.dynamic_binding(uniform.size()),
+                    },
+                ],
+            }),
+            offsets: [uniform.dynamic_offset()],
+        };
+        let key = crate::submission_pilot::PassKind::Pack.key(target.size.pixels());
+        for (pass, label, views, size, work) in [
+            (
+                luma,
+                "alpha2 GPU layout luma pack pass",
+                luma_views,
+                target.size,
+                layout_luma_work(target.size),
+            ),
+            (
+                chroma,
+                "alpha2 GPU layout chroma pack pass",
+                chroma_views,
+                chroma_size,
+                layout_chroma_work(target.size, layout),
+            ),
+        ] {
+            let pipeline = self.layout_pack_program(cached, pass)?;
+            encoder.placed_pass(work, PixelRect::whole(size), key, |encoder, piece| {
+                encode_yuv_render_pass(encoder, label, pipeline, &bind_group, views, piece);
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn complete_layout_readback(
         &self,
         encoded: EncodedLayoutReadback,
-        #[cfg(not(target_arch = "wasm32"))] submission: crate::submission_clock::ClockedSubmission,
+        submission: crate::renderer::ReadbackSubmission,
         standalone_submission: bool,
     ) -> Yuv420pReadback {
         let EncodedLayoutReadback {
@@ -639,7 +653,6 @@ impl Renderer {
             size,
             layout: staging,
             pixel_layout: Some(pixel_layout),
-            #[cfg(not(target_arch = "wasm32"))]
             submission,
             #[cfg(not(target_arch = "wasm32"))]
             timeout: self.gpu_wait_timeout,
@@ -743,7 +756,7 @@ impl Renderer {
     pub(crate) fn complete_yuv420p_readback(
         &self,
         encoded: EncodedYuv420pReadback,
-        #[cfg(not(target_arch = "wasm32"))] submission: crate::submission_clock::ClockedSubmission,
+        submission: crate::renderer::ReadbackSubmission,
         standalone_submission: bool,
     ) -> Yuv420pReadback {
         let EncodedYuv420pReadback {
@@ -771,7 +784,6 @@ impl Renderer {
             size,
             layout,
             pixel_layout: None,
-            #[cfg(not(target_arch = "wasm32"))]
             submission,
             #[cfg(not(target_arch = "wasm32"))]
             timeout: self.gpu_wait_timeout,
@@ -783,9 +795,10 @@ impl Renderer {
 
     /// Packs one rendered frame into caller-owned NV12 plane textures.
     ///
-    /// Same conversion as [`Self::begin_yuv420p_readback`] without the readback. wgpu allows only
-    /// `TEXTURE_BINDING` on `TextureFormat::NV12`, so the native layer copies these `R8Unorm` and
-    /// `Rg8Unorm` targets into the encoder's image afterwards.
+    /// Same conversion as [`Self::begin_yuv420p_readback`] without the readback, or into P010
+    /// targets as [`Self::begin_layout_readback`]. wgpu allows only `TEXTURE_BINDING` on
+    /// `TextureFormat::NV12`, so the native layer copies these targets into the encoder's image
+    /// afterwards.
     ///
     /// # Errors
     /// [`RenderError::TextureReadback`] for an unaccepted target format or size,
@@ -803,7 +816,7 @@ impl Renderer {
         let encode = self.open_encode();
         let mut uniforms = self
             .uniform_buffers
-            .acquire(self.gpu.device(), YUV_PACK_UNIFORM_BYTES);
+            .acquire(self.gpu.device(), planes.uniform_bytes());
         self.encode_nv12_pack_into(target, planes, encoding, encoder, &mut uniforms)?;
         uniforms.flush(self.gpu.queue());
         Ok(EncodedNv12Pack {
@@ -824,6 +837,18 @@ impl Renderer {
         self.ensure_gpu_runs_work()?;
         self.validate_size(target.size)?;
         crate::color::check_packable(encoding)?;
+        if let FramePack::Layout(layout) = planes.pack() {
+            check_layout_target(target, layout)?;
+            planes.check(target.size)?;
+            return self.encode_layout_pack(
+                target,
+                [&[planes.luma], &[planes.chroma]],
+                encoding,
+                layout,
+                encoder,
+                uniforms,
+            );
+        }
         if !matches!(
             target.format,
             wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba16Float
@@ -1235,7 +1260,7 @@ impl Rgba8Readback {
             let _ = sender.send(mapped);
         });
         self.submission.wait(&self.gpu, self.timeout)?;
-        receive_mapped(&self.gpu, &receiver, self.timeout)?
+        receive_mapped(&self.canary, &self.gpu, &receiver, self.timeout)?
     }
 
     /// Waits for this readback and returns tightly packed RGBA8 pixels.
@@ -1261,7 +1286,7 @@ impl Rgba8Readback {
     /// [`RenderError::GpuDeviceLost`] when the device is lost, after which the mapping may never
     /// resolve.
     pub fn poll(&self) -> Result<(), RenderError> {
-        poll_mapping(&self.gpu)
+        self.canary.poll(&self.gpu, wgpu::PollType::Poll)
     }
 
     /// Packs the mapped rows into tightly packed premultiplied RGBA8.
@@ -1335,10 +1360,11 @@ impl Drop for EncodedNv12Pack {
     }
 }
 
-/// Default views of caller-owned NV12 plane textures for a readback-free pack.
+/// Default views of caller-owned NV12 or P010 plane textures for a readback-free pack.
 ///
-/// `luma` views an `R8Unorm` texture at the output size; `chroma` an `Rg8Unorm` texture at half
-/// size with U in red and V in green. Keep the views with their textures: a pack creates none.
+/// `luma` views a texture at the output size; `chroma` one at half size with U in red and V in
+/// green. NV12 planes are `R8Unorm` and `Rg8Unorm`, P010 planes `R16Uint` and `Rg16Uint`. Keep
+/// the views with their textures: a pack creates none.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
 pub struct Nv12PlaneTargets<'a> {
@@ -1349,6 +1375,27 @@ pub struct Nv12PlaneTargets<'a> {
 }
 
 impl Nv12PlaneTargets<'_> {
+    pub(crate) fn pack(self) -> FramePack {
+        const P010: PixelLayout = PixelLayout {
+            bit_depth: alpha2_media::BitDepth::Ten,
+            planes: alpha2_media::PlaneLayout::P010,
+            ..PixelLayout::YUV420P
+        };
+
+        if self.luma.texture().format() == wgpu::TextureFormat::R16Uint {
+            FramePack::Layout(P010)
+        } else {
+            FramePack::Nv12
+        }
+    }
+
+    fn uniform_bytes(self) -> u64 {
+        match self.pack() {
+            FramePack::Layout(_) => LAYOUT_PACK_UNIFORM_BYTES,
+            _ => YUV_PACK_UNIFORM_BYTES,
+        }
+    }
+
     pub(crate) fn check(self, size: RenderSize) -> Result<(), RenderError> {
         let attachment = |texture: &wgpu::Texture| {
             texture
@@ -1359,9 +1406,11 @@ impl Nv12PlaneTargets<'_> {
                 && texture.depth_or_array_layers() == 1
         };
         let (luma, chroma) = (self.luma.texture(), self.chroma.texture());
-        if luma.format() != wgpu::TextureFormat::R8Unorm
-            || chroma.format() != wgpu::TextureFormat::Rg8Unorm
-            || luma.width() != size.width
+        if !matches!(
+            (luma.format(), chroma.format()),
+            (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
+                | (wgpu::TextureFormat::R16Uint, wgpu::TextureFormat::Rg16Uint)
+        ) || luma.width() != size.width
             || luma.height() != size.height
             || chroma.width() != size.width / 2
             || chroma.height() != size.height / 2
@@ -1473,8 +1522,7 @@ pub struct Yuv420pReadback {
     size: RenderSize,
     layout: StagingLayout,
     pixel_layout: Option<PixelLayout>,
-    #[cfg(not(target_arch = "wasm32"))]
-    submission: crate::submission_clock::ClockedSubmission,
+    submission: crate::renderer::ReadbackSubmission,
     #[cfg(not(target_arch = "wasm32"))]
     timeout: std::time::Duration,
     staging_bytes: u64,
@@ -1493,6 +1541,16 @@ impl Yuv420pReadback {
     #[must_use]
     pub const fn staging_bytes(&self) -> u64 {
         self.staging_bytes
+    }
+
+    /// The GPU errors of the frame's work, once the browser answers.
+    ///
+    /// They reach no uncaptured-error handler, so the caller reports them
+    /// ([`crate::GpuErrorReports::report`]) before it finishes the readback; a second call
+    /// answers with none.
+    #[cfg(target_arch = "wasm32")]
+    pub fn take_errors(&mut self) -> impl Future<Output = Vec<wgpu::Error>> + use<> {
+        std::mem::take(&mut self.submission).answered()
     }
 
     /// Blocks a native caller until this readback is mapped.
@@ -1517,7 +1575,7 @@ impl Yuv420pReadback {
     /// [`ReadbackFailure::CallbackDropped`] when the callback was dropped without sending.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_for_mapped<T>(&self, receiver: &mpsc::Receiver<T>) -> Result<T, RenderError> {
-        receive_mapped(&self.gpu, receiver, self.timeout)
+        receive_mapped(&self.canary, &self.gpu, receiver, self.timeout)
     }
 
     /// Blocks until this readback's submission completes; may follow an earlier
@@ -1553,7 +1611,7 @@ impl Yuv420pReadback {
     /// [`RenderError::GpuDeviceLost`] when the device is lost, after which the mapping may never
     /// resolve.
     pub fn poll(&self) -> Result<(), RenderError> {
-        poll_mapping(&self.gpu)
+        self.canary.poll(&self.gpu, wgpu::PollType::Poll)
     }
 
     /// Packs mapped planes into caller-owned, possibly strided, plane buffers, avoiding the
@@ -1740,17 +1798,12 @@ impl Yuv420pReadback {
 /// thread's own wait returned.
 #[cfg(not(target_arch = "wasm32"))]
 fn receive_mapped<T>(
+    canary: &Canary,
     gpu: &GpuContext,
     receiver: &mpsc::Receiver<T>,
     timeout: std::time::Duration,
 ) -> Result<T, RenderError> {
-    crate::settle::receive_polling(receiver, timeout, || poll_mapping(gpu))
-}
-
-fn poll_mapping(gpu: &GpuContext) -> Result<(), RenderError> {
-    gpu.poll(wgpu::PollType::Poll)
-        .map(drop)
-        .map_err(crate::error::poll_error)
+    crate::settle::receive_polling(receiver, timeout, || canary.poll(gpu, wgpu::PollType::Poll))
 }
 
 /// How the next [`map_staging`] on this thread delivers its callback in tests.

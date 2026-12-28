@@ -425,7 +425,10 @@ fn export_audio_starts_at_the_source_zero_within_what_a_wav_holds() {
     let late = scratch("late", "wav");
     let refused = export_audio(&Decoding::default(), &corpus("audio-late-start.ts"), &late)
         .expect_err("4.7 GB of silence");
-    assert!(refused.contains("starts 12346.4 s"), "{refused}");
+    assert!(
+        refused.contains("3.43 hours") && refused.contains("4 GiB"),
+        "{refused}"
+    );
     assert!(!std::path::Path::new(&late).exists());
     let output = scratch("ts", "wav");
     export_audio(&Decoding::default(), &corpus("audio-mpegts.ts"), &output).expect("export");
@@ -475,16 +478,33 @@ fn thumbnail_at_is_a_time_on_the_sources_timeline() {
 /// Thumbnail times spread from the first video frame over its own length, not from tick 0 over the
 /// container's. A made-up duration is refused rather than overflowing.
 #[test]
+fn a_recording_without_a_length_has_a_thumbnail() {
+    let mut recording = std::fs::read(corpus("vp9.webm")).expect("fixture");
+    let duration = recording
+        .windows(3)
+        .position(|bytes| bytes == [0x44, 0x89, 0x88])
+        .expect("Duration element");
+    recording[duration..duration + 11].copy_from_slice(&[0xec, 0x89, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let path = scratch("no-duration", "webm");
+    std::fs::write(&path, recording).expect("write");
+    let output = scratch("no-duration", "png");
+    let made = thumbnail(&Decoding::default(), &path, std::iter::once(output.clone()));
+    std::fs::remove_file(path).expect("cleanup");
+    made.expect("thumbnail");
+    std::fs::remove_file(output).expect("cleanup");
+}
+
+#[test]
 fn thumbnail_times_spread_over_the_video_itself() {
     let ticks = alpha2_time::MediaTime::from_ticks;
     let times = thumbnail_times(ticks(176_000), ticks(240_000)).expect("times");
     assert_eq!(times.first().map(|time| time.ticks()), Some(200_000));
     assert_eq!(times.last().map(|time| time.ticks()), Some(392_000));
-    assert!(video_length(Some(ticks(i64::MAX / 2)), None, ticks(0)).is_err());
-    assert!(video_length(Some(ticks(-1)), None, ticks(0)).is_err());
+    assert!(video_length(Some(ticks(i64::MAX / 2)), ticks(0)).is_err());
+    assert!(video_length(Some(ticks(-1)), ticks(0)).is_err());
     assert!(thumbnail_times(ticks(i64::MAX - 1), ticks(240_000)).is_err());
     assert_eq!(
-        video_length(None, Some(ticks(600_000)), ticks(176_000)).map(alpha2_time::MediaTime::ticks),
+        video_length(Some(ticks(600_000)), ticks(176_000)).map(alpha2_time::MediaTime::ticks),
         Ok(424_000)
     );
 }

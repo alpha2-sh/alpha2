@@ -83,7 +83,7 @@ fuzz_target!(|data: &[u8]| {
     let strokes = (0..bytes.byte() % 3)
         .map(|_| TextStroke {
             color: [0, 0, 0, 255],
-            width: 0.5 + bytes.unit() * 8.0,
+            width: 0.5 + bytes.unit() * size * 0.25,
         })
         .collect();
     let mut state = ClusterState {
@@ -115,7 +115,7 @@ fuzz_target!(|data: &[u8]| {
     if bytes.byte() % 2 == 0 {
         state.stroke_width = Some(StrokeWidthMix {
             keep: bytes.unit(),
-            add: bytes.unit() * 64.0,
+            add: bytes.unit() * size * 0.5,
         });
     }
     let synthesize_bold = bytes.byte() % 2 == 0;

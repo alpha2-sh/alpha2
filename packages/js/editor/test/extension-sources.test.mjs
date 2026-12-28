@@ -279,6 +279,9 @@ function stillRenderer(sourceId) {
     addFont(name) {
       renderer.captionFonts.push(name);
     },
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: () =>
       JSON.stringify([{ clipId: sourceId, sourceId, mediaTimeTicks: "0" }]),
     uploadPresentedRgbaImage(id, width, height, pixels) {

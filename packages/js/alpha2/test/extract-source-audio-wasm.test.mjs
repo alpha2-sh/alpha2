@@ -4,7 +4,11 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
+import { ALL_FORMATS, BlobSource, Input } from "mediabunny";
+
 import { runExtractor } from "../dist/extract.js";
+import { runProcessor } from "../dist/process.js";
+import { defaultAudioTrack, defaultVideoTrack } from "../dist/mediabunny.js";
 import { recordSkip, suiteOf } from "../../../../scripts/lib/capabilities.mjs";
 import {
   dataHash,
@@ -125,7 +129,7 @@ const audioDescriptor = {
   ],
 };
 
-async function readMonoSamples(wasm, blob) {
+async function readMonoSamples(wasm, blob, { end = 5_120, stream } = {}) {
   const delivered = [];
   await runExtractor(
     {
@@ -139,7 +143,8 @@ async function readMonoSamples(wasm, blob) {
         input: {
           from: "source",
           source_id: "a",
-          range: { start: 0, end: 5_120 },
+          range: { start: 0, end },
+          ...(stream === undefined ? {} : { stream }),
         },
         outputs: { count: "blocks" },
       },
@@ -177,6 +182,57 @@ test("mono source extraction folds stereo WAV without declared speakers using de
         `extensible=${options.extensible} frame=${frame}`,
       );
     }
+  }
+});
+
+const corpusBlob = (name) =>
+  new Blob([readFileSync(join(root, "tests/corpus", name))]);
+
+function hertz(samples) {
+  let changes = 0;
+  let last = 0;
+  for (const sample of samples) {
+    if (sample === 0) continue;
+    if (last !== 0 && sample > 0 !== last > 0) changes += 1;
+    last = sample;
+  }
+  return Math.round((changes * RATE) / samples.length / 20) * 10;
+}
+
+test("an extraction without a stream reads the default one", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
+
+  const second = corpusBlob("audio-default-second.mov");
+  const both = corpusBlob("audio-two-defaults.mov");
+  const heard = async (blob, stream) =>
+    hertz(await readMonoSamples(wasm, blob, { end: 60_000, stream }));
+  assert.equal(await heard(second), 880);
+  assert.equal(await heard(both), 440);
+  assert.equal(await heard(second, 0), 440);
+  assert.equal(await heard(both, 1), 880);
+});
+
+test("every host names the same default tracks", async () => {
+  const table = JSON.parse(
+    readFileSync(join(root, "tests/cases/media-evidence-corpus.json"), "utf8"),
+  );
+  for (const { file, video, audio } of table.default_tracks) {
+    const input = new Input({
+      source: new BlobSource(corpusBlob(file)),
+      formats: ALL_FORMATS,
+    });
+    const at = (tracks, track) =>
+      track === null ? null : tracks.indexOf(track);
+    assert.deepEqual(
+      {
+        video: at(await input.getVideoTracks(), await defaultVideoTrack(input)),
+        audio: at(await input.getAudioTracks(), await defaultAudioTrack(input)),
+      },
+      { video, audio },
+      file,
+    );
+    input.dispose();
   }
 });
 
@@ -277,4 +333,84 @@ test("packaged wasm matches native surface conformance for plain stereo WAV mono
     },
   );
   assert.equal(await dataHash(result.dataSets), fixture.sha256);
+});
+
+async function abortedRun(wasm, { abortIn, reason, processor = false }) {
+  const controller = new AbortController();
+  const blob = buildStereoWav();
+  const slice = blob.slice.bind(blob);
+  let armed = false;
+  blob.slice = (...range) => {
+    if (abortIn === "decode" && armed) controller.abort(reason);
+    return slice(...range);
+  };
+  const run = {
+    begin() {
+      armed = true;
+      if (abortIn !== "begin") return undefined;
+      setImmediate(() => controller.abort(reason));
+      return new Promise(() => {});
+    },
+    audio() {
+      if (abortIn === "step") controller.abort(reason);
+    },
+  };
+  const input = {
+    from: "source",
+    source_id: "a",
+    range: { start: 0, end: 5_120 },
+  };
+  const request = {
+    binding: wasm,
+    audioBinding: wasm,
+    project,
+    media: { a: blob },
+    signal: controller.signal,
+  };
+  const outcome = processor
+    ? runProcessor(
+        { ...request, request: { input } },
+        {
+          ...run,
+          describe: () => ({
+            ...audioDescriptor,
+            outputs: [
+              { name: "o", kind: "audio", format: "f32", channels: "source" },
+            ],
+          }),
+        },
+      )
+    : runExtractor(
+        {
+          ...request,
+          request: {
+            extractor: audioDescriptor.id,
+            version: 1,
+            input,
+            outputs: { count: "d" },
+          },
+        },
+        { ...run, describe: () => audioDescriptor },
+      );
+  return outcome.then(
+    () => "resolved",
+    (error) => `${error.name} ${error.code}: ${error.message}`,
+  );
+}
+
+test("an abort ends a run with ABORTED wherever it lands", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
+  assert.equal(await abortedRun(wasm, {}), "resolved");
+  for (const [processor, message] of [
+    [false, "Error ABORTED: the extraction was cancelled"],
+    [true, "Error ABORTED: the processor run was cancelled"],
+  ])
+    for (const abortIn of ["begin", "decode", "step"])
+      for (const reason of [undefined, new Error("closed")])
+        assert.equal(
+          await abortedRun(wasm, { abortIn, reason, processor }),
+          message,
+          abortIn,
+        );
 });

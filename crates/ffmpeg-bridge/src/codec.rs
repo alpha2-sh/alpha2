@@ -270,6 +270,19 @@ pub fn packet_has_side_data(
     !unsafe { ffi::av_packet_get_side_data(packet.as_ptr(), kind, &raw mut size) }.is_null()
 }
 
+/// `packet`'s side data of `kind`.
+#[must_use]
+pub fn packet_side_data(
+    packet: &rsmpeg::avcodec::AVPacket,
+    kind: ffi::AVPacketSideDataType,
+) -> Option<&[u8]> {
+    let mut size = 0_usize;
+    // SAFETY: `packet` is live; a non-null result points at `size` bytes the borrowed packet owns.
+    let data = unsafe { ffi::av_packet_get_side_data(packet.as_ptr(), kind, &raw mut size) };
+    // SAFETY: as above.
+    (!data.is_null()).then(|| unsafe { slice::from_raw_parts(data.cast_const(), size) })
+}
+
 /// Removes and returns `packet`'s side data of `kind`.
 ///
 /// Encoder parameter sets must be taken off, not copied, or the MP4 muxer reads them as a sample
@@ -398,6 +411,29 @@ pub fn set_output_stream_extradata(
         .get(index)
         .ok_or(BridgeError::InvalidInput("the output has no such stream"))?
         .codecpar;
+    // SAFETY: the stream owns its codec parameters and the output is mutably borrowed.
+    unsafe { replace_extradata(parameters, data) }
+}
+
+/// Sets the extradata of `parameters` to a copy of `data`.
+///
+/// # Errors
+/// When `data` is too large or cannot be allocated.
+pub fn set_codec_parameters_extradata(
+    parameters: &mut rsmpeg::avcodec::AVCodecParameters,
+    data: &[u8],
+) -> Result<(), BridgeError> {
+    // SAFETY: the parameters are live and mutably borrowed.
+    unsafe { replace_extradata(parameters.as_mut_ptr(), data) }
+}
+
+/// # Safety
+/// `parameters` is live, nothing else reads it during the call, and its extradata is null or
+/// `av_malloc`ed.
+unsafe fn replace_extradata(
+    parameters: *mut ffi::AVCodecParameters,
+    data: &[u8],
+) -> Result<(), BridgeError> {
     let size = i32::try_from(data.len())
         .map_err(|_| BridgeError::InvalidInput("extradata is larger than FFmpeg holds"))?;
     let padding = usize::try_from(ffi::AV_INPUT_BUFFER_PADDING_SIZE).unwrap_or(64);
@@ -408,8 +444,7 @@ pub fn set_output_stream_extradata(
     }
     // SAFETY: `buffer` holds `data.len()` writable bytes and does not overlap `data`.
     unsafe { ptr::copy_nonoverlapping(data.as_ptr(), buffer, data.len()) };
-    // SAFETY: the stream owns its codec parameters and the output is mutably borrowed. The old
-    // extradata is null or `av_malloc`ed and is freed; the parameters now own `buffer`.
+    // SAFETY: the caller's contract; the old extradata is freed and the parameters now own `buffer`.
     unsafe {
         ffi::av_freep((&raw mut (*parameters).extradata).cast());
         (*parameters).extradata = buffer;

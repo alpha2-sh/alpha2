@@ -52,7 +52,7 @@ use graph_key::GraphKey;
 #[cfg(test)]
 pub(in crate::audio) use resample::tick_cursor;
 pub(in crate::audio) use resample::{
-    SourceMap, checked_ticks_at, filtered, filtered_sample, merge_need, mixed_sample,
+    SourceMap, SourcePlanes, checked_ticks_at, filtered, filtered_sample, merge_need, mixed_sample,
     sample_at_or_after, source_requests, ticks_at, ticks_at_or_after, wrap_fade,
 };
 pub use settling::AudioSettling;

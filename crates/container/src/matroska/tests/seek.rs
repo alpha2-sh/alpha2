@@ -441,3 +441,60 @@ fn the_end_of_a_long_file_is_read_from_its_tail() {
         assert!(read < most, "{read} bytes read with cues {cues:?}");
     }
 }
+
+fn with_last_cue_at(mut data: Vec<u8>, clusters: u64, ms: u64) -> Vec<u8> {
+    let cue_time = |time: u64| {
+        let mut element = BytesMut::new();
+        put_uint(&mut element, id::CUE_TIME, time);
+        element.to_vec()
+    };
+    let (last, moved) = (cue_time((clusters - 1) * 1_000), cue_time(ms));
+    assert_eq!(last.len(), moved.len());
+    let at = data
+        .windows(last.len())
+        .position(|bytes| bytes == last)
+        .expect("the last cue");
+    data[at..at + moved.len()].copy_from_slice(&moved);
+    data
+}
+
+#[test]
+fn a_cue_that_points_past_the_keyframe_changes_no_landing() {
+    let clusters = (0..20)
+        .map(|second| {
+            cluster(
+                second * 1_000,
+                true,
+                &[block_group(PICTURES, 1_000, b"frame")],
+            )
+        })
+        .collect::<Vec<_>>();
+    let honest = segment(&[PICTURES], None, &clusters, Some(PICTURES));
+    let data = with_last_cue_at(honest, 20, 4_500);
+    for second in [0, 4, 5, 12, 18, 19] {
+        let mut reader = MatroskaReader::new(Cursor::new(data.clone())).expect("open");
+        let track = reader.tracks()[0].id;
+        assert_eq!(
+            reader.seek(track, second * 1_000 + 600).expect("seek"),
+            Some(second * 1_000)
+        );
+    }
+}
+
+#[test]
+fn a_failed_read_of_a_matroska_file_is_an_error_of_its_end() {
+    let frame = vec![0; 1 << 18];
+    let clusters = (0..32)
+        .map(|second| {
+            cluster(
+                second * 1_000,
+                true,
+                &[block_group(PICTURES, 1_000, &frame)],
+            )
+        })
+        .collect::<Vec<_>>();
+    for cues in [None, Some(PICTURES)] {
+        let data = segment(&[PICTURES], None, &clusters, cues);
+        assert!(crate::tests::check_failed_reads(&data) > 0);
+    }
+}

@@ -47,6 +47,9 @@ pdf = [
   "dep:hayro-jpeg2000",
   "dep:hayro-jbig2",
   "dep:hayro-ccitt",
+  "dep:hayro-font",
+  "dep:skrifa",
+  "dep:kurbo",
   "dep:memchr",
 ]
 lottie = [
@@ -98,6 +101,8 @@ hayro-syntax = { version = "=0.9.0", optional = true, default-features = false }
 hayro-jpeg2000 = { version = "=0.5.0", optional = true, default-features = false }
 hayro-jbig2 = { version = "=0.4.0", optional = true, default-features = false }
 hayro-ccitt = { version = "=0.5.0", optional = true, default-features = false }
+hayro-font = { version = "=0.5.0", optional = true, default-features = false }
+skrifa = { version = "=0.49.0", optional = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
 alpha2-scaling-support.workspace = true

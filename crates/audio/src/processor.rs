@@ -93,7 +93,7 @@ impl StateBlob {
     }
 }
 
-/// Why a processor, [`crate::ProcessorChain`] or [`crate::AudioGraph`] refuses a saved state.
+/// Why a processor or [`crate::ProcessorChain`] refuses a saved state.
 /// A refused state changes nothing.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]

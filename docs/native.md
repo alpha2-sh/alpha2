@@ -62,7 +62,7 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
 
 ## `alpha2-host`
 
-`alpha2-host` renders projects on the GPU (or CPU) to MP4, MOV, Matroska, WebM, or audio-only WAVE. Run `alpha2-host` with no arguments to print all flags.
+`alpha2-host` renders projects on the GPU (or CPU) to MP4, MOV, Matroska, WebM, or audio-only WAVE. MP4 and MOV files have their index first ([Containers, codecs, and color](host-protocol.md#containers-codecs-and-color)). Run `alpha2-host` with no arguments to print all flags.
 
 ### Subcommands
 
@@ -141,7 +141,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `ALPHA2_GPU_ADAPTER` | Adapter policy: `auto`, `performance`, an index or a name substring | `auto` | [Which GPU adapter](#which-gpu-adapter) |
 | `ALPHA2_RENDER_THREADS` | CPU renderer threads | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
 | `ALPHA2_GPU_TIMEOUT_MS` | Longest GPU wait in milliseconds; the single-step stall limit is 10 s plus this | `30000` | [Host protocol: Progress, stalls, fatal errors, and exit codes](host-protocol.md#progress-stalls-fatal-errors-and-exit-codes) |
-| `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission running half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
+| `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission seen running for half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
 | `ALPHA2_GPU_STRICT` | `1` panics on an uncaptured GPU error instead of dropping it (always on in debug builds) | off | - |
 | `ALPHA2_VALIDATION_LOG` | GPU validation messages: `off`, `report` or `fail` (an error fails the turn); another value panics | `report` | - |
 | `ALPHA2_VALIDATION_REPORT` | File the validation messages are written to | none | - |
@@ -152,7 +152,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `ALPHA2_DECODE_POLICY` | Damaged input: `strict` or `tolerant`; another value is refused | `strict` | [`alpha2`](#alpha2) |
 | `ALPHA2_DECODE_CONCURRENCY` | Decode shards per export, 1 to 4 | `2` | - |
 | `ALPHA2_DECODE_LOOKAHEAD` | Frames decoded ahead, 1 to 3 | `2` | - |
-| `ALPHA2_DECODE_SURFACES`, `ALPHA2_DECODE_SURFACE_BYTES` | Hardware decode surfaces held at once, and their bytes | `32`, 512 MiB | - |
+| `ALPHA2_DECODE_SURFACES`, `ALPHA2_DECODE_SURFACE_BYTES` | Hardware decode surfaces held at once, and their bytes. Where one frame needs more, `auto` decodes the sources with the fewest pixels in software (`hardwareFallbackReasons.surfaceBudget`), and `hardware-required` refuses the export with `RESOURCE_LIMIT` before it writes output | `32`, 512 MiB | - |
 | `ALPHA2_REVERSE_DECODE_SURFACES` | Hardware surfaces for reverse playback, up to 16 | `0`, or `8` when hardware decode is required | - |
 | `ALPHA2_DECODER_SESSIONS` | Open decoder sessions, 1 to 32, replacing the workload, memory and cap limits | from the workload | [Decoder sessions](#decoder-sessions) |
 | `ALPHA2_EXPORT_IN_FLIGHT_FRAMES` | Frames rendered ahead of the encoder, 1 to 3 | `2` | - |
@@ -230,8 +230,9 @@ Sources open only supported containers and decode only through a fixed FFmpeg de
 An export keeps one open video decoder session per simultaneously read video stream (each clip video, each composition media node, and one additional session per video read through a time offset node), with a minimum floor of 8 and a hard cap of 32 (`ALPHA2_DECODER_SESSIONS` overrides to `1`-`32`).
 
 - Sessions are bounded by `memory.decoderSessionBytes` (else `ALPHA2_DECODER_SESSION_BYTES`, else 4 GiB scaled to machine/container memory and `memory.scale`) divided by the largest video's estimated session size (one decoded picture in native format, 10-bit weighted 2x over 8-bit, times `2 * threads + 4`). Oversized sessions reduce decoder threads down to 1.
-- When a clip stops reading a video that a later or concurrent clip still reads, its session stays open, idle, and the next clip of that video takes it over instead of opening the file again: it decodes on from where the earlier clip stopped when the cut moves at most 2 s forward, and seeks the same session otherwise (identical output). An idle session counts toward the session limit and is the first to close when a slot is needed.
+- When a clip stops reading a video that a later or concurrent clip still reads, its session stays open, idle, and the next clip of that video that decodes in the same place (GPU or CPU) takes it over instead of opening the file again: it decodes on from where the earlier clip stopped when the cut moves at most 2 s forward, and seeks the same session otherwise (identical output). An idle session counts toward the session limit and is the first to close when a slot is needed.
 - Sessions close once the timeline no longer reads that video. When concurrent reads exceed the session limit, the session needed furthest in the future is closed and reopened from its preceding keyframe when needed again (identical output, slower decode).
+- A clip hidden for a frame is not read, uploaded or drawn: one at zero opacity or scale, and any clip, transition or caption under a clip that covers the canvas. A clip covers when it shows its source plainly (full opacity, no transform, blend mode, mask, matte, composition, correction, motion blur or frame mixing, and not in a transition) and is a generated opaque fill, or an image or video without alpha whose displayed shape is the canvas's. The host reads alpha and shape from the header of the file it decodes, so a stream that changes its shape midway counts by its first. A hidden clip may still hold a session, which the limit counts from the timeline.
 - Results report `performance.decoderSessions`, `decoderSessionLimit` (`workload`, `memory`, `override`, or `cap`), `decoderSessionPeak`, `decoderSessionReopens`, `decoderHandovers` (sessions a clip took over from an earlier clip of the same video; a seek on a taken-over session still counts in `decodeSeeks`), and (when rotation occurred) `decoderSessionsShort` in `decodeDiagnostics`.
 
 ### Encoders
@@ -289,7 +290,7 @@ Cisco's binary license is reproduced in `THIRD_PARTY_NOTICES.md`.
 | `alpha2 render <media> <out.png>` | Writes the first video frame as PNG. |
 | `alpha2 thumbnail <media> <out.png> [--auto \| --at <seconds>]` | Writes one PNG frame at a source timestamp or (`--auto`, default) the sharpest non-black/non-white frame among 9 sampled frames. |
 | `alpha2 transcode <media> <out.mp4\|.mov\|.mkv\|.webm> [--proxy half\|quarter] [--video-codec <id>]` | Re-encodes video at full, half, or quarter size into the extension's container (defaults to container codec if a CPU-input encoder exists, else another supported codec, printing which). |
-| `alpha2 export-audio <media> <out.wav>` | Decodes audio resampled to 48 kHz into a WAV file starting at time 0. |
+| `alpha2 export-audio <media> <out.wav>` | Decodes audio resampled to 48 kHz into a WAV file of 32-bit float samples starting at time 0. A WAV file holds 4 GiB: 3.1 hours of stereo, 62 minutes of 5.1. A longer source is refused before the file is made. |
 | `alpha2 waveform <media> [bucket-ms] [levels]` | Prints JSON waveform summaries (min, max, RMS per bucket; default 10 ms and 6 levels, each 4x coarser). |
 
 - Decoding commands accept `--decode-policy strict|tolerant` (default `ALPHA2_DECODE_POLICY`, else `strict`): `strict` fails on first damaged input; `tolerant` skips damaged input and reports counts at the end.
@@ -307,7 +308,7 @@ For the pinned FFmpeg runtime, use the release archives.
 
 ### Native crate layout
 
-- Host support is split into four acyclic crates: `alpha2-host-media` (media probing, encode/decode glue, remote range reader), `alpha2-host-plugins` (wasm/native plugin loading and worker isolation), `alpha2-host-protocol` (wire framing and request types), and `alpha2-host-pipeline` (export, still, audio, and extraction pipelines).
+- Host support is split into five acyclic crates: `alpha2-host-media` (media probing, encode/decode glue, remote range reader), `alpha2-host-plugins` (wasm/native plugin loading and worker isolation), `alpha2-host-worker` (worker processes: pipes, deadlines, reaping, idle pool), `alpha2-host-protocol` (wire framing and request types), and `alpha2-host-pipeline` (export, still, audio, and extraction pipelines).
 - `alpha2-host` accesses FFmpeg through `alpha2-native` with no direct dependency on `alpha2-ffmpeg-bridge`.
 - `alpha2-gpu`'s `validation_log` module is gated behind the opt-in `validation-log` feature (enabled only in workspace dev-dependencies); default builds enforce `forbid(unsafe_code)`.
 

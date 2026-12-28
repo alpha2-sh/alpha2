@@ -34,6 +34,9 @@ pub enum RenderError {
     TextureReadback(ReadbackFailure),
     /// An internally constructed render graph was structurally invalid.
     InvalidGraph,
+    /// The frame's request was cancelled ([`crate::RenderGraph::set_stop`]) before the frame was
+    /// drawn. Nothing of it was kept.
+    Stopped,
     /// A native texture could not synchronize with the submission, with the platform's device
     /// status when available.
     ExternalTextureSync(Option<alpha2_media::GpuFault>),
@@ -129,6 +132,7 @@ impl fmt::Display for RenderError {
             Self::TextureReadback(failure) => {
                 write!(formatter, "GPU texture readback failed: {failure}")
             }
+            Self::Stopped => formatter.write_str("the frame was cancelled before it was drawn"),
             Self::InvalidGraph => formatter.write_str("render graph is structurally invalid"),
             Self::ExternalTextureSync(None) => {
                 formatter.write_str("external texture synchronization failed")

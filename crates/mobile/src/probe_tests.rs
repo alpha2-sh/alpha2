@@ -62,6 +62,48 @@ fn a_cancelled_probe_settles_as_aborted() {
     ));
 }
 
+#[cfg(feature = "compose")]
+fn compiled_whole(path: &std::path::Path) -> Result<String, Alpha2Error> {
+    let path = path.display().to_string();
+    let request = ProbeRequest {
+        paths: vec![path.clone()],
+        hash: false,
+    };
+    let probed = probe_files(&request, &CancelToken::default()).expect("probed");
+    let probed: Value = serde_json::from_str(&probed).expect("JSON");
+    let spec = serde_json::json!({
+        "canvas": { "width": 64, "height": 36, "frame_rate": 30 },
+        "body": { "type": "media", "path": path, "kind": "video" },
+    });
+    let facts = serde_json::json!({ "media": { path: {
+        "duration_ticks": probed["files"][0]["fingerprint"]["duration_ticks"],
+        "width": 64, "height": 36, "has_audio": false,
+    } } });
+    crate::compose::compose_compile(spec.to_string(), facts.to_string(), Vec::new())
+}
+
+#[cfg(feature = "compose")]
+#[test]
+fn a_recording_without_a_length_composes() {
+    let stated = corpus("vp9.webm");
+    let mut recording = std::fs::read(&stated).expect("fixture");
+    let duration = recording
+        .windows(3)
+        .position(|bytes| bytes == [0x44, 0x89, 0x88])
+        .expect("Duration element");
+    recording[duration..duration + 11].copy_from_slice(&[0xec, 0x89, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let path = std::env::temp_dir().join(format!("alpha2-no-duration-{}.webm", std::process::id()));
+    std::fs::write(&path, recording).expect("write");
+    let compiled = compiled_whole(&path);
+    std::fs::remove_file(&path).expect("cleanup");
+    let place =
+        |text: String, path: &std::path::Path| text.replace(&*path.to_string_lossy(), "rec");
+    assert_eq!(
+        place(compiled.expect("compiles"), &path),
+        place(compiled_whole(&stated).expect("compiles"), &stated)
+    );
+}
+
 #[test]
 fn a_probe_of_several_files_answers_the_good_ones_beside_a_crafted_one() {
     let good = corpus("h264-bt709-copy.mp4").display().to_string();

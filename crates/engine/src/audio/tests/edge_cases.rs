@@ -111,3 +111,53 @@ fn a_fade_near_the_end_of_the_time_range_does_not_overflow() {
         .expect("render");
     assert!(status.is_complete());
 }
+
+#[test]
+fn one_broken_sample_does_not_duck_the_mix() {
+    let rate = RATE as usize;
+    let level = |samples: &[f32]| {
+        let energy: f64 = samples.iter().map(|value| f64::from(value * value)).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let mean = energy / samples.len() as f64;
+        10.0 * libm::log10(mean + 1e-12)
+    };
+    for (speed, preserve_pitch) in [(2, false), (3, false), (3, true)] {
+        let mut clip = mapped_clip(
+            &TimeMap::Forward,
+            2 * TICKS_PER_SECOND,
+            speed * TICKS_PER_SECOND,
+        );
+        clip.audio.preserve_pitch = preserve_pitch;
+        let mut base = project(vec![track("a1", vec![clip])], vec!["tone"]);
+        base.audio.limiter = Some(Limiter {
+            threshold: 0.9,
+            release_ms: 200.0,
+        });
+        let snapshot = EngineProject::new(base).expect("valid project");
+        let render = |broken: Option<f32>| {
+            let mut source = Sine::new(0.25, 4);
+            if let Some(broken) = broken {
+                for plane in &mut source.0[0].1.channels {
+                    plane[rate / 2] = broken;
+                }
+            }
+            render_all(&snapshot, &source, 2 * rate, 512)
+        };
+        let clean = render(None);
+        for broken in [1e30, -2_000.0, f32::NAN, f32::INFINITY] {
+            let output = render(Some(broken));
+            let peak = output
+                .iter()
+                .fold(0.0_f32, |peak, value| peak.max(value.abs()));
+            assert!(peak < 0.5, "{speed}/2, {broken}: {peak}");
+            let after = rate / 2 + rate / 100..2 * rate - rate / 10;
+            let lost = level(&clean[after.clone()]) - level(&output[after]);
+            assert!(lost.abs() < 1.0, "{speed}/2, {broken}: {lost} dB lower");
+        }
+        let output = render(Some(999.0));
+        let peak = output
+            .iter()
+            .fold(0.0_f32, |peak, value| peak.max(value.abs()));
+        assert!(peak > 0.7, "a loud sample is sound: {peak}");
+    }
+}

@@ -381,6 +381,121 @@ pub fn video_of_a_cut_off_file_fails_a_strict_decode(backend: &dyn Backend) -> O
     failures.outcome()
 }
 
+fn pictures_of_the_parts(
+    backend: &dyn Backend,
+    name: &str,
+) -> Result<Option<Vec<(i64, u64)>>, String> {
+    let mut pictures = Vec::new();
+    for (part, start) in [("first", 0), ("second", alpha2_time::TICKS_PER_SECOND)] {
+        let file = format!("{name}-{part}.mp4");
+        let Some(mut decoder) = video_or_refusal(backend, &file)? else {
+            return Ok(None);
+        };
+        let shown = linear_pictures(&mut *decoder, &file)?;
+        if shown.len() != 30 {
+            return Err(format!("{file}: {} frames, not 30", shown.len()));
+        }
+        pictures.extend(shown.into_iter().map(|(pts, digest)| (pts + start, digest)));
+    }
+    Ok(Some(pictures))
+}
+
+const JOINED: [(&str, &str); 3] = [
+    ("h264-two-parts", "h264-two-parts.mp4"),
+    ("h264-two-parts", "h264-two-parts-in-band.mp4"),
+    ("hevc-two-parts", "hevc-two-parts.mp4"),
+];
+
+/// A file joined without encoding from two parts with other parameter sets shows both parts as
+/// their own files show them.
+///
+/// # Errors
+/// What differed.
+pub fn video_joined_parts_decode_as_the_parts(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    for (name, file) in JOINED {
+        let Some(expected) = pictures_of_the_parts(backend, name)? else {
+            continue;
+        };
+        let Some(mut decoder) = video_or_refusal(backend, file)? else {
+            continue;
+        };
+        let cancel = CancelToken::default();
+        let (mut shown, mut end) = (Vec::new(), "the end".to_owned());
+        loop {
+            match decoder.decode_next(&cancel) {
+                Ok(DecodeEvent::Video(frame)) => {
+                    shown.push((frame.pts.ticks(), picture_digest(&frame)));
+                }
+                Ok(DecodeEvent::Retry) => {}
+                Ok(DecodeEvent::EndOfStream) => break,
+                Ok(event) => return Err(format!("{file}: unexpected {event:?}")),
+                Err(error) => {
+                    end = error.to_string();
+                    break;
+                }
+            }
+        }
+        let right = |from: usize| {
+            expected[from..from + 30]
+                .iter()
+                .filter(|picture| shown.contains(picture))
+                .count()
+        };
+        let (first, second) = (right(0), right(30));
+        failures.check(first == 30 && second == 30 && shown.len() == 60, || {
+            format!(
+                "{file}: {} frames up to {end:?}; right are {first} of 30 of the first part and \
+                 {second} of 30 of the second",
+                shown.len()
+            )
+        });
+    }
+    failures.outcome()
+}
+
+/// A seek into either part of such a file, on a decoder that has shown nothing yet or the other
+/// part, shows the part's picture.
+///
+/// # Errors
+/// What differed.
+pub fn video_seek_into_a_joined_part_shows_its_picture(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    let cancel = CancelToken::default();
+    for (name, file) in JOINED {
+        let Some(expected) = pictures_of_the_parts(backend, name)? else {
+            continue;
+        };
+        for targets in [[45, 15, 45], [15, 45, 15]] {
+            let Some(mut decoder) = video_or_refusal(backend, file)? else {
+                continue;
+            };
+            for (generation, frame) in (0_u64..).zip(targets) {
+                let (target, _) = expected[frame];
+                let shown = match decoder
+                    .seek(request(MediaTime::from_ticks(target), generation), &cancel)
+                {
+                    Ok(answer) => match answer.event {
+                        DecodeEvent::Video(frame) => {
+                            Ok((frame.pts.ticks(), picture_digest(&frame)))
+                        }
+                        event => Err(format!("{event:?}")),
+                    },
+                    Err(error) => Err(error.to_string()),
+                };
+                failures.check(shown.as_ref() == Ok(&expected[frame]), || {
+                    format!(
+                        "{file}: seeks to frames {targets:?}, number {generation}: {shown:?}, not \
+                         {:?}",
+                        expected[frame]
+                    )
+                });
+            }
+        }
+    }
+    failures.outcome()
+}
+
 /// Every sync sample of an open GOP file starts a decode that shows the frame a linear decode
 /// shows there, pixel for pixel.
 ///

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "host-parity-orientation",
-  "name": "Host parity: stills upright by their Exif orientation, in stored code values, at their own size, display matrices that mirror, and pixels that are not square",
+  "name": "Host parity: stills upright by their Exif orientation, in stored code values, at their own size, display matrices that mirror, pixels that are not square, and layers drawn small",
   "settings": {
     "width": 64,
     "height": 48,
@@ -90,6 +90,16 @@
     {
       "id": "vui-sar-mp4",
       "locator": "fixture://h264-bt709-vui-sar",
+      "kind": "video"
+    },
+    {
+      "id": "small-still",
+      "locator": "fixture://exif-orientation-1",
+      "kind": "image"
+    },
+    {
+      "id": "small-video",
+      "locator": "fixture://h264-bt709-pasp",
       "kind": "video"
     }
   ],
@@ -290,6 +300,48 @@
             "source_range": {
               "start": 0,
               "end": 4000
+            }
+          },
+          {
+            "id": "small-still-clip",
+            "source_id": "small-still",
+            "timeline_range": {
+              "start": 64000,
+              "end": 68000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 4000
+            },
+            "visual": {
+              "scale": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.1,
+                  "y": 0.1
+                }
+              }
+            }
+          },
+          {
+            "id": "small-video-clip",
+            "source_id": "small-video",
+            "timeline_range": {
+              "start": 68000,
+              "end": 72000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 4000
+            },
+            "visual": {
+              "scale": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.1,
+                  "y": 0.1
+                }
+              }
             }
           }
         ]

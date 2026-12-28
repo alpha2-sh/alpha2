@@ -7,7 +7,7 @@ use objc2::{
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
 };
-use objc2_metal::{MTLTexture, MTLTextureType};
+use objc2_metal::{MTLPixelFormat, MTLTexture, MTLTextureType};
 
 use crate::status::{HelperFailure, classify};
 use crate::{NativeGpuIdentity, NativePlaneLayout};
@@ -37,7 +37,7 @@ pub unsafe fn pixel_buffer_surface_id(pixel_buffer: *mut c_void) -> Option<u32> 
 fn encoder_plane_reason(code: i32) -> &'static str {
     match code {
         -1 => "bad argument",
-        -2 => "not 8-bit video-range NV12",
+        -2 => "not video-range NV12 or P010",
         -3 => "not two planes",
         -4 => "no IOSurface",
         -5 => "Metal returned no texture",
@@ -73,6 +73,7 @@ fn four_cc_text(format: u32) -> String {
 unsafe extern "C" {
     fn alpha2_native_gpu_iosurface_id(pixel_buffer: *mut c_void) -> u32;
     fn alpha2_native_gpu_metal_cache_create(device: *mut c_void, output: *mut *mut c_void) -> i32;
+    fn alpha2_native_gpu_metal_cache_flush(cache: *mut c_void);
     fn alpha2_native_gpu_metal_cache_destroy(cache: *mut c_void);
     fn alpha2_native_gpu_metal_frame_info(
         pixel_buffer: *mut c_void,
@@ -399,9 +400,9 @@ impl MetalImportLease {
 /// encoder reads. The textures keep the surface alive; the pixel buffer is its pool's.
 #[derive(Debug)]
 pub struct MetalEncoderPlanes {
-    /// Plane-zero luma, `R8Unorm`, full size.
+    /// Plane-zero luma, `R8Unorm`, or `R16Uint` for P010, full size.
     pub luma: wgpu::Texture,
-    /// Plane-one interleaved chroma, `Rg8Unorm`, half size each way.
+    /// Plane-one interleaved chroma, `Rg8Unorm`, or `Rg16Uint` for P010, half size each way.
     pub chroma: wgpu::Texture,
 }
 
@@ -457,6 +458,13 @@ impl SharedMetalContext {
             .device()
             .features()
             .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+    }
+
+    /// Frees the decoder surfaces of dropped imports. The texture cache keeps them until its next
+    /// import otherwise, so work that stops importing calls this; an import still held is kept.
+    pub fn flush_imports(&self) {
+        // SAFETY: `raw` is the live cache.
+        unsafe { alpha2_native_gpu_metal_cache_flush(self.cache.raw.as_ptr()) };
     }
 
     /// Raw-device cache identity.
@@ -597,7 +605,7 @@ impl SharedMetalContext {
     /// `IOSurface`, not the buffer, alive.
     ///
     /// # Errors
-    /// A buffer that is not `IOSurface`-backed 8-bit video-range NV12 that `Metal` can alias,
+    /// A buffer that is not `IOSurface`-backed video-range NV12 or P010 that `Metal` can alias,
     /// or a renderer that is not `Metal`.
     pub unsafe fn pixel_buffer_planes(
         &self,
@@ -651,10 +659,11 @@ impl SharedMetalContext {
         height: u32,
         plane: u32,
     ) -> wgpu::Texture {
-        let format = if plane == 0 {
-            wgpu::TextureFormat::R8Unorm
-        } else {
-            wgpu::TextureFormat::Rg8Unorm
+        let format = match raw.pixelFormat() {
+            MTLPixelFormat::R16Uint => wgpu::TextureFormat::R16Uint,
+            MTLPixelFormat::RG16Uint => wgpu::TextureFormat::Rg16Uint,
+            MTLPixelFormat::R8Unorm => wgpu::TextureFormat::R8Unorm,
+            _ => wgpu::TextureFormat::Rg8Unorm,
         };
         let size = wgpu::Extent3d {
             width,

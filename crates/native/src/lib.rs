@@ -25,6 +25,7 @@ mod facts;
 pub use facts::{FileFacts, file_facts};
 mod matte_encode;
 mod mux;
+mod open_recipe;
 mod partial;
 pub use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PartialOutput, PublishReport, SeekNeed,
@@ -33,9 +34,9 @@ pub use alpha2_host_media::partial::{
 pub use alpha2_os::PublishMethod;
 mod passthrough;
 pub use passthrough::{
-    AudioBlockFeed, CopyAudio, PacketCopy, PacketCopyAudio, PacketCopyPlan, PacketCopyPlanner,
-    PacketCopyReport, PacketCopyRequest, check_yuv_transcode, copy_packets, plan_packet_copy,
-    same_chroma_siting,
+    AudioBlockFeed, CopyAudio, CopyError, PacketCopy, PacketCopyAudio, PacketCopyPlan,
+    PacketCopyPlanner, PacketCopyReport, PacketCopyRequest, PlanError, check_yuv_transcode,
+    copy_packets, plan_packet_copy, same_chroma_siting,
 };
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
 mod hwdecode;
@@ -68,8 +69,7 @@ pub use alpha2_host_media::encode_watch::{EncodeCallWatch, watch_encode_calls};
 #[cfg(feature = "cpal-host")]
 pub use alpha2_host_media::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 pub use alpha2_host_media::{
-    DecodedAudioSources, HostAudioConfig, HostSampleFormat, OfflineAudioError,
-    negotiate_output_config, render_offline,
+    DecodedAudioSources, HostAudioConfig, HostSampleFormat, negotiate_output_config,
 };
 #[cfg(feature = "timeline")]
 pub use alpha2_host_pipeline::{ProjectAudioRequest, render_project_audio};

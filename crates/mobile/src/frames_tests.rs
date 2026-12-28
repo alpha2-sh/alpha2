@@ -239,7 +239,7 @@ impl FramesListener for Holding {
 }
 
 #[test]
-fn a_cancel_stops_after_the_frame_in_hand() {
+fn a_cancel_in_a_callback_ends_the_batch_after_it() {
     let engine = session();
     let (sent, received): (Sender<u32>, Receiver<u32>) = channel();
     let release = Arc::new(Barrier::new(2));
@@ -460,7 +460,7 @@ fn a_source_picture_is_close_to_the_picture_an_extractor_is_given() {
     let given = alpha2_host_pipeline::extract::present_for_extraction(
         &alpha2_render::CpuRenderer::new(1),
         Arc::new(still.into_video_frame()),
-        MediaTime::ZERO,
+        alpha2_time::MediaTime::ZERO,
         32,
     )
     .expect("presented");
@@ -507,7 +507,7 @@ fn a_source_is_one_clip_filling_a_canvas_of_its_displayed_shape() {
         project_problems(&clip.to_json().expect("json")),
         Vec::<String>::new()
     );
-    let duration = wide.duration_ticks.expect("duration");
+    let duration = wide.end_ticks.expect("end");
     assert_eq!(clip_time(MediaKind::Video, wide, 4_000), 4_000);
     assert_eq!(
         clip_time(MediaKind::Video, wide, duration + 9),
@@ -650,6 +650,121 @@ fn two_stills_at_two_times_to_two_files_render() {
     assert!(directory.join("second.png").is_file());
 }
 
+struct Asking {
+    engine: Arc<Alpha2>,
+    ask: fn(&Arc<Alpha2>, &Path),
+    directory: PathBuf,
+    given: Mutex<Vec<u32>>,
+}
+
+impl FramesListener for Asking {
+    fn on_frame(&self, frame: FrameResult) -> Result<(), ListenerFailure> {
+        (self.ask)(&self.engine, &self.directory);
+        self.given.lock().expect("lock").push(frame.index);
+        Ok(())
+    }
+
+    fn on_failed(&self, index: u32, code: String, reason: String) -> Result<(), ListenerFailure> {
+        panic!("entry {index} failed: {code} {reason}");
+    }
+}
+
+fn finish_beside(name: &str, ask: fn(&Arc<Alpha2>, &Path)) -> Option<u64> {
+    let engine = session();
+    let directory = scratch(name);
+    let listener = Arc::new(Asking {
+        engine: Arc::clone(&engine),
+        ask,
+        directory: directory.to_path_buf(),
+        given: Mutex::default(),
+    });
+    let handle = engine
+        .frames(
+            request(64, vec![at(0), at(10_000), at(20_000)]),
+            Arc::clone(&listener) as Arc<dyn FramesListener>,
+        )
+        .expect("started");
+    let until = Instant::now() + Duration::from_secs(60);
+    while !handle.is_finished() {
+        assert!(Instant::now() < until, "the batch does not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let summary = pollster::block_on(handle.outcome()).expect("frames");
+    assert_eq!((summary.made, summary.failed), (3, 0));
+    assert_eq!(*listener.given.lock().expect("lock"), [0, 1, 2]);
+    assert_eq!(engine.kept().opened(), 1);
+    engine.kept().jobs()
+}
+
+#[test]
+fn a_slow_listener_does_not_close_the_decoders() {
+    let jobs = finish_beside("ask-nothing", |_, _| {
+        std::thread::sleep(Duration::from_millis(50));
+    });
+    assert_eq!(jobs, Some(1));
+}
+
+#[test]
+fn frames_whose_listener_asks_for_a_still_finish() {
+    finish_beside("ask-still", |engine, directory| {
+        let size = StillSize {
+            width: 64,
+            height: 36,
+        };
+        still_pixels(engine, size, 0, directory);
+    });
+}
+
+#[test]
+fn frames_whose_listener_waits_for_other_frames_finish() {
+    finish_beside("ask-frames", |engine, _| {
+        let (outcome, heard) = run(engine, request(32, vec![at(0), at(10_000)]));
+        assert_eq!(outcome.expect("frames").made, 2);
+        assert_eq!(heard.len(), 2);
+    });
+}
+
+#[test]
+fn a_listener_that_panics_ends_the_batch_as_internal() {
+    let engine = session();
+    let handle = engine
+        .frames(
+            request(64, vec![at(0), at(10_000), at(20_000)]),
+            Arc::new(Asking {
+                engine: Arc::clone(&engine),
+                ask: |_, _| panic!("the app broke"),
+                directory: PathBuf::new(),
+                given: Mutex::default(),
+            }),
+        )
+        .expect("started");
+    let outcome = pollster::block_on(handle.outcome());
+    assert!(
+        matches!(&outcome, Err(Alpha2Error::Failed { code, reason, .. })
+            if code == "INTERNAL" && reason.contains("the app broke")),
+        "{outcome:?}"
+    );
+    let (again, _) = run(&engine, request(64, vec![at(0)]));
+    assert_eq!(again.expect("frames").made, 1);
+}
+
+#[test]
+fn a_time_before_the_last_picture_of_a_late_track_is_not_clamped() {
+    let late = shown(
+        &tests_file("corpus/late-video.mp4"),
+        &CancelToken::default(),
+    )
+    .expect("probe");
+    for (asked, read) in [
+        (239_999, 239_999),
+        (288_000, 288_000),
+        (299_999, 299_999),
+        (300_000, 299_999),
+    ] {
+        assert_eq!(clip_time(MediaKind::Video, late, asked), read);
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn peak_memory() -> u64 {
     std::fs::read_to_string("/proc/self/status")
@@ -661,6 +776,7 @@ fn peak_memory() -> u64 {
         * 1024
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn gif_of_40_one_pixel_frames_on_a_1080p_canvas() -> Vec<u8> {
     let mut bytes = b"GIF89a\x80\x07\x38\x04\x80\0\0\x10\x20\x30\xff\xff\xff".to_vec();
     for frame in 0..40_u8 {
@@ -675,89 +791,69 @@ fn gif_of_40_one_pixel_frames_on_a_1080p_canvas() -> Vec<u8> {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn animated_images_shown_together_fit_the_provider_budget_of_a_still() {
-    let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args([
-            "--exact",
-            "frames::tests::animated_images_of_a_still_peak_memory",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .output()
-        .expect("child");
-    let stdout = String::from_utf8_lossy(&child.stdout);
-    assert!(
-        child.status.success() && stdout.contains("1 passed"),
-        "{}\n{stdout}\n{}",
-        child.status,
-        String::from_utf8_lossy(&child.stderr)
-    );
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-#[test]
-#[ignore = "run alone in a child process by animated_images_shown_together_fit_the_provider_budget_of_a_still"]
-fn animated_images_of_a_still_peak_memory() {
-    const SOURCES: usize = 4;
-    const FRAME_BYTES: u64 = 1920 * 1080 * 4;
-    let engine = session();
-    let directory = scratch("animations");
-    let gif = directory.join("tiny.gif");
-    std::fs::write(&gif, gif_of_40_one_pixel_frames_on_a_1080p_canvas()).expect("gif");
-    let still = |shown: usize| {
-        let ids = (0..shown).map(|id| format!("a{id}")).collect::<Vec<_>>();
-        let project = serde_json::json!({
-            "schema_version": 1, "id": "animations", "name": "Animations",
-            "settings": {"width": 192, "height": 108, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
-            "sources": ids.iter().map(|id| serde_json::json!({
-                "id": id, "locator": format!("asset://{id}"), "kind": "video",
-                "provider": {"format": "animated_image"}
-            })).collect::<Vec<_>>(),
-            "timeline": {"tracks": ids.iter().map(|id| serde_json::json!({
-                "id": format!("t-{id}"), "name": id, "kind": "video", "clips": [{
-                    "id": format!("c-{id}"), "source_id": id,
-                    "timeline_range": {"start": 0, "end": 480_000},
-                    "source_range": {"start": 0, "end": 480_000}}]
-            })).collect::<Vec<_>>()}
-        });
-        let output = directory.join(format!("{shown}.png"));
-        engine
-            .stills(StillsRequest {
-                project_json: project.to_string(),
-                assets: ids
-                    .iter()
-                    .map(|id| (id.clone(), gif.to_string_lossy().into_owned()))
-                    .collect(),
-                stills: vec![StillEntry {
-                    time_ticks: 0,
-                    output_path: output.to_string_lossy().into_owned(),
-                }],
-                overwrite: true,
-                size: Some(StillSize {
-                    width: 192,
-                    height: 108,
-                }),
-                ..StillsRequest::default()
-            })
-            .expect("still");
-        peak_memory()
-    };
-    let before = peak_memory();
-    let one = still(1) - before;
-    let several = still(SOURCES) - before;
-    std::fs::remove_dir_all(&directory).ok();
-    let budget = 256 << 20;
-    let shown_uploaded_and_decoding = SOURCES as u64 * 4 * FRAME_BYTES;
-    let allowed = budget + shown_uploaded_and_decoding;
-    assert!(
-        several <= allowed,
-        "{several} bytes held for {SOURCES} files and {one} for one, more than {allowed}"
-    );
+    crate::own_process::in_own_process(|| {
+        const SOURCES: usize = 4;
+        const FRAME_BYTES: u64 = 1920 * 1080 * 4;
+        let engine = session();
+        let directory = scratch("animations");
+        let gif = directory.join("tiny.gif");
+        std::fs::write(&gif, gif_of_40_one_pixel_frames_on_a_1080p_canvas()).expect("gif");
+        let still = |shown: usize| {
+            let ids = (0..shown).map(|id| format!("a{id}")).collect::<Vec<_>>();
+            let project = serde_json::json!({
+                "schema_version": 1, "id": "animations", "name": "Animations",
+                "settings": {"width": 192, "height": 108, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+                "sources": ids.iter().map(|id| serde_json::json!({
+                    "id": id, "locator": format!("asset://{id}"), "kind": "video",
+                    "provider": {"format": "animated_image"}
+                })).collect::<Vec<_>>(),
+                "timeline": {"tracks": ids.iter().map(|id| serde_json::json!({
+                    "id": format!("t-{id}"), "name": id, "kind": "video", "clips": [{
+                        "id": format!("c-{id}"), "source_id": id,
+                        "timeline_range": {"start": 0, "end": 480_000},
+                        "source_range": {"start": 0, "end": 480_000}}]
+                })).collect::<Vec<_>>()}
+            });
+            let output = directory.join(format!("{shown}.png"));
+            engine
+                .stills(StillsRequest {
+                    project_json: project.to_string(),
+                    assets: ids
+                        .iter()
+                        .map(|id| (id.clone(), gif.to_string_lossy().into_owned()))
+                        .collect(),
+                    stills: vec![StillEntry {
+                        time_ticks: 0,
+                        output_path: output.to_string_lossy().into_owned(),
+                    }],
+                    overwrite: true,
+                    size: Some(StillSize {
+                        width: 192,
+                        height: 108,
+                    }),
+                    ..StillsRequest::default()
+                })
+                .expect("still");
+            peak_memory()
+        };
+        let before = peak_memory();
+        let one = still(1) - before;
+        let several = still(SOURCES) - before;
+        std::fs::remove_dir_all(&directory).ok();
+        let budget = 256 << 20;
+        let shown_uploaded_and_decoding = SOURCES as u64 * 4 * FRAME_BYTES;
+        let allowed = budget + shown_uploaded_and_decoding;
+        assert!(
+            several <= allowed,
+            "{several} bytes held for {SOURCES} files and {one} for one, more than {allowed}"
+        );
+    });
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod lost_devices {
     use super::*;
+    use crate::own_process::in_own_process;
 
     const PICTURES: u32 = 5;
 
@@ -870,36 +966,42 @@ mod lost_devices {
 
     #[test]
     fn a_batch_of_pictures_goes_on_with_a_new_device_when_the_first_is_lost() {
-        goes_on("lost-pictures", &picture_project());
+        in_own_process(|| {
+            goes_on("lost-pictures", &picture_project());
+        });
     }
 
     #[test]
     fn a_batch_with_text_goes_on_with_a_new_device_when_the_first_is_lost() {
-        goes_on("lost-text", &project());
+        in_own_process(|| {
+            goes_on("lost-text", &project());
+        });
     }
 
     #[test]
     fn a_second_loss_in_a_batch_fails_the_remaining_pictures() {
-        let Some(engine) = gpu_session() else {
-            return;
-        };
-        let lossy = &engine.kept().lossy;
-        lossy.lose_next_after(1);
-        lossy.newest().expect("a switch").lose_after_submissions(1);
-        let opened = engine.kept().opened();
-        let (made, failed, codes) =
-            five_frames(&engine, &picture_project()).expect("a batch with failures");
-        assert_eq!(made + failed, PICTURES);
-        assert!(failed > 0);
-        assert!(
-            codes.iter().all(|code| code == "GPU_DEVICE_LOST"),
-            "{codes:?}"
-        );
-        assert_eq!(engine.kept().opened(), opened + 1);
-        assert_eq!(
-            five_frames(&engine, &picture_project()),
-            Ok((PICTURES, 0, vec![])),
-            "the next batch"
-        );
+        in_own_process(|| {
+            let Some(engine) = gpu_session() else {
+                return;
+            };
+            let lossy = &engine.kept().lossy;
+            lossy.lose_next_after(1);
+            lossy.newest().expect("a switch").lose_after_submissions(1);
+            let opened = engine.kept().opened();
+            let (made, failed, codes) =
+                five_frames(&engine, &picture_project()).expect("a batch with failures");
+            assert_eq!(made + failed, PICTURES);
+            assert!(failed > 0);
+            assert!(
+                codes.iter().all(|code| code == "GPU_DEVICE_LOST"),
+                "{codes:?}"
+            );
+            assert_eq!(engine.kept().opened(), opened + 1);
+            assert_eq!(
+                five_frames(&engine, &picture_project()),
+                Ok((PICTURES, 0, vec![])),
+                "the next batch"
+            );
+        });
     }
 }

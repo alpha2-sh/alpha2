@@ -2,6 +2,7 @@
 //! reads in full and interprets a form or glyph procedure every time it is invoked.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::rc::Rc;
@@ -16,8 +17,9 @@ use hayro_svg::hayro_syntax::object::{
 use hayro_svg::hayro_syntax::page::Page;
 use hayro_svg::hayro_syntax::xref::XRef;
 
-use super::MAX_IMAGE_DATA_BYTES;
-use super::content::{Color, Colors, Content, Cost, NOTHING, Recorder};
+use super::content::{Color, Colors, Content, Cost, NOTHING, Recorder, TextMode};
+use super::glyphs::{MAX_OUTLINE_STEPS, Outlines, too_many_steps};
+use super::{MAX_IMAGE_DATA_BYTES, jbig2};
 use crate::api::ExtensionError;
 use crate::budget::MAX_SOURCE_IMAGE_PIXELS;
 use crate::svg::jpeg_size;
@@ -44,8 +46,6 @@ const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_MARKUP_BYTES: u64 = 64 * 1024 * 1024;
 
 const ELEMENT_BYTES: u64 = 128;
-
-const GLYPH_OUTLINE_BYTES: u64 = 1024;
 
 const MAX_NESTED_VALUES: usize = 64;
 
@@ -122,6 +122,7 @@ enum Drawn {
     Object(ObjectIdentifier),
     Glyph(usize),
     AnyGlyph,
+    Outlines(usize),
     Value(usize),
 }
 
@@ -174,11 +175,13 @@ struct Walk<'a> {
     contents: HashMap<Drawn, Content>,
     images: HashMap<ObjectIdentifier, Cost>,
     sized: HashMap<ObjectIdentifier, Sized>,
-    globals: HashMap<ObjectIdentifier, u64>,
+    globals: HashMap<ObjectIdentifier, Rc<Globals>>,
     data_lengths: HashMap<ObjectIdentifier, u64>,
     values: Vec<MaybeRef<Object<'a>>>,
     longest_dash: u64,
     strokes_text: bool,
+    text_modes: HashSet<TextMode>,
+    outlines: RefCell<Outlines<'a>>,
     pixels_of_named_spaces: u64,
     most_device_n_components: u64,
     resources: HashMap<ObjectIdentifier, Names>,
@@ -190,6 +193,11 @@ struct Walk<'a> {
     fonts: HashMap<ObjectIdentifier, Option<Drawn>>,
     procedures: HashMap<ObjectIdentifier, Drawn>,
     states: HashMap<ObjectIdentifier, Vec<Drawn>>,
+}
+
+struct Globals {
+    length: u64,
+    counted: jbig2::Counted,
 }
 
 #[derive(Default)]
@@ -220,7 +228,7 @@ pub(super) fn check_page(page: &Page<'_>) -> Result<Vec<String>, ExtensionError>
     Ok(walk.substituted)
 }
 
-fn is_named(dict: &Dict<'_>, key: &[u8], name: &[u8]) -> bool {
+pub(super) fn is_named(dict: &Dict<'_>, key: &[u8], name: &[u8]) -> bool {
     dict.get::<Name<'_>>(key)
         .is_some_and(|value| value.as_ref() == name)
 }
@@ -270,6 +278,8 @@ impl<'a> Walk<'a> {
             values: Vec::new(),
             longest_dash: 0,
             strokes_text: false,
+            text_modes: HashSet::from([TextMode::default()]),
+            outlines: RefCell::new(Outlines::new()),
             pixels_of_named_spaces: 0,
             most_device_n_components: 0,
             resources: HashMap::new(),
@@ -638,11 +648,13 @@ impl<'a> Walk<'a> {
         if let Some(known) = id.and_then(|id| self.fonts.get(&id)) {
             return *known;
         }
-        let glyphs = self
-            .dict_of(font)
-            .filter(|font| is_named(font, b"Subtype", b"Type3"))
-            .and_then(|font| font.get_raw::<Object<'_>>(b"CharProcs"))
-            .map(|procedures| self.procedures_of(&procedures));
+        let glyphs = match self.dict_of(font) {
+            Some(font) if is_named(&font, b"Subtype", b"Type3") => font
+                .get_raw::<Object<'_>>(b"CharProcs")
+                .map(|procedures| self.procedures_of(&procedures)),
+            Some(font) => Some(Drawn::Outlines(self.outlines.get_mut().add(font))),
+            None => None,
+        };
         if let Some(id) = id {
             self.fonts.insert(id, glyphs);
         }
@@ -829,22 +841,31 @@ impl<'a> Walk<'a> {
                 if pre_codec {
                     self.add_decoded(coded.len() as u64)?;
                 }
-                if codec == Filter::Jbig2Decode
-                    && let Some(globals) = params.get::<Stream<'_>>(b"JBIG2Globals")
-                {
-                    read += self.jbig2_globals(&globals)?;
+                let mut jbig2 = jbig2::Decoded::default();
+                if codec == Filter::Jbig2Decode {
+                    let globals = match params.get::<Stream<'_>>(b"JBIG2Globals") {
+                        Some(globals) => Some(self.jbig2_globals(&globals)?),
+                        None => None,
+                    };
+                    if let Some(globals) = &globals {
+                        read += globals.length;
+                        jbig2 = globals.counted.decoded;
+                    }
+                    let segments = globals.as_ref().map(|globals| &globals.counted);
+                    let own = jbig2::count(&coded, segments, self.jbig2_left())?;
+                    jbig2 = jbig2.add(own.decoded);
                 }
-                image_size(dict, Some((codec, &coded, &params)))?
+                image_size(dict, Some((codec, &coded, &params)), jbig2)?
             }
             Decoded::Length(length) => {
                 read += length;
                 self.add_decoded(length)?;
-                image_size(dict, None)?
+                image_size(dict, None, jbig2::Decoded::default())?
             }
             Decoded::Bytes(bytes) => {
                 read += bytes.len() as u64;
                 self.add_decoded(bytes.len() as u64)?;
-                image_size(dict, None)?
+                image_size(dict, None, jbig2::Decoded::default())?
             }
         };
         sized.read = read;
@@ -855,17 +876,26 @@ impl<'a> Walk<'a> {
     }
 
     /// hayro-syntax decodes the globals again for every image that names them.
-    fn jbig2_globals(&mut self, globals: &Stream<'_>) -> Result<u64, ExtensionError> {
+    fn jbig2_globals(&mut self, globals: &Stream<'_>) -> Result<Rc<Globals>, ExtensionError> {
         let id = globals.dict().obj_id();
-        if let Some(length) = id.and_then(|id| self.globals.get(&id)).copied() {
-            self.add_decoded(length)?;
-            return Ok(length);
+        if let Some(known) = id.and_then(|id| self.globals.get(&id)).cloned() {
+            self.add_decoded(known.length)?;
+            return Ok(known);
         }
-        let (_, length) = self.measure(globals, false, false)?;
+        let (bytes, length) = self.measure(globals, false, true)?;
+        let counted = jbig2::count(&bytes, None, self.jbig2_left())?;
+        let globals = Rc::new(Globals { length, counted });
         if let Some(id) = id {
-            self.globals.insert(id, length);
+            self.globals.insert(id, Rc::clone(&globals));
         }
-        Ok(length)
+        Ok(globals)
+    }
+
+    const fn jbig2_left(&self) -> jbig2::Decoded {
+        jbig2::Decoded {
+            pixels: MAX_SOURCE_IMAGE_PIXELS.saturating_sub(self.pixels),
+            bytes: MAX_DECODED_BYTES.saturating_sub(self.decoded),
+        }
     }
 
     fn dash(&mut self, dash: Option<&Array<'_>>) {
@@ -892,6 +922,7 @@ impl<'a> Walk<'a> {
         }
         self.unbalanced |= recorder.lost_a_state;
         self.strokes_text |= recorder.strokes_text;
+        self.text_modes.extend(&recorder.text_modes);
         Ok(recorder.finish(is_page))
     }
 
@@ -952,10 +983,13 @@ impl<'a> Walk<'a> {
                 "the page's image draws write more than {MAX_IMAGE_DATA_BYTES} bytes of image data"
             )));
         }
+        if total.outline_steps > MAX_OUTLINE_STEPS {
+            return Err(too_many_steps());
+        }
         if self.markup(total) > MAX_MARKUP_BYTES {
             return Err(ExtensionError::Budget(format!(
-                "drawing the page writes more than {MAX_MARKUP_BYTES} bytes of paths and dashes, \
-                 each form, pattern, and glyph procedure counted every time it is drawn"
+                "drawing the page writes more than {MAX_MARKUP_BYTES} bytes of paths, stroked glyphs, \
+                 and dashes, each form, pattern, and glyph procedure counted every time it is drawn"
             )));
         }
         if total.read > MAX_READ_BYTES {
@@ -984,7 +1018,7 @@ impl<'a> Walk<'a> {
             .saturating_mul(ELEMENT_BYTES)
             .saturating_add(total.path_text)
             .saturating_add(dashes)
-            .saturating_add(stroked_glyphs.saturating_mul(GLYPH_OUTLINE_BYTES))
+            .saturating_add(total.outline_text)
     }
 
     fn any_pattern<'w>(
@@ -1143,6 +1177,7 @@ impl<'a> Walk<'a> {
                     total = total.max(self.cost(Drawn::Glyph(font), depth + 1, costs)?);
                 }
             }
+            Drawn::Outlines(_) => {}
             Drawn::Value(value) => {
                 total.read = self.value_cost(&self.values[value], 0, costs)?;
             }
@@ -1185,12 +1220,17 @@ impl<'a> Walk<'a> {
         }
         // A glyph of outlines is one path; a Type 3 glyph draws its costliest procedure.
         let mut state_glyph = ONE_GLYPH;
+        let mut state_fonts = Vec::new();
         for (name, times) in &content.states {
             let each = self.name_cost(names, Kind::State, word(*name), depth, costs)?;
             total = total.add(each.with_colors_of_its_own().times(*times));
             for lead in self.leads(names, Kind::State, word(*name)) {
-                if matches!(lead, Drawn::Glyph(_)) {
-                    state_glyph = state_glyph.max(self.cost(*lead, depth + 1, costs)?);
+                match lead {
+                    Drawn::Glyph(_) => {
+                        state_glyph = state_glyph.max(self.cost(*lead, depth + 1, costs)?);
+                    }
+                    Drawn::Outlines(font) => state_fonts.push(*font),
+                    _ => {}
                 }
             }
         }
@@ -1208,6 +1248,37 @@ impl<'a> Walk<'a> {
             glyph.places_in_callers_stroke = glyph.places;
             let glyph = self.colored(content, glyph, *colors, depth, costs)?;
             total = total.add(glyph.times(*bytes));
+        }
+        self.outlines_cost(content, &state_fonts)
+            .map(|outlines| total.add(outlines))
+    }
+
+    fn outlines_cost(
+        &self,
+        content: &Content,
+        state_fonts: &[usize],
+    ) -> Result<Cost, ExtensionError> {
+        let mut outlines = self.outlines.borrow_mut();
+        let any_mode: Vec<TextMode> = self.text_modes.iter().copied().collect();
+        let mut total = NOTHING;
+        for ((font, mode), text) in &content.texts {
+            let mut fonts = state_fonts.to_vec();
+            if self.unbalanced || font.is_none() && content.is_form {
+                fonts.extend(outlines.fonts());
+            } else if let Some(font) = font {
+                let named = self.leads(content.names.as_ref(), Kind::Font, &content.words[*font]);
+                fonts.extend(named.iter().filter_map(|lead| match lead {
+                    Drawn::Outlines(font) => Some(*font),
+                    _ => None,
+                }));
+            }
+            fonts.sort_unstable();
+            fonts.dedup();
+            let modes = match mode {
+                Some(mode) if !self.unbalanced => std::slice::from_ref(mode),
+                _ => &any_mode,
+            };
+            total = total.add(outlines.cost(fonts, text, modes)?);
         }
         Ok(total)
     }
@@ -1236,7 +1307,7 @@ impl<'a> Walk<'a> {
         let mut most = Cost::default();
         for lead in self.leads(names, kind, name) {
             most = most.max(match (kind, lead) {
-                (Kind::State, Drawn::Glyph(_)) => Cost::default(),
+                (Kind::State, Drawn::Glyph(_)) | (_, Drawn::Outlines(_)) => Cost::default(),
                 _ => self.cost_of(kind, *lead, depth, costs)?,
             });
         }
@@ -1421,6 +1492,7 @@ fn declared_size(dict: &Dict<'_>) -> (u32, u32) {
 fn image_size(
     dict: &Dict<'_>,
     input: Option<(Filter, &[u8], &Dict<'_>)>,
+    jbig2: jbig2::Decoded,
 ) -> Result<Sized, ExtensionError> {
     let (width, height) = declared_size(dict);
     let declared = u64::from(width) * u64::from(height);
@@ -1442,7 +1514,6 @@ fn image_size(
     let area = |width: u32, height: u32| u64::from(width) * u64::from(height);
     let mut channels = 1;
     let mut samples = 1;
-    let (mut region_pixels, mut region_bytes) = (0, 0);
     let (coded, per_pixel) = match filter {
         Filter::DctDecode => match jpeg_drawn_size(data, width, height) {
             Some(jpeg) => {
@@ -1479,12 +1550,7 @@ fn image_size(
                 None,
                 &hayro_jbig2::DecodeSettings::default(),
             ) {
-                Ok(page) => {
-                    let regions = jbig2_regions(data);
-                    region_pixels = regions.pixels;
-                    region_bytes = regions.bytes;
-                    (area(page.width(), page.height()), 1)
-                }
+                Ok(page) => (area(page.width(), page.height()), 1),
                 Err(_) => (0, 0),
             }
         }
@@ -1511,8 +1577,8 @@ fn image_size(
     let pixels = declared.max(coded);
     Ok(Sized {
         pixels,
-        decoded_pixels: pixels.max(region_pixels),
-        other_codec_bytes: coded.saturating_mul(per_pixel).max(region_bytes),
+        decoded_pixels: pixels.max(jbig2.pixels),
+        other_codec_bytes: coded.saturating_mul(per_pixel).max(jbig2.bytes),
         codec_components: channels,
         sample_bytes_per_pixel: samples,
         rewritten_as_8_bit: decode_array,
@@ -1552,94 +1618,6 @@ fn jpeg_2000_components(data: &[u8]) -> u64 {
         Some(&[high, low]) => u64::from(u16::from_be_bytes([high, low])).max(1),
         _ => 1,
     }
-}
-
-#[derive(Default)]
-struct Jbig2Regions {
-    pixels: u64,
-    bytes: u64,
-}
-
-/// What hayro-jbig2 0.4.0 allocates for the regions an image codes, each of its own size whatever
-/// the size of the page: one bit a pixel, and for a halftone 32 bits a cell of its grid.
-fn jbig2_regions(data: &[u8]) -> Jbig2Regions {
-    let mut regions = Jbig2Regions::default();
-    let mut rest = data;
-    while let Some((kind, segment, after)) = jbig2_segment(rest) {
-        rest = after;
-        // ITU-T T.88 7.3: the region segments, those of halftones apart.
-        let halftone = matches!(kind, 20 | 22 | 23);
-        if !halftone && !matches!(kind, 4 | 6 | 7 | 36 | 38 | 39 | 40 | 42 | 43) {
-            continue;
-        }
-        let area = |at: usize| {
-            let side = |at: usize| {
-                let bytes = segment.get(at..at + 4)?.try_into().ok()?;
-                Some(u64::from(u32::from_be_bytes(bytes)))
-            };
-            side(at)
-                .zip(side(at + 4))
-                .map_or(0, |(width, height)| width.saturating_mul(height))
-        };
-        let region = area(0);
-        // 7.4.5.1: the grid follows the region information and the flags.
-        let grid = if halftone { area(18) } else { 0 };
-        regions.pixels = regions.pixels.saturating_add(region).saturating_add(grid);
-        regions.bytes = regions
-            .bytes
-            .saturating_add(region / 8)
-            .saturating_add(grid.saturating_mul(4));
-    }
-    regions
-}
-
-/// The type and data of the segment `data` starts with, and what follows it (ITU-T T.88 7.2).
-fn jbig2_segment(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
-    let (number, rest) = data.split_first_chunk::<4>()?;
-    let number = u32::from_be_bytes(*number);
-    let (&[flags], rest) = rest.split_first_chunk::<1>()?;
-    let (referred, rest) = match *rest.first()? >> 5 {
-        count @ 0..=4 => (usize::from(count), &rest[1..]),
-        7 => {
-            let (count, rest) = rest.split_first_chunk::<4>()?;
-            let count = (u32::from_be_bytes(*count) & 0x1fff_ffff) as usize;
-            (count, rest.get((count + 1).div_ceil(8)..)?)
-        }
-        _ => return None,
-    };
-    let number_bytes = match number {
-        0..=256 => 1,
-        257..=65536 => 2,
-        _ => 4,
-    };
-    let page_bytes = if flags & 0x40 == 0 { 1 } else { 4 };
-    let rest = rest.get(
-        referred
-            .checked_mul(number_bytes)?
-            .checked_add(page_bytes)?..,
-    )?;
-    let (length, rest) = rest.split_first_chunk::<4>()?;
-    let length = match u32::from_be_bytes(*length) {
-        u32::MAX => jbig2_unknown_length(rest)?,
-        length => length as usize,
-    };
-    Some((flags & 0x3f, rest.get(..length)?, &rest[length..]))
-}
-
-/// ITU-T T.88 7.2.7: a generic region of unknown length ends at a marker of its coding and a row
-/// count of four bytes.
-fn jbig2_unknown_length(data: &[u8]) -> Option<usize> {
-    let flags = *data.get(17)?;
-    let (from, marker) = match (flags & 1, flags >> 1 & 3, flags & 0x10) {
-        (1, _, _) => (18, [0, 0]),
-        (_, 0, 0) => (18 + 8, [0xff, 0xac]),
-        (_, 0, _) => (18 + 24, [0xff, 0xac]),
-        _ => (18 + 2, [0xff, 0xac]),
-    };
-    data.get(from..)?
-        .windows(6)
-        .position(|window| window.starts_with(&marker))
-        .map(|at| from + at + 6)
 }
 
 struct DrawnJpeg {
@@ -1760,7 +1738,7 @@ fn filter_named(name: &[u8]) -> Option<Filter> {
     })
 }
 
-fn too_many_pixels() -> ExtensionError {
+pub(super) fn too_many_pixels() -> ExtensionError {
     ExtensionError::Budget(format!(
         "the page's images decode to more than {MAX_SOURCE_IMAGE_PIXELS} pixels"
     ))
@@ -1772,7 +1750,7 @@ fn too_much_content() -> ExtensionError {
     ))
 }
 
-fn too_much_decoded() -> ExtensionError {
+pub(super) fn too_much_decoded() -> ExtensionError {
     ExtensionError::Budget(format!(
         "the page's streams decode to more than {MAX_DECODED_BYTES} bytes"
     ))

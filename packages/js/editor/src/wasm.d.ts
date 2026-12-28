@@ -8,6 +8,7 @@ declare module "alpha2/wasm" {
   export function parseCaptions(text: string, format: string): string;
   export function parsePluginManifest(text: string): string;
   export function pluginDescriptor(text: string): string;
+  export function pluginOutputCaps(text: string): string;
   export function preparePluginModule(
     bytes: Uint8Array,
     memory_bytes: number,
@@ -57,6 +58,11 @@ declare module "alpha2/wasm" {
   ): string | undefined;
   export function aacAudioSpeakers(config: Uint8Array): string | undefined;
   export function aacParametricStereo(config?: Uint8Array): string;
+  export function audioSeekPreroll(
+    codec: string | undefined,
+    config: Uint8Array | undefined,
+    rate: number,
+  ): number;
   export function ac3AudioSpeakers(packet: Uint8Array): string[] | undefined;
   export function dtsAudioSpeakers(packet: Uint8Array): string[] | undefined;
   export function opusMappingFamily(description?: Uint8Array): number;

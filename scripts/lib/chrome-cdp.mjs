@@ -3,7 +3,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path, { join, win32 } from "node:path";
 
@@ -487,6 +487,14 @@ function chromeSaid(stderr) {
  * }} ChromeSession
  */
 
+const LINUX_SOCKET_PATH_BYTES = 107;
+
+// Chrome ends at start when the path of its singleton socket in TMPDIR is longer than a socket's.
+const holdsChromeSocket = (directory) =>
+  Buffer.byteLength(
+    join(directory, "com.google.Chrome.XXXXXX", "SingletonSocket"),
+  ) <= LINUX_SOCKET_PATH_BYTES;
+
 /**
  * Starts one Chrome or Edge process with one temporary profile and DevTools connection so multiple
  * pages can run sequentially or concurrently in isolated `BrowserContext`s. Callers must call
@@ -505,6 +513,12 @@ export async function openChromeSession(
   const settings = browserSettingsMode();
   const profile = await mkdtemp(join(tmpdir(), "alpha2-chrome-"));
   const cleanup = track({ profile });
+  const env = { ...process.env };
+  const temporary = join(profile, "t");
+  if (process.platform === "linux" && holdsChromeSocket(temporary)) {
+    env.TMPDIR = env.BREAKPAD_DUMP_LOCATION = temporary;
+    await mkdir(temporary);
+  }
   let child;
   try {
     child = spawn(
@@ -518,6 +532,7 @@ export async function openChromeSession(
       }),
       {
         stdio: ["ignore", "ignore", "pipe"],
+        env,
         // A process group on POSIX, so ending it ends the renderer and GPU processes too.
         detached: process.platform !== "win32",
       },

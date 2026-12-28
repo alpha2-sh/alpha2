@@ -36,7 +36,7 @@ impl Seek for CountedReads {
     }
 }
 
-fn track(kind: TrackKind, enabled: bool, default: bool) -> TrackInfo {
+fn track(kind: TrackKind, codec: AudioCodec, default: bool) -> TrackInfo {
     TrackInfo {
         id: TrackId(1),
         kind,
@@ -45,23 +45,36 @@ fn track(kind: TrackKind, enabled: bool, default: bool) -> TrackInfo {
         language: None,
         title: None,
         default,
-        enabled,
+        enabled: false,
         video: None,
-        audio: None,
+        audio: (kind == TrackKind::Audio).then(|| AudioTrack {
+            codec,
+            codec_private: Bytes::new(),
+            sample_rate: 48_000,
+            channels: 1,
+            speakers: None,
+            bits_per_sample: None,
+            priming: 0,
+            seek_preroll: None,
+        }),
     }
 }
 
 #[test]
-fn the_default_track_is_the_first_enabled_default_else_the_first() {
+fn the_default_track_is_the_first_flagged_one_else_the_first_that_plays() {
+    let other = AudioCodec::Other(FourCc(*b"ima4"));
+    assert!(AudioCodec::Other(FourCc(*b"alaw")).is_source_sound());
     let tracks = [
-        track(TrackKind::Video, true, false),
-        track(TrackKind::Audio, true, false),
-        track(TrackKind::Audio, false, true),
-        track(TrackKind::Audio, true, true),
+        track(TrackKind::Video, other, false),
+        track(TrackKind::Audio, other, true),
+        track(TrackKind::Audio, AudioCodec::Dts, false),
+        track(TrackKind::Audio, AudioCodec::Mp2, true),
+        track(TrackKind::Audio, AudioCodec::Aac, true),
     ];
     assert_eq!(default_track(&tracks, TrackKind::Audio), Some(3));
+    assert_eq!(default_track(&tracks[..3], TrackKind::Audio), Some(2));
+    assert_eq!(default_track(&tracks[..2], TrackKind::Audio), None);
     assert_eq!(default_track(&tracks, TrackKind::Video), Some(0));
-    assert_eq!(default_track(&tracks[..2], TrackKind::Audio), Some(1));
     assert_eq!(default_track(&tracks, TrackKind::Other), None);
 }
 
@@ -166,7 +179,15 @@ fn a_presented_end_is_where_the_last_packet_ends() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(cut_by_edits, ["audio-ac3-5.1.mp4", "audio-eac3-5.0.mp4"]);
+    assert_eq!(
+        cut_by_edits,
+        [
+            "audio-ac3-5.1.mp4",
+            "audio-eac3-5.0.mp4",
+            "audio-eac3-three-blocks.mp4",
+            "h264-frame-count-2398.mp4"
+        ]
+    );
 }
 
 #[test]
@@ -194,4 +215,43 @@ fn presented_ends_of_known_files() {
             .max();
         assert_eq!(end, Some(ticks), "{name}");
     }
+}
+
+/// Every measurement in which a read fails is an I/O error, and asked again the same reader gives
+/// the ends of the whole file. Returns how many failed.
+pub(crate) fn check_failed_reads(data: &[u8]) -> usize {
+    let mut whole = open_source(Box::new(Cursor::new(data.to_vec()))).expect("a container");
+    let tracks = whole.tracks().to_vec();
+    let ends = tracks
+        .iter()
+        .map(|track| whole.presented_end(track.id).expect("an end"))
+        .collect::<Vec<_>>();
+    let mut failures = 0;
+    for part in 0..=16 {
+        let at = (data.len() as u64 - 1) * part / 16;
+        let (source, failed) = alpha2_test_support::FailsOnce::at(at, data.to_vec());
+        let failed = || failed.load(Ordering::Relaxed);
+        let opened = open_source(Box::new(source));
+        if failed() {
+            assert!(matches!(opened, Err(DemuxError::Io(_))), "open: byte {at}");
+            continue;
+        }
+        let mut reader = opened.expect("a container");
+        for (track, end) in tracks.iter().zip(&ends) {
+            let before = failed();
+            let found = reader.presented_end(track.id);
+            if failed() == before {
+                assert_eq!(found.expect("an end"), *end, "byte {at}");
+                continue;
+            }
+            assert!(
+                matches!(found, Err(DemuxError::Io(_))),
+                "byte {at}: {found:?}"
+            );
+            let again = reader.presented_end(track.id).expect("an end");
+            assert_eq!(again, *end, "byte {at}, asked again");
+            failures += 1;
+        }
+    }
+    failures
 }

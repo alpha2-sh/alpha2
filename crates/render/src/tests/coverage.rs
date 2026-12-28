@@ -1,3 +1,4 @@
+use super::cpu_parity::{Parity, Side};
 use super::*;
 
 /// Whether the transition of two pictures under coverage `m` is `m` over their transition.
@@ -128,4 +129,83 @@ fn variations(definition: &crate::EffectDef) -> Vec<EffectParams<'_>> {
         );
     }
     all
+}
+
+fn black_over_white(
+    parity: &Parity,
+    renderer: Side,
+    size: RenderSize,
+    layer: LayerTransform,
+) -> Vec<u8> {
+    let black = parity.picture(
+        size,
+        &[0, 0, 0, 255].repeat((size.width * size.height) as usize),
+    );
+    let mut graph = RenderGraph::new(size);
+    let source = graph.add_source(black.view(renderer));
+    let output = graph
+        .add_composite_over(
+            vec![GraphLayer {
+                source,
+                visual: layer,
+                blend_mode: BlendMode::Normal,
+            }],
+            crate::Color::rgba(1.0, 1.0, 1.0, 1.0),
+        )
+        .expect("composite");
+    graph.set_output(output).expect("output");
+    match renderer {
+        Side::Gpu => read_rgba8(
+            &parity.gpu,
+            &parity.gpu.execute_graph(&graph).expect("GPU draws"),
+        ),
+        Side::Cpu => parity
+            .cpu
+            .execute_graph(&graph)
+            .expect("CPU draws")
+            .read_rgba8(),
+    }
+}
+
+fn uncovered_pixels(pixels: &[u8]) -> usize {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| **pixel != [0, 0, 0, 255])
+        .count()
+}
+
+#[test]
+fn a_canvas_sized_layer_covers_every_pixel_fully() {
+    let parity = Parity::new();
+    for (width, height) in [(1080, 1920), (1920, 1080), (3840, 2160), (7680, 1080)] {
+        let size = RenderSize::new(width, height).expect("size");
+        for (name, side) in [("GPU", Side::Gpu), ("CPU", Side::Cpu)] {
+            let drawn = black_over_white(&parity, side, size, visual([1.0, 1.0], 1.0));
+            assert_eq!(
+                uncovered_pixels(&drawn),
+                0,
+                "{width}x{height} on the {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_layer_moved_by_half_a_pixel_half_covers_its_edge() {
+    let parity = Parity::new();
+    let size = RenderSize::new(1920, 8).expect("size");
+    for (name, side) in [("GPU", Side::Gpu), ("CPU", Side::Cpu)] {
+        let layer = LayerTransform {
+            position: [0.5 - 0.5 / 1920.0, 0.5],
+            ..visual([1.0, 1.0], 1.0)
+        };
+        let drawn = black_over_white(&parity, side, size, layer);
+        assert_eq!(uncovered_pixels(&drawn), 8, "one column on the {name}");
+        let half_the_light = 188_u8;
+        for row in drawn.chunks(1920 * 4) {
+            assert!(row[1919 * 4].abs_diff(half_the_light) <= 1, "on the {name}");
+        }
+    }
 }

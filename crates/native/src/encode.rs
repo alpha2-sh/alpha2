@@ -505,9 +505,12 @@ impl NativeAvEncodeSink {
                 .as_mut()
                 .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
             let bytes = u64::try_from(queued.packet.size).unwrap_or(0);
-            timed(total, || output.interleaved_write_frame(&mut queued.packet))
-                .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-            self.partial.wrote(bytes)?;
+            timed(total, || {
+                output
+                    .interleaved_write_frame(&mut queued.packet)
+                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
+                self.partial.wrote(bytes)
+            })?;
         }
         Ok(())
     }
@@ -939,20 +942,7 @@ impl NativeAvEncodeSink {
         .map_err(encode_adapter_error)?;
         self.drain_video_packets(Some(cancel))?;
         self.write_ready_packets(Some(cancel))?;
-        beat_encode_call();
-        self.output
-            .as_mut()
-            .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?
-            .write_trailer()
-            .map_err(encode_adapter_error)?;
-        // A write error reported only at close fails the export here, before the rename.
-        if let Some(output) = self.output.take() {
-            beat_encode_call();
-            output
-                .close()
-                .map_err(|error| encode_adapter_error_at("closing the output", error))?;
-        }
-        Ok(())
+        crate::partial::close_muxer(&mut self.output, &mut self.partial, cancel)
     }
 }
 
@@ -977,6 +967,28 @@ impl NativeWavEncodeSink {
         let speakers = SpeakerLayout::default_for(usize::from(channels))
             .ok_or_else(|| EncodeError::Adapter("invalid WAV format".into()))?;
         Self::create_with_speakers(path, sample_rate, speakers)
+    }
+
+    /// Whether a WAV of `samples` for `speakers` holds `frames` samples per channel, without
+    /// making one.
+    ///
+    /// # Errors
+    /// The refusal the sink would meet: a layout as in [`Self::create_with_format`], or more sound
+    /// than 4 GiB.
+    pub fn check_length(
+        sample_rate: u32,
+        speakers: &SpeakerLayout,
+        samples: PcmSampleFormat,
+        frames: u64,
+    ) -> Result<(), EncodeError> {
+        let (channels, channel_mask, _) = wav_layout(sample_rate, speakers)?;
+        let format = WavFormat {
+            sample_rate,
+            channels,
+            samples,
+            channel_mask,
+        };
+        format.data_bytes(frames).map(drop)
     }
 
     /// Creates an IEEE-float WAV output whose blocks feed `speakers`.
@@ -1105,22 +1117,7 @@ impl NativeWavEncodeSink {
 
     /// The `data` chunk size after `frames` frames, while the RIFF size fits 32 bits.
     fn data_bytes(&self, frames: u64) -> Result<u32, EncodeError> {
-        let overhead = self.format().riff_overhead();
-        #[cfg(test)]
-        let limit = RIFF_LIMIT.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let limit = u64::from(u32::MAX);
-        frames
-            .checked_mul(u64::from(self.channels))
-            .and_then(|samples| samples.checked_mul(self.samples.bytes() as u64))
-            .filter(|bytes| bytes.saturating_add(u64::from(overhead)) <= limit)
-            .and_then(|bytes| u32::try_from(bytes).ok())
-            .ok_or_else(|| {
-                EncodeError::Adapter(format!(
-                    "{frames} frames of {} channels are more than the 4 GiB a WAV file holds",
-                    self.channels
-                ))
-            })
+        self.format().data_bytes(frames)
     }
 
     /// How the finished file was published; `None` until it is.
@@ -1311,8 +1308,8 @@ const KSDATAFORMAT_SUBTYPE_TAIL: [u8; 14] = [
 #[cfg(test)]
 thread_local! {
     /// The RIFF size limit for WAV sinks on this thread; tests lower it from `u32::MAX`.
-    pub(crate) static RIFF_LIMIT: std::cell::Cell<u64> =
-        const { std::cell::Cell::new(u32::MAX as u64) };
+    pub(crate) static RIFF_LIMIT: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(u32::MAX) };
 }
 
 impl WavFormat {
@@ -1321,6 +1318,21 @@ impl WavFormat {
             PcmSampleFormat::F32 => WAVE_FORMAT_IEEE_FLOAT,
             PcmSampleFormat::S24 | PcmSampleFormat::S16 => WAVE_FORMAT_PCM,
         }
+    }
+
+    fn data_bytes(&self, frames: u64) -> Result<u32, EncodeError> {
+        #[cfg(test)]
+        let limit = RIFF_LIMIT.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let limit = u32::MAX;
+        alpha2_container::WavShape {
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            bytes_per_sample: self.samples.bits() / 8,
+            extensible: self.channel_mask.is_some(),
+        }
+        .data_bytes_within(frames, limit)
+        .map_err(|error| EncodeError::Adapter(error.to_string()))
     }
 
     pub(crate) const fn riff_overhead(&self) -> u32 {

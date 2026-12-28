@@ -188,18 +188,19 @@ fn source_pixel_at(destination: vec2f) -> vec2f {
     );
 }
 
+const ONE_SAMPLE_REDUCTION: f32 = 1.4;
+
 // Source pixels per output pixel along each output axis, accounting for quarter turns.
 fn filter_grid() -> vec2f {
     var extent = params.visible_rect.zw;
     if (params.orientation & 1u) != 0u {
         extent = extent.yx;
     }
-    // One bilinear sample covers 2x, so the grid starts beyond that.
     let footprint = extent / params.draw_rect.zw;
     let wanted = select(
         vec2f(1.0),
         clamp(ceil(footprint - 0.0001), vec2f(1.0), vec2f(8.0)),
-        footprint > vec2f(2.0),
+        footprint > vec2f(ONE_SAMPLE_REDUCTION),
     );
     let budget = clamp(params.filtering.x, 1.0, 64.0);
     let columns = min(wanted.x, budget);
@@ -227,8 +228,6 @@ fn stored_sample(source_pixel: vec2f) -> vec4f {
     );
 }
 
-// The picture at `destination`. Beyond 2x minification, up to 8 x 8 stored samples are
-// averaged as in the composite, to avoid moire.
 fn filtered_stored(destination: vec2f) -> vec4f {
     let grid = filter_grid();
     if all(grid == vec2f(1.0)) {

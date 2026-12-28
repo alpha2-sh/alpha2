@@ -21,6 +21,9 @@ if (typeof AudioDecoder === "undefined") {
     ["audio-seek-aac-remux.mp4", [0.05, 1.5], 0.7771, 1e-4],
     ["audio-seek-opus.webm", [0.05, 1.5], 0.7771, 1e-3],
     ["audio-seek-libopus.webm", [0.05, 1.5], 0.7771, 1e-3],
+    ["audio-mp3-lame.mp3", [0.05, 0.42], 0.2003, 1e-4],
+    ["audio-mp3-mpeg25-info.mp3", [0.05, 0.42], 0.2003, 1e-4],
+    ["audio-he-aac-v2.m4a", [0.05, 1.5], 0.7771, 1e-2],
   ])) {
     const bytes = new Uint8Array(await (await fetch("/tests/corpus/" + name)).arrayBuffer());
     const decoder = await MediabunnyAudioDecoder.open("a", bytes, wasm);
@@ -182,7 +185,9 @@ if (typeof AudioDecoder === "undefined") {
     if (!decodable) {
       decoded[layout.source] = ["ac3", "eac3", "dts"].includes(track.codec)
         ? "skipped: this browser does not decode " + track.codec
-        : { ok: false, undecodable: track.codec };
+        : track.codec === "opus" && track.numberOfChannels > 2
+          ? "skipped: this browser does not decode opus with " + track.numberOfChannels + " channels"
+          : { ok: false, undecodable: track.codec };
       continue;
     }
     const trial = await trialDecode(bytes, layout.tones);
@@ -192,7 +197,9 @@ if (typeof AudioDecoder === "undefined") {
       block = await decoder.refill({ sourceId: "codec", startMediaTimeTicks: 0n, endMediaTimeTicks: 60000n, generation: 1 }, 48000);
       decoder.close();
     } catch (error) {
-      decoded[layout.source] = { ok: false, error: String(error?.message ?? error), code: error?.code, trial };
+      decoded[layout.source] = error?.code === "DECODE_UNAVAILABLE" && trial.failure !== undefined
+        ? "refused at open, as the browser's decoder refuses it: " + trial.failure
+        : { ok: false, error: String(error?.message ?? error), code: error?.code, trial };
       continue;
     }
     // A decoder may add a silent LFE (Edge's E-AC-3 5.0); that layout is adopted.
@@ -223,14 +230,16 @@ if (typeof AudioDecoder === "undefined") {
       const decodable = await (await input.getPrimaryAudioTrack()).canDecode();
       input.dispose();
       if (!decodable) {
-        orders[key] = ["ac3", "eac3"].includes(codec) ? "skipped: this browser does not decode " + codec : null;
+        orders[key] = ["ac3", "eac3"].includes(codec) ? "skipped: this browser does not decode " + codec
+          : codec === "opus" ? "skipped: this browser does not decode opus with this layout" : null;
         continue;
       }
       // Another channel count (Edge's AC-3 gives 5.1 for every layout) opens with an added silent
       // LFE or is refused at open.
       const trial = await trialDecode(bytes, []);
       if (trial.channels === trial.declared || trial.channels === 0) {
-        orders[key] = null;
+        orders[key] = trial.channels === 0 && trial.failure !== undefined
+          ? "the browser's decoder refuses it: " + trial.failure : null;
         continue;
       }
       try {
@@ -248,7 +257,7 @@ if (typeof AudioDecoder === "undefined") {
   decoded.measuredPlaneOrders = {
     orders,
     identity: measured.every((order) => order.every((plane, index) => plane === index)),
-    ok: Object.values(orders).every((order) => order !== null),
+    ok: measured.length > 0 && Object.values(orders).every((order) => order !== null),
   };
 }
 const engine = await gpuEngine(wasm.WebEffectRegistry);

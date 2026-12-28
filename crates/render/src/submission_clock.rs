@@ -82,6 +82,7 @@ impl Stamp {
 #[derive(Debug)]
 struct Entry {
     submitted_at: Instant,
+    seen_open: Option<Instant>,
     done: Option<Stamp>,
     frame: Option<FrameMark>,
     effects: Vec<String>,
@@ -113,6 +114,7 @@ struct Group {
     first: usize,
     len: usize,
     gpu_ms: f64,
+    proved_ms: f64,
     measured: bool,
 }
 
@@ -147,19 +149,29 @@ impl ClockState {
         let mut first = 0;
         while let Some(entry) = self.entries.get(first) {
             let (start, start_seen) = before.start_of(entry);
+            let seen_running_ms = entry.seen_open.map_or(0.0, |seen| {
+                milliseconds(seen.saturating_duration_since(start))
+            });
             let Some((last, end)) = self.group_at(first) else {
                 groups.push(Group {
                     first,
                     len: 1,
                     gpu_ms: milliseconds(now.saturating_duration_since(start)),
+                    proved_ms: seen_running_ms,
                     measured: false,
                 });
                 break;
             };
+            let gpu_ms = milliseconds(end.at.saturating_duration_since(start));
             groups.push(Group {
                 first,
                 len: last - first + 1,
-                gpu_ms: milliseconds(end.at.saturating_duration_since(start)),
+                gpu_ms,
+                proved_ms: if end.seen_as_it_happened {
+                    gpu_ms
+                } else {
+                    seen_running_ms
+                },
                 measured: start_seen && end.seen_as_it_happened,
             });
             before = Before::Completed(end);
@@ -179,9 +191,9 @@ impl ClockState {
     }
 
     fn proves_a_hang(&self, group: Group, threshold_ms: f64) -> bool {
-        group.gpu_ms >= threshold_ms
+        group.proved_ms >= threshold_ms
             && (group.len == 1
-                || group.gpu_ms > alpha2_gpu::MARGIN * self.predicted_ms(group).unwrap_or(0.0))
+                || group.proved_ms > alpha2_gpu::MARGIN * self.predicted_ms(group).unwrap_or(0.0))
     }
 
     fn report(&self, group: Group) -> SubmissionReport {
@@ -228,6 +240,8 @@ impl ClockState {
     }
 }
 
+const POLLS_SEE_COMPLETIONS: bool = cfg!(not(target_arch = "wasm32"));
+
 /// The renderer's recent submissions and when each finished.
 #[derive(Debug, Default)]
 pub(crate) struct SubmissionClock {
@@ -268,6 +282,7 @@ impl SubmissionClock {
         let frame = state.frame;
         state.entries.push_back(Entry {
             submitted_at: at,
+            seen_open: None,
             done: None,
             frame,
             effects,
@@ -308,6 +323,55 @@ impl SubmissionClock {
                 recorded_when_seen,
             });
         }
+    }
+
+    pub(crate) fn still_open(&self, at: Instant) {
+        for entry in self
+            .state()
+            .entries
+            .iter_mut()
+            .rev()
+            .take_while(|entry| entry.done.is_none())
+            .filter(|entry| entry.submitted_at <= at)
+        {
+            entry.seen_open = entry.seen_open.max(Some(at));
+        }
+    }
+
+    pub(crate) fn has_open(&self) -> bool {
+        self.state()
+            .entries
+            .back()
+            .is_some_and(|entry| entry.done.is_none())
+    }
+
+    pub(crate) fn poll(
+        &self,
+        gpu: &alpha2_gpu::GpuContext,
+        poll: wgpu::PollType,
+    ) -> Result<(), crate::RenderError> {
+        let waits_for_one = matches!(
+            poll,
+            wgpu::PollType::Wait {
+                submission_index: Some(_),
+                ..
+            }
+        );
+        let was_lost = gpu.is_lost();
+        let started = Instant::now();
+        let polled = gpu.poll(poll);
+        let open_at = match polled {
+            Ok(_) => POLLS_SEE_COMPLETIONS.then_some(started),
+            Err(alpha2_gpu::GpuPollError::Timeout) => Some(Instant::now()),
+            Err(alpha2_gpu::GpuPollError::DeviceLost) if waits_for_one && !was_lost => {
+                Some(Instant::now())
+            }
+            Err(_) => None,
+        };
+        if let Some(at) = open_at {
+            self.still_open(at);
+        }
+        polled.map(drop).map_err(crate::error::poll_error)
     }
 
     /// Each kept submission's GPU time, oldest first: finished ones in full, the oldest unfinished
@@ -509,20 +573,20 @@ impl ClockedSubmission {
         timeout: std::time::Duration,
     ) -> Result<(), crate::RenderError> {
         let deadline = Instant::now() + timeout;
-        gpu.poll(wgpu::PollType::Poll)
-            .map_err(crate::error::poll_error)?;
+        self.clock.poll(gpu, wgpu::PollType::Poll)?;
         let last = (self.index.clone(), self.sequence);
         wait_in_order(
             &self.clock,
             self.earlier.iter().chain(std::iter::once(&last)),
             deadline,
             |index, remaining| {
-                gpu.poll(wgpu::PollType::Wait {
-                    submission_index: Some(index.clone()),
-                    timeout: Some(remaining),
-                })
-                .map(drop)
-                .map_err(crate::error::poll_error)
+                self.clock.poll(
+                    gpu,
+                    wgpu::PollType::Wait {
+                        submission_index: Some(index.clone()),
+                        timeout: Some(remaining),
+                    },
+                )
             },
         )
     }
@@ -867,6 +931,7 @@ mod tests {
                     .sequence
             })
             .collect();
+        clock.still_open(at(3_001));
         for sequence in &late {
             clock.complete(*sequence, at(3_001), false);
         }
@@ -890,12 +955,71 @@ mod tests {
     }
 
     #[test]
+    fn an_open_submission_is_not_hung_because_nobody_polled() {
+        let clock = SubmissionClock::default();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let _ = clock.record(at(0), Some(5.0), Vec::new(), false);
+        assert_eq!(clock.hung_at(at(999), 1_000.0), None, "control");
+        assert_eq!(clock.hung_at(at(60_000), 1_000.0), None);
+    }
+
+    #[test]
+    fn a_submission_a_poll_still_found_open_at_1200_ms_is_hung() {
+        let clock = SubmissionClock::default();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let _ = clock.record(at(0), Some(5.0), Vec::new(), false);
+        clock.still_open(at(900));
+        assert_eq!(clock.hung_at(at(60_000), 1_000.0), None);
+        clock.still_open(at(1_200));
+        let behind = clock.record(at(1_300), None, Vec::new(), false).sequence;
+        let hung = clock.hung_at(at(60_000), 1_000.0).expect("hung");
+        assert_eq!((hung.submissions, hung.measured), (1, false), "{hung:?}");
+        clock.complete(behind, at(60_000), false);
+        assert!(clock.hung_at(at(60_001), 1_000.0).is_some());
+    }
+
+    #[test]
+    fn a_submission_whose_completion_the_first_poll_after_a_pause_delivers_is_not_hung() {
+        let clock = SubmissionClock::default();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let polled = clock.record(at(0), Some(5.0), Vec::new(), false).sequence;
+        clock.complete(polled, at(6), false);
+        assert_eq!(clock.hung_at(at(60_000), 1_000.0), None, "control");
+        let idle = clock.record(at(100), Some(5.0), Vec::new(), false).sequence;
+        clock.complete(idle, at(60_000), false);
+        assert_eq!(clock.hung_at(at(60_001), 1_000.0), None);
+    }
+
+    #[test]
+    fn how_many_later_submissions_keep_a_pause_counted_as_a_hang() {
+        let clock = SubmissionClock::default();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let idle = clock.record(at(0), Some(5.0), Vec::new(), false).sequence;
+        clock.complete(idle, at(3_000), false);
+        let mut later = 0_u64;
+        while clock.hung_at(at(3_000 + 10 * later), 1_000.0).is_some() {
+            later += 1;
+            let sequence = clock
+                .record(at(3_000 + 10 * later), Some(5.0), Vec::new(), false)
+                .sequence;
+            clock.complete(sequence, at(3_004 + 10 * later), true);
+            assert!(later < 100_000);
+        }
+        assert_eq!(later, 0, "submissions until the pause is forgotten");
+    }
+
+    #[test]
     fn submissions_completed_together_without_a_prediction_are_hung_at_the_threshold() {
         let clock = SubmissionClock::default();
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         let first = clock.record(at(0), None, Vec::new(), false).sequence;
         let second = clock.record(at(0), None, Vec::new(), false).sequence;
+        clock.still_open(at(1_000));
         clock.complete(first, at(1_000), false);
         clock.complete(second, at(1_000), false);
         let hung = clock.hung_at(at(1_001), 1_000.0).expect("hung");
@@ -915,6 +1039,7 @@ mod tests {
         let fourth = clock.record(at(401), Some(1.0), Vec::new(), false).sequence;
         clock.complete(third, at(402), false);
         let _ = clock.record(at(403), Some(1.0), Vec::new(), false);
+        clock.still_open(at(1_402));
         clock.complete(fourth, at(1_402), false);
         let report = clock.longest_at(at(1_403)).expect("kept");
         assert_eq!(report.submissions, 1, "{report:?}");

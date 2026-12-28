@@ -3,19 +3,28 @@
 import { sha256Blob } from "alpha2/assets";
 import {
   colorMetadataFromVideoColorSpace,
-  sampleAspectForStream,
+  squarePixelSize,
 } from "alpha2/hdr-frames";
-import { TICKS_PER_SECOND, validFrameRate } from "alpha2/project";
+import {
+  defaultAudioTrack,
+  defaultVideoTrack,
+  streamSampleAspect,
+  streamVisibleSize,
+} from "alpha2/mediabunny";
+import { validFrameRate } from "alpha2/project";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
+import { engineLoader, mediaEndTicks } from "./media-end.js";
 import { mediaSource } from "./range-file.js";
+import { orUnstated } from "./read-failure.js";
 
 /**
  * The fingerprint of `file` as media of `kind`. `size` is an image's decoded size; video and audio
- * are probed. `hash` computes the content hash (`sha256Blob` on this thread by default); `null`
+ * are probed, and `audio` is the sound a trial decode gave. `engine` loads the wasm module for a
+ * file whose length needs it. `hash` computes the content hash (`sha256Blob` on this thread by default); `null`
  * records none, so the file is not read whole.
  * @param {File} file
  * @param {string} kind
- * @param {{ signal?: AbortSignal, onProgress?: (bytes: number) => void, size?: { width: number, height: number }, hash?: ((file: Blob, options: { signal?: AbortSignal, onProgress?: (bytes: number) => void }) => Promise<string>) | null }} [options]
+ * @param {{ signal?: AbortSignal, onProgress?: (bytes: number) => void, size?: { width: number, height: number }, audio?: SoundShape | null, engine?: () => Promise<import("./media-end.js").EngineWasm>, hash?: ((file: Blob, options: { signal?: AbortSignal, onProgress?: (bytes: number) => void }) => Promise<string>) | null }} [options]
  * @returns {Promise<import("alpha2/project").MediaFingerprint>}
  */
 export async function fingerprintFile(file, kind, options = {}) {
@@ -40,47 +49,60 @@ export async function fingerprintFile(file, kind, options = {}) {
       },
     };
   if (kind !== "video" && kind !== "audio") return fingerprint;
-  return { ...fingerprint, ...(await probeEvidence(file)) };
+  return { ...fingerprint, ...(await probeEvidence(file, options)) };
 }
 
-/** What the demuxer sees: primary stream shapes, duration and declared color. */
-export async function probeEvidence(file) {
+/** @typedef {{ channels: number, sample_rate: number }} SoundShape */
+
+/**
+ * What the demuxer sees: the shapes of the default tracks, duration and declared color. `audio` is
+ * recorded in place of a header that leaves out its spectral band replication or parametric stereo.
+ * Rejects when the file could not be read.
+ * @param {import("./media-end.js").MediaFile} file
+ * @param {{ audio?: SoundShape | null, engine?: () => Promise<import("./media-end.js").EngineWasm> }} [options]
+ */
+export async function probeEvidence(
+  file,
+  { audio: decoded = null, engine = engineLoader() } = {},
+) {
   const input = new Input({
     source: mediaSource(file),
     formats: ALL_FORMATS,
   });
   try {
-    const video = await input.getPrimaryVideoTrack();
-    const audio = await input.getPrimaryAudioTrack();
+    const video = await defaultVideoTrack(input);
+    const audio = await defaultAudioTrack(input);
     const streams = {};
     let color;
     if (video) {
-      const rate = rationalRate(await presentedRate(video).catch(() => null));
+      const rate = rationalRate(await orUnstated(presentedRate(video)));
       const shown = await displaySize(video);
       streams.video = {
         width: shown.width,
         height: shown.height,
         ...(rate ? { frame_rate: rate } : {}),
       };
-      const space = await video.getColorSpace().catch(() => null);
+      const space = await orUnstated(video.getColorSpace());
       if (
         space &&
         (space.primaries || space.transfer || space.matrix || space.fullRange)
       )
         color = colorMetadataFromVideoColorSpace(space);
     }
-    if (audio)
-      streams.audio = {
+    if (audio) {
+      const header = {
         channels: audio.numberOfChannels,
         sample_rate: audio.sampleRate,
       };
-    // The latest end of any track (a stream starting at 1.4 s and lasting 2 s ends at 3.4 s).
-    const seconds = await input.computeDuration().catch(() => null);
+      streams.audio =
+        decoded && decodesTo(header, decoded)
+          ? { channels: decoded.channels, sample_rate: decoded.sample_rate }
+          : header;
+    }
+    const duration_ticks = await mediaEndTicks(input, file, engine);
     return {
       ...(video || audio ? { streams } : {}),
-      ...(Number.isFinite(seconds)
-        ? { duration_ticks: Math.round(seconds * TICKS_PER_SECOND) }
-        : {}),
+      ...(duration_ticks === null ? {} : { duration_ticks }),
       ...(color ? { color } : {}),
     };
   } finally {
@@ -89,40 +111,33 @@ export async function probeEvidence(file) {
 }
 
 /**
- * A video track's displayed size in square pixels, rotated as shown, as every host computes it.
- * The sample aspect ratio is the container's when it declares a non-square one, else the H.264 or
- * HEVC parameter sets' (FFmpeg's `av_guess_sample_aspect_ratio`); mediabunny reads only the
- * container's. The longer sample side grows, rounded to the nearest pixel, as in the engine's
- * `SampleAspectRatio::square_pixel_size`.
+ * ISO/IEC 14496-3 4.6.18 and 8.6.4: band replication doubles a header's rate, parametric stereo
+ * makes its one channel two.
+ * @param {SoundShape} header
+ * @param {SoundShape} decoded
+ */
+function decodesTo(header, decoded) {
+  return (
+    [1, 2].includes(decoded.sample_rate / header.sample_rate) &&
+    (decoded.channels === header.channels ||
+      (header.channels === 1 && decoded.channels === 2))
+  );
+}
+
+/**
+ * A video track's displayed size in square pixels, rotated as shown, as every host computes it
+ * ({@link streamVisibleSize}, {@link streamSampleAspect}). Rejects when the file could not be read.
  * @param {import("mediabunny").InputVideoTrack} track
  * @returns {Promise<{ width: number, height: number }>}
  */
 export async function displaySize(track) {
-  const declared = await track.getPixelAspectRatio().catch(() => null);
-  let aspect = declared && declared.num !== declared.den ? declared : undefined;
-  if (!aspect) {
-    const config = await track.getDecoderConfig().catch(() => null);
-    const description = config?.description ?? undefined;
-    const first =
-      description === undefined
-        ? await new EncodedPacketSink(track).getFirstPacket().catch(() => null)
-        : null;
-    aspect = sampleAspectForStream(
-      config?.codec ?? track.codec,
-      description,
-      first?.data,
-    );
-  }
-  let width = track.codedWidth;
-  let height = track.codedHeight;
-  if (aspect && aspect.num > aspect.den)
-    width = Math.floor(
-      (width * aspect.num * 2 + aspect.den) / (2 * aspect.den),
-    );
-  else if (aspect && aspect.num < aspect.den)
-    height = Math.floor(
-      (height * aspect.den * 2 + aspect.num) / (2 * aspect.num),
-    );
+  const packets = new EncodedPacketSink(track);
+  const visible = await streamVisibleSize(track, packets, orUnstated);
+  const { width, height } = squarePixelSize(
+    visible.width,
+    visible.height,
+    await streamSampleAspect(track, packets, orUnstated),
+  );
   return track.rotation % 180 === 0
     ? { width, height }
     : { width: height, height: width };

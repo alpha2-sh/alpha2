@@ -18,6 +18,8 @@ pub struct YuvPlaneLayout {
     pub interleaved_chroma: bool,
     /// Whether samples sit in the high bits of their `u16`.
     pub msb_aligned: bool,
+    /// Whether an alpha plane of the luma's size and depth follows the chroma.
+    pub alpha: bool,
 }
 
 impl YuvPlaneLayout {
@@ -41,7 +43,7 @@ pub struct FramePlane {
     pub height: u32,
 }
 
-/// The planes of a YCbCr `AVFrame`: luma first, then chroma.
+/// The planes of a YCbCr `AVFrame`: luma first, then chroma, then alpha.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct YuvPlanes {
     /// How the planes store their samples.
@@ -50,7 +52,7 @@ pub struct YuvPlanes {
     pub width: u32,
     /// Coded luma height.
     pub height: u32,
-    /// Luma, then U and V, or one interleaved chroma plane.
+    /// Luma, then U and V or one interleaved chroma plane, then alpha if the layout has it.
     pub planes: Vec<FramePlane>,
 }
 
@@ -58,8 +60,8 @@ pub struct YuvPlanes {
 ///
 /// Accepts three components of one depth from 8 to 16 bits, chroma subsampled by at most four per
 /// axis, three planes or U, V interleaved in the second, native byte order, low- or (above eight
-/// bits) high-bit aligned. Rejects RGB, alpha, gray, palette, Bayer, float, XYZ, bitstream,
-/// hardware formats and NV21.
+/// bits) high-bit aligned, and beside three planes a fourth for alpha stored like luma. Rejects RGB,
+/// packed or lone alpha, gray, palette, Bayer, float, XYZ, bitstream, hardware formats and NV21.
 #[must_use]
 pub fn yuv_layout(format: ffi::AVPixelFormat) -> Option<YuvPlaneLayout> {
     if format == ffi::AV_PIX_FMT_NONE {
@@ -77,14 +79,15 @@ pub fn yuv_layout(format: ffi::AVPixelFormat) -> Option<YuvPlaneLayout> {
         | ffi::AV_PIX_FMT_FLAG_BITSTREAM
         | ffi::AV_PIX_FMT_FLAG_HWACCEL
         | ffi::AV_PIX_FMT_FLAG_RGB
-        | ffi::AV_PIX_FMT_FLAG_ALPHA
         | ffi::AV_PIX_FMT_FLAG_BAYER
         | ffi::AV_PIX_FMT_FLAG_FLOAT
         | ffi::AV_PIX_FMT_FLAG_XYZ;
-    if descriptor.flags & u64::from(rejected) != 0 || descriptor.nb_components != 3 {
+    let has_alpha = descriptor.flags & u64::from(ffi::AV_PIX_FMT_FLAG_ALPHA) != 0;
+    let components = if has_alpha { 4 } else { 3 };
+    if descriptor.flags & u64::from(rejected) != 0 || descriptor.nb_components != components {
         return None;
     }
-    let [luma, u, v, _] = descriptor.comp;
+    let [luma, u, v, alpha] = descriptor.comp;
     let depth = luma.depth;
     if !(8..=16).contains(&depth) || u.depth != depth || v.depth != depth {
         return None;
@@ -117,6 +120,13 @@ pub fn yuv_layout(format: ffi::AVPixelFormat) -> Option<YuvPlaneLayout> {
         || u.shift != shift
         || v.shift != shift
         || !(planar || interleaved)
+        || (has_alpha
+            && !(planar
+                && alpha.plane == 3
+                && alpha.depth == depth
+                && alpha.step == bytes
+                && alpha.offset == 0
+                && alpha.shift == shift))
     {
         return None;
     }
@@ -126,6 +136,7 @@ pub fn yuv_layout(format: ffi::AVPixelFormat) -> Option<YuvPlaneLayout> {
         bit_depth: u8::try_from(depth).ok()?,
         interleaved_chroma: interleaved,
         msb_aligned,
+        alpha: has_alpha,
     })
 }
 
@@ -286,6 +297,9 @@ pub(crate) fn frame_yuv_planes(
     } else {
         planes.push(copy(1, chroma_width, 1, chroma_height, "invalid U plane")?);
         planes.push(copy(2, chroma_width, 1, chroma_height, "invalid V plane")?);
+    }
+    if layout.alpha {
+        planes.push(copy(3, width, 1, height, "invalid alpha plane")?);
     }
     Ok(Some(YuvPlanes {
         layout,
