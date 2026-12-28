@@ -190,6 +190,11 @@ export interface FrameSupplyDecodeOptions {
    * Set when the clip mixes frames: answer the frame with the one after it in its `following`.
    */
   readonly following?: true;
+  /**
+   * The need's {@link FrameNeed.reduction}. An animation drawn from vectors to fit the output
+   * divided by it, rounded up, is stored without resampling. A decoded picture may ignore it.
+   */
+  readonly reduction?: number;
   /** Aborted once nobody waits for the frame; reject then. */
   readonly signal?: AbortSignal;
   /**
@@ -1290,6 +1295,9 @@ export class FrameSupply {
                   ...(need.following === true
                     ? { following: true as const }
                     : {}),
+                  ...(need.reduction === undefined
+                    ? {}
+                    : { reduction: need.reduction }),
                   ...(layer.kind === "video"
                     ? reads?.optionsFor(index, (frame) => route(need, frame))
                     : undefined),
