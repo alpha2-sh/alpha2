@@ -554,3 +554,24 @@ fn a_pass_from_inside_the_range_hears_nothing_before_it() {
         .collect();
     assert!(early.is_empty(), "words before the pass start: {early:?}");
 }
+
+#[test]
+fn a_pass_that_ends_in_the_shared_part_of_two_windows_is_heard_to_its_end() {
+    let Some(model) = model() else { return };
+    let (speech, spans) = fixture();
+    let speech = &speech[..(spans[5].1 * RATE as f64) as usize];
+    let ends = 29 * RATE as usize;
+    let mut samples = vec![0.0; ends - speech.len()];
+    samples.extend_from_slice(speech);
+    samples.resize(60 * RATE as usize, 0.0);
+    let run = run(
+        &model,
+        &samples,
+        &json!({}),
+        &[(direction::FORWARD, (0..ends / BLOCK).collect())],
+    );
+    let accuracy = accuracy(&run.texts(), &spoken_words(1));
+    assert!(accuracy >= 0.75, "{accuracy} {:?}", run.texts());
+    let last = run.words.last().expect("words");
+    assert!((last.end - 29.0).abs() <= NEAR_SECONDS, "{last:?}");
+}

@@ -7,10 +7,10 @@ mod model;
 mod pieces;
 mod seam;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use alpha2_plugin_sdk::{
     Audio, Context, Direction, Emitter, Error, Extractor, Host, MAX_DATA_WORDS, SlotShape,
@@ -20,6 +20,8 @@ use pieces::{Token, pieces};
 use seam::Word;
 use whisper_rs::whisper_rs_sys::{
     ggml_log_level, ggml_log_level_GGML_LOG_LEVEL_CONT, ggml_log_level_GGML_LOG_LEVEL_ERROR,
+    whisper_context, whisper_full_get_segment_t1_from_state, whisper_full_n_segments_from_state,
+    whisper_state,
 };
 use whisper_rs::{
     DtwParameters, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
@@ -34,6 +36,7 @@ const OVERLAP: i64 = 5 * RATE;
 const STEP: i64 = WINDOW - OVERLAP;
 /// whisper.cpp's timestamps count centiseconds.
 const SAMPLES_PER_TIMESTAMP: i64 = RATE / 100;
+const MIDDLE_OF_OVERLAP: i64 = (WINDOW - OVERLAP / 2) / SAMPLES_PER_TIMESTAMP;
 const VOICE_FRAME: usize = 320;
 const VOICE_FLOOR_DB: f32 = -30.0;
 const SILENT_RMS: f32 = 1e-4;
@@ -236,6 +239,7 @@ pub struct Transcribe {
     grid: Grid,
     windows: Vec<Window>,
     received: Received,
+    heard_until: BTreeMap<usize, i64>,
     unjoined: BTreeMap<usize, Vec<Word>>,
     next_to_join: usize,
     replaceable: Vec<Word>,
@@ -246,17 +250,19 @@ pub struct Transcribe {
     emitted_end: i64,
 }
 
-// ggml logs the rest of a line at GGML_LOG_LEVEL_CONT, not at the line's own level.
-static ERROR_LINE: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    // ggml logs the rest of a line at GGML_LOG_LEVEL_CONT, not at the line's own level.
+    static ERROR_LINE: Cell<bool> = const { Cell::new(false) };
+    // whisper.cpp logs an error line when the encoder callback stops it.
+    static STOPPED_BY_US: Cell<bool> = const { Cell::new(false) };
+}
 
 fn error_line(level: ggml_log_level) -> bool {
     if level != ggml_log_level_GGML_LOG_LEVEL_CONT {
-        ERROR_LINE.store(
-            level == ggml_log_level_GGML_LOG_LEVEL_ERROR,
-            Ordering::Relaxed,
-        );
+        let error = level == ggml_log_level_GGML_LOG_LEVEL_ERROR && !STOPPED_BY_US.take();
+        ERROR_LINE.set(error);
     }
-    ERROR_LINE.load(Ordering::Relaxed)
+    ERROR_LINE.get()
 }
 
 unsafe extern "C" fn errors_only(level: ggml_log_level, text: *const c_char, _: *mut c_void) {
@@ -266,6 +272,42 @@ unsafe extern "C" fn errors_only(level: ggml_log_level, text: *const c_char, _: 
     // SAFETY: whisper.cpp passes a NUL-terminated string that outlives the call.
     let text = unsafe { CStr::from_ptr(text) };
     let _ = std::io::stderr().write_all(text.to_bytes());
+}
+
+struct EncoderRuns {
+    any: bool,
+    next_window_hears: bool,
+    left_from: Option<i64>,
+}
+
+fn leaves_the_rest(first_run: bool, heard_until: i64, next_window_hears: bool) -> bool {
+    !first_run && next_window_hears && heard_until >= MIDDLE_OF_OVERLAP
+}
+
+unsafe extern "C" fn before_encoder(
+    _: *mut whisper_context,
+    state: *mut whisper_state,
+    runs: *mut c_void,
+) -> bool {
+    // SAFETY: `transcribe` passes its own `EncoderRuns`, which outlives the run.
+    let runs = unsafe { &mut *runs.cast::<EncoderRuns>() };
+    // SAFETY: whisper.cpp passes its live state.
+    let segments = unsafe { whisper_full_n_segments_from_state(state) };
+    let heard_until = if segments > 0 {
+        // SAFETY: the state is live and has the segment.
+        unsafe { whisper_full_get_segment_t1_from_state(state, segments - 1) }
+    } else {
+        0
+    };
+    if leaves_the_rest(!runs.any, heard_until, runs.next_window_hears) {
+        runs.left_from = Some(heard_until);
+        STOPPED_BY_US.set(true);
+        return false;
+    }
+    #[cfg(test)]
+    tests::count_encoder_run(!runs.any, heard_until);
+    runs.any = true;
+    true
 }
 
 fn load(
@@ -359,13 +401,29 @@ impl Transcribe {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
-        self.state
-            .full(params, &samples)
-            .map_err(|error| Error(format!("whisper.cpp failed: {error}")))?;
+        let mut runs = EncoderRuns {
+            any: false,
+            next_window_hears: index + 1 < self.windows.len() && {
+                let (next_start, next_end) = self.grid.bounds(index + 1);
+                self.received.overlaps(next_start, next_end)
+            },
+            left_from: None,
+        };
+        // SAFETY: `before_encoder` does not unwind, and `runs` outlives the call to `full`.
+        unsafe {
+            params.set_start_encoder_callback(Some(before_encoder));
+            params.set_start_encoder_callback_user_data((&raw mut runs).cast());
+        }
+        let run = self.state.full(params, &samples);
+        STOPPED_BY_US.set(false);
+        run.map_err(|error| Error(format!("whisper.cpp failed: {error}")))?;
         let voiced = voiced(&samples);
         let at = |timestamp: i64| {
             (start + timestamp.saturating_mul(SAMPLES_PER_TIMESTAMP)).clamp(start, end)
         };
+        if let Some(left_from) = runs.left_from {
+            self.heard_until.insert(index, at(left_from));
+        }
         let mut words = Vec::new();
         let mut spoken_until = start;
         for segment in self.state.as_iter() {
@@ -407,9 +465,11 @@ impl Transcribe {
             if self.next_to_join == 0 {
                 self.replaceable = words;
             } else {
+                let earlier = self.next_to_join - 1;
+                let heard_until = self.heard_until.get(&earlier).copied();
                 let overlap = (
                     self.grid.bounds(self.next_to_join).0,
-                    self.grid.bounds(self.next_to_join - 1).1,
+                    heard_until.unwrap_or(self.grid.bounds(earlier).1),
                 );
                 let (keep, from) = seam::join(&self.replaceable, &words, overlap);
                 self.unemitted.extend(self.replaceable.drain(..keep));
@@ -477,6 +537,7 @@ impl Extractor for Transcribe {
             grid,
             windows: (0..grid.count()).map(|_| Window::default()).collect(),
             received: Received::default(),
+            heard_until: BTreeMap::new(),
             unjoined: BTreeMap::new(),
             next_to_join: 0,
             replaceable: Vec::new(),
@@ -554,7 +615,120 @@ alpha2_plugin_sdk::export_extractor!(Transcribe);
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    use alpha2_plugin_abi::{direction, status};
+    use alpha2_plugin_sdk::testing::{Instance, Offered};
+    use serde_json::json;
+
     use super::*;
+
+    thread_local! {
+        static HEARD_BEFORE_EACH_RUN: RefCell<Vec<Vec<i64>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn count_encoder_run(first_of_window: bool, heard_until: i64) {
+        HEARD_BEFORE_EACH_RUN.with_borrow_mut(|windows| {
+            if first_of_window {
+                windows.push(Vec::new());
+            }
+            windows.last_mut().expect("a window").push(heard_until);
+        });
+    }
+
+    fn encoder_runs(samples: &[f32]) -> Option<Vec<Vec<i64>>> {
+        let Some(model) = std::env::var_os("ALPHA2_TEST_WHISPER_MODEL").map(PathBuf::from) else {
+            assert!(std::env::var_os("ALPHA2_TEST_WHISPER_REQUIRED").is_none());
+            eprintln!("ALPHA2_TEST_WHISPER_MODEL is not set; skipped");
+            return None;
+        };
+        let length = i64::try_from(samples.len()).expect("a test's length");
+        let context = json!({
+            "range": { "start": 0, "end": to_ticks(length) },
+            "passes": [{ "start": 0, "direction": "forward" }],
+            "from": "source", "video": null,
+            "audio": { "rate": RATE, "channels": "mono", "block_frames": RATE },
+            "frame_rate": null, "params": {},
+            "supplied": { "model": { "shape": "file", "files": [{ "name": "model", "bytes": 1 }] } }
+        });
+        HEARD_BEFORE_EACH_RUN.take();
+        // SAFETY: the plugin's own entry returns its static table.
+        let mut plugin = unsafe {
+            Instance::offering(
+                alpha2_plugin_v1(),
+                Offered {
+                    paths: [("model".to_owned(), model)].into(),
+                    ..Offered::default()
+                },
+            )
+        };
+        let check = |plugin: &mut Instance, answer: i32| {
+            assert_eq!(answer, status::OK, "{:?}", plugin.take().failure);
+        };
+        let answer = plugin.begin(&context.to_string());
+        check(&mut plugin, answer);
+        let answer = plugin.pass(0, direction::FORWARD);
+        check(&mut plugin, answer);
+        for (block, start) in samples.chunks(16_000).zip((0..).step_by(16_000)) {
+            let frames = u32::try_from(block.len()).expect("a block");
+            let answer = plugin.audio(to_ticks(start), start, frames, 16_000, 1, block);
+            check(&mut plugin, answer);
+        }
+        let answer = plugin.end();
+        check(&mut plugin, answer);
+        Some(HEARD_BEFORE_EACH_RUN.take())
+    }
+
+    #[test]
+    fn a_window_whose_rest_the_next_one_hears_is_encoded_once() {
+        let speech = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../silence/tests/fixtures/speech.wav"),
+        )
+        .expect("speech.wav");
+        let mut samples: Vec<f32> = Vec::new();
+        for _ in 0..8 {
+            samples.extend(
+                speech[44..]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0),
+            );
+            samples.resize(samples.len() + 8_000, 0.0);
+        }
+        let Some(windows) = encoder_runs(&samples) else {
+            return;
+        };
+        eprintln!("heard before each run: {windows:?}");
+        let (_, but_the_last) = windows.split_last().expect("windows");
+        assert!(but_the_last.len() >= 3, "{windows:?}");
+        for runs in but_the_last {
+            assert!(
+                runs[1..].iter().all(|heard| *heard < MIDDLE_OF_OVERLAP),
+                "{windows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_later_run_in_the_shared_part_is_left() {
+        let middle = 2_750;
+        for (first_run, heard_until, next_window_hears, left) in [
+            (false, middle, true, true),
+            (false, 3_000, true, true),
+            (false, middle - 1, true, false),
+            (true, middle, true, false),
+            (false, middle, false, false),
+            (true, 0, false, false),
+        ] {
+            assert_eq!(
+                leaves_the_rest(first_run, heard_until, next_window_hears),
+                left,
+                "{first_run} {heard_until} {next_window_hears}"
+            );
+        }
+    }
 
     #[test]
     fn only_error_lines_of_the_whisper_log_are_kept() {
@@ -567,6 +741,15 @@ mod tests {
         assert!(error_line(ggml_log_level_GGML_LOG_LEVEL_CONT));
         assert!(!error_line(ggml_log_level_GGML_LOG_LEVEL_WARN));
         assert!(!error_line(ggml_log_level_GGML_LOG_LEVEL_CONT));
+    }
+
+    #[test]
+    fn the_line_whisper_logs_for_a_run_left_out_is_not_an_error() {
+        const ERROR: ggml_log_level = ggml_log_level_GGML_LOG_LEVEL_ERROR;
+        const CONTINUED: ggml_log_level = ggml_log_level_GGML_LOG_LEVEL_CONT;
+        STOPPED_BY_US.set(true);
+        assert!(!error_line(ERROR) && !error_line(CONTINUED));
+        assert!(error_line(ERROR) && error_line(CONTINUED));
     }
 
     #[test]
