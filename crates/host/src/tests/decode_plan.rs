@@ -1674,3 +1674,106 @@ fn the_decode_plan_sizes_software_decode_from_what_conform_probed() {
     );
     std::fs::remove_dir_all(&directory).ok();
 }
+
+fn reversed_clip_costs(before: i64) -> (u64, u64) {
+    const FRAME: i64 = 4_000;
+    const REVERSED: i64 = 29;
+    let mut clips = vec![json!({
+        "id": "reversed",
+        "source_id": "video",
+        "timeline_range": { "start": before * FRAME, "end": (before + REVERSED) * FRAME },
+        "source_range": { "start": 0, "end": REVERSED * FRAME },
+        "time_map": { "type": "reverse" }
+    })];
+    let mut sources = vec![json!({ "id": "video", "kind": "video", "locator": "asset://video" })];
+    if before > 0 {
+        clips.insert(
+            0,
+            json!({
+                "id": "solid",
+                "source_id": "solid",
+                "timeline_range": { "start": 0, "end": before * FRAME },
+                "source_range": { "start": 0, "end": before * FRAME }
+            }),
+        );
+        sources.push(json!({
+            "id": "solid",
+            "kind": "generated",
+            "generator": { "type": "fill", "paint": {
+                "type": "solid", "color": { "red": 0, "green": 0, "blue": 0, "alpha": 1 }
+            } }
+        }));
+    }
+    let project: Project = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "reverse",
+        "name": "Reverse",
+        "settings": {
+            "width": 64, "height": 48, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000
+        },
+        "sources": sources,
+        "timeline": { "tracks": [{ "id": "v", "name": "V", "kind": "video", "clips": clips }] }
+    }))
+    .expect("project");
+    let snapshot = alpha2_engine::EngineProject::new(project.clone()).expect("engine project");
+    let rate = alpha2_time::FrameRate::new(30, 1).expect("rate");
+    let mut exporter = alpha2_engine::Exporter::new(
+        &snapshot,
+        TimeRange::new(
+            MediaTime::ZERO,
+            MediaTime::from_ticks((before + REVERSED) * FRAME),
+        )
+        .expect("range"),
+        rate,
+        alpha2_engine::QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut config =
+        decode_worker_config(alpha2_host_pipeline::providers::ProviderMedia::none(), 1);
+    config.reverse_cache_bytes = 1 << 28;
+    let assets = HashMap::from([("video".to_owned(), corpus("long-gop.mp4"))]);
+    let worker = crate::decode::DecodeWorker::spawn(
+        &project,
+        &crate::tests::locations(&assets),
+        &config,
+        CancelToken::default(),
+        PipelineFailure::default(),
+    )
+    .expect("decode worker");
+    let mut metrics = ExportMetrics::default();
+    let mut scheduler = DecodeScheduler::new(2, &project);
+    scheduler
+        .refill(&exporter, &snapshot, &worker, &mut metrics)
+        .expect("the first frames are asked for");
+    let (mut seeks, mut windows) = (0, 0);
+    while let Some((index, _)) = exporter.take_next().expect("a frame") {
+        let decoded = loop {
+            if let Some(decoded) = worker
+                .result_timeout(Duration::from_millis(10))
+                .expect("decodes")
+            {
+                break decoded;
+            }
+        };
+        scheduler.accept(&decoded, index).expect("in order");
+        worker.release(decoded.bytes);
+        seeks += decoded.stage_timings.seeks;
+        windows += decoded.reverse_windows_built;
+        scheduler
+            .refill(&exporter, &snapshot, &worker, &mut metrics)
+            .expect("the next frame is asked for");
+    }
+    (seeks, windows)
+}
+
+#[test]
+fn a_reversed_clip_seeks_once_per_window_wherever_it_starts() {
+    let costs = [0, 1, 2, 10].map(|before| (before, reversed_clip_costs(before)));
+    assert!(
+        costs
+            .iter()
+            .all(|(_, (seeks, windows))| (*seeks, *windows) == (1, 1)),
+        "frames before the clip, (seeks, windows): {costs:?}"
+    );
+}

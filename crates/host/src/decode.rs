@@ -795,10 +795,17 @@ impl DecodeScheduler {
         worker: &DecodeWorker,
         metrics: &mut ExportMetrics,
     ) -> Result<(), HostPipelineError> {
+        let free = self.depth.saturating_sub(self.outstanding);
+        if free == 0 {
+            return Ok(());
+        }
         let evaluate_started = Instant::now();
-        let mut candidates = exporter
-            .prefetch_needs(project, u32::try_from(self.depth).unwrap_or(u32::MAX))
-            .map_err(HostPipelineError::from_error)?
+        let looked_at = self.depth.saturating_add(1);
+        let frames = exporter
+            .prefetch_needs(project, u32::try_from(looked_at).unwrap_or(u32::MAX))
+            .map_err(HostPipelineError::from_error)?;
+        let past_depth = usize::from(frames.len() == looked_at);
+        let mut candidates = frames
             .into_iter()
             .filter(|frame| frame.index >= self.next_index)
             .collect::<Vec<_>>();
@@ -807,10 +814,7 @@ impl DecodeScheduler {
                 .needs
                 .retain(|need| self.visual_sources.contains(&need.source_id));
         }
-        let sending = self
-            .depth
-            .saturating_sub(self.outstanding)
-            .min(candidates.len());
+        let sending = free.min(candidates.len().saturating_sub(past_depth));
         let mut horizon = None;
         let mut runs = Vec::with_capacity(sending);
         for position in 0..sending {
