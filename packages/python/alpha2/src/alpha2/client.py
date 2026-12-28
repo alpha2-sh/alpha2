@@ -1170,7 +1170,8 @@ class HostClient:
           always refused.
         - ``on_progress`` / ``cancel``: progress runs on the calling thread (callback exceptions
           fail with ``PROGRESS_CALLBACK_FAILED``); ``cancel`` or Ctrl-C cleans up partial files
-          and raises :class:`~alpha2.Alpha2AbortError` or ``KeyboardInterrupt``.
+          and raises :class:`~alpha2.Alpha2AbortError` or ``KeyboardInterrupt``; an export whose
+          file was already finished when ``cancel`` arrived returns.
         - ``video_decode`` / ``renderer``: override client defaults; ``auto`` decode retries once
           in software on ``DECODE_STALLED``.
         - Raises :class:`~alpha2.Alpha2ProjectValidationError` or :class:`~alpha2.Alpha2HostError`.
@@ -2609,8 +2610,10 @@ class _Pool:
                 )
                 host.running = False
             if cancelled and sent:
-                self._cancel(host, events, request_id, sent)
+                answer = self._cancel(host, events, request_id, sent)
                 host.running = False
+                if answer is not None and outcome is not None:
+                    outcome = _stopped_outcome(outcome[1], answer)
         except KeyboardInterrupt:
             # Ctrl-C cancels like an abort, so the partial file is removed; a second one kills.
             if not cancelled:
@@ -2682,11 +2685,11 @@ class _Pool:
         events: queue.Queue[tuple[str, Any]],
         request_id: str,
         sent: int,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         if not host.wrote(sent):
             # The host cannot have started a request it has not read in full.
             self._end(host)
-            return
+            return None
         host.send(_wire.frame(_wire.encode(create_cancel(request_id))))
         deadline = time.monotonic() + _CANCEL_TIMEOUT
         while time.monotonic() < deadline:
@@ -2695,16 +2698,37 @@ class _Pool:
             except queue.Empty:
                 continue
             if kind == "exit":
-                return
+                return None
             if kind == "invalid":
                 break
             if kind != "message":
                 continue
             if value.get("type") == "fatal":
-                return
+                return None
             if "ok" in value and value["requestId"] in (request_id, UNREAD_REQUEST_ID):
-                return
+                return value  # type: ignore[no-any-return]
         self._end(host)
+        return None
+
+
+def _stopped_outcome(error: Alpha2HostError, answer: dict[str, Any]) -> tuple[bool, Any]:
+    if not answer["ok"]:
+        error.details = answer["error"].get("details")
+        return False, error
+    if isinstance(error, Alpha2AbortError):
+        return True, (answer["result"], answer.get("attachments", []))
+    error.details = _finished_outputs(answer["result"])
+    return False, error
+
+
+def _finished_outputs(result: dict[str, Any]) -> dict[str, Any] | None:
+    written = [
+        result.get("output"),
+        *(stem.get("output") for stem in result.get("stems", [])),
+        *(output.get("path") for output in result.get("outputs", {}).values()),
+    ]
+    paths = [path for path in written if isinstance(path, str)]
+    return {"outputsInPlace": paths} if paths else None
 
 
 def _plugin_payload(plugin: ExtractPlugin | None) -> dict[str, Any]:

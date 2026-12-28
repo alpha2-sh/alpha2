@@ -882,7 +882,10 @@ export interface ExportProjectRequest {
    * An `output` that is also one of the request's inputs is always refused.
    */
   readonly overwrite?: boolean;
-  /** Cancels the export, removes its partial file, and rejects with `Alpha2AbortError`. */
+  /**
+   * Cancels the export, removes its partial file, and rejects with `Alpha2AbortError`. An export
+   * whose file was already finished resolves.
+   */
   readonly signal?: AbortSignal;
   /**
    * A throw or rejection fails the export with `PROGRESS_CALLBACK_FAILED`. The export settles only

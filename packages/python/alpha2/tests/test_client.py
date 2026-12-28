@@ -2133,6 +2133,99 @@ def test_an_abort_writes_a_cancel_line_returns_once_the_host_answers_and_the_hos
     assert pid_exited(started_pids[0])
 
 
+def finishing_host(log: Path) -> str:
+    return f"""
+    def answer(request):
+        still = request["operation"] == "still"
+        if still:
+            first = request["stills"][0]["output"]
+            open(first, "w").write("first still")
+        else:
+            send(request, type="progress", phase="finalizing", completed=100, total=100)
+        record({str(log)!r}, request["operation"])
+        control = len(request["stills"]) == 1 if still else request["output"].endswith("control.mp4")
+        if not control:
+            cancel, _ = read_message()
+            record({str(log)!r}, cancel["operation"])
+            send(cancel, ok=True, result={{"target": cancel["target"], "state": "running"}})
+        if still:
+            send(request, ok=False, error={{"code": "CANCELLED",
+                "message": "native export was cancelled; already in place: " + first,
+                "details": {{"outputsInPlace": [first]}}}})
+            return
+        open(request["output"], "w").write("the finished film")
+        record({str(log)!r}, "published")
+        send(request, ok=True, result={{"output": request["output"]}})
+    serve(answer)
+    """
+
+
+def test_a_cancel_that_arrives_while_the_file_is_being_finished_does_not_hide_the_finished_file(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, finishing_host(log)))
+    control = str(tmp_path / "control.mp4")
+    assert client.export(**export_args(control)) == {"output": control}
+
+    output = tmp_path / "film.mp4"
+    output.write_text("the earlier film")
+    cancel = threading.Event()
+
+    def progress(report: Any) -> None:
+        if report.phase == "finalizing":
+            cancel.set()
+
+    args = export_args(str(output), overwrite=True, cancel=cancel, on_progress=progress)
+    assert client.export(**args) == {"output": str(output)}
+    assert lines_in(log) == ["export", "published", "export", "cancel", "published"]
+    assert output.read_text() == "the finished film"
+
+
+def test_a_failed_progress_callback_after_the_file_is_finished_names_the_file(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    client = HostClient(host_path=fake_host(tmp_path, finishing_host(tmp_path / "log")))
+    output = tmp_path / "film.mp4"
+
+    def progress(_: object) -> None:
+        raise RuntimeError("progress store down")
+
+    with pytest.raises(Alpha2HostError) as caught:
+        client.export(**export_args(str(output), on_progress=progress))
+    assert caught.value.code == "PROGRESS_CALLBACK_FAILED"
+    assert str(caught.value.__cause__) == "progress store down"
+    assert caught.value.details == {"outputsInPlace": [str(output)]}
+    assert output.read_text() == "the finished film"
+
+
+def test_a_cancelled_still_request_names_the_stills_already_in_place(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, finishing_host(log)))
+    first, second = str(tmp_path / "a.png"), str(tmp_path / "b.png")
+    with pytest.raises(Alpha2HostError) as control:
+        client.stills(project_document(), [(0, first)], assets={})
+    assert control.value.code == "CANCELLED"
+    assert control.value.details == {"outputsInPlace": [first]}
+
+    cancel = threading.Event()
+
+    def cancel_once_one_is_written() -> None:
+        wait_until(lambda: len(lines_in(log)) == 2)
+        cancel.set()
+
+    thread = threading.Thread(target=cancel_once_one_is_written)
+    thread.start()
+    with pytest.raises(Alpha2AbortError) as caught:
+        client.stills(project_document(), [(0, first), (1, second)], assets={}, cancel=cancel)
+    thread.join()
+    assert lines_in(log)[-1] == "cancel"
+    assert Path(first).read_text() == "first still"
+    assert caught.value.details == {"outputsInPlace": [first]}
+
+
 def test_a_host_that_does_not_answer_a_cancel_within_the_timeout_is_ended(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:

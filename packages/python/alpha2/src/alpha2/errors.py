@@ -253,10 +253,13 @@ class Alpha2ProjectValidationError(Alpha2HostError):
 
 
 class Alpha2AbortError(Alpha2HostError):
-    """The request was cancelled (``ABORTED``); its host has ended and removed its partial file."""
+    """The request was cancelled (``ABORTED``) and its partial file removed.
 
-    def __init__(self) -> None:
-        super().__init__("ABORTED", "alpha2 export was aborted")
+    ``details["outputsInPlace"]`` lists the files it had already finished, if any.
+    """
+
+    def __init__(self, details: dict[str, Any] | None = None) -> None:
+        super().__init__("ABORTED", "alpha2 export was aborted", details=details)
 
 
 class Alpha2HostInstallError(Exception):

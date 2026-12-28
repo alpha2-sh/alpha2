@@ -176,7 +176,7 @@ Startup failures that retries cannot fix:
 
 ## Canceling
 
-`signal` (an `AbortSignal`) cancels an export. The client sends the host a `cancel`, which stops the export, removes its partial file and answers; `exportProject` then rejects with `Alpha2AbortError`, and the host serves later requests. A host that does not answer within 5 seconds is ended, and the request rejects once it has exited. The host also watches the process that started it: when that process dies, the host cancels its export and exits.
+`signal` (an `AbortSignal`) cancels an export. The client sends the host a `cancel`, which stops the export, removes its partial file and answers; `exportProject` then rejects with `Alpha2AbortError`, and the host serves later requests. An export whose file was already finished when the cancel arrived resolves as usual. A request that had finished some of its files, such as `stills`, rejects with those absolute paths in the error's `details.outputsInPlace`; so does an export whose `onProgress` failed after its file was finished. A host that does not answer within 5 seconds is ended, and the request rejects once it has exited. The host also watches the process that started it: when that process dies, the host cancels its export and exits.
 
 ## Stills
 

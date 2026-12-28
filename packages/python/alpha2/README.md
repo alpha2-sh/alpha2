@@ -66,8 +66,13 @@ print(result["output"], result["videoPipeline"], result["frames"])
   the export is whole. An output that is one of the export's inputs is always refused.
 - Setting a `cancel` event (`threading.Event`) or pressing Ctrl-C cancels the request: the client
   sends a cancel message, and the host stops the export, removes its partial output and answers
-  before the call returns. A host that does not answer within 5 s is ended; a second Ctrl-C ends
-  it at once. The host also exits when the process that started it dies.
+  before the call returns. An export whose file was already finished when the cancel arrived returns
+  as usual; after Ctrl-C the call still raises `KeyboardInterrupt`, so that file may be in place. A
+  request that had finished some of its files, such as `stills`, raises `Alpha2AbortError` with
+  their absolute paths in `details["outputsInPlace"]`; so does the `PROGRESS_CALLBACK_FAILED` error
+  of an `on_progress` that raised after the file was finished. A host that does not answer within
+  5 s is ended; a second Ctrl-C ends it at once. The host also exits when the process that started
+  it dies.
 - Every failure is an `alpha2.Alpha2HostError` with a machine-readable `code` and a classified
   `failure` dict for retry policies. A host that is not ready within `host_start_timeout`
   (seconds, a `HostClient` argument, 30 by default, `None` to wait forever) is killed and the

@@ -3247,6 +3247,137 @@ test(
   },
 );
 
+const FINISHING_HOST = (
+  log,
+) => `import { appendFileSync, writeFileSync } from "node:fs";
+import { progress, respond, serve } from ${IO};
+const record = (line) => appendFileSync(${JSON.stringify(log)}, line + "\\n");
+let running;
+const finish = () => {
+  if (running.operation === "still") {
+    const [first] = running.stills;
+    respond(running, { ok: false, error: { code: "CANCELLED", message: "native export was cancelled; already in place: " + first.output, details: { outputsInPlace: [first.output] } } });
+    return;
+  }
+  writeFileSync(running.output, "the finished film");
+  record("published");
+  respond(running, { ok: true, result: { output: running.output } });
+};
+serve((request) => {
+  running = request;
+  if (request.operation === "still") writeFileSync(request.stills[0].output, "first still");
+  else progress(request, { phase: "finalizing", completed: 100, total: 100 });
+  record(request.operation);
+  if (request.stills?.length === 1 || request.output?.endsWith("control.mp4")) finish();
+}, {
+  onCancel: (cancel) => {
+    record("cancel");
+    respond(cancel, { ok: true, result: { target: cancel.target, state: "running" } });
+    finish();
+  },
+});
+`;
+
+test("a cancel that arrives while the file is being finished does not hide the finished file", async () => {
+  const root = await scratch("alpha2-node-cancel-finishing-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, FINISHING_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath });
+  const control = join(root, "control.mp4");
+  assert.equal(await client.exportProject(exportRequest(control)), control);
+
+  const output = join(root, "film.mp4");
+  await writeFile(output, "the earlier film");
+  const controller = new AbortController();
+  assert.equal(
+    await client.exportProject(
+      exportRequest(output, {
+        overwrite: true,
+        signal: controller.signal,
+        onProgress: ({ phase }) => {
+          if (phase === "finalizing") controller.abort();
+        },
+      }),
+    ),
+    output,
+  );
+  assert.deepEqual(await startsIn(log), [
+    "export",
+    "published",
+    "export",
+    "cancel",
+    "published",
+  ]);
+  assert.equal(await readFile(output, "utf8"), "the finished film");
+});
+
+test("a failed progress callback after the file is finished names the file", async () => {
+  const root = await scratch("alpha2-node-callback-finishing-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, FINISHING_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath });
+  const failed = new Error("progress store down");
+  for (const [name, onProgress] of [
+    [
+      "thrown.mp4",
+      () => {
+        throw failed;
+      },
+    ],
+    ["rejected.mp4", () => Promise.reject(failed)],
+    [
+      "late.control.mp4",
+      () => new Promise((_, reject) => setTimeout(() => reject(failed), 200)),
+    ],
+  ]) {
+    const output = join(root, name);
+    const error = await client
+      .exportProject(exportRequest(output, { onProgress }))
+      .then(
+        () => assert.fail(`${name}: the export resolved`),
+        (cause) => cause,
+      );
+    assert.equal(error.code, "PROGRESS_CALLBACK_FAILED", name);
+    assert.equal(error.cause, failed, name);
+    assert.deepEqual(error.details, { outputsInPlace: [output] }, name);
+    assert.equal(await readFile(output, "utf8"), "the finished film", name);
+  }
+});
+
+test("a cancelled still request names the stills that are already in place", async () => {
+  const root = await scratch("alpha2-node-cancel-stills-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, FINISHING_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath });
+  const { project, assets } = exportRequest("");
+  const [first, second] = ["a.png", "b.png"].map((name) => join(root, name));
+  const refused = (request) =>
+    client.stills({ project, assets, ...request }).then(
+      () => assert.fail("the stills resolved"),
+      (error) => error,
+    );
+  const control = await refused({ stills: [{ time: 0, output: first }] });
+  assert.equal(control.code, "CANCELLED");
+  assert.deepEqual(control.details, { outputsInPlace: [first] });
+
+  const controller = new AbortController();
+  const pending = refused({
+    stills: [
+      { time: 0, output: first },
+      { time: 1, output: second },
+    ],
+    signal: controller.signal,
+  });
+  while ((await startsIn(log)).length < 2)
+    await new Promise((next) => setTimeout(next, 10));
+  controller.abort();
+  const error = await pending;
+  assert.equal((await startsIn(log)).at(-1), "cancel");
+  assert.equal(await readFile(first, "utf8"), "first still");
+  assert.ok(error instanceof Alpha2AbortError, String(error));
+  assert.deepEqual(error.details, { outputsInPlace: [first] });
+});
+
 test(
   "a host that does not answer a cancel within the timeout is ended",
   { timeout: 30_000 },
