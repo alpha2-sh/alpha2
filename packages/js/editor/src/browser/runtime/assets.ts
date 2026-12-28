@@ -44,7 +44,7 @@ import { readUserText } from "./text.js";
 import { EditorError } from "../../core/document.js";
 import { TEXT_DEFAULTS } from "../../core/text.js";
 import { displaySize } from "./fingerprint.js";
-import type { SoundShape } from "./fingerprint.js";
+import type { SoundShape } from "./sound-shape.js";
 import { engineLoader, mediaEndTicks } from "./media-end.js";
 import type { RangeFile, ThumbnailOption } from "../types.js";
 

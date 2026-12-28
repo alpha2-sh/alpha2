@@ -764,6 +764,10 @@ impl<D: WindowedAudioDecoder> crate::project_audio::ProjectAudioSources
         Self::prepare(self, needs, cancel).map_err(Into::into)
     }
 
+    fn peak_bytes(&self) -> u64 {
+        Self::peak_bytes(self)
+    }
+
     fn fork(&self) -> Option<Self> {
         Some(Self::fork(self))
     }

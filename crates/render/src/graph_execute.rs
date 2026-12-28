@@ -426,7 +426,7 @@ impl Renderer {
                         .vector(node_id)
                         .ok_or(GraphError::Render(crate::RenderError::InvalidGraph))?
                         .as_ref()
-                        .map_err(|error| GraphError::Render(*error))?;
+                        .map_err(|error| GraphError::Render(error.clone()))?;
                     let target = self.textures.acquire(
                         self.gpu.device(),
                         graph.size,

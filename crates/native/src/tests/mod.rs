@@ -80,6 +80,7 @@ mod audio_io;
 mod conformance;
 mod containers;
 mod copies;
+mod cut_off;
 mod damaged_input;
 mod decoders;
 mod encoders;

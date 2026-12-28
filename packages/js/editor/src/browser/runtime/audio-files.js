@@ -20,6 +20,7 @@ import {
   exportAudioWriter,
   exportLoudnessTarget,
   finishExportLoudness,
+  longestExportSeconds,
   startExportLoudness,
 } from "./export-audio.js";
 import { storageSupport } from "./output.js";
@@ -128,9 +129,10 @@ export function audioFileName(name, container) {
   return `${name}.${policy.audioOnlyExtensions[0] ?? policy.extensions[0]}`;
 }
 
-function sinkOptions(encoding, destination) {
+function sinkOptions(encoding, durationSeconds, destination) {
   return {
     container: encoding.container,
+    durationSeconds,
     codec: encoding.codec,
     ...(encoding.encoded === null
       ? {}
@@ -216,7 +218,9 @@ export async function openStems({
         stem,
         encoding,
         output,
-        sink: createSink(sinkOptions(encoding, output.destination)),
+        sink: createSink(
+          sinkOptions(encoding, durationSeconds, output.destination),
+        ),
       });
     }
     if (requested.length > 0)
@@ -303,6 +307,7 @@ export async function exportAudioTimeline({
   const fps = rate.num / rate.den;
   const start = range.start;
   const end = Math.max(start + 1 / fps, range.end);
+  const longestSeconds = longestExportSeconds(start, end, fps);
   const loudnessTarget = exportLoudnessTarget(
     options,
     project && library ? audibleSources(project, library).length : 0,
@@ -327,7 +332,9 @@ export async function exportAudioTimeline({
     audioBitrate: encoding.bitrate,
   });
   let stems = [];
-  const sink = createSink(sinkOptions(encoding, output.destination));
+  const sink = createSink(
+    sinkOptions(encoding, longestSeconds, output.destination),
+  );
   const metrics = {
     audioDecodeMs: 0,
     audioMixMs: 0,
@@ -341,7 +348,7 @@ export async function exportAudioTimeline({
       stems: options.stems,
       sampleRate: settings.sampleRate,
       audioQuality,
-      durationSeconds: end - start,
+      durationSeconds: longestSeconds,
       openStemOutput,
       createSink,
     });

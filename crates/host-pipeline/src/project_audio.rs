@@ -21,6 +21,8 @@ pub enum ProjectAudioError {
     MissingSources(Vec<SourceId>),
     /// The sources could not make ready what a block reads.
     Sources(Box<dyn std::error::Error + Send + Sync>),
+    /// The thread that mixes ([`crate::AudioAhead`]) panicked, with this message.
+    Panicked(String),
 }
 
 impl std::fmt::Display for ProjectAudioError {
@@ -30,6 +32,7 @@ impl std::fmt::Display for ProjectAudioError {
             Self::Sink(error) => write!(formatter, "offline audio sink failed: {error}"),
             Self::Engine(error) => write!(formatter, "offline audio rendering failed: {error}"),
             Self::Sources(error) => write!(formatter, "offline audio sources failed: {error}"),
+            Self::Panicked(message) => write!(formatter, "the audio mix panicked: {message}"),
             Self::MissingSources(sources) => {
                 write!(
                     formatter,
@@ -47,7 +50,7 @@ impl std::error::Error for ProjectAudioError {
             Self::Sink(error) => Some(error),
             Self::Engine(error) => Some(error),
             Self::Sources(error) => Some(&**error),
-            Self::InvalidInput | Self::MissingSources(_) => None,
+            Self::InvalidInput | Self::MissingSources(_) | Self::Panicked(_) => None,
         }
     }
 }
@@ -66,6 +69,11 @@ pub trait ProjectAudioSources: AudioBlockProvider {
         _cancel: &CancelToken,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(())
+    }
+
+    /// The most bytes of audio these have held at once, 0 when not counted.
+    fn peak_bytes(&self) -> u64 {
+        0
     }
 
     /// Sources that read the same audio on their own, for a second mix beside this one's; `None`
@@ -451,4 +459,4 @@ fn abort_all(
 
 #[cfg(test)]
 #[path = "project_audio_tests.rs"]
-mod tests;
+pub(crate) mod tests;

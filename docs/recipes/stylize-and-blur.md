@@ -591,7 +591,7 @@ Keyed (fixture: `mosaic-over-moving-subject.json`):
 ```
 
 - `blocks: 24.0` turns the masked area into coarse blocks while keeping the surrounding scene readable; `feather: 0.01` softens the ellipse edge.
-- Set `invert: true` on the mask to pixelate everything outside the region, or replace `pixelate` with `gaussian-blur` for a blurred region.
+- Set `invert: true` on the mask to pixelate everything outside the region, or replace `pixelate` with `gaussian-blur` for a blurred region. From a `radius` of 0.02 (~22 px at 1080p) the blur is drawn on a reduced copy, so a wide blur costs less than one just below that.
 
 Data-bound (fixture: `mosaic-over-tracked-subject.json`): reads `center` and `size` from a timeline-anchored `points` data set (canvas space, matching the adjustment clip):
 

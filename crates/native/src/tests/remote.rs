@@ -322,3 +322,25 @@ fn a_photo_whose_header_is_cut_has_no_orientation() {
         Ok(None)
     );
 }
+
+#[test]
+fn a_remote_file_is_cut_off_as_a_local_one_is() {
+    for (name, cut) in [
+        ("h264-cut-between-pictures.mov", true),
+        ("h264-cut-inside-a-picture.mkv", true),
+        ("h264-pcm-index-first.mov", false),
+        ("h264-pcm-index-first.mkv", false),
+    ] {
+        let (_transport, _session, source) = remote(&corpus(name));
+        let mut decoder = NativeDecoder::open(source).expect(name);
+        let failed = loop {
+            match decoder.decode_next(&CancelToken::default()) {
+                Ok(DecodeEvent::EndOfStream) => break false,
+                Ok(_) => {}
+                Err(DecodeError::Damaged(_)) => break true,
+                Err(error) => panic!("{name}: {error}"),
+            }
+        };
+        assert_eq!(failed, cut, "{name}");
+    }
+}

@@ -463,6 +463,15 @@ fn a_late_seek_reads_from_its_cue() {
 }
 
 #[test]
+fn cues_name_the_keyframe_before_a_time() {
+    let reader = MatroskaReader::new(Cursor::new(long_video(50, 30))).expect("open");
+    let video = reader.tracks()[0].id;
+    for (pts, named) in [(-1, None), (20_999, Some(20_000)), (21_000, Some(21_000))] {
+        assert_eq!(reader.keyframe_before(video, pts), named, "{pts}");
+    }
+}
+
+#[test]
 fn a_seek_stops_at_its_target() {
     for seconds in [50, 200] {
         let (read, landed) = first_seek(long_video(seconds, i64::MAX), 1);

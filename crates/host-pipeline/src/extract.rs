@@ -2,6 +2,7 @@
 //! [`alpha2_media::Decoder`] and presents its frames on the CPU; [`run`] drives an extractor and
 //! records where its data came from.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use alpha2_engine::extract::{
@@ -13,7 +14,7 @@ pub use alpha2_engine::extract::{
 };
 use alpha2_media::{
     AudioBlock, CancelToken, DecodeError, DecodeEvent, DecodeRequest, DecodeRequestKind,
-    DecodedVideoFrame, Decoder, SourceId,
+    DecodeResult, DecodedVideoFrame, Decoder, SourceId, SpeakerLayout,
 };
 use alpha2_model::{DataSet, MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -285,6 +286,9 @@ pub struct AudioReader<D> {
     /// Decoded samples from `buffer_start`, one vector a channel, with their speakers.
     buffer: Option<AudioBlock>,
     ended: bool,
+    speakers: Option<SpeakerLayout>,
+    past_end: Option<i64>,
+    before_sound: Option<Range<i64>>,
 }
 
 impl<D: Decoder> AudioReader<D> {
@@ -298,6 +302,9 @@ impl<D: Decoder> AudioReader<D> {
             rate,
             buffer: None,
             ended: false,
+            speakers: None,
+            past_end: None,
+            before_sound: None,
         }
     }
 
@@ -311,22 +318,53 @@ impl<D: Decoder> AudioReader<D> {
             generation: self.generation,
         };
         self.ended = false;
+        self.before_sound = None;
         self.buffer = match self.decoder.seek(request, &self.cancel) {
-            Ok(result) => {
-                if let DecodeEvent::Audio(block) = result.event {
-                    Some(block)
-                } else {
-                    self.ended = true;
-                    None
-                }
+            Ok(DecodeResult {
+                event: DecodeEvent::Audio(block),
+                ..
+            }) => {
+                self.speakers = Some(block.speakers);
+                self.before_sound =
+                    (sample < block.start_sample).then_some(sample..block.start_sample);
+                Some(block)
             }
-            Err(DecodeError::OutOfRange) => {
+            Ok(DecodeResult {
+                event: DecodeEvent::EndOfStream,
+                ..
+            })
+            | Err(DecodeError::OutOfRange) => {
+                self.ended = true;
+                self.past_end = Some(sample);
+                None
+            }
+            Ok(_) => {
                 self.ended = true;
                 None
             }
             Err(error) => return Err(error),
         };
         Ok(())
+    }
+
+    fn source_speakers(&mut self) -> Result<SpeakerLayout, DecodeError> {
+        if self.speakers.is_none() {
+            let past_end = self.past_end;
+            self.reset_at(0)?;
+            self.buffer = None;
+            self.past_end = past_end;
+        }
+        Ok(*self.speakers.get_or_insert(SpeakerLayout::MONO))
+    }
+
+    fn in_silence_before_buffer(&self, sample: i64) -> bool {
+        self.before_sound.as_ref().is_some_and(|silent| {
+            silent.contains(&sample)
+                && self
+                    .buffer
+                    .as_ref()
+                    .is_some_and(|buffer| buffer.start_sample == silent.end)
+        })
     }
 
     fn extend(&mut self) -> Result<bool, DecodeError> {
@@ -336,6 +374,7 @@ impl<D: Decoder> AudioReader<D> {
         loop {
             match self.decoder.decode_next(&self.cancel)? {
                 DecodeEvent::Audio(block) => {
+                    self.speakers = Some(block.speakers);
                     match &mut self.buffer {
                         Some(buffer)
                             if buffer.end_sample() == block.start_sample
@@ -352,6 +391,7 @@ impl<D: Decoder> AudioReader<D> {
                 DecodeEvent::Retry => {}
                 DecodeEvent::EndOfStream => {
                     self.ended = true;
+                    self.past_end = self.buffer.as_ref().map(AudioBlock::end_sample);
                     return Ok(false);
                 }
                 DecodeEvent::Video(_) => {
@@ -376,8 +416,10 @@ impl<D: Decoder> AudioReader<D> {
         let end = start_sample + i64::from(frames);
         let covers_start = self.buffer.as_ref().is_some_and(|buffer| {
             buffer.start_sample <= start_sample && start_sample <= buffer.end_sample()
-        });
-        if !covers_start {
+        }) || self.in_silence_before_buffer(start_sample);
+        if self.past_end.is_some_and(|end| start_sample >= end) {
+            self.buffer = None;
+        } else if !covers_start {
             self.reset_at(start_sample)?;
         }
         while self
@@ -391,9 +433,13 @@ impl<D: Decoder> AudioReader<D> {
         }
         let length = usize::try_from(frames).unwrap_or(0);
         let Some(buffer) = &self.buffer else {
+            let count = match channels {
+                AudioChannels::Mono => 1,
+                AudioChannels::Source => self.source_speakers()?.channels(),
+            };
             return Ok(SuppliedAudio {
-                channels: 1,
-                samples: vec![0.0; length],
+                channels: u32::try_from(count).unwrap_or(1),
+                samples: vec![0.0; length * count],
             });
         };
         let planes = buffer

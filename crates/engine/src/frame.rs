@@ -1229,6 +1229,10 @@ fn frame_graph<'a>(
     captions: &[CaptionLayer<'a>],
 ) -> Result<RenderGraph<'a>, RenderError> {
     let size = graph.size();
+    graph.set_longest_side(renderer.longest_side());
+    if !renderer.stores_half_floats() {
+        graph.keep_blurs_at_full_size();
+    }
     graph.set_blend_space(match frame.blend_space {
         alpha2_model::BlendSpace::LinearLight => alpha2_render::BlendSpace::LinearLight,
         alpha2_model::BlendSpace::SrgbEncoded => alpha2_render::BlendSpace::SrgbEncoded,
@@ -1763,9 +1767,9 @@ fn shapes_node(
 ) -> Result<RenderNodeId, RenderError> {
     let size = graph.size();
     let canvas = alpha2_geometry::CanvasSize::new(size.width, size.height);
-    let aspect = f64::from(size.width) / f64::from(size.height);
-    let items = plan.evaluate(time, aspect);
-    let scene = scene_until(graph, &items, canvas)?;
+    let scene = plan
+        .scene(time, canvas, &|| graph.check_stop().is_err())
+        .map_err(|alpha2_geometry::Stopped| RenderError::Stopped)?;
     Ok(graph.add_vector(scene))
 }
 

@@ -14,8 +14,7 @@ use crate::capabilities::{
     AvEncodeConfig, NativeVideoEncoderSelection, VideoEncoderOpenRequest, open_video_encoder,
 };
 use crate::convert::{
-    codec_thread_budget, configure_rgba_to_yuv, encode_adapter_error, encode_adapter_error_at,
-    tick_base,
+    codec_thread_budget, encode_adapter_error, encode_adapter_error_at, tick_base,
 };
 use crate::partial::{OutputTarget, PartialOutput, PublishReport, SeekNeed};
 use alpha2_ffmpeg_bridge::OutputFile;
@@ -362,15 +361,9 @@ impl NativeAvEncodeSink {
             output.streams()[usize::try_from(video_stream_index).unwrap_or(0)].time_base;
         let audio_stream_time_base =
             output.streams()[usize::try_from(audio_stream_index).unwrap_or(0)].time_base;
-        let mut video_scaler = alpha2_ffmpeg_bridge::PackedScaler::new(
-            width,
-            height,
-            ffi::AV_PIX_FMT_RGBA,
-            ffi::AV_PIX_FMT_YUV420P,
-        )
-        .map_err(|_| EncodeError::Adapter("cannot create RGBA to YUV scaler".into()))?;
-        configure_rgba_to_yuv(&mut video_scaler, config.video.color)
-            .map_err(encode_adapter_error)?;
+        let chroma = config.video.codec.model().chroma_location();
+        let video_scaler =
+            crate::convert::rgba_to_yuv420p(width, height, config.video.color, chroma)?;
         let audio_input = audio.input;
         let audio = spawn_audio_encoder(AudioEncoderConfig {
             encoder: audio.encoder,
@@ -393,7 +386,7 @@ impl NativeAvEncodeSink {
             ),
             video_stream_time_base,
             video_scaler,
-            yuv_input: crate::convert::Yuv420pConverter::new(config.video.color),
+            yuv_input: crate::convert::Yuv420pConverter::new(config.video.color, chroma),
             width,
             height,
             last_video_pts: None,

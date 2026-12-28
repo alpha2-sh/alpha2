@@ -893,3 +893,98 @@ fn a_reposition_during_the_replay_stops_it() {
     assert_eq!(preview.failure(), None);
     preview.end();
 }
+
+const ROUND: usize = 2 * RATE as usize;
+
+const LITTLE_MORE_THAN_A_ROUND: u64 = ROUND as u64 * 5 / 4;
+
+fn frames_decoded_in_the_next_round(preview: &Preview) -> u64 {
+    let before = preview.probe.decoded();
+    let ring = &preview.ring;
+    let until = ring.written.load(Ordering::Acquire) + ROUND as u64;
+    while ring.written.load(Ordering::Acquire) < until {
+        ring.read
+            .store(ring.written.load(Ordering::Acquire), Ordering::Release);
+        mixed(ring, ring.written.load(Ordering::Acquire), 1);
+    }
+    assert_eq!(preview.failure(), None);
+    preview.probe.decoded() - before
+}
+
+fn loop_later_in_the_timeline(name: &str, project: EngineProject, entered: i64) -> Preview {
+    let start = 10 * i64::from(RATE);
+    let looped = Some((start, start + frames(ROUND)));
+    Preview::of(project, name, start + entered, looped, 0)
+}
+
+#[test]
+fn a_loop_with_only_the_default_limiter_decodes_its_range_once_a_round() {
+    let preview = loop_later_in_the_timeline("loop-limiter", hour_project(), 0);
+    let decoded = [(); 3].map(|()| frames_decoded_in_the_next_round(&preview));
+    preview.end();
+    assert!(
+        decoded
+            .iter()
+            .all(|&frames| frames < LITTLE_MORE_THAN_A_ROUND),
+        "{decoded:?}"
+    );
+}
+
+#[test]
+fn a_loop_with_a_long_reverb_decodes_its_range_once_a_round() {
+    let preview = loop_later_in_the_timeline("loop-reverb", reverberant(0.5), 0);
+    let decoded = [(); 3].map(|()| frames_decoded_in_the_next_round(&preview));
+    preview.end();
+    assert!(
+        decoded
+            .iter()
+            .all(|&frames| frames < LITTLE_MORE_THAN_A_ROUND),
+        "{decoded:?}"
+    );
+}
+
+#[test]
+fn a_loop_entered_in_its_middle_gets_its_settled_start_from_the_second_thread() {
+    let entered = frames(ROUND / 2);
+    let preview = loop_later_in_the_timeline("loop-middle", reverberant(0.5), entered);
+    wait_for("the start of the loop is settled", || {
+        lock(&preview.mix.control.0).loop_start.is_some()
+    });
+    let decoded = [(); 3].map(|()| frames_decoded_in_the_next_round(&preview));
+    preview.end();
+    assert!(
+        decoded
+            .iter()
+            .all(|&frames| frames < LITTLE_MORE_THAN_A_ROUND),
+        "{decoded:?}"
+    );
+}
+
+#[test]
+fn an_update_during_a_loop_wraps_with_the_start_kept_before_it() {
+    let start = 10 * i64::from(RATE);
+    let end = start + frames(4 * MIX_BLOCK);
+    let wav = scratch_tone("loop-update", 14, 220.0);
+    let probe = Arc::default();
+    let sources = WindowedAudioSources::new(RATE, 4 << 20, slow_opener(&wav, 0, &probe));
+    let mut mixer = Mixer::new(reverberant(0.5), sources).expect("mix");
+    mixer.set_loop_start(Some(start));
+    let whole = mix_span(&mut mixer, start, end);
+    assert_eq!(mixer.loop_start_to_settle(), None);
+    assert!(
+        mix_span(&mut mixer, start, end) == whole,
+        "the second round"
+    );
+    let update = Replacement {
+        snapshot: Arc::new(quieter(&reverberant(0.5), 1)),
+        rebinds: Vec::new(),
+    };
+    assert!(mixer.follow(&update));
+    assert_eq!(mixer.loop_start_to_settle(), Some(start));
+    let before = probe.decoded();
+    let updated = mix_span(&mut mixer, start, end);
+    let decoded = probe.decoded() - before;
+    let _ = std::fs::remove_file(wav);
+    assert!(updated != whole, "the update is heard");
+    assert!(decoded < 3 * u64::from(RATE) / 2, "{decoded}");
+}

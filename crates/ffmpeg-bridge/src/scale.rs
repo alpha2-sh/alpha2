@@ -1,6 +1,7 @@
 use std::{fmt, ptr};
 
-use rsmpeg::{avutil::AVFrame, ffi, swscale::SwsContext};
+use alpha2_media::ChromaLocation;
+use rsmpeg::{UnsafeDerefMut, avutil::AVFrame, ffi, swscale::SwsContext};
 
 use crate::BridgeError;
 
@@ -54,7 +55,8 @@ pub struct PackedScaler {
 }
 
 impl PackedScaler {
-    /// A scaler from `source` to `target` at `width`x`height`, with bilinear filtering.
+    /// A scaler from `source` to `target` at `width`x`height`, with bilinear filtering. The
+    /// locations say where subsampled chroma sits; [`ChromaLocation::Unspecified`] is centered.
     ///
     /// # Errors
     /// Returns an error when `libswscale` has no conversion between the formats or a frame of that
@@ -62,27 +64,17 @@ impl PackedScaler {
     pub fn new(
         width: i32,
         height: i32,
-        source: ffi::AVPixelFormat,
-        target: ffi::AVPixelFormat,
+        (source, source_chroma): (ffi::AVPixelFormat, ChromaLocation),
+        (target, target_chroma): (ffi::AVPixelFormat, ChromaLocation),
     ) -> Result<Self, BridgeError> {
         if width <= 0 || height <= 0 {
             return Err(BridgeError::InvalidInput("scaler size is not positive"));
         }
-        let context = SwsContext::get_context(
-            width,
-            height,
-            source,
-            width,
-            height,
-            target,
-            scaler_flags(width, height, source, target),
-            None,
-            None,
-            None,
-        )
-        .ok_or(BridgeError::InvalidInput(
-            "libswscale has no conversion between these pixel formats",
-        ))?;
+        let context = scaling_context(
+            (width, height),
+            (source, source_chroma),
+            (target, target_chroma),
+        )?;
         let destination = padded_zeroed_frame(width, height, target)?;
         Ok(Self {
             context,
@@ -180,6 +172,100 @@ impl fmt::Debug for PackedScaler {
             .field("source", &self.source)
             .field("target", &self.target)
             .finish_non_exhaustive()
+    }
+}
+
+fn scaling_context(
+    (width, height): (i32, i32),
+    (source, source_chroma): (ffi::AVPixelFormat, ChromaLocation),
+    (target, target_chroma): (ffi::AVPixelFormat, ChromaLocation),
+) -> Result<SwsContext, BridgeError> {
+    // SAFETY: `sws_alloc_context` takes no arguments; null is an allocation failure.
+    let context = ptr::NonNull::new(unsafe { ffi::sws_alloc_context() })
+        .ok_or(BridgeError::InvalidInput("cannot allocate a scaler"))?;
+    // SAFETY: a live context from `sws_alloc_context` that nothing else owns.
+    let mut context = unsafe { SwsContext::from_raw(context) };
+    let resited = resites_chroma((source, source_chroma), (target, target_chroma));
+    let mut flags = scaler_flags(width, height, source, target);
+    if resited {
+        flags |= ffi::SWS_FULL_CHR_H_INP;
+    }
+    let (source_x, source_y) = chroma_position(source_chroma);
+    let (target_x, target_y) = chroma_position(target_chroma);
+    // SAFETY: the context is live and exclusively owned, and its options may be set until
+    // `sws_init_context`.
+    let options = unsafe { context.deref_mut() };
+    (options.src_w, options.src_h) = (width, height);
+    (options.dst_w, options.dst_h) = (width, height);
+    (options.src_format, options.dst_format) = (source, target);
+    options.flags = flags;
+    (options.src_h_chr_pos, options.src_v_chr_pos) = (source_x, source_y);
+    (options.dst_h_chr_pos, options.dst_v_chr_pos) = (target_x, target_y);
+    let mut same = [0.0, 1.0, 0.0];
+    let mut same = ffi::SwsVector {
+        coeff: same.as_mut_ptr(),
+        length: 3,
+    };
+    // `ff_get_unscaled_swscale` copies or averages chroma without looking at the positions, and
+    // `sws_init_context` asks it only without a horizontal filter.
+    let mut filter = ffi::SwsFilter {
+        lumH: ptr::null_mut(),
+        lumV: ptr::null_mut(),
+        chrH: &raw mut same,
+        chrV: ptr::null_mut(),
+    };
+    let filter = if resited {
+        &raw mut filter
+    } else {
+        ptr::null_mut()
+    };
+    // SAFETY: the context is live and exclusively owned; the filter is null or points to vectors
+    // that outlive the call, which reads them only to build its own coefficients.
+    let result = unsafe { ffi::sws_init_context(context.as_mut_ptr(), filter, ptr::null_mut()) };
+    if result < 0 {
+        return Err(BridgeError::InvalidInput(
+            "libswscale has no conversion between these pixel formats",
+        ));
+    }
+    Ok(context)
+}
+
+/// Horizontal and vertical chroma position in 1/256 luma samples. -513 is `libswscale`'s unset
+/// position, which it reads as centered.
+const fn chroma_position(location: ChromaLocation) -> (i32, i32) {
+    match location {
+        ChromaLocation::Unspecified | ChromaLocation::Center => (-513, -513),
+        ChromaLocation::Left => (0, -513),
+        ChromaLocation::TopLeft => (0, 0),
+    }
+}
+
+/// Whether the target's subsampled chroma needs another place than `libswscale`'s converters
+/// without a filter give it: those keep the samples of a source with the same subsampling and
+/// center the others.
+fn resites_chroma(
+    (source, source_chroma): (ffi::AVPixelFormat, ChromaLocation),
+    (target, target_chroma): (ffi::AVPixelFormat, ChromaLocation),
+) -> bool {
+    let subsampling = |format| {
+        // SAFETY: `av_pix_fmt_desc_get` accepts any value and returns null or a static descriptor.
+        unsafe { ffi::av_pix_fmt_desc_get(format).as_ref() }.map_or((0, 0), |format| {
+            (format.log2_chroma_w, format.log2_chroma_h)
+        })
+    };
+    let (from, to) = (
+        chroma_position(source_chroma),
+        chroma_position(target_chroma),
+    );
+    let centered = chroma_position(ChromaLocation::Center);
+    let (source, target) = (subsampling(source), subsampling(target));
+    if target == (0, 0) {
+        return false;
+    }
+    if source == target {
+        from != to
+    } else {
+        to != centered || (source != (0, 0) && from != centered)
     }
 }
 

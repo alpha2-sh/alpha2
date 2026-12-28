@@ -177,6 +177,10 @@ pub(crate) trait CpuKernel: Sync + Send {
         PixelBox::whole(context.size)
     }
 
+    fn bounds_resample(&self) -> bool {
+        false
+    }
+
     /// Shades pixels `x0..x0 + out.len()` of row `y` into `out`, before storage.
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]);
 }

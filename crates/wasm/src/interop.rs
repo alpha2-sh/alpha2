@@ -683,7 +683,7 @@ pub(crate) fn export_readback_promise(
             let (mut memory, layout, offsets) = tight_planes(pixels, size)?;
             readback
                 .finish_into_planes(&mut plane_targets(&mut memory, &offsets))
-                .map_err(|error| finish_failure(&health, error, &failure))?;
+                .map_err(|error| finish_failure(&health, &error, &failure))?;
             let pixels = copy_out_bytes(&memory).map_err(|error| copy_out(&failure, &error))?;
             (layout, pixels)
         } else {
@@ -700,7 +700,7 @@ pub(crate) fn export_readback_promise(
                         copy_out_bytes(&mapped[..])
                     }
                 })
-                .map_err(|error| finish_failure(&health, error, &failure))?
+                .map_err(|error| finish_failure(&health, &error, &failure))?
                 .map_err(|error| copy_out(&failure, &error))?;
             (layout, pixels)
         };
@@ -760,7 +760,7 @@ fn copy_out(failure: &impl Fn(&str, &str, &str) -> JsValue, error: &JsValue) -> 
 
 fn finish_failure(
     health: &DeviceHealth,
-    error: RenderError,
+    error: &RenderError,
     failure: &impl Fn(&str, &str, &str) -> JsValue,
 ) -> JsValue {
     match error {
@@ -776,7 +776,7 @@ fn finish_failure(
             failure("DEVICE_HUNG", "canary", &message)
         }
         // The GPU rejected this frame's submission with a reason; the binding keeps rendering.
-        RenderError::Gpu { kind } => failure(
+        RenderError::Gpu { kind } | RenderError::PipelineCreation { kind, .. } => failure(
             match kind {
                 alpha2_gpu::GpuErrorKind::OutOfMemory => "OUT_OF_MEMORY",
                 alpha2_gpu::GpuErrorKind::Validation => "VALIDATION_FAILED",
@@ -793,7 +793,7 @@ fn mapping_outcome(result: Option<Result<(), RenderError>>) -> Result<(), (&'sta
     match result {
         Some(Ok(())) => Ok(()),
         Some(Err(error)) => Err((
-            readback_stage(error),
+            readback_stage(&error),
             format!("export frame readback failed to map: {error}"),
         )),
         None => Err((
@@ -803,7 +803,7 @@ fn mapping_outcome(result: Option<Result<(), RenderError>>) -> Result<(), (&'sta
     }
 }
 
-const fn readback_stage(error: RenderError) -> &'static str {
+const fn readback_stage(error: &RenderError) -> &'static str {
     match error {
         RenderError::TextureReadback(stage) => stage.as_str(),
         _ => "map-failed",

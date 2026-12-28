@@ -280,8 +280,13 @@ impl FrameScaler {
             .is_none_or(|(made_for, _)| *made_for != shape)
         {
             self.context = None;
-            let context = PackedScaler::new(frame.width, frame.height, frame.format, target)
-                .map_err(|_| DecodeError::Unsupported("unsupported FFmpeg pixel format".into()))?;
+            let context = PackedScaler::new(
+                frame.width,
+                frame.height,
+                (frame.format, ChromaLocation::Unspecified),
+                (target, ChromaLocation::Unspecified),
+            )
+            .map_err(|_| DecodeError::Unsupported("unsupported FFmpeg pixel format".into()))?;
             self.made += 1;
             self.context = Some((shape, context));
         }
@@ -352,6 +357,23 @@ pub(crate) fn configure_rgba_to_yuv(
     )
 }
 
+pub(crate) fn rgba_to_yuv420p(
+    width: i32,
+    height: i32,
+    color: ColorMetadata,
+    chroma: ChromaLocation,
+) -> Result<PackedScaler, EncodeError> {
+    let mut scaler = PackedScaler::new(
+        width,
+        height,
+        (ffi::AV_PIX_FMT_RGBA, ChromaLocation::Unspecified),
+        (ffi::AV_PIX_FMT_YUV420P, chroma),
+    )
+    .map_err(|_| EncodeError::Adapter("cannot create RGBA to YUV scaler".into()))?;
+    configure_rgba_to_yuv(&mut scaler, color).map_err(encode_adapter_error)?;
+    Ok(scaler)
+}
+
 /// Sets `scaler` to convert `color`'s YCbCr matrix and range into full-range RGB.
 pub(crate) fn configure_yuv_to_rgba(
     scaler: &mut PackedScaler,
@@ -420,19 +442,23 @@ pub(crate) fn direct_yuv420p_frame(
 
 /// Turns a decoded YUV frame of any layout into the encoder's 8-bit 4:2:0.
 ///
-/// `Y'CbCr` keeps its codes and colour, changing only depth and chroma resolution. RGB planes
+/// `Y'CbCr` keeps its codes and color, changing only depth, chroma resolution and siting. RGB planes
 /// (identity matrix) are converted into the output's matrix and range like RGBA, gamut untouched.
 /// Alpha is dropped. One stream's frames share one scaler.
 pub(crate) struct Yuv420pConverter {
     output: ColorMetadata,
-    scaler: Option<(ffi::AVPixelFormat, u32, u32, PackedScaler)>,
+    chroma: ChromaLocation,
+    scaler: Option<(SourceShape, PackedScaler)>,
 }
 
+type SourceShape = (ffi::AVPixelFormat, ChromaLocation, u32, u32);
+
 impl Yuv420pConverter {
-    /// A converter into 4:2:0 of `output`'s matrix and range.
-    pub(crate) const fn new(output: ColorMetadata) -> Self {
+    /// A converter into 4:2:0 of `output`'s matrix and range, with chroma at `chroma`.
+    pub(crate) const fn new(output: ColorMetadata, chroma: ChromaLocation) -> Self {
         Self {
             output,
+            chroma,
             scaler: None,
         }
     }
@@ -453,7 +479,11 @@ impl Yuv420pConverter {
         let rgb = frame
             .color
             .is_some_and(|color| color.matrix == ColorMatrix::Rgb);
-        if format == YuvFormat::I420 && !rgb {
+        let siting = frame.chroma_location.resolved_for(format);
+        if format == YuvFormat::I420
+            && !rgb
+            && crate::passthrough::same_chroma_siting(siting, self.chroma)
+        {
             return direct_yuv420p_frame(frame, width, height);
         }
         let (width, height) = (
@@ -509,10 +539,11 @@ impl Yuv420pConverter {
         };
         let source = alpha2_ffmpeg_bridge::planar_frame(source_format, &planes, width, height)
             .map_err(encode_adapter_error)?;
+        let shape = (source_format, siting, width, height);
         if self
             .scaler
             .as_ref()
-            .is_none_or(|(cached, w, h, _)| (*cached, *w, *h) != (source_format, width, height))
+            .is_none_or(|(cached, _)| *cached != shape)
         {
             let (signed_width, signed_height) = (
                 i32::try_from(width).map_err(|_| EncodeError::Adapter("width overflow".into()))?,
@@ -522,16 +553,16 @@ impl Yuv420pConverter {
             let mut scaler = PackedScaler::new(
                 signed_width,
                 signed_height,
-                source_format,
-                ffi::AV_PIX_FMT_YUV420P,
+                (source_format, siting),
+                (ffi::AV_PIX_FMT_YUV420P, self.chroma),
             )
             .map_err(|_| EncodeError::Adapter("cannot create a YUV to YUV420P scaler".into()))?;
             if rgb {
                 configure_rgba_to_yuv(&mut scaler, self.output).map_err(encode_adapter_error)?;
             }
-            self.scaler = Some((source_format, width, height, scaler));
+            self.scaler = Some((shape, scaler));
         }
-        let Some((_, _, _, scaler)) = self.scaler.as_mut() else {
+        let Some((_, scaler)) = self.scaler.as_mut() else {
             unreachable!("the scaler was just made");
         };
         let output = scaler

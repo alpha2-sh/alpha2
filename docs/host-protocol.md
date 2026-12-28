@@ -38,7 +38,7 @@ The host answers each request with one response carrying its `requestId` and `ho
 - Request limits: header <= 128 MiB, `project` <= 64 MiB, attachments <= 256 MiB. No request or acknowledgement accepts attachments: a request with attachments returns `INVALID_REQUEST`, and an `extract.ack` with attachments fails its running extraction with `INVALID_REQUEST` (an ack for no running extraction is dropped).
 - Response limits: header <= 256 MiB (`MAX_RESPONSE_HEADER_BYTES`). Oversized responses fail with `RESOURCE_LIMIT` (`details`: `{ "headerBytes", "limit" }`) while the host keeps serving. Responses may carry binary attachments (such as a [`still`](#still) without `output`).
 - `--max-running <count>` (default `1`) sets concurrent request threads sharing one GPU device; responses arrive in completion order. Higher counts do not divide budgets or codec threads (the renderer result cache sums running budgets), and GPU timing counters (`gpuSubmissions`, `gpuRenderMsPerFrame`, `gpuPackMsPerFrame`, `pipelineCompileMs`) span concurrent GPU work.
-- Concurrent requests leave the renderer cache and pools intact; once the last running request ends, the host releases them. Requests past `--max-running` wait. A smaller export can also wait for the running requests on [a shared NVIDIA GPU](native.md#hosts-that-share-an-nvidia-gpu-linux). A request whose runtime effect `id`@`version` or effect resource ID conflicts with a running request waits until that request ends or the waiting request is cancelled (`CANCELLED`, also when the host terminates or retires); identical definitions are shared. The export memory watchdog stops the newest export first.
+- Concurrent requests leave the renderer cache and pools intact; once the last running request ends, the host releases them. Requests past `--max-running` wait. A smaller export can also wait for the running requests on [a shared NVIDIA GPU](native.md#hosts-that-share-an-nvidia-gpu-linux). A request whose runtime effect `id`@`version` or effect resource ID conflicts with a running request waits until that request ends or the waiting request is cancelled (`CANCELLED`, also when the host terminates or retires); it holds none of its own definitions while it waits. Identical definitions are shared. The export memory watchdog stops the newest export first.
 
 ### Progress, stalls, fatal errors, and exit codes
 
@@ -74,7 +74,7 @@ After each request, the host checks its soft limits configured by `serve` flags 
 | `handles` | `--max-handles <count>` | `4096` (capped at half the open-file limit on Linux/macOS) | Open file descriptors (Linux/macOS) or kernel handles (Windows) exceed this limit |
 | `idle` | `--idle-timeout <ms>` | `120000` | No request ran for this duration |
 
-Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, `input-closed`, and `defect` (after a request panicked: running requests finish, new ones go to a fresh host).
+Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, `input-closed`, `defect` (after a request panicked) and `replaced` (the host's file is another version by now, so its reader processes no longer match it). With the last two, running requests finish and new ones go to a fresh host.
 
 - Soft limits are checked between requests; during an export, the memory watchdog still enforces memory exhaustion.
 - Plugin worker memory is outside host limits and export budgets and returns to the OS when the worker exits. Shared video-frame memory (one frame per video plugin run, e.g. 8 MiB at 1920x1080 RGBA) counts toward host RSS (and Linux `RssShmem`) until the run ends.
@@ -286,6 +286,7 @@ The `performance` object splits `renderMs` and reports pipeline timings and reso
 | `firstFrameMs` | Time until frame 0 is handed to the encoder. |
 | `finishMs` | Last frame handoff to response (drain, mux, publish). |
 | `steadyFps` | Encode rate between 10th and 95th percentile frame completions (`null` for < 3 frames or packet copy). |
+| `audioDecodeMs`, `audioMixMs`, `audioWaitMs` | Decoding and mixing the sound, which a video export does on a thread of its own beside the frame loop, and how long the loop waited for it. Only the wait is part of `renderMs`. |
 | `encoderSurfaceWaitMs`, `encoderPlaneWaitMs` | GPU-resident waits for an encoder surface or prior handoff plane pair (D3D12/Vulkan). |
 | `encoderInputReadyWaitMs`, `readbackWaitMs` | Backend GPU waits: VideoToolbox input readiness and CPU readback waits. |
 | `sourceDownloadBytes`, `sourceDownloadMs` | Decoded surfaces that could not be imported into the renderer and were downloaded to CPU. |
@@ -314,7 +315,7 @@ The `performance` object splits `renderMs` and reports pipeline timings and reso
 - `decoderSessionBytes` caps concurrent video decoder sessions (scaling decoder threads down to 1 or rotating sessions; never fails an export itself; see [`native.md`](native.md#decoder-sessions)).
 - `providerSourceBytes` covers open extension sources. The animated images and image sequences an export shows at the same time each keep an equal share of it in decoded frames, at most 256 MiB; a share too small for a frame decodes more often, with the same output.
 - On memory-constrained hosts/containers, default budgets shrink proportionally to half of usable memory, and default `inFlightBytes` is capped at a quarter of `capabilities.gpu.memory.budgetBytes`.
-- **Pre-render admission**: before opening outputs, if the minimum working set (1 frame in flight, 1 software decoder session per concurrent video at 1-6 threads, 1 decoded frame set at largest source size, and system-memory renderer images) exceeds available memory (lower of OS available memory and remaining cgroup/job limit excluding file cache), the export fails with `RESOURCE_LIMIT` (`failure.stage: "machine-memory"`).
+- **Pre-render admission**: before opening outputs, `export` and `still` compare their working set with available memory (lower of OS available memory and remaining cgroup/job limit excluding file cache). The working set is 1 frame in flight, the decoder sessions the render will open, 1 decoded frame set at largest source size and system-memory renderer images. A session decoding on a discrete GPU counts 3 pictures of system memory, any other one its estimated size (see [`native.md`](native.md#decoder-sessions)). Where that is too much, the host first keeps fewer idle sessions, then lowers decoder threads, then the session count (not one set with `ALPHA2_DECODER_SESSIONS`). If one session with one thread still does not fit, the request fails with `RESOURCE_LIMIT` (`failure.stage: "machine-memory"`). `failure.stage: "decoder-surfaces"` means that `hardware-required` needs more decoder surfaces in one frame than `ALPHA2_DECODE_SURFACES` and `ALPHA2_DECODE_SURFACE_BYTES` allow.
 - **Linux cgroup watchdog**: every 50 ms during rendering (every 5 ms once past 85% of the limit), if cgroup working set (charge minus `inactive_file` and `active_file`) reaches 95% of the lowest cgroup limit (v1 or v2), the host stops the newest running export first, between two steps of the frame it draws, with `RESOURCE_LIMIT` (`failure.stage: "memory-limit-reached"`). Uncaught kernel OOM kills report `HOST_OOM_KILLED` (`OUT_OF_MEMORY`) in clients.
 
 ## `still`
@@ -418,6 +419,7 @@ Runs an extractor over a source or the timeline and returns validated data sets.
 
 ### Timeline audio and validation
 
+- Timeline frames are the project's [stills](#still) at the delivered size. One run draws them all with one set of decoders, which stay open until the run ends; `process` does the same.
 - Timeline audio reads the project mixer's stereo master output (after master effects, gain, and limiter, without export `loudness`), resampled to the extractor's rate (`mono` averages L+R; `source` delivers both channels). `input.node` (`{ "track": id }` or `{ "bus": id }`) and `input.tap` (`post_fader` default, or `pre_fader`) tap a track or bus pre-master regardless of solo state (muted nodes produce silence). Past the last clip, audio continues until effects/limiter ring out.
 - Invalid requests (unknown output, empty range or start < 0, pass start outside range, unsupported source, source range past `fingerprint.duration_ticks`, unknown `node`, `tap` without `node`, or `node`/`tap` on video or source inputs) fail with `INVALID_REQUEST` before decoding; ranges are never clamped. Sources without a fingerprinted duration yield silence/no frames past EOF.
 
@@ -554,7 +556,7 @@ Additional control and signal rules:
 | `OUTPUT_IN_USE` | Another running export is writing the same `output`. |
 | `OUTPUT_PUBLISH_FAILED` | Render completed but move into place failed; `details.keptPath` is the kept file's absolute path. |
 | `CANCELLED` | Request canceled via `cancel` or a termination signal. |
-| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory), or the system let the host start no thread for the request. The host keeps serving, so the request may be sent again. |
+| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory, `decoder-surfaces` for hardware decode surfaces), or the system let the host start no thread for the request. The host keeps serving, so the request may be sent again. |
 | `INVALID_EMIT` | Extractor or processor emitted a value or media record refused by the session (`details`: `{ "index", "reason" }`). |
 | `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted no blocks for a requested `audio` output or no frames for a `video_matte` output, or failed client-side emit checks. |
 | `EXTRACTOR_TIMEOUT` | Client did not acknowledge a step within `--extract-step-timeout`. |

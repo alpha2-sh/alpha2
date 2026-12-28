@@ -115,6 +115,7 @@ export interface PixelsForOptions {
   readonly sourceId?: string;
   readonly decode?: "software";
   readonly following?: boolean;
+  readonly reduction?: number;
   readonly signal?: AbortSignal;
   readonly onNearest?: (
     nearest: SourceVideoFrameResult | SourceRgbaFrameResult,
@@ -495,7 +496,7 @@ export class SourcePixels {
    * names them. `decode: "software"` asks for a CPU-decoded frame (see `#softwareFrame`).
    * `following` asks for the frame after the answered one too, for a clip that mixes frames; a
    * source read by element seeks or through a provider answers that none follows, so its clip
-   * holds each frame.
+   * holds each frame. `reduction` draws a Lottie frame that many times smaller than the output.
    */
   pixelsFor = async (
     layer: SourceLayerInput,
@@ -506,6 +507,7 @@ export class SourcePixels {
       sourceId,
       decode,
       following = false,
+      reduction = 1,
       signal,
       onNearest,
     }: PixelsForOptions = {},
@@ -526,6 +528,7 @@ export class SourcePixels {
         asset.provider,
         providerKey(asset.id, asset.provider, consumerId),
         seconds,
+        asset.provider.format === "lottie" ? reduction : 1,
       );
       return following && pixels.kind === "raster-frame"
         ? { ...pixels, following: null }
@@ -558,6 +561,7 @@ export class SourcePixels {
     provider: ProviderSource,
     key: string,
     seconds: number,
+    reduction: number,
     reopened = false,
   ): Promise<FrameSupplyRasterFrame> {
     let opened = this.#providers.get(key);
@@ -602,7 +606,10 @@ export class SourcePixels {
     const { source, extensions, read } = await opened.source;
     opened.open = source;
     const ticks = ticksOf(seconds);
-    const fit = { width: this.#width, height: this.#height };
+    const fit = {
+      width: Math.ceil(this.#width / reduction),
+      height: Math.ceil(this.#height / reduction),
+    };
     // The last frame answers every time it covers as the same object, so a still is not uploaded
     // again each frame.
     const shown = opened.shown;
@@ -637,7 +644,14 @@ export class SourcePixels {
         throw error;
       await extensions.ready();
       if (this.#providers.get(key) === opened) this.#providers.delete(key);
-      return this.#providerPixels(asset, provider, key, seconds, true);
+      return this.#providerPixels(
+        asset,
+        provider,
+        key,
+        seconds,
+        reduction,
+        true,
+      );
     }
     // Microseconds identify the physical frame.
     const micros = (value: number): number =>
