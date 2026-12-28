@@ -72,6 +72,10 @@ mod serve_io;
 mod smaller_export;
 mod still;
 mod still_session;
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
 mod surface_plan;
 mod teardown;
 mod termination;
