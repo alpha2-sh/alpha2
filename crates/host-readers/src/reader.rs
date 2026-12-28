@@ -285,13 +285,13 @@ impl Reader {
                 let bytes = self.host.wire().bytes(bytes);
                 #[cfg(feature = "fault-files")]
                 crate::faults::run(&bytes, "font");
-                let refusal =
-                    alpha2_text::check_font_file("", &bytes)
-                        .err()
-                        .map(|(face, error)| FontRefusal {
-                            face,
-                            reason: error.to_string(),
-                        });
+                let refusal = alpha2_text::check_font_file("", &bytes)
+                    .and_then(|faces| alpha2_text::read_whole_font(&faces))
+                    .err()
+                    .map(|(face, error)| FontRefusal {
+                        face,
+                        reason: error.to_string(),
+                    });
                 self.answer(sequence, Ok(ReaderMessage::FontRead { sequence, refusal }));
             }
             HostMessage::Reset { sequence } => {

@@ -356,3 +356,50 @@ fn a_reader_that_cannot_start_fails_a_conform() {
     assert_eq!(answered["hostState"], "ready", "{answered}");
     assert_eq!(serving.finish(), Some(0));
 }
+
+#[test]
+fn a_font_that_ends_its_reader_fails_its_request_and_the_host_serves_on() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("readers-fonts");
+    let mut serving = serve(&format!("--reader-memory-limit {SMALL_MEMORY}"));
+    let logo = svg(&directory, "sound.svg", "never");
+    let request = |id: &str, operation: &str, font: &Path| {
+        let mut request: Value = match operation {
+            "export" => serde_json::from_str(&export(id, &logo)).expect("a request"),
+            "still" => serde_json::from_str(&still(id, &logo)).expect("a request"),
+            "compose" => json!({
+                "protocolVersion": 2, "requestId": id, "operation": "compose",
+                "action": "compile", "spec": {},
+            }),
+            _ => json!({
+                "protocolVersion": 2, "requestId": id, "operation": "diagnose",
+                "document": "spec", "text": "{}",
+            }),
+        };
+        request["fonts"] = json!([font]);
+        request.to_string()
+    };
+    for (fault, code, ended) in [
+        ("overflow", "INVALID_INPUT", "crashed"),
+        ("allocate", "RESOURCE_LIMIT", "memory-limit"),
+    ] {
+        let font = directory.join(format!("{fault}.ttf"));
+        std::fs::write(&font, format!("A2FAULT font {fault} ")).expect("font");
+        for operation in ["export", "still", "compose", "diagnose"] {
+            let id = format!("{operation}-{fault}");
+            serving.write(&request(&id, operation, &font));
+            let answered = answer(&serving, &id);
+            let error = &answered["error"];
+            assert_eq!(error["code"], code, "{answered}");
+            assert_eq!(error["details"]["reader"]["ended"], ended, "{answered}");
+            let message = error["message"].as_str().expect("a message");
+            assert!(message.contains(&format!("{fault}.ttf")), "{answered}");
+            assert_eq!(answered["hostState"], "ready", "{answered}");
+        }
+    }
+    let sound = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fonts/Alpha2Fixture.ttf");
+    serving.write(&request("sound", "export", &sound));
+    let answered = answer(&serving, "sound");
+    assert_eq!(answered["ok"], true, "{answered}");
+    assert_eq!(serving.finish(), Some(0));
+}

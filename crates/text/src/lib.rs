@@ -41,6 +41,7 @@ mod runs;
 mod shaping;
 mod types;
 mod unicode_tables;
+mod whole_read;
 mod work;
 
 pub use animated::{
@@ -61,6 +62,7 @@ pub use types::{
     TextRasterError, TextRasterRequest, TextRasterResult, TextSpan, TextStroke, half_leading,
     line_limit, wrap_width,
 };
+pub use whole_read::read_whole_font;
 
 pub(crate) use fonts::{Faces, LoadedFont, weight_order};
 pub(crate) use layout::{

@@ -34,6 +34,7 @@ mod evidence;
 mod export_decode;
 mod extract_request;
 mod failure;
+mod fonts;
 mod frame_output;
 mod frames;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]

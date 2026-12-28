@@ -227,6 +227,26 @@ pub fn is_replaced() -> bool {
         .is_some_and(ReaderClient::is_replaced)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static FONTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn reads_elsewhere() -> bool {
+    readers().client.is_some()
+}
+
+pub fn read_font(bytes: &Arc<[u8]>) -> Result<(), ExtensionError> {
+    let readers = readers();
+    let Some(client) = readers.client() else {
+        return Ok(());
+    };
+    #[cfg(test)]
+    FONTS_READ.with(|read| read.set(read.get() + 1));
+    let _idle = crate::heartbeat::request_idle();
+    client?.check_font(bytes).map(drop)
+}
+
 pub fn shutdown() {
     if let Some(Ok(client)) = READERS.get().and_then(|readers| readers.client.as_ref()) {
         client.shutdown();

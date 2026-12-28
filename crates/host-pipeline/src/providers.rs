@@ -916,17 +916,12 @@ pub fn frame_files(
     Ok(files)
 }
 
-/// A missing resource is `MISSING_INPUT`; a file the provider will not draw is `INVALID_INPUT`, and
-/// so is one that crashes its reader, as it does again.
+/// A missing resource is `MISSING_INPUT`; a file the provider will not draw is `INVALID_INPUT`.
 fn refused(source: &SourceId, error: &ExtensionError) -> ProviderError {
     let code = match error {
         ExtensionError::MissingResource(_) => "MISSING_INPUT",
         ExtensionError::Cancelled => "CANCELLED",
-        ExtensionError::Reader { end, .. } => match end {
-            ReaderEnd::MemoryLimit { .. } | ReaderEnd::TimeLimit { .. } => "RESOURCE_LIMIT",
-            ReaderEnd::NotStarted => "INTERNAL",
-            _ => "INVALID_INPUT",
-        },
+        ExtensionError::Reader { end, .. } => reader_code(*end),
         _ => "INVALID_INPUT",
     };
     ProviderError {
@@ -936,6 +931,17 @@ fn refused(source: &SourceId, error: &ExtensionError) -> ProviderError {
             ExtensionError::Reader { end, .. } => Some(reader_details(*end)),
             _ => None,
         },
+    }
+}
+
+/// The code of an answer whose request failed with its reader. A file that crashes its reader does
+/// so again, so it is `INVALID_INPUT`.
+#[must_use]
+pub const fn reader_code(end: ReaderEnd) -> &'static str {
+    match end {
+        ReaderEnd::MemoryLimit { .. } | ReaderEnd::TimeLimit { .. } => "RESOURCE_LIMIT",
+        ReaderEnd::NotStarted => "INTERNAL",
+        _ => "INVALID_INPUT",
     }
 }
 
