@@ -31,12 +31,12 @@ use crate::render_cache::BakedFrame;
 use crate::renderer_backend::RendererBackend;
 use crate::trace::{AudioBlockTrace, ExportTrace, VideoFrameTrace};
 use crate::{MAX_PENDING_MEDIA_EVENTS, WORKER_RETRY_INTERVAL};
-use alpha2_audio::TransportState;
 use alpha2_engine::{
     AudioRenderer, EngineProject, ExportStep, ExportStepTimings, Exporter, FrameProvider,
     FramesWithText, QualityProfile,
 };
 use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
+use alpha2_host_pipeline::AudioAhead;
 use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_media::{CancelToken, EncodeEvent, SpeakerLayout};
 use alpha2_model::Project;
@@ -736,7 +736,7 @@ impl Host {
         cpu_frames.reductions = gpu_frames.reductions.clone();
         let packed_bytes_per_frame = pixels.frame_bytes(size.width, size.height);
         let mut decode_scheduler = DecodeScheduler::new(decode_lookahead, &project);
-        let mut audio_sources = has_audio
+        let audio_sources = has_audio
             .then(|| {
                 crate::audio::windowed_audio_sources(
                     &project,
@@ -931,6 +931,15 @@ impl Host {
             (None, _) => None,
         };
         let loudness_time = loudness_started.elapsed();
+        let mut sound = crate::audio::export_sound(
+            audio_renderer.take().zip(audio_sources),
+            &snapshot,
+            alpha2_engine::ExportAudioWindow {
+                start_sample: audio_start_sample,
+                frames: audio_frames,
+            },
+            &cancel,
+        )?;
         let mut audio_produced = 0_usize;
         let mut encode_state = EncodeProgressState::default();
         let cancel_at_frame = configured_cancel_at_frame();
@@ -1387,52 +1396,9 @@ impl Host {
                     }
                     self.failure
                         .enter(crate::failure::ExportPhase::Decode, None);
-                    let count = (audio_frames - audio_produced).min(4_096);
-                    let renderer = audio_renderer.as_mut().ok_or_else(|| {
-                        HostPipelineError::new("audio renderer was not initialized")
-                    })?;
-                    let sources = audio_sources.as_mut().ok_or_else(|| {
-                        HostPipelineError::new("audio sources were not initialized")
-                    })?;
-                    let absolute = audio_start_sample
-                        .saturating_add(i64::try_from(audio_produced).unwrap_or(i64::MAX));
-                    if audio_produced == 0 {
-                        let settled = crate::audio::settle_mix(
-                            renderer, &snapshot, sources, absolute, &cancel,
-                        )?;
-                        metrics.audio_decode += settled.decode;
-                        metrics.audio_mix += settled.mix;
-                    }
-                    let needs = renderer
-                        .audio_needs(&snapshot, absolute, count)
-                        .map_err(HostPipelineError::from_error)?;
-                    let decode_started = Instant::now();
-                    crate::heartbeat::request_step(
-                        crate::heartbeat::RequestSide::Input,
-                        "audio windows",
-                    );
                     self.watch_submissions();
-                    sources
-                        .prepare(&needs, &cancel)
-                        .map_err(crate::audio::window_error)?;
-                    metrics.audio_decode = metrics
-                        .audio_decode
-                        .saturating_add(decode_started.elapsed());
-                    metrics.peak_audio_window_bytes =
-                        metrics.peak_audio_window_bytes.max(sources.peak_bytes());
-                    let mix_started = Instant::now();
-                    let status = renderer
-                        .render(&snapshot, absolute, count, sources, TransportState::Playing)
-                        .map_err(HostPipelineError::from_error)?;
-                    metrics.audio_mix = metrics.audio_mix.saturating_add(mix_started.elapsed());
-                    if !status.missing_sources.is_empty() {
-                        return Err(HostPipelineError::missing_input(format!(
-                            "native audio mix is missing sources: {:?}",
-                            status.missing_sources
-                        )));
-                    }
-                    let mut block = renderer.block(&status);
-                    block.start_sample = i64::try_from(audio_produced).unwrap_or(i64::MAX);
+                    let block = crate::audio::next_export_block(sound.as_mut(), &mut metrics)?;
+                    audio_produced += block.frames();
                     #[cfg(test)]
                     CAPTURE_ENCODED_AUDIO.with(|captured| {
                         if let Some(blocks) = captured.borrow_mut().as_mut() {
@@ -1440,7 +1406,6 @@ impl Host {
                         }
                     });
                     pending_media.push_back(PendingMedia::Audio(block));
-                    audio_produced += count;
                     if exporter.pending_time().is_none() && pending_videos == 0 {
                         break;
                     }
@@ -1645,6 +1610,7 @@ impl Host {
             }
         }
 
+        audio_renderer = sound.take().map(AudioAhead::finish).transpose()?;
         if let Some(worker) = decode_worker.as_mut() {
             if decode_scheduler.outstanding != 0 {
                 return Err(HostPipelineError::new(format!(

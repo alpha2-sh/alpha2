@@ -47,6 +47,8 @@ pub struct ExportMetrics {
     pub evaluate: Duration,
     pub audio_decode: Duration,
     pub audio_mix: Duration,
+    /// How long the export waited for the thread that mixes its sound.
+    pub audio_wait: Duration,
     pub audio_encode: Duration,
     pub source_prepare: Duration,
     pub source_upload_timings: crate::frames::SourceUploadTimings,
@@ -820,6 +822,7 @@ pub fn export_metrics_json(
         "rgbaFallbackFrames": metrics.rgba_fallback_frames,
         "physicalSourceReuses": metrics.physical_source_reuses,
     });
+    value["audioWaitMs"] = json!(metrics.audio_wait.as_secs_f64() * 1_000.0);
     value["decodeQueueOversizedSets"] = json!(metrics.decode_queue_oversized_sets);
     add_decode_path_metrics(&mut value, metrics);
     add_stage_split_metrics(&mut value, metrics);

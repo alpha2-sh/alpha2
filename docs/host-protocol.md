@@ -286,6 +286,7 @@ The `performance` object splits `renderMs` and reports pipeline timings and reso
 | `firstFrameMs` | Time until frame 0 is handed to the encoder. |
 | `finishMs` | Last frame handoff to response (drain, mux, publish). |
 | `steadyFps` | Encode rate between 10th and 95th percentile frame completions (`null` for < 3 frames or packet copy). |
+| `audioDecodeMs`, `audioMixMs`, `audioWaitMs` | Decoding and mixing the sound, which a video export does on a thread of its own beside the frame loop, and how long the loop waited for it. Only the wait is part of `renderMs`. |
 | `encoderSurfaceWaitMs`, `encoderPlaneWaitMs` | GPU-resident waits for an encoder surface or prior handoff plane pair (D3D12/Vulkan). |
 | `encoderInputReadyWaitMs`, `readbackWaitMs` | Backend GPU waits: VideoToolbox input readiness and CPU readback waits. |
 | `sourceDownloadBytes`, `sourceDownloadMs` | Decoded surfaces that could not be imported into the renderer and were downloaded to CPU. |
