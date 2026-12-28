@@ -6,6 +6,7 @@
 
 mod cache;
 mod fetch;
+mod flight;
 mod location;
 mod protocol;
 mod reader;
@@ -22,6 +23,7 @@ pub use location::{SourceLocation, decode_error};
 pub use reader::{RemoteReader, RemoteStream};
 
 use cache::BlockCache;
+use flight::Flights;
 use protocol::ObjectFacts;
 
 /// Blocks are this long and aligned to the object's offsets.
@@ -455,6 +457,7 @@ impl RemoteSession {
             shown: shown_url(url),
             facts,
             shared: Arc::clone(&self.shared),
+            flights: Flights::default(),
         });
         Ok(Arc::clone(
             self.objects
@@ -491,6 +494,7 @@ pub struct RemoteObject {
     shown: String,
     facts: ObjectFacts,
     shared: Arc<Shared>,
+    flights: Flights,
 }
 
 impl RemoteObject {

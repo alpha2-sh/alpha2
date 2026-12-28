@@ -268,7 +268,7 @@ pub(super) fn fetch_range(
 pub(super) fn wait_for<T>(
     shared: &Shared,
     shown: &str,
-    progress: &Progress,
+    last_byte: impl Fn() -> Duration,
     mut ready: impl FnMut(Duration) -> Option<Result<T, RemoteError>>,
 ) -> Result<T, RemoteError> {
     let since = shared.clock.now();
@@ -279,10 +279,7 @@ pub(super) fn wait_for<T>(
         if let Some(result) = ready(WAIT_POLL) {
             break result;
         }
-        let quiet = shared
-            .clock
-            .now()
-            .saturating_sub(since.max(progress.last_byte()));
+        let quiet = shared.clock.now().saturating_sub(since.max(last_byte()));
         if quiet >= NO_PROGRESS_LIMIT {
             break Err(RemoteError::new(
                 RemoteFailure::Unreachable,
@@ -352,16 +349,19 @@ pub(super) fn probe(
                 )
             })?;
     }
-    let result = wait_for(shared, &shown, &progress, |poll| {
-        match receiver.recv_timeout(poll) {
+    let result = wait_for(
+        shared,
+        &shown,
+        || progress.last_byte(),
+        |poll| match receiver.recv_timeout(poll) {
             Ok(result) => Some(result),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(RemoteError::new(
                 RemoteFailure::Unreachable,
                 format!("{shown}: the probe ended without an answer"),
             ))),
-        }
-    });
+        },
+    );
     stopped.store(true, Ordering::Release);
     result
 }
