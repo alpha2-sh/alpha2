@@ -1,7 +1,7 @@
 //! Safe wrappers for the operating-system calls the native host needs that the standard library
 //! does not offer at the minimum Rust version: file locks, no-replace publishing, termination
-//! handling, parent and child lifetime, memory shared with a worker, clocks, memory, and the OS
-//! version.
+//! handling, parent and child lifetime, a memory limit for a worker and memory shared with it,
+//! clocks, memory, and the OS version.
 //!
 //! In iOS and Android apps the system owns the process, so the termination, parent-exit and
 //! child-lifetime calls have no use there; files, clocks, memory and the version do.
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 #[cfg(unix)]
 mod descriptor_passing;
 mod lifetime;
+mod limit;
 mod memory;
 mod os_version;
 mod shared_region;
@@ -33,13 +34,17 @@ pub use descriptor_passing::{DescriptorReader, write_with_descriptor};
 pub use lifetime::{
     KillOnCloseJob, claim_stdout, exit_without_handlers, stop_std_handle_inheritance, watch_parent,
 };
+pub use limit::{
+    LimitedAllocator, MEMORY_LIMIT_EXIT, UNSEEN_MEMORY_BYTES, limit_own_memory, live_bytes,
+    peak_bytes,
+};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use memory::{
     CgroupMemory, CgroupMemoryWatch, cgroup_memory, cgroup_memory_at, memory_capacity_at,
 };
-pub use memory::{MemoryCapacity, memory_capacity};
+pub use memory::{MemoryCapacity, child_footprint, memory_capacity};
 pub use os_version::os_version;
-pub use shared_region::{MappedRegion, SharedRegion};
+pub use shared_region::{MappedRegion, MappedRegionMut, SharedRegion, WorkerRegion};
 pub use worker::{
     child_exited, claim_stdin, close_descriptors_except, disable_crash_dumps, kill_process_tree,
     own_process_tree, prefer_out_of_memory_kill,
@@ -665,6 +670,26 @@ pub fn process_cpu_time() -> Option<std::time::Duration> {
     {
         None
     }
+}
+
+/// The system's monotonic clock (`CLOCK_MONOTONIC`), which `AAudio` stamps its frames with.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[must_use]
+pub fn monotonic_time() -> Duration {
+    platform::monotonic_time()
+}
+
+/// How long after an app hands sound to its audio unit the sound is heard: the output latency and
+/// one I/O buffer of the shared `AVAudioSession`. `None` when the session gives no usable numbers.
+#[cfg(target_os = "ios")]
+#[must_use]
+pub fn audio_session_output_delay() -> Option<Duration> {
+    // SAFETY: the shared session lives as long as the process, and the getters take no arguments.
+    let seconds = unsafe {
+        let session = objc2_avf_audio::AVAudioSession::sharedInstance();
+        session.outputLatency() + session.IOBufferDuration()
+    };
+    Duration::try_from_secs_f64(seconds).ok()
 }
 
 /// The host's cache directory, as the Node and Python clients name it, or `None` without a home.

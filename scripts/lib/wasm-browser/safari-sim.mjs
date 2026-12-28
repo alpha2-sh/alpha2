@@ -411,6 +411,8 @@ function captureBeforeGpu() {
     globalThis.finishedCaptures = (globalThis.finishedCaptures ?? 0) + 1;
   };
   captures.onmessage = countCapture;
+  if ("unref" in captures && typeof captures.unref === "function")
+    captures.unref();
   const keep = (canvas, bitmap) => {
     countCapture();
     captures.postMessage(null);

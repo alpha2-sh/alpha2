@@ -11,15 +11,21 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
-use alpha2_container::{AudioCodec, AudioTrack, Packet, TrackInfo, vorbis_order};
+use alpha2_container::{
+    AudioCodec, AudioTrack, Packet, SpectralBandReplication, TrackInfo,
+    aac_spectral_band_replication, eac3_packet_frames, vorbis_order,
+};
 use alpha2_host_media::audio_stream::{AudioBackends, AudioDecodeBackend, AudioPoll, PcmChunk};
 use alpha2_host_media::video_stream::{BackendError, Submit};
 use alpha2_media::{Speaker, SpeakerLayout};
 use objc2_audio_toolbox::{
     AudioConverterDispose, AudioConverterFillComplexBuffer, AudioConverterGetProperty,
     AudioConverterGetPropertyInfo, AudioConverterNew, AudioConverterRef, AudioConverterSetProperty,
-    AudioFormatGetProperty, AudioFormatGetPropertyInfo, AudioFormatInfo,
+    AudioFileStreamClose, AudioFileStreamGetProperty, AudioFileStreamID, AudioFileStreamOpen,
+    AudioFileStreamParseBytes, AudioFileStreamParseFlags, AudioFileStreamPropertyFlags,
+    AudioFileStreamPropertyID, AudioFormatGetProperty, AudioFormatGetPropertyInfo, AudioFormatInfo,
     kAudioConverterDecompressionMagicCookie, kAudioConverterOutputChannelLayout,
+    kAudioFileStreamProperty_FormatList, kAudioFileStreamProperty_ReadyToProducePackets,
     kAudioFormatProperty_AvailableDecodeNumberChannels,
     kAudioFormatProperty_ChannelLayoutForBitmap, kAudioFormatProperty_ChannelLayoutForTag,
     kAudioFormatProperty_FormatInfo, kAudioFormatProperty_FormatList,
@@ -29,7 +35,7 @@ use objc2_core_audio_types::{
     AudioStreamPacketDescription,
 };
 
-use crate::config::{eac3_packet_frames, es_descriptor, mp3_packet_frames, opus_packet_frames};
+use crate::config::{adts_packet, es_descriptor, mp3_packet_frames, opus_packet_frames};
 use crate::sys::{self, code};
 
 /// What the input callback returns when it has no packet now: the converter stops and keeps its
@@ -525,19 +531,131 @@ fn flac_cookie(private: &[u8]) -> Vec<u8> {
     cookie
 }
 
+/// Packets [`Layers`] reads at most. The parser answered after one to six.
+const LAYER_PACKETS: usize = 12;
+
+unsafe extern "C-unwind" fn no_property(
+    _data: NonNull<c_void>,
+    _stream: AudioFileStreamID,
+    _property: AudioFileStreamPropertyID,
+    _flags: NonNull<AudioFileStreamPropertyFlags>,
+) {
+}
+
+unsafe extern "C-unwind" fn no_packets(
+    _data: NonNull<c_void>,
+    _bytes: u32,
+    _packets: u32,
+    _input: NonNull<c_void>,
+    _descriptions: *mut AudioStreamPacketDescription,
+) {
+}
+
+/// The system's ADTS parser, which finds the SBR and parametric stereo layers of AAC whose config
+/// names only the core. The HE-AAC decoder cannot tell: it takes plain AAC without complaint and
+/// gives it at twice its rate.
+struct Layers {
+    stream: AudioFileStreamID,
+    config: Vec<u8>,
+    held: Vec<Packet>,
+}
+
+// SAFETY: a parser may be used from any thread; the session owning it is used from one thread at a
+// time.
+unsafe impl Send for Layers {}
+
+impl Layers {
+    fn of(audio: &AudioTrack) -> Option<Self> {
+        let config = &audio.codec_private;
+        if audio.codec != AudioCodec::Aac
+            || aac_spectral_band_replication(Some(config)) != SpectralBandReplication::Possible
+            || adts_packet(config, &[]).is_none()
+        {
+            return None;
+        }
+        let mut stream: AudioFileStreamID = ptr::null_mut();
+        // SAFETY: the callbacks ignore their client data, and `stream` is a valid out pointer.
+        let status = unsafe {
+            AudioFileStreamOpen(
+                NonNull::<c_void>::dangling().as_ptr(),
+                Some(no_property),
+                Some(no_packets),
+                code(*b"adts"),
+                NonNull::from(&mut stream),
+            )
+        };
+        (status == 0 && !stream.is_null()).then(|| Self {
+            stream,
+            config: config.to_vec(),
+            held: Vec::new(),
+        })
+    }
+
+    fn read(&mut self, packet: &Packet) -> bool {
+        self.held.push(packet.clone());
+        let Some(framed) = adts_packet(&self.config, &packet.data) else {
+            return true;
+        };
+        // SAFETY: `framed` holds the bytes it names, and the parser keeps none of them.
+        let status = unsafe {
+            AudioFileStreamParseBytes(
+                self.stream,
+                u32::try_from(framed.len()).unwrap_or(0),
+                framed.as_ptr().cast(),
+                AudioFileStreamParseFlags(0),
+            )
+        };
+        let mut ready = 0_u32;
+        let mut size = 4_u32;
+        // SAFETY: the property is a `UInt32`, and both pointers are valid for the call.
+        let known = unsafe {
+            AudioFileStreamGetProperty(
+                self.stream,
+                kAudioFileStreamProperty_ReadyToProducePackets,
+                NonNull::from(&mut size),
+                NonNull::from(&mut ready).cast(),
+            )
+        };
+        status != 0 || (known == 0 && ready != 0) || self.held.len() >= LAYER_PACKETS
+    }
+
+    fn richest(&self) -> Option<AudioStreamBasicDescription> {
+        const LAYERS: usize = 8;
+        // SAFETY: `AudioFormatListItem` is plain data.
+        let mut list: [AudioFormatListItem; LAYERS] = unsafe { std::mem::zeroed() };
+        let mut size = u32::try_from(size_of_val(&list)).unwrap_or(0);
+        // SAFETY: `list` holds `size` bytes.
+        let status = unsafe {
+            AudioFileStreamGetProperty(
+                self.stream,
+                kAudioFileStreamProperty_FormatList,
+                NonNull::from(&mut size),
+                NonNull::from(&mut list).cast(),
+            )
+        };
+        let format = list[0].mASBD;
+        (status == 0
+            && size as usize >= size_of::<AudioFormatListItem>()
+            && format.mFormatID != code(*b"aac ")
+            && format.mSampleRate > 0.0
+            && format.mChannelsPerFrame > 0)
+            .then_some(format)
+    }
+}
+
+impl Drop for Layers {
+    fn drop(&mut self) {
+        // SAFETY: the stream was opened by `of` and is closed once.
+        unsafe { AudioFileStreamClose(self.stream) };
+    }
+}
+
 /// An `AudioToolbox` audio decoder session.
 pub struct AudioToolboxAudio {
-    converter: Converter,
-    /// The compressed and decoded formats, to make a fresh converter on a flush.
-    formats: (AudioStreamBasicDescription, AudioStreamBasicDescription),
-    cookie: Vec<u8>,
-    codec: AudioCodec,
+    decoding: Decoding,
+    audio: AudioTrack,
     timescale: i64,
-    rate: u32,
-    channels: usize,
-    speakers: Option<SpeakerLayout>,
-    /// The output channel layout set on the converter, set again on its replacement.
-    layout: Option<Vec<u8>>,
+    layers: Option<Layers>,
     feed: Box<Feed>,
     /// Reads a packet's decoded length; see [`packet_frames`].
     frames: Option<PacketFrames>,
@@ -552,6 +670,18 @@ pub struct AudioToolboxAudio {
     out: VecDeque<PcmChunk>,
     output: Vec<f32>,
     drained: bool,
+}
+
+struct Decoding {
+    converter: Converter,
+    /// The compressed and decoded formats, to make a fresh converter on a flush.
+    formats: (AudioStreamBasicDescription, AudioStreamBasicDescription),
+    cookie: Vec<u8>,
+    rate: u32,
+    channels: usize,
+    speakers: Option<SpeakerLayout>,
+    /// The output channel layout set on the converter, set again on its replacement.
+    layout: Option<Vec<u8>>,
 }
 
 /// Reads the number of samples a packet decodes to from its header.
@@ -591,7 +721,7 @@ impl std::fmt::Debug for AudioToolboxAudio {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AudioToolboxAudio")
-            .field("codec", &self.codec)
+            .field("codec", &self.audio.codec)
             .finish_non_exhaustive()
     }
 }
@@ -659,17 +789,12 @@ fn converter(
     Ok(converter)
 }
 
-impl AudioToolboxAudio {
-    /// A session for `track`.
-    ///
-    /// # Errors
-    /// [`BackendError::Unsupported`] when `AudioToolbox` has no decoder for the track.
-    pub fn open(track: &TrackInfo) -> Result<Self, BackendError> {
-        let audio = track
-            .audio
-            .as_ref()
-            .ok_or_else(|| BackendError::Unsupported("not an audio track".into()))?;
-        let (input, cookie) = input_format(audio)?;
+impl Decoding {
+    fn of(
+        audio: &AudioTrack,
+        input: AudioStreamBasicDescription,
+        cookie: Vec<u8>,
+    ) -> Result<Self, BackendError> {
         let channels = input.mChannelsPerFrame;
         let output = AudioStreamBasicDescription {
             mSampleRate: input.mSampleRate,
@@ -718,12 +843,32 @@ impl AudioToolboxAudio {
             converter,
             formats: (input, output),
             cookie,
-            codec: audio.codec,
-            timescale: i64::from(track.timescale.max(1)),
             rate,
             channels,
             speakers: ordered.speakers,
             layout: ordered.layout,
+        })
+    }
+}
+
+impl AudioToolboxAudio {
+    /// A session for `track`.
+    ///
+    /// # Errors
+    /// [`BackendError::Unsupported`] when `AudioToolbox` has no decoder for the track.
+    pub fn open(track: &TrackInfo) -> Result<Self, BackendError> {
+        let audio = track
+            .audio
+            .as_ref()
+            .ok_or_else(|| BackendError::Unsupported("not an audio track".into()))?;
+        let (input, cookie) = input_format(audio)?;
+        let decoding = Decoding::of(audio, input, cookie)?;
+        let channels = decoding.channels;
+        Ok(Self {
+            decoding,
+            audio: audio.clone(),
+            timescale: i64::from(track.timescale.max(1)),
+            layers: Layers::of(audio),
             frames: packet_frames(audio.codec),
             lead: dropped(audio.codec),
             packets: VecDeque::new(),
@@ -746,15 +891,41 @@ impl AudioToolboxAudio {
         })
     }
 
+    fn decode(&mut self, packet: &Packet) -> Result<(), BackendError> {
+        self.feed.queued.push_back(packet.data.to_vec());
+        let frames = self.frames.and_then(|frames| frames(&packet.data));
+        self.packets.push_back((packet.pts, frames));
+        let planes = self.convert()?;
+        self.deliver(planes, false);
+        Ok(())
+    }
+
+    fn decode_held(&mut self) -> Result<(), BackendError> {
+        let Some(mut layers) = self.layers.take() else {
+            return Ok(());
+        };
+        if let Some(decoding) = layers
+            .richest()
+            .and_then(|input| Decoding::of(&self.audio, input, Vec::new()).ok())
+        {
+            self.feed.channels = u32::try_from(decoding.channels).unwrap_or(0);
+            self.output = vec![0.0; OUTPUT_FRAMES as usize * decoding.channels.max(1)];
+            self.decoding = decoding;
+        }
+        std::mem::take(&mut layers.held)
+            .iter()
+            .try_for_each(|packet| self.decode(packet))
+    }
+
     /// Runs the converter over the queued packets; returns the planes it produced.
     fn convert(&mut self) -> Result<Vec<Vec<f32>>, BackendError> {
-        let mut planes = vec![Vec::new(); self.channels];
+        let mut planes = vec![Vec::new(); self.decoding.channels];
         loop {
             let mut frames = OUTPUT_FRAMES;
             let mut list = AudioBufferList {
                 mNumberBuffers: 1,
                 mBuffers: [AudioBuffer {
-                    mNumberChannels: u32::try_from(self.channels).unwrap_or(0),
+                    mNumberChannels: u32::try_from(self.decoding.channels).unwrap_or(0),
                     mDataByteSize: u32::try_from(self.output.len() * 4).unwrap_or(u32::MAX),
                     mData: self.output.as_mut_ptr().cast(),
                 }],
@@ -763,7 +934,7 @@ impl AudioToolboxAudio {
             // stays borrowed for the call.
             let status = unsafe {
                 AudioConverterFillComplexBuffer(
-                    self.converter.0,
+                    self.decoding.converter.0,
                     Some(feed),
                     ptr::from_mut::<Feed>(&mut self.feed).cast(),
                     NonNull::from(&mut frames),
@@ -774,13 +945,13 @@ impl AudioToolboxAudio {
             if status != 0 && status != NO_INPUT_NOW {
                 return Err(BackendError::Failed(format!(
                     "AudioToolbox {} decode failed ({})",
-                    codec_name(self.codec),
+                    codec_name(self.audio.codec),
                     sys::status(status)
                 )));
             }
-            let produced = frames as usize * self.channels;
+            let produced = frames as usize * self.decoding.channels;
             for (index, sample) in self.output[..produced].iter().enumerate() {
-                planes[index % self.channels].push(*sample);
+                planes[index % self.decoding.channels].push(*sample);
             }
             if frames < OUTPUT_FRAMES {
                 return Ok(planes);
@@ -794,13 +965,14 @@ impl AudioToolboxAudio {
         if frames == 0 {
             return;
         }
-        let length = i64::try_from(frames).unwrap_or(0) * self.timescale / i64::from(self.rate);
+        let length =
+            i64::try_from(frames).unwrap_or(0) * self.timescale / i64::from(self.decoding.rate);
         self.next_pts = Some(pts.saturating_add(length));
         self.out.push_back(PcmChunk {
             pts,
-            sample_rate: self.rate,
+            sample_rate: self.decoding.rate,
             planes,
-            speakers: self.speakers,
+            speakers: self.decoding.speakers,
         });
     }
 
@@ -808,7 +980,7 @@ impl AudioToolboxAudio {
     /// packet gets what is left.
     fn deliver(&mut self, planes: Vec<Vec<f32>>, end: bool) {
         if self.decoded.is_empty() {
-            self.decoded = vec![VecDeque::from(vec![0.0; self.lead]); self.channels];
+            self.decoded = vec![VecDeque::from(vec![0.0; self.lead]); self.decoding.channels];
         }
         for (held, more) in self.decoded.iter_mut().zip(planes) {
             held.extend(more);
@@ -847,11 +1019,13 @@ impl AudioToolboxAudio {
 
 impl AudioDecodeBackend for AudioToolboxAudio {
     fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
-        self.feed.queued.push_back(packet.data.to_vec());
-        let frames = self.frames.and_then(|frames| frames(&packet.data));
-        self.packets.push_back((packet.pts, frames));
-        let planes = self.convert()?;
-        self.deliver(planes, false);
+        if let Some(layers) = &mut self.layers {
+            if layers.read(packet) {
+                self.decode_held()?;
+            }
+            return Ok(Submit::Accepted);
+        }
+        self.decode(packet)?;
         Ok(Submit::Accepted)
     }
 
@@ -864,6 +1038,7 @@ impl AudioDecodeBackend for AudioToolboxAudio {
     }
 
     fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.decode_held()?;
         self.feed.end = true;
         let planes = self.convert()?;
         self.deliver(planes, true);
@@ -875,14 +1050,17 @@ impl AudioDecodeBackend for AudioToolboxAudio {
     /// decoder no longer drops its leading samples, while a fresh converter drops them again as
     /// [`dropped`] counts.
     fn flush(&mut self) -> Result<(), BackendError> {
-        let (input, output) = self.formats;
-        self.converter = converter(
-            self.codec,
+        let (input, output) = self.decoding.formats;
+        self.decoding.converter = converter(
+            self.audio.codec,
             input,
             output,
-            &self.cookie,
-            self.layout.as_deref(),
+            &self.decoding.cookie,
+            self.decoding.layout.as_deref(),
         )?;
+        if let Some(layers) = &mut self.layers {
+            layers.held.clear();
+        }
         self.feed.queued.clear();
         self.feed.end = false;
         self.packets.clear();

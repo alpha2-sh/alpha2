@@ -1,6 +1,702 @@
 {
  "ffprobe": "n8.1.3",
  "files": {
+  "aac-joined-first.m4a": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "bits_per_sample": 0,
+      "channel_layout": "stereo",
+      "channels": 2,
+      "codec": "aac",
+      "codec_tag": "mp4a",
+      "default": true,
+      "discarded": 1,
+      "duration": 44012,
+      "first_packets": [
+       [
+        -1024,
+        -1024,
+        1024,
+        1,
+        263,
+        "74b5bbeda9b50857bbb2625d16bb6c0aaef4273220b09c94be5ea0c1e916dad9",
+        1024,
+        0,
+        1
+       ],
+       [
+        0,
+        0,
+        1024,
+        1,
+        313,
+        "fa7f2349c496ef08f7a9ac7711a4fb17833fb17cb3b6fa9841e11cb947522383",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        1024,
+        1024,
+        1,
+        205,
+        "2c961764d5ef9b6eabe4e888cdb72123213d38b8f253f2de71b518b7f09b2cc4",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        2048,
+        1024,
+        1,
+        251,
+        "b1df9eb77a7f38ba90b3be9e3248135513b83b46a006fdc0f1ef7575728bb57f",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        3072,
+        1024,
+        1,
+        249,
+        "dd9725558385d495aabf1fb3e617ae5d454b8d529a5747b925e92495573cf56c",
+        0,
+        0,
+        0
+       ],
+       [
+        4096,
+        4096,
+        1024,
+        1,
+        230,
+        "582400e592c230dc0bcf488ef055b13924bdd8ba0863e9f64b5b5e6b4ca6f2fc",
+        0,
+        0,
+        0
+       ],
+       [
+        5120,
+        5120,
+        1024,
+        1,
+        265,
+        "8c72e556d24fad0d110b72e3c6863cc05e23f9a8e78506abab9a558b0fc1b955",
+        0,
+        0,
+        0
+       ],
+       [
+        6144,
+        6144,
+        1024,
+        1,
+        250,
+        "be6d1a4ab95a15973945861f7e081aa200cb86a4e61759bc492434e11aa566b8",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "SoundHandler",
+      "id": 1,
+      "index": 0,
+      "kind": "audio",
+      "language": "und",
+      "packet_count": 44,
+      "packets_sha256": "89bac4d046ce1a02d3e98a9fccde63d6a2998063a827d34bda435c8e3958eff7",
+      "sample_rate": 44100,
+      "speakers": null,
+      "timescale": 44100,
+      "title": null
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "stereo",
+     "channels": 2,
+     "codec": "aac",
+     "codec_tag": "mp4a",
+     "default": true,
+     "discarded": 1,
+     "duration": 44032,
+     "first_packets": [
+      [
+       -1024,
+       -1024,
+       1024,
+       1,
+       263,
+       "74b5bbeda9b50857bbb2625d16bb6c0aaef4273220b09c94be5ea0c1e916dad9",
+       1024,
+       0,
+       1
+      ],
+      [
+       0,
+       0,
+       1024,
+       1,
+       313,
+       "fa7f2349c496ef08f7a9ac7711a4fb17833fb17cb3b6fa9841e11cb947522383",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       205,
+       "2c961764d5ef9b6eabe4e888cdb72123213d38b8f253f2de71b518b7f09b2cc4",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       251,
+       "b1df9eb77a7f38ba90b3be9e3248135513b83b46a006fdc0f1ef7575728bb57f",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       249,
+       "dd9725558385d495aabf1fb3e617ae5d454b8d529a5747b925e92495573cf56c",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       230,
+       "582400e592c230dc0bcf488ef055b13924bdd8ba0863e9f64b5b5e6b4ca6f2fc",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       265,
+       "8c72e556d24fad0d110b72e3c6863cc05e23f9a8e78506abab9a558b0fc1b955",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       250,
+       "be6d1a4ab95a15973945861f7e081aa200cb86a4e61759bc492434e11aa566b8",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 1,
+     "index": 0,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 44,
+     "packets_sha256": "89bac4d046ce1a02d3e98a9fccde63d6a2998063a827d34bda435c8e3958eff7",
+     "sample_rate": 44100,
+     "speakers": null,
+     "timescale": 44100,
+     "title": null
+    }
+   ]
+  },
+  "aac-joined-second.m4a": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "bits_per_sample": 0,
+      "channel_layout": "mono",
+      "channels": 1,
+      "codec": "aac",
+      "codec_tag": "mp4a",
+      "default": true,
+      "discarded": 1,
+      "duration": 48000,
+      "first_packets": [
+       [
+        -1024,
+        -1024,
+        1024,
+        1,
+        247,
+        "2f0f26a556d76b4cdec8d2433110bfa0c43144a821c6c23c3c437444410122b2",
+        1024,
+        0,
+        1
+       ],
+       [
+        0,
+        0,
+        1024,
+        1,
+        235,
+        "abbe20bb99bcab88502f662b8db3fe476cda774c918506c48ea8ed4693004fbe",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        1024,
+        1024,
+        1,
+        141,
+        "6c98efcbf93372476bc01c6853515f8e7f11be28c4f562d143b6d7f1b97cad0d",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        2048,
+        1024,
+        1,
+        203,
+        "3a32e9a13688f11a7733df1fdb30312841eedda92197773c9acfbc0f966513d4",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        3072,
+        1024,
+        1,
+        171,
+        "087ac217c3883ec7a4b38764e6bd0df3375860036a4b5382363f3e44669ff946",
+        0,
+        0,
+        0
+       ],
+       [
+        4096,
+        4096,
+        1024,
+        1,
+        189,
+        "44944d1b034d1d362548cde3363450276e88726221659395d5d19ca4f28d421d",
+        0,
+        0,
+        0
+       ],
+       [
+        5120,
+        5120,
+        1024,
+        1,
+        169,
+        "dedef27b735d2fb137a18b7fcda0cb555b9df783355e5d94105eb691c3e03b6e",
+        0,
+        0,
+        0
+       ],
+       [
+        6144,
+        6144,
+        1024,
+        1,
+        176,
+        "a2ca341aa76b6c53d3fcfd21909e4f3a885231c9ba0ea5e05e20032646247b43",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "SoundHandler",
+      "id": 1,
+      "index": 0,
+      "kind": "audio",
+      "language": "und",
+      "packet_count": 48,
+      "packets_sha256": "d8e75cf4cfdf61a18c4d0b01a17cccb65c135e6e9eddcb676a757d0d7ccbe2dc",
+      "sample_rate": 48000,
+      "speakers": null,
+      "timescale": 48000,
+      "title": null
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "mono",
+     "channels": 1,
+     "codec": "aac",
+     "codec_tag": "mp4a",
+     "default": true,
+     "discarded": 1,
+     "duration": 48000,
+     "first_packets": [
+      [
+       -1024,
+       -1024,
+       1024,
+       1,
+       247,
+       "2f0f26a556d76b4cdec8d2433110bfa0c43144a821c6c23c3c437444410122b2",
+       1024,
+       0,
+       1
+      ],
+      [
+       0,
+       0,
+       1024,
+       1,
+       235,
+       "abbe20bb99bcab88502f662b8db3fe476cda774c918506c48ea8ed4693004fbe",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       141,
+       "6c98efcbf93372476bc01c6853515f8e7f11be28c4f562d143b6d7f1b97cad0d",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       203,
+       "3a32e9a13688f11a7733df1fdb30312841eedda92197773c9acfbc0f966513d4",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       171,
+       "087ac217c3883ec7a4b38764e6bd0df3375860036a4b5382363f3e44669ff946",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       189,
+       "44944d1b034d1d362548cde3363450276e88726221659395d5d19ca4f28d421d",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       169,
+       "dedef27b735d2fb137a18b7fcda0cb555b9df783355e5d94105eb691c3e03b6e",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       176,
+       "a2ca341aa76b6c53d3fcfd21909e4f3a885231c9ba0ea5e05e20032646247b43",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 1,
+     "index": 0,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 48,
+     "packets_sha256": "d8e75cf4cfdf61a18c4d0b01a17cccb65c135e6e9eddcb676a757d0d7ccbe2dc",
+     "sample_rate": 48000,
+     "speakers": null,
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
+  "aac-joined.m4a": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "bits_per_sample": 0,
+      "channel_layout": "stereo",
+      "channels": 2,
+      "codec": "aac",
+      "codec_tag": "mp4a",
+      "default": true,
+      "discarded": 1,
+      "duration": 89082,
+      "first_packets": [
+       [
+        -1024,
+        -1024,
+        1024,
+        1,
+        263,
+        "74b5bbeda9b50857bbb2625d16bb6c0aaef4273220b09c94be5ea0c1e916dad9",
+        1024,
+        0,
+        1
+       ],
+       [
+        0,
+        0,
+        1024,
+        1,
+        313,
+        "fa7f2349c496ef08f7a9ac7711a4fb17833fb17cb3b6fa9841e11cb947522383",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        1024,
+        1024,
+        1,
+        205,
+        "2c961764d5ef9b6eabe4e888cdb72123213d38b8f253f2de71b518b7f09b2cc4",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        2048,
+        1024,
+        1,
+        251,
+        "b1df9eb77a7f38ba90b3be9e3248135513b83b46a006fdc0f1ef7575728bb57f",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        3072,
+        1024,
+        1,
+        249,
+        "dd9725558385d495aabf1fb3e617ae5d454b8d529a5747b925e92495573cf56c",
+        0,
+        0,
+        0
+       ],
+       [
+        4096,
+        4096,
+        1024,
+        1,
+        230,
+        "582400e592c230dc0bcf488ef055b13924bdd8ba0863e9f64b5b5e6b4ca6f2fc",
+        0,
+        0,
+        0
+       ],
+       [
+        5120,
+        5120,
+        1024,
+        1,
+        265,
+        "8c72e556d24fad0d110b72e3c6863cc05e23f9a8e78506abab9a558b0fc1b955",
+        0,
+        0,
+        0
+       ],
+       [
+        6144,
+        6144,
+        1024,
+        1,
+        250,
+        "be6d1a4ab95a15973945861f7e081aa200cb86a4e61759bc492434e11aa566b8",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "SoundHandler",
+      "id": 1,
+      "index": 0,
+      "kind": "audio",
+      "language": "und",
+      "packet_count": 92,
+      "packets_sha256": "cbf300722bda630ac1dead48e809e79a052d095058f65c7f2d15a23c0c6a2f16",
+      "sample_rate": 44100,
+      "speakers": null,
+      "timescale": 44100,
+      "title": null
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "stereo",
+     "channels": 2,
+     "codec": "aac",
+     "codec_tag": "mp4a",
+     "default": true,
+     "discarded": 1,
+     "duration": 89073,
+     "first_packets": [
+      [
+       -1024,
+       -1024,
+       1024,
+       1,
+       263,
+       "74b5bbeda9b50857bbb2625d16bb6c0aaef4273220b09c94be5ea0c1e916dad9",
+       1024,
+       0,
+       1
+      ],
+      [
+       0,
+       0,
+       1024,
+       1,
+       313,
+       "fa7f2349c496ef08f7a9ac7711a4fb17833fb17cb3b6fa9841e11cb947522383",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       205,
+       "2c961764d5ef9b6eabe4e888cdb72123213d38b8f253f2de71b518b7f09b2cc4",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       251,
+       "b1df9eb77a7f38ba90b3be9e3248135513b83b46a006fdc0f1ef7575728bb57f",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       249,
+       "dd9725558385d495aabf1fb3e617ae5d454b8d529a5747b925e92495573cf56c",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       230,
+       "582400e592c230dc0bcf488ef055b13924bdd8ba0863e9f64b5b5e6b4ca6f2fc",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       265,
+       "8c72e556d24fad0d110b72e3c6863cc05e23f9a8e78506abab9a558b0fc1b955",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       250,
+       "be6d1a4ab95a15973945861f7e081aa200cb86a4e61759bc492434e11aa566b8",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 1,
+     "index": 0,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 92,
+     "packets_sha256": "cbf300722bda630ac1dead48e809e79a052d095058f65c7f2d15a23c0c6a2f16",
+     "sample_rate": 44100,
+     "speakers": null,
+     "timescale": 44100,
+     "title": null
+    }
+   ]
+  },
   "audio-aac-3.0.mp4": {
    "remux": {
     "tracks": [
@@ -1704,6 +2400,128 @@
      "language": "und",
      "packet_count": 16,
      "packets_sha256": "ed24b51170bbc4cd55505b6c0fc2edcf8faef3f698bf6728a731624f2ce5638b",
+     "sample_rate": 48000,
+     "speakers": [
+      "FL",
+      "FR",
+      "FC",
+      "SL",
+      "SR"
+     ],
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
+  "audio-eac3-three-blocks.mp4": {
+   "tracks": [
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "5.0(side)",
+     "channels": 5,
+     "codec": "eac3",
+     "codec_tag": "ec-3",
+     "default": true,
+     "discarded": 0,
+     "duration": 23712,
+     "first_packets": [
+      [
+       -256,
+       -256,
+       1536,
+       1,
+       6144,
+       "6d4bb03920c56d6e68bc97e1fd978543393f9e339fcf94fd46ac1d6eb69e8374",
+       256,
+       0,
+       0
+      ],
+      [
+       1280,
+       1280,
+       1536,
+       1,
+       6144,
+       "33fdab9b309f5e371977326e0cc67dc6e7af785f3fa0e0270ae8b9e43799636c",
+       0,
+       0,
+       0
+      ],
+      [
+       2816,
+       2816,
+       1536,
+       1,
+       6144,
+       "7a8569ec100b24100ad8821924edaa76954bbb873748169bd5c4dd0ae11dcd32",
+       0,
+       0,
+       0
+      ],
+      [
+       4352,
+       4352,
+       1536,
+       1,
+       6144,
+       "e6737aad9befa5c982f708e7b96862ace527edcadd96e07e4a019f06aa54760c",
+       0,
+       0,
+       0
+      ],
+      [
+       5888,
+       5888,
+       1536,
+       1,
+       6144,
+       "a039490ef088a6c8679bb7bb1ab0f7f6a756d393068d90ece5fb9ce967287a82",
+       0,
+       0,
+       0
+      ],
+      [
+       7424,
+       7424,
+       1536,
+       1,
+       6144,
+       "528b893fb0de64144a5fee7463a43f2f15295261bc45cb95d3276f899ecd35f9",
+       0,
+       0,
+       0
+      ],
+      [
+       8960,
+       8960,
+       1536,
+       1,
+       6144,
+       "bb7533bd003976527f80abc39beb3036ed2916e08ed01ca4ff5dbafe6d36fbea",
+       0,
+       0,
+       0
+      ],
+      [
+       10496,
+       10496,
+       1536,
+       1,
+       6144,
+       "7a8569ec100b24100ad8821924edaa76954bbb873748169bd5c4dd0ae11dcd32",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 1,
+     "index": 0,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 16,
+     "packets_sha256": "9ca4e7493a719017b7c8088b25947ae7af9c3d2126912b2c1a28a252dac5b2fc",
      "sample_rate": 48000,
      "speakers": [
       "FL",

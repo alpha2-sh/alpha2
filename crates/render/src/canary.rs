@@ -204,6 +204,7 @@ impl LostState {
             self.hung
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
                 .unwrap_or(lost),
         )
     }

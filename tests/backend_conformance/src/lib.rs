@@ -223,11 +223,13 @@ macro_rules! conformance_tests {
             audio_seek_before_the_stream_keeps_its_initial_gap,
             audio_seek_matches_a_linear_decode,
             audio_seek_matches_a_linear_decode_in_every_container,
+            audio_seek_in_he_aac_keeps_the_stereo_picture,
             audio_seek_near_a_raw_stream_start,
             audio_timestamp_gap_is_silence,
             audio_streams_open_by_ordinal,
             audio_default_stream_is_the_default_flagged_one,
             audio_of_a_cut_off_file_fails_a_strict_decode,
+            audio_joined_parts_decode_as_the_parts,
         );
     };
     (@cases $backend:expr; $($case:ident),* $(,)?) => {

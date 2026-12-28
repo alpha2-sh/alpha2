@@ -1172,7 +1172,8 @@ jobs:
         run: >-
           cargo clippy -p alpha2-native -p alpha2-native-gpu -p alpha2-host
           -p alpha2-host-media -p alpha2-host-pipeline -p alpha2-host-plugins
-          -p alpha2-host-protocol -p alpha2-ffmpeg-bridge -p alpha2-os -p alpha2-build-support
+          -p alpha2-host-protocol -p alpha2-host-worker -p alpha2-ffmpeg-bridge -p alpha2-os
+          -p alpha2-build-support
           ${{ runner.os == 'macOS' && '-p alpha2-apple-media -p alpha2-mobile' || '' }}
           --all-features --all-targets -- -D warnings
       - id: native-features
@@ -1184,7 +1185,8 @@ jobs:
         run: >-
           cargo "+$MSRV" check -p alpha2-native -p alpha2-native-gpu -p alpha2-host
           -p alpha2-host-media -p alpha2-host-pipeline -p alpha2-host-plugins
-          -p alpha2-host-protocol -p alpha2-ffmpeg-bridge -p alpha2-os -p alpha2-build-support
+          -p alpha2-host-protocol -p alpha2-host-worker -p alpha2-ffmpeg-bridge -p alpha2-os
+          -p alpha2-build-support
           --all-targets --all-features
       - name: The benches build
         id: benches
@@ -1249,10 +1251,12 @@ jobs:
         'aarch64-apple-ios aarch64-apple-ios-sim' }}
       MOBILE_PACKAGES: -p alpha2-os -p alpha2-native-gpu -p alpha2-extensions -p alpha2-text
         -p alpha2-host-media -p alpha2-host-plugins -p alpha2-host-protocol -p alpha2-host-pipeline
+        -p alpha2-host-worker
         -p alpha2-container -p alpha2-backend-conformance -p alpha2-android-media
         -p alpha2-apple-media -p alpha2-mobile
       MOBILE_ALL_FEATURE_PACKAGES: -p alpha2 -p alpha2-compose -p alpha2-host-media
-        -p alpha2-host-plugins -p alpha2-host-protocol -p alpha2-host-pipeline -p alpha2-mobile
+        -p alpha2-host-plugins -p alpha2-host-protocol -p alpha2-host-pipeline
+        -p alpha2-host-worker -p alpha2-mobile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: matrix.platform == 'android'
@@ -1419,6 +1423,7 @@ jobs:
           cargo test --locked --all-features --no-fail-fast -p alpha2-os -p alpha2-build-support
           -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-native-gpu -p alpha2-gpu -p alpha2-host
           -p alpha2-host-media -p alpha2-host-pipeline -p alpha2-host-plugins -p alpha2-host-protocol
+          -p alpha2-host-worker
           2>&1 | tee target/test-logs/debug.log
       - name: Apple media and mobile tests (debug, single-threaded)
         id: apple-debug
@@ -1438,7 +1443,7 @@ jobs:
           cargo test --locked --release --all-features --no-fail-fast -p alpha2-os
           -p alpha2-build-support -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-native-gpu
           -p alpha2-gpu -p alpha2-host -p alpha2-host-media -p alpha2-host-pipeline
-          -p alpha2-host-plugins -p alpha2-host-protocol
+          -p alpha2-host-plugins -p alpha2-host-protocol -p alpha2-host-worker
           2>&1 | tee target/test-logs/release.log
       - name: Apple media and mobile tests (release, single-threaded)
         id: apple-release

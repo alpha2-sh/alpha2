@@ -62,7 +62,7 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
 
 ## `alpha2-host`
 
-`alpha2-host` renders projects on the GPU (or CPU) to MP4, MOV, Matroska, WebM, or audio-only WAVE. Run `alpha2-host` with no arguments to print all flags.
+`alpha2-host` renders projects on the GPU (or CPU) to MP4, MOV, Matroska, WebM, or audio-only WAVE. MP4 and MOV files have their index first ([Containers, codecs, and color](host-protocol.md#containers-codecs-and-color)). Run `alpha2-host` with no arguments to print all flags.
 
 ### Subcommands
 
@@ -291,7 +291,7 @@ Cisco's binary license is reproduced in `THIRD_PARTY_NOTICES.md`.
 | `alpha2 render <media> <out.png>` | Writes the first video frame as PNG. |
 | `alpha2 thumbnail <media> <out.png> [--auto \| --at <seconds>]` | Writes one PNG frame at a source timestamp or (`--auto`, default) the sharpest non-black/non-white frame among 9 sampled frames. |
 | `alpha2 transcode <media> <out.mp4\|.mov\|.mkv\|.webm> [--proxy half\|quarter] [--video-codec <id>]` | Re-encodes video at full, half, or quarter size into the extension's container (defaults to container codec if a CPU-input encoder exists, else another supported codec, printing which). |
-| `alpha2 export-audio <media> <out.wav>` | Decodes audio resampled to 48 kHz into a WAV file starting at time 0. |
+| `alpha2 export-audio <media> <out.wav>` | Decodes audio resampled to 48 kHz into a WAV file of 32-bit float samples starting at time 0. A WAV file holds 4 GiB: 3.1 hours of stereo, 62 minutes of 5.1. A longer source is refused before the file is made. |
 | `alpha2 waveform <media> [bucket-ms] [levels]` | Prints JSON waveform summaries (min, max, RMS per bucket; default 10 ms and 6 levels, each 4x coarser). |
 
 - Decoding commands accept `--decode-policy strict|tolerant` (default `ALPHA2_DECODE_POLICY`, else `strict`): `strict` fails on first damaged input; `tolerant` skips damaged input and reports counts at the end. A file cut off before the end its container declares counts as damaged input when decoding reaches the cut.
@@ -309,7 +309,7 @@ For the pinned FFmpeg runtime, use the release archives.
 
 ### Native crate layout
 
-- Host support is split into four acyclic crates: `alpha2-host-media` (media probing, encode/decode glue, remote range reader), `alpha2-host-plugins` (wasm/native plugin loading and worker isolation), `alpha2-host-protocol` (wire framing and request types), and `alpha2-host-pipeline` (export, still, audio, and extraction pipelines).
+- Host support is split into five acyclic crates: `alpha2-host-media` (media probing, encode/decode glue, remote range reader), `alpha2-host-plugins` (wasm/native plugin loading and worker isolation), `alpha2-host-worker` (worker processes: pipes, deadlines, reaping, idle pool), `alpha2-host-protocol` (wire framing and request types), and `alpha2-host-pipeline` (export, still, audio, and extraction pipelines).
 - `alpha2-host` accesses FFmpeg through `alpha2-native` with no direct dependency on `alpha2-ffmpeg-bridge`.
 - `alpha2-gpu`'s `validation_log` module is gated behind the opt-in `validation-log` feature (enabled only in workspace dev-dependencies); default builds enforce `forbid(unsafe_code)`.
 

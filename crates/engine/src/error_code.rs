@@ -35,6 +35,8 @@ pub enum ErrorCode {
     GpuDeviceHung,
     /// GPU work did not complete within the wait timeout.
     GpuTimeout,
+    /// The request was cancelled.
+    Cancelled,
     /// A defect in the engine failed the request; the engine stays usable.
     Internal,
     /// A failure nothing classified.
@@ -43,7 +45,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, for tables and tests.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::InvalidInput,
         Self::MissingInput,
         Self::IncompleteComposition,
@@ -53,6 +55,7 @@ impl ErrorCode {
         Self::GpuDeviceLost,
         Self::GpuDeviceHung,
         Self::GpuTimeout,
+        Self::Cancelled,
         Self::Internal,
         Self::Alpha2Error,
     ];
@@ -70,6 +73,7 @@ impl ErrorCode {
             Self::GpuDeviceLost => "GPU_DEVICE_LOST",
             Self::GpuDeviceHung => "GPU_DEVICE_HUNG",
             Self::GpuTimeout => "GPU_TIMEOUT",
+            Self::Cancelled => "CANCELLED",
             Self::Internal => "INTERNAL",
             Self::Alpha2Error => "ALPHA2_ERROR",
         }
@@ -96,7 +100,7 @@ impl ErrorCode {
             return Some(eval_code(error));
         }
         if let Some(error) = error.downcast_ref::<RenderError>() {
-            return Some(render_code(*error));
+            return Some(render_code(error));
         }
         if let Some(error) = error.downcast_ref::<TextError>() {
             return Some(text_error_code(error));
@@ -106,7 +110,7 @@ impl ErrorCode {
         }
         if let Some(error) = error.downcast_ref::<GraphError>() {
             return Some(match error {
-                GraphError::Render(error) => render_code(*error),
+                GraphError::Render(error) => render_code(error),
                 _ => Self::InvalidInput,
             });
         }
@@ -132,12 +136,13 @@ impl ErrorCode {
     }
 }
 
-/// The GPU error class of the first [`RenderError::Gpu`] in `error`'s source chain. Out of memory
+/// The GPU error class of the first [`RenderError::Gpu`] or [`RenderError::PipelineCreation`] in
+/// `error`'s source chain. Out of memory
 /// and validation have no protocol code; failure reports classify them with this.
 #[must_use]
 pub fn gpu_error_of(error: &(dyn Error + 'static)) -> Option<alpha2_gpu::GpuErrorKind> {
     let render = |error: &RenderError| match error {
-        RenderError::Gpu { kind } => Some(*kind),
+        RenderError::Gpu { kind } | RenderError::PipelineCreation { kind, .. } => Some(*kind),
         RenderError::FrameExceedsGpuMemory { .. } => Some(alpha2_gpu::GpuErrorKind::OutOfMemory),
         _ => None,
     };
@@ -197,7 +202,7 @@ impl EngineError {
     pub fn code(&self) -> ErrorCode {
         match self {
             Self::Evaluate(error) => eval_code(error),
-            Self::Render(error) => render_code(*error),
+            Self::Render(error) => render_code(error),
             Self::Text(error) => text_error_code(error),
             Self::InvalidQualityProfile
             | Self::OutOfRange
@@ -217,7 +222,7 @@ impl EngineError {
 fn text_error_code(error: &TextError) -> ErrorCode {
     match error {
         TextError::Raster(error) => text_code(error),
-        TextError::Render(error) => render_code(*error),
+        TextError::Render(error) => render_code(error),
     }
 }
 
@@ -243,7 +248,7 @@ fn eval_code(error: &EvalError) -> ErrorCode {
     }
 }
 
-fn render_code(error: RenderError) -> ErrorCode {
+fn render_code(error: &RenderError) -> ErrorCode {
     match error {
         RenderError::ZeroDimension
         | RenderError::DimensionTooLarge
@@ -268,6 +273,7 @@ fn render_code(error: RenderError) -> ErrorCode {
         | RenderError::ExternalTextureSync(Some(GpuFault::DeviceLost)) => ErrorCode::GpuDeviceLost,
         RenderError::GpuDeviceHung { .. }
         | RenderError::ExternalTextureSync(Some(GpuFault::DeviceHung)) => ErrorCode::GpuDeviceHung,
+        RenderError::Stopped => ErrorCode::Cancelled,
         RenderError::UniformArenaOverrun => ErrorCode::Internal,
         // A GPU rejection is the engine's failure, not the caller's input.
         _ => ErrorCode::Alpha2Error,

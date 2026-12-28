@@ -10,6 +10,7 @@ use super::describe::{self, Family};
 use super::fragment::{self, FragmentTrack};
 use super::index::{self, Index, KEY};
 use super::movie::{self, Brands};
+use crate::audio::eac3::eac3_packet_frames;
 use crate::{
     AudioTrack, ContainerReader, DemuxError, FourCc, Packet, Source, TrackId, TrackInfo, TrackKind,
     VideoTrack,
@@ -337,27 +338,12 @@ fn frame_rate(index: &Index, timescale: u32) -> Option<FrameRate> {
         .flatten()
 }
 
-/// Bytes of an E-AC-3 syncframe up to its `numblkscod`.
-const EAC3_HEADER: u64 = 5;
-
-/// The frame length of an E-AC-3 syncframe, from its `numblkscod`.
-fn eac3_samples(data: &[u8]) -> Option<i64> {
-    if data.get(..2)? != [0x0b, 0x77] {
-        return None;
-    }
-    let byte = *data.get(4)?;
-    let blocks = if byte >> 6 == 3 {
-        6
-    } else {
-        [1, 2, 3, 6][usize::from((byte >> 4) & 3)]
-    };
-    Some(256 * blocks)
-}
+const MAX_EAC3_PACKET: u64 = 1 << 20;
 
 impl TrackState {
-    /// The packet times of entry `at`, as `FFmpeg` hands them out. `head` opens its packet, which
-    /// has `len` bytes.
-    fn times(&self, at: usize, head: &[u8], len: u64) -> (i64, i64, i64) {
+    /// The packet times of entry `at`, as `FFmpeg` hands them out. `data` is its packet, or
+    /// empty when only its start is needed, and `len` the packet's size.
+    fn times(&self, at: usize, data: &[u8], len: u64) -> (i64, i64, i64) {
         let index = &self.index;
         let entry = index.entries[at];
         let dts = entry.dts;
@@ -385,9 +371,9 @@ impl TrackState {
         match self.family {
             Family::Ac3 => duration = 1536,
             Family::Eac3 => {
-                if let Some(samples) = eac3_samples(head) {
+                if let Some(samples) = eac3_packet_frames(data) {
                     duration = index::rescale(
-                        samples,
+                        i64::try_from(samples).unwrap_or(i64::MAX),
                         i64::from(self.timescale),
                         i64::from(self.sample_rate.max(1)),
                     );
@@ -566,17 +552,17 @@ impl ContainerReader for Mp4Reader {
             .enumerate()
             .filter(|(_, entry)| entry.flags & index::DISCARD == 0);
         let latest = if state.family == Family::Eac3 {
-            // Only the frame header tells how many samples an E-AC-3 packet holds.
+            // Only the frame headers tell how many samples an E-AC-3 packet holds.
             let Some((at, entry)) = shown.max_by_key(|(at, _)| state.times(*at, &[], 0).0) else {
                 return Ok(None);
             };
             let len = u64::from(entry.size);
-            let mut head = Vec::new();
+            let mut data = Vec::new();
             self.source.seek(SeekFrom::Start(entry.pos))?;
             (&mut self.source)
-                .take(len.min(EAC3_HEADER))
-                .read_to_end(&mut head)?;
-            let (pts, _, duration) = state.times(at, &head, len);
+                .take(len.min(MAX_EAC3_PACKET))
+                .read_to_end(&mut data)?;
+            let (pts, _, duration) = state.times(at, &data, len);
             Some(pts.saturating_add(duration))
         } else {
             shown

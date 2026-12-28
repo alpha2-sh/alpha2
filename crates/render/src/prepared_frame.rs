@@ -87,7 +87,7 @@ impl PreparedFrame {
             {
                 *prepared = Some(
                     renderer
-                        .prepare_vector(scene, graph.size, blend_space)
+                        .prepare_vector(scene, graph.size, blend_space, &|| graph.is_stopped())
                         .map(Box::new),
                 );
             }

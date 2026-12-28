@@ -34,8 +34,10 @@ use crate::video_frame::HardwareDecodeFallback;
     feature = "hwdecode"
 ))]
 use crate::video_frame::{HardwareDecoderSpec, HardwareOpenError};
+use alpha2_container::{AudioCodec, FourCc};
 use alpha2_ffmpeg_bridge::{
     CustomInput, DecodedFrame, DemuxInput, InputLocation, InputReader, OpenInputError,
+    codec_parameters_extradata, packet_bytes,
 };
 use alpha2_media::{
     AudioBlock, CancelToken, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest, DecodeResult,
@@ -43,7 +45,7 @@ use alpha2_media::{
     Speaker, SpeakerLayout, StreamInfo, StreamKind,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
-use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecRef, AVPacket};
+use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVCodecRef, AVPacket};
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
@@ -383,17 +385,34 @@ struct MadeUpTimestamps {
     rate_changed: bool,
 }
 
-/// How far before a seek target decoding restarts.
-///
-/// A decoder resuming mid-stream lacks history (AAC's first frame misses the previous overlap), so
-/// decoding from 100 ms early and discarding up to the target matches a straight decode.
-const AUDIO_SEEK_PREROLL_TICKS: i64 = TICKS_PER_SECOND / 10;
+fn audio_codec(id: ffi::AVCodecID) -> AudioCodec {
+    match id {
+        ffi::AV_CODEC_ID_AAC | ffi::AV_CODEC_ID_AAC_LATM => AudioCodec::Aac,
+        ffi::AV_CODEC_ID_MP3 => AudioCodec::Mp3,
+        ffi::AV_CODEC_ID_OPUS => AudioCodec::Opus,
+        ffi::AV_CODEC_ID_VORBIS => AudioCodec::Vorbis,
+        ffi::AV_CODEC_ID_AC3 => AudioCodec::Ac3,
+        ffi::AV_CODEC_ID_EAC3 => AudioCodec::Eac3,
+        ffi::AV_CODEC_ID_DTS => AudioCodec::Dts,
+        _ => AudioCodec::Other(FourCc([0; 4])),
+    }
+}
 
-/// How far before a seek target decoding restarts in Opus (400 ms).
+/// How far before a seek target decoding of a stream restarts, in ticks.
 ///
-/// RFC 7845 asks for at least 80 ms, but the decoder converges slowly: the target's samples are
-/// still 2e-2 off from 100 ms, 1e-4 from 250 ms and under 1e-6 from 400 ms.
-const OPUS_SEEK_PREROLL_TICKS: i64 = TICKS_PER_SECOND * 2 / 5;
+/// `FFmpeg` gives the doubled rate of an HE-AAC stream, so an ADTS stream's core rate comes from the
+/// header of its `first` packet.
+fn stream_seek_preroll(parameters: &AVCodecParameters, first: Option<&[u8]>) -> i64 {
+    let codec = audio_codec(parameters.codec_id);
+    let extradata = codec_parameters_extradata(parameters);
+    let config = Some(&*extradata).filter(|bytes| !bytes.is_empty());
+    let rate = first
+        .filter(|_| codec == AudioCodec::Aac)
+        .and_then(alpha2_container::adts_sample_rate)
+        .or_else(|| u32::try_from(parameters.sample_rate).ok())
+        .unwrap_or(0);
+    alpha2_container::audio_seek_preroll(&codec, config, rate).ticks()
+}
 
 impl NativeAudioDecoder {
     /// Selects strict failure (default) or bounded, reported recovery.
@@ -463,11 +482,12 @@ impl NativeAudioDecoder {
             .get(selected)
             .ok_or(DecodeError::OutOfRange)?;
         let time_base = stream.time_base;
-        let seek_preroll = if stream.codecpar().codec_id == ffi::AV_CODEC_ID_OPUS {
-            OPUS_SEEK_PREROLL_TICKS
-        } else {
-            AUDIO_SEEK_PREROLL_TICKS
-        };
+        let first = prefetched
+            .iter()
+            .filter_map(|packet| packet.as_ref().ok()?.as_ref())
+            .find(|packet| usize::try_from(packet.stream_index).ok() == Some(selected))
+            .map(packet_bytes);
+        let seek_preroll = stream_seek_preroll(&stream.codecpar(), first.as_deref());
         // ADTS has no timestamps: the `aac` demuxer counts each packet as `frame_size` samples at
         // the starting rate, whatever rate a later header names.
         let made_up = (input.iformat().name() == c"aac")
@@ -570,6 +590,23 @@ impl NativeAudioDecoder {
         self.speakers_assumed
     }
 
+    /// Where the container says the selected stream ends on the source's timeline, if it says so. A
+    /// length guessed from the bit rate does not count.
+    #[must_use]
+    pub fn stated_end(&self) -> Option<MediaTime> {
+        let stream = self
+            .streams
+            .iter()
+            .find(|stream| stream.index == self.audio_index)?;
+        if self.input.duration_estimation_method == ffi::AVFMT_DURATION_FROM_BITRATE {
+            return None;
+        }
+        let start = av_rescale_q(self.stream_start(), self.time_base, tick_base());
+        Some(MediaTime::from_ticks(
+            start.saturating_add(stream.duration?.ticks()),
+        ))
+    }
+
     /// The selected stream's first timestamp in its time base, or zero when unknown.
     fn stream_start(&self) -> i64 {
         self.input
@@ -648,7 +685,7 @@ impl NativeAudioDecoder {
     /// Forgets everything decoded; the next output is no earlier than `first`.
     fn restart(&mut self, first: Option<i64>) {
         self.converter = None;
-        self.timeline = SourceTimeline::new(self.sample_rate, self.channel_count, first);
+        self.timeline.restart(self.channel_count, first);
         self.pending.iter_mut().for_each(VecDeque::clear);
         self.next_sample = None;
         self.demux_eof = false;

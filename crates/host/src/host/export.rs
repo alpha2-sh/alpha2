@@ -703,7 +703,7 @@ impl Host {
         };
         let video_encoder = first.map_err(|refused| no_encoder(&refused))?;
         let video_encoder_name = video_encoder.encoder_name.clone();
-        let providers = self.export_providers(&project, size);
+        let providers = self.export_providers(&snapshot, size);
         let mut synchronous_frames = (!pipeline_enabled)
             .then(|| {
                 NativeFrames::new(
@@ -712,6 +712,7 @@ impl Host {
                     &project,
                     assets,
                     self.failure.decoding(),
+                    cancel.clone(),
                 )
             })
             .transpose()?;
@@ -1206,10 +1207,17 @@ impl Host {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(time) = exporter.pending_time() {
                         texts
-                            .prepare_at(self.renderer.text_upload(), &snapshot, time, size)
+                            .prepare_at_until(
+                                self.renderer.text_upload(),
+                                &snapshot,
+                                time,
+                                size,
+                                &cancel,
+                            )
                             .map_err(HostPipelineError::from_error)?;
                     }
-                    let frame_provider = FramesWithText::new(frame_provider, &texts);
+                    let frame_provider =
+                        FramesWithText::new(frame_provider, &texts).with_stop(&cancel);
                     let render_started = Instant::now();
                     let mut step_timings = ExportStepTimings::default();
                     if let RendererBackend::Cpu(renderer) = &self.renderer {
@@ -1750,11 +1758,6 @@ impl Host {
             encode_state.completed_video,
         );
         crate::metrics::add_gpu_time_metrics(&mut result["performance"], self.renderer.gpu());
-        if let Some(remote) = &self.remote {
-            for (name, value) in remote.performance() {
-                result["performance"][name] = value;
-            }
-        }
         // A hardware encoder fed CPU frames copies each to its device inside the driver, where
         // nothing counts it, so the frame bytes are an estimate.
         let estimated = selection.hardware_accelerated;

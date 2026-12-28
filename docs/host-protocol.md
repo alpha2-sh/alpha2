@@ -242,8 +242,9 @@ Each container supports only codecs decoded by mainstream players (first listed 
 | `webm` | `vp9`, `av1` | `opus` |
 | `wav` | none | `pcm-f32`, `pcm-s24`, `pcm-s16` |
 
-- Unknown containers, mismatched extensions, unsupported container/codec combinations, video in `wav`, or codecs unavailable in the host's FFmpeg fail with `INVALID_INPUT` before opening outputs.
+- Unknown containers, mismatched extensions, unsupported container/codec combinations, video in `wav`, codecs unavailable in the host's FFmpeg, or more sound than the 4 GiB a `wav` holds (3.1 hours of stereo `pcm-f32`) fail with `INVALID_INPUT` before opening outputs.
 - `capabilities.encode.containers` reports the same table (`id`, `extensions`, `audioOnlyExtensions`, `video`, `audio`, `defaultVideoCodec`, `defaultAudioCodec`), alongside `encode.video`, `encode.audio`, and `encode.output` (`{ "alpha", "tenBit" }`).
+- `mp4` and `mov` files have their index (`moov`) before the media data, so a player can start one from a plain link before it has the whole file. The host moves it there while `finalizing`, which writes the media data a second time in place.
 - Matroska and WebM store millisecond timestamps, so frames align to the frame grid within 0.5 ms.
 - Every export is SDR tagged BT.709 (primaries, transfer, matrix, limited range) in container and bitstream where supported (not MPEG-4 Part 2). Pixels are stored sRGB-encoded. Sources tagged BT.709 or sRGB produce identical codes; other matrices/ranges are converted, BT.2020 and Display P3 primaries convert to BT.709, and PQ/HLG sources are tone-mapped.
 
@@ -314,7 +315,7 @@ The `performance` object splits `renderMs` and reports pipeline timings and reso
 - `providerSourceBytes` covers open extension sources. The animated images and image sequences an export shows at the same time each keep an equal share of it in decoded frames, at most 256 MiB; a share too small for a frame decodes more often, with the same output.
 - On memory-constrained hosts/containers, default budgets shrink proportionally to half of usable memory, and default `inFlightBytes` is capped at a quarter of `capabilities.gpu.memory.budgetBytes`.
 - **Pre-render admission**: before opening outputs, `export` and `still` compare their working set with available memory (lower of OS available memory and remaining cgroup/job limit excluding file cache). The working set is 1 frame in flight, the decoder sessions the render will open, 1 decoded frame set at largest source size and system-memory renderer images. A session decoding on a discrete GPU counts 3 pictures of system memory, any other one its estimated size (see [`native.md`](native.md#decoder-sessions)). Where that is too much, the host first keeps fewer idle sessions, then lowers decoder threads, then the session count (not one set with `ALPHA2_DECODER_SESSIONS`). If one session with one thread still does not fit, the request fails with `RESOURCE_LIMIT` (`failure.stage: "machine-memory"`). `failure.stage: "decoder-surfaces"` means that `hardware-required` needs more decoder surfaces in one frame than `ALPHA2_DECODE_SURFACES` and `ALPHA2_DECODE_SURFACE_BYTES` allow.
-- **Linux cgroup watchdog**: every 50 ms during rendering, if cgroup working set (charge minus `inactive_file` and `active_file`) reaches 95% of the lowest cgroup limit (v1 or v2), the host stops the newest running export first with `RESOURCE_LIMIT` (`failure.stage: "memory-limit-reached"`). Uncaught kernel OOM kills report `HOST_OOM_KILLED` (`OUT_OF_MEMORY`) in clients.
+- **Linux cgroup watchdog**: every 50 ms during rendering (every 5 ms once past 85% of the limit), if cgroup working set (charge minus `inactive_file` and `active_file`) reaches 95% of the lowest cgroup limit (v1 or v2), the host stops the newest running export first, between two steps of the frame it draws, with `RESOURCE_LIMIT` (`failure.stage: "memory-limit-reached"`). Uncaught kernel OOM kills report `HOST_OOM_KILLED` (`OUT_OF_MEMORY`) in clients.
 
 ## `still`
 
@@ -517,7 +518,7 @@ Send a `cancel` request naming the target `requestId` in `target`:
 
 Answered immediately upon receipt (without waiting for running requests) with `{"protocolVersion":2,"requestId":"1:cancel","ok":true,"result":{"target":"1","state":"running"},"hostState":"ready"}`:
 
-- `running`: stops the active export, still, extraction, processor run, or `conform`, also while it reads or hashes its media, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. `capabilities` finishes normally.
+- `running`: stops the active export, still, extraction, processor run, or `conform`, also while it reads or hashes its media or decodes an animated image, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. `capabilities` finishes normally.
 - `pending`: records the cancel (retaining the latest 1,024 entries); if a matching request arrives or starts later, it is answered `CANCELLED` without running.
 
 Additional control and signal rules:

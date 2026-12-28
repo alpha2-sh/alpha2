@@ -1,4 +1,4 @@
-use alpha2_audio::{ChannelLayout, Interpolator, Stretch};
+use alpha2_audio::{ChannelLayout, Interpolator, MAX_SOURCE_SAMPLE, Stretch, sound_sample};
 use alpha2_eval::ActiveAudioClip;
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId};
 use alpha2_model::{LOOP_FADE_SECONDS, LoopMode, TimeMap};
@@ -209,7 +209,7 @@ impl AudioRenderer {
             self.samples_read += count;
         }
         let read = SourceRead {
-            planes: source.channels.as_slice(),
+            planes: SourcePlanes::of(source, request_start, request_end),
             downmix: &downmix,
             start: source.start_sample,
             offset,
@@ -236,9 +236,9 @@ impl AudioRenderer {
             let mut at = first;
             let outputs = &mut self.clip_a[channel][read.offset..read.offset + read.count];
             if let Some(plane) = mix.unity() {
-                let plane = read.planes[plane].as_slice();
+                let plane = read.planes.planes[plane].as_slice();
                 for output in outputs {
-                    *output = copied(plane, at);
+                    *output = copied(plane, at, read.planes.sound);
                     at = at.wrapping_add(cursor.step_whole);
                 }
             } else {
@@ -350,8 +350,31 @@ pub(super) fn checked_ticks_at(sample: i64, sample_rate: u32) -> Option<i64> {
 }
 
 /// A source block and where its samples go in `clip_a`.
-pub(super) struct SourceRead<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct SourcePlanes<'a> {
     pub(super) planes: &'a [Vec<f32>],
+    pub(super) sound: bool,
+}
+
+impl<'a> SourcePlanes<'a> {
+    pub(super) fn of(block: &'a AudioBlock, from: i64, to: i64) -> Self {
+        let place = |at: i64| usize::try_from(at.saturating_sub(block.start_sample)).unwrap_or(0);
+        let (from, to) = (place(from), place(to));
+        let sound = |plane: &Vec<f32>| {
+            let to = to.min(plane.len());
+            plane[from.min(to)..to].iter().fold(true, |sound, sample| {
+                sound & (sample.abs() <= MAX_SOURCE_SAMPLE)
+            })
+        };
+        Self {
+            planes: &block.channels,
+            sound: block.channels.iter().all(sound),
+        }
+    }
+}
+
+pub(super) struct SourceRead<'a> {
+    pub(super) planes: SourcePlanes<'a>,
     pub(super) downmix: &'a Downmix,
     /// The source sample the planes start at.
     pub(super) start: i64,
@@ -557,13 +580,14 @@ pub(super) fn sample_at_or_after(ticks: i64, sample_rate: u32) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-pub(super) fn mixed_sample(mix: &ChannelMix, planes: &[Vec<f32>], index: i64) -> f32 {
+pub(super) fn mixed_sample(mix: &ChannelMix, source: SourcePlanes<'_>, index: i64) -> f32 {
+    let SourcePlanes { planes, sound } = source;
     if let Some(plane) = mix.unity() {
-        return copied(&planes[plane], index);
+        return copied(&planes[plane], index, sound);
     }
     let mut sum = 0.0;
     for &(plane, weight) in mix.terms() {
-        sum += weight * copied(&planes[plane], index);
+        sum += weight * copied(&planes[plane], index, sound);
     }
     sum
 }
@@ -571,51 +595,42 @@ pub(super) fn mixed_sample(mix: &ChannelMix, planes: &[Vec<f32>], index: i64) ->
 /// Like [`mixed_sample`], filtering source samples `first..` by `weights`.
 pub(super) fn filtered_sample(
     mix: &ChannelMix,
-    planes: &[Vec<f32>],
+    source: SourcePlanes<'_>,
     first: i64,
     weights: &[f64],
 ) -> f32 {
+    let SourcePlanes { planes, sound } = source;
     if let Some(plane) = mix.unity() {
-        return filtered(&planes[plane], first, weights);
+        return filtered(&planes[plane], first, weights, sound);
     }
     let mut sum = 0.0;
     for &(plane, weight) in mix.terms() {
-        sum += weight * filtered(&planes[plane], first, weights);
+        sum += weight * filtered(&planes[plane], first, weights, sound);
     }
     sum
 }
 
-/// Source sample `index` of `plane`. Samples outside the plane or non-finite are silence; reads
+/// Source sample `index` of `plane`. Samples outside the plane or broken are silence; reads
 /// happen only where the block covers the request, so this matches explicit zeros.
-fn copied(plane: &[f32], index: i64) -> f32 {
+fn copied(plane: &[f32], index: i64, sound: bool) -> f32 {
     let value = usize::try_from(index)
         .ok()
         .and_then(|index| plane.get(index).copied())
         .unwrap_or(0.0);
-    if value.is_finite() { value } else { 0.0 }
+    if sound { value } else { sound_sample(value) }
 }
 
 /// The weighted sum of `plane[first..first + weights.len()]`, treating samples as [`copied`] does.
-pub(super) fn filtered(plane: &[f32], first: i64, weights: &[f64]) -> f32 {
-    let mut sum = weighed(plane, first, weights, false);
-    if !sum.is_finite() {
-        sum = weighed(plane, first, weights, true);
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let value = sum as f32;
-    if value.is_finite() { value } else { 0.0 }
-}
-
-/// The sum behind [`filtered`]. Four interleaved running sums added pairwise give a fixed order
-/// (identical on every platform) without one long dependency chain.
-fn weighed(plane: &[f32], first: i64, weights: &[f64], finite_only: bool) -> f64 {
+/// Four interleaved running sums added pairwise give a fixed order (identical on every platform)
+/// without one long dependency chain.
+pub(super) fn filtered(plane: &[f32], first: i64, weights: &[f64], sound: bool) -> f32 {
     let inside = usize::try_from(first).ok().filter(|&from| {
         from.checked_add(weights.len())
             .is_some_and(|end| end <= plane.len())
     });
     let mut sums = [0.0_f64; 4];
     match inside {
-        Some(from) if !finite_only => {
+        Some(from) if sound => {
             let (weight_quads, weight_rest) = weights.as_chunks::<4>();
             let (sample_quads, sample_rest) = plane[from..from + weights.len()].as_chunks::<4>();
             for (weight, value) in weight_quads.iter().zip(sample_quads) {
@@ -629,17 +644,13 @@ fn weighed(plane: &[f32], first: i64, weights: &[f64], finite_only: bool) -> f64
         }
         _ => {
             for (index, (at, weight)) in (first..).zip(weights).enumerate() {
-                let value = usize::try_from(at)
-                    .ok()
-                    .and_then(|at| plane.get(at).copied())
-                    .unwrap_or(0.0);
-                if value.is_finite() {
-                    sums[index % 4] += weight * f64::from(value);
-                }
+                sums[index % 4] += weight * f64::from(copied(plane, at, sound));
             }
         }
     }
-    (sums[0] + sums[1]) + (sums[2] + sums[3])
+    #[allow(clippy::cast_possible_truncation)]
+    let value = ((sums[0] + sums[1]) + (sums[2] + sums[3])) as f32;
+    value
 }
 
 /// Where each project sample of a clip reads its source, in source samples.

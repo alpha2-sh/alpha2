@@ -807,3 +807,40 @@ fn a_paint_in_a_box_spans_the_box_not_the_canvas() {
         );
     }
 }
+
+#[test]
+fn a_stopped_frame_leaves_nothing_in_a_cache() {
+    let _lock = gpu_test_lock();
+    let size = RenderSize::new(64, 48).expect("size");
+    let items = [
+        rectangle(0.3, 0.4, 0.37, 0.5),
+        fill(solid(0.9, 0.3, 0.2, 1.0)),
+        rectangle(0.7, 0.55, 0.4, 0.6),
+        fill(solid(0.1, 0.8, 0.4, 1.0)),
+    ];
+    let scene = Arc::new(build_scene(
+        &items,
+        CanvasSize::new(size.width, size.height),
+    ));
+    let stop = alpha2_media::CancelToken::default();
+    stop.cancel();
+    let mut graph = RenderGraph::new(size);
+    graph.set_stop(Some(stop));
+    let node = graph.add_vector(scene);
+    graph.set_output(node).expect("known output");
+    graph
+        .set_cache_intent(node, crate::CacheIntent::Pin)
+        .expect("known node");
+    let renderer = Renderer::new(gpu());
+    let before = renderer.diagnostics().graph_submissions;
+    assert_eq!(
+        renderer.execute_graph(&graph).err(),
+        Some(GraphError::Render(RenderError::Stopped))
+    );
+    assert_eq!(renderer.diagnostics().graph_submissions, before);
+    graph.set_stop(None);
+    let after = renderer.execute_graph(&graph).expect("drawn");
+    let fresh = Renderer::new(gpu());
+    let expected = fresh.execute_graph(&graph).expect("drawn");
+    assert_eq!(read_rgba8(&renderer, &after), read_rgba8(&fresh, &expected));
+}

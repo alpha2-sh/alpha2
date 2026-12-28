@@ -36,6 +36,10 @@ use alpha2_time::{MediaTime, TimeRange};
 use serde_json::{Value, json};
 
 /// A refusal as the host answers it.
+fn engine_project(project: &Project) -> alpha2_engine::EngineProject {
+    alpha2_engine::EngineProject::new(project.clone()).expect("a valid project")
+}
+
 fn parse_request(line: &str) -> Result<Request, HostError> {
     crate::protocol::parse_request(line).map_err(HostError::from)
 }

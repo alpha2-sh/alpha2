@@ -180,6 +180,7 @@ const EDITOR_FAILURE_CODES: Readonly<Record<string, ExportFailureCode>> =
     media_changed: "INVALID_INPUT",
     matte_source: "INVALID_INPUT",
     missing_asset: "INVALID_INPUT",
+    preview_crashed: "DEFECT",
     preview_unavailable: "DEVICE_LOST",
     preview_worker_failed: "UNKNOWN",
     provider_stalled: "RESOURCE_LIMIT",

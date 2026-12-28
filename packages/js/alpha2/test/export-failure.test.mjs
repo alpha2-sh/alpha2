@@ -311,3 +311,14 @@ test("a cause two levels down is not read", () => {
     "UNKNOWN",
   );
 });
+
+test("a trap of the wasm module is a defect, thrown or relayed by a worker", () => {
+  for (const error of [
+    new WebAssembly.RuntimeError("unreachable"),
+    Object.assign(new Error("unreachable"), { code: "WASM_TRAP" }),
+    new Error("wrapped", {
+      cause: new WebAssembly.RuntimeError("unreachable"),
+    }),
+  ])
+    assert.equal(classifyBrowserFailure(error, at("render")).code, "DEFECT");
+});

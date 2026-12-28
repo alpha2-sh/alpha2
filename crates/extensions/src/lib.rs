@@ -52,7 +52,9 @@ pub use latex::open_latex;
 pub use lottie::LottieProvider;
 #[cfg(feature = "pdf")]
 pub use pdf::PdfProvider;
-pub use progress::{ProgressWatch, watch_progress};
+pub use progress::{
+    CancelCheck, CancelWatch, ProgressWatch, cancel_watch, progressed, watch_cancel, watch_progress,
+};
 pub use registry::Registry;
 #[cfg(feature = "image-sequence")]
 pub use sequence::open_sequence;

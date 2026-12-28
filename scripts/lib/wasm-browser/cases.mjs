@@ -31,6 +31,8 @@ import {
   editorExportLoudnessTarget,
   editorExportPerf,
   editorExportUndecodableAudio,
+  editorEditWhilePlaying,
+  editorExpiredUrlMainRenderer,
   editorFailedReads,
   editorImportJoinedVideo,
   editorHiddenTrackLength,
@@ -41,6 +43,7 @@ import {
   editorPauseKeepsEdit,
   editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
+  editorRemovesShownProxy,
   editorScrubForwardSteps,
   editorScrubNearestFirst,
   pluginEditorExtract,
@@ -185,6 +188,11 @@ import { shiftedClipRead } from "./time-offset.mjs";
 import { slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
+import {
+  extractReadsAudio,
+  extractReadsBackward,
+  extractReadsGridded,
+} from "./source-reads.mjs";
 
 // \`check\` (function source) can require that the result shows the simulated branch ran.
 const underSimulation = (names, body, check) =>
@@ -199,6 +207,9 @@ export const cases = {
   "extract-unsendable-emit": extractUnsendableEmit,
   "extract-timeline": extractTimeline,
   "extract-timeline-quality": extractTimelineQuality,
+  "extract-reads-backward": extractReadsBackward,
+  "extract-reads-gridded": extractReadsGridded,
+  "extract-reads-audio": extractReadsAudio,
   "plugin-digest": pluginDigest,
   "plugin-conformance": pluginConformance,
   "plugin-process": pluginProcess,
@@ -228,8 +239,12 @@ export const cases = {
   "editor-paused-preview-frames": editorPausedPreviewFrames,
   "editor-drag-title-lookups": editorDragTitleLookups,
   "editor-export-cancel-while-server-hangs": editorExportCancelWhileServerHangs,
+  "editor-edit-while-playing": () => editorEditWhilePlaying(false),
+  "editor-edit-while-playing-worker": () => editorEditWhilePlaying(true),
+  "editor-expired-url-main-renderer": editorExpiredUrlMainRenderer,
   "editor-failed-reads": editorFailedReads,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
+  "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
   "editor-element-seek-frames": editorElementSeekFrames,
   "editor-preview-captures-finished-work": () =>

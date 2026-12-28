@@ -5,7 +5,9 @@ use std::sync::{Arc, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 use alpha2_gpu::CapabilityTier;
 
 use crate::effect::EffectKey;
-use crate::gpu_errors::{Answer, CreationErrorScopes, ScopeErrors, create_checked};
+use crate::gpu_errors::{
+    Answer, CreationErrorScopes, CreationFailure, PipelineSlot, ScopeErrors, create_checked,
+};
 use crate::loop_bound::{BUDGET, MAX_LOOP_ITERATIONS, blank_comments, bound_for_loops};
 use crate::uniform::{PARAM_SLOT_BYTES, RUNTIME_UNIFORM_WORDS, param_uniform_bytes};
 
@@ -209,7 +211,7 @@ pub(crate) struct RegisteredEffect {
     pub(crate) cost: crate::effect_cost::EffectCost,
     pub(crate) pass_id: u64,
     /// Created at registration for host effects, and on first draw or warmup for built-ins.
-    pipeline: std::sync::OnceLock<EffectPipeline>,
+    pipeline: PipelineSlot<EffectPipeline>,
 }
 
 #[derive(Debug)]
@@ -276,7 +278,7 @@ impl Renderer {
                 device: device.clone(),
                 id,
                 effect: RegisteredEffect {
-                    pipeline: std::sync::OnceLock::from(pipeline),
+                    pipeline: PipelineSlot::from(pipeline),
                     ..registered_effect(definition)
                 },
             },
@@ -333,10 +335,6 @@ impl Renderer {
         Ok(id)
     }
 
-    /// The effect's pipeline, created now if needed; a failed creation is not kept.
-    ///
-    /// # Errors
-    /// [`crate::RenderError::Gpu`] with the class of the creation's error.
     pub(crate) fn effect_pipeline<'a>(
         &self,
         effect: &'a RegisteredEffect,
@@ -344,30 +342,37 @@ impl Renderer {
         if let Some(pipeline) = effect.pipeline.get() {
             return Ok(pipeline);
         }
-        let created = crate::diagnostics::timed_pipeline_creation(
-            &self.diagnostics,
-            || effect.definition.id.as_str().to_owned(),
-            || {
-                let device = self.gpu.device();
-                let format = self.intermediate_format();
-                // Scopes are per thread, so the compile thread pushes its own.
-                on_compile_stack(|| {
-                    let shader = create_checked(device, || self.lazy_effect_shader(effect))?;
-                    create_checked(device, || {
-                        effect_pipeline(
-                            device,
-                            &effect.definition,
-                            shader,
-                            format,
-                            &self.linear_sampler.layout,
-                        )
-                    })
+        let EffectDef { id, version, .. } = &*effect.definition;
+        let create = || {
+            let device = self.gpu.device();
+            let format = self.intermediate_format();
+            // Scopes are per thread, so the compile thread pushes its own.
+            on_compile_stack(|| {
+                let shader = create_checked(device, || self.lazy_effect_shader(effect))?;
+                create_checked(device, || {
+                    effect_pipeline(
+                        device,
+                        &effect.definition,
+                        shader,
+                        format,
+                        &self.linear_sampler.layout,
+                    )
                 })
-                .map_err(|_| alpha2_gpu::GpuErrorKind::Internal)?
-            },
-        )
-        .map_err(|kind| crate::RenderError::Gpu { kind })?;
-        Ok(effect.pipeline.get_or_init(|| created))
+            })
+            .map_err(|error| CreationFailure {
+                kind: alpha2_gpu::GpuErrorKind::Internal,
+                message: error.to_string().into(),
+            })?
+        };
+        effect
+            .pipeline
+            .get_or_create(&format!("effect {id} version {version}"), || {
+                crate::diagnostics::timed_pipeline_creation(
+                    &self.diagnostics,
+                    || id.clone(),
+                    create,
+                )
+            })
     }
 
     fn lazy_effect_shader(&self, effect: &RegisteredEffect) -> wgpu::ShaderModule {
@@ -609,7 +614,7 @@ pub(crate) fn registered_effect(definition: EffectDef) -> RegisteredEffect {
         cost: crate::effect_cost::invocation_cost(&blank_comments(&definition.wgsl_body)),
         pass_id: pass_id(&definition),
         definition: Arc::new(definition),
-        pipeline: std::sync::OnceLock::new(),
+        pipeline: PipelineSlot::default(),
     }
 }
 

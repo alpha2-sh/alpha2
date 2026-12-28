@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import XCTest
 
 @testable import Alpha2
@@ -225,5 +226,58 @@ final class Alpha2Tests: XCTestCase {
         )
         XCTAssertEqual(block.channel(0), [0.5, -1])
         XCTAssertEqual(block.channel(1), [0.25, 3])
+    }
+
+    private actor SlowReader {
+        private(set) var behindTicks = Int64.max
+
+        func heard(_ event: PlayerEvent, at position: Int64) {
+            if case let .frame(positionTicks, _, _) = event { behindTicks = position - positionTicks }
+        }
+    }
+
+    func testASlowReaderOfTheEventsStreamGetsTheLatestFrame() async throws {
+        let project = """
+            {"schema_version": 1, "id": "slow-reader", "name": "Slow reader",
+             "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+                          "sample_rate": 48000},
+             "sources": [{"id": "image-source", "locator": "fixture://picture", "kind": "image"}],
+             "timeline": {"tracks": [{"id": "video", "name": "Video", "kind": "video", "clips": [
+                {"id": "image-clip", "source_id": "image-source",
+                 "timeline_range": {"start": 0, "end": 2400000},
+                 "source_range": {"start": 0, "end": 2400000}}]}]}}
+            """
+        let player = try Player(engine: engine(), request: PlayerRequest(
+            projectJson: project,
+            assets: ["image-source": try fixture("cross_topology_parity.png").path],
+            frames: [:], resources: [:]
+        ))
+        let layer = CAMetalLayer()
+        try player.attach(layer: layer, width: 64, height: 48)
+        let attached = Date().addingTimeInterval(10)
+        while player.framesPresented() == 0, player.lastError() == nil, Date() < attached {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try XCTSkipIf(player.lastError() != nil, player.lastError() ?? "")
+        let reader = SlowReader()
+        let events = player.events()
+        let reading = Task { () -> Bool in
+            for await event in events {
+                await reader.heard(event, at: player.positionTicks())
+                if case .paused = event { return true }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return false
+        }
+        player.play()
+        try await Task.sleep(nanoseconds: 10_000_000_000)
+        let behind = await reader.behindTicks / 120
+        player.pause()
+        let asked = Date()
+        let paused = await reading.value
+        let late = Int(Date().timeIntervalSince(asked) * 1000)
+        player.end()
+        XCTAssertTrue(paused)
+        XCTAssertTrue(behind <= 200 && late <= 500, "\(behind) ms behind, paused after \(late) ms")
     }
 }

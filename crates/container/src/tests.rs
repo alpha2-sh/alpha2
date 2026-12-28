@@ -184,6 +184,7 @@ fn a_presented_end_is_where_the_last_packet_ends() {
         [
             "audio-ac3-5.1.mp4",
             "audio-eac3-5.0.mp4",
+            "audio-eac3-three-blocks.mp4",
             "h264-frame-count-2398.mp4"
         ]
     );

@@ -52,6 +52,7 @@ uniffi = "=0.32.2"
 alpha2-engine = { workspace = true, features = ["extract-fixtures"] }
 alpha2-gpu = { workspace = true, features = ["lossy-device", "serial-acquisition", "validation-log"] }
 alpha2-host-media = { workspace = true, features = ["test-hooks"] }
+alpha2-host-pipeline = { workspace = true, features = ["test-hooks"] }
 alpha2-host-protocol = { workspace = true, features = ["requests"] }
 alpha2-test-support.workspace = true
 bytes.workspace = true

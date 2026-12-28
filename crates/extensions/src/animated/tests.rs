@@ -264,6 +264,40 @@ fn a_share_smaller_than_a_frame_decodes_each_frame_once_forward() {
     }
 }
 
+#[test]
+fn a_cancelled_frame_leaves_the_reader_in_step() {
+    let file = numbered_gif(40);
+    let shared_nothing = FrameShare::new(0);
+    let expected = AnimatedSource::open(Arc::clone(&file), shared_nothing.clone())
+        .expect("open")
+        .frame(20)
+        .expect("frame");
+    let mut source = AnimatedSource::open(file, shared_nothing).expect("open");
+    for stops_after in [0, 7, 20] {
+        source.cursor = None;
+        source.shown = None;
+        let steps = std::sync::atomic::AtomicUsize::new(0);
+        let watch = crate::watch_cancel(Arc::new(move || {
+            steps.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= stops_after
+        }));
+        assert_eq!(source.frame(20), Err(ExtensionError::Cancelled));
+        drop(watch);
+        assert_eq!(source.frame(20).as_ref(), Ok(&expected), "{stops_after}");
+    }
+}
+
+#[test]
+fn a_cancelled_open_ends_at_the_next_frame() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let _watch = crate::watch_cancel(Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 2
+    }));
+    let opened = AnimatedSource::open(numbered_gif(40), FrameShare::default());
+    assert_eq!(opened.err(), Some(ExtensionError::Cancelled));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
+
 fn decodes_of(work: impl FnOnce()) -> usize {
     let decodes = std::rc::Rc::new(std::cell::Cell::new(0_usize));
     let counter = std::rc::Rc::clone(&decodes);

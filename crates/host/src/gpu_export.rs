@@ -435,7 +435,7 @@ impl Host {
         let cancel = crate::termination::export_cancel();
         let plan = crate::export_decode::ExportDecodePlan::new(
             self.export_codec_split(decode_sources, (false, None)),
-            self.export_providers(project, size),
+            self.export_providers(snapshot, size),
         );
         let decode_lookahead = plan.decode_lookahead;
         let codec_threads = plan.codec_threads;
@@ -818,10 +818,11 @@ impl Host {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(time) = exporter.pending_time() {
                         texts
-                            .prepare_at(self.gpu_renderer(), snapshot, time, size)
+                            .prepare_at_until(self.gpu_renderer(), snapshot, time, size, &cancel)
                             .map_err(HostPipelineError::from_error)?;
                     }
-                    let frame_provider = FramesWithText::new(&gpu_frames, &texts);
+                    let frame_provider =
+                        FramesWithText::new(&gpu_frames, &texts).with_stop(&cancel);
                     self.failure.enter(ExportPhase::Render, Some(frame_index));
                     exporter
                         .render_next_nv12_timed(

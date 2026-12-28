@@ -124,6 +124,9 @@ pub struct RenderGraph<'a> {
     pub(crate) output: Option<RenderNodeId>,
     /// Blend space for this graph's composites; `None` uses the renderer's.
     pub(crate) blend_space: Option<crate::BlendSpace>,
+    pub(crate) blurs_at_full_size: bool,
+    pub(crate) longest_side: u32,
+    pub(crate) stop: Option<alpha2_media::CancelToken>,
     pub(crate) extents: Vec<RenderSize>,
     pub(crate) content_regions: Vec<crate::composite::PixelRect>,
 }
@@ -198,7 +201,7 @@ impl RenderCacheKey {
 }
 
 /// Structural or execution failure in a render graph.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum GraphError {
     /// A node references an ID not already present in the graph.
@@ -254,7 +257,7 @@ impl From<RenderError> for GraphError {
 impl GraphError {
     /// Converts to [`RenderError`], reporting structural faults as [`RenderError::InvalidGraph`].
     #[must_use]
-    pub const fn into_render_error(self) -> RenderError {
+    pub fn into_render_error(self) -> RenderError {
         match self {
             Self::Render(error) => error,
             Self::InvalidDependency
@@ -279,9 +282,26 @@ impl<'a> RenderGraph<'a> {
             intents: Vec::new(),
             output: None,
             blend_space: None,
+            blurs_at_full_size: false,
+            longest_side: RenderSize::MAX_DIMENSION,
+            stop: None,
             extents: Vec::new(),
             content_regions: Vec::new(),
         }
+    }
+
+    /// Draws the wide blurs added from here on at the output's size instead of on a reduced copy,
+    /// whose rounding shows on a renderer that does not
+    /// [store half floats](crate::EffectCatalog::stores_half_floats).
+    pub const fn keep_blurs_at_full_size(&mut self) {
+        self.blurs_at_full_size = true;
+    }
+
+    /// Bounds the pictures between the passes added from here on by the
+    /// [longest side](crate::EffectCatalog::longest_side) a renderer can store. A blur of an
+    /// output that leaves no room for a margin repeats what each pass drew at the border.
+    pub fn set_longest_side(&mut self, pixels: u32) {
+        self.longest_side = pixels.min(RenderSize::MAX_DIMENSION);
     }
 
     /// The size every rendered node of this graph has.
@@ -294,6 +314,29 @@ impl<'a> RenderGraph<'a> {
     /// export match.
     pub fn set_blend_space(&mut self, space: crate::BlendSpace) {
         self.blend_space = Some(space);
+    }
+
+    /// Ends the drawing of this graph between its steps once `stop` is cancelled.
+    pub fn set_stop(&mut self, stop: Option<alpha2_media::CancelToken>) {
+        self.stop = stop;
+    }
+
+    /// Whether the graph may still be drawn.
+    ///
+    /// # Errors
+    /// [`RenderError::Stopped`] once the token of [`Self::set_stop`] is cancelled.
+    pub fn check_stop(&self) -> Result<(), RenderError> {
+        if self.is_stopped() {
+            Err(RenderError::Stopped)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(alpha2_media::CancelToken::is_cancelled)
     }
 
     /// Adds an externally owned source texture.

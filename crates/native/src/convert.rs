@@ -660,10 +660,14 @@ pub(crate) const fn muxer_name(container: Container) -> &'static CStr {
 /// The options `container`'s muxer writes its header with.
 ///
 /// Matroska and `WebM` get `fflags=+bitexact`, since otherwise `matroskaenc` writes random track
-/// and segment UIDs and a versioned writing application. MP4 and MOV are deterministic already.
+/// and segment UIDs and a versioned writing application. MP4 and MOV are deterministic already;
+/// `movflags=+faststart` makes the trailer move their index to the front.
 pub(crate) fn muxer_header_options(container: Container) -> Option<AVDictionary> {
-    matches!(container, Container::Mkv | Container::Webm)
-        .then(|| AVDictionary::new(c"fflags", c"+bitexact", 0))
+    match container {
+        Container::Mkv | Container::Webm => Some(AVDictionary::new(c"fflags", c"+bitexact", 0)),
+        Container::Mp4 | Container::Mov => Some(AVDictionary::new(c"movflags", c"+faststart", 0)),
+        Container::Wav => None,
+    }
 }
 
 /// The codec tag a stream of `codec_id` carrying `tag` is written to `container` with.

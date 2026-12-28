@@ -73,7 +73,7 @@ val request = ExportRequest(
 )
 val progress = object : ExportProgress {
     override fun onProgress(event: ExportProgressEvent) {
-        Log.i("export", "${event.framesDone} of ${event.framesTotal}")
+        Log.i("export", "${event.framesDone} of ${event.framesTotal} frames, ${event.soundDone} of ${event.soundTotal} samples")
     }
 }
 val outcome = engine.export(request, progress).use { handle -> handle.outcome() }
@@ -104,7 +104,7 @@ player.close()
 ```
 
 - `Alpha2Android.attach` replaces any previously attached surface; always call `detachWindow()` before the surface is destroyed (waits up to 4 s for the preview thread to release the native surface, emitting a diagnostic and setting `lastError()` on timeout) and `resize(width, height)` on size changes.
-- Observe events with `player.events()` (a Kotlin `Flow`) or `setListener(listener)` (`PlayerListener`).
+- Observe events with `player.events()` (a Kotlin `Flow`; a slow collector gets the latest frame) or `setListener(listener)` (`PlayerListener`).
 - See [Mobile API reference](https://github.com/alpha2-sh/alpha2/blob/main/docs/mobile.md) for `update`, `playWith`, `previewScale`, `shutterSamples`, `setAudioLevels`, and `layersAt`.
 
 ## App lifecycle

@@ -13,17 +13,19 @@ use crate::{
     TrackKind,
 };
 
-mod adts;
+pub(crate) mod adts;
 pub(crate) mod crc;
+pub(crate) mod eac3;
 pub(crate) mod flac;
 pub mod layout;
 pub(crate) mod mpeg;
 pub(crate) mod ogg;
+pub(crate) mod preroll;
 mod wav;
 mod wav_write;
 
 pub use mpeg::{MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges};
-pub use wav_write::{WavWriter, wave_channel_layout};
+pub use wav_write::{WavShape, WavTooLong, WavWriter, wave_channel_layout};
 
 #[cfg(test)]
 mod layout_tests;

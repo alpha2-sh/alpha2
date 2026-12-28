@@ -451,6 +451,7 @@ dependencies = [
  "alpha2-host-pipeline",
  "alpha2-host-plugins",
  "alpha2-host-protocol",
+ "alpha2-host-worker",
  "alpha2-layout",
  "alpha2-media",
  "alpha2-model",
@@ -491,6 +492,7 @@ dependencies = [
  "bytes",
  "cpal",
  "image-webp",
+ "ndk",
  "png",
  "serde",
  "serde_json",
@@ -529,6 +531,7 @@ name = "alpha2-host-plugins"
 version = "0.14.0"
 dependencies = [
  "alpha2-engine",
+ "alpha2-host-worker",
  "alpha2-media",
  "alpha2-model",
  "alpha2-os",
@@ -558,6 +561,13 @@ dependencies = [
  "alpha2-time",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "alpha2-host-worker"
+version = "0.14.0"
+dependencies = [
+ "alpha2-os",
 ]
 
 [[package]]
@@ -702,6 +712,7 @@ name = "alpha2-os"
 version = "0.14.0"
 dependencies = [
  "libc",
+ "objc2-avf-audio",
  "windows-sys 0.61.2",
 ]
 

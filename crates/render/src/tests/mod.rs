@@ -21,6 +21,7 @@ use crate::{
 use golden::{assert_rgba8_golden, assert_rgba8_golden_tiles};
 
 mod blend_reference;
+mod blur_border;
 mod golden;
 
 mod antialiasing;
@@ -58,6 +59,7 @@ mod pipeline_creation;
 mod presentation;
 mod quad;
 mod readbacks;
+mod reduced_blur;
 mod release;
 mod render_graph;
 mod repacks;
@@ -245,6 +247,7 @@ impl ExternalTextureLease for TestExternalLease {
     fn flush_submission(&self) -> Result<crate::SubmissionHold, RenderError> {
         self.calls.flushed.fetch_add(1, Ordering::AcqRel);
         self.flush_failure
+            .clone()
             .map_or_else(|| Ok(crate::SubmissionHold::default()), Err)
     }
 

@@ -284,7 +284,9 @@ export interface BrowserBridgeOptions {
   readonly workerRequestTimeoutMs?: number;
   /**
    * Receives errors no caller awaits, such as a failed preview render or audio that did not start.
-   * The bridge keeps running after each.
+   * The bridge keeps running after each. An engine that crashes while it draws is replaced; one
+   * that crashes again on the same project is reported once as `preview_crashed`, and the preview
+   * draws again once the project changes or it is bound again.
    */
   readonly onError?: (error: unknown) => void;
   /**
@@ -963,8 +965,9 @@ export interface BrowserBridge {
   listProxies(): Promise<KeptProxy[]>;
   /**
    * Removes the kept proxies of `hashes` (originals' SHA-256). This session releases its own first
-   * and refreshes the preview; a proxy still read afterwards (by the preview for an offline
-   * original, by an export, or by another page of the origin) stays and is listed in `inUse`.
+   * and refreshes the preview, which then reads the originals, also where a proxy stood in for an
+   * offline one. A proxy that an export holds, that is being made, or that another page of the
+   * origin reads stays and is listed in `inUse`.
    */
   removeProxies(hashes: Iterable<string>): Promise<ProxyRemoval>;
   /**

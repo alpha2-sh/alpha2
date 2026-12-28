@@ -425,7 +425,10 @@ fn export_audio_starts_at_the_source_zero_within_what_a_wav_holds() {
     let late = scratch("late", "wav");
     let refused = export_audio(&Decoding::default(), &corpus("audio-late-start.ts"), &late)
         .expect_err("4.7 GB of silence");
-    assert!(refused.contains("starts 12346.4 s"), "{refused}");
+    assert!(
+        refused.contains("3.43 hours") && refused.contains("4 GiB"),
+        "{refused}"
+    );
     assert!(!std::path::Path::new(&late).exists());
     let output = scratch("ts", "wav");
     export_audio(&Decoding::default(), &corpus("audio-mpegts.ts"), &output).expect("export");

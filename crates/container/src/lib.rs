@@ -20,14 +20,19 @@ mod error;
 mod matroska;
 mod mp4;
 
+pub use audio::adts::adts_sample_rate;
+pub use audio::eac3::eac3_packet_frames;
 pub use audio::layout::{
-    AacLayout, CodecLayout, ParametricStereo, aac_channel_configuration, aac_parametric_stereo,
-    aac_program_config_elements, aac_speakers, ac3_speakers, codec_layout, codec_speakers,
-    decoder_order_key, dts_speakers, flac_comment_speakers, flac_description_speakers,
-    opus_mapping_family, speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
+    AacLayout, CodecLayout, ParametricStereo, SpectralBandReplication, aac_channel_configuration,
+    aac_parametric_stereo, aac_program_config_elements, aac_speakers,
+    aac_spectral_band_replication, ac3_speakers, codec_layout, codec_speakers, decoder_order_key,
+    dts_speakers, flac_comment_speakers, flac_description_speakers, opus_mapping_family,
+    speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
 };
+pub use audio::preroll::{SeekPreroll, audio_seek_preroll};
 pub use audio::{
-    MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavWriter, vorbis_order, wave_channel_layout,
+    MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavShape, WavTooLong, WavWriter, vorbis_order,
+    wave_channel_layout,
 };
 pub use error::{DemuxError, MuxError};
 pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds};

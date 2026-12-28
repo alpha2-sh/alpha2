@@ -673,6 +673,7 @@ export async function exportTimeline({
     let pendingReadbackBytes = 0;
     let pendingEncodeBytes = 0;
     let produced = 0;
+    let finished = false;
     try {
       let waitingAt: string | number | bigint | null = null;
       let waits = 0;
@@ -867,6 +868,7 @@ export async function exportTimeline({
       }
       await cancellable(writeTail);
       pendingWrites.length = 0;
+      finished = true;
     } finally {
       // A cancel waits for nothing that may never settle (a readback on a stopped GPU, a write the
       // encoder holds).
@@ -876,7 +878,8 @@ export async function exportTimeline({
         );
         await Promise.allSettled(pendingWrites.map(({ write }) => write));
       }
-      engine.endExport();
+      if (finished) engine.endExport();
+      else endFailedExport(engine);
     }
 
     await writeAudioThrough(Infinity);
@@ -1442,4 +1445,12 @@ function abortReason(signal: AbortSignal): Error {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortReason(signal);
+}
+
+function endFailedExport(engine: Pick<WasmCanvasRenderer, "endExport">): void {
+  try {
+    engine.endExport();
+  } catch {
+    return;
+  }
 }

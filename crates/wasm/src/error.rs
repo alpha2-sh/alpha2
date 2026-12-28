@@ -42,7 +42,7 @@ impl Code {
 
     /// Every code the binding makes.
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) const ALL: [Self; 19] = [
+    pub(crate) const ALL: [Self; 20] = [
         Self::Engine(ErrorCode::ALL[0]),
         Self::Engine(ErrorCode::ALL[1]),
         Self::Engine(ErrorCode::ALL[2]),
@@ -54,6 +54,7 @@ impl Code {
         Self::Engine(ErrorCode::ALL[8]),
         Self::Engine(ErrorCode::ALL[9]),
         Self::Engine(ErrorCode::ALL[10]),
+        Self::Engine(ErrorCode::ALL[11]),
         Self::InvalidState,
         Self::ResourceLimit,
         Self::GpuInitFailed,
@@ -65,7 +66,7 @@ impl Code {
     ];
     /// Every code the binding makes.
     #[cfg(all(test, target_arch = "wasm32"))]
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::Engine(ErrorCode::ALL[0]),
         Self::Engine(ErrorCode::ALL[1]),
         Self::Engine(ErrorCode::ALL[2]),
@@ -77,6 +78,7 @@ impl Code {
         Self::Engine(ErrorCode::ALL[8]),
         Self::Engine(ErrorCode::ALL[9]),
         Self::Engine(ErrorCode::ALL[10]),
+        Self::Engine(ErrorCode::ALL[11]),
         Self::InvalidState,
         Self::ResourceLimit,
         Self::GpuInitFailed,

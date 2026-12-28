@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use alpha2_engine::{
     EngineError, EngineProject, ErrorCode, ExportPlaneStep, ExportStep, ExportStepTimings,
@@ -159,6 +160,7 @@ impl From<DecodeError> for SourceError {
 impl From<crate::providers::ProviderError> for SourceError {
     fn from(error: crate::providers::ProviderError) -> Self {
         match error.code {
+            Some("CANCELLED") => Self::Cancelled,
             Some(code) => Self::Coded {
                 code,
                 message: error.message,
@@ -232,12 +234,12 @@ pub trait SourceFrames {
     }
 }
 
-/// The luma and chroma render targets of a lent buffer, as the NV12 pack writes them.
+/// The luma and chroma render targets of a lent buffer, as [`Nv12PlaneTargets`] takes them.
 #[derive(Clone, Debug)]
 pub struct LentPlanes {
-    /// `R8Unorm`, at the output size.
+    /// `R8Unorm`, or `R16Uint` for P010, at the output size.
     pub luma: wgpu::TextureView,
-    /// `Rg8Unorm`, at half the output size each way.
+    /// `Rg8Unorm`, or `Rg16Uint` for P010, at half the output size each way.
     pub chroma: wgpu::TextureView,
 }
 
@@ -279,9 +281,14 @@ pub trait ExportHost {
     /// Called after each frame the encoder took, with the frames it took so far and the frames of
     /// the export.
     fn report(&mut self, _done: u64, _total: u64) {}
+
+    /// Called about ten times a second while the export waits for its sound.
+    fn waiting(&mut self) {}
 }
 
 impl ExportHost for () {}
+
+const SOUND_LOOK: Duration = Duration::from_millis(100);
 
 /// How [`export_video`] drew its frames.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -966,6 +973,15 @@ pub fn export_video(
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
         }
+        if !output.sink.takes_picture() {
+            output.finish_drawn(host)?;
+            output
+                .sink
+                .wait_for_sound(SOUND_LOOK)
+                .map_err(ExportError::Encode)?;
+            host.waiting();
+            continue;
+        }
         let needs = exporter
             .prefetch_needs(snapshot, 1)
             .map_err(ExportError::Engine)?;
@@ -999,10 +1015,10 @@ pub fn export_video(
                 ExportRenderer::Cpu(renderer) => renderer,
             };
             texts
-                .prepare_at(upload, snapshot, time, size)
-                .map_err(ExportError::Engine)?;
+                .prepare_at_until(upload, snapshot, time, size, cancel)
+                .map_err(engine_failure)?;
         }
-        let provider = FramesWithText::new(store.provider(), texts);
+        let provider = FramesWithText::new(store.provider(), texts).with_stop(cancel);
         match output.draw(snapshot, exporter, &provider)? {
             DrawStep::Drawn(drawn) => {
                 refills = 0;
@@ -1018,6 +1034,13 @@ pub fn export_video(
             DrawStep::Complete => return output.end(host),
         }
     }
+}
+
+fn engine_failure(error: EngineError) -> ExportError {
+    if error.code() == ErrorCode::Cancelled {
+        return ExportError::Cancelled;
+    }
+    ExportError::Engine(error)
 }
 
 enum DrawStep {
@@ -1110,7 +1133,7 @@ impl Output<'_, '_> {
                 }
                 let step = exporter
                     .render_next(snapshot, renderer, provider)
-                    .map_err(ExportError::Engine)?;
+                    .map_err(engine_failure)?;
                 Ok(match step {
                     ExportStep::Rendered {
                         index,
@@ -1133,7 +1156,7 @@ impl Output<'_, '_> {
                 let mut targets = plane_targets(&mut self.planes);
                 let step = exporter
                     .render_next_into_planes(snapshot, renderer, provider, &mut targets, None)
-                    .map_err(ExportError::Engine)?;
+                    .map_err(engine_failure)?;
                 Ok(match step {
                     ExportPlaneStep::Rendered { index, time } => DrawStep::Drawn(Drawn {
                         index,
@@ -1180,7 +1203,7 @@ impl Output<'_, '_> {
                 },
                 &mut ExportStepTimings::default(),
             )
-            .map_err(ExportError::Engine)?;
+            .map_err(engine_failure)?;
         Ok(Some(match step {
             ExportPlaneStep::Rendered { index, time } => {
                 self.lent = true;
@@ -1742,7 +1765,7 @@ where
             .filter(|providers| providers.supplies(&need.source_id))
         {
             return providers
-                .frame(&cursor, need.media_time, index)
+                .frame(&cursor, need.media_time, index, cancel)
                 .map(|frame| Some(SourceFrame::Cpu(Arc::new(frame))))
                 .map_err(SourceError::from);
         }
@@ -1893,9 +1916,15 @@ where
             .as_ref()
             .filter(|providers| providers.supplies(&need.source_id))
         {
-            let shown = providers.frame(&cursor, need.media_time, index)?;
+            let shown = providers.frame(&cursor, need.media_time, index, cancel)?;
             return providers
-                .following_watched(&cursor, &shown, index, None::<&crate::providers::Unwatched>)
+                .following_watched(
+                    &cursor,
+                    &shown,
+                    index,
+                    cancel,
+                    None::<&crate::providers::Unwatched>,
+                )
                 .map(|frame| frame.map(|frame| SourceFrame::Cpu(Arc::new(frame))))
                 .map_err(SourceError::from);
         }

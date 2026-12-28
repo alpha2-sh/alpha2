@@ -619,6 +619,7 @@ fn the_synchronous_supply_shows_the_frames_of_the_frame_selection_table() {
                 &project,
                 &crate::tests::locations(&assets),
                 std::sync::Arc::default(),
+                CancelToken::default(),
             )
             .expect("frames");
             let need = |media_time| FrameNeed {

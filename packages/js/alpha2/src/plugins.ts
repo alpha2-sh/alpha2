@@ -33,7 +33,12 @@ import {
   readPluginDescriptor,
   resolveLazyResources,
 } from "./plugin-manifest.js";
-import { MAX_AUDIO_CHANNELS } from "./generated/project-schema.js";
+import {
+  EmitCollector,
+  type CallEmits,
+  type OutputCap,
+  type PluginRecord,
+} from "./plugin-emits.js";
 
 export {
   MAX_ABOUT_AUTHOR_CHARS,
@@ -61,6 +66,15 @@ export {
   parsePluginManifest,
   resolveLazyResources,
 } from "./plugin-manifest.js";
+export {
+  DEFAULT_MAX_AUDIO_CHANNELS,
+  DEFAULT_MAX_AUDIO_FRAMES,
+  DEFAULT_MAX_MASK_PIXELS,
+  type DecodeRecordLimits,
+  decodeRecords,
+  MASK_FORMAT_LUMA8,
+  type PluginRecord,
+} from "./plugin-emits.js";
 export { MAX_SLOT_DEPTH, type SuppliedSource } from "./plugin-supplied.js";
 export type {
   AudioOutputSpec,
@@ -339,239 +353,9 @@ async function verified(
   return bytes;
 }
 
-const EXPORTS = [
-  "memory",
-  "alpha2_abi",
-  "alpha2_alloc",
-  "alpha2_free",
-  "alpha2_describe",
-  "alpha2_begin",
-  "alpha2_pass",
-  "alpha2_video",
-  "alpha2_audio",
-  "alpha2_end",
-];
-
-function checkExports(module: WebAssembly.Module): void {
-  const exported = new Set(
-    WebAssembly.Module.exports(module).map((entry) => entry.name),
-  );
-  const missing = EXPORTS.filter((name) => !exported.has(name));
-  if (missing.length > 0)
-    throw new PluginError(
-      "PLUGIN_LOAD_FAILED",
-      `the module does not export ${missing.join(", ")}`,
-    );
-}
-
-/** `format` of a `mask_frame` record: one byte per pixel, full range `0..=255`. */
-export const MASK_FORMAT_LUMA8 = 0;
-
-/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_FRAMES`. */
-export const DEFAULT_MAX_AUDIO_FRAMES = 65_536;
-/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_CHANNELS`, the engine's channel limit. */
-export const DEFAULT_MAX_AUDIO_CHANNELS = MAX_AUDIO_CHANNELS;
-/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_MASK_PIXELS`. */
-export const DEFAULT_MAX_MASK_PIXELS = 2048 * 2048;
-
-/** Bounds checked by {@link decodeRecords} before allocating for media records. */
-export interface DecodeRecordLimits {
-  readonly maxAudioFrames?: number;
-  readonly maxAudioChannels?: number;
-  readonly maxMaskPixels?: number;
-}
-
-/** One record of an `emit` batch, as `docs/plugin-abi.md` lays it out. */
-export type PluginRecord =
-  | {
-      readonly kind: "sample";
-      readonly output: number;
-      readonly time: number;
-      readonly values: (number | null)[];
-    }
-  | {
-      readonly kind: "word";
-      readonly output: number;
-      readonly start: number;
-      readonly end: number;
-      readonly text: string;
-      readonly speaker?: string;
-    }
-  | {
-      readonly kind: "interval";
-      readonly output: number;
-      readonly start: number;
-      readonly end: number;
-      readonly label?: string;
-      readonly score?: number;
-    }
-  | {
-      readonly kind: "audio_block";
-      readonly output: number;
-      readonly startSample: number;
-      readonly frames: number;
-      readonly rate: number;
-      readonly channels: number;
-      readonly samples: Float32Array;
-    }
-  | {
-      readonly kind: "mask_frame";
-      readonly output: number;
-      readonly time: number;
-      readonly width: number;
-      readonly height: number;
-      readonly format: number;
-      readonly data: Uint8Array;
-    };
-
-const ABSENT = 0xffffffff;
-
-/** Reads a whole batch; throws a reason for the first record that does not read. */
-export function decodeRecords(
-  batch: Uint8Array,
-  limits: DecodeRecordLimits = {},
-): PluginRecord[] {
-  const maxAudioFrames = limits.maxAudioFrames ?? DEFAULT_MAX_AUDIO_FRAMES;
-  const maxAudioChannels =
-    limits.maxAudioChannels ?? DEFAULT_MAX_AUDIO_CHANNELS;
-  const maxMaskPixels = limits.maxMaskPixels ?? DEFAULT_MAX_MASK_PIXELS;
-  const view = new DataView(batch.buffer, batch.byteOffset, batch.byteLength);
-  const text = new TextDecoder("utf-8", { fatal: true });
-  const records: PluginRecord[] = [];
-  let at = 0;
-  while (at < batch.byteLength) {
-    const index = records.length;
-    const fail = (reason: string): never => {
-      throw new PluginError("INVALID_EMIT", `record ${index}: ${reason}`);
-    };
-    if (at + 8 > batch.byteLength) fail("the header ends early");
-    const tag = view.getUint8(at);
-    if (view.getUint8(at + 1) !== 0) fail("the reserved header byte is not 0");
-    const output = view.getUint16(at + 2, true);
-    const size = view.getUint32(at + 4, true);
-    const start = at + 8;
-    const end = start + size;
-    if (end > batch.byteLength) fail("the body is shorter than its length");
-    let cursor = start;
-    const need = (count: number): number => {
-      if (cursor + count > end) fail("the record's fields end early");
-      const from = cursor;
-      cursor += count;
-      return from;
-    };
-    const i64 = (): number => Number(view.getBigInt64(need(8), true));
-    const u32 = (): number => view.getUint32(need(4), true);
-    const f32 = (): number => view.getFloat32(need(4), true);
-    const string = (length: number): string | undefined => {
-      if (length === ABSENT) return undefined;
-      const from = need(length);
-      try {
-        return text.decode(batch.subarray(from, from + length));
-      } catch {
-        return fail("a text is not UTF-8");
-      }
-    };
-    if (tag === 1) {
-      const time = i64();
-      const count = u32();
-      if (count > (end - cursor) / 4) fail("the sample's fields end early");
-      const masks = Array.from({ length: Math.ceil(count / 32) }, u32);
-      const values = Array.from({ length: count }, (_, value) => {
-        const read = f32();
-        return ((masks[Math.floor(value / 32)] ?? 0) >>> (value % 32)) & 1
-          ? null
-          : read;
-      });
-      records.push({ kind: "sample", output, time, values });
-    } else if (tag === 2) {
-      const startTick = i64();
-      const endTick = i64();
-      const textLength = u32();
-      const speakerLength = u32();
-      const word = string(textLength) ?? fail("a word has no text");
-      const speaker = string(speakerLength);
-      records.push({
-        kind: "word",
-        output,
-        start: startTick,
-        end: endTick,
-        text: word,
-        ...(speaker === undefined ? {} : { speaker }),
-      });
-    } else if (tag === 3) {
-      const startTick = i64();
-      const endTick = i64();
-      const flags = u32();
-      const score = f32();
-      const label = string(u32());
-      if (flags > 1) fail("unknown interval flags");
-      records.push({
-        kind: "interval",
-        output,
-        start: startTick,
-        end: endTick,
-        ...(label === undefined ? {} : { label }),
-        ...(flags === 1 ? { score } : {}),
-      });
-    } else if (tag === 4) {
-      const startSample = i64();
-      const frames = u32();
-      const rate = u32();
-      const channels = u32();
-      if (frames > maxAudioFrames)
-        fail("an audio block has more frames than the host takes");
-      if (channels > maxAudioChannels)
-        fail("an audio block has more channels than the host takes");
-      const totalSamples = BigInt(frames) * BigInt(channels);
-      const availableSamples = BigInt(Math.floor((end - cursor) / 4));
-      if (totalSamples > availableSamples)
-        fail("the audio block's fields end early");
-      const count = Number(totalSamples);
-      const from = need(count * 4);
-      const samples = new Float32Array(count);
-      for (let sample = 0; sample < count; sample += 1)
-        samples[sample] = view.getFloat32(from + sample * 4, true);
-      records.push({
-        kind: "audio_block",
-        output,
-        startSample,
-        frames,
-        rate,
-        channels,
-        samples,
-      });
-    } else if (tag === 5) {
-      const time = i64();
-      const width = u32();
-      const height = u32();
-      const format = u32();
-      if (format !== MASK_FORMAT_LUMA8) fail("unknown mask frame format");
-      const pixels = BigInt(width) * BigInt(height);
-      if (pixels > BigInt(maxMaskPixels))
-        fail("a mask frame has more pixels than the host takes");
-      const length = Number(pixels);
-      if (pixels > BigInt(end - cursor))
-        fail("the mask frame's fields end early");
-      const from = need(length);
-      const data = batch.slice(from, from + length);
-      records.push({
-        kind: "mask_frame",
-        output,
-        time,
-        width,
-        height,
-        format,
-        data,
-      });
-    } else fail("unknown record tag");
-    if (cursor !== end) fail("the body is longer than its fields");
-    at = end;
-  }
-  return records;
-}
-
 interface Exports {
   readonly memory: WebAssembly.Memory;
+  readonly alpha2_growth_refused?: WebAssembly.Global<"i32">;
   alpha2_abi(): number;
   alpha2_alloc(size: number, align: number): number;
   alpha2_free(ptr: number, size: number, align: number): void;
@@ -598,6 +382,8 @@ interface Exports {
   alpha2_end(): number;
 }
 
+/** Mirrors `alpha2_engine::extract::MAX_TABLE_ELEMENTS`. */
+const MAX_TABLE_ELEMENTS = 2 ** 20;
 const MAX_LOG_BYTES = 2048;
 const LOG_BUDGET_BYTES = 64 * 1024;
 const MAX_FAIL_BYTES = 4096;
@@ -618,17 +404,17 @@ class Run {
   #exports!: Exports;
   readonly #descriptor: PluginDescriptor;
   readonly #memoryBytes: number;
-  #records: PluginRecord[] = [];
-  #undecodable: PluginError | undefined;
+  readonly #emits: EmitCollector;
   #failure: string | undefined;
   #logLeft = LOG_BUDGET_BYTES;
   #logExhausted = false;
   /** A failed read of a resource, which ends the call it happened in whatever it returns. */
   #readFailure: PluginError | undefined;
 
-  private constructor(descriptor: PluginDescriptor, memoryBytes: number) {
-    this.#descriptor = descriptor;
-    this.#memoryBytes = memoryBytes;
+  private constructor(parts: PluginParts) {
+    this.#descriptor = parts.descriptor;
+    this.#memoryBytes = parts.memoryBytes;
+    this.#emits = new EmitCollector(parts.outputCaps);
   }
 
   static async start(
@@ -636,16 +422,28 @@ class Run {
     resources: ReadonlyMap<string, Uint8Array>,
     supplied: SuppliedReader | undefined,
   ): Promise<Run> {
-    const run = new Run(parts.descriptor, parts.memoryBytes);
-    const instance = await WebAssembly.instantiate(
-      parts.module,
-      run.#imports(resources, supplied),
-    );
-    run.#exports = instance.exports as unknown as Exports;
-    if (run.#exports.alpha2_abi() !== 1)
+    const run = new Run(parts);
+    let abi: number;
+    try {
+      const instance = await WebAssembly.instantiate(
+        parts.module,
+        run.#imports(resources, supplied),
+      );
+      run.#exports = instance.exports as unknown as Exports;
+      abi = run.#exports.alpha2_abi();
+    } catch (cause) {
+      const limit = run.#takeLimit();
+      if (limit !== undefined) throw limit;
+      throw new PluginError(
+        "PLUGIN_LOAD_FAILED",
+        `the module did not start: ${String(cause)}`,
+        { cause },
+      );
+    }
+    if (abi !== 1)
       throw new PluginError(
         "PLUGIN_ABI_UNSUPPORTED",
-        `the module implements alpha2-plugin/${run.#exports.alpha2_abi()}`,
+        `the module implements alpha2-plugin/${abi}`,
       );
     return run;
   }
@@ -654,34 +452,30 @@ class Run {
     resources: ReadonlyMap<string, Uint8Array>,
     supplied: SuppliedReader | undefined,
   ): WebAssembly.Imports {
-    const bytes = (ptr: number, len: number): Uint8Array =>
-      new Uint8Array(this.#exports.memory.buffer, ptr, len);
-    const utf8 = (ptr: number, len: number): string =>
-      new TextDecoder().decode(bytes(ptr, len));
+    const nameAt = (ptr: number, len: number): string | undefined => {
+      const name = this.#inside(ptr, len);
+      return name && new TextDecoder().decode(name);
+    };
     // Mirrors host-core: at most `max` bytes are decoded, one more read to see a split sequence.
-    const bounded = (ptr: number, len: number, max: number): Uint8Array => {
-      const read = bytes(ptr, Math.max(0, Math.min(len, max + 1)));
-      return read.subarray(0, utf8Cut(read, max));
+    const bounded = (
+      ptr: number,
+      len: number,
+      max: number,
+    ): Uint8Array | undefined => {
+      const read = this.#inside(ptr, Math.min(len, max + 1));
+      return read?.subarray(0, utf8Cut(read, max));
     };
     return {
       alpha2: {
         emit: (ptr: number, len: number): number => {
-          try {
-            // A loop, since spreading a large batch into arguments can pass the argument limit.
-            for (const record of decodeRecords(bytes(ptr, len).slice()))
-              this.#records.push(record);
-            return 0;
-          } catch (error) {
-            this.#undecodable =
-              error instanceof PluginError
-                ? error
-                : new PluginError("INVALID_EMIT", String(error));
-            return 1;
-          }
+          if (this.#emits.refused)
+            throw new Error("the plugin emitted after a refused emit");
+          return this.#emits.emit(this.#inside(ptr, len));
         },
         resource_size: (name: number, nameLength: number): bigint => {
           if (this.#readFailure !== undefined) return -1n;
-          const named = utf8(name, nameLength);
+          const named = nameAt(name, nameLength);
+          if (named === undefined) return -1n;
           let size = resources.get(named)?.byteLength;
           try {
             size ??= supplied?.size(named);
@@ -698,16 +492,18 @@ class Run {
           dstLength: number,
         ): number => {
           if (this.#readFailure !== undefined) return 1;
-          const named = utf8(name, nameLength);
+          const named = nameAt(name, nameLength);
+          const target = this.#inside(dst, dstLength);
+          if (named === undefined || target === undefined) return 1;
           const found = resources.get(named);
           if (found !== undefined) {
             if (found.byteLength !== dstLength) return 1;
-            bytes(dst, dstLength).set(found);
+            target.set(found);
             return 0;
           }
           try {
             if (supplied?.size(named) !== dstLength) return 1;
-            supplied.read(named, bytes(dst, dstLength));
+            supplied.read(named, target);
             return 0;
           } catch (error) {
             this.#latch(error);
@@ -715,13 +511,14 @@ class Run {
           }
         },
         fail: (ptr: number, len: number): void => {
-          this.#failure = new TextDecoder().decode(
-            bounded(ptr, len, MAX_FAIL_BYTES),
-          );
+          const message = bounded(ptr, len, MAX_FAIL_BYTES);
+          if (message !== undefined)
+            this.#failure = new TextDecoder().decode(message);
         },
         log: (_level: number, ptr: number, len: number): void => {
           if (this.#logExhausted) return;
           const line = bounded(ptr, len, MAX_LOG_BYTES);
+          if (line === undefined) return;
           if (line.byteLength > this.#logLeft) {
             this.#logExhausted = true;
             console.warn(
@@ -745,80 +542,96 @@ class Run {
 
   /** The descriptor JSON the module itself returns. */
   describe(): string {
+    this.#takeLimit();
     let packed: bigint;
     try {
       packed = BigInt.asUintN(64, this.#exports.alpha2_describe());
     } catch (cause) {
-      this.#withinMemory();
+      const failure = this.#trapped(cause);
       throw new PluginError(
-        "PLUGIN_TRAPPED",
-        `describe trapped: ${String(cause)}`,
+        failure.code,
+        `describe failed: ${failure.message}`,
         { cause },
       );
     }
-    this.#withinMemory();
-    try {
-      const ptr = Number(packed & 0xffffffffn);
-      const len = Number(packed >> 32n);
-      return new TextDecoder().decode(
-        new Uint8Array(this.#exports.memory.buffer, ptr, len),
-      );
-    } catch (cause) {
+    const described = this.#inside(
+      Number(packed & 0xffffffffn),
+      Number(packed >> 32n),
+    );
+    if (described === undefined)
       throw new PluginError(
         "PLUGIN_DESCRIPTOR_MISMATCH",
-        `describe failed: ${String(cause)}`,
+        "the descriptor lies outside the module's memory",
+      );
+    return new TextDecoder().decode(described);
+  }
+
+  #inside(ptr: number, len: number): Uint8Array | undefined {
+    const { buffer } = this.#exports.memory;
+    return ptr >= 0 && len >= 0 && ptr + len <= buffer.byteLength
+      ? new Uint8Array(buffer, ptr, len)
+      : undefined;
+  }
+
+  #takeLimit(): PluginError | undefined {
+    const flag = (this.#exports as Exports | undefined)?.alpha2_growth_refused;
+    const refused = flag?.value ?? 0;
+    if (flag === undefined || refused === 0) return undefined;
+    flag.value = 0;
+    return new PluginError(
+      "PLUGIN_LIMIT",
+      refused === 1
+        ? `the plugin needed more than ${this.#memoryBytes} bytes of memory`
+        : `the plugin needed more than ${MAX_TABLE_ELEMENTS} table elements`,
+    );
+  }
+
+  #trapped(cause: unknown): PluginError {
+    const { refusal } = this.#take();
+    return (
+      refusal ??
+      this.#takeLimit() ??
+      new PluginError(
+        "PLUGIN_TRAPPED",
+        `the plugin trapped: ${String(cause)}`,
         { cause },
-      );
-    }
+      )
+    );
   }
 
-  #withinMemory(): void {
-    if (this.#exports.memory.buffer.byteLength > this.#memoryBytes)
-      throw new PluginError(
-        "PLUGIN_LIMIT",
-        `the plugin needed more than ${this.#memoryBytes} bytes of memory`,
-      );
+  #take(): CallEmits & { readonly failure?: string } {
+    const failure = this.#failure;
+    const readFailure = this.#readFailure;
+    const emits = this.#emits.take();
+    this.#failure = undefined;
+    this.#readFailure = undefined;
+    return {
+      ...emits,
+      ...(failure === undefined ? {} : { failure }),
+      ...(readFailure === undefined ? {} : { refusal: readFailure }),
+    };
   }
 
-  /** Runs a guest call outside a step, reporting a trap or an out-of-range pointer as one. */
   #guest<T>(run: () => T): T {
     try {
       return run();
     } catch (cause) {
-      throw new PluginError(
-        "PLUGIN_TRAPPED",
-        `the plugin trapped: ${String(cause)}`,
-        { cause },
-      );
+      throw this.#trapped(cause);
     }
   }
 
-  /** Runs a call, turning its status, a trap or the memory cap into the run's outcome. */
-  call(run: () => number): PluginRecord[] {
-    let status: number;
-    try {
-      status = run();
-    } catch (cause) {
-      throw new PluginError(
-        "PLUGIN_TRAPPED",
-        `the plugin trapped: ${String(cause)}`,
-        { cause },
-      );
-    }
-    this.#withinMemory();
-    const records = this.#records;
-    this.#records = [];
-    const readFailure = this.#readFailure;
-    this.#readFailure = undefined;
-    if (readFailure !== undefined) throw readFailure;
+  /** Runs a call, turning its status or a trap into the run's outcome. */
+  call(run: () => number): readonly PluginRecord[] {
+    this.#takeLimit();
+    const status = this.#guest(run);
+    const { records, refusal, failure } = this.#take();
+    if (refusal !== undefined) throw refusal;
     if (status === 0) return records;
-    if (status === 1) {
-      if (this.#undecodable !== undefined) throw this.#undecodable;
+    if (status === 1)
       throw new PluginError(
         "EXTRACTOR_FAILED",
-        this.#failure ?? "the plugin failed without saying why",
+        failure ?? "the plugin failed without saying why",
       );
-    }
     throw new PluginError(
       "PLUGIN_TRAPPED",
       status === 2
@@ -832,20 +645,18 @@ class Run {
     data: Uint8Array,
     align: number,
     run: (ptr: number) => number,
-  ): PluginRecord[] {
+  ): readonly PluginRecord[] {
+    this.#takeLimit();
     const ptr = this.#guest(() =>
       this.#exports.alpha2_alloc(data.byteLength, align),
     );
-    if (ptr === 0 && data.byteLength > 0)
-      throw new PluginError(
-        "PLUGIN_LIMIT",
-        "the plugin could not allocate the call's input",
-      );
-    this.#guest(() =>
+    this.#guest(() => {
+      if (ptr === 0 && data.byteLength > 0)
+        throw new Error("the module could not allocate the call's input");
       new Uint8Array(this.#exports.memory.buffer, ptr, data.byteLength).set(
         data,
-      ),
-    );
+      );
+    });
     const records = this.call(() => run(ptr));
     this.#guest(() => this.#exports.alpha2_free(ptr, data.byteLength, align));
     return records;
@@ -857,12 +668,7 @@ class Run {
 
   deliver(records: readonly PluginRecord[], out: ExtractEmitter): void {
     for (const record of records) {
-      const output = this.#descriptor.outputs[record.output]?.name;
-      if (output === undefined)
-        throw new PluginError(
-          "INVALID_EMIT",
-          `the plugin emitted to output ${record.output}, which it does not declare`,
-        );
+      const output = this.#outputName(record);
       if (record.kind === "sample")
         out.sample(output, record.time, record.values);
       else if (record.kind === "word")
@@ -875,57 +681,35 @@ class Run {
           record.label,
           record.score,
         );
-      else
-        throw new PluginError(
-          "INVALID_EMIT",
-          `extractor plugins cannot emit ${record.kind} records`,
-        );
     }
   }
 
   deliverProcess(records: readonly PluginRecord[], out: ProcessEmitter): void {
     for (const record of records) {
-      const spec = this.#descriptor.outputs[record.output];
-      if (spec === undefined)
-        throw new PluginError(
-          "INVALID_EMIT",
-          `the plugin emitted to output ${record.output}, which it does not declare`,
-        );
-      if (record.kind === "audio_block") {
-        if (spec.kind !== "audio")
-          throw new PluginError(
-            "INVALID_EMIT",
-            `output ${spec.name} is ${spec.kind}, not audio`,
-          );
+      const output = this.#outputName(record);
+      if (record.kind === "audio_block")
         out.audioBlock(
-          spec.name,
+          output,
           record.startSample,
           record.frames,
           record.rate,
           record.channels,
           record.samples,
         );
-      } else if (record.kind === "mask_frame") {
-        if (spec.kind !== "video_matte")
-          throw new PluginError(
-            "INVALID_EMIT",
-            `output ${spec.name} is ${spec.kind}, not video_matte`,
-          );
+      else if (record.kind === "mask_frame")
         out.maskFrame(
-          spec.name,
+          output,
           record.time,
           record.width,
           record.height,
           record.format,
           record.data,
         );
-      } else {
-        throw new PluginError(
-          "INVALID_EMIT",
-          `processor plugins cannot emit ${record.kind} records`,
-        );
-      }
     }
+  }
+
+  #outputName({ output }: PluginRecord): string {
+    return this.#descriptor.outputs[output].name;
   }
 }
 
@@ -1066,7 +850,6 @@ export async function loadPlugin(
       { cause },
     );
   }
-  checkExports(module);
   const parts: PluginParts = {
     id: parsed.id,
     version: parsed.version,
@@ -1081,6 +864,9 @@ export async function loadPlugin(
     lazyResources,
     supplied,
     memoryBytes,
+    outputCaps: JSON.parse(
+      binding.pluginOutputCaps(JSON.stringify(descriptor)),
+    ) as OutputCap[],
   };
   const described = (await Run.start(parts, resources, undefined)).describe();
   const own = readPluginDescriptor(binding, described);
@@ -1112,6 +898,7 @@ export interface PluginParts {
   readonly lazyResources: readonly PinnedPluginResource[];
   readonly supplied: SuppliedSet;
   readonly memoryBytes: number;
+  readonly outputCaps: readonly OutputCap[];
 }
 
 interface InFlightLazyResource {
@@ -1356,12 +1143,15 @@ function pluginOf(
           ? {}
           : { supplied: reader.supplied() }),
       }),
-      async begin(context: ExtractContext) {
+      async begin(
+        context: ExtractContext,
+        { signal }: { readonly signal?: AbortSignal } = {},
+      ) {
         const runParams = params ?? contextParams(context) ?? {};
         const matchedLazy = await ensureLazyResources(
           parts,
           runParams,
-          options,
+          signal === undefined ? options : { signal, ...options },
         );
         const visibleResources = resourcesForRun(parts, matchedLazy);
         await reader.prepare();

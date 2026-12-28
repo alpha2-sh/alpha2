@@ -397,15 +397,19 @@ fn the_seek_pre_roll_follows_the_codec() {
         seek_preroll,
     };
     let ticks = |time: MediaTime| time.ticks();
-    // At 48 kHz an AAC frame (2560 ticks, 5120 for HE-AAC) is under the shared 100 ms floor
-    // (12000 ticks); one 1/48000 timestamp unit follows.
+    // At 48 kHz an AAC frame (2560 ticks) is under the shared 100 ms floor (12000 ticks); one
+    // 1/48000 timestamp unit follows. HE-AAC starts 46 core frames early.
     let lc = audio(AudioCodec::Aac, &[0x11, 0x90], 48_000, None);
     assert_eq!(ticks(seek_preroll(&lc, 48_000, 48_000)), 12_000 + 3);
     let he = audio(AudioCodec::Aac, &[0x2b, 0x11, 0x88], 48_000, None);
-    assert_eq!(ticks(seek_preroll(&he, 48_000, 48_000)), 12_000 + 3);
+    assert_eq!(ticks(seek_preroll(&he, 48_000, 48_000)), 46 * 5_120 + 3);
     // At 8 kHz one AAC-LC frame (1024 samples, 15360 ticks) is longer than the floor.
-    let low = audio(AudioCodec::Aac, &[0x15, 0x90], 8_000, None);
+    let ruled_out = [0x15, 0x90, 0x56, 0xe5, 0x00];
+    let low = audio(AudioCodec::Aac, &ruled_out, 8_000, None);
     assert_eq!(ticks(seek_preroll(&low, 8_000, 8_000)), 15_360 + 15);
+    // Without the extension that rules SBR out, the stream may be HE-AAC.
+    let low = audio(AudioCodec::Aac, &ruled_out[..2], 8_000, None);
+    assert_eq!(ticks(seek_preroll(&low, 8_000, 8_000)), 46 * 15_360 + 15);
     // Opus: the container's pre-roll or 80 ms, at least 400 ms; a millisecond timestamp unit.
     let opus = audio(AudioCodec::Opus, &[], 48_000, Some(3_840));
     assert_eq!(ticks(seek_preroll(&opus, 1_000, 48_000)), 48_000 + 120);

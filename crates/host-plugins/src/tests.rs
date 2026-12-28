@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use alpha2_engine::extract::fixtures::{Digest, Scripted, digest_descriptor, video_input};
+use alpha2_engine::extract::fixtures::{
+    Digest, Scripted, WasmPluginModule, digest_descriptor, video_input,
+};
 use alpha2_engine::extract::{
-    Direction, Emit, ExtractRequest, ExtractSession, FrameFrom, Need, OutputSpec, SuppliedAudio,
-    SuppliedFrame, Supplier, drive,
+    Direction, Emit, ExtractRequest, ExtractSession, FrameFrom, MAX_MEDIA_RECORDS_PER_CALL, Need,
+    OutputSpec, SuppliedAudio, SuppliedFrame, Supplier, drive,
 };
 use alpha2_model::{DataInterval, DataSet, DataWord, Project};
 use serde_json::{Value, json};
@@ -720,61 +722,19 @@ fn module(sections: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// The whole wasm ABI with one memory of one page, each function a constant result, except
-/// `alpha2_pass` and `alpha2_end`, whose bodies are given as instructions.
 fn abi_module(pass: &[u8], end: &[u8]) -> Vec<u8> {
-    const I32: u8 = 0x7f;
-    const I64: u8 = 0x7e;
-    let signatures: [(&[u8], &[u8]); 6] = [
-        (&[], &[I32]),
-        (&[I32, I32], &[I32]),
-        (&[I32, I32, I32], &[]),
-        (&[], &[I64]),
-        (&[I64, I32, I32, I32, I32, I32], &[I32]),
-        (&[I64, I64, I32, I32, I32, I32, I32], &[I32]),
-    ];
-    let mut types = vec![u8::try_from(signatures.len()).expect("few")];
-    for (params, results) in signatures {
-        types.push(0x60);
-        types.push(u8::try_from(params.len()).expect("few"));
-        types.extend_from_slice(params);
-        types.push(u8::try_from(results.len()).expect("few"));
-        types.extend_from_slice(results);
+    WasmPluginModule::default()
+        .with_body("alpha2_pass", pass)
+        .with_body("alpha2_end", end)
+        .bytes()
+}
+
+fn with_memory(memory: &[u8]) -> Vec<u8> {
+    WasmPluginModule {
+        memory: memory.to_vec(),
+        ..WasmPluginModule::default()
     }
-    // (name, type, body): `i32.const 1`, `i32.const 1024`, nothing, `i64.const 0`, `i32.const 0`.
-    let functions: [(&str, u8, &[u8]); 9] = [
-        ("alpha2_abi", 0, &[0x41, 0x01]),
-        ("alpha2_alloc", 1, &[0x41, 0x80, 0x08]),
-        ("alpha2_free", 2, &[]),
-        ("alpha2_describe", 3, &[0x42, 0x00]),
-        ("alpha2_begin", 1, &[0x41, 0x00]),
-        ("alpha2_pass", 1, pass),
-        ("alpha2_video", 4, &[0x41, 0x00]),
-        ("alpha2_audio", 5, &[0x41, 0x00]),
-        ("alpha2_end", 0, end),
-    ];
-    let mut declared = vec![9];
-    let mut exports = vec![10, 6];
-    exports.extend_from_slice(b"memory");
-    exports.extend_from_slice(&[0x02, 0x00]);
-    let mut code = vec![9];
-    for (index, (name, ty, body)) in functions.iter().enumerate() {
-        declared.push(*ty);
-        exports.push(u8::try_from(name.len()).expect("short"));
-        exports.extend_from_slice(name.as_bytes());
-        exports.extend_from_slice(&[0x00, u8::try_from(index).expect("few")]);
-        code.push(u8::try_from(body.len() + 2).expect("short"));
-        code.push(0x00);
-        code.extend_from_slice(body);
-        code.push(0x0b);
-    }
-    module(&[
-        section(1, &types),
-        section(3, &declared),
-        section(5, &[0x01, 0x00, 0x01]),
-        section(7, &exports),
-        section(10, &code),
-    ])
+    .bytes()
 }
 
 fn instantiated(module: &[u8], memory_bytes: u64) -> Result<wasm::WasmTransport, PluginError> {
@@ -811,12 +771,8 @@ fn the_check_and_wasmtime_accept_the_same_features() {
     for case in alpha2_engine::extract::fixtures::wasm_feature_modules() {
         if case.allowed {
             assert!(wasm::check_module(&case.bytes).is_ok(), "{}", case.feature);
-            let error = instantiated(&case.bytes, 64 << 20)
-                .err()
-                .expect("no exports");
-            assert_eq!(
-                (error.code, error.message.as_str()),
-                (codes::LOAD_FAILED, "the module exports no memory"),
+            assert!(
+                instantiated(&case.bytes, 64 << 20).is_ok(),
                 "{}",
                 case.feature
             );
@@ -834,7 +790,11 @@ fn all_tables_together_are_bounded() {
     for _ in 0..64 {
         tables.extend_from_slice(&[0x70, 0x00, 0x80, 0x80, 0x40]);
     }
-    let error = instantiated(&module(&[section(4, &tables)]), 64 << 20)
+    let module = WasmPluginModule {
+        tables,
+        ..WasmPluginModule::default()
+    };
+    let error = instantiated(&module.bytes(), 64 << 20)
         .err()
         .expect("refused");
     assert_eq!(error.code, codes::LIMIT, "{error}");
@@ -844,7 +804,7 @@ fn all_tables_together_are_bounded() {
 #[test]
 fn a_memory_whose_minimum_is_past_the_cap_is_a_limit() {
     // (memory 1025), one page past 64 MiB.
-    let error = instantiated(&module(&[section(5, &[0x01, 0x00, 0x81, 0x08])]), 64 << 20)
+    let error = instantiated(&with_memory(&[0x01, 0x00, 0x81, 0x08]), 64 << 20)
         .err()
         .expect("refused");
     assert_eq!(
@@ -872,12 +832,9 @@ fn a_trap_after_a_refused_grow_in_an_earlier_call_is_a_trap() {
 #[test]
 fn a_cap_past_2_gib_is_taken_as_2_gib() {
     // (memory 32769), one page past 2 GiB.
-    let error = instantiated(
-        &module(&[section(5, &[0x01, 0x00, 0x81, 0x80, 0x02])]),
-        u64::MAX,
-    )
-    .err()
-    .expect("refused");
+    let error = instantiated(&with_memory(&[0x01, 0x00, 0x81, 0x80, 0x02]), u64::MAX)
+        .err()
+        .expect("refused");
     assert_eq!(error.code, codes::LIMIT, "{error}");
     assert!(error.message.contains("2147483648 bytes"), "{error}");
 }
@@ -1684,70 +1641,11 @@ fn sleb128(mut value: i64, out: &mut Vec<u8>) {
 }
 
 fn hostcall_module(describe: &[u8], pass: &[u8]) -> Vec<u8> {
-    const I32: u8 = 0x7f;
-    const I64: u8 = 0x7e;
-    let signatures: [(&[u8], &[u8]); 8] = [
-        (&[], &[I32]),
-        (&[I32, I32], &[I32]),
-        (&[I32, I32, I32], &[]),
-        (&[], &[I64]),
-        (&[I64, I32, I32, I32, I32, I32], &[I32]),
-        (&[I64, I64, I32, I32, I32, I32, I32], &[I32]),
-        (&[I32, I32], &[I64]),
-        (&[I32, I32, I32, I32], &[I32]),
-    ];
-    let mut types = vec![u8::try_from(signatures.len()).expect("few")];
-    for (params, results) in signatures {
-        types.push(0x60);
-        types.push(u8::try_from(params.len()).expect("few"));
-        types.extend_from_slice(params);
-        types.push(u8::try_from(results.len()).expect("few"));
-        types.extend_from_slice(results);
-    }
-    let host_imports: [(&str, u8); 3] = [("emit", 1), ("resource_size", 6), ("resource_read", 7)];
-    let mut imports = vec![u8::try_from(host_imports.len()).expect("few")];
-    for (name, ty) in host_imports {
-        imports.push(6);
-        imports.extend_from_slice(b"alpha2");
-        imports.push(u8::try_from(name.len()).expect("short"));
-        imports.extend_from_slice(name.as_bytes());
-        imports.push(0x00);
-        imports.push(ty);
-    }
-    let functions: [(&str, u8, &[u8]); 9] = [
-        ("alpha2_abi", 0, &[0x41, 0x01]),
-        ("alpha2_alloc", 1, &[0x41, 0x80, 0x08]),
-        ("alpha2_free", 2, &[]),
-        ("alpha2_describe", 3, describe),
-        ("alpha2_begin", 1, &[0x41, 0x00]),
-        ("alpha2_pass", 1, pass),
-        ("alpha2_video", 4, &[0x41, 0x00]),
-        ("alpha2_audio", 5, &[0x41, 0x00]),
-        ("alpha2_end", 0, &[0x41, 0x00]),
-    ];
-    let mut declared = vec![9];
-    let mut exports = vec![10, 6];
-    exports.extend_from_slice(b"memory");
-    exports.extend_from_slice(&[0x02, 0x00]);
-    let mut code = vec![9];
-    for (index, (name, ty, body)) in functions.iter().enumerate() {
-        declared.push(*ty);
-        exports.push(u8::try_from(name.len()).expect("short"));
-        exports.extend_from_slice(name.as_bytes());
-        exports.extend_from_slice(&[0x00, u8::try_from(index + host_imports.len()).expect("few")]);
-        leb128((body.len() + 2) as u64, &mut code);
-        code.push(0x00);
-        code.extend_from_slice(body);
-        code.push(0x0b);
-    }
-    module(&[
-        section(1, &types),
-        section(2, &imports),
-        section(3, &declared),
-        section(5, &[0x01, 0x00, 0x01]),
-        section(7, &exports),
-        section(10, &code),
-    ])
+    WasmPluginModule::default()
+        .with_host_functions()
+        .with_body("alpha2_describe", describe)
+        .with_body("alpha2_pass", pass)
+        .bytes()
 }
 
 #[test]

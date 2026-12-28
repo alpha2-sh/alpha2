@@ -404,7 +404,7 @@ fn decode_whole(
         if !cursor.advance()? {
             return Err(ended_early());
         }
-        crate::progress::progressed();
+        crate::progress::progressed()?;
         if at < capacity - points {
             first.push(premultiplied(cursor.compositor().canvas()));
         }
@@ -527,9 +527,9 @@ impl AnimatedSource {
             if !cursor.advance()? {
                 return Err(ended_early());
             }
-            crate::progress::progressed();
             let at = *next;
             *next += 1;
+            crate::progress::progressed()?;
             // Every frame on the way is drawn; only those the budget keeps are copied.
             if at != index && (at < window || shared.kept()?.contains(at)) {
                 continue;

@@ -1088,3 +1088,223 @@ fn the_gpu_layout_pack_writes_the_cpu_packs_codes_but_at_rounding_ties() {
         }
     }
 }
+
+fn ten_bit_planes(
+    context: &GpuContext,
+    planes: [&wgpu::Texture; 2],
+    mut encoder: wgpu::CommandEncoder,
+) -> [Vec<u8>; 2] {
+    let bytes = planes[0].width() * 2;
+    let row = bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffers = planes.map(|plane| {
+        let rows = plane.height();
+        let buffer = nv12_test_readback(context, "ten-bit plane readback", row, rows);
+        encoder.copy_texture_to_buffer(
+            plane.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(rows),
+                },
+            },
+            plane.size(),
+        );
+        (buffer, rows)
+    });
+    context.submit([encoder.finish()]);
+    buffers.map(|(buffer, rows)| unpad_rows(context, &buffer, row, bytes, rows))
+}
+
+fn ten_bit_readback(readback: crate::Yuv420pReadback, size: RenderSize) -> [Vec<u8>; 2] {
+    readback.wait_ready().expect("maps");
+    let row = (size.width * 2) as usize;
+    let mut bytes = [size.height, size.height / 2].map(|rows| vec![0_u8; row * rows as usize]);
+    let mut targets = bytes
+        .iter_mut()
+        .map(|plane| PlaneTarget::new(plane, row))
+        .collect::<Vec<_>>();
+    readback.finish_into_planes(&mut targets).expect("reads");
+    drop(targets);
+    bytes
+}
+
+#[test]
+fn a_ten_bit_frame_in_place_is_the_readback_bit_for_bit() {
+    let _lock = gpu_test_lock();
+    let context = gpu();
+    let renderer = Renderer::new(context.clone());
+    let size = RenderSize::new(66, 34).expect("size");
+    let chroma_size = RenderSize::new(33, 17).expect("size");
+    let texels = varied_halves(size);
+    let upload = renderer
+        .upload_linear_rgba16f(size, texels.as_flattened())
+        .expect("upload");
+    let target = crate::RenderedTexture::owned(
+        size,
+        wgpu::TextureFormat::Rgba16Float,
+        upload.texture().clone(),
+    );
+    let mut graph = RenderGraph::new(size);
+    let node = graph.add_source(SourceView::from_wgpu(target.view()));
+    let output = graph
+        .add_composite(vec![GraphLayer {
+            source: node,
+            visual: visual([1.0, 1.0], 0.75),
+            blend_mode: BlendMode::Normal,
+        }])
+        .expect("dependency exists");
+    graph.set_output(output).expect("output exists");
+    let layout = alpha2_media::PixelLayout::from_ffmpeg_name("p010le").expect("layout");
+    let encoding = centred(ColorMetadata::EXPORT);
+    let luma = nv12_test_plane(&context, "luma", size, wgpu::TextureFormat::R16Uint);
+    let chroma = nv12_test_plane(
+        &context,
+        "chroma",
+        chroma_size,
+        wgpu::TextureFormat::Rg16Uint,
+    );
+    let views =
+        [&luma, &chroma].map(|plane| plane.create_view(&wgpu::TextureViewDescriptor::default()));
+    let planes = crate::Nv12PlaneTargets {
+        luma: &views[0],
+        chroma: &views[1],
+    };
+    let in_place = |encoder| ten_bit_planes(&context, [&luma, &chroma], encoder);
+    let read_back = |readback| ten_bit_readback(readback, size);
+    let fresh = || {
+        context
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
+    };
+
+    let mut encoder = fresh();
+    let pack = renderer
+        .encode_nv12_pack(&target, planes, encoding, &mut encoder)
+        .expect("packs");
+    let packed = in_place(encoder);
+    drop(pack);
+    let expected = read_back(
+        renderer
+            .begin_layout_readback(&target, encoding, layout)
+            .expect("a layout readback"),
+    );
+    assert!(packed == expected, "the pack alone differs");
+    assert!(expected.iter().flatten().any(|byte| *byte != 0));
+
+    if renderer.intermediate_format() == wgpu::TextureFormat::Rgba16Float {
+        renderer
+            .render_graph_nv12_timed(
+                &graph,
+                &[],
+                planes,
+                encoding,
+                &mut crate::FrameSubmitTimings::default(),
+            )
+            .expect("the frame renders in place");
+        let drawn = in_place(fresh());
+        let expected = read_back(
+            renderer
+                .render_graph_layout_readback(&graph, &[], encoding, layout, None)
+                .expect("the frame renders"),
+        );
+        assert!(drawn == expected, "a drawn frame differs");
+    }
+}
+
+#[test]
+fn ten_bit_targets_take_only_a_half_float_picture_and_matching_planes() {
+    let _lock = gpu_test_lock();
+    let context = gpu();
+    let renderer = Renderer::new(context.clone());
+    let size = RenderSize::new(8, 4).expect("size");
+    let half = RenderSize::new(4, 2).expect("size");
+    let view = |size, format| {
+        nv12_test_plane(&context, "plane", size, format)
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    };
+    let ten = view(size, wgpu::TextureFormat::R16Uint);
+    let ten_chroma = view(half, wgpu::TextureFormat::Rg16Uint);
+    let eight = view(size, wgpu::TextureFormat::R8Unorm);
+    let eight_chroma = view(half, wgpu::TextureFormat::Rg8Unorm);
+    let picture = |format| {
+        crate::RenderedTexture::owned(
+            size,
+            format,
+            context.device().create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: size.width,
+                    height: size.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            }),
+        )
+    };
+    let float = picture(wgpu::TextureFormat::Rgba16Float);
+    let bytes = picture(wgpu::TextureFormat::Rgba8Unorm);
+    let pack = |target, luma, chroma| {
+        let mut encoder = context
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        renderer
+            .encode_nv12_pack(
+                target,
+                crate::Nv12PlaneTargets { luma, chroma },
+                centred(ColorMetadata::EXPORT),
+                &mut encoder,
+            )
+            .map(drop)
+    };
+    pack(&float, &ten, &ten_chroma).expect("packs");
+    for (luma, chroma) in [(&ten, &eight_chroma), (&eight, &ten_chroma)] {
+        let mixed = pack(&float, luma, chroma);
+        assert!(
+            matches!(mixed, Err(RenderError::InvalidPlaneTarget)),
+            "{mixed:?}"
+        );
+    }
+    let shallow = pack(&bytes, &ten, &ten_chroma);
+    assert!(
+        matches!(
+            shallow,
+            Err(RenderError::TextureReadback(
+                crate::ReadbackFailure::UnsupportedTarget
+            ))
+        ),
+        "{shallow:?}"
+    );
+    let gray = [128_u8; 8];
+    let plane = |stride| crate::SourcePlane {
+        bytes: &gray,
+        stride,
+    };
+    let repacked = renderer.repack_nv12_timed(
+        crate::RepackSource::Cpu(i420([plane(4), plane(2), plane(2)], 1.0)),
+        alpha2_media::Rect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+        },
+        crate::Nv12PlaneTargets {
+            luma: &view(half, wgpu::TextureFormat::R16Uint),
+            chroma: &view(
+                RenderSize::new(2, 1).expect("size"),
+                wgpu::TextureFormat::Rg16Uint,
+            ),
+        },
+        &mut crate::FrameSubmitTimings::default(),
+    );
+    assert!(
+        matches!(repacked, Err(RenderError::InvalidPlaneTarget)),
+        "{repacked:?}"
+    );
+}
