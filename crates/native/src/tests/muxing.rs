@@ -57,7 +57,13 @@ fn hevc_is_written_as_hvc1_and_a_copy_keeps_its_entry() {
         )
         .expect("muxer");
         while let Some(mut packet) = input.read_packet().expect("packet") {
-            muxer.write_video(&mut packet, time_base).expect("write");
+            muxer
+                .write_video(
+                    &mut packet,
+                    time_base,
+                    &mut crate::EncodeStageTimings::default(),
+                )
+                .expect("write");
         }
         muxer
             .close(&alpha2_media::CancelToken::default())
@@ -335,7 +341,13 @@ fn mux_in_band(name: &str, color: ColorMetadata, audio: usize, audio_first: usiz
     write_audio(&mut muxer, audio_first);
     let write = |muxer: &mut crate::mux::Muxer, packets: Vec<rsmpeg::avcodec::AVPacket>| {
         for mut packet in packets {
-            muxer.write_video(&mut packet, time_base).expect("video");
+            muxer
+                .write_video(
+                    &mut packet,
+                    time_base,
+                    &mut crate::EncodeStageTimings::default(),
+                )
+                .expect("video");
         }
     };
     for (frame, packet) in packets.into_iter().enumerate() {

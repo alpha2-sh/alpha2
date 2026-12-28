@@ -58,7 +58,7 @@ The host answers each request with one response carrying its `requestId` and `ho
 
 ## Host state
 
-A host is either `ready` (accepting requests) or `draining` (accepting none and about to exit). It emits a `state` frame on startup and on every transition:
+A host is either `ready` (accepting requests) or `draining` (accepting none and about to exit). It emits a `state` frame on startup, on every transition, and when it lost a capability (below):
 
 ```json
 {"protocolVersion":2,"type":"state","state":"draining","reason":"memory","details":{...}}
@@ -72,7 +72,6 @@ After each request, the host checks its soft limits configured by `serve` flags 
 | `memory-growth` | `--max-memory-growth <bytes>` | 1 GiB | Footprint grows by more than this above baseline (captured at first idle response, and recaptured at first idle response after the first renderer initialization) |
 | `requests` | `--max-requests <count>` | `100000` | Answered request count reaches this limit |
 | `handles` | `--max-handles <count>` | `4096` (capped at half the open-file limit on Linux/macOS) | Open file descriptors (Linux/macOS) or kernel handles (Windows) exceed this limit |
-| `degraded` | none | | Process lost a capability a fresh host would have (e.g., disabled hardware encoder, or abandoned render cache directory); named in `details.degradations` |
 | `idle` | `--idle-timeout <ms>` | `120000` | No request ran for this duration |
 
 Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, `input-closed`, and `defect` (after a request panicked: running requests finish, new ones go to a fresh host).
@@ -80,6 +79,7 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 - Soft limits are checked between requests; during an export, the memory watchdog still enforces memory exhaustion.
 - Plugin worker memory is outside host limits and export budgets and returns to the OS when the worker exits. Shared video-frame memory (one frame per video plugin run, e.g. 8 MiB at 1920x1080 RGBA) counts toward host RSS (and Linux `RssShmem`) until the run ends.
 - The response that triggers draining carries `"hostState": "draining"` after the `state` frame (concurrent responses may carry `"hostState": "draining"` before the `state` frame arrives). Requests read while `draining`, or queued when draining starts, are answered `HOST_RETIRING` without running.
+- A host that lost a capability since its last `state` frame (a hardware encoder whose test did not end in time, or a render cache directory with a stuck filesystem) sends `{"state":"ready","reason":"degraded"}` before its next answer, with every loss so far in `details.degradations`. It stays `ready` and never drains for a loss: only a client knows whether a new host already lost the same ([Keeping hosts](#keeping-hosts)).
 - A draining host waits indefinitely for running requests, then exits once idle and either stdin closes or 5 seconds elapse. For `device-lost` and `threads-abandoned`, it answers queued requests, stops running ones (`details.hostRetiring`), and exits once every request is answered, at the latest after the stall limit + 5 seconds.
 
 `details` is observational and may add fields; only `hostVersion` is for client compatibility checks ([Releases](#releases)):
@@ -96,7 +96,7 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 | `renderer` | `gpu`, `cpu`, or `null` before renderer initialization |
 | `rendererFallback` | Reason `auto` chose CPU rendering, if applicable |
 | `hardwareDecodeFallback` | Reason `auto` decode fell back to software, if applicable |
-| `degradations` | Capabilities lost by this process that a new process would have |
+| `degradations` | Capabilities lost by this process that a new process may have again: `{ "kind", "name", "on", "reason" }`. `kind` is `encoder` (`name` is the FFmpeg encoder, `on` the GPU) or `render-cache` (`name` is the directory, `on` is `null`); `kind`, `name` and `on` identify a loss, `reason` is for people |
 | `limits` | `{ "maxMemoryShare", "maxMemoryGrowthBytes", "maxRequests", "maxHandles", "idleTimeoutMs" }` (`null` if disabled) |
 
 ### Stopped requests
@@ -135,9 +135,10 @@ Because starting a host incurs process, GPU device, and probe overhead, clients 
 - Keep a starting host whose request is canceled before it was sent; the next request with its modes gets it. The start timeout belongs to the host, so it applies without a request too.
 - Take the environment once, when the client is made, and start every host with it. Keep hosts apart by the modes they start with (`ALPHA2_RENDERER` and `ALPHA2_VIDEO_DECODE`), and by whether OpenH264 was installed after they started.
 - Stop dispatching to a host once it reports `draining` (via `state` or `hostState`) or exits; close its stdin once idle.
+- Replace a host once per loss. When a `state` frame names an entry of `details.degradations` for the first time in the pool, remember it with the number of hosts started so far (those still starting included), stop dispatching to that host and close its stdin once idle; do the same for any other host started by then that names the loss. A host started later that names it again is kept, since a new host does not bring the capability back.
 - Resend requests answered `HOST_RETIRING` to another host (up to 3 resends). The host answers it only for requests it did not start or stopped before they published any output; an extraction, a cancelled export, and a `still` or `processPlugin` stopped after publishing outputs answer the retirement's cause instead (see [Stopped requests](#stopped-requests)).
 - Send all file paths as absolute paths resolved against the client's working directory (the host resolves relative paths against its own startup directory). Pass `https:` and `file:` plugin manifest URLs and `https://`/`http://` `assets`/`resources` values verbatim (the host handles `https://` and refuses `http://`).
-- Never retry a request written in full whose host exits before answering (`HOST_EXITED`, `HOST_OOM_KILLED`, etc.), because side effects such as file writes may have occurred.
+- Never retry a request written in full whose host exits before answering (`HOST_EXITED`, `HOST_OOM_KILLED`, etc.), because side effects such as file writes may have occurred. A message that carries the request's ID proves that the host read it, whatever the write has reported.
 - If writing a request fails before completion (or the OS already reports the host process exited; do not write to an exited Windows pipe), resend it to another host within the 3-resend limit. Read exit status from the process handle rather than stdout EOF (child processes can hold stdout open).
 
 No client-side memory checks, health polls, or idle timers are needed.
@@ -258,6 +259,7 @@ Typed as `NativeExportResult` (or `NativeAudioExportResult` when `includeVideo: 
 | `audioFrames` | Samples per channel written (`0` without audio; `null` when audio packets were copied). |
 | `effectiveRange` | Actual timeline range widened to the `frameRate` grid (audio-only exports match the video grid and write silence if nothing sounds). |
 | `videoPipeline` | `readback`, `gpu-resident`, or `packet-copy` (`null` for audio-only). |
+| `videoRateControl` | `{ "bitrate", "mode", "modeRefused", "quantizer", "quantizerRefused", "applied", "level", "source" }`: the rate asked for and what the encoder ran. `applied` is `quantizer`, `quality` (the quantizer on the encoder's own scale), or `bitrate`. `mode` is the mode asked for; `modeRefused` says why the encoder runs another one and is `null` otherwise. OpenH264 does not hold a `constant` rate, and `h264_mf`/`hevc_mf` run the mode of the Media Foundation transform for a `variable` one. |
 | `videoEncoderFallbacks` | Encoders attempted before selection: `[{ "encoder", "hardwareAccelerated", "kind", "reason", "detail" }]`, where `kind` is `absent`, `busy`, `unsuitable`, or `unknown`. |
 | `gpuOutputPathFallback` | Present when the GPU encoder refused a frame or the final flush on a working device (Linux, macOS and Windows) and the export started over on readback, which adds the time already spent; names encoder, last frame sent, and reason. |
 | `audioEncoder` | Audio encoder used (`null` for PCM). |
@@ -297,7 +299,7 @@ The `performance` object splits `renderMs` and reports pipeline timings and reso
 
 - Before rendering, the host conforms media for `export_original` (or `export_proxy` when `media: "proxies"`); failures return `CONFORM_FAILED` with `details` holding the conform report.
 - Output matching any request input (asset, proxy, frame, resource, effect asset, or font, by file identity including hard links) fails with `INVALID_REQUEST` before work begins. Duplicate outputs across main output and stems, or stems naming unknown tracks/buses, fail with `INVALID_INPUT`.
-- Before rendering, the host probes the output directory with `<stem>.a2probe1.<ext>` and `<stem>.a2probe2.<ext>` (then removes them) to check random-offset writes and non-replacing renames. Directories incapable of non-replacing rename fail with `IO_ERROR`. Sequential-only mounts (such as uncached rclone FUSE) stage into the temp directory and copy into the partial file on completion.
+- Before rendering, the host probes the output directory with `<stem>.a2probe1.<ext>` and `<stem>.a2probe2.<ext>` (then removes them) to check random-offset writes and non-replacing renames. Directories incapable of non-replacing rename fail with `IO_ERROR`. Sequential-only mounts (such as uncached rclone FUSE) stage into the temp directory and copy into the partial file on completion. The staging file is `alpha2-stage-<pid>-<n>.<ext>`, readable by its owner only on Linux and macOS, and locked while its export runs; the next staged export removes those no running export holds. A finished render that cannot be copied stays there as `alpha2-kept-<pid>-<n>.<ext>`.
 - Exports write to `<stem>.a2partial.<ext>` beside `output` (names too long for the folder hash to `<stem prefix>~<8 hex digits>.<tag>.<ext>`). An active partial file fails with `OUTPUT_IN_USE` after a 250 ms wait; stale partial files from killed processes are deleted and recreated.
 - Outputs sync every 256 MiB during write, then sync before atomic publish and directory sync. Without `overwrite`, publish uses `renameat2(RENAME_NOREPLACE)` (Linux), `renamex_np(RENAME_EXCL)` (macOS), or `MoveFileExW` without replace (Windows). On filesystems refusing those (exFAT on macOS, some FUSE mounts), the host creates an exclusive empty placeholder and renames over it (`placeholder-rename`). Windows retries moves blocked by open handles for up to 10 seconds.
 - Finished renders are never deleted on publish failure: the host moves the file to `<stem>.a2kept.<ext>` (up to `a2kept99`) and fails with `OUTPUT_PUBLISH_FAILED` (`details.keptPath`). If that move also fails, the partial file remains. Once the encoder starts finishing, a failed progress write no longer aborts the export.

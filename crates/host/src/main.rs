@@ -2619,6 +2619,8 @@ fn answer(
         .or(over_limit);
     if let Some(reason) = reason {
         lifecycle.drain(reason, out)?;
+    } else {
+        lifecycle.announce_degradations(out)?;
     }
     write_answer(out, request_id, response, attachments, lifecycle)
 }

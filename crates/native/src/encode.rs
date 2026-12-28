@@ -505,9 +505,12 @@ impl NativeAvEncodeSink {
                 .as_mut()
                 .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
             let bytes = u64::try_from(queued.packet.size).unwrap_or(0);
-            timed(total, || output.interleaved_write_frame(&mut queued.packet))
-                .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-            self.partial.wrote(bytes)?;
+            timed(total, || {
+                output
+                    .interleaved_write_frame(&mut queued.packet)
+                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
+                self.partial.wrote(bytes)
+            })?;
         }
         Ok(())
     }
