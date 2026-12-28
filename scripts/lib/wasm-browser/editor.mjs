@@ -1408,6 +1408,52 @@ report({
 `;
 }
 
+export function editorRemovesShownProxy() {
+  return `${prelude}${workerPreview}
+const bytes = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob();
+const hash = await sha256(await bytes.arrayBuffer());
+/** @type {Record<string, any>} */
+const seen = {};
+for (const media of /** @type {("original" | "proxies")[]} */ (["original", "proxies"])) {
+  const editor = createEditor();
+  /** @type {string[]} */
+  const reported = [];
+  const bridge = createBrowserBridge({ editor, audio: false,
+    runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker },
+    onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message) });
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  await bridge.bindPreview(canvas);
+  const id = await importVideo(bridge, bytes);
+  const span = { start: 0, end: 240000 };
+  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+  if (placed.ok === false) throw placed.error;
+  await bridge.generateProxy(id, { longEdge: 64 });
+  bridge.setPreviewMedia(media);
+  await bridge.seek(0);
+  const kept = (await bridge.listProxies()).length;
+  const answers = [];
+  for (let turn = 0; turn < 3; turn += 1) {
+    const { removed, inUse } = await bridge.removeProxies([hash]);
+    answers.push({ removed: removed.length, inUse: inUse.length });
+    await bridge.seek(4000 * (turn + 1));
+  }
+  const left = (await bridge.listProxies()).length;
+  bridge.setPreviewMedia("original");
+  await bridge.seek(0);
+  const afterOriginal = await bridge.removeProxies([hash]);
+  seen[media] = { kept, answers, left, removedOnceShowingOriginals: afterOriginal.removed.length, reported };
+  await bridge.dispose();
+  editor.dispose();
+}
+report({
+  ok: Object.values(seen).every((row) => row.kept === 1 && row.answers[0].removed === 1 && row.left === 0),
+  ...seen,
+});
+`;
+}
+
 export function editorExpiredUrlMainRenderer() {
   return `${prelude}${heldClip}
 const url = await heldClip();

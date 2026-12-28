@@ -982,6 +982,7 @@ export function createBrowserBridge(
   let failedProxies = new Map<string, unknown>();
   const discovering = new Map<string, Promise<void>>();
   const replacingProxies = new Set<string>();
+  const removingProxies = new Map<string, number>();
   function discoverProxy(id: string, hash: string): Promise<void> {
     const discovery = adoptKeptProxy(hash)
       .then(
@@ -1022,6 +1023,7 @@ export function createBrowserBridge(
       const hash = hashOf(descriptor);
       if (
         !hash ||
+        removingProxies.has(hash) ||
         proxies.has(hash) ||
         absentProxies.has(hash) ||
         failedProxies.has(hash) ||
@@ -4585,7 +4587,11 @@ export function createBrowserBridge(
           replacingProxies.add(hash);
           try {
             await discovering.get(hash);
-            if (!proxies.has(hash) && standsInForOffline(hash))
+            if (
+              !proxies.has(hash) &&
+              !removingProxies.has(hash) &&
+              standsInForOffline(hash)
+            )
               await adoptKeptProxy(hash).catch(() => {});
             if (adoptedFits()) break;
             replaced = proxies.get(hash);
@@ -4628,7 +4634,8 @@ export function createBrowserBridge(
             await hold?.release();
             hold = null;
             if (replaced && !disposed && readsMedia(hash)) {
-              await adoptKeptProxy(hash).catch(() => {});
+              if (!removingProxies.has(hash))
+                await adoptKeptProxy(hash).catch(() => {});
               if (engine && !playingOrStarting()) refreshPreview();
             }
             if (!turn.signal.aborted || stop.aborted) throw error;
@@ -4692,20 +4699,37 @@ export function createBrowserBridge(
     listProxies: () => proxyStore.list(),
     async removeProxies(hashes) {
       const wanted = new Set(hashes);
-      const unlocked: Promise<void>[] = [];
-      for (const hash of wanted) failedProxies.delete(hash);
-      for (const [hash, proxy] of proxies)
-        if (wanted.has(hash)) {
+      for (const hash of wanted)
+        removingProxies.set(hash, (removingProxies.get(hash) ?? 0) + 1);
+      try {
+        await Promise.allSettled(
+          [...wanted].map(async (hash) => {
+            await discovering.get(hash);
+            await adopting.get(hash);
+          }),
+        );
+        const unlocked: Promise<void>[] = [];
+        for (const hash of wanted) {
+          failedProxies.delete(hash);
+          const proxy = proxies.get(hash);
+          if (!proxy) continue;
           proxies.delete(hash);
           proxy.lease?.release();
           if (proxy.unlocked) unlocked.push(Promise.resolve(proxy.unlocked));
         }
-      await Promise.all(unlocked);
-      notifyAssets();
-      renderKey = null;
-      if (engine) await seek(tick).catch(onError);
-      const result = await proxyStore.remove([...wanted]);
-      return result;
+        await Promise.all(unlocked);
+        notifyAssets();
+        renderKey = null;
+        if (engine) await seek(tick).catch(onError);
+        return await proxyStore.remove([...wanted]);
+      } finally {
+        for (const hash of wanted) {
+          const left = removingProxies.get(hash)! - 1;
+          if (left > 0) removingProxies.set(hash, left);
+          else removingProxies.delete(hash);
+        }
+        notifyAssets();
+      }
     },
     async nativeAssets(snapshot = editor.document, options = {}) {
       const compiled = compileEditorDocument(snapshot);
