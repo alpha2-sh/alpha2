@@ -32,6 +32,7 @@ mod extract;
 #[cfg(test)]
 mod extract_cases;
 mod frames;
+mod inputs;
 mod job;
 mod kept;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]

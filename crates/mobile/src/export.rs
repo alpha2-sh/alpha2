@@ -36,6 +36,7 @@ use serde_json::json;
 use crate::error::Alpha2Error;
 use crate::export_audio;
 use crate::export_options;
+use crate::inputs::Reads;
 use crate::platform::ExportJob;
 use crate::session::{ExportOutcome, ExportProgressEvent, RendererMode, VideoFrameMode};
 use crate::zero_copy::{DeviceRequest, GpuFrames};
@@ -384,6 +385,16 @@ fn attempt(
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
 
+    let has_audio = request.include_audio && project.sources.iter().any(MediaSource::is_audible);
+    let reads_sound = has_audio || !stems.is_empty();
+    request.inputs().require(
+        &project,
+        Reads {
+            pictures: true,
+            sound: reads_sound,
+        },
+    )?;
+
     hold(job)?;
     let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames, None)?;
     export_options::check_intermediate(pixels, drawing.intermediate_format())?;
@@ -393,8 +404,7 @@ fn attempt(
     runtime.check(&snapshot)?;
     let mut texts = text_textures(&job.fonts)?;
 
-    let has_audio = request.include_audio && project.sources.iter().any(MediaSource::is_audible);
-    let mut audio_sources = if has_audio || !stems.is_empty() {
+    let mut audio_sources = if reads_sound {
         Some(audio_windows(
             &project,
             &assets,

@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
 use crate::export::{Drawing, failed, files_of, source_opener};
+use crate::inputs::Reads;
 use crate::kept::KeptSlot;
 use crate::session::{EngineConfig, LoadedFont, PauseGate, StillsRequest};
 
@@ -106,6 +107,13 @@ pub(crate) fn render_each(
         project.settings.width = size.width;
         project.settings.height = size.height;
     }
+    request.inputs().require(
+        &project,
+        Reads {
+            pictures: true,
+            ..Reads::default()
+        },
+    )?;
     let snapshot = EngineProject::new(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let settings = &project.settings;

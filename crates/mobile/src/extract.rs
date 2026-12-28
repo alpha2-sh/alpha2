@@ -20,6 +20,7 @@ use alpha2_render::CpuRenderer;
 use alpha2_time::MediaTime;
 
 use crate::error::Alpha2Error;
+use crate::inputs::{Reads, RequestInputs};
 use crate::job::Job;
 use crate::session::{Alpha2, StillsRequest};
 
@@ -454,6 +455,26 @@ pub(crate) struct MediaInputs<'a> {
     pub pcm_audio_fallback: bool,
 }
 
+impl MediaInputs<'_> {
+    fn require(&self) -> Result<(), Alpha2Error> {
+        if self.input.source_id.is_some() {
+            return Ok(());
+        }
+        let files = RequestInputs {
+            assets: self.assets,
+            frames: self.frames,
+            effect_assets: self.effect_assets,
+        };
+        files.require(
+            self.project,
+            Reads {
+                pictures: matches!(self.descriptor_input, InputSpec::Video { .. }),
+                sound: matches!(self.descriptor_input, InputSpec::Audio { .. }),
+            },
+        )
+    }
+}
+
 fn reading(declared_color: Option<alpha2_media::ColorMetadata>) -> StreamOptions {
     StreamOptions {
         preference: DecodePreference::SoftwareFirst,
@@ -474,12 +495,9 @@ pub(crate) fn open_supplier<'a>(
             .assets
             .get(id.as_str())
             .map(std::path::PathBuf::from)
-            .ok_or_else(|| Alpha2Error::Failed {
-                details: None,
-                code: "MISSING_INPUT".into(),
-                reason: format!("no media for source {id}"),
-            })
+            .ok_or_else(|| crate::inputs::no_path("source", id.as_str()))
     };
+    inputs.require()?;
     let source = inputs.input.source_id.clone();
     let video = match (&source, inputs.descriptor_input, session.video_backends()) {
         (Some(id), InputSpec::Video { .. }, Some(backends)) => {
@@ -1004,9 +1022,12 @@ mod tests {
         let handle = engine()
             .extract(request(resources), Arc::new(Mean::default()))
             .expect("started");
-        let error = outcome(handle).expect_err("fails").to_string();
+        let error = outcome(handle).expect_err("fails");
+        assert_eq!(error.code(), "MISSING_INPUT");
         assert!(
-            error.contains("effect resource look has no asset path"),
+            error
+                .to_string()
+                .contains("effect resource look has no asset path"),
             "{error}"
         );
     }

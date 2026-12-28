@@ -524,9 +524,7 @@ fn source(
         .assets
         .get(id.as_str())
         .map(PathBuf::from)
-        .ok_or_else(|| {
-            crate::export::failed("MISSING_INPUT", format!("no media for source {id}"))
-        })?;
+        .ok_or_else(|| crate::inputs::no_path("source", id.as_str()))?;
     let shown = shown(&path, cancel)?;
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
