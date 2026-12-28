@@ -44,7 +44,6 @@ use alpha2_plugin_abi::records::{
 };
 use alpha2_plugin_abi::{direction, status, video_format};
 use alpha2_time::MediaTime;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use alpha2_engine::extract::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
