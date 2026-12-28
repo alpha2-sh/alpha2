@@ -58,7 +58,7 @@ The host answers each request with one response carrying its `requestId` and `ho
 
 ## Host state
 
-A host is either `ready` (accepting requests) or `draining` (accepting none and about to exit). It emits a `state` frame on startup and on every transition:
+A host is either `ready` (accepting requests) or `draining` (accepting none and about to exit). It emits a `state` frame on startup, on every transition, and when it lost a capability (below):
 
 ```json
 {"protocolVersion":2,"type":"state","state":"draining","reason":"memory","details":{...}}
@@ -72,7 +72,6 @@ After each request, the host checks its soft limits configured by `serve` flags 
 | `memory-growth` | `--max-memory-growth <bytes>` | 1 GiB | Footprint grows by more than this above baseline (captured at first idle response, and recaptured at first idle response after the first renderer initialization) |
 | `requests` | `--max-requests <count>` | `100000` | Answered request count reaches this limit |
 | `handles` | `--max-handles <count>` | `4096` (capped at half the open-file limit on Linux/macOS) | Open file descriptors (Linux/macOS) or kernel handles (Windows) exceed this limit |
-| `degraded` | none | | Process lost a capability a fresh host would have (e.g., disabled hardware encoder, or abandoned render cache directory); named in `details.degradations` |
 | `idle` | `--idle-timeout <ms>` | `120000` | No request ran for this duration |
 
 Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, `input-closed`, and `defect` (after a request panicked: running requests finish, new ones go to a fresh host).
@@ -80,6 +79,7 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 - Soft limits are checked between requests; during an export, the memory watchdog still enforces memory exhaustion.
 - Plugin worker memory is outside host limits and export budgets and returns to the OS when the worker exits. Shared video-frame memory (one frame per video plugin run, e.g. 8 MiB at 1920x1080 RGBA) counts toward host RSS (and Linux `RssShmem`) until the run ends.
 - The response that triggers draining carries `"hostState": "draining"` after the `state` frame (concurrent responses may carry `"hostState": "draining"` before the `state` frame arrives). Requests read while `draining`, or queued when draining starts, are answered `HOST_RETIRING` without running.
+- A host that lost a capability since its last `state` frame (a hardware encoder whose test did not end in time, or a render cache directory with a stuck filesystem) sends `{"state":"ready","reason":"degraded"}` before its next answer, with every loss so far in `details.degradations`. It stays `ready` and never drains for a loss: only a client knows whether a new host already lost the same ([Keeping hosts](#keeping-hosts)).
 - A draining host waits indefinitely for running requests, then exits once idle and either stdin closes or 5 seconds elapse. For `device-lost` and `threads-abandoned`, it answers queued requests, stops running ones (`details.hostRetiring`), and exits once every request is answered, at the latest after the stall limit + 5 seconds.
 
 `details` is observational and may add fields; only `hostVersion` is for client compatibility checks ([Releases](#releases)):
@@ -96,7 +96,7 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 | `renderer` | `gpu`, `cpu`, or `null` before renderer initialization |
 | `rendererFallback` | Reason `auto` chose CPU rendering, if applicable |
 | `hardwareDecodeFallback` | Reason `auto` decode fell back to software, if applicable |
-| `degradations` | Capabilities lost by this process that a new process would have |
+| `degradations` | Capabilities lost by this process that a new process may have again: `{ "kind", "name", "on", "reason" }`. `kind` is `encoder` (`name` is the FFmpeg encoder, `on` the GPU) or `render-cache` (`name` is the directory, `on` is `null`); `kind`, `name` and `on` identify a loss, `reason` is for people |
 | `limits` | `{ "maxMemoryShare", "maxMemoryGrowthBytes", "maxRequests", "maxHandles", "idleTimeoutMs" }` (`null` if disabled) |
 
 ### Stopped requests
@@ -135,6 +135,7 @@ Because starting a host incurs process, GPU device, and probe overhead, clients 
 - Keep a starting host whose request is canceled before it was sent; the next request with its modes gets it. The start timeout belongs to the host, so it applies without a request too.
 - Take the environment once, when the client is made, and start every host with it. Keep hosts apart by the modes they start with (`ALPHA2_RENDERER` and `ALPHA2_VIDEO_DECODE`), and by whether OpenH264 was installed after they started.
 - Stop dispatching to a host once it reports `draining` (via `state` or `hostState`) or exits; close its stdin once idle.
+- Replace a host once per loss. When a `state` frame names an entry of `details.degradations` for the first time in the pool, remember it with the number of hosts started so far (those still starting included), stop dispatching to that host and close its stdin once idle; do the same for any other host started by then that names the loss. A host started later that names it again is kept, since a new host does not bring the capability back.
 - Resend requests answered `HOST_RETIRING` to another host (up to 3 resends). The host answers it only for requests it did not start or stopped before they published any output; an extraction, a cancelled export, and a `still` or `processPlugin` stopped after publishing outputs answer the retirement's cause instead (see [Stopped requests](#stopped-requests)).
 - Send all file paths as absolute paths resolved against the client's working directory (the host resolves relative paths against its own startup directory). Pass `https:` and `file:` plugin manifest URLs and `https://`/`http://` `assets`/`resources` values verbatim (the host handles `https://` and refuses `http://`).
 - Never retry a request written in full whose host exits before answering (`HOST_EXITED`, `HOST_OOM_KILLED`, etc.), because side effects such as file writes may have occurred.

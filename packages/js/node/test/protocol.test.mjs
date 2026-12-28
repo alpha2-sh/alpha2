@@ -1730,6 +1730,87 @@ serve((request) => {
   );
 });
 
+const LOSING_HOST = (
+  log,
+  { held = 0, answerMs = 0 } = {},
+) => `import { appendFileSync, readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { HOST_VERSION, respond, send, serve } from ${IO};
+const log = ${JSON.stringify(log)};
+const lost = { kind: "encoder", name: "h264_test", on: "GPU 0", reason: String(process.pid) };
+serve((request) => {
+  appendFileSync(log, process.pid + " " + basename(request.output) + "\\n");
+  const answer = () => {
+    if (readFileSync(log, "utf8").split("\\n").length <= ${held}) return void setTimeout(answer, 10);
+    send({ type: "state", state: "ready", reason: "degraded", details: { hostVersion: HOST_VERSION, degradations: [lost] } });
+    setTimeout(() => respond(request, { ok: true, result: { output: request.output } }), ${answerMs});
+  };
+  answer();
+});
+`;
+
+test("a host that lost an encoder is replaced once, and its successor with the same loss is kept", async () => {
+  const root = await scratch("alpha2-node-lost-encoder-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, LOSING_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath, concurrency: 1 });
+  const names = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"];
+  for (const name of names)
+    assert.equal(await client.exportProject(exportRequest(name)), name);
+  const served = (await startsIn(log)).map((line) => line.split(" "));
+  assert.deepEqual(
+    served.map(([, name]) => name),
+    names,
+  );
+  const [first, ...kept] = served.map(([pid]) => pid);
+  assert.ok(!kept.includes(first), kept.join());
+  assert.equal(new Set(kept).size, 1, kept.join());
+});
+
+test("two hosts that lose an encoder at the same time are both replaced", async () => {
+  const root = await scratch("alpha2-node-lost-encoders-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, LOSING_HOST(log, { held: 2 }));
+  const client = new Alpha2NodeClient({ hostPath, concurrency: 2 });
+  for (const pair of [
+    ["a.mp4", "b.mp4"],
+    ["c.mp4", "d.mp4"],
+    ["e.mp4", "f.mp4"],
+  ])
+    await Promise.all(
+      pair.map((name) => client.exportProject(exportRequest(name))),
+    );
+  const pids = (await startsIn(log)).map((line) => line.split(" ")[0]);
+  const first = new Set(pids.slice(0, 2));
+  const later = new Set(pids.slice(2));
+  assert.equal(first.size, 2);
+  assert.ok(
+    [...later].every((pid) => !first.has(pid)),
+    pids.join(),
+  );
+  assert.ok(later.size <= 2, pids.join());
+});
+
+test("a request that runs when the loss is announced finishes on its host", async () => {
+  const root = await scratch("alpha2-node-lost-while-running-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, LOSING_HOST(log, { answerMs: 300 }));
+  const client = new Alpha2NodeClient({ hostPath, concurrency: 1 });
+  const names = ["a.mp4", "b.mp4"];
+  assert.deepEqual(
+    await Promise.all(
+      names.map((name) => client.exportProject(exportRequest(name))),
+    ),
+    names,
+  );
+  const served = (await startsIn(log)).map((line) => line.split(" "));
+  assert.deepEqual(
+    served.map(([, name]) => name),
+    names,
+  );
+  assert.notEqual(served[0][0], served[1][0]);
+});
+
 const STARTED_HOST = (starts) => `import { appendFileSync } from "node:fs";
 import { respond, serve } from ${IO};
 appendFileSync(${JSON.stringify(starts)}, (process.env.ALPHA2_VIDEO_DECODE ?? "unset") + "\\n");

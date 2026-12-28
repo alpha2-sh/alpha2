@@ -22,7 +22,7 @@ import threading
 import time
 import unicodedata
 import weakref
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NotRequired, TypedDict
@@ -1814,6 +1814,7 @@ class _Host:
         self.key = key
         self.start_timeout = modes.start_timeout
         self.start_timed_out = False
+        self.start_number = 0
         self.oom_kills_at_spawn = _host_start.oom_kill_count()
         self.owner: queue.Queue[tuple[str, Any]] | None = None
         self.ready = False
@@ -2071,6 +2072,8 @@ class _Pool:
         self._hosts: list[_Host] = []
         self._starting = 0
         self._waiting: collections.deque[object] = collections.deque()
+        self._started = 0
+        self._started_when_lost: dict[tuple[str, str, str | None], int] = {}
         _pools.add(self)
 
     def forget_after_fork(self, null: int) -> None:
@@ -2098,6 +2101,14 @@ class _Pool:
                     else:
                         host.ready = True
                         host.cancel_start_timer()
+                    if (
+                        kind == "message"
+                        and host.ready
+                        and self._may_regain(
+                            value["details"].get("degradations", ()), host.start_number
+                        )
+                    ):
+                        host.available = False
                 elif value.get("type") == "fatal" or value.get("hostState") == "draining":
                     host.available = False
             elif kind in ("invalid", "write-failed", "foreign"):
@@ -2107,6 +2118,15 @@ class _Pool:
             elif not host.available:
                 self._retire(host)
             self._condition.notify_all()
+
+    def _may_regain(self, degradations: Iterable[Mapping[str, Any]], start_number: int) -> bool:
+        regain = False
+        for lost in degradations:
+            loss = (lost["kind"], lost["name"], lost["on"])
+            started_then = self._started_when_lost.setdefault(loss, self._started)
+            if start_number <= started_then:
+                regain = True
+        return regain
 
     def start_expired(self, host: _Host) -> None:
         with self._condition:
@@ -2163,6 +2183,7 @@ class _Pool:
         spawned: list[_Host] = []
         fresh = False
         starting = False
+        start_number = 0
         try:
             with self._condition:
                 self._waiting.append(ticket)
@@ -2184,6 +2205,8 @@ class _Pool:
                             alive = sum(1 for host in self._hosts if host.alive)
                             if alive + self._starting < self.limit:
                                 self._starting += 1
+                                self._started += 1
+                                start_number = self._started
                                 starting = True
                                 break
                             if idle and not any(host.leaving for host in self._hosts):
@@ -2199,6 +2222,7 @@ class _Pool:
                     self._starting -= 1
                     starting = False
                     host.owner = events
+                    host.start_number = start_number
                     self._hosts.append(host)
                 host.start()
             yield host, fresh

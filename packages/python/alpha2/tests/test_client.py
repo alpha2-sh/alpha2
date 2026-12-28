@@ -2013,6 +2013,67 @@ def test_a_state_message_is_not_an_answer(tmp_path: Path, fake_host: FakeHost) -
     }
 
 
+def losing_host(log: Path, held: int = 0, answer_after: float = 0) -> str:
+    return f"""
+    def answer(request):
+        record({str(log)!r}, f"request {{os.getpid()}} {{os.path.basename(request['output'])}}")
+        while len(open({str(log)!r}).read().splitlines()) < {held}:
+            time.sleep(0.01)
+        lost = {{"kind": "encoder", "name": "h264_test", "on": "GPU 0", "reason": str(os.getpid())}}
+        state("ready", "degraded", degradations=[lost])
+        time.sleep({answer_after})
+        send(request, ok=True, result={{"output": request["output"]}})
+    serve(answer)
+    """
+
+
+def requests_in(log: Path) -> list[tuple[str, str]]:
+    lines = [line.split(" ") for line in log.read_text(encoding="utf-8").splitlines()]
+    return [(pid, name) for _, pid, name in lines]
+
+
+def test_a_host_that_lost_an_encoder_is_replaced_once_and_its_successor_is_kept(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, losing_host(log)), concurrency=1)
+    names = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
+    for name in names:
+        client.export(**export_args(name))
+    served = requests_in(log)
+    assert [name for _, name in served] == names
+    first, *kept = [pid for pid, _ in served]
+    assert first not in kept
+    assert len(set(kept)) == 1
+
+
+def test_two_hosts_that_lose_an_encoder_at_the_same_time_are_both_replaced(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, losing_host(log, held=2)), concurrency=2)
+    with ThreadPoolExecutor(2) as executor:
+        for pair in (("a.mp4", "b.mp4"), ("c.mp4", "d.mp4"), ("e.mp4", "f.mp4")):
+            list(executor.map(lambda name: client.export(**export_args(name)), pair))
+    pids = [pid for pid, _ in requests_in(log)]
+    assert len(set(pids[:2])) == 2
+    assert not set(pids[:2]) & set(pids[2:])
+    assert len(set(pids[2:])) <= 2
+
+
+def test_a_request_that_runs_when_the_loss_is_announced_finishes_on_its_host(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    source = losing_host(log, answer_after=0.3)
+    client = HostClient(host_path=fake_host(tmp_path, source), concurrency=1)
+    with ThreadPoolExecutor(2) as executor:
+        list(executor.map(lambda name: client.export(**export_args(name)), ("a.mp4", "b.mp4")))
+    served = requests_in(log)
+    assert sorted(name for _, name in served) == ["a.mp4", "b.mp4"]
+    assert served[0][0] != served[1][0]
+
+
 def test_a_start_timeout_that_is_not_above_zero_is_refused(tmp_path: Path) -> None:
     for timeout in (0, -1.0, float("nan"), "30", True):
         with pytest.raises(ValueError, match="host_start_timeout"):

@@ -88,6 +88,13 @@ export interface ExtractStepMessage {
 /** `ready` takes requests; `draining` takes none and is about to exit. */
 export type HostState = "ready" | "draining";
 
+export interface HostDegradation {
+  readonly kind: "encoder" | "render-cache" | (string & {});
+  readonly name: string;
+  readonly on: string | null;
+  readonly reason: string;
+}
+
 /** What a host reports about itself, for observation; it may gain fields. */
 export interface HostStateDetails {
   /** The host's alpha2 release; a client refuses a `ready` host of another one. */
@@ -106,7 +113,7 @@ export interface HostStateDetails {
   readonly renderer?: "gpu" | "cpu" | null;
   readonly rendererFallback?: string;
   readonly hardwareDecodeFallback?: string;
-  readonly degradations?: readonly unknown[];
+  readonly degradations?: readonly HostDegradation[];
   readonly limits?: Readonly<Record<string, number | null>>;
   readonly [field: string]: unknown;
 }

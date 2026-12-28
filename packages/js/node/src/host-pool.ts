@@ -29,6 +29,7 @@ import {
 import { openH264InstallGeneration, packageVersion } from "./install.js";
 import {
   type ExtractStepMessage,
+  type HostDegradation,
   type HostMessage,
   type ProgressMessage,
   type ProgressPhase,
@@ -163,6 +164,8 @@ export class HostPool {
   /** Every host until its process exits, which is what the limit counts. */
   readonly #hosts = new Set<Host>();
   readonly #waiting: HostWaiter[] = [];
+  #started = 0;
+  readonly #startedWhenLost = new Map<string, number>();
 
   constructor(
     binary: string,
@@ -208,6 +211,26 @@ export class HostPool {
         resends += 1;
       }
     }
+  }
+
+  nextStart(): number {
+    this.#started += 1;
+    return this.#started;
+  }
+
+  mayRegain(
+    degradations: readonly HostDegradation[] | undefined,
+    start: number,
+  ): boolean {
+    let regain = false;
+    for (const { kind, name, on } of degradations ?? []) {
+      const loss = JSON.stringify([kind, name, on]);
+      const startedThen = this.#startedWhenLost.get(loss);
+      if (startedThen === undefined)
+        this.#startedWhenLost.set(loss, this.#started);
+      if (startedThen === undefined || start <= startedThen) regain = true;
+    }
+    return regain;
   }
 
   async close(): Promise<void> {
@@ -318,6 +341,7 @@ class Host {
   readonly exited: Promise<void>;
   readonly #pool: HostPool;
   readonly #environment: NodeJS.ProcessEnv;
+  readonly #start: number;
   /** The request that started this host, until it is ready. */
   #waiter: HostWaiter | undefined;
   #markExited: () => void = () => {};
@@ -344,6 +368,7 @@ class Host {
 
   constructor(pool: HostPool, waiter: HostWaiter) {
     this.#pool = pool;
+    this.#start = pool.nextStart();
     this.#waiter = waiter;
     this.key = waiter.key;
     this.#environment = waiter.environment;
@@ -832,6 +857,11 @@ class Host {
         }
         this.#becomeReady();
       }
+      if (
+        this.#ready &&
+        this.#pool.mayRegain(message.details.degradations, this.#start)
+      )
+        this.retire();
       return;
     }
     if ("type" in message && message.type === "fatal") {
