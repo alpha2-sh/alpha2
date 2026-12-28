@@ -465,7 +465,7 @@ impl SpecPack<'_> {
     }
 
     fn bound(&self, value: &Value) -> Result<Value, ComposeError> {
-        template::bind(
+        template::bind_as_compiled(
             value,
             &Value::Null,
             &BindOptions {

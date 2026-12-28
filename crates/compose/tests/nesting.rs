@@ -222,6 +222,22 @@ fn directives_in_nested_templates_count_as_levels() {
     });
 }
 
+#[test]
+fn a_default_that_is_a_template_node_is_expanded_by_every_judge() {
+    let holder = |node: &str| {
+        node_template(
+            "acme/holder",
+            &format!(r#"[{{"name":"c","type":"node","default":{node}}}]"#),
+            r#"{"type":"stack","children":[{"$param":"c"}]}"#,
+        )
+    };
+    let used = r#"{"type":"acme/holder"}"#;
+    let title = holder(r#"{"type":"title","text":"Hi"}"#);
+    assert!(accepted_by_all(used, &[title], "a title"));
+    let no_text = holder(r#"{"type":"title"}"#);
+    assert!(!accepted_by_all(used, &[no_text], "a title without text"));
+}
+
 const CONTAINERS: [(&str, &str); 9] = [
     (r#"{"type":"sequence","children":["#, "]}"),
     (r#"{"type":"stack","children":["#, "]}"),

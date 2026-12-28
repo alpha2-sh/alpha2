@@ -1282,6 +1282,15 @@ pub fn bind(document: &Value, data: &Value, options: &BindOptions) -> Result<Val
     Ok(bound)
 }
 
+pub(crate) fn bind_as_compiled(
+    document: &Value,
+    data: &Value,
+    options: &BindOptions,
+) -> Result<Value, ComposeError> {
+    let bound = bind(document, data, options)?;
+    bind(&bound, &Value::Null, &BindOptions::default())
+}
+
 /// Fields of a template node that place it, beside its template's data.
 const PLACEMENT: [&str; 6] = ["id", "at", "duration", "inset", "enter", "exit"];
 
@@ -1665,7 +1674,7 @@ fn sample_binding(
         theme: None,
         templates: templates.to_vec(),
     };
-    let bound = bind(template, &sample, &options).map_err(refused)?;
+    let bound = bind_as_compiled(template, &sample, &options).map_err(refused)?;
     let parsed = match kind {
         Kind::Video => crate::parse_spec(&bound.to_string())
             .map(|_| ())
