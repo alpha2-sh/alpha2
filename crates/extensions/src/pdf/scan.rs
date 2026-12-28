@@ -17,9 +17,9 @@ use hayro_svg::hayro_syntax::object::{
 use hayro_svg::hayro_syntax::page::Page;
 use hayro_svg::hayro_syntax::xref::XRef;
 
-use super::MAX_IMAGE_DATA_BYTES;
 use super::content::{Color, Colors, Content, Cost, NOTHING, Recorder, TextMode};
 use super::glyphs::{MAX_OUTLINE_STEPS, Outlines, too_many_steps};
+use super::{MAX_IMAGE_DATA_BYTES, jbig2};
 use crate::api::ExtensionError;
 use crate::budget::MAX_SOURCE_IMAGE_PIXELS;
 use crate::svg::jpeg_size;
@@ -175,7 +175,7 @@ struct Walk<'a> {
     contents: HashMap<Drawn, Content>,
     images: HashMap<ObjectIdentifier, Cost>,
     sized: HashMap<ObjectIdentifier, Sized>,
-    globals: HashMap<ObjectIdentifier, u64>,
+    globals: HashMap<ObjectIdentifier, Rc<Globals>>,
     data_lengths: HashMap<ObjectIdentifier, u64>,
     values: Vec<MaybeRef<Object<'a>>>,
     longest_dash: u64,
@@ -193,6 +193,11 @@ struct Walk<'a> {
     fonts: HashMap<ObjectIdentifier, Option<Drawn>>,
     procedures: HashMap<ObjectIdentifier, Drawn>,
     states: HashMap<ObjectIdentifier, Vec<Drawn>>,
+}
+
+struct Globals {
+    length: u64,
+    counted: jbig2::Counted,
 }
 
 #[derive(Default)]
@@ -836,22 +841,31 @@ impl<'a> Walk<'a> {
                 if pre_codec {
                     self.add_decoded(coded.len() as u64)?;
                 }
-                if codec == Filter::Jbig2Decode
-                    && let Some(globals) = params.get::<Stream<'_>>(b"JBIG2Globals")
-                {
-                    read += self.jbig2_globals(&globals)?;
+                let mut jbig2 = jbig2::Decoded::default();
+                if codec == Filter::Jbig2Decode {
+                    let globals = match params.get::<Stream<'_>>(b"JBIG2Globals") {
+                        Some(globals) => Some(self.jbig2_globals(&globals)?),
+                        None => None,
+                    };
+                    if let Some(globals) = &globals {
+                        read += globals.length;
+                        jbig2 = globals.counted.decoded;
+                    }
+                    let segments = globals.as_ref().map(|globals| &globals.counted);
+                    let own = jbig2::count(&coded, segments, self.jbig2_left())?;
+                    jbig2 = jbig2.add(own.decoded);
                 }
-                image_size(dict, Some((codec, &coded, &params)))?
+                image_size(dict, Some((codec, &coded, &params)), jbig2)?
             }
             Decoded::Length(length) => {
                 read += length;
                 self.add_decoded(length)?;
-                image_size(dict, None)?
+                image_size(dict, None, jbig2::Decoded::default())?
             }
             Decoded::Bytes(bytes) => {
                 read += bytes.len() as u64;
                 self.add_decoded(bytes.len() as u64)?;
-                image_size(dict, None)?
+                image_size(dict, None, jbig2::Decoded::default())?
             }
         };
         sized.read = read;
@@ -862,17 +876,26 @@ impl<'a> Walk<'a> {
     }
 
     /// hayro-syntax decodes the globals again for every image that names them.
-    fn jbig2_globals(&mut self, globals: &Stream<'_>) -> Result<u64, ExtensionError> {
+    fn jbig2_globals(&mut self, globals: &Stream<'_>) -> Result<Rc<Globals>, ExtensionError> {
         let id = globals.dict().obj_id();
-        if let Some(length) = id.and_then(|id| self.globals.get(&id)).copied() {
-            self.add_decoded(length)?;
-            return Ok(length);
+        if let Some(known) = id.and_then(|id| self.globals.get(&id)).cloned() {
+            self.add_decoded(known.length)?;
+            return Ok(known);
         }
-        let (_, length) = self.measure(globals, false, false)?;
+        let (bytes, length) = self.measure(globals, false, true)?;
+        let counted = jbig2::count(&bytes, None, self.jbig2_left())?;
+        let globals = Rc::new(Globals { length, counted });
         if let Some(id) = id {
-            self.globals.insert(id, length);
+            self.globals.insert(id, Rc::clone(&globals));
         }
-        Ok(length)
+        Ok(globals)
+    }
+
+    const fn jbig2_left(&self) -> jbig2::Decoded {
+        jbig2::Decoded {
+            pixels: MAX_SOURCE_IMAGE_PIXELS.saturating_sub(self.pixels),
+            bytes: MAX_DECODED_BYTES.saturating_sub(self.decoded),
+        }
     }
 
     fn dash(&mut self, dash: Option<&Array<'_>>) {
@@ -1469,6 +1492,7 @@ fn declared_size(dict: &Dict<'_>) -> (u32, u32) {
 fn image_size(
     dict: &Dict<'_>,
     input: Option<(Filter, &[u8], &Dict<'_>)>,
+    jbig2: jbig2::Decoded,
 ) -> Result<Sized, ExtensionError> {
     let (width, height) = declared_size(dict);
     let declared = u64::from(width) * u64::from(height);
@@ -1490,7 +1514,6 @@ fn image_size(
     let area = |width: u32, height: u32| u64::from(width) * u64::from(height);
     let mut channels = 1;
     let mut samples = 1;
-    let (mut region_pixels, mut region_bytes) = (0, 0);
     let (coded, per_pixel) = match filter {
         Filter::DctDecode => match jpeg_drawn_size(data, width, height) {
             Some(jpeg) => {
@@ -1527,12 +1550,7 @@ fn image_size(
                 None,
                 &hayro_jbig2::DecodeSettings::default(),
             ) {
-                Ok(page) => {
-                    let regions = jbig2_regions(data);
-                    region_pixels = regions.pixels;
-                    region_bytes = regions.bytes;
-                    (area(page.width(), page.height()), 1)
-                }
+                Ok(page) => (area(page.width(), page.height()), 1),
                 Err(_) => (0, 0),
             }
         }
@@ -1559,8 +1577,8 @@ fn image_size(
     let pixels = declared.max(coded);
     Ok(Sized {
         pixels,
-        decoded_pixels: pixels.max(region_pixels),
-        other_codec_bytes: coded.saturating_mul(per_pixel).max(region_bytes),
+        decoded_pixels: pixels.max(jbig2.pixels),
+        other_codec_bytes: coded.saturating_mul(per_pixel).max(jbig2.bytes),
         codec_components: channels,
         sample_bytes_per_pixel: samples,
         rewritten_as_8_bit: decode_array,
@@ -1600,94 +1618,6 @@ fn jpeg_2000_components(data: &[u8]) -> u64 {
         Some(&[high, low]) => u64::from(u16::from_be_bytes([high, low])).max(1),
         _ => 1,
     }
-}
-
-#[derive(Default)]
-struct Jbig2Regions {
-    pixels: u64,
-    bytes: u64,
-}
-
-/// What hayro-jbig2 0.4.0 allocates for the regions an image codes, each of its own size whatever
-/// the size of the page: one bit a pixel, and for a halftone 32 bits a cell of its grid.
-fn jbig2_regions(data: &[u8]) -> Jbig2Regions {
-    let mut regions = Jbig2Regions::default();
-    let mut rest = data;
-    while let Some((kind, segment, after)) = jbig2_segment(rest) {
-        rest = after;
-        // ITU-T T.88 7.3: the region segments, those of halftones apart.
-        let halftone = matches!(kind, 20 | 22 | 23);
-        if !halftone && !matches!(kind, 4 | 6 | 7 | 36 | 38 | 39 | 40 | 42 | 43) {
-            continue;
-        }
-        let area = |at: usize| {
-            let side = |at: usize| {
-                let bytes = segment.get(at..at + 4)?.try_into().ok()?;
-                Some(u64::from(u32::from_be_bytes(bytes)))
-            };
-            side(at)
-                .zip(side(at + 4))
-                .map_or(0, |(width, height)| width.saturating_mul(height))
-        };
-        let region = area(0);
-        // 7.4.5.1: the grid follows the region information and the flags.
-        let grid = if halftone { area(18) } else { 0 };
-        regions.pixels = regions.pixels.saturating_add(region).saturating_add(grid);
-        regions.bytes = regions
-            .bytes
-            .saturating_add(region / 8)
-            .saturating_add(grid.saturating_mul(4));
-    }
-    regions
-}
-
-/// The type and data of the segment `data` starts with, and what follows it (ITU-T T.88 7.2).
-fn jbig2_segment(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
-    let (number, rest) = data.split_first_chunk::<4>()?;
-    let number = u32::from_be_bytes(*number);
-    let (&[flags], rest) = rest.split_first_chunk::<1>()?;
-    let (referred, rest) = match *rest.first()? >> 5 {
-        count @ 0..=4 => (usize::from(count), &rest[1..]),
-        7 => {
-            let (count, rest) = rest.split_first_chunk::<4>()?;
-            let count = (u32::from_be_bytes(*count) & 0x1fff_ffff) as usize;
-            (count, rest.get((count + 1).div_ceil(8)..)?)
-        }
-        _ => return None,
-    };
-    let number_bytes = match number {
-        0..=256 => 1,
-        257..=65536 => 2,
-        _ => 4,
-    };
-    let page_bytes = if flags & 0x40 == 0 { 1 } else { 4 };
-    let rest = rest.get(
-        referred
-            .checked_mul(number_bytes)?
-            .checked_add(page_bytes)?..,
-    )?;
-    let (length, rest) = rest.split_first_chunk::<4>()?;
-    let length = match u32::from_be_bytes(*length) {
-        u32::MAX => jbig2_unknown_length(rest)?,
-        length => length as usize,
-    };
-    Some((flags & 0x3f, rest.get(..length)?, &rest[length..]))
-}
-
-/// ITU-T T.88 7.2.7: a generic region of unknown length ends at a marker of its coding and a row
-/// count of four bytes.
-fn jbig2_unknown_length(data: &[u8]) -> Option<usize> {
-    let flags = *data.get(17)?;
-    let (from, marker) = match (flags & 1, flags >> 1 & 3, flags & 0x10) {
-        (1, _, _) => (18, [0, 0]),
-        (_, 0, 0) => (18 + 8, [0xff, 0xac]),
-        (_, 0, _) => (18 + 24, [0xff, 0xac]),
-        _ => (18 + 2, [0xff, 0xac]),
-    };
-    data.get(from..)?
-        .windows(6)
-        .position(|window| window.starts_with(&marker))
-        .map(|at| from + at + 6)
 }
 
 struct DrawnJpeg {
@@ -1808,7 +1738,7 @@ fn filter_named(name: &[u8]) -> Option<Filter> {
     })
 }
 
-fn too_many_pixels() -> ExtensionError {
+pub(super) fn too_many_pixels() -> ExtensionError {
     ExtensionError::Budget(format!(
         "the page's images decode to more than {MAX_SOURCE_IMAGE_PIXELS} pixels"
     ))
@@ -1820,7 +1750,7 @@ fn too_much_content() -> ExtensionError {
     ))
 }
 
-fn too_much_decoded() -> ExtensionError {
+pub(super) fn too_much_decoded() -> ExtensionError {
     ExtensionError::Budget(format!(
         "the page's streams decode to more than {MAX_DECODED_BYTES} bytes"
     ))
