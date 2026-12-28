@@ -28,7 +28,6 @@ import {
   type Project,
   TICKS_PER_SECOND,
 } from "./generated/project-schema.js";
-import type { MediabunnyAudioDecoder } from "./mediabunny.js";
 import { PluginError } from "./plugin-manifest.js";
 import { type LoadedPlugin } from "./plugins.js";
 import {
@@ -39,6 +38,7 @@ import {
   packLuma8ToI420,
 } from "./process-media.js";
 import { Sha256 } from "./sha256.js";
+import type { SourceAudio } from "./source-audio.js";
 import type { SourceFrames } from "./source-frames.js";
 
 export {
@@ -653,7 +653,7 @@ export async function runProcessor(
     }
   };
   const sources = new Map<string, SourceFrames>();
-  const audio = new Map<string, MediabunnyAudioDecoder>();
+  const audio = new Map<string, SourceAudio>();
   let completed = false;
   try {
     const context = JSON.parse(session.context()) as ExtractContext;

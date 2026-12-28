@@ -111,3 +111,49 @@ export function extractReadsGridded() {
 report({ ok: wrong.length === 0, wrong, found });
 `;
 }
+
+export function extractReadsAudio() {
+  return `${prelude}
+const rate = 48_000;
+const heard = (blob, block_frames, start = 0) => measured(async () => {
+  const samples = new Float32Array(76_800);
+  await runExtractor({
+    binding: wasm, audioBinding: wasm, project: project("audio"), media: { s: blob },
+    request: {
+      extractor: "alpha2.test.sound", version: 1,
+      input: { from: "source", source_id: "s", range: { start: start * 120_000, end: 192_000 } },
+      outputs: {},
+    },
+  }, {
+    describe: () => ({
+      id: "alpha2.test.sound", version: 1,
+      input: { media: "audio", from: ["source"], format: "f32", sample_rate: rate, block_frames },
+      params_schema: { type: "object" },
+      outputs: [{ name: "o", kind: "scalars", channels: ["a"], interpolation: "hold" }],
+    }),
+    audio(block) { samples.set(block.samples, Math.ceil((block.start * rate) / 120_000)); },
+  });
+  return samples;
+});
+const found = {};
+const wrong = [];
+for (const name of ["audio-seek-aac.mp4", "audio-seek-opus.mp4"]) {
+  const blob = await media(name);
+  const packets = await packetsOf(blob, "audio");
+  const whole = await heard(blob, 48_000);
+  if (!whole.result.some((sample) => Math.abs(sample) > 0.1)) wrong.push(name + " is silent");
+  for (const [label, run, from] of [
+    ["in blocks of 48000", whole, 0],
+    ["in blocks of 1024", await heard(blob, 1024), 0],
+    ["in blocks of 441", await heard(blob, 441), 0],
+    ["from 0.5 s", await heard(blob, 1024, 0.5), 0.5 * rate],
+  ]) {
+    const { result, ...cost } = run;
+    const differs = result.findIndex((sample, index) => sample !== (index < from ? 0 : whole.result[index]));
+    found[name + " " + label] = { ...cost, of: packets, differs };
+    if (differs >= 0 || cost.decoders > 2 || cost.packets > 2 * packets) wrong.push(name + " " + label);
+  }
+}
+report({ ok: wrong.length === 0, wrong, found });
+`;
+}

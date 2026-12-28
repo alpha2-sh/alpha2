@@ -178,7 +178,11 @@ import { shiftedClipRead } from "./time-offset.mjs";
 import { slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
-import { extractReadsBackward, extractReadsGridded } from "./source-reads.mjs";
+import {
+  extractReadsAudio,
+  extractReadsBackward,
+  extractReadsGridded,
+} from "./source-reads.mjs";
 
 // \`check\` (function source) can require that the result shows the simulated branch ran.
 const underSimulation = (names, body, check) =>
@@ -195,6 +199,7 @@ export const cases = {
   "extract-timeline-quality": extractTimelineQuality,
   "extract-reads-backward": extractReadsBackward,
   "extract-reads-gridded": extractReadsGridded,
+  "extract-reads-audio": extractReadsAudio,
   "plugin-digest": pluginDigest,
   "plugin-conformance": pluginConformance,
   "plugin-process": pluginProcess,

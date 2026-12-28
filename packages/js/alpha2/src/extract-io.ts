@@ -1,3 +1,4 @@
+import type { AudioDecoderBinding, MediabunnyInput } from "./audio-binding.js";
 import { coded } from "./coded-error.js";
 import type { AudioTap } from "./effects.js";
 import type {
@@ -5,15 +6,8 @@ import type {
   TimelineFrame,
   WasmStepSession,
 } from "./extract.js";
-import {
-  type ColorMetadata,
-  TICKS_PER_SECOND,
-} from "./generated/project-schema.js";
-import {
-  type AudioDecoderBinding,
-  MediabunnyAudioDecoder,
-  type MediabunnyInput,
-} from "./mediabunny.js";
+import type { ColorMetadata } from "./generated/project-schema.js";
+import { SourceAudio } from "./source-audio.js";
 import { SourceFrames } from "./source-frames.js";
 
 export interface SessionNeed {
@@ -51,7 +45,7 @@ export async function supplySessionNeed(
   need: SessionNeed,
   providers: SessionMediaProviders,
   sources: Map<string, SourceFrames>,
-  audio: Map<string, MediabunnyAudioDecoder>,
+  audio: Map<string, SourceAudio>,
   stopIfAborted: () => void,
 ): Promise<void> {
   const resource = (id: string): MediabunnyInput => {
@@ -97,41 +91,21 @@ export async function supplySessionNeed(
     const binding = providers.audioBinding;
     if (binding === undefined)
       throw coded("INVALID_INPUT", "an audio input needs request.audioBinding");
-    let decoder = audio.get(id);
-    if (decoder === undefined) {
-      decoder = await MediabunnyAudioDecoder.open(id, resource(id), binding, {
-        ...(need.stream === undefined ? {} : { stream: need.stream }),
-      });
-      audio.set(id, decoder);
+    let sound = audio.get(id);
+    if (sound === undefined) {
+      sound = await SourceAudio.open(id, resource(id), binding, need.stream);
+      audio.set(id, sound);
     }
-    const rate = need.rate ?? 48_000;
-    const first = BigInt(need.startSample ?? 0);
-    const frames = need.frames ?? 0;
-    const toTicks = (sample: bigint) =>
-      (sample * BigInt(TICKS_PER_SECOND)) / BigInt(rate);
-    const block = await decoder.refill(
-      {
-        sourceId: id,
-        startMediaTimeTicks: toTicks(first),
-        endMediaTimeTicks: toTicks(first + BigInt(frames)) + 1n,
-        generation: 0,
-      },
-      rate,
+    const { channels, samples, speakers } = await sound.block(
+      need.startSample ?? 0,
+      need.frames ?? 0,
+      need.rate ?? 48_000,
       providers.signal,
     );
-    const offset = Number(first - block.startSample);
-    const samples = new Float32Array(frames * block.channels.length);
-    block.channels.forEach((plane, channel) => {
-      for (let index = 0; index < frames; index += 1) {
-        const at = offset + index;
-        samples[channel * frames + index] =
-          at >= 0 && at < plane.length ? (plane[at] ?? 0) : 0;
-      }
-    });
     session.supplyAudio(
-      block.channels.length,
+      channels,
       samples,
-      block.speakers === undefined ? undefined : JSON.stringify(block.speakers),
+      speakers === undefined ? undefined : JSON.stringify(speakers),
     );
   } else {
     if (providers.timelineAudio === undefined)

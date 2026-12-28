@@ -33,6 +33,7 @@ import {
   TICKS_PER_SECOND,
 } from "./generated/project-schema.js";
 import { MediabunnyAudioDecoder } from "./mediabunny.js";
+import type { SourceAudio } from "./source-audio.js";
 import type { SourceFrames } from "./source-frames.js";
 
 /** Stepping and input-supply methods shared by wasm `ExtractSession` and `ProcessSession`. */
@@ -423,7 +424,7 @@ export async function runExtractor(
       throw coded("ABORTED", "the extraction was cancelled");
   };
   const sources = new Map<string, SourceFrames>();
-  const audio = new Map<string, MediabunnyAudioDecoder>();
+  const audio = new Map<string, SourceAudio>();
   try {
     const context = JSON.parse(session.context()) as ExtractContext;
     report();
