@@ -150,8 +150,7 @@ unsafe extern "system" fn get_device_queue(
     let Some(state) = state_of(&DEVICES, &device) else {
         return;
     };
-    // SAFETY: the caller's arguments go to the driver function of the same device unchanged, and
-    // the driver has written `queue` when it returns.
+    // SAFETY: the caller's arguments go unchanged to the device's own driver, which writes `queue`.
     let handle = unsafe {
         (state.driver.get_queue)(device, family, index, queue);
         *queue
@@ -252,8 +251,7 @@ pub unsafe fn make_lossy(
     // SAFETY: every replacement has the signature of the function it is loaded for.
     let table = unsafe { ash::Device::load_with(load, handle) };
     let extensions = open.device.enabled_device_extensions().to_vec();
-    // SAFETY: the device was opened from `adapter` with these extensions, features and queue, and
-    // the callback keeps its owner until wgpu-hal is done with it.
+    // SAFETY: `adapter` opened the device with these arguments, and the callback keeps its owner.
     let lossy = unsafe {
         adapter.device_from_raw(
             table,

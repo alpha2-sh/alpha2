@@ -273,8 +273,7 @@ impl DemuxInput {
         let at = c_int::try_from(at).ok()?;
         let streams = self.streams();
         let stream = streams.get(stream)?.as_ptr().cast_mut();
-        // SAFETY: the stream belongs to the borrowed input, which the call only reads. It answers
-        // null past the last entry, and an entry lives until the input is next used mutably.
+        // SAFETY: the stream and its entry, null past the last, live as long as the borrowed input.
         let entry = unsafe { ffi::avformat_index_get_entry(stream, at).as_ref() }?;
         Some(IndexEntry {
             position: entry.pos,
@@ -725,9 +724,7 @@ impl OutputFile {
             step,
             file: self.0.pb,
         };
-        // SAFETY: the context is live and exclusively borrowed. `FFmpeg` hands the callback to the
-        // files it opens from here on; the one it reads the packets back through is closed before
-        // the trailer call returns, and the callback is taken out below, before `trailer` ends.
+        // SAFETY: the context is borrowed exclusively; the callback is cleared before `trailer` ends.
         unsafe {
             self.0.deref_mut().interrupt_callback = ffi::AVIOInterruptCB {
                 callback: Some(trailer_step),
@@ -780,11 +777,9 @@ struct TrailerStep<'a> {
 }
 
 unsafe extern "C" fn trailer_step(opaque: *mut c_void) -> c_int {
-    // SAFETY: `opaque` is the `TrailerStep` of the `write_trailer_with` call this runs within, on
-    // its thread, and nothing else refers to it during the call.
+    // SAFETY: `opaque` is the `TrailerStep` the running `write_trailer_with` lends to this alone.
     let trailer = unsafe { &mut *opaque.cast::<TrailerStep<'_>>() };
-    // SAFETY: `file` is the output's open I/O context, idle while `FFmpeg` reads the packets back;
-    // a relative seek by zero only returns the position.
+    // SAFETY: `file` is the output's open I/O context, idle here, and a seek by zero moves nothing.
     let position = unsafe { ffi::avio_seek(trailer.file, 0, ffi::SEEK_CUR.cast_signed()) };
     c_int::from((trailer.step)(u64::try_from(position).unwrap_or(0)))
 }

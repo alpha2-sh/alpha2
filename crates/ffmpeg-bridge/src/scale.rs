@@ -192,8 +192,7 @@ fn scaling_context(
     }
     let (source_x, source_y) = chroma_position(source_chroma);
     let (target_x, target_y) = chroma_position(target_chroma);
-    // SAFETY: the context is live and exclusively owned, and its options may be set until
-    // `sws_init_context`.
+    // SAFETY: the context is live, exclusively owned and not yet initialized.
     let options = unsafe { context.deref_mut() };
     (options.src_w, options.src_h) = (width, height);
     (options.dst_w, options.dst_h) = (width, height);
@@ -220,8 +219,7 @@ fn scaling_context(
     } else {
         ptr::null_mut()
     };
-    // SAFETY: the context is live and exclusively owned; the filter is null or points to vectors
-    // that outlive the call, which reads them only to build its own coefficients.
+    // SAFETY: the context is exclusively owned; the filter is null or its vectors outlive the call.
     let result = unsafe { ffi::sws_init_context(context.as_mut_ptr(), filter, ptr::null_mut()) };
     if result < 0 {
         return Err(BridgeError::InvalidInput(

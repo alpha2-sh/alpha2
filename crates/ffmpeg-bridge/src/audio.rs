@@ -113,8 +113,7 @@ pub fn audio_frame(
 /// # Errors
 /// Returns an error when `FFmpeg` cannot allocate the copy.
 pub fn set_frame_layout(frame: &mut AVFrame, layout: &AVChannelLayout) -> Result<(), BridgeError> {
-    // SAFETY: `frame` is an allocated frame, whose layout `av_channel_layout_copy` uninitializes
-    // before it writes the copy; `layout` is valid and borrowed for the call.
+    // SAFETY: `frame` and its layout are allocated; `layout` is valid and borrowed for the call.
     let copied = unsafe {
         ffi::av_channel_layout_copy(&raw mut (*frame.as_mut_ptr()).ch_layout, layout.as_ptr())
     };
