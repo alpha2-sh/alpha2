@@ -4,6 +4,7 @@
 use std::io;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 #[derive(Debug)]
 struct Mapping {
@@ -134,6 +135,29 @@ impl WorkerRegion {
         platform::share_with(&self.share, process)
     }
 
+    /// A copy of the `len` bytes at `offset`, see [`Self::copy_out`].
+    ///
+    /// # Errors
+    /// As [`Self::copy_out`].
+    pub fn read(&self, offset: usize, len: usize) -> io::Result<Arc<[u8]>> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(self.outside(offset, len));
+        }
+        let mut copy = Arc::new_uninit_slice(len);
+        if let Some(into) = Arc::get_mut(&mut copy) {
+            self.copy_out(offset, into)?;
+        }
+        // SAFETY: a new `Arc` has one owner, so `copy_out` filled the whole slice.
+        Ok(unsafe { copy.assume_init() })
+    }
+
+    fn outside(&self, offset: usize, len: usize) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{len} bytes at {offset} of a region of {}", self.len()),
+        )
+    }
+
     /// Copies the bytes from `offset` on into the whole of `into`. Bytes the worker writes
     /// meanwhile arrive old or new.
     ///
@@ -144,14 +168,7 @@ impl WorkerRegion {
             .checked_add(into.len())
             .is_none_or(|end| end > self.len())
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "{} bytes at {offset} of a region of {}",
-                    into.len(),
-                    self.len()
-                ),
-            ));
+            return Err(self.outside(offset, into.len()));
         }
         // SAFETY: the source range lies in the mapping, as checked, and is read through a pointer
         // only, since another process may write it; `into` is this process's own memory.

@@ -114,7 +114,12 @@ test("the audio sink refuses what its container does not hold", () => {
       JSON.stringify(options),
     );
   assert.throws(
-    () => new MediabunnyAudioSink({ container: "mp4", destination }),
+    () =>
+      new MediabunnyAudioSink({
+        container: "mp4",
+        durationSeconds: 1,
+        destination,
+      }),
     { name: "RangeError", message: "audioBitrate is required with audioCodec" },
   );
   assert.throws(

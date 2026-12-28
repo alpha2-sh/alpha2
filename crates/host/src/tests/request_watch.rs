@@ -150,6 +150,30 @@ fn a_request_stuck_in_a_step_is_answered_by_its_side_and_retires_the_host() {
 }
 
 #[test]
+fn a_sound_decoder_stuck_in_a_call_fails_the_export() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("sound-decoder-stuck");
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "2000"),
+            ("ALPHA2_TEST_REQUEST_STALL_AT", "sound decoder open"),
+            ("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000"),
+        ],
+    );
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    serving.write(&tone_export("stuck", &directory, false));
+    let state = serving.message(Duration::from_secs(60));
+    assert_eq!(state["reason"], "threads-abandoned", "{state}");
+    let answer = serving.message(Duration::from_secs(10));
+    assert_eq!(answer["requestId"], "stuck", "{answer}");
+    assert_eq!(answer["error"]["code"], "DECODE_STALLED", "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("its audio windows step"), "{message}");
+    assert_eq!(serving.finish(), Some(1));
+}
+
+#[test]
 fn a_slow_step_that_keeps_beating_is_not_stalled() {
     let directory = scratch_directory("request-beats");
     let path = directory.join("long.wav");

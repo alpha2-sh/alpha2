@@ -309,7 +309,7 @@ For the pinned FFmpeg runtime, use the release archives.
 
 ### Native crate layout
 
-- Host support is split into five acyclic crates: `alpha2-host-media` (media probing, encode/decode glue, remote range reader), `alpha2-host-plugins` (wasm/native plugin loading and worker isolation), `alpha2-host-worker` (worker processes: pipes, deadlines, reaping, idle pool), `alpha2-host-protocol` (wire framing and request types), and `alpha2-host-pipeline` (export, still, audio, and extraction pipelines).
+- Host support is split into six acyclic crates: `alpha2-host-media` (media probing, encode/decode glue, remote range reader), `alpha2-host-plugins` (wasm/native plugin loading and worker isolation), `alpha2-host-worker` (worker processes: pipes, deadlines, reaping, idle pool), `alpha2-host-readers` (documents and fonts read in processes of their own), `alpha2-host-protocol` (wire framing and request types), and `alpha2-host-pipeline` (export, still, audio, and extraction pipelines).
 - `alpha2-host` accesses FFmpeg through `alpha2-native` with no direct dependency on `alpha2-ffmpeg-bridge`.
 - `alpha2-gpu`'s `validation_log` module is gated behind the opt-in `validation-log` feature (enabled only in workspace dev-dependencies); default builds enforce `forbid(unsafe_code)`.
 

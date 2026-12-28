@@ -211,6 +211,7 @@ test("the sink encodes AAC-LC starting a silent frame and its priming before zer
   sinkCodecs.length = 0;
   const sink = new MediabunnySink({
     container: "mp4",
+    durationSeconds: 10,
     audioCodec: "aac",
     audioBitrate: 128_000,
     destination: { kind: "memory", maxBytes: 1 << 24 },

@@ -74,6 +74,7 @@ const encoding = await canEncodeVideoTrack("avc", {
 if (encoding === null) skip("webcodecs-video", "this browser has no H.264 encoder at the project's size");
 const sink = new MediabunnySink({
   container: "mp4",
+  durationSeconds: seconds,
   videoCodec: "avc",
   videoRateControl,
   ...(encoding.codecString === undefined ? {} : { videoCodecString: encoding.codecString }),

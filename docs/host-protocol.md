@@ -38,7 +38,7 @@ The host answers each request with one response carrying its `requestId` and `ho
 - Request limits: header <= 128 MiB, `project` <= 64 MiB, attachments <= 256 MiB. No request or acknowledgement accepts attachments: a request with attachments returns `INVALID_REQUEST`, and an `extract.ack` with attachments fails its running extraction with `INVALID_REQUEST` (an ack for no running extraction is dropped).
 - Response limits: header <= 256 MiB (`MAX_RESPONSE_HEADER_BYTES`). Oversized responses fail with `RESOURCE_LIMIT` (`details`: `{ "headerBytes", "limit" }`) while the host keeps serving. Responses may carry binary attachments (such as a [`still`](#still) without `output`).
 - `--max-running <count>` (default `1`) sets concurrent request threads sharing one GPU device; responses arrive in completion order. Higher counts do not divide budgets or codec threads (the renderer result cache sums running budgets), and GPU timing counters (`gpuSubmissions`, `gpuRenderMsPerFrame`, `gpuPackMsPerFrame`, `pipelineCompileMs`) span concurrent GPU work.
-- Concurrent requests leave the renderer cache and pools intact; once the last running request ends, the host releases them. Requests past `--max-running` wait. A smaller export can also wait for the running requests on [a shared NVIDIA GPU](native.md#hosts-that-share-an-nvidia-gpu-linux). A request whose runtime effect `id`@`version` or effect resource ID conflicts with a running request waits until that request ends or the waiting request is cancelled (`CANCELLED`, also when the host terminates or retires); identical definitions are shared. The export memory watchdog stops the newest export first.
+- Concurrent requests leave the renderer cache and pools intact; once the last running request ends, the host releases them. Requests past `--max-running` wait. A smaller export can also wait for the running requests on [a shared NVIDIA GPU](native.md#hosts-that-share-an-nvidia-gpu-linux). A request whose runtime effect `id`@`version` or effect resource ID conflicts with a running request waits until that request ends or the waiting request is cancelled (`CANCELLED`, also when the host terminates or retires); it holds none of its own definitions while it waits. Identical definitions are shared. The export memory watchdog stops the newest export first.
 
 ### Progress, stalls, fatal errors, and exit codes
 
@@ -74,7 +74,7 @@ After each request, the host checks its soft limits configured by `serve` flags 
 | `handles` | `--max-handles <count>` | `4096` (capped at half the open-file limit on Linux/macOS) | Open file descriptors (Linux/macOS) or kernel handles (Windows) exceed this limit |
 | `idle` | `--idle-timeout <ms>` | `120000` | No request ran for this duration |
 
-Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, `input-closed`, and `defect` (after a request panicked: running requests finish, new ones go to a fresh host).
+Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, `input-closed`, `defect` (after a request panicked) and `replaced` (the host's file is another version by now, so its reader processes no longer match it). With the last two, running requests finish and new ones go to a fresh host.
 
 - Soft limits are checked between requests; during an export, the memory watchdog still enforces memory exhaustion.
 - Plugin worker memory is outside host limits and export budgets and returns to the OS when the worker exits. Shared video-frame memory (one frame per video plugin run, e.g. 8 MiB at 1920x1080 RGBA) counts toward host RSS (and Linux `RssShmem`) until the run ends.
@@ -286,6 +286,7 @@ The `performance` object splits `renderMs` and reports pipeline timings and reso
 | `firstFrameMs` | Time until frame 0 is handed to the encoder. |
 | `finishMs` | Last frame handoff to response (drain, mux, publish). |
 | `steadyFps` | Encode rate between 10th and 95th percentile frame completions (`null` for < 3 frames or packet copy). |
+| `audioDecodeMs`, `audioMixMs`, `audioWaitMs` | Decoding and mixing the sound, which a video export does on a thread of its own beside the frame loop, and how long the loop waited for it. Only the wait is part of `renderMs`. |
 | `encoderSurfaceWaitMs`, `encoderPlaneWaitMs` | GPU-resident waits for an encoder surface or prior handoff plane pair (D3D12/Vulkan). |
 | `encoderInputReadyWaitMs`, `readbackWaitMs` | Backend GPU waits: VideoToolbox input readiness and CPU readback waits. |
 | `sourceDownloadBytes`, `sourceDownloadMs` | Decoded surfaces that could not be imported into the renderer and were downloaded to CPU. |
@@ -418,6 +419,7 @@ Runs an extractor over a source or the timeline and returns validated data sets.
 
 ### Timeline audio and validation
 
+- Timeline frames are the project's [stills](#still) at the delivered size. One run draws them all with one set of decoders, which stay open until the run ends; `process` does the same.
 - Timeline audio reads the project mixer's stereo master output (after master effects, gain, and limiter, without export `loudness`), resampled to the extractor's rate (`mono` averages L+R; `source` delivers both channels). `input.node` (`{ "track": id }` or `{ "bus": id }`) and `input.tap` (`post_fader` default, or `pre_fader`) tap a track or bus pre-master regardless of solo state (muted nodes produce silence). Past the last clip, audio continues until effects/limiter ring out.
 - Invalid requests (unknown output, empty range or start < 0, pass start outside range, unsupported source, source range past `fingerprint.duration_ticks`, unknown `node`, `tap` without `node`, or `node`/`tap` on video or source inputs) fail with `INVALID_REQUEST` before decoding; ranges are never clamped. Sources without a fingerprinted duration yield silence/no frames past EOF.
 

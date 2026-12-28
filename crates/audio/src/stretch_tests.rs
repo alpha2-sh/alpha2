@@ -47,14 +47,14 @@ fn read(
         &mut outputs,
         position,
         |_, from, out| copy(from, out),
-        copy,
+        |_, from, out| copy(from, out),
     );
     output
 }
 
 /// `length` output samples from `first` of `source` at `speed`, in one read.
 fn stretched(source: &[f32], speed: f64, first: i64, length: usize) -> Vec<f32> {
-    let mut reader = StretchReader::new(RATE);
+    let mut reader = StretchReader::new(RATE, 1);
     let position = at_speed(reader.stretch(), speed);
     read(&mut reader, source, position, first, length)
 }
@@ -137,24 +137,60 @@ mod plain {
         }
     }
 
+    pub(super) fn shift(
+        stretch: &Stretch,
+        segment: i64,
+        (before, own): (i64, i64),
+        position: impl Fn(i64) -> i64,
+        source: &[f32],
+    ) -> i64 {
+        let samples = |index: i64| finite_at(source, index);
+        let boxes = |index: i64| {
+            let sum =
+                ((samples(index) + samples(index + 1)) + samples(index + 2)) + samples(index + 3);
+            if sum.is_finite() { sum } else { 0.0 }
+        };
+        let grain = segment * STRETCH_SEGMENT_GRAINS;
+        let reference = position(grain - 1) + before + stretch.hop;
+        let at = position(grain);
+        let length = stretch.window();
+        let coarse: Vec<(i64, f64)> = (-(stretch.tolerance / 4)..=stretch.tolerance / 4)
+            .map(|step| {
+                (
+                    4 * step,
+                    correlation(boxes, reference, at + 4 * step, length / 4, 4),
+                )
+            })
+            .collect();
+        let largest = coarse.iter().map(|(_, score)| *score).fold(0.0, f64::max);
+        let Some((center, _)) = coarse
+            .into_iter()
+            .filter(|(_, score)| *score > 0.0 && *score >= JOIN_SCORE_SHARE * largest)
+            .min_by_key(|(at, _)| ((at - own).abs(), *at))
+        else {
+            return 0;
+        };
+        let low = (center - 4).max(-stretch.tolerance);
+        let high = (center + 4).min(stretch.tolerance);
+        best(low - own, high - own, |shift| {
+            correlation(samples, reference, at + own + shift, length, 1)
+        })
+    }
+
     pub(super) fn overlap_add(
         stretch: &Stretch,
         first: i64,
         output: &mut [f32],
         position: impl Fn(i64) -> i64,
-        segments: &[(i64, Vec<i64>)],
+        offset: impl Fn(i64) -> i64,
         source: &[f32],
     ) {
         for (at, output) in (first..).zip(output) {
             let (low, high) = stretch.grains(at, at + 1);
             for grain in low..=high {
-                let segment = Stretch::segment(grain);
-                let index = usize::try_from(grain - segment * STRETCH_SEGMENT_GRAINS);
-                let offsets = segments.iter().find(|(kept, _)| *kept == segment);
-                let offset = offsets.expect("a searched segment").1[index.expect("inside")];
                 let inside = at - grain * stretch.hop;
                 let weight = stretch.window[usize::try_from(inside).expect("inside")];
-                *output += weight * finite_at(source, position(grain) + offset + inside);
+                *output += weight * finite_at(source, position(grain) + offset(grain) + inside);
             }
         }
     }
@@ -258,7 +294,7 @@ fn blocks_and_seeks_give_the_same_samples() {
         .collect();
     for speed in [0.75, 1.5] {
         let straight = stretched(&source, speed, 0, 120_000);
-        let mut reader = StretchReader::new(RATE);
+        let mut reader = StretchReader::new(RATE, 1);
         let position = at_speed(reader.stretch(), speed);
         let mut random = Lcg(7);
         let mut at = 0_u64;
@@ -376,9 +412,10 @@ fn a_windowed_read_gives_the_bits_of_the_plain_one() {
         (11_025, 0.75),
         (8_000, 7.0),
     ] {
-        let mut reader = StretchReader::new(rate);
+        let mut reader = StretchReader::new(rate, 1);
         let position = at_speed(reader.stretch(), speed);
-        let mut searched = std::collections::HashSet::new();
+        let mut searched = std::collections::HashMap::new();
+        let mut joined = std::collections::HashSet::new();
         let mut at = 0_i64;
         for _ in 0..6 {
             if random.below(3) == 0 {
@@ -387,14 +424,25 @@ fn a_windowed_read_gives_the_bits_of_the_plain_one() {
             let length = usize::try_from(1 + random.below(5_000)).expect("small");
             let got = read(&mut reader, &source, &position, at, length);
             let stretch = reader.stretch();
-            for (segment, offsets) in &reader.segments {
-                if searched.insert(*segment) {
-                    let want = plain::offsets(stretch, *segment, &position, &source);
-                    assert_eq!(*offsets, want, "{rate} Hz {speed}x: segment {segment}");
+            for segment in &reader.segments {
+                let index = segment.index;
+                let said = format!("{rate} Hz {speed}x: segment {index}");
+                let want = searched
+                    .entry(index)
+                    .or_insert_with(|| plain::offsets(stretch, index, &position, &source));
+                assert_eq!(&segment.offsets, want, "{said}");
+                if let (Some(shift), true) = (segment.shift, joined.insert(index)) {
+                    let before = searched
+                        .entry(index - 1)
+                        .or_insert_with(|| plain::offsets(stretch, index - 1, &position, &source));
+                    let ends = (*before.last().expect("offsets"), segment.offsets[0]);
+                    let want = plain::shift(stretch, index, ends, &position, &source);
+                    assert_eq!(shift, want, "{said}");
                 }
             }
+            let offset = |grain: i64| reader.offset(grain);
             let mut want = vec![0.0; length];
-            plain::overlap_add(stretch, at, &mut want, &position, &reader.segments, &source);
+            plain::overlap_add(stretch, at, &mut want, &position, offset, &source);
             for (index, (got, want)) in got.iter().zip(&want).enumerate() {
                 assert_eq!(
                     got.to_bits(),
@@ -403,6 +451,56 @@ fn a_windowed_read_gives_the_bits_of_the_plain_one() {
                 );
             }
             at += i64::try_from(length).expect("small");
+        }
+    }
+}
+
+fn lowest_level_db(samples: &[f32], window: usize) -> f64 {
+    samples
+        .windows(window)
+        .step_by(16)
+        .map(|part| {
+            let energy: f64 = part.iter().map(|value| f64::from(value * value)).sum();
+            #[allow(clippy::cast_precision_loss)]
+            let mean = energy / window as f64;
+            10.0 * libm::log10(mean + 1e-12)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn a_held_tone_keeps_its_level_where_segments_join() {
+    let hop = 960;
+    let segment = 32 * hop;
+    let partials = |frequency_hz: f64, count: u32| {
+        let mut sum = vec![0.0_f32; 7 * RATE as usize];
+        for partial in 1..=count {
+            let amplitude = 1.0 / f64::from(partial);
+            for (sum, sample) in sum
+                .iter_mut()
+                .zip(tone(frequency_hz * f64::from(partial), 7.0))
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    *sum += (0.4 * amplitude) as f32 * sample;
+                }
+            }
+        }
+        sum
+    };
+    for (frequency_hz, count, window) in [(440.0, 1, 240), (659.26, 1, 240), (110.0, 8, 960)] {
+        let source = partials(frequency_hz, count);
+        let steady = lowest_level_db(&source[segment..2 * segment], window);
+        for speed in [0.8, 1.25, 1.5, 2.0] {
+            let output = stretched(&source, speed, 0, 4 * segment);
+            let level =
+                |from: usize, to: usize| lowest_level_db(&output[from..to], window) - steady;
+            let inside = level(segment + 2 * hop, 2 * segment - 2 * hop);
+            assert!(inside > -0.5, "{frequency_hz} Hz at {speed}x: {inside} dB");
+            for join in 1..=3 {
+                let level = level(join * segment - hop / 2, join * segment + hop * 3 / 2);
+                assert!(level > -1.0, "{frequency_hz} Hz at {speed}x: {level} dB");
+            }
         }
     }
 }

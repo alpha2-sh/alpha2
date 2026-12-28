@@ -202,6 +202,7 @@ mod tests {
             Code::Engine(ErrorCode::EncodeError),
             Code::Engine(ErrorCode::MediaDamaged),
             Code::GPU_TIMEOUT,
+            Code::Engine(ErrorCode::Cancelled),
             Code::Engine(ErrorCode::Internal),
             Code::ALPHA2_ERROR,
             Code::InvalidState,

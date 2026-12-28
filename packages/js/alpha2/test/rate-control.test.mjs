@@ -141,7 +141,9 @@ test("the mediabunny sink refuses a codec without resolved numbers", async () =>
     () =>
       new MediabunnySink({
         container: "mp4",
+        durationSeconds: 10,
         videoCodec: "avc",
+        frameRate: { num: 30, den: 1 },
         destination: memory,
       }),
     /videoRateControl is required/,
@@ -150,6 +152,7 @@ test("the mediabunny sink refuses a codec without resolved numbers", async () =>
     () =>
       new MediabunnySink({
         container: "mp4",
+        durationSeconds: 10,
         audioCodec: "aac",
         destination: memory,
       }),

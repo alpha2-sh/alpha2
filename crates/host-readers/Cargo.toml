@@ -1,0 +1,41 @@
+[package]
+name = "alpha2-host-readers"
+version.workspace = true
+description = "Reads documents and fonts for native alpha2 hosts in processes of their own, with memory and time limits."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["process", "svg", "pdf", "lottie", "isolation"]
+categories = ["multimedia::images"]
+include = [
+  "/src/**",
+  "/README.md",
+  "/LICENSE.md",
+  "!/src/**/tests.rs",
+  "!/src/**/*_tests.rs",
+  "!/src/**/tests/**",
+]
+
+[features]
+default = []
+fault-files = []
+wire-fuzz = []
+
+[dependencies]
+alpha2-extensions = { workspace = true, default-features = false }
+alpha2-host-worker.workspace = true
+alpha2-model.workspace = true
+alpha2-os.workspace = true
+alpha2-text.workspace = true
+alpha2-time.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+
+[dev-dependencies]
+alpha2-extensions = { workspace = true, features = ["default"] }
+alpha2-provider-contract = { workspace = true, features = ["visual"] }
+
+[lints]
+workspace = true

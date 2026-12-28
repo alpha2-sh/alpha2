@@ -186,6 +186,7 @@ impl Host {
         size: RenderSize,
     ) -> Arc<alpha2_host_pipeline::providers::ProviderMedia> {
         let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
+            crate::reader_policy::opener(),
             snapshot,
             self.provider_files.clone(),
             (size.width, size.height),

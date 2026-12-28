@@ -7,6 +7,7 @@ use alpha2_media::{
 
 use super::*;
 
+const RATE: u32 = 48_000;
 const SECOND: i64 = 120_000;
 const FRAME: i64 = SECOND / 30;
 
@@ -237,4 +238,97 @@ fn times_before_the_first_picture_show_it_without_a_seek_for_each() {
         let before = FrameFrom::After(MediaTime(pts[0]));
         assert!(reader.frame(before, Direction::Backward).unwrap().is_none());
     }
+}
+
+struct StereoDecoder {
+    sound: Range<i64>,
+    next: i64,
+    seeks: Rc<Cell<u32>>,
+}
+
+impl StereoDecoder {
+    fn block(&mut self) -> DecodeEvent {
+        let start = self.next;
+        self.next = (start - start.rem_euclid(480) + 480).min(self.sound.end);
+        let frames = usize::try_from(self.next - start).unwrap();
+        DecodeEvent::Audio(AudioBlock {
+            start_sample: start,
+            sample_rate: RATE,
+            speakers: SpeakerLayout::STEREO,
+            channels: vec![vec![0.5; frames]; 2],
+        })
+    }
+}
+
+impl Decoder for StereoDecoder {
+    fn streams(&self) -> &[StreamInfo] {
+        &[]
+    }
+
+    fn flush(&mut self) -> Result<(), DecodeError> {
+        Ok(())
+    }
+
+    fn seek(
+        &mut self,
+        request: DecodeRequest,
+        _cancel: &CancelToken,
+    ) -> Result<DecodeResult, DecodeError> {
+        self.seeks.set(self.seeks.get() + 1);
+        let sample = request.time.ticks() * i64::from(RATE) / SECOND;
+        if sample >= self.sound.end {
+            return Err(DecodeError::OutOfRange);
+        }
+        self.next = sample.max(self.sound.start);
+        let event = self.block();
+        Ok(DecodeResult { request, event })
+    }
+
+    fn decode_next(&mut self, _cancel: &CancelToken) -> Result<DecodeEvent, DecodeError> {
+        if self.next >= self.sound.end {
+            return Ok(DecodeEvent::EndOfStream);
+        }
+        Ok(self.block())
+    }
+}
+
+fn seeks_of_checked_reads(sound: Range<i64>, blocks: Range<i64>) -> u32 {
+    let seeks = Rc::new(Cell::new(0));
+    let decoder = StereoDecoder {
+        sound: sound.clone(),
+        next: 0,
+        seeks: Rc::clone(&seeks),
+    };
+    let source = SourceId::new("s").unwrap();
+    let mut reader = AudioReader::new(decoder, source, RATE, CancelToken::default());
+    for block in blocks {
+        let start = block * 480;
+        let given = reader.block(start, 480, AudioChannels::Source).unwrap();
+        assert_eq!(given.channels, 2, "block {block}");
+        let expected = (start..start + 480)
+            .map(|sample| if sound.contains(&sample) { 0.5 } else { 0.0 })
+            .collect::<Vec<f32>>();
+        assert_eq!(
+            given.samples,
+            [expected.clone(), expected].concat(),
+            "block {block}"
+        );
+    }
+    seeks.get()
+}
+
+#[test]
+fn blocks_past_the_sound_keep_the_channels_of_the_source() {
+    assert_eq!(seeks_of_checked_reads(0..48_000, 0..100), 1);
+    assert_eq!(seeks_of_checked_reads(0..24_100, 0..100), 1);
+}
+
+#[test]
+fn a_read_wholly_past_the_sound_has_the_channels_of_the_source() {
+    assert_eq!(seeks_of_checked_reads(0..24_000, 60..100), 2);
+}
+
+#[test]
+fn blocks_before_a_late_sound_seek_once() {
+    assert_eq!(seeks_of_checked_reads(24_100..48_000, 0..100), 1);
 }

@@ -266,6 +266,7 @@ test("the sink opens its encoder with the chosen codec string and reports it", a
   });
   const sink = new MediabunnySink({
     container: "mp4",
+    durationSeconds: 10,
     videoCodec: "avc",
     videoRateControl: rate(1_000_000),
     videoCodecString: "avc1.42e00a",

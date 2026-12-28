@@ -59,7 +59,7 @@ const fn existing_output(overwrite: bool) -> ExistingOutput {
 ///
 /// # Errors
 /// `INVALID_INPUT` when the document is not a JSON object with settings.
-pub(crate) fn still_project(
+fn still_project(
     project: &str,
     size: Option<crate::protocol::StillSize>,
 ) -> Result<String, HostError> {
@@ -420,12 +420,15 @@ impl Host {
             .and_then(|fonts| {
                 self.provider_files.fonts = fonts;
                 self.render_stills(
-                    &project,
-                    &resolved.paths,
-                    &effect_assets,
-                    effects,
+                    crate::still_session::StillInputs {
+                        project: Project::from_json(&project)
+                            .map_err(HostPipelineError::from_error)?,
+                        assets: &resolved.paths,
+                        effect_assets: &effect_assets,
+                        effects,
+                        alpha,
+                    },
                     &stills,
-                    alpha,
                     existing_output(overwrite),
                     &mut written,
                 )
