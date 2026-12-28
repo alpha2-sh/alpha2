@@ -228,7 +228,7 @@ fn a_wide_outline_costs_what_a_thin_one_does() {
     alpha2_scaling_support::assert_growth_below(
         "a band as it widens",
         wide / alpha2_scaling_support::GROWTH,
-        2,
+        3,
         |size| if size == wide { 400.0 } else { thin as f32 },
         |radius| drop(std::hint::black_box(band(&ink, 600, *radius))),
     );

@@ -1844,9 +1844,9 @@ mod tests {
     }
 
     fn answers_to_taps<Hold: Send + 'static>(
-        rounds: u64,
-        start: impl Fn(u64) -> (Arc<Alpha2>, ExportRequest, Hold),
-        tap_after: fn(u64, Hold),
+        rounds: u32,
+        start: impl Fn(u32) -> (Arc<Alpha2>, ExportRequest, Hold),
+        tap_after: fn(u32, Hold),
     ) -> Vec<(String, u32)> {
         let mut answers = std::collections::BTreeMap::<String, u32>::new();
         for round in 0..rounds {
@@ -1884,7 +1884,7 @@ mod tests {
             },
             |round, tap| {
                 tap.first_packet.wait();
-                std::thread::sleep(std::time::Duration::from_micros(round * 1_700));
+                std::thread::sleep(std::time::Duration::from_micros(u64::from(round) * 1_700));
             },
         )
     }
@@ -1944,16 +1944,18 @@ mod tests {
     #[cfg(any(target_os = "android", target_vendor = "apple"))]
     #[test]
     fn a_cancel_aborts_an_export_on_this_devices_decoder_whenever_it_comes() {
+        let request = || long_seek_request("tap-device", (1920, 1080));
+        let started = std::time::Instant::now();
+        let uncancelled = Alpha2::new(EngineConfig::default())
+            .export(request(), Arc::new(Quiet))
+            .expect("started");
+        let outcome = settled(async move { uncancelled.outcome().await }).expect("exported");
+        let _ = std::fs::remove_file(outcome.output_path);
+        let step = (started.elapsed() / 30).min(std::time::Duration::from_millis(60));
         let answers = answers_to_taps(
             20,
-            |_| {
-                (
-                    Alpha2::new(EngineConfig::default()),
-                    long_seek_request("tap-device", (1920, 1080)),
-                    (),
-                )
-            },
-            |round, ()| std::thread::sleep(std::time::Duration::from_millis(round * 60)),
+            |_| (Alpha2::new(EngineConfig::default()), request(), step),
+            |round, step| std::thread::sleep(step * round),
         );
         assert!(
             answers.iter().all(|(answer, _)| answer == "CANCELLED"),
