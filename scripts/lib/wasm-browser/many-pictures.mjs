@@ -99,7 +99,14 @@ for (const until of steps) {
   const sought = await bridge.seek(0).then((rendered) => ({ rendered }), (error) => ({ error: say(error) }));
   const ms = Math.round(performance.now() - started);
   const again = q.get("again") === "0" ? null : await bridge.seek(0).then((rendered) => ({ rendered }), (error) => ({ error: say(error) }));
-  rows.push({ pictures: ids.length, ...sought, ms, uploads: uploads.count - before, shown: q.get("again") === "0" ? null : seen(), again,
+  let shown = q.get("again") === "0" ? null : seen();
+  const settledBy = performance.now() + 20_000;
+  while (bridge.previewRecoveries > 0 && shown !== null && shown < ids.length && performance.now() < settledBy) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await bridge.seek(0).catch(() => false);
+    shown = seen();
+  }
+  rows.push({ pictures: ids.length, ...sought, ms, uploads: uploads.count - before, shown, again,
     backend: bridge.previewBackend, drawnBy: bridge.capabilities.renderer?.renderer, issue: bridge.previewIssue ?? null, recoveries: bridge.previewRecoveries,
     errors: errors.slice(errorsBefore) });
 }

@@ -482,7 +482,10 @@ impl Renderer {
         let filter_sample_limit = crate::filter_sample_limit(gpu.capabilities().tier);
         let retirement = crate::Shared::new(crate::retire::Retirement::default());
         let gpu_errors = crate::GpuErrorReports::default();
-        let submission_clock = Arc::new(crate::submission_clock::SubmissionClock::default());
+        let submission_clock = Arc::new(crate::submission_clock::SubmissionClock::new(
+            gpu.loss_flag(),
+            gpu_errors.clone(),
+        ));
         let canaries = crate::canary::Canaries::new(
             gpu_errors.clone(),
             &retirement,
@@ -607,6 +610,7 @@ impl Renderer {
     #[must_use]
     pub fn with_gpu_error_reports(mut self, reports: crate::GpuErrorReports) -> Self {
         self.canaries.clear();
+        self.submission_clock.follow_reports(reports.clone());
         self.canaries = crate::canary::Canaries::new(
             reports.clone(),
             &self.retirement,

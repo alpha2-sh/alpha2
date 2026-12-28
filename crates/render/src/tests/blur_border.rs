@@ -47,7 +47,9 @@ fn a_blur_looks_the_same_near_the_border_at_every_output_size() {
                 let sigma = radius / 2.0 * scene.size.height as f32;
                 scene
                     .drawn(|graph, source| blur(graph, source, sigma))
+                    .into_iter()
                     .map(|(renderer, pixels)| (renderer, middle_row(scene.size, &pixels)))
+                    .collect::<Vec<_>>()
             });
             for pair in rows.windows(2) {
                 for ((renderer, small), (_, large)) in pair[0].iter().zip(&pair[1]) {
