@@ -935,6 +935,80 @@ fn provider_diagnostics_are_reported_with_the_export_and_its_failure() {
 
 #[cfg(feature = "extensions")]
 #[test]
+fn a_gif_with_short_delays_does_not_hide_the_missing_image_of_another_source() {
+    const FRAMES: u16 = 300;
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("notes-of-one-gif");
+    let svg = directory.join("badge.svg");
+    std::fs::write(
+        &svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><image href="art/badge.png" x="0" y="0" width="96" height="64"/></svg>"#,
+    )
+    .expect("svg");
+    let gif = |delay: u8| {
+        let mut bytes = b"GIF89a\x40\0\x40\0\x80\0\0\x10\x20\x30\xff\xff\xff".to_vec();
+        for frame in 0..FRAMES {
+            let [x, _] = (frame % 64).to_le_bytes();
+            bytes.extend_from_slice(&[0x21, 0xf9, 4, 4, delay, 0, 0, 0]);
+            bytes.extend_from_slice(&[0x2c, x, 0, 0, 0, 1, 0, 1, 0, 0]);
+            bytes.extend_from_slice(&[2, 2, 0x44, 1, 0]);
+        }
+        bytes.push(0x3b);
+        let path = directory.join(format!("delay-{delay}.gif"));
+        std::fs::write(&path, bytes).expect("gif");
+        path
+    };
+    let clip = |source: &str, start: i64| {
+        json!({"id": format!("c-{source}"), "source_id": source,
+               "timeline_range": {"start": start, "end": start + 120_000},
+               "source_range": {"start": 0, "end": 120_000}})
+    };
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    for delay in [10, 0] {
+        let result = host
+            .handle(
+                parse_request(
+                    &json!({
+                        "protocolVersion": 2, "requestId": "notes", "operation": "export",
+                        "project": {
+                            "schema_version": 1, "id": "notes", "name": "Notes",
+                            "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+                            "sources": [
+                                {"id": "gif", "locator": "asset://gif", "kind": "video", "provider": {"format": "animated_image"}},
+                                {"id": "badge", "locator": "asset://badge", "kind": "image", "provider": {"format": "svg"}}
+                            ],
+                            "timeline": {"tracks": [{"id": "v1", "name": "V1", "kind": "video",
+                                "clips": [clip("gif", 0), clip("badge", 120_000)]}]}
+                        },
+                        "assets": {"gif": gif(delay), "badge": svg},
+                        "startTicks": 0, "endTicks": 240_000,
+                        "frameRate": {"num": 10, "den": 1},
+                        "includeAudio": false,
+                        "videoCodec": "mpeg4-part2",
+                        "output": directory.join(format!("{delay}.mp4"))
+                    })
+                    .to_string(),
+                )
+                .expect("request"),
+                &mut |_| Ok(()),
+            )
+            .expect("export");
+        let notes = result["providerDiagnostics"].as_array().expect("notes");
+        let named = notes.contains(
+            &json!({"source": "badge", "kind": "missing_image", "href": "art/badge.png"}),
+        );
+        assert!(named, "delay {delay}: {notes:?}");
+        let normalized = notes
+            .iter()
+            .filter(|note| note["kind"] == "normalized_delay")
+            .count();
+        assert_eq!(normalized, usize::from(delay == 0), "delay {delay}");
+    }
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[cfg(feature = "extensions")]
+#[test]
 fn an_svg_draws_the_image_files_its_resources_give_it() {
     let _gpu = gpu_test_lock();
     let directory = scratch_directory("provider-resources");

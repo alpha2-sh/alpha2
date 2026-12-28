@@ -145,22 +145,30 @@ impl Index {
     }
 
     fn report(&self, format: Format) -> ProbeReport {
-        let mut diagnostics = Vec::new();
+        let short =
+            |delay: &Delay| delay.ticks <= i64::from(MAX_NORMALIZED_DELAY_MS) * TICKS_PER_MS;
         let durations = self
             .frames
             .iter()
-            .enumerate()
-            .map(|(frame, delay)| {
-                if delay.ticks <= i64::from(MAX_NORMALIZED_DELAY_MS) * TICKS_PER_MS {
-                    diagnostics.push(Diagnostic::NormalizedDelay {
-                        frame,
-                        declared_ms: delay.ms,
-                    });
+            .map(|delay| {
+                if short(delay) {
                     i64::from(NORMALIZED_DELAY_MS) * TICKS_PER_MS
                 } else {
                     delay.ticks
                 }
             })
+            .collect();
+        let normalized = || self.frames.iter().filter(|delay| short(delay));
+        let diagnostics = self
+            .frames
+            .iter()
+            .position(short)
+            .map(|first_frame| Diagnostic::NormalizedDelay {
+                first_frame,
+                frames: normalized().count(),
+                declared_ms: normalized().map(|delay| delay.ms).min().unwrap_or(0),
+            })
+            .into_iter()
             .collect();
         ProbeReport {
             format,
