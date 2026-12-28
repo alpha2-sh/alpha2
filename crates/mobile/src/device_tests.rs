@@ -3793,9 +3793,12 @@ fn measured_4k_exports(
         }
         let started = std::time::Instant::now();
         engine.resume();
-        let outcome = pollster::block_on(handle.outcome()).expect("export");
+        let report = pollster::block_on(handle.outcome())
+            .map(|outcome| serde_json::from_str(&outcome.report_json).expect("report"));
         let elapsed = started.elapsed();
-        let report: Value = serde_json::from_str(&outcome.report_json).expect("report");
+        let Some(report) = hevc_encoded(name, report) else {
+            return;
+        };
         assert_eq!(report["frames"], FRAMES, "{report}");
         measured(&format!(
             "{name}, {warnings} memory warnings: {:.2} ms a frame, {} overlapped, {} in place, {}",
