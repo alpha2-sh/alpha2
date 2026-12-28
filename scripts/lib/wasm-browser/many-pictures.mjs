@@ -168,7 +168,7 @@ if (wantsExport) {
       const { ALL_FORMATS, BlobSource, CanvasSink, Input } = await import("mediabunny");
       const input = new Input({ source: new BlobSource(artifact.kind === "blob" ? artifact.blob : artifact.file), formats: ALL_FORMATS });
       const track = await input.getPrimaryVideoTrack();
-      const first = await new CanvasSink(track).getCanvas(0);
+      const first = await new CanvasSink(track, { decoderOptions: { hardwareAcceleration: "prefer-software" } }).getCanvas(0);
       const shown = seen(first.canvas);
       input.dispose();
       return { frames: artifact.report.frames, size: [first.canvas.width, first.canvas.height], shown };
