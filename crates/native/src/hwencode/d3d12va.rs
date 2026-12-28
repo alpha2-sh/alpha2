@@ -1194,40 +1194,31 @@ impl D3D12EncodeSession {
         let mark = alpha2_ffmpeg_bridge::log_mark();
         let index = self.sent;
         let sent = timed(&mut self.stages.video_send_frame, || {
-            #[cfg(test)]
-            if tests::send_fails_at(index) {
-                return Err(RsmpegError::AVError(-22));
-            }
-            self.context.send_frame(Some(&frame.frame))
+            super::send_frame(&mut self.context, Some((index, &frame.frame)))
         });
         self.sent += 1;
         if let Err(error) = sent {
-            return Err(self.call_failed("send_frame", index, &error, Some(frame), mark));
+            return Err(self.call_failed("send_frame", &error, Some(frame), mark));
         }
         self.drain()
     }
 
-    /// The error for `call` failing on frame `index`: a lost device if the device was removed, else
-    /// a rejected frame, with what the session and `FFmpeg` said.
+    /// The error for `call` failing: a lost device if the device was removed, else a rejected frame,
+    /// with what the session and `FFmpeg` said.
     fn call_failed(
         &self,
-        call: &str,
-        index: u64,
+        call: &'static str,
         error: &RsmpegError,
         frame: Option<&D3D12EncoderFrame>,
         mark: alpha2_ffmpeg_bridge::LogMark,
     ) -> EncodeError {
-        let encoder = self.selection.encoder_name.clone();
-        let adapter = self.shared.adapter_label();
-        if let Some(reason) = self.shared.device_removed_reason() {
-            return EncodeError::Gpu {
-                fault: alpha2_media::GpuFault::DeviceLost,
-                message: format!(
-                    "{encoder} {call} on {adapter} failed ({error}): the device was removed ({})",
-                    alpha2_native_gpu::hresult_text(reason)
-                ),
-            };
-        }
+        let encoder = self.selection.encoder_name.as_str();
+        let removed = self.shared.device_removed_reason().map(|reason| {
+            format!(
+                "the device was removed ({})",
+                alpha2_native_gpu::hresult_text(reason)
+            )
+        });
         let fence = frame.map_or_else(
             || "none".to_owned(),
             |frame| {
@@ -1237,21 +1228,23 @@ impl D3D12EncodeSession {
                 )
             },
         );
-        let lines = alpha2_ffmpeg_bridge::log_since(mark, &[encoder.as_str(), "d3d12va"]);
-        EncodeError::EncoderRejected {
-            message: format!(
-                "{encoder} rejected frame {index} ({}x{}) on {adapter} at {call}: {error}; pool \
-                 allocated {}, acquired {}, copier slot {}, frame fence {fence}{}",
-                self.size.0,
-                self.size.1,
-                self.pool.allocated.load(Ordering::Relaxed),
-                self.pool.acquired.load(Ordering::Relaxed),
-                self.pool.slot.load(Ordering::Relaxed),
-                alpha2_ffmpeg_bridge::log_detail(&lines),
-            ),
+        let lines = alpha2_ffmpeg_bridge::log_since(mark, &[encoder, "d3d12va"]);
+        let detail = format!(
+            "; pool allocated {}, acquired {}, copier slot {}, frame fence {fence}{}",
+            self.pool.allocated.load(Ordering::Relaxed),
+            self.pool.acquired.load(Ordering::Relaxed),
+            self.pool.slot.load(Ordering::Relaxed),
+            alpha2_ffmpeg_bridge::log_detail(&lines),
+        );
+        super::RefusedCall {
             encoder,
-            frame: index,
+            call,
+            last_sent: self.sent.saturating_sub(1),
+            size: self.size,
+            adapter: &self.shared.adapter_label(),
+            error,
         }
+        .into_error(removed.as_deref(), &detail)
     }
 
     pub(super) fn write_audio(
@@ -1267,9 +1260,9 @@ impl D3D12EncodeSession {
         // Every audio packet must exist before the muxer decides the final interleave.
         self.muxer.finish_audio()?;
         crate::encode::beat_encode_call();
-        self.context
-            .send_frame(None)
-            .map_err(encode_adapter_error)?;
+        let mark = alpha2_ffmpeg_bridge::log_mark();
+        super::send_frame(&mut self.context, None)
+            .map_err(|error| self.call_failed("the flush", &error, None, mark))?;
         self.drain()?;
         let tail = self.bitstream.flush()?;
         self.write_video(tail)?;
@@ -1300,8 +1293,7 @@ impl D3D12EncodeSession {
                     return self.muxer.write_ready_audio(false, &mut self.stages);
                 }
                 Err(error) => {
-                    let last = self.sent.saturating_sub(1);
-                    return Err(self.call_failed("receive_packet", last, &error, None, mark));
+                    return Err(self.call_failed("receive_packet", &error, None, mark));
                 }
             }
         }

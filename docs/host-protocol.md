@@ -258,7 +258,7 @@ Typed as `NativeExportResult` (or `NativeAudioExportResult` when `includeVideo: 
 | `effectiveRange` | Actual timeline range widened to the `frameRate` grid (audio-only exports match the video grid and write silence if nothing sounds). |
 | `videoPipeline` | `readback`, `gpu-resident`, or `packet-copy` (`null` for audio-only). |
 | `videoEncoderFallbacks` | Encoders attempted before selection: `[{ "encoder", "hardwareAccelerated", "kind", "reason", "detail" }]`, where `kind` is `absent`, `busy`, `unsuitable`, or `unknown`. |
-| `gpuOutputPathFallback` | Present when GPU-resident encoding fell back mid-export to readback; names encoder, frame, and reason. |
+| `gpuOutputPathFallback` | Present when the GPU encoder refused a frame or the final flush on a working device (Linux, macOS and Windows) and the export started over on readback, which adds the time already spent; names encoder, last frame sent, and reason. |
 | `audioEncoder` | Audio encoder used (`null` for PCM). |
 | `stems` | Per-stem results in request order: `[{ "node", "tap", "output", "container", "audioCodec", "audioEncoder", "audioRateControl", "publish" }]`. |
 | `unmatchedFontFamilies` | Sorted font families named by project text that matched no supplied font (matching checks all font name table entries after NFC + lowercase; unmatched text uses fallback order). Also present on `still`. |

@@ -1371,7 +1371,8 @@ pub enum EncodeError {
     EncoderRejected {
         /// The encoder that refused, as `FFmpeg` names it (`h264_d3d12va`).
         encoder: String,
-        /// The frame it refused, counted from 0 in the order frames were sent.
+        /// The last frame sent, counted from 0. The refused picture is it or one the encoder still
+        /// held.
         frame: u64,
         /// The encoder's message and session state.
         message: String,
