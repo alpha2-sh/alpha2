@@ -1,6 +1,7 @@
 use super::requests::{SERVE_CHILD, ServeChild};
 use super::*;
 use alpha2_engine::extract::fixtures::{digest_values, fnv1a};
+use alpha2_test_support::in_own_process;
 
 const VIDEO: &str = "h264-bt709-copy.mp4";
 
@@ -182,7 +183,7 @@ impl<F: FnMut(&Value, &[u8])> std::io::Write for Acknowledging<F> {
     }
 }
 
-pub(super) fn extract_on(
+pub(super) fn extract_through_ack_routes(
     host: &mut Host,
     request: &Value,
     seen: impl FnMut(&Value, &[u8]) + Send + 'static,
@@ -238,33 +239,34 @@ fn graded_project(runtime_effect: bool) -> Value {
 #[test]
 fn timeline_frames_of_a_run_are_the_stills_at_their_times() {
     let _gpu = gpu_test_lock();
-    let size = json!({ "width": 64, "height": 43 });
-    for renderer in [
-        crate::config::RendererPolicy::Gpu,
-        crate::config::RendererPolicy::Cpu,
-    ] {
-        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
-        let gpu = renderer == crate::config::RendererPolicy::Gpu;
-        let inputs = json!({
-            "protocolVersion": 2, "project": graded_project(gpu),
-            "assets": super::stills::assets(), "fonts": [super::stills::font()],
-            "effectAssets": { "grade": corpus("parity-grade.cube") },
-            "effects": if gpu { json!([{ "id": "test.tint", "version": 1, "kind": "effect",
-                "wgslBody": "fn effect(uv: vec2f, src: vec4f) -> vec4f { return vec4f(src.r, 0.0, src.b, src.a); }" }]) }
-                else { json!([]) },
-        });
-        let with = |fields: Value| {
-            let mut request = inputs.clone();
-            for (key, value) in fields.as_object().expect("fields") {
-                request[key] = value.clone();
-            }
-            request
-        };
-        let delivered = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let kept = std::sync::Arc::clone(&delivered);
-        let mut described = descriptor();
-        described["input"]["format"] = json!("rgba8");
-        extract_on(
+    in_own_process(|| {
+        let size = json!({ "width": 64, "height": 43 });
+        for renderer in [
+            crate::config::RendererPolicy::Gpu,
+            crate::config::RendererPolicy::Cpu,
+        ] {
+            let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+            let gpu = renderer == crate::config::RendererPolicy::Gpu;
+            let inputs = json!({
+                "protocolVersion": 2, "project": graded_project(gpu),
+                "assets": super::stills::assets(), "fonts": [super::stills::font()],
+                "effectAssets": { "grade": corpus("parity-grade.cube") },
+                "effects": if gpu { json!([{ "id": "test.tint", "version": 1, "kind": "effect",
+                    "wgslBody": "fn effect(uv: vec2f, src: vec4f) -> vec4f { return vec4f(src.r, 0.0, src.b, src.a); }" }]) }
+                    else { json!([]) },
+            });
+            let with = |fields: Value| {
+                let mut request = inputs.clone();
+                for (key, value) in fields.as_object().expect("fields") {
+                    request[key] = value.clone();
+                }
+                request
+            };
+            let delivered = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let kept = std::sync::Arc::clone(&delivered);
+            let mut described = descriptor();
+            described["input"]["format"] = json!("rgba8");
+            extract_through_ack_routes(
             &mut host,
             &with(json!({
                 "requestId": "run", "operation": "extract",
@@ -285,34 +287,35 @@ fn timeline_frames_of_a_run_are_the_stills_at_their_times() {
             },
         )
         .expect("a run");
-        let delivered = std::mem::take(&mut *delivered.lock().expect("delivered"));
-        assert_eq!(delivered.len(), 72, "36 frames each way");
-        let mut again = delivered[..36].to_vec();
-        again.reverse();
-        assert!(
-            again == delivered[36..],
-            "{renderer:?}: the way back differs"
-        );
-        let directory = scratch_directory(&format!("timeline-frames-{renderer:?}"));
-        for (time, picture) in delivered[..36].iter().step_by(5) {
-            let path = directory.join(format!("{time}.png"));
-            let still = with(json!({
-                "requestId": "still", "operation": "still", "size": size,
-                "stills": [{ "time": time, "output": path }],
-            }));
-            host.handle(
-                parse_request(&still.to_string()).expect("a still request"),
-                &mut |_| Ok(()),
-            )
-            .expect("a still");
-            let (drawn, pixels) = super::stills::read_png(&path);
-            assert_eq!(drawn, (64, 43));
+            let delivered = std::mem::take(&mut *delivered.lock().expect("delivered"));
+            assert_eq!(delivered.len(), 72, "36 frames each way");
+            let mut again = delivered[..36].to_vec();
+            again.reverse();
             assert!(
-                pixels == *picture,
-                "{renderer:?}: the frame at {time} differs"
+                again == delivered[36..],
+                "{renderer:?}: the way back differs"
             );
+            let directory = scratch_directory(&format!("timeline-frames-{renderer:?}"));
+            for (time, picture) in delivered[..36].iter().step_by(5) {
+                let path = directory.join(format!("{time}.png"));
+                let still = with(json!({
+                    "requestId": "still", "operation": "still", "size": size,
+                    "stills": [{ "time": time, "output": path }],
+                }));
+                host.handle(
+                    parse_request(&still.to_string()).expect("a still request"),
+                    &mut |_| Ok(()),
+                )
+                .expect("a still");
+                let (drawn, pixels) = super::stills::read_png(&path);
+                assert_eq!(drawn, (64, 43));
+                assert!(
+                    pixels == *picture,
+                    "{renderer:?}: the frame at {time} differs"
+                );
+            }
         }
-    }
+    });
 }
 
 fn with_timeline_frames(
@@ -418,7 +421,7 @@ fn cancelled_while_decoding(id: &'static str, input: Value) -> HostError {
         std::collections::HashSet::new(),
         "test".to_owned(),
     );
-    extract_on(&mut host, &request, move |step, _| {
+    extract_through_ack_routes(&mut host, &request, move |step, _| {
         if step["step"] == "pass" {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(50));
@@ -430,24 +433,26 @@ fn cancelled_while_decoding(id: &'static str, input: Value) -> HostError {
 }
 
 #[test]
-#[ignore = "run alone: a cancel also stops what the other tests of this process run"]
 fn a_cancel_while_a_source_decodes_is_answered_as_a_cancel() {
-    let error = cancelled_while_decoding(
-        "cancelled-source",
-        json!({ "from": "source", "source_id": "v", "size": 64,
+    in_own_process(|| {
+        let error = cancelled_while_decoding(
+            "cancelled-source",
+            json!({ "from": "source", "source_id": "v", "size": 64,
                 "range": { "start": 560_000, "end": 600_000 } }),
-    );
-    assert_eq!(error.code, "CANCELLED", "{}", error.message);
+        );
+        assert_eq!(error.code, "CANCELLED", "{}", error.message);
+    });
 }
 
 #[test]
-#[ignore = "run alone: a cancel also stops what the other tests of this process run"]
 fn a_cancel_while_a_timeline_decodes_is_answered_as_a_cancel() {
-    let error = cancelled_while_decoding(
-        "cancelled-timeline",
-        json!({ "from": "timeline", "size": 64, "range": { "start": 0, "end": 40_000 } }),
-    );
-    assert_eq!(error.code, "CANCELLED", "{}", error.message);
+    in_own_process(|| {
+        let error = cancelled_while_decoding(
+            "cancelled-timeline",
+            json!({ "from": "timeline", "size": 64, "range": { "start": 0, "end": 40_000 } }),
+        );
+        assert_eq!(error.code, "CANCELLED", "{}", error.message);
+    });
 }
 
 #[test]

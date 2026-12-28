@@ -1,6 +1,7 @@
 use super::https_server::{HttpsServer, TestRequest, TestResponse, ranges};
 use super::*;
 use crate::media_policy::{MediaOrigins, MediaPolicy, PrivateAddresses};
+use alpha2_test_support::in_own_process;
 
 const SECRET: &str = "signature=secret";
 
@@ -491,24 +492,27 @@ fn an_export_names_the_status_of_a_source_refused_while_it_runs() {
 
 #[test]
 fn an_extraction_names_the_status_of_a_source_refused_while_it_runs() {
-    let (server, refusing) = tone_refused_once_told();
-    let _policy = listing(&[&server], PrivateAddresses::Allow);
-    let request = tone_extract("refused-extract", &server.url("/tone.wav"));
-    let mut host = Host::new_cpu(
-        alpha2_render::CpuRenderer::new(1),
-        std::collections::HashSet::new(),
-        "test".to_owned(),
-    );
-    let answer = super::extract::extract_on(&mut host, &request, move |step, _| {
-        if step["step"] == "audio" {
-            refusing.store(true, std::sync::atomic::Ordering::Release);
-        }
+    in_own_process(|| {
+        let (server, refusing) = tone_refused_once_told();
+        let _policy = listing(&[&server], PrivateAddresses::Allow);
+        let request = tone_extract("refused-extract", &server.url("/tone.wav"));
+        let mut host = Host::new_cpu(
+            alpha2_render::CpuRenderer::new(1),
+            std::collections::HashSet::new(),
+            "test".to_owned(),
+        );
+        let answer =
+            super::extract::extract_through_ack_routes(&mut host, &request, move |step, _| {
+                if step["step"] == "audio" {
+                    refusing.store(true, std::sync::atomic::Ordering::Release);
+                }
+            });
+        let error = answer.expect_err("a refused source");
+        assert_eq!(error.code, "MEDIA_REJECTED", "{}", error.message);
+        let details = error.details.expect("details");
+        assert_eq!(details["status"], 403);
+        assert_eq!(details["source"], "tone");
     });
-    let error = answer.expect_err("a refused source");
-    assert_eq!(error.code, "MEDIA_REJECTED", "{}", error.message);
-    let details = error.details.expect("details");
-    assert_eq!(details["status"], 403);
-    assert_eq!(details["source"], "tone");
 }
 
 /// A cancel also stops every export of no known request, as the other tests in this process run
