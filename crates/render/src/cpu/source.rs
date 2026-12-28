@@ -16,8 +16,8 @@ use super::image::{CpuImage, PixelBox};
 use super::renderer::add_elapsed;
 use crate::hdr::HdrToneMap;
 use crate::yuv::{
-    HdrHandling, PlaneStorage, PresentedEncoding, hdr_handling, presentation_uniform_bytes,
-    uniform_bytes, validate_presentation,
+    HdrHandling, ONE_SAMPLE_REDUCTION, PlaneStorage, PresentedEncoding, hdr_handling,
+    presentation_uniform_bytes, uniform_bytes, validate_presentation,
 };
 use crate::{
     ColorDiagnostic, ColorPolicy, RenderError, RenderSize, SourceAlpha, SourcePlane,
@@ -363,7 +363,7 @@ impl Geometry {
         }
         let wanted = |extent: f32, drawn: f32| {
             let footprint = extent / drawn;
-            if footprint > 2.0 {
+            if footprint > ONE_SAMPLE_REDUCTION {
                 (footprint - 0.0001).ceil().clamp(1.0, 8.0)
             } else {
                 1.0

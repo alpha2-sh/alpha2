@@ -90,8 +90,8 @@ pub struct ProviderMedia {
     registry: Registry,
     specs: HashMap<SourceId, ProviderSource>,
     files: ProviderFiles,
-    /// Vector sources are rasterized to fit the output.
     fit: (u32, u32),
+    raster_scales: HashMap<SourceId, f32>,
     budget: u64,
     frame_share: FrameShare,
     open: Mutex<OpenSources>,
@@ -154,8 +154,9 @@ struct Slot {
 }
 
 impl ProviderMedia {
-    /// The provider sources `project` uses, reading `files`, rasterizing vector ones to fit
-    /// `fit`, with `budget` bytes for the open sources.
+    /// The provider sources `project` uses, reading `files`, with `budget` bytes for the open
+    /// sources. Vector ones are rasterized to fit `fit`, or the share of it that
+    /// [`alpha2_eval::raster_scales`] gives.
     #[must_use]
     pub fn new(project: &Project, files: ProviderFiles, fit: (u32, u32), budget: u64) -> Self {
         let specs = project
@@ -173,6 +174,10 @@ impl ProviderMedia {
             specs,
             files,
             fit,
+            raster_scales: alpha2_eval::raster_scales(project)
+                .into_iter()
+                .map(|(source, scale)| (source.clone(), scale))
+                .collect(),
             budget,
             frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
@@ -189,6 +194,7 @@ impl ProviderMedia {
             specs: HashMap::new(),
             files: ProviderFiles::default(),
             fit: (0, 0),
+            raster_scales: HashMap::new(),
             budget: u64::MAX,
             frame_share: FrameShare::default(),
             open: Mutex::new(OpenSources::default()),
@@ -283,6 +289,17 @@ impl ProviderMedia {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a share of at most 1 of a u32"
+    )]
+    fn fit_of(&self, source: &SourceId) -> (u32, u32) {
+        let scale = f64::from(self.raster_scales.get(source).copied().unwrap_or(1.0));
+        let share = |extent: u32| (f64::from(extent) * scale).round().max(1.0) as u32;
+        (share(self.fit.0), share(self.fit.1))
+    }
+
     /// Whether `source` is a provider source.
     #[must_use]
     pub fn supplies(&self, source: &SourceId) -> bool {
@@ -349,7 +366,7 @@ impl ProviderMedia {
             let visual = visual
                 .as_mut()
                 .ok_or_else(|| "an opened extension source disappeared".to_owned())?;
-            let rendered = visual.render(time, self.fit);
+            let rendered = visual.render(time, self.fit_of(source));
             slot.resident.store(
                 u64::try_from(visual.resident_bytes()).unwrap_or(u64::MAX),
                 Ordering::Release,

@@ -17,7 +17,7 @@ use crate::graph::{RenderGraph, RenderNode, RenderNodeId};
 use crate::graph_cache::renderer_node_key;
 use crate::{
     CacheEligibility, CacheIntent, EffectId, EffectKind, EffectParams, EffectResources,
-    EffectRuntime, GraphError, RenderCacheKey, RenderError, Yuv420pTargets,
+    EffectRuntime, GraphError, RenderCacheKey, RenderError, RenderSize, Yuv420pTargets,
 };
 
 struct KernelNode<'a> {
@@ -77,7 +77,7 @@ impl CpuRenderer {
                     resources,
                     runtime,
                 } => Arc::new(self.draw_kernel(
-                    graph,
+                    graph.extent(node),
                     &outputs,
                     &KernelNode {
                         effect,
@@ -98,7 +98,7 @@ impl CpuRenderer {
                     resources,
                     runtime,
                 } => Arc::new(self.draw_kernel(
-                    graph,
+                    graph.extent(node),
                     &outputs,
                     &KernelNode {
                         effect,
@@ -117,7 +117,7 @@ impl CpuRenderer {
                     resources,
                     runtime,
                 } => Arc::new(self.draw_kernel(
-                    graph,
+                    graph.extent(node),
                     &outputs,
                     &KernelNode {
                         effect,
@@ -246,7 +246,7 @@ impl CpuRenderer {
 
     fn draw_kernel(
         &self,
-        graph: &RenderGraph<'_>,
+        extent: RenderSize,
         outputs: &[Option<Arc<CpuImage>>],
         node: &KernelNode<'_>,
     ) -> Result<CpuImage, GraphError> {
@@ -294,11 +294,11 @@ impl CpuRenderer {
                 .ok_or(RenderError::MissingEffectInput)?;
             inputs.push((spec.name.as_str(), output(outputs, *input)));
         }
-        let transparent = CpuImage::transparent(graph.size);
+        let transparent = CpuImage::transparent(extent);
         let source_a = node.source_a.map_or(&transparent, |id| output(outputs, id));
         let source_b = node.source_b.map_or(source_a, |id| output(outputs, id));
         let context = KernelContext {
-            size: graph.size,
+            size: extent,
             definition,
             params: node.params,
             runtime: node.runtime,
@@ -315,15 +315,15 @@ impl CpuRenderer {
         let matching = [source_a, source_b]
             .into_iter()
             .chain(inputs.iter().map(|(_, image)| *image))
-            .all(|image| image.size() == graph.size);
+            .all(|image| image.size() == extent);
         let bounds = if matching {
             kernel.bounds(&context)
         } else {
-            PixelBox::whole(graph.size)
+            PixelBox::whole(extent)
         }
-        .intersect(PixelBox::whole(graph.size));
+        .intersect(PixelBox::whole(extent));
         if bounds.is_empty() {
-            return Ok(CpuImage::transparent(graph.size));
+            return Ok(CpuImage::transparent(extent));
         }
         let width = bounds.width as usize;
         let mut pixels = self.frame_pool.take(bounds.pixels());
@@ -343,12 +343,7 @@ impl CpuRenderer {
                 }
             },
         );
-        Ok(CpuImage::pooled(
-            graph.size,
-            bounds,
-            pixels,
-            &self.frame_pool,
-        ))
+        Ok(CpuImage::pooled(extent, bounds, pixels, &self.frame_pool))
     }
 
     /// Stores drawn results unless the cache was cleared since `clears` was read with the lookups;

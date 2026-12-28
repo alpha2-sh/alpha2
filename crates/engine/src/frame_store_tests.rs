@@ -662,3 +662,24 @@ fn an_image_answers_that_nothing_follows_it() {
     store.insert(("photo".into(), 5), "frame").expect("fits");
     assert!(!store.follows("photo", 5));
 }
+
+#[test]
+fn two_stores_never_give_the_same_key() {
+    use crate::FrameProvider as _;
+    use alpha2_media::SourceId;
+    use alpha2_render::{CpuImage, CpuSource, RenderSize};
+    use alpha2_time::MediaTime;
+
+    let source = SourceId::new("video").expect("id");
+    let key = |shade: u8| {
+        let mut store = FrameStore::<CpuSource>::default();
+        let picture = CpuImage::from_premultiplied_rgba8(
+            RenderSize::new(1, 1).expect("size"),
+            &[shade, shade, shade, 255],
+        );
+        let picture = CpuSource::image(std::sync::Arc::new(picture.expect("picture")));
+        store.insert(("video".into(), 0), picture).expect("stored");
+        store.source_key(&source, MediaTime::ZERO).expect("a key")
+    };
+    assert_ne!(key(0), key(255));
+}

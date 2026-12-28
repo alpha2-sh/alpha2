@@ -518,6 +518,59 @@ fn exr_sources_export_as_linear_light() {
     std::fs::remove_dir_all(&directory).ok();
 }
 
+#[cfg(feature = "extensions")]
+pub(super) fn sticker_project(scales: &[f64]) -> Project {
+    let clips = scales
+        .iter()
+        .enumerate()
+        .map(|(index, scale)| {
+            json!({"id": format!("c{index}"), "source_id": "sticker",
+                   "timeline_range": {"start": 240_000 * index, "end": 240_000 * (index + 1)},
+                   "source_range": {"start": 0, "end": 240_000},
+                   "visual": {"scale": {"mode": "constant", "value": {"x": scale, "y": scale}}}})
+        })
+        .collect::<Vec<_>>();
+    Project::from_json(
+        &json!({
+            "schema_version": 1, "id": "sticker", "name": "Sticker",
+            "settings": {"width": 1080, "height": 1920, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+            "sources": [{"id": "sticker", "locator": "asset://sticker", "kind": "video",
+                         "provider": {"format": "lottie"}}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": clips}]}
+        })
+        .to_string(),
+    )
+    .expect("project")
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn a_small_sticker_is_drawn_small() {
+    let sticker = 160.0 / 1080.0;
+    for (scales, width) in [
+        (vec![sticker], 382),
+        (vec![1.0], 1080),
+        (vec![sticker, 1.0], 1080),
+    ] {
+        let media = alpha2_host_pipeline::providers::ProviderMedia::new(
+            &sticker_project(&scales),
+            alpha2_host_pipeline::providers::ProviderFiles {
+                originals: HashMap::from([(
+                    "sticker".to_owned(),
+                    extension_corpus("moving.json").into(),
+                )]),
+                ..Default::default()
+            },
+            (1080, 1920),
+            u64::MAX,
+        );
+        let drawn = media
+            .frame(&provider_reader("sticker", "c0"), MediaTime::ZERO, 0)
+            .expect("a frame");
+        assert_eq!(drawn.visible_rect.width, width, "{scales:?}");
+    }
+}
+
 /// Two frames of a still must share the decoded halves, not each hold a 66 MB (4K) byte copy.
 #[test]
 #[cfg(all(feature = "extensions", target_endian = "little"))]

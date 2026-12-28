@@ -18,9 +18,9 @@ use alpha2_native_gpu::SharedMetalContext;
 use alpha2_native_gpu::SharedVulkanContext;
 use alpha2_render::Renderer;
 
+pub(crate) use cache::hold_host_binary;
 #[cfg(test)]
 pub(crate) use cache::{INJECT_UNREADABLE_BINARY, add_adapter_identity};
-pub(crate) use cache::{hold_host_binary, result_cache_budget};
 #[cfg(test)]
 pub use conform::PANIC_IN_CONFORM;
 pub use conform::{conform_hardware, conform_media};
@@ -172,6 +172,7 @@ pub struct Host {
     /// As the current export's conform probed them; `None` when not conformed here, so the decode
     /// plan probes the files itself.
     pub conformed_video_frames: Option<HashMap<String, crate::assets::VideoFrameSize>>,
+    pub opaque_sources: HashMap<alpha2_media::SourceId, alpha2_eval::OpaqueSource>,
     /// Set by [`Self::admit_render`].
     pub largest_video_frames: std::sync::Mutex<Option<crate::assets::VideoFrameSize>>,
     pub render_cache: Option<(crate::render_cache::RenderCacheRequest, [u8; 32])>,
@@ -244,6 +245,7 @@ impl Host {
             provider_files: alpha2_host_pipeline::providers::ProviderFiles::default(),
             remote: None,
             conformed_video_frames: None,
+            opaque_sources: HashMap::new(),
             largest_video_frames: std::sync::Mutex::new(None),
             render_cache: None,
             input_policy: crate::config::VideoInputPolicy::Auto,

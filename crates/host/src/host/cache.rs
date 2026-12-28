@@ -8,20 +8,10 @@ use crate::render_cache::BakedFrame;
 use crate::renderer_backend::RendererBackend;
 use alpha2_engine::{EngineProject, Exporter};
 use alpha2_native::ffmpeg_runtime_identity;
-use alpha2_render::RenderSize;
 use alpha2_time::MediaTime;
 use serde_json::{Value, json};
 
 use super::Host;
-
-/// A repeated frame (a still, a held title) is found whole, and the clips under a changing frame
-/// are found when only what is over them changed.
-const EXPORT_RESULT_CACHE_FRAMES: u64 = 4;
-
-pub(crate) fn result_cache_budget(size: RenderSize, format: wgpu::TextureFormat) -> u64 {
-    let texel = u64::from(format.block_copy_size(None).unwrap_or(8));
-    EXPORT_RESULT_CACHE_FRAMES * u64::from(size.width) * u64::from(size.height) * texel
-}
 
 pub(super) fn result_cache_json(
     before: &alpha2_render::ResultCacheStats,

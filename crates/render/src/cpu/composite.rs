@@ -393,6 +393,8 @@ pub(super) struct PreparedLayer<'a> {
     sampler: Sampler,
 }
 
+const EDGE_ROUNDING: f32 = 0.001;
+
 /// composite.wesl's `rectangle_coverage` on one axis.
 #[inline]
 fn coverage(position: f32, footprint: f32) -> f32 {
@@ -403,8 +405,11 @@ fn coverage(position: f32, footprint: f32) -> f32 {
     if past_the_end <= 0.0 && before_the_start <= 0.0 {
         return 1.0;
     }
-    let cut = past_the_end.max(0.0) + before_the_start.max(0.0);
-    (1.0 - cut / width).clamp(0.0, 1.0)
+    let share = (past_the_end.max(0.0) + before_the_start.max(0.0)) / width;
+    if share < EDGE_ROUNDING {
+        return 1.0;
+    }
+    (1.0 - share).clamp(0.0, 1.0)
 }
 
 const MOST_AXIS_SAMPLES: usize = 8;

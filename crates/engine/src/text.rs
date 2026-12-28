@@ -834,7 +834,7 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
     let generators = frame
         .visual
         .iter()
-        .filter(|clip| frame.draws(clip))
+        .filter(|clip| clip.drawn)
         .flat_map(|clip| {
             let own = clip
                 .generator
@@ -957,7 +957,7 @@ pub(crate) fn frame_layouts<'f>(
     frame
         .visual
         .iter()
-        .filter(|clip| frame.draws(clip))
+        .filter(|clip| clip.drawn)
         .flat_map(|clip| {
             let own = clip
                 .plan

@@ -33,6 +33,34 @@ impl EngineProject {
         })
     }
 
+    /// Tells the snapshot which sources have only opaque pictures, by the files the host decodes,
+    /// so what a clip of one covers is neither read nor drawn; replaces what it was told before.
+    /// No picture changes, so the snapshot keeps its [`Self::generation`].
+    pub fn set_opaque_sources(
+        &mut self,
+        sources: std::collections::HashMap<alpha2_media::SourceId, alpha2_eval::OpaqueSource>,
+    ) {
+        self.index.set_opaque_sources(sources);
+    }
+
+    /// What [`Self::set_opaque_sources`] was told.
+    #[must_use]
+    pub const fn opaque_sources(
+        &self,
+    ) -> &std::collections::HashMap<alpha2_media::SourceId, alpha2_eval::OpaqueSource> {
+        self.index.opaque_sources()
+    }
+
+    /// The host-supplied sources of clips in `range` whose files are worth asking for
+    /// [`Self::set_opaque_sources`].
+    #[must_use]
+    pub fn possible_covers(
+        &self,
+        range: TimeRange,
+    ) -> std::collections::BTreeSet<&alpha2_media::SourceId> {
+        self.index.possible_covers(range)
+    }
+
     /// Process-unique snapshot identity, shared by clones. An [`crate::Exporter`] renders only
     /// its own snapshot.
     #[must_use]

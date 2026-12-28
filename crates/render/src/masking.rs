@@ -160,6 +160,7 @@ fn effect(uv: vec2f, src: vec4f) -> vec4f {{
 }}
 "
         ),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(crate::builtins::ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -217,6 +218,7 @@ fn transition(uv: vec2f) -> vec4f {
 }
 "
         .into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(crate::builtins::ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -263,6 +265,7 @@ pub fn key_mix_definition(masked: bool) -> EffectDef {
              return builtin_key_mix(sample_{KEY_MIX_BACKDROP}(uv), src, {coverage});\n}}\n",
             alpha2_shaders::KEY_MIX
         ),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(crate::builtins::ALPHA2_EFFECT_LICENSE.into()),
         description: None,

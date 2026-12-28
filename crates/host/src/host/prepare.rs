@@ -123,8 +123,9 @@ impl Host {
             }
         }
         self.register_request_resources(luts)?;
-        let snapshot =
+        let mut snapshot =
             EngineProject::new(project.clone()).map_err(HostPipelineError::from_error)?;
+        snapshot.set_opaque_sources(self.opaque_sources.clone());
         self.validate_project_effects(&snapshot)?;
         Ok((project, snapshot))
     }

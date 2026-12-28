@@ -11,6 +11,7 @@ import { throwIfAborted } from "../abort.js";
 import type { ChromaSiting } from "../chroma-siting.js";
 import { decodeFailureOf, withDecoderFallback } from "../decoder-fallback.js";
 import { nextSampleOrStall } from "../decoder-stall.js";
+import type { OpaquePicture } from "../frame-supply.js";
 import { isUnreadableFrame, withReadbackRetries } from "../frame-intake.js";
 import { DecodeUnavailableError, decodeRefusalMessage } from "../hdr-frames.js";
 import {
@@ -65,6 +66,7 @@ interface VideoTrackDecoding {
   readonly chromaSiting: ChromaSiting;
   readonly orientation: VideoOrientation;
   readonly slack: bigint;
+  readonly opaquePicture: OpaquePicture | null;
 }
 
 interface VideoInputLease {
@@ -135,6 +137,19 @@ export class MediabunnyVideoInput {
   }
 }
 
+async function opaquePictureOf(
+  track: InputVideoTrack,
+  { rotationDegrees }: VideoOrientation,
+): Promise<OpaquePicture | null> {
+  if (await track.canBeTransparent()) return null;
+  const width = await track.getCodedWidth();
+  const height = await track.getCodedHeight();
+  const { num, den } = await track.getPixelAspectRatio();
+  return rotationDegrees % 180 === 0
+    ? { width, height, pixelAspect: [num, den] }
+    : { width: height, height: width, pixelAspect: [den, num] };
+}
+
 async function openVideoTrack(
   resource: MediabunnyInput,
 ): Promise<OpenedVideoTrack> {
@@ -155,6 +170,7 @@ async function openVideoTrack(
       chromaSiting: await streamChromaSiting(track, packets),
       orientation,
       slack: await trackPresentationSlack(track, packets),
+      opaquePicture: await opaquePictureOf(track, orientation),
     };
     return { input, track, decoding };
   } catch (error) {
@@ -169,6 +185,8 @@ async function openVideoTrack(
  * copied out of the decoder, so each keyframe interval is decoded a few times instead of per frame.
  */
 export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
+  /** The track's displayed shape when it cannot have alpha, for `FrameSupply`'s `opaqueOf`. */
+  readonly opaquePicture: OpaquePicture | null;
   readonly #sourceId: string;
   readonly #releaseInput: () => void;
   readonly #track: InputVideoTrack;
@@ -200,7 +218,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   private constructor(
     sourceId: string,
     track: InputVideoTrack,
-    { packets, chromaSiting, orientation, slack }: VideoTrackDecoding,
+    {
+      packets,
+      chromaSiting,
+      orientation,
+      slack,
+      opaquePicture,
+    }: VideoTrackDecoding,
     releaseInput: () => void,
     hardwareAcceleration: HardwareAcceleration,
     limits: Required<
@@ -213,6 +237,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       >
     >,
   ) {
+    this.opaquePicture = opaquePicture;
     this.#sourceId = sourceId;
     this.#releaseInput = releaseInput;
     this.#track = track;

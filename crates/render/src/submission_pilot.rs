@@ -32,13 +32,13 @@ impl crate::Renderer {
             Item = (
                 &'a crate::graph::RenderNode<'a>,
                 Option<&'a crate::Shared<crate::registry::RegisteredEffect>>,
+                crate::RenderSize,
             ),
         >,
-        size: crate::RenderSize,
     ) {
-        let pixels = u64::from(size.width) * u64::from(size.height);
         let mut piloted = Vec::new();
-        for (node, registered) in nodes {
+        for (node, registered, size) in nodes {
+            let pixels = size.pixels();
             let (effect, kind, params, resources, runtime) = match node {
                 crate::graph::RenderNode::Effect {
                     effect,
@@ -110,6 +110,7 @@ impl crate::Renderer {
                     resources,
                     runtime: *runtime,
                     output: &self.empty_input,
+                    region: None,
                 },
             );
             if piloted_pass.is_err() {
@@ -174,6 +175,7 @@ impl crate::Renderer {
                         source_b: source_b.as_ref().map(crate::pool::TextureLease::view),
                         inputs: &input_views,
                         output: target.view(),
+                        region: None,
                         ..pass
                     },
                     uniforms,

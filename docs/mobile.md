@@ -123,7 +123,7 @@ Plugin loading and processor runs are gated on the `plugins` Cargo feature (`--p
 ## App lifecycle
 
 - `engine.pause()` suspends exports, stills, extractions, and previews before their next GPU work (silencing a playing preview while preserving position) and releases the shared renderer; `engine.resume()` continues work.
-- `engine.memoryWarning()` halves decoded frame caches for active work and releases the shared renderer (call from Android `onTrimMemory` at `TRIM_MEMORY_RUNNING_LOW`+ or iOS `didReceiveMemoryWarning`).
+- `engine.memoryWarning()` halves decoded frame caches and the finished pictures kept for later frames for active work, and releases the shared renderer (call from Android `onTrimMemory` at `TRIM_MEMORY_RUNNING_LOW`+ or iOS `didReceiveMemoryWarning`).
 - **Backgrounding**: on iOS, apps cannot run GPU work in the background and must pause when backgrounding and resume on return. On Android, background exports require a foreground service (`dataSync` on API 29+, `mediaProcessing` on API 35+; must start while visible on API 31+), otherwise pause when leaving the foreground.
 
 ## Errors

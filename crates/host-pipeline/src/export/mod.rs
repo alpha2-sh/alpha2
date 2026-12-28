@@ -6,7 +6,7 @@ mod prepare;
 mod run;
 
 pub use alpha2_host_media::encode::{PlaneBuffer, SinkLender, VideoSink};
-pub use budget::{FrameBudget, MIN_FRAME_BYTES};
+pub use budget::{FrameBudget, MIN_FRAME_BYTES, result_cache_bytes};
 pub use prepare::{
     GpuSource, SurfaceImport, SurfaceImportError, prepare_cpu, prepare_gpu, prepare_gpu_planes,
 };

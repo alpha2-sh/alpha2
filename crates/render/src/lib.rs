@@ -25,6 +25,7 @@ mod canary;
 mod catalog;
 mod color;
 mod composite;
+mod content_region;
 mod cpu;
 mod diagnostics;
 mod effect;

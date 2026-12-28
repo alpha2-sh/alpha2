@@ -1,6 +1,8 @@
 //! Built-in effects and transitions at their defaults and edge-case values.
 
+use super::cpu_parity::Side;
 use super::*;
+use crate::EffectCatalog as _;
 
 fn builtin_renderer() -> Renderer {
     let mut renderer = Renderer::new(gpu());
@@ -1652,4 +1654,66 @@ fn builtins_that_do_not_read_the_time_draw_alike_at_any_time() {
     assert!(!renderer.effect_reads_time(&crate::EffectId::new(crate::GLOW_ID.into(), 1)));
     assert!(!renderer.effect_reads_time(&crate::EffectId::new(crate::GAUSSIAN_BLUR_ID.into(), 1)));
     assert!(renderer.effect_reads_time(&crate::EffectId::new("test.unknown".into(), 1)));
+}
+
+#[test]
+fn an_effect_whose_time_is_scaled_by_zero_draws_alike_at_any_time() {
+    let parity = super::cpu_parity::Parity::new();
+    let size = RenderSize::new(32, 32).expect("non-zero size");
+    let picture = parity.picture(size, &effect_test_image(size));
+    let mut scaled = Vec::new();
+    for definition in crate::builtin_effect_definitions() {
+        let Some(name) = &definition.time_scale else {
+            continue;
+        };
+        scaled.push(definition.id.clone());
+        let id = crate::EffectId::new(definition.id.clone(), 1);
+        for (scale, moves) in [(0.0, false), (1.0, true)] {
+            let params = EffectParams::new().with(name.as_str(), ParamValue::Float(scale));
+            assert_eq!(parity.gpu.effect_moves(&id, &params), moves, "{id:?}");
+            assert_eq!(parity.cpu.effect_moves(&id, &params), moves, "{id:?}");
+            for side in [Side::Gpu, Side::Cpu] {
+                let at = |ticks: i64| {
+                    let mut graph = RenderGraph::new(size);
+                    let source = graph.add_source(picture.view(side));
+                    let node = graph
+                        .add_effect(
+                            id.clone(),
+                            source,
+                            params.clone(),
+                            EffectRuntime {
+                                time: alpha2_time::MediaTime::from_ticks(ticks),
+                                ratio: 1.0,
+                                ..EffectRuntime::default()
+                            },
+                        )
+                        .expect("effect");
+                    graph.set_output(node).expect("output");
+                    match side {
+                        Side::Gpu => read_rgba8(
+                            &parity.gpu,
+                            &parity.gpu.execute_graph(&graph).expect("GPU draws"),
+                        ),
+                        Side::Cpu => parity
+                            .cpu
+                            .execute_graph(&graph)
+                            .expect("CPU draws")
+                            .read_rgba8(),
+                    }
+                };
+                assert_eq!(at(0) != at(870_000), moves, "{id:?} at {scale}");
+            }
+        }
+    }
+    assert_eq!(
+        scaled,
+        [
+            "alpha2.effect.glitch",
+            "alpha2.effect.vhs",
+            "alpha2.effect.light-leak",
+            "alpha2.effect.wave-warp",
+            "alpha2.effect.ripple",
+            "alpha2.effect.turbulent-displace",
+        ]
+    );
 }

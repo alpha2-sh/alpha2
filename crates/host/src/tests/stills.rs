@@ -427,3 +427,75 @@ fn a_still_of_a_damaged_picture_names_the_picture() {
         "{error:?}"
     );
 }
+
+#[cfg(feature = "extensions")]
+fn ringed_sticker(directory: &Path) -> PathBuf {
+    let mut sticker: Value =
+        serde_json::from_slice(&std::fs::read(corpus("extensions/moving.json")).expect("Lottie"))
+            .expect("Lottie");
+    let still = |value: Value| json!({"a": 0, "k": value});
+    let rings = sticker["layers"][0]["shapes"][0]["it"]
+        .as_array_mut()
+        .expect("shapes");
+    for (at, side) in [7, 14, 22].into_iter().enumerate() {
+        rings.insert(
+            2 + 2 * at,
+            json!({"ty": "el", "d": 1, "s": still(json!([side, side])), "p": still(json!([0, 0]))}),
+        );
+        rings.insert(
+            3 + 2 * at,
+            json!({"ty": "st", "c": still(json!([1, 1, 0.2, 1])), "o": still(json!(100)),
+                   "w": still(json!(1.5)), "lc": 1, "lj": 1}),
+        );
+    }
+    let path = directory.join("sticker.json");
+    std::fs::write(&path, sticker.to_string()).expect("write");
+    path
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn a_small_raster_looks_like_the_full_one() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("sticker-rasters");
+    let assets = json!({"sticker": ringed_sticker(&directory)});
+    for renderer in [
+        crate::config::RendererPolicy::Gpu,
+        crate::config::RendererPolicy::Cpu,
+    ] {
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        for scale in [160.0 / 1080.0, 0.23, 0.33, 0.47] {
+            let mut still = |name: &str, scales: &[f64]| {
+                let output = directory.join(format!("{renderer:?}-{scale}-{name}.png"));
+                let project = serde_json::to_value(super::providers::sticker_project(scales))
+                    .expect("project");
+                host.handle(
+                    still_request(
+                        &project,
+                        &[(96_000, &output)],
+                        &json!({"assets": assets, "fonts": []}),
+                    ),
+                    &mut |_| Ok(()),
+                )
+                .expect("still");
+                read_png(&output).1
+            };
+            let small = still("small", &[scale]);
+            let full = still("full", &[scale, 1.0]);
+            let light = |code: u8| {
+                let code = f64::from(code) / 255.0;
+                ((code + 0.055) / 1.055).powf(2.4).max(code / 12.92)
+            };
+            let worst = small
+                .iter()
+                .zip(&full)
+                .map(|(small, full)| (light(*small) - light(*full)).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                full.iter().any(|value| *value > 200),
+                "the sticker is drawn"
+            );
+            assert!(worst <= 0.25, "{renderer:?} at {scale}: {worst}");
+        }
+    }
+}

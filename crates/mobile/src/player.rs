@@ -813,6 +813,20 @@ struct Showing {
 }
 
 impl Showing {
+    fn state_opaque_sources(
+        &mut self,
+        opaque: &mut crate::covers::OpaqueFiles,
+        cancel: &CancelToken,
+    ) {
+        let Some(range) = self.snapshot.timeline_range() else {
+            return;
+        };
+        let sources = opaque.of(&self.snapshot, range, &asset_paths(&self.request), cancel);
+        if !sources.is_empty() {
+            Arc::make_mut(&mut self.snapshot).set_opaque_sources(sources);
+        }
+    }
+
     fn new(
         request: PlayerRequest,
         fonts: Vec<LoadedFont>,
@@ -1302,6 +1316,7 @@ impl Reopen {
 /// The preview thread's state.
 struct State {
     showing: Showing,
+    opaque: crate::covers::OpaqueFiles,
     output: Option<Output>,
     reopen: Option<Reopen>,
     frames: FramePlayer<RenderedTexture>,
@@ -1464,9 +1479,12 @@ impl Drop for State {
 }
 
 impl State {
-    fn new(session: &Session, showing: Showing, shared: &Shared) -> Self {
+    fn new(session: &Session, mut showing: Showing, shared: &Shared) -> Self {
+        let mut opaque = crate::covers::OpaqueFiles::default();
+        showing.state_opaque_sources(&mut opaque, &shared.stop);
         let providers = Arc::new(showing.providers());
         Self {
+            opaque,
             output: None,
             reopen: None,
             frames: FramePlayer::new(preview_quality(&showing.request, None)).unwrap_or_default(),
@@ -2112,6 +2130,7 @@ impl State {
             &session.budget,
             alpha2_host_pipeline::export::SourceFrames::held_bytes(&self.sources),
         );
+        ExportRenderer::Gpu(&output.renderer).keep_pictures(&session.budget, size);
         cache.keep_passed(passed_share(
             self.run.as_ref().map(|run| run.options),
             self.sought_back,
@@ -2172,11 +2191,12 @@ impl State {
 
     fn update(
         &mut self,
-        next: Showing,
+        mut next: Showing,
         session: &Session,
         shared: &Arc<Shared>,
         token: &CancelToken,
     ) {
+        next.state_opaque_sources(&mut self.opaque, &shared.stop);
         let mut stale = stale_sources(&self.showing, &next);
         let all_frames = matches!(
             alpha2_engine::stale_presentations(&self.showing.project, &next.project),

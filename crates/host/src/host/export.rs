@@ -36,6 +36,7 @@ use alpha2_engine::{
     AudioRenderer, EngineProject, ExportStep, ExportStepTimings, Exporter, FrameProvider,
     FramesWithText, QualityProfile,
 };
+use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_media::{CancelToken, EncodeEvent, SpeakerLayout};
 use alpha2_model::{MediaKind, Project};
 use alpha2_native::{
@@ -49,9 +50,7 @@ use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 use serde_json::{Value, json};
 
 use super::Host;
-use super::cache::{
-    CacheLookup, CacheReads, render_cache_lookup, result_cache_budget, result_cache_json,
-};
+use super::cache::{CacheLookup, CacheReads, render_cache_lookup, result_cache_json};
 use super::report::{effective_range_json, publish_json};
 use super::requests::written_path;
 
@@ -119,7 +118,7 @@ impl Host {
             0
         } else {
             (u64::from(size.width) * u64::from(size.height) * picture_bytes_per_pixel)
-                .saturating_add(result_cache_budget(
+                .saturating_add(result_cache_bytes(
                     size,
                     self.renderer.intermediate_format(),
                 ))
@@ -319,7 +318,7 @@ impl Host {
             ));
         }
         // The request scope in every source key, not a clear, keeps requests apart.
-        self.reserve_result_cache(result_cache_budget(
+        self.reserve_result_cache(result_cache_bytes(
             size,
             self.renderer.intermediate_format(),
         ));

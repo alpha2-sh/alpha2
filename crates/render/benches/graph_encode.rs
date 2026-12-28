@@ -39,6 +39,7 @@ fn tint_effect() -> EffectDef {
         resources: Vec::new(),
         wgsl_body: "fn effect(_uv: vec2f, src: vec4f) -> vec4f { return src * params.tint; }"
             .into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
         description: None,

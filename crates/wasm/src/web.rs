@@ -2047,7 +2047,10 @@ impl WebEffectRegistry {
     #[wasm_bindgen(js_name = loadProject)]
     pub fn load_project(&mut self, json: &str) -> Result<(), JsValue> {
         let project = Project::from_json(json).map_err(|error| typed_error(&error))?;
-        let snapshot = EngineProject::new(project).map_err(|error| typed_error(&error))?;
+        let mut snapshot = EngineProject::new(project).map_err(|error| typed_error(&error))?;
+        if let Some(previous) = &self.project {
+            snapshot.set_opaque_sources(kept_opaque_sources(previous, &snapshot));
+        }
         let rebuilt = self.audio.prepare_for(&snapshot, self.exporter.is_some())?;
         match &mut self.backend {
             Backend::Gpu(gpu) => gpu.retain_frames_for_project(self.project.as_ref(), &snapshot),
@@ -2058,6 +2061,20 @@ impl WebEffectRegistry {
         self.project = Some(snapshot);
         self.reset_player();
         self.exporter = None;
+        Ok(())
+    }
+
+    /// States which sources have only pictures without alpha: a JSON object by source ID of the
+    /// displayed shape, `{ width, height, pixelAspect?: [width, height] }`, replacing the last one.
+    /// What a clip of such a source covers is then neither needed nor drawn. No picture changes,
+    /// so this may be called during an export. Kept over `loadProject` for unchanged sources.
+    #[wasm_bindgen(js_name = setOpaqueSources)]
+    pub fn set_opaque_sources(&mut self, sources_json: &str) -> Result<(), JsValue> {
+        let sources = parse_opaque_sources(sources_json)?;
+        self.project
+            .as_mut()
+            .ok_or_else(|| invalid_state("no project is loaded"))?
+            .set_opaque_sources(sources);
         Ok(())
     }
 
@@ -3769,6 +3786,49 @@ pub(crate) fn missing_frames(
             following: need.following,
         })
         .collect())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpaquePicture {
+    width: u32,
+    height: u32,
+    #[serde(default = "square_pixels")]
+    pixel_aspect: (u32, u32),
+}
+
+const fn square_pixels() -> (u32, u32) {
+    (1, 1)
+}
+
+fn parse_opaque_sources(
+    json: &str,
+) -> Result<std::collections::HashMap<SourceId, alpha2_eval::OpaqueSource>, JsValue> {
+    let sources: std::collections::HashMap<SourceId, OpaquePicture> = serde_json::from_str(json)
+        .map_err(|error| invalid_input(format!("invalid opaque sources: {error}")))?;
+    Ok(sources
+        .into_iter()
+        .map(|(id, picture)| {
+            let source = alpha2_eval::OpaqueSource {
+                size: (picture.width, picture.height),
+                pixel_aspect: picture.pixel_aspect,
+            };
+            (id, source)
+        })
+        .collect())
+}
+
+fn kept_opaque_sources(
+    previous: &EngineProject,
+    next: &EngineProject,
+) -> std::collections::HashMap<SourceId, alpha2_eval::OpaqueSource> {
+    let stale = crate::project_cache::stale_sources(previous.project(), next.project());
+    previous
+        .opaque_sources()
+        .iter()
+        .filter(|(id, _)| !stale.contains(id.as_str()))
+        .map(|(id, source)| (id.clone(), *source))
+        .collect()
 }
 
 pub(crate) fn frame_needs_json(needs: &[alpha2_eval::FrameNeed]) -> Result<String, JsValue> {
