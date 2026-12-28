@@ -209,7 +209,7 @@ A dynamic native artifact (`cdylib`) exports one symbol, `alpha2_plugin_v1()`, r
 
 ## wasm artifacts
 
-A wasm artifact is a core module (not a component) exporting `memory` and the functions below (`i32` byte offsets/lengths):
+A wasm artifact is a core module (not a component) exporting `memory` and the functions below (`i32` byte offsets/lengths). A module without one of them, or with another type of an export or a host import, is refused when it is loaded (`PLUGIN_LOAD_FAILED`):
 
 | Export | Signature | Notes |
 | --- | --- | --- |

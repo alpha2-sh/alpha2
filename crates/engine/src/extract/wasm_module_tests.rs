@@ -1,5 +1,5 @@
 use super::*;
-use crate::extract::fixtures::wasm_feature_modules;
+use crate::extract::fixtures::{WasmPluginModule, wasm_feature_modules};
 use wasmparser::{MemoryType, TableType};
 
 const HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
@@ -29,10 +29,23 @@ fn limits(initial: u64, maximum: Option<u64>) -> Vec<u8> {
 }
 
 fn memory(initial: u64, maximum: Option<u64>) -> Vec<u8> {
-    section(
-        MEMORY_SECTION,
-        &[&[0x01][..], &limits(initial, maximum)].concat(),
-    )
+    [&[0x01][..], &limits(initial, maximum)].concat()
+}
+
+fn with_memory(initial: u64, maximum: Option<u64>) -> Vec<u8> {
+    WasmPluginModule {
+        memory: memory(initial, maximum),
+        ..WasmPluginModule::default()
+    }
+    .bytes()
+}
+
+fn with_tables(sizes: &[(u64, Option<u64>)]) -> Vec<u8> {
+    WasmPluginModule {
+        tables: tables(sizes),
+        ..WasmPluginModule::default()
+    }
+    .bytes()
 }
 
 fn tables(tables: &[(u64, Option<u64>)]) -> Vec<u8> {
@@ -41,7 +54,7 @@ fn tables(tables: &[(u64, Option<u64>)]) -> Vec<u8> {
         body.push(0x70);
         body.extend(limits(*initial, *maximum));
     }
-    section(TABLE_SECTION, &body)
+    body
 }
 
 fn memories_of(module: &[u8]) -> Vec<MemoryType> {
@@ -127,10 +140,6 @@ fn imports_other_than_the_host_functions_are_unsupported() {
         body.extend_from_slice(kind);
         module(&[section(1, &[0x01, 0x60, 0x00, 0x00]), section(2, &body)])
     };
-    assert_eq!(
-        check_plugin_module(&import("alpha2", "log", &[0x00, 0x00])),
-        Ok(())
-    );
     for (name, refused) in [
         ("wasi", import("wasi", "fd_read", &[0x00, 0x00])),
         ("another name", import("alpha2", "clock", &[0x00, 0x00])),
@@ -145,6 +154,49 @@ fn imports_other_than_the_host_functions_are_unsupported() {
         assert!(
             error.message().contains("the alpha2 host functions"),
             "{error}"
+        );
+    }
+}
+
+const I32: u8 = 0x7f;
+
+#[test]
+fn a_module_that_is_not_one_of_the_plugin_abi_is_invalid() {
+    let whole = WasmPluginModule::default().with_host_functions();
+    assert_eq!(check_plugin_module(&whole.bytes()), Ok(()));
+    let refused = |module: &WasmPluginModule| {
+        let error = check_plugin_module(&module.bytes()).expect_err("refused");
+        assert_eq!(error.code(), "PLUGIN_LOAD_FAILED", "{error}");
+        error.message().to_owned()
+    };
+    let mut memoryless = whole.clone();
+    memoryless.memory.clear();
+    assert_eq!(refused(&memoryless), "the module exports no memory");
+    for index in 0..whole.functions.len() {
+        let name = whole.functions[index].name;
+        let missing = format!("the module does not export the function {name}");
+        let mut without = whole.clone();
+        without.functions.remove(index);
+        assert_eq!(refused(&without), missing);
+        without.globals = vec![0x01, I32, 0x00, 0x41, 0x01, 0x0b];
+        without.global_exports = vec![name];
+        assert_eq!(refused(&without), missing);
+        let mut other = whole.clone();
+        other.functions[index].params.push(I32);
+        assert_eq!(
+            refused(&other),
+            format!("the module's {name} has another type than alpha2-plugin/1")
+        );
+    }
+    for index in 0..whole.imports.len() {
+        let mut other = whole.clone();
+        other.imports[index].params.pop();
+        assert_eq!(
+            refused(&other),
+            format!(
+                "the module's import {} has another type than alpha2-plugin/1",
+                whole.imports[index].name
+            )
         );
     }
 }
@@ -169,10 +221,10 @@ fn bytes_that_are_no_module_are_invalid() {
 fn all_tables_together_start_with_at_most_the_element_bound() {
     let half = MAX_TABLE_ELEMENTS / 2;
     assert_eq!(
-        check_plugin_module(&module(&[tables(&[(half, None), (half, None)])])),
+        check_plugin_module(&with_tables(&[(half, None), (half, None)])),
         Ok(())
     );
-    let error = check_plugin_module(&module(&[tables(&[(half, None), (half + 1, None)])]))
+    let error = check_plugin_module(&with_tables(&[(half, None), (half + 1, None)]))
         .expect_err("past the bound");
     assert_eq!(
         (error.code(), error.message()),
@@ -187,7 +239,7 @@ fn all_tables_together_start_with_at_most_the_element_bound() {
 fn the_memory_maximum_is_capped_and_never_widened() {
     let cap = 16 * PAGE_BYTES;
     for (declared, expected) in [(None, 16), (Some(4), 4), (Some(17), 16), (Some(65_536), 16)] {
-        let capped = capped_plugin_module(&module(&[memory(2, declared)]), cap).expect("capped");
+        let capped = capped_plugin_module(&with_memory(2, declared), cap).expect("capped");
         let memories = memories_of(&capped);
         assert_eq!(memories.len(), 1);
         assert_eq!(
@@ -197,16 +249,15 @@ fn the_memory_maximum_is_capped_and_never_widened() {
         );
         assert_eq!(check_plugin_module(&capped), Ok(()));
     }
-    let capped =
-        capped_plugin_module(&module(&[memory(2, None)]), cap + PAGE_BYTES - 1).expect("capped");
+    let capped = capped_plugin_module(&with_memory(2, None), cap + PAGE_BYTES - 1).expect("capped");
     assert_eq!(memories_of(&capped)[0].maximum, Some(16));
 }
 
 #[test]
 fn a_memory_that_starts_past_the_cap_is_a_limit() {
     let cap = 16 * PAGE_BYTES;
-    assert!(capped_plugin_module(&module(&[memory(16, None)]), cap).is_ok());
-    let error = capped_plugin_module(&module(&[memory(17, None)]), cap).expect_err("past");
+    assert!(capped_plugin_module(&with_memory(16, None), cap).is_ok());
+    let error = capped_plugin_module(&with_memory(17, None), cap).expect_err("past");
     assert_eq!(
         (error.code(), error.message()),
         (
@@ -219,11 +270,7 @@ fn a_memory_that_starts_past_the_cap_is_a_limit() {
 #[test]
 fn each_table_maximum_leaves_the_others_their_initial_elements() {
     let capped = capped_plugin_module(
-        &module(&[tables(&[
-            (10, None),
-            (5, Some(100)),
-            (0, Some(u64::from(u32::MAX))),
-        ])]),
+        &with_tables(&[(10, None), (5, Some(100)), (0, Some(u64::from(u32::MAX)))]),
         PAGE_BYTES,
     )
     .expect("capped");
@@ -248,25 +295,17 @@ fn capping_keeps_every_other_section_byte_for_byte() {
         b"ame",
     ]
     .concat();
-    let types = section(1, &[0x01, 0x60, 0x00, 0x00]);
-    let original = [
-        &HEADER[..],
-        &custom,
-        &types,
-        &tables(&[(1, None)]),
-        &memory(1, None),
-    ]
-    .concat();
-    let capped = capped_plugin_module(&original, 4 * PAGE_BYTES).expect("capped");
-    let expected = [
-        &HEADER[..],
-        &custom,
-        &types,
-        &tables(&[(1, Some(MAX_TABLE_ELEMENTS))]),
-        &memory(1, Some(4)),
-    ]
-    .concat();
-    assert_eq!(capped, expected);
+    let with = |table_maximum, memory_maximum| {
+        let plugin = WasmPluginModule {
+            tables: tables(&[(1, table_maximum)]),
+            memory: memory(1, memory_maximum),
+            ..WasmPluginModule::default().with_host_functions()
+        }
+        .bytes();
+        [&plugin[..HEADER.len()], &custom, &plugin[HEADER.len()..]].concat()
+    };
+    let capped = capped_plugin_module(&with(None, None), 4 * PAGE_BYTES).expect("capped");
+    assert_eq!(capped, with(Some(MAX_TABLE_ELEMENTS), Some(4)));
 }
 
 #[test]

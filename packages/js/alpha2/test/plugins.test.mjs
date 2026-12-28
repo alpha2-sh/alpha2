@@ -166,6 +166,9 @@ async function hostedPlugin({
   fields = "",
   memory = "128",
   features = 0,
+  abi = '(func (export "alpha2_abi") (result i32) i32.const 1)',
+  emit = "(func $emit (param i32 i32) (result i32))",
+  videoExport = "alpha2_video",
 } = {}) {
   const binaryen = (await import("binaryen")).default;
   const json = JSON.stringify(DESCRIPTOR);
@@ -173,19 +176,19 @@ async function hostedPlugin({
   const module = binaryen.parseText(`(module
     (import "alpha2" "fail" (func $fail (param i32 i32)))
     (import "alpha2" "log" (func $log (param i32 i32 i32)))
-    (import "alpha2" "emit" (func $emit (param i32 i32) (result i32)))
+    (import "alpha2" "emit" ${emit})
     (import "alpha2" "resource_size" (func $size (param i32 i32) (result i64)))
     (import "alpha2" "resource_read" (func $read (param i32 i32 i32 i32) (result i32)))
     (memory (export "memory") ${memory})
     ${fields}
     (data (${memory.startsWith("i64") ? "i64" : "i32"}.const 0) "${json.replaceAll('"', "\\22")}")
-    (func (export "alpha2_abi") (result i32) i32.const 1)
+    ${abi}
     (func (export "alpha2_describe") (result i64) ${describe ?? `i64.const ${packed}`})
     (func (export "alpha2_alloc") (param i32 i32) (result i32) ${alloc})
     (func (export "alpha2_free") (param i32 i32 i32))
     (func (export "alpha2_begin") (param i32 i32) (result i32) (local $i i32) ${begin})
     (func (export "alpha2_pass") (param i32 i32) (result i32) i32.const 0)
-    (func (export "alpha2_video") (param i64 i32 i32 i32 i32 i32) (result i32) (local $i i32) ${video})
+    (func (export "${videoExport}") (param i64 i32 i32 i32 i32 i32) (result i32) (local $i i32) ${video})
     (func (export "alpha2_audio") (param i64 i64 i32 i32 i32 i32 i32) (result i32) i32.const 0)
     (func (export "alpha2_end") (result i32) (local $i i32) (local $at i32) ${end}))`);
   module.setFeatures(
@@ -1103,3 +1106,62 @@ test("a call after a refused one starts with nothing counted", () => {
   assert.equal(collector.emit(good), 0);
   assert.equal(collector.take().refusal, undefined);
 });
+
+const codeOf = (run) =>
+  run.then(
+    () => "ok",
+    (error) => `${error.code}: ${error.message.split("\n")[0]}`,
+  );
+
+test(
+  "a module that fails while it is instantiated rejects with PLUGIN_LOAD_FAILED",
+  { skip },
+  async () => {
+    const started = (body) => `(func $f ${body}) (start $f)`;
+    assert.equal(await codeOf(hostedPlugin({ fields: started("") })), "ok");
+    const failed =
+      "PLUGIN_LOAD_FAILED: the module did not start: RuntimeError: unreachable";
+    assert.equal(
+      await codeOf(hostedPlugin({ fields: started("unreachable") })),
+      failed,
+    );
+    assert.equal(
+      await codeOf(
+        hostedPlugin({
+          abi: '(func (export "alpha2_abi") (result i32) unreachable)',
+        }),
+      ),
+      failed,
+    );
+  },
+);
+
+test(
+  "a module that is not one of the plugin ABI is refused when it is loaded",
+  { skip },
+  async () => {
+    for (const [change, refusal] of [
+      [
+        { abi: '(func (export "alpha2_abi") (result i32) i32.const 2)' },
+        "PLUGIN_ABI_UNSUPPORTED: the module implements alpha2-plugin/2",
+      ],
+      [
+        { abi: '(global (export "alpha2_abi") i32 (i32.const 1))' },
+        "PLUGIN_LOAD_FAILED: the module does not export the function alpha2_abi",
+      ],
+      [
+        { videoExport: "other" },
+        "PLUGIN_LOAD_FAILED: the module does not export the function alpha2_video",
+      ],
+      [
+        { emit: "(func $emit (param i32) (result i32))" },
+        "PLUGIN_LOAD_FAILED: the module's import emit has another type than alpha2-plugin/1",
+      ],
+      [
+        { emit: "(global $emit i32)" },
+        "PLUGIN_UNSUPPORTED_FEATURE: the module imports alpha2.emit; plugins import only the alpha2 host functions",
+      ],
+    ])
+      assert.equal(await codeOf(hostedPlugin(change)), refusal);
+  },
+);

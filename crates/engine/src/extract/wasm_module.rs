@@ -2,8 +2,11 @@
 
 use std::fmt;
 
-use alpha2_plugin_abi::wasm as names;
-use wasmparser::{BinaryReader, Parser, Payload, RefType, TypeRef, Validator, WasmFeatures};
+use alpha2_plugin_abi::{ABI, wasm as names};
+use wasmparser::{
+    BinaryReader, ExternalKind, FuncType, Parser, Payload, RefType, TypeRef, ValType, Validator,
+    WasmFeatures,
+};
 
 /// Elements all of a module's tables may hold together.
 pub const MAX_TABLE_ELEMENTS: u64 = 1 << 20;
@@ -11,12 +14,29 @@ pub const MAX_TABLE_ELEMENTS: u64 = 1 << 20;
 const PAGE_BYTES: u64 = 1 << 16;
 const MAX_MEMORY32_PAGES: u64 = 1 << 16;
 
-const HOST_FUNCTIONS: [&str; 5] = [
-    names::EMIT,
-    names::RESOURCE_SIZE,
-    names::RESOURCE_READ,
-    names::FAIL,
-    names::LOG,
+type Signature = (&'static str, &'static [ValType], &'static [ValType]);
+
+const I32: ValType = ValType::I32;
+const I64: ValType = ValType::I64;
+
+const HOST_FUNCTIONS: [Signature; 5] = [
+    (names::EMIT, &[I32, I32], &[I32]),
+    (names::RESOURCE_SIZE, &[I32, I32], &[I64]),
+    (names::RESOURCE_READ, &[I32, I32, I32, I32], &[I32]),
+    (names::FAIL, &[I32, I32], &[]),
+    (names::LOG, &[I32, I32, I32], &[]),
+];
+
+const PLUGIN_FUNCTIONS: [Signature; 9] = [
+    (names::ABI, &[], &[I32]),
+    (names::ALLOC, &[I32, I32], &[I32]),
+    (names::FREE, &[I32, I32, I32], &[]),
+    (names::DESCRIBE, &[], &[I64]),
+    (names::BEGIN, &[I32, I32], &[I32]),
+    (names::PASS, &[I32, I32], &[I32]),
+    (names::VIDEO, &[I64, I32, I32, I32, I32, I32], &[I32]),
+    (names::AUDIO, &[I64, I64, I32, I32, I32, I32, I32], &[I32]),
+    (names::END, &[], &[I32]),
 ];
 
 const TABLE_SECTION: u8 = 4;
@@ -28,7 +48,7 @@ const MEMORY_SECTION: u8 = 5;
 pub enum ModuleError {
     /// The module uses a feature plugins may not use, or imports anything but the host functions.
     Unsupported(String),
-    /// The bytes are not a valid module.
+    /// The bytes are not a valid module, or not one of the plugin ABI.
     Invalid(String),
     /// The module asks for more memory or table elements than the caps allow.
     Limit(String),
@@ -99,21 +119,39 @@ fn checked_table_elements(module: &[u8]) -> Result<u64, ModuleError> {
         );
     }
     let mut table_elements = 0u64;
+    let mut shape = Shape::default();
     for payload in Parser::new(0).parse_all(module) {
         match payload.map_err(|error| invalid(&error))? {
             Payload::ImportSection(section) => {
                 for import in section.into_imports() {
                     let import = import.map_err(|error| invalid(&error))?;
-                    if import.module != names::IMPORT_MODULE
-                        || !HOST_FUNCTIONS.contains(&import.name)
-                        || !matches!(import.ty, TypeRef::Func(_))
-                    {
+                    let host = HOST_FUNCTIONS.iter().find(|(name, ..)| {
+                        import.module == names::IMPORT_MODULE && *name == import.name
+                    });
+                    let (Some(host), TypeRef::Func(ty)) = (host, import.ty) else {
                         return Err(ModuleError::Unsupported(format!(
                             "the module imports {}.{}; plugins import only the alpha2 host \
                              functions",
                             import.module, import.name
                         )));
-                    }
+                    };
+                    shape.imports.push((host, ty));
+                }
+            }
+            Payload::TypeSection(section) => {
+                for ty in section.into_iter_err_on_gc_types() {
+                    shape.types.push(ty.map_err(|error| invalid(&error))?);
+                }
+            }
+            Payload::FunctionSection(section) => {
+                for ty in section {
+                    shape.functions.push(ty.map_err(|error| invalid(&error))?);
+                }
+            }
+            Payload::ExportSection(section) => {
+                for export in section {
+                    let export = export.map_err(|error| invalid(&error))?;
+                    shape.exports.push((export.name, export.kind, export.index));
                 }
             }
             Payload::TableSection(section) => {
@@ -128,7 +166,68 @@ fn checked_table_elements(module: &[u8]) -> Result<u64, ModuleError> {
     if table_elements > MAX_TABLE_ELEMENTS {
         return Err(too_many_table_elements());
     }
+    shape.check()?;
     Ok(table_elements)
+}
+
+#[derive(Default)]
+struct Shape<'a> {
+    types: Vec<FuncType>,
+    imports: Vec<(&'static Signature, u32)>,
+    functions: Vec<u32>,
+    exports: Vec<(&'a str, ExternalKind, u32)>,
+}
+
+impl Shape<'_> {
+    fn has_type(&self, ty: u32, (_, params, results): &Signature) -> bool {
+        usize::try_from(ty)
+            .ok()
+            .and_then(|ty| self.types.get(ty))
+            .is_some_and(|ty| ty.params() == *params && ty.results() == *results)
+    }
+
+    fn function_type(&self, index: u32) -> Option<u32> {
+        let index = usize::try_from(index).ok()?;
+        match index.checked_sub(self.imports.len()) {
+            Some(own) => self.functions.get(own).copied(),
+            None => self.imports.get(index).map(|(_, ty)| *ty),
+        }
+    }
+
+    fn check(&self) -> Result<(), ModuleError> {
+        let other_type = |name: &str| {
+            ModuleError::Invalid(format!("the module's {name} has another type than {ABI}"))
+        };
+        for (host, ty) in &self.imports {
+            if !self.has_type(*ty, host) {
+                return Err(other_type(&format!("import {}", host.0)));
+            }
+        }
+        let exported = |name: &str, kind: ExternalKind| {
+            self.exports
+                .iter()
+                .find(|export| export.0 == name && export.1 == kind)
+                .map(|export| export.2)
+        };
+        if exported(names::MEMORY, ExternalKind::Memory).is_none() {
+            return Err(ModuleError::Invalid(
+                "the module exports no memory".to_owned(),
+            ));
+        }
+        for signature in &PLUGIN_FUNCTIONS {
+            let name = signature.0;
+            let index = exported(name, ExternalKind::Func).ok_or_else(|| {
+                ModuleError::Invalid(format!("the module does not export the function {name}"))
+            })?;
+            if !self
+                .function_type(index)
+                .is_some_and(|ty| self.has_type(ty, signature))
+            {
+                return Err(other_type(name));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Checks a plugin module as every loader does before it compiles it.
@@ -136,7 +235,8 @@ fn checked_table_elements(module: &[u8]) -> Result<u64, ModuleError> {
 /// # Errors
 /// [`ModuleError::Unsupported`] for a feature outside [`allowed_wasm_features`] or an import
 /// other than the `alpha2` host functions; [`ModuleError::Invalid`] for bytes that are not a
-/// valid module; [`ModuleError::Limit`] for tables that start with more than
+/// valid module or do not export and import what `alpha2-plugin/1` says, with its types;
+/// [`ModuleError::Limit`] for tables that start with more than
 /// [`MAX_TABLE_ELEMENTS`] elements together.
 pub fn check_plugin_module(module: &[u8]) -> Result<(), ModuleError> {
     checked_table_elements(module).map(|_| ())

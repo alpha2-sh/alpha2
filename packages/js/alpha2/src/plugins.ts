@@ -353,31 +353,6 @@ async function verified(
   return bytes;
 }
 
-const EXPORTS = [
-  "memory",
-  "alpha2_abi",
-  "alpha2_alloc",
-  "alpha2_free",
-  "alpha2_describe",
-  "alpha2_begin",
-  "alpha2_pass",
-  "alpha2_video",
-  "alpha2_audio",
-  "alpha2_end",
-];
-
-function checkExports(module: WebAssembly.Module): void {
-  const exported = new Set(
-    WebAssembly.Module.exports(module).map((entry) => entry.name),
-  );
-  const missing = EXPORTS.filter((name) => !exported.has(name));
-  if (missing.length > 0)
-    throw new PluginError(
-      "PLUGIN_LOAD_FAILED",
-      `the module does not export ${missing.join(", ")}`,
-    );
-}
-
 interface Exports {
   readonly memory: WebAssembly.Memory;
   alpha2_abi(): number;
@@ -445,15 +420,25 @@ class Run {
     supplied: SuppliedReader | undefined,
   ): Promise<Run> {
     const run = new Run(parts);
-    const instance = await WebAssembly.instantiate(
-      parts.module,
-      run.#imports(resources, supplied),
-    );
-    run.#exports = instance.exports as unknown as Exports;
-    if (run.#exports.alpha2_abi() !== 1)
+    let abi: number;
+    try {
+      const instance = await WebAssembly.instantiate(
+        parts.module,
+        run.#imports(resources, supplied),
+      );
+      run.#exports = instance.exports as unknown as Exports;
+      abi = run.#exports.alpha2_abi();
+    } catch (cause) {
+      throw new PluginError(
+        "PLUGIN_LOAD_FAILED",
+        `the module did not start: ${String(cause)}`,
+        { cause },
+      );
+    }
+    if (abi !== 1)
       throw new PluginError(
         "PLUGIN_ABI_UNSUPPORTED",
-        `the module implements alpha2-plugin/${run.#exports.alpha2_abi()}`,
+        `the module implements alpha2-plugin/${abi}`,
       );
     return run;
   }
@@ -858,7 +843,6 @@ export async function loadPlugin(
       { cause },
     );
   }
-  checkExports(module);
   const parts: PluginParts = {
     id: parsed.id,
     version: parsed.version,

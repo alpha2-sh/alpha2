@@ -200,8 +200,205 @@ impl Extractor for Scripted {
     }
 }
 
-/// One wasm module per WebAssembly feature, each a single function using the feature next to an
-/// unexported one-page memory.
+/// `i32`, `i64` and `funcref` in the binary format.
+const I32: u8 = 0x7f;
+const I64: u8 = 0x7e;
+const FUNCREF: u8 = 0x70;
+
+/// A function of a [`WasmPluginModule`]; `body` is its instructions without the final `end`.
+#[derive(Clone, Debug)]
+pub struct WasmFunction {
+    /// What it is exported as, or the name it is imported from `alpha2` by.
+    pub name: &'static str,
+    /// The parameters' value types.
+    pub params: Vec<u8>,
+    /// The results' value types.
+    pub results: Vec<u8>,
+    /// The instructions; unused in an import.
+    pub body: Vec<u8>,
+}
+
+/// A plugin module written by hand: all that `alpha2-plugin/1` asks of one, each function a
+/// constant result. `memory`, `tables` and `globals` are the contents of those sections, left out
+/// when empty.
+#[derive(Clone, Debug)]
+pub struct WasmPluginModule {
+    /// Host functions, which take the first function indices.
+    pub imports: Vec<WasmFunction>,
+    /// The module's own functions, all exported.
+    pub functions: Vec<WasmFunction>,
+    /// One memory of one page.
+    pub memory: Vec<u8>,
+    /// No table.
+    pub tables: Vec<u8>,
+    /// No global.
+    pub globals: Vec<u8>,
+    /// Names the first global is exported as.
+    pub global_exports: Vec<&'static str>,
+}
+
+impl Default for WasmPluginModule {
+    fn default() -> Self {
+        type Function = (&'static str, &'static [u8], &'static [u8], &'static [u8]);
+        let functions: [Function; 9] = [
+            ("alpha2_abi", &[], &[I32], &[0x41, 0x01]),
+            ("alpha2_alloc", &[I32, I32], &[I32], &[0x41, 0x80, 0x08]),
+            ("alpha2_free", &[I32, I32, I32], &[], &[]),
+            ("alpha2_describe", &[], &[I64], &[0x42, 0x00]),
+            ("alpha2_begin", &[I32, I32], &[I32], &[0x41, 0x00]),
+            ("alpha2_pass", &[I32, I32], &[I32], &[0x41, 0x00]),
+            (
+                "alpha2_video",
+                &[I64, I32, I32, I32, I32, I32],
+                &[I32],
+                &[0x41, 0x00],
+            ),
+            (
+                "alpha2_audio",
+                &[I64, I64, I32, I32, I32, I32, I32],
+                &[I32],
+                &[0x41, 0x00],
+            ),
+            ("alpha2_end", &[], &[I32], &[0x41, 0x00]),
+        ];
+        Self {
+            imports: Vec::new(),
+            functions: functions
+                .into_iter()
+                .map(|(name, params, results, body)| WasmFunction {
+                    name,
+                    params: params.to_vec(),
+                    results: results.to_vec(),
+                    body: body.to_vec(),
+                })
+                .collect(),
+            memory: vec![0x01, 0x00, 0x01],
+            tables: Vec::new(),
+            globals: Vec::new(),
+            global_exports: Vec::new(),
+        }
+    }
+}
+
+impl WasmPluginModule {
+    /// The module importing every host function: `emit`, `resource_size`, `resource_read`, `fail`
+    /// and `log`, in this order from index 0.
+    #[must_use]
+    pub fn with_host_functions(mut self) -> Self {
+        let signatures: [(&str, &[u8], &[u8]); 5] = [
+            ("emit", &[I32, I32], &[I32]),
+            ("resource_size", &[I32, I32], &[I64]),
+            ("resource_read", &[I32, I32, I32, I32], &[I32]),
+            ("fail", &[I32, I32], &[]),
+            ("log", &[I32, I32, I32], &[]),
+        ];
+        self.imports = signatures
+            .into_iter()
+            .map(|(name, params, results)| WasmFunction {
+                name,
+                params: params.to_vec(),
+                results: results.to_vec(),
+                body: Vec::new(),
+            })
+            .collect();
+        self
+    }
+
+    /// The module with the function `name` running `body`.
+    #[must_use]
+    pub fn with_body(mut self, name: &str, body: &[u8]) -> Self {
+        for function in &mut self.functions {
+            if function.name == name {
+                function.body = body.to_vec();
+            }
+        }
+        self
+    }
+
+    /// The module's binary.
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
+        let signatures = self.imports.iter().chain(&self.functions);
+        let mut types = Vec::new();
+        wasm_leb(self.imports.len() + self.functions.len(), &mut types);
+        for function in signatures {
+            types.push(0x60);
+            wasm_bytes(&function.params, &mut types);
+            wasm_bytes(&function.results, &mut types);
+        }
+        let mut imports = Vec::new();
+        wasm_leb(self.imports.len(), &mut imports);
+        for (index, function) in self.imports.iter().enumerate() {
+            wasm_bytes(b"alpha2", &mut imports);
+            wasm_bytes(function.name.as_bytes(), &mut imports);
+            imports.push(0x00);
+            wasm_leb(index, &mut imports);
+        }
+        let mut declared = Vec::new();
+        wasm_leb(self.functions.len(), &mut declared);
+        let mut code = declared.clone();
+        let mut exports = Vec::new();
+        let memories = usize::from(!self.memory.is_empty());
+        wasm_leb(
+            self.functions.len() + memories + self.global_exports.len(),
+            &mut exports,
+        );
+        if memories == 1 {
+            wasm_bytes(b"memory", &mut exports);
+            exports.extend_from_slice(&[0x02, 0x00]);
+        }
+        for name in &self.global_exports {
+            wasm_bytes(name.as_bytes(), &mut exports);
+            exports.extend_from_slice(&[0x03, 0x00]);
+        }
+        for (index, function) in self.functions.iter().enumerate() {
+            let index = self.imports.len() + index;
+            wasm_leb(index, &mut declared);
+            wasm_bytes(function.name.as_bytes(), &mut exports);
+            exports.push(0x00);
+            wasm_leb(index, &mut exports);
+            let body = [&[0x00][..], &function.body, &[0x0b]].concat();
+            wasm_bytes(&body, &mut code);
+        }
+        let mut module = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        for (id, section) in [
+            (1, &types),
+            (2, &imports),
+            (3, &declared),
+            (4, &self.tables),
+            (5, &self.memory),
+            (6, &self.globals),
+            (7, &exports),
+            (10, &code),
+        ] {
+            if section.is_empty() || (id == 2 && self.imports.is_empty()) {
+                continue;
+            }
+            module.push(id);
+            wasm_bytes(section, &mut module);
+        }
+        module
+    }
+}
+
+fn wasm_leb(mut value: usize, out: &mut Vec<u8>) {
+    loop {
+        let byte = value.to_le_bytes()[0] & 0x7f;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn wasm_bytes(bytes: &[u8], out: &mut Vec<u8>) {
+    wasm_leb(bytes.len(), out);
+    out.extend_from_slice(bytes);
+}
+
+/// One plugin module per WebAssembly feature, with a further function that uses it.
 #[derive(Clone, Debug)]
 pub struct WasmFeatureModule {
     /// The feature, as its proposal names it.
@@ -212,38 +409,11 @@ pub struct WasmFeatureModule {
     pub bytes: Vec<u8>,
 }
 
-fn wasm_section(id: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![id, u8::try_from(body.len()).unwrap_or(u8::MAX)];
-    out.extend_from_slice(body);
-    out
-}
-
-fn wasm_function_module(results: &[u8], body: &[u8], globals: Option<&[u8]>) -> Vec<u8> {
-    let mut module = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    let mut types = vec![0x01, 0x60, 0x00, u8::try_from(results.len()).unwrap_or(0)];
-    types.extend_from_slice(results);
-    module.extend(wasm_section(1, &types));
-    module.extend(wasm_section(3, &[0x01, 0x00]));
-    module.extend(wasm_section(5, &[0x01, 0x00, 0x01]));
-    if let Some(globals) = globals {
-        module.extend(wasm_section(6, globals));
-    }
-    let mut code = vec![0x00];
-    code.extend_from_slice(body);
-    code.push(0x0b);
-    let mut section = vec![0x01, u8::try_from(code.len()).unwrap_or(u8::MAX)];
-    section.extend(code);
-    module.extend(wasm_section(10, &section));
-    module
-}
-
 /// The features plugin modules may use and the ones they may not, one module each.
 #[must_use]
 pub fn wasm_feature_modules() -> Vec<WasmFeatureModule> {
-    const I32: u8 = 0x7f;
-    const I64: u8 = 0x7e;
     const V128: u8 = 0x7b;
-    const FUNCREF: u8 = 0x70;
+    const SELF: u8 = 9;
     let v128_zero = [&[0xfd, 0x0c][..], &[0; 16]].concat();
     let relaxed = [&v128_zero[..], &[0xfd, 0x81, 0x02]].concat();
     let cases: [(&'static str, bool, &[u8], &[u8]); 15] = [
@@ -263,7 +433,7 @@ pub fn wasm_feature_modules() -> Vec<WasmFeatureModule> {
             &[I32],
             &[0x43, 0x00, 0x00, 0x00, 0x00, 0xfc, 0x00],
         ),
-        ("tail calls", true, &[], &[0x12, 0x00]),
+        ("tail calls", true, &[], &[0x12, SELF]),
         ("extended constant expressions", true, &[], &[]),
         ("relaxed SIMD", false, &[V128], &relaxed),
         (
@@ -288,17 +458,24 @@ pub fn wasm_feature_modules() -> Vec<WasmFeatureModule> {
             &[0x42, 0x00, 0x42, 0x00, 0x42, 0x00, 0x42, 0x00, 0xfc, 0x13],
         ),
     ];
-    let extended_const: &[u8] = &[0x01, I32, 0x00, 0x41, 0x01, 0x41, 0x02, 0x6a, 0x0b];
     cases
         .into_iter()
-        .map(|(feature, allowed, results, body)| WasmFeatureModule {
-            feature,
-            allowed,
-            bytes: wasm_function_module(
-                results,
-                body,
-                (feature == "extended constant expressions").then_some(extended_const),
-            ),
+        .map(|(feature, allowed, results, body)| {
+            let mut module = WasmPluginModule::default();
+            module.functions.push(WasmFunction {
+                name: "feature",
+                params: Vec::new(),
+                results: results.to_vec(),
+                body: body.to_vec(),
+            });
+            if feature == "extended constant expressions" {
+                module.globals = vec![0x01, I32, 0x00, 0x41, 0x01, 0x41, 0x02, 0x6a, 0x0b];
+            }
+            WasmFeatureModule {
+                feature,
+                allowed,
+                bytes: module.bytes(),
+            }
         })
         .collect()
 }
