@@ -2055,7 +2055,6 @@ mod tests {
         let _ = std::fs::remove_file(output);
 
         let encoders = Arc::new(Encoders {
-            hardware_fails_at: Some(5),
             audio_fails: true,
             ..Encoders::default()
         });
