@@ -2174,6 +2174,7 @@ impl RequestWork {
                         result["plugins"] =
                             extract.plugins.capabilities_json(&host.plugin_gpu_probe());
                         result["remoteMedia"] = crate::media_policy::current().capabilities_json();
+                        result["readers"] = crate::reader_policy::current().capabilities_json();
                         result
                     }),
                 None => Err(missing()),

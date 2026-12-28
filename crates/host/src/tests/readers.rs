@@ -405,6 +405,19 @@ fn a_font_that_ends_its_reader_fails_its_request_and_the_host_serves_on() {
 }
 
 #[test]
+fn capabilities_name_the_reader_policy() {
+    let _gpu = gpu_test_lock();
+    let mut serving = serve("--reader-memory-limit 100000000 --reader-call-timeout 250");
+    serving.write(r#"{"protocolVersion":2,"requestId":"caps","operation":"capabilities"}"#);
+    let answered = answer(&serving, "caps");
+    assert_eq!(
+        answered["result"]["readers"],
+        json!({"isolation": "process", "memoryLimitBytes": 100_000_000, "callTimeoutMs": 250})
+    );
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
 fn a_cancel_ends_the_reader_of_a_conform() {
     let directory = scratch_directory("readers-conform-cancel");
     let mut serving = serve("");

@@ -204,6 +204,21 @@ class RemoteMediaPolicy(TypedDict, total=False):
     private, link-local and the like); ``allow`` connects to any."""
 
 
+class ReaderHostPolicy(TypedDict, total=False):
+    """Where a :class:`HostClient`'s hosts read documents (SVG, PDF, Lottie, LaTeX) and font files,
+    passed to each as ``serve`` flags."""
+
+    isolation: Literal["process", "in-process"]
+    """``process`` (the host's default) reads them in processes of their own, so a crash or a hang
+    fails the request and not the host; ``in-process``, inside the host."""
+    memory_limit_bytes: int
+    """Most bytes one reader may use before its request fails with ``RESOURCE_LIMIT``, from 64 MiB.
+    Unset uses the host's default, 2 GiB or half of the machine's memory when that is less."""
+    call_timeout: float
+    """Seconds one call into a reader may take before its request fails with ``RESOURCE_LIMIT``;
+    above zero, rounded up to whole milliseconds. Unset uses the host's default, 30."""
+
+
 class LoudnessTarget(TypedDict):
     """Normalizes an export's audio to an integrated loudness under a true-peak ceiling."""
 
@@ -347,6 +362,37 @@ def _remote_media_flags(policy: object) -> list[str]:
     return flags
 
 
+def _reader_flags(policy: object) -> list[str]:
+    if policy is None:
+        return []
+    if not isinstance(policy, Mapping):
+        raise _invalid("readers must be a mapping")
+    unknown = set(policy) - {"isolation", "memory_limit_bytes", "call_timeout"}
+    if unknown:
+        raise _invalid(f"readers has unknown keys: {', '.join(sorted(map(str, unknown)))}")
+    flags: list[str] = []
+    isolation = policy.get("isolation")
+    if isolation is not None:
+        if isolation not in ("process", "in-process"):
+            raise _invalid("readers.isolation must be process or in-process")
+        flags += ["--reader-isolation", isolation]
+    memory_limit = policy.get("memory_limit_bytes")
+    if memory_limit is not None:
+        if not _safe_integer(memory_limit) or memory_limit < _LEAST_READER_MEMORY_BYTES:
+            raise _invalid(
+                f"readers.memory_limit_bytes must be a whole number of bytes from "
+                f"{_LEAST_READER_MEMORY_BYTES}"
+            )
+        flags += ["--reader-memory-limit", str(memory_limit)]
+    call_timeout = policy.get("call_timeout")
+    if call_timeout is not None:
+        millis = _milliseconds(call_timeout)
+        if millis is None:
+            raise _invalid("readers.call_timeout must be a finite number of seconds above zero")
+        flags += ["--reader-call-timeout", str(millis)]
+    return flags
+
+
 def _plugin_flags(policy: object) -> list[str]:
     if policy is None:
         return []
@@ -433,6 +479,7 @@ def _plugin_flags(policy: object) -> list[str]:
 
 
 _MAX_PLUGIN_MEMORY_BYTES = 2**31
+_LEAST_READER_MEMORY_BYTES = 2**26
 _MAX_HOST_MILLISECONDS = 2**64 - 1
 
 
@@ -934,6 +981,8 @@ class HostClient:
     - ``plugins`` (:class:`PluginHostPolicy`): by default the host reads no manifest, so running a
       plugin takes ``root`` or ``origins``.
     - ``remote_media`` (:class:`RemoteMediaPolicy`): defaults to no remote ``https:`` media.
+    - ``readers`` (:class:`ReaderHostPolicy`): by default the host reads documents and font files
+      in processes of their own.
     - ``host_start_timeout``: startup deadline in seconds (``None`` waits forever; timeout raises
       ``HOST_START_TIMEOUT``).
     - ``extract_step_timeout``: seconds an ``extract`` waits for a client step before it fails with
@@ -954,6 +1003,7 @@ class HostClient:
         host_start_timeout: float | None = _host_start.DEFAULT_HOST_START_TIMEOUT,
         plugins: PluginHostPolicy | None = None,
         remote_media: RemoteMediaPolicy | None = None,
+        readers: ReaderHostPolicy | None = None,
         extract_step_timeout: float | None = None,
     ) -> None:
         if not _safe_integer(concurrency) or concurrency < 1:
@@ -970,6 +1020,7 @@ class HostClient:
             _extract_step_timeout_flags(extract_step_timeout)
             + _plugin_flags(plugins)
             + _remote_media_flags(remote_media)
+            + _reader_flags(readers)
         )
         self.host_path: Path = resolve_host_binary(host_path, cache_directory=cache_directory)
         # Hosts get it as ALPHA2_HOST_CACHE_DIR, so they find an OpenH264 installed there.

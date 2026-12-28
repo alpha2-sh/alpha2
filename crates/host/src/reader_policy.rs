@@ -92,6 +92,21 @@ impl HostReaders {
         })
     }
 
+    pub fn capabilities_json(&self) -> serde_json::Value {
+        match self.isolation {
+            ReaderIsolation::Process => serde_json::json!({
+                "isolation": "process",
+                "memoryLimitBytes": self.memory_limit(),
+                "callTimeoutMs": u64::try_from(self.call_limit.as_millis()).unwrap_or(u64::MAX),
+            }),
+            ReaderIsolation::InProcess => serde_json::json!({
+                "isolation": "in-process",
+                "memoryLimitBytes": null,
+                "callTimeoutMs": null,
+            }),
+        }
+    }
+
     fn client(&self) -> Result<ReaderClient, String> {
         let program = reader_program()
             .map_err(|error| format!("the host cannot name its own program: {error}"))?;
@@ -379,6 +394,24 @@ mod tests {
         assert_eq!(
             taken(&probe),
             (Ok(HostReaders::default()), probe.map(Into::into).to_vec())
+        );
+    }
+
+    #[test]
+    fn capabilities_name_the_limits_in_force() {
+        let (policy, _) = taken(&["serve", "--reader-memory-limit", "100000000"]);
+        assert_eq!(
+            policy.expect("a policy").capabilities_json(),
+            serde_json::json!({
+                "isolation": "process", "memoryLimitBytes": 100_000_000, "callTimeoutMs": 30_000,
+            })
+        );
+        let (policy, _) = taken(&["serve", "--reader-isolation", "in-process"]);
+        assert_eq!(
+            policy.expect("a policy").capabilities_json(),
+            serde_json::json!({
+                "isolation": "in-process", "memoryLimitBytes": null, "callTimeoutMs": null,
+            })
         );
     }
 

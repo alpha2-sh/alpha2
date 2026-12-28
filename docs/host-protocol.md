@@ -160,6 +160,7 @@ Takes no extra fields. Returns `HostCapabilities` (typed in `@alpha2-sh/node`) d
 | `effectCatalog` | Built-in effects, transitions, and generators. |
 | `plugins` | Operator plugin policy: `mode` (`off`, `wasm`, `native` from `--plugins`), `slots` (boolean, whether `--plugin-resource-root` is not `none` with plugins enabled), `isolation` (`process` or `in-process` from `--plugin-isolation`), and `gpu` (`{ "allowed", "adapterClass", "backend" }`: `{ "allowed": false, "adapterClass": "none", "backend": "none" }` without probing unless `mode` is `native` and `--plugin-gpu` is not `off`, otherwise reflecting the probed hardware adapter with `adapterClass` one of `discrete`, `apple_unified`, `integrated`, `mobile`, `none` and `backend` one of `vulkan`, `metal`, `dx12`, `none`). |
 | `remoteMedia` | Operator remote-media policy: `origins` (`none` or `listed` from `--media-origins`) and `privateAddresses` (`refuse` or `allow` from `--media-private-addresses`). |
+| `readers` | Operator reader policy: `isolation` (`process` or `in-process` from `--reader-isolation`), and one reader's `memoryLimitBytes` and `callTimeoutMs` in force (`null` with `in-process`). |
 | `osVersion` (and adapter/FFmpeg versions) | OS version string (e.g., `27.0.1 (26A434)` on macOS, `Ubuntu 22.04.5 LTS, kernel 6.8.0-136-generic` on Linux, `10.0.26300.9711` on Windows) plus adapter and FFmpeg versions. Also present in every result and failure report `environment`. |
 
 ## `conform`

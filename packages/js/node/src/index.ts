@@ -119,6 +119,7 @@ export type {
   ProxyFile,
   PublishReport,
   QualityLevel,
+  ReaderHostPolicy,
   RemoteContentHash,
   RemoteMediaPolicy,
   RenderCacheOptions,

@@ -72,6 +72,31 @@ export interface Alpha2NodeOptions extends ResolveHostBinaryOptions {
    * Unset passes no flag: no URL is read.
    */
   readonly remoteMedia?: RemoteMediaPolicy;
+  /**
+   * Where this client's hosts read documents (SVG, PDF, Lottie, LaTeX) and font files, passed to
+   * each as `serve` flags. Unset passes no flag: the host reads them in reader processes.
+   */
+  readonly readers?: ReaderHostPolicy;
+}
+
+/** The reader policy of a client's hosts, as the host protocol's Readers section describes. */
+export interface ReaderHostPolicy {
+  /**
+   * `process` (the host's default) reads documents and fonts in processes of their own, so a crash
+   * or a hang fails the request and not the host; `in-process`, inside the host.
+   */
+  readonly isolation?: "process" | "in-process";
+  /**
+   * Most bytes one reader may use before its request fails with `RESOURCE_LIMIT`, a safe integer
+   * from 64 MiB. Unset uses the host's default, 2 GiB or half of the machine's memory when that is
+   * less.
+   */
+  readonly memoryLimitBytes?: number;
+  /**
+   * Milliseconds one call into a reader may take before its request fails with `RESOURCE_LIMIT`, a
+   * positive safe integer. Unset uses the host's default, 30000.
+   */
+  readonly callTimeoutMs?: number;
 }
 
 /** The remote media policy of a client's hosts, as the host protocol's Remote media describes. */
@@ -1241,6 +1266,15 @@ export interface HostCapabilities {
   readonly remoteMedia: {
     readonly origins: "none" | "listed";
     readonly privateAddresses: "refuse" | "allow";
+  };
+  /**
+   * Where the host reads documents and fonts (the client's `readers` option) and the limits of one
+   * reader, `null` when it reads them itself.
+   */
+  readonly readers: {
+    readonly isolation: "process" | "in-process";
+    readonly memoryLimitBytes: number | null;
+    readonly callTimeoutMs: number | null;
   };
   readonly [diagnostic: string]: unknown;
 }
