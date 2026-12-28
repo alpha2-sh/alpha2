@@ -236,6 +236,8 @@ impl DemuxInput {
 pub struct IndexEntry {
     /// Byte position in the file.
     pub position: i64,
+    /// In bytes.
+    pub size: i32,
     /// In the stream's time base: a decode or a presentation time, as the demuxer chose.
     pub timestamp: i64,
     /// Decoding can start here.
@@ -278,6 +280,7 @@ impl DemuxInput {
         let entry = unsafe { ffi::avformat_index_get_entry(stream, at).as_ref() }?;
         Some(IndexEntry {
             position: entry.pos,
+            size: entry.size(),
             timestamp: entry.timestamp,
             keyframe: entry.flags() & ffi::AVINDEX_KEYFRAME.cast_signed() != 0,
         })

@@ -32,11 +32,15 @@ impl FileEnd {
         let format = demuxer.name().to_bytes();
         let cut_off = if format.starts_with(b"mov,") {
             let length = self.length()?;
-            entry_positions(input, stream).any(|position| position >= length)
+            entries(input, stream).any(|(position, size)| {
+                u64::try_from(size)
+                    .is_ok_and(|size| size > 0 && position.saturating_add(size) > length)
+            })
         } else if format.starts_with(b"matroska,") {
             let length = self.length()?;
             let from = (0..input.streams().len())
-                .flat_map(|stream| entry_positions(input, stream))
+                .flat_map(|stream| entries(input, stream))
+                .map(|(position, _)| position)
                 .filter(|position| *position < length)
                 .max();
             self.matroska_is_cut_off(from, cancel)?
@@ -80,8 +84,8 @@ impl FileEnd {
     }
 }
 
-fn entry_positions(input: &DemuxInput, stream: usize) -> impl Iterator<Item = u64> + '_ {
+fn entries(input: &DemuxInput, stream: usize) -> impl Iterator<Item = (u64, i32)> + '_ {
     (0..input.index_len(stream))
         .filter_map(move |at| input.index_entry(stream, at))
-        .filter_map(|entry| u64::try_from(entry.position).ok())
+        .filter_map(|entry| Some((u64::try_from(entry.position).ok()?, entry.size)))
 }
