@@ -745,22 +745,24 @@ const { ALL_FORMATS, BlobSource, BufferTarget, EncodedPacket, EncodedPacketSink,
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
 const DAMAGED = 5;
 const NAL_LENGTH_PAST_THE_PACKET = [0x7f, 0xff, 0xff, 0xff];
-const input = new Input({ source: new BlobSource(await (await fetch("/tests/corpus/h264-1080p.mp4")).blob()), formats: ALL_FORMATS });
+const NO_VP9_FRAME_MARKER = [0, 0, 0, 0];
+const input = new Input({ source: new BlobSource(await decodableVideo("h264-1080p.mp4", "vp9-128.webm")), formats: ALL_FORMATS });
 const track = await input.getPrimaryVideoTrack();
-if (!track) throw new Error("the corpus file has no video");
-if (!(await track.canDecode())) skip("h264-decode", "this browser has no H.264 decoder");
+if (!track?.codec) throw new Error("the corpus file has no video");
+if (!(await track.canDecode())) skip("webcodecs-video", "this browser decodes neither H.264 nor VP9");
+const { codec } = track;
 const decoderConfig = await track.getDecoderConfig();
 const packets = [];
 for await (const packet of new EncodedPacketSink(track).packets()) packets.push(packet);
 input.dispose();
 const file = async (damaged) => {
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
-  const source = new EncodedVideoPacketSource("avc");
+  const source = new EncodedVideoPacketSource(codec);
   output.addVideoTrack(source, { frameRate: 30 });
   await output.start();
   for (const [index, packet] of packets.entries()) {
     const data = packet.data.slice();
-    if (index === damaged) data.set(NAL_LENGTH_PAST_THE_PACKET);
+    if (index === damaged) data.set(codec === "avc" ? NAL_LENGTH_PAST_THE_PACKET : NO_VP9_FRAME_MARKER);
     await source.add(new EncodedPacket(data, packet.type, packet.timestamp, packet.duration, index),
       index === 0 ? { decoderConfig } : undefined);
   }
@@ -793,7 +795,7 @@ const first = await read(DAMAGED, [10]);
 report({
   ok: whole.answers[0] === "frame" && ["frame", "EncodingError"].includes(later.answers[0].split(":")[0]) &&
     [later.answers[1], first.answers[0]].every((answer) => answer.startsWith("EncodingError")),
-  packets: packets.length, keyframes: packets.filter(({ type }) => type === "key").length, whole, later, first,
+  codec, packets: packets.length, keyframes: packets.filter(({ type }) => type === "key").length, whole, later, first,
 });
 `;
 }

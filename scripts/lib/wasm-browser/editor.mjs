@@ -47,6 +47,8 @@ const importVideo = async (
     throw error;
   }
 };
+/** @returns {Promise<{ container?: "webm" }>} */
+const exportFormat = async (bridge) => ((await bridge.videoEncoders()).avc ? {} : { container: "webm" });
 `;
 
 // A plugin run through bridge.extract and applyExtraction gives the pinned data, loaded by the
@@ -112,7 +114,6 @@ await bridge.dispose();
 
 export function pluginEditorProcess() {
   return `${prelude}
-await skipConvertedPlanes();
 const { loadPlugin } = await import("alpha2/plugins");
 const { runProcessor } = await import("alpha2/process");
 const { validateProject } = await import("alpha2/project");
@@ -130,7 +131,7 @@ const editor = createEditor({ document: createDocument({
     ({ id, name: id, kind: id === "a" ? "audio" : "video", clips: [] })) },
 }) });
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
-const id = await importVideo(bridge, await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
+const id = await importVideo(bridge, await decodableVideo("h264-bt709-copy.mp4", "vp9-128.webm"));
 const speech = new File([await (await fetch("/tests/corpus/audio-3.0.wav")).blob()], "voice.wav", { type: "audio/wav" });
 const { assetIds: [voice] } = await bridge.importFiles([speech]);
 const range = { start: 0, end: 40000 };
@@ -1341,20 +1342,21 @@ report({ ok: backend === "worker" && idle[0].held <= 45 && idle.at(-1).held === 
 const heldClip = `
 const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
 const longBytes = await (async () => {
-  const input = new Input({ source: new BlobSource(await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob()), formats: ALL_FORMATS });
+  const input = new Input({ source: new BlobSource(await decodableVideo("h264-bt709-copy.mp4", "vp9-128.webm")), formats: ALL_FORMATS });
   const track = await input.getPrimaryVideoTrack();
-  if (!track) throw new Error("the corpus file has no video");
+  if (!track?.codec) throw new Error("the corpus file has no video");
+  const seconds = await track.computeDuration();
   const packets = [];
   for await (const packet of new EncodedPacketSink(track).packets()) packets.push(packet);
   const decoderConfig = await track.getDecoderConfig();
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
-  const source = new EncodedVideoPacketSource("avc");
+  const source = new EncodedVideoPacketSource(track.codec);
   output.addVideoTrack(source, { frameRate: 30 });
   await output.start();
   let sequence = 0;
-  for (let loop = 0; loop < 260; loop += 1)
+  for (let start = 0; start < 520; start += seconds)
     for (const packet of packets) {
-      const copy = new EncodedPacket(packet.data, packet.type, packet.timestamp + loop * 2, packet.duration, sequence);
+      const copy = new EncodedPacket(packet.data, packet.type, packet.timestamp + start, packet.duration, sequence);
       await source.add(copy, sequence === 0 && decoderConfig ? { decoderConfig } : undefined);
       sequence += 1;
     }
@@ -1404,7 +1406,7 @@ const exported = async (failures, waveforms) => {
   await bridge.seek(0);
   await bridge.conform("export_original");
   if (failures > 0) await fetch(url + "?fail=" + failures, { method: "POST" });
-  const artifact = await bridge.startExport({ output: { kind: "memory" } }).result;
+  const artifact = await bridge.startExport({ ...(await exportFormat(bridge)), output: { kind: "memory" } }).result;
   const { frames, decodeFallbacks } = /** @type {any} */ (artifact.report);
   await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
   await bridge.dispose();
@@ -1464,7 +1466,7 @@ const run = async ({ hangs, waveforms = false, sound = false }) => {
   if (hangs) await fetch(url + "?hang", { method: "POST" });
   const before = await readsOf(url);
   if (!sound) placeUnread(editor, id);
-  const options = { ...(sound ? { video: false, container: "wav" } : {}), output: { kind: "memory" } };
+  const options = { ...(sound ? { video: false, container: "wav" } : await exportFormat(bridge)), output: { kind: "memory" } };
   const job = bridge.startExport(/** @type {any} */ (options));
   void job.result.catch(() => {});
   const deadline = performance.now() + 20000;
@@ -1721,12 +1723,13 @@ new BroadcastChannel("ask-chunks").onmessage = () => answers.postMessage({ chunk
 `;
 
 export function editorSplitDecodesOn() {
-  return `${prelude}${workerPreview}
+  return `${prelude}${workerPreview}${heldClip}
 const query = new URL(location.href).searchParams;
 const FRAME = 4000;
 const CUT = 60;
 const from = Number(query.get("from") ?? 220);
-const file = query.get("file") ?? "/tests/corpus/h264-4k-long-gop.mp4";
+const { name: fixture } = await decodableVideo("h264-4k-long-gop.mp4", "vp9-128.webm");
+const file = query.get("file") ?? (fixture.endsWith(".webm") ? await heldClip() : "/tests/corpus/" + fixture);
 const asking = new BroadcastChannel("ask-chunks");
 const answers = new BroadcastChannel("chunks");
 const counted = () => new Promise((resolve) => {
@@ -1853,7 +1856,7 @@ const { TEXT_DEFAULTS } = await import("/packages/js/editor/dist/index.js");
 const FRAME = 4000;
 const SECOND = 120000;
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-const clipBytes = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).arrayBuffer();
+const footage = await decodableVideo("h264-bt709-copy.mp4", "vp9-128.webm");
 const fontBytes = await (await fetch("/tests/fonts/Alpha2Fixture.ttf")).arrayBuffer();
 /** @type {Record<string, any>} */
 const seen = {};
@@ -1869,7 +1872,7 @@ for (const [media, titles] of [[40, 15], [120, 50]]) {
   document.body.replaceChildren(canvas);
   await bridge.importFiles(["Brand", "Inter"].map((name) => new File([fontBytes], name + ".ttf")));
   const { assetIds } = await bridge.importFiles(Array.from({ length: media }, (_, index) =>
-    new File([clipBytes], "clip " + index + ".mp4", { type: "video/mp4" })), { contentHash: false, thumbnail: false });
+    new File([footage], "clip " + index + "." + footage.name.split(".").pop(), { type: footage.type })), { contentHash: false, thumbnail: false });
   const clip = (/** @type {string} */ id, /** @type {string} */ source, /** @type {number} */ at) => ({ id, source_id: source,
     timeline_range: { start: at * SECOND, end: at * SECOND + SECOND }, source_range: { start: 0, end: SECOND } });
   const texts = Array.from({ length: titles }, (_, index) => "title" + index);
@@ -2908,7 +2911,7 @@ const exported = async (/** @type {any} */ z) => {
   const hidden = editor.dispatch({ type: "track.metadata", id: "v1", patch: { enabled: false } });
   if (hidden.ok === false) throw hidden.error;
   await bridge.conform("export_original");
-  const artifact = /** @type {any} */ (await bridge.startExport({ output: { kind: "memory" } }).result);
+  const artifact = /** @type {any} */ (await bridge.startExport({ ...(await exportFormat(bridge)), output: { kind: "memory" } }).result);
   const input = new Input({ source: new BlobSource(artifact.blob ?? artifact.file), formats: ALL_FORMATS });
   const frames = (await (await input.getPrimaryVideoTrack())?.computePacketStats())?.packetCount ?? 0;
   input.dispose();

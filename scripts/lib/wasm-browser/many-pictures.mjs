@@ -161,7 +161,8 @@ let job = null;
 if (wantsExport) {
   exporting = true;
   await bridge.conform("export_original");
-  job = bridge.startExport({ includeAudio: false, output: { kind: "memory" } });
+  const container = (await bridge.videoEncoders()).avc ? "mp4" : "webm";
+  job = bridge.startExport({ includeAudio: false, container, output: { kind: "memory" } });
   exported = await job.result
     .then(async (/** @type {any} */ artifact) => {
       const { ALL_FORMATS, BlobSource, CanvasSink, Input } = await import("mediabunny");

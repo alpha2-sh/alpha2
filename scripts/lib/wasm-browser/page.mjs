@@ -284,6 +284,22 @@ const webgpuAdapter = (engine) => {
 };
 ${TRIAL_DECODES}
 ${DECODE_REFUSAL_SKIP}
+const decodableVideo = async (...names) => {
+  const { ALL_FORMATS, BlobSource, Input } = await import("mediabunny");
+  const files = [];
+  for (const name of names) {
+    const blob = await (await fetch("/tests/corpus/" + name)).blob();
+    const file = new File([blob], name, { type: name.endsWith(".webm") ? "video/webm" : "video/mp4" });
+    const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+    try {
+      if (await (await input.getPrimaryVideoTrack())?.canDecode()) return file;
+    } finally {
+      input.dispose();
+    }
+    files.push(file);
+  }
+  return files[0];
+};
 // Safari's H.264 decoder converts every stream to 8-bit full range, Firefox's hands out BGRX.
 const skipConvertedPlanes = async () => {
   const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } = await import("mediabunny");

@@ -55,7 +55,7 @@ export function cpuWorkingSetEditor() {
   return `
 const { createEditor, createEmptyDocument } = await import("/packages/js/editor/dist/index.js");
 const { createBrowserBridge } = await import("/packages/js/editor/dist/browser/index.js");
-const { BufferTarget, CanvasSource, Mp4OutputFormat, Output } = await import("mediabunny");
+const { BufferTarget, CanvasSource, getFirstEncodableVideoCodec, Mp4OutputFormat, Output } = await import("mediabunny");
 const q = new URL(location.href).searchParams;
 const [w, h] = [3840, 2160];
 const paint = (width, height, color) => {
@@ -64,9 +64,11 @@ const paint = (width, height, color) => {
   return canvas;
 };
 const still = async (name, width, height, color) => new File([await paint(width, height, color).convertToBlob({ type: "image/png" })], name, { type: "image/png" });
+const codec = await getFirstEncodableVideoCodec(["avc", "vp9"], { width: 3840, height: 2160, bitrate: 2_000_000 });
+if (codec === null) skip("webcodecs-video", "this browser encodes neither H.264 nor VP9 at 3840x2160");
 const video = async (name, color) => {
   const target = new BufferTarget(), output = new Output({ format: new Mp4OutputFormat(), target });
-  const source = new CanvasSource(paint(3840, 2160, color), { codec: "avc", bitrate: 2_000_000 });
+  const source = new CanvasSource(paint(3840, 2160, color), { codec, bitrate: 2_000_000 });
   output.addVideoTrack(source, { frameRate: 30 });
   await output.start();
   for (let frame = 0; frame < 6; frame += 1) await source.add(frame / 30, 1 / 30);
@@ -95,7 +97,8 @@ const placed = editor.dispatch({ type: "transaction", commands });
 if (placed.ok === false) throw placed.error;
 const look = async (at) => bridge.seek(at * frame).then((rendered) => rendered, say);
 const preview = { start: await look(0), crossfade: await look(4) };
-const job = bridge.startExport({ includeAudio: false, output: { kind: "memory" } });
+const container = (await bridge.videoEncoders()).avc ? "mp4" : "webm";
+const job = bridge.startExport({ includeAudio: false, container, output: { kind: "memory" } });
 /** @type {any} */
 const exported = await job.result.then((artifact) => ({ frames: artifact.report.frames }), say);
 report({ ok: preview.start === true && preview.crossfade === true && errors.length === 0 && exported.frames === 9, project: [w, h], sources: commands.length, renderer: bridge.capabilities.renderer, preview, errors: errors.slice(0, 4), exported,
