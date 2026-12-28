@@ -40,8 +40,7 @@ pub use resample::{
 };
 pub use reverb::SchroederReverb;
 pub use stretch::{
-    STRETCH_JOIN_GRAINS, STRETCH_SEGMENT_GRAINS, STRETCH_WARMUP_GRAINS, SearchSignal, Stretch,
-    StretchReader,
+    STRETCH_SEGMENT_GRAINS, STRETCH_WARMUP_GRAINS, SearchSignal, Stretch, StretchReader,
 };
 pub use waveform::{
     MAX_WAVEFORM_LEVELS, Waveform, WaveformBucket, WaveformError, WaveformLevel, WaveformSummary,

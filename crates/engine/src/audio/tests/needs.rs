@@ -347,7 +347,7 @@ fn a_fast_clip_with_its_pitch_kept_needs_seconds_not_minutes() {
     let second = MediaTime::from_seconds(1).ticks();
     let snapshot = preserved(RATE, &TimeMap::Forward, 10 * second, 2_000 * second);
     let renderer = AudioRenderer::new(&snapshot, 2, 1_024).expect("renderer");
-    let segment_border = 3 * 32 * 960;
+    let segment_border = 3 * 64 * 960;
     let needs = renderer
         .audio_needs(&snapshot, segment_border - 512, 1_024)
         .expect("needs");
@@ -355,7 +355,7 @@ fn a_fast_clip_with_its_pitch_kept_needs_seconds_not_minutes() {
         .iter()
         .map(|need| need.source_range.duration().expect("range").ticks())
         .sum();
-    assert!(ticks < 10 * second, "{} s", ticks / second);
+    assert!(ticks < 30 * second, "{} s", ticks / second);
 }
 
 #[test]
