@@ -641,7 +641,7 @@ fn extract(
         .map(serde_json::from_str)
         .transpose()
         .map_err(|error| invalid(&error))?;
-    let renderer = CpuRenderer::new(1);
+    let renderer = CpuRenderer::new(crate::export::plugin_draw_threads());
     let mut supplier = open_supplier(
         session,
         &renderer,

@@ -139,7 +139,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | --- | --- | --- | --- |
 | `ALPHA2_RENDERER` | Renderer: `auto`, `cpu` or `gpu`; another value is fatal at the first request needing a device | `auto` | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
 | `ALPHA2_GPU_ADAPTER` | Adapter policy: `auto`, `performance`, an index or a name substring | `auto` | [Which GPU adapter](#which-gpu-adapter) |
-| `ALPHA2_RENDER_THREADS` | CPU renderer threads | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
+| `ALPHA2_RENDER_THREADS` | CPU renderer threads, also for the source frames an extractor or processor is given | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
 | `ALPHA2_GPU_TIMEOUT_MS` | Longest GPU wait in milliseconds; the single-step stall limit is 10 s plus this | `30000` | [Host protocol: Progress, stalls, fatal errors, and exit codes](host-protocol.md#progress-stalls-fatal-errors-and-exit-codes) |
 | `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission seen running for half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
 | `ALPHA2_GPU_STRICT` | `1` panics on an uncaptured GPU error instead of dropping it (always on in debug builds) | off | - |

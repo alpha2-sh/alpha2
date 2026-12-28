@@ -188,6 +188,13 @@ pub(crate) fn text_textures(
     Ok(texts)
 }
 
+const MAX_PLUGIN_DRAW_THREADS: usize = 4;
+
+pub(crate) fn plugin_draw_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |threads| threads.get().min(MAX_PLUGIN_DRAW_THREADS))
+}
+
 /// The renderer an export draws with; the GPU renderer's frames stay on its device when it
 /// imports decoder surfaces. The CPU renderer keeps why no GPU was used when one was allowed.
 pub(crate) enum Drawing {

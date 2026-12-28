@@ -1582,7 +1582,7 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
         .context()
         .frame_rate
         .unwrap_or(project.settings.frame_rate);
-    let renderer = CpuRenderer::new(1);
+    let renderer = CpuRenderer::new(crate::export::plugin_draw_threads());
     let mut supplier = open_supplier(
         session,
         &renderer,
