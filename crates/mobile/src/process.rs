@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alpha2_container::{
@@ -41,8 +41,8 @@ use serde_json::{Value, json};
 use crate::error::Alpha2Error;
 use crate::extract::{MediaInputs, open_supplier};
 use crate::job::Job;
-use crate::session::Alpha2;
-use crate::session::{PauseGate, ProgressFailure};
+use crate::run_progress::{ProgressReporter, RunProgress};
+use crate::session::{Alpha2, PauseGate};
 
 const WAV_HEADER_BYTES: u64 = 44;
 const WAV_RIFF_OVERHEAD: u32 = 36;
@@ -99,34 +99,6 @@ pub struct ProcessRequest {
     pub overwrite: bool,
 }
 
-/// One progress report of a processor run.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct ProcessProgressEvent {
-    /// Current stage: `"begin"`, `"pass"` or `"end"`.
-    pub stage: String,
-    /// Zero-based pass index.
-    pub pass: u32,
-    /// Items delivered in the current pass.
-    pub completed: u64,
-    /// Expected items in the current pass, when known.
-    pub total: Option<u64>,
-    /// Ticks covered in the current pass.
-    pub covered: u64,
-    /// Total ticks in the pass's span.
-    pub span: u64,
-}
-
-/// Receives a processor run's progress on a library thread.
-#[uniffi::export(with_foreign)]
-pub trait ProcessProgress: Send + Sync {
-    /// Called as passes and items complete; keep it short.
-    ///
-    /// # Errors
-    /// A failure, or anything the callback throws, stops the run with nothing published, and
-    /// [`ProcessHandle::outcome`] fails with `PROGRESS_CALLBACK_FAILED`.
-    fn on_progress(&self, event: ProcessProgressEvent) -> Result<(), ProgressFailure>;
-}
-
 /// A running processor plugin job.
 #[derive(uniffi::Object)]
 pub struct ProcessHandle {
@@ -158,55 +130,6 @@ impl ProcessHandle {
     /// when the outcome was already taken.
     pub async fn outcome(&self) -> Result<String, Alpha2Error> {
         self.job.outcome().await
-    }
-}
-
-struct ProgressReporter {
-    callback: Option<Arc<dyn ProcessProgress>>,
-    failure: Mutex<Option<String>>,
-}
-
-impl ProgressReporter {
-    const fn new(callback: Option<Arc<dyn ProcessProgress>>) -> Self {
-        Self {
-            callback,
-            failure: Mutex::new(None),
-        }
-    }
-
-    fn report(&self, session: &ProcessSession, cancel: &CancelToken) {
-        let Some(callback) = &self.callback else {
-            return;
-        };
-        let (stage, pass) = session.stage();
-        let progress = session.progress()[pass];
-        let event = ProcessProgressEvent {
-            stage: stage.name().to_owned(),
-            pass: u32::try_from(pass).unwrap_or(u32::MAX),
-            completed: progress.completed,
-            total: progress.total,
-            covered: progress.covered,
-            span: progress.span,
-        };
-        if let Err(failure) = callback.on_progress(event) {
-            self.failure
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert_with(|| failure.to_string());
-            cancel.cancel();
-        }
-    }
-
-    fn failure(&self) -> Option<Alpha2Error> {
-        self.failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|reason| Alpha2Error::Failed {
-                details: None,
-                code: "PROGRESS_CALLBACK_FAILED".into(),
-                reason: format!("the progress callback failed: {reason}"),
-            })
     }
 }
 
@@ -1496,7 +1419,7 @@ fn run_processor(
         code: "INTERNAL".into(),
         reason: error.to_string(),
     };
-    progress.report(&session, cancel);
+    progress.report(session.stage(), session.progress(), cancel);
     if cancel.is_cancelled() {
         return Err(Alpha2Error::Aborted);
     }
@@ -1547,7 +1470,7 @@ fn run_processor(
                 }
             },
             Step::PassBoundary { pass, direction } => {
-                progress.report(&session, cancel);
+                progress.report(session.stage(), session.progress(), cancel);
                 if cancel.is_cancelled() {
                     return Err(Alpha2Error::Aborted);
                 }
@@ -1566,12 +1489,12 @@ fn run_processor(
                     processor.discard();
                     return Err(error);
                 }
-                progress.report(&session, cancel);
+                progress.report(session.stage(), session.progress(), cancel);
             }
             Step::Done => break,
         }
     }
-    progress.report(&session, cancel);
+    progress.report(session.stage(), session.progress(), cancel);
     if cancel.is_cancelled() {
         return Err(Alpha2Error::Aborted);
     }
@@ -1600,8 +1523,6 @@ fn finish_process_run(
     mut session: ProcessSession,
     sinks: MobileMediaSinks<'_>,
     loaded: &mut alpha2_host_plugins::PluginProcessor,
-    reporter: &ProgressReporter,
-    cancel: &CancelToken,
 ) -> Result<serde_json::Map<String, Value>, Alpha2Error> {
     let mut sealed = match sinks.seal_all() {
         Ok(sealed) => sealed,
@@ -1618,7 +1539,6 @@ fn finish_process_run(
             return Err(session_finish_error(error));
         }
     };
-    reporter.report(&session, cancel);
     match sealed.publish_all(&summaries) {
         Ok(entries) => Ok(entries),
         Err(error) => {
@@ -1714,7 +1634,7 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
             return Err(error);
         }
     };
-    let output_entries = finish_process_run(process_session, sinks, &mut loaded, reporter, cancel)?;
+    let output_entries = finish_process_run(process_session, sinks, &mut loaded)?;
     Ok(process_outcome_json(
         &descriptor,
         &run.params,
@@ -1759,11 +1679,12 @@ impl Alpha2 {
     /// an output matching an input or supplied resource); `PLUGIN_LOAD_FAILED` when `plugin` is
     /// not a processor. Everything later, including `PLUGIN_*`, `EXTRACTOR_FAILED`, `IO_ERROR`,
     /// and sink errors, is the handle's [`ProcessHandle::outcome`] result.
+    #[uniffi::method(default(progress = None))]
     pub fn process_plugin(
         self: Arc<Self>,
         request: ProcessRequest,
         plugin: Arc<crate::plugin::Plugin>,
-        progress: Option<Arc<dyn ProcessProgress>>,
+        progress: Option<Arc<dyn RunProgress>>,
     ) -> Result<Arc<ProcessHandle>, Alpha2Error> {
         use alpha2_engine::extract::PluginKind;
         use alpha2_host_plugins::{PluginError, codes};
@@ -1820,7 +1741,7 @@ impl Alpha2 {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
 
     use alpha2_container::{ContainerReader, Mp4Reader};
     use alpha2_host_media::rate_control::AppliedRateControl;

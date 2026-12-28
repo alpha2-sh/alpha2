@@ -876,9 +876,16 @@ fn held_frame_numbers(
     let renderer = alpha2_render::CpuRenderer::new(1);
     let mut supplier =
         crate::extract::ReaderSupplier::<_, VideoStream>::new(&renderer, Some(reader), None);
-    crate::extract::run(project, request, &mut extractor, &mut supplier, None)
-        .expect("extracts")
-        .remove(0)
+    crate::extract::run(
+        project,
+        request,
+        &mut extractor,
+        &mut supplier,
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect("extracts")
+    .remove(0)
 }
 
 #[test]

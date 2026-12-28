@@ -126,6 +126,7 @@ fn digest(
         &mut extractor,
         &mut supplier,
         None,
+        &mut |_| Ok(()),
     )
     .map_err(|error| error.to_string())?;
     let DataValues::Scalars(samples) = &sets[0].values else {

@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender};
 
 use alpha2_engine::extract::{
-    AudioInput, Descriptor, Direction, Emitter, ExtractRequest as RunRequest, Extractor as Engine,
-    ExtractorError, InputSpec, Need, PassInfo, RunContext, SuppliedAudio, SuppliedFrame, Supplier,
-    VideoInput, client_context_json, delivered_size, emit_from_json,
+    AudioInput, Descriptor, Direction, DriveError, Emitter, ExtractRequest as RunRequest,
+    Extractor as Engine, ExtractorError, InputSpec, Need, PassInfo, RunContext, SuppliedAudio,
+    SuppliedFrame, Supplier, VideoInput, client_context_json, delivered_size, emit_from_json,
 };
 use alpha2_host_media::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
 use alpha2_host_media::video_stream::{DecodePreference, StreamOptions, VideoStream};
@@ -22,6 +22,7 @@ use alpha2_time::MediaTime;
 use crate::error::Alpha2Error;
 use crate::inputs::{Reads, RequestInputs};
 use crate::job::Job;
+use crate::run_progress::{ProgressReporter, RunProgress};
 use crate::session::{Alpha2, StillsRequest};
 
 /// Why an app's extractor step failed; the run ends with `EXTRACTOR_FAILED`.
@@ -595,7 +596,7 @@ fn extract(
     session: &Alpha2,
     request: &ExtractRequest,
     extractor: &mut dyn Engine,
-    cancel: &CancelToken,
+    (progress, cancel): (&ProgressReporter, &CancelToken),
 ) -> Result<Vec<alpha2_model::DataSet>, Alpha2Error> {
     let invalid = |error: &dyn std::fmt::Display| Alpha2Error::invalid(error.to_string());
     let project = Project::from_json(&request.project_json).map_err(|error| invalid(&error))?;
@@ -631,30 +632,31 @@ fn extract(
         extractor,
         &mut supplier,
         made_from.as_ref(),
+        &mut |session| {
+            progress.report(session.stage(), session.progress(), cancel);
+            if cancel.is_cancelled() {
+                return Err(DriveError::Stopped("cancelled".into()));
+            }
+            Ok(())
+        },
     )
     .map_err(|error| match error {
         RunError::Request(error) => Alpha2Error::invalid(error.to_string()),
-        RunError::Drive(alpha2_engine::extract::DriveError::Extractor(error))
-            if error.code == Some("CANCELLED") =>
-        {
+        RunError::Drive(DriveError::Extractor(error)) if error.code == Some("CANCELLED") => {
             Alpha2Error::Aborted
         }
-        RunError::Drive(alpha2_engine::extract::DriveError::Extractor(error)) => {
-            Alpha2Error::Failed {
-                details: error
-                    .details
-                    .map(|details| serde_json::Value::Object(details).to_string()),
-                code: error.code.unwrap_or("EXTRACTOR_FAILED").into(),
-                reason: error.message,
-            }
-        }
-        RunError::Drive(alpha2_engine::extract::DriveError::Session(error)) => {
-            Alpha2Error::Failed {
-                details: None,
-                code: "INVALID_EMIT".into(),
-                reason: error.to_string(),
-            }
-        }
+        RunError::Drive(DriveError::Extractor(error)) => Alpha2Error::Failed {
+            details: error
+                .details
+                .map(|details| serde_json::Value::Object(details).to_string()),
+            code: error.code.unwrap_or("EXTRACTOR_FAILED").into(),
+            reason: error.message,
+        },
+        RunError::Drive(DriveError::Session(error)) => Alpha2Error::Failed {
+            details: None,
+            code: "INVALID_EMIT".into(),
+            reason: error.to_string(),
+        },
         RunError::Drive(error) if cancel.is_cancelled() => {
             let _ = error;
             Alpha2Error::Aborted
@@ -690,6 +692,7 @@ impl Alpha2 {
         self: Arc<Self>,
         request: ExtractRequest,
         make: MakeExtractor,
+        progress: Option<Arc<dyn RunProgress>>,
     ) -> Result<Arc<ExtractionHandle>, Alpha2Error> {
         let problems = crate::session::project_problems(&request.project_json);
         if !problems.is_empty() {
@@ -700,9 +703,11 @@ impl Alpha2 {
             gate: self.pause_gate(),
         });
         let cancel = handle.job.cancel_token().clone();
+        let reporter = ProgressReporter::new(progress);
         handle.job.spawn("alpha2-extract", move || {
             let mut built = make(&cancel)?;
-            let mut sets = match extract(&self, &request, &mut *built.extractor, &cancel) {
+            let ran = extract(&self, &request, &mut *built.extractor, (&reporter, &cancel));
+            let mut sets = match reporter.failure().map_or(ran, Err) {
                 Ok(sets) => sets,
                 Err(error) => {
                     built.extractor.discard();
@@ -766,15 +771,18 @@ impl ExtractionHandle {
 
 #[uniffi::export]
 impl Alpha2 {
-    /// Starts `extractor` over `request` on a library thread; the extractor is called there.
+    /// Starts `extractor` over `request` on a library thread; the extractor and `progress` are
+    /// called there.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for an invalid project. Later failures are what
     /// [`ExtractionHandle::outcome`] returns.
+    #[uniffi::method(default(progress = None))]
     pub fn extract(
         self: Arc<Self>,
         request: ExtractRequest,
         extractor: Arc<dyn Extractor>,
+        progress: Option<Arc<dyn RunProgress>>,
     ) -> Result<Arc<ExtractionHandle>, Alpha2Error> {
         let descriptor: Descriptor = serde_json::from_str(&extractor.describe())
             .map_err(|error| Alpha2Error::invalid(format!("invalid descriptor: {error}")))?;
@@ -788,6 +796,7 @@ impl Alpha2 {
                     }),
                 })
             }),
+            progress,
         )
     }
 }
@@ -1011,7 +1020,7 @@ mod tests {
     #[test]
     fn a_timeline_extraction_reads_every_frame() {
         let handle = engine()
-            .extract(request(""), Arc::new(Mean::default()))
+            .extract(request(""), Arc::new(Mean::default()), None)
             .expect("started");
         let sets = outcome(handle).expect("data");
         assert!(
@@ -1025,7 +1034,7 @@ mod tests {
         let resources =
             r#""effect_resources":[{"id":"look","kind":"lut3d","locator":"look.cube"}],"#;
         let handle = engine()
-            .extract(request(resources), Arc::new(Mean::default()))
+            .extract(request(resources), Arc::new(Mean::default()), None)
             .expect("started");
         let error = outcome(handle).expect_err("fails");
         assert_eq!(error.code(), "MISSING_INPUT");
@@ -1041,7 +1050,11 @@ mod tests {
     fn a_cancel_during_a_timeline_extraction_aborts_it() {
         let extractor = Arc::new(Mean::default());
         let handle = engine()
-            .extract(request(""), Arc::clone(&extractor) as Arc<dyn Extractor>)
+            .extract(
+                request(""),
+                Arc::clone(&extractor) as Arc<dyn Extractor>,
+                None,
+            )
             .expect("started");
         // The run may already be past its first frame; a cancel from there on still aborts it.
         let _ = extractor.cancel.set(Arc::clone(&handle));
@@ -1094,7 +1107,7 @@ mod tests {
         };
         let extractor = Arc::new(crate::extract_cases::Digest::new(&case));
         let handle = engine()
-            .extract(request, Arc::clone(&extractor) as Arc<dyn Extractor>)
+            .extract(request, Arc::clone(&extractor) as Arc<dyn Extractor>, None)
             .expect("started");
         let outcome = crate::extract_cases::settled(handle, 120);
         assert!(outcome.is_ok(), "{outcome:?}");
@@ -1120,7 +1133,7 @@ mod tests {
             *path = "/nowhere/speech.wav".into();
         }
         let handle = engine()
-            .extract(request, Arc::new(Digest::new(&case)))
+            .extract(request, Arc::new(Digest::new(&case)), None)
             .expect("started");
         match settled(handle, 60) {
             Err(Alpha2Error::InvalidInput { problems }) => {
@@ -1153,7 +1166,7 @@ mod tests {
         )
         .expect("the plugin loads");
         let handle = engine()
-            .extract_plugin(request(&table, &case), plugin)
+            .extract_plugin(request(&table, &case), plugin, None)
             .expect("started");
         let sets: serde_json::Value =
             serde_json::from_str(&settled(handle, 120).expect("data")).expect("json");
@@ -1192,7 +1205,7 @@ mod tests {
                 .map(|(slot, path)| ((*slot).to_owned(), path.to_string_lossy().into_owned()))
                 .collect(),
         )?;
-        let handle = engine().extract_plugin(request(&table, &case), plugin)?;
+        let handle = engine().extract_plugin(request(&table, &case), plugin, None)?;
         let sets = settled(handle, 120)?;
         Ok(serde_json::from_str(&sets).expect("json"))
     }
@@ -1251,7 +1264,7 @@ mod tests {
     #[test]
     fn an_extractor_whose_making_panics_settles_as_internal() {
         let handle = engine()
-            .start_extraction(request(""), Box::new(|_| panic!("no extractor")))
+            .start_extraction(request(""), Box::new(|_| panic!("no extractor")), None)
             .expect("started");
         match outcome(handle) {
             Err(Alpha2Error::Failed { code, reason, .. }) => {
@@ -1315,6 +1328,7 @@ mod tests {
                         extractor: Box::new(Detailed(descriptor)),
                     })
                 }),
+                None,
             )
             .expect("started");
         match outcome(handle) {
@@ -1527,6 +1541,7 @@ mod tests {
         engine: &Arc<Alpha2>,
         color: Option<alpha2_media::ColorMetadata>,
         extractor: &Arc<FirstRed>,
+        progress: Option<Arc<dyn RunProgress>>,
     ) -> Arc<ExtractionHandle> {
         let mut project = serde_json::json!({
             "schema_version": 1, "id": "p", "name": "P",
@@ -1554,13 +1569,17 @@ mod tests {
             effect_assets: HashMap::new(),
         };
         Arc::clone(engine)
-            .extract(request, Arc::clone(extractor) as Arc<dyn Extractor>)
+            .extract(
+                request,
+                Arc::clone(extractor) as Arc<dyn Extractor>,
+                progress,
+            )
             .expect("started")
     }
 
     fn source_reds(color: Option<alpha2_media::ColorMetadata>) -> Vec<u8> {
         let extractor = Arc::new(FirstRed::default());
-        outcome(extract_source(&gray_engine(), color, &extractor)).expect("data");
+        outcome(extract_source(&gray_engine(), color, &extractor, None)).expect("data");
         let reds = extractor.0.lock().expect("lock").clone();
         assert!(!reds.is_empty(), "the source frames reach the extractor");
         reds
@@ -1675,6 +1694,7 @@ mod tests {
                     ..ExtractRequest::default()
                 },
                 Arc::clone(&extractor) as Arc<dyn Extractor>,
+                None,
             )
             .expect("started");
         outcome(handle).expect("it is extracted");
@@ -1712,7 +1732,7 @@ mod tests {
         let engine = gray_engine();
         engine.pause();
         let extractor = Arc::new(FirstRed::default());
-        let handle = extract_source(&engine, None, &extractor);
+        let handle = extract_source(&engine, None, &extractor, None);
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!handle.is_finished());
         assert_eq!(extractor.0.lock().expect("lock").len(), 0);
@@ -1726,11 +1746,82 @@ mod tests {
         let engine = gray_engine();
         engine.pause();
         let extractor = Arc::new(FirstRed::default());
-        let handle = extract_source(&engine, None, &extractor);
+        let handle = extract_source(&engine, None, &extractor, None);
         std::thread::sleep(std::time::Duration::from_millis(100));
         handle.cancel();
         let ended = outcome(handle);
         assert!(matches!(ended, Err(Alpha2Error::Aborted)), "{ended:?}");
         assert_eq!(extractor.0.lock().expect("lock").len(), 0);
+    }
+
+    #[derive(Default)]
+    struct Events {
+        events: std::sync::Mutex<Vec<crate::RunProgressEvent>>,
+        most: Option<usize>,
+    }
+
+    impl RunProgress for Events {
+        fn on_progress(
+            &self,
+            event: crate::RunProgressEvent,
+        ) -> Result<(), crate::ProgressFailure> {
+            let mut events = self.events.lock().expect("lock");
+            events.push(event);
+            if self.most.is_some_and(|most| events.len() >= most) {
+                return Err(crate::ProgressFailure::Failed {
+                    reason: "the app closed the page".into(),
+                });
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_extraction_reports_each_delivery() {
+        let (progress, extractor) = (Arc::new(Events::default()), Arc::new(FirstRed::default()));
+        let handle = extract_source(
+            &gray_engine(),
+            None,
+            &extractor,
+            Some(Arc::clone(&progress) as Arc<dyn RunProgress>),
+        );
+        let data = outcome(handle).expect("data");
+        let report = |stage: &str, completed: u64, covered: u64| crate::RunProgressEvent {
+            stage: stage.into(),
+            pass: 0,
+            completed,
+            total: None,
+            covered,
+            span: 40_000,
+        };
+        let mut expected = vec![report("begin", 0, 0), report("pass", 0, 0)];
+        expected.extend((0..4).map(|frame| report("pass", frame + 1, frame * 12_000)));
+        expected.push(report("end", 4, 40_000));
+        assert_eq!(*progress.events.lock().expect("lock"), expected);
+        let unheard = extract_source(&gray_engine(), None, &extractor, None);
+        assert_eq!(outcome(unheard).expect("data"), data);
+    }
+
+    #[test]
+    fn a_failing_progress_callback_ends_the_extraction() {
+        let progress = Arc::new(Events {
+            most: Some(4),
+            ..Events::default()
+        });
+        let extractor = Arc::new(FirstRed::default());
+        let handle = extract_source(
+            &gray_engine(),
+            None,
+            &extractor,
+            Some(Arc::clone(&progress) as Arc<dyn RunProgress>),
+        );
+        let ended = outcome(handle);
+        assert!(
+            matches!(&ended, Err(Alpha2Error::Failed { code, reason, .. })
+                if code == "PROGRESS_CALLBACK_FAILED" && reason.contains("closed the page")),
+            "{ended:?}"
+        );
+        assert_eq!(progress.events.lock().expect("lock").len(), 4);
+        assert_eq!(extractor.0.lock().expect("lock").len(), 2);
     }
 }

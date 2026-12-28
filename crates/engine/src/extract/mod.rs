@@ -122,7 +122,7 @@ pub use diagnose::{
 };
 pub use drive::{
     DriveError, Emitter, Extractor, ExtractorError, FramePlace, PassInfo, Supplier, drive,
-    supply_frame,
+    drive_with_progress, supply_frame,
 };
 pub use manifest::{
     ArtifactKind, MAX_ABOUT_AUTHOR_CHARS, MAX_ABOUT_HOMEPAGE_CHARS, MAX_ABOUT_LICENSE_CHARS,

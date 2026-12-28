@@ -142,7 +142,7 @@ pub(crate) fn client_case_hash(
     let table = table();
     let case = case(&table, name);
     let handle =
-        Arc::clone(engine).extract(request(&table, &case), Arc::new(Digest::new(&case)))?;
+        Arc::clone(engine).extract(request(&table, &case), Arc::new(Digest::new(&case)), None)?;
     let sets: Value = serde_json::from_str(&settled(handle, 120)?).expect("json");
     Ok((
         alpha2_test_support::extract::data_hash(&sets),
