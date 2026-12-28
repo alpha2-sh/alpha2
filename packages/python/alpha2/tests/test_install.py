@@ -232,7 +232,8 @@ def test_musl_and_old_glibc_are_refused_before_any_download_naming_the_floor(
         (
             ("glibc", older),
             f"needs glibc {floor} or later; this system has glibc {older}. Build it from source "
-            "(cargo install alpha2-host with FFmpeg 8 development files) and set ALPHA2_HOST_PATH",
+            "(cargo install alpha2-host with the development files of FFmpeg 8.1 or a later 8.x "
+            "release) and set ALPHA2_HOST_PATH",
         ),
         # 2.9 sorts after the floor as text but is older.
         (("glibc", "2.9"), "this system has glibc 2.9."),

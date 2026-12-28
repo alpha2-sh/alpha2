@@ -25,7 +25,7 @@ How to build alpha2 from a checkout and run its checks on one machine.
 
 ## FFmpeg
 
-The native crates (`alpha2-ffmpeg-bridge`, `alpha2-native`, `alpha2-native-gpu`, `alpha2-host`) link FFmpeg 8. Development and CI use the pinned LGPL FFmpeg SDK in `release/ffmpeg-lgpl/manifest.toml`. `scripts/fetch-ffmpeg-sdk.sh` downloads it once into `target/ffmpeg-sdk-cache/`, verifies it, and prints its directory.
+The native crates (`alpha2-ffmpeg-bridge`, `alpha2-native`, `alpha2-native-gpu`, `alpha2-host`) link FFmpeg 8.1 or a later 8.x release. Development and CI use the pinned LGPL FFmpeg SDK in `release/ffmpeg-lgpl/manifest.toml`. `scripts/fetch-ffmpeg-sdk.sh` downloads it once into `target/ffmpeg-sdk-cache/`, verifies it, and prints its directory.
 
 Set the environment in each build shell:
 

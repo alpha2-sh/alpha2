@@ -19,7 +19,7 @@ scripts/build-native-release.sh bundled linux-x64
 ALPHA2_RELEASE_PLAN=1 scripts/build-native-release.sh bundled win-x64
 ```
 
-No release archive links a system FFmpeg (no supported distro ships FFmpeg ABI 62, and Windows DLL search order checks the current working directory before `PATH`). To build against a system FFmpeg 8, run `cargo install alpha2-host`.
+No release archive links a system FFmpeg (no supported distro ships FFmpeg ABI 62, and Windows DLL search order checks the current working directory before `PATH`). To build against a system FFmpeg 8.1 or a later 8.x release, run `cargo install alpha2-host`.
 
 Each bundled archive ships the seven locked LGPL shared libraries in a private runtime layout:
 

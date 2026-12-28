@@ -10,7 +10,7 @@ Each release publishes:
 - `alpha2-<version>-schema.tar.gz`: the engine's JSON Schemas and schema reference (matching `share/alpha2/schema/` inside bundled archives).
 - `checksums.sha256`: SHA-256 digests of every release asset except `commit.txt` and itself.
 
-Bundled archives include the LGPL FFmpeg shared libraries (`libavcodec`, `libavdevice`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`) and load them relative to the binaries (`lib/` on Linux and macOS, `bin/` on Windows). Keep `bin/` and `lib/` together when moving or packaging an archive. To use a system FFmpeg 8 instead, build from source (`cargo install alpha2-host` with FFmpeg 8 development files).
+Bundled archives include the LGPL FFmpeg shared libraries (`libavcodec`, `libavdevice`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`) and load them relative to the binaries (`lib/` on Linux and macOS, `bin/` on Windows). Keep `bin/` and `lib/` together when moving or packaging an archive. To use a system FFmpeg instead, build from source (`cargo install alpha2-host` with the development files of FFmpeg 8.1 or a later 8.x release).
 
 ```
 alpha2-<version>-<target>-bundled/
@@ -301,7 +301,7 @@ Cisco's binary license is reproduced in `THIRD_PARTY_NOTICES.md`.
 
 ## Installing from crates.io
 
-`cargo install alpha2-host` (or `alpha2-native` for `alpha2`) links against the local FFmpeg 8 (`libavutil` 60, `libavcodec` 62):
+`cargo install alpha2-host` (or `alpha2-native` for `alpha2`) links against the local FFmpeg, which must be 8.1 or a later 8.x release (`libavutil` 60.13.100 or newer, `libavcodec` 62); the build refuses 8.0:
 
 - **Discovery**: pkg-config (`FFMPEG_PKG_CONFIG_PATH` overrides `lib/pkgconfig`). Windows requires `FFMPEG_LIBS_DIR`, `FFMPEG_INCLUDE_DIR`, and `FFMPEG_LINK_MODE=dynamic` (otherwise static linking is used).
 - **Runtime**: dynamic libraries must be discoverable (`LD_LIBRARY_PATH`/system loader on Linux, pkg-config rpath on macOS, `PATH` on Windows).

@@ -8,7 +8,7 @@ Build, validate, and render [alpha2](https://github.com/alpha2-sh/alpha2) projec
 pip install alpha2
 ```
 
-On Linux (glibc 2.35+, not musl) `x86_64`/`aarch64`, macOS `arm64`, and Windows `x64`, this installs the matching `alpha2-host` platform wheel. On other platforms, build `alpha2-host` from source (`cargo install alpha2-host` with FFmpeg 8 development files) and set `ALPHA2_HOST_PATH`; see [Finding `alpha2-host`](#finding-alpha2-host).
+On Linux (glibc 2.35+, not musl) `x86_64`/`aarch64`, macOS `arm64`, and Windows `x64`, this installs the matching `alpha2-host` platform wheel. On other platforms, build `alpha2-host` from source (`cargo install alpha2-host` with the development files of FFmpeg 8.1 or a later 8.x release) and set `ALPHA2_HOST_PATH`; see [Finding `alpha2-host`](#finding-alpha2-host).
 
 ## Quickstart
 
@@ -496,7 +496,7 @@ Lookup order: `host_path` argument, `ALPHA2_HOST_PATH`, matching `alpha2-host` w
 - Downloads honor `HTTPS_PROXY` and `NO_PROXY`, verifying via the OS certificate store (`truststore` on macOS/Windows, OpenSSL or `certifi` on Linux; `SSL_CERT_FILE` on Linux for custom roots). `ALPHA2_HOST_DOWNLOAD_URL` (or `download_url`) overrides the mirror base URL, which may hold a login (`https://user:password@host/`).
 - `install_host` raises `Alpha2HostInstallError`, whose `code` is `UNSUPPORTED_PLATFORM`, `CACHE_NOT_WRITABLE`, `DOWNLOAD_FAILED`, `CHECKSUM_MISMATCH`, `EXTRACT_FAILED` or `ABORTED`. Its message shows a mirror's address without login and query.
 - On macOS, clear browser quarantine with `xattr -dr com.apple.quarantine <dir>` (or download with `curl -LO`) to avoid `HOST_QUARANTINED`. On Linux, musl and glibc < 2.35 are refused before downloading. Under Microsoft Store Python, set `ALPHA2_HOST_CACHE_DIR` outside `%LOCALAPPDATA%` to share the cache.
-- To use system FFmpeg 8, build from source (`cargo install alpha2-host`) and set `ALPHA2_HOST_PATH`.
+- To use a system FFmpeg 8.1 or a later 8.x release, build from source (`cargo install alpha2-host`) and set `ALPHA2_HOST_PATH`.
 
 ## Software H.264 (OpenH264)
 

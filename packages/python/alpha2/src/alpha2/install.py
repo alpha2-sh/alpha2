@@ -176,8 +176,8 @@ def _install_target(version: str | None) -> str:
             raise Alpha2HostInstallError(
                 "UNSUPPORTED_PLATFORM",
                 f"{host} needs glibc {LINUX_GLIBC_FLOOR} or later; this system has glibc "
-                f"{libc_version}. Build it from source (cargo install alpha2-host with FFmpeg 8 "
-                "development files) and set ALPHA2_HOST_PATH",
+                f"{libc_version}. Build it from source (cargo install alpha2-host with the "
+                "development files of FFmpeg 8.1 or a later 8.x release) and set ALPHA2_HOST_PATH",
             )
     return target
 

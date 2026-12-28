@@ -417,8 +417,10 @@ fn written_sdk_include(
     include
 }
 
-/// Whether the shim version guard compiles against `include`, or `None` without a C compiler.
-fn guard_compiles(scratch: &std::path::Path, include: &std::path::Path) -> Option<bool> {
+fn guard_compiles(
+    scratch: &std::path::Path,
+    include: &std::path::Path,
+) -> Option<Result<(), String>> {
     let source = scratch.join("guard.c");
     std::fs::write(&source, "#include \"alpha2_ffmpeg_version.h\"\n").expect("source");
     let guard = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ffmpeg-bridge/include");
@@ -436,10 +438,15 @@ fn guard_compiles(scratch: &std::path::Path, include: &std::path::Path) -> Optio
         .arg("-I")
         .arg(include)
         .arg(&source)
-        .stderr(std::process::Stdio::null())
-        .status()
+        .output()
         .ok()
-        .map(|status| status.success())
+        .map(|output| {
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).into_owned())
+            }
+        })
 }
 
 #[test]
@@ -465,7 +472,13 @@ fn the_version_guard_takes_only_headers_of_the_pinned_majors() {
             );
             return;
         };
-        assert_eq!(compiled, taken, "{}", include.display());
+        assert_eq!(compiled.is_ok(), taken, "{}", include.display());
+        if let Err(refusal) = compiled {
+            assert!(
+                refusal.contains("FFmpeg 8.1 or a later 8.x release"),
+                "{refusal}"
+            );
+        }
     }
     let manifest = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -480,7 +493,7 @@ fn the_version_guard_takes_only_headers_of_the_pinned_majors() {
     for include in cached_sdk_includes(pinned) {
         assert_eq!(
             guard_compiles(&scratch, &include),
-            Some(true),
+            Some(Ok(())),
             "{}",
             include.display()
         );

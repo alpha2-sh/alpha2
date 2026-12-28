@@ -18,7 +18,7 @@ npx @alpha2-sh/node install
 - Unpacks into `ALPHA2_HOST_CACHE_DIR` if set, otherwise `alpha2` under `$XDG_CACHE_HOME` / `~/.cache` (Linux), `~/Library/Caches` (macOS), or `%LOCALAPPDATA%` (Windows).
 - `--force` re-downloads; `installHost(options)` runs the same flow programmatically. `ALPHA2_HOST_DOWNLOAD_URL` (or `downloadUrl`) overrides the mirror base URL.
 - Honors `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`, trusting both the system certificate store and Node's roots (plus `NODE_EXTRA_CA_CERTS`).
-- Published archives cover `linux-x64`, `linux-arm64` (glibc 2.35+; musl is refused), `macos-arm64` (also used under Rosetta), and `win-x64`. To use system FFmpeg 8, build with `cargo install alpha2-host` and set `ALPHA2_HOST_PATH`.
+- Published archives cover `linux-x64`, `linux-arm64` (glibc 2.35+; musl is refused), `macos-arm64` (also used under Rosetta), and `win-x64`. To use a system FFmpeg 8.1 or a later 8.x release, build with `cargo install alpha2-host` and set `ALPHA2_HOST_PATH`.
 
 The client looks for `alpha2-host` (`alpha2-host.exe` on Windows) in this order:
 

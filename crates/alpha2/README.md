@@ -80,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Decoding and encoding
 
-The engine does not read or write media files. [`alpha2-native`](https://crates.io/crates/alpha2-native) decodes, probes and encodes with FFmpeg 8 and links the FFmpeg installed where it is built; [`alpha2-host`](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md) is a complete program that exports projects with it to MP4, MOV, Matroska or WebM, or their sound alone to one of those or to WAVE.
+The engine does not read or write media files. [`alpha2-native`](https://crates.io/crates/alpha2-native) decodes, probes and encodes with FFmpeg and links the one installed where it is built (8.1 or a later 8.x release); [`alpha2-host`](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md) is a complete program that exports projects with it to MP4, MOV, Matroska or WebM, or their sound alone to one of those or to WAVE.
 
 ## Effects
 
