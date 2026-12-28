@@ -72,9 +72,10 @@ function lastPacket(track) {
 async function lastPacketEnd(track, engine) {
   const last = await lastPacket(track);
   if (last === null) return 0;
+  const packet = await new EncodedPacketSink(track).getPacket(Infinity);
+  if (packet === null) return cutTrackEnd(track);
   if (last.duration > 0 || !track.isAudioTrack())
     return last.timestamp + last.duration;
-  const packet = await new EncodedPacketSink(track).getPacket(Infinity);
   const config = await track.getDecoderConfig().catch(() => null);
   const { audioPacketSeconds } = await engine();
   const seconds = audioPacketSeconds(
@@ -85,6 +86,32 @@ async function lastPacketEnd(track, engine) {
     packet.data,
   );
   return last.timestamp + (seconds ?? 0);
+}
+
+/**
+ * Where a track ends whose index lists packets the file does not hold: after the packets before
+ * the first missing one in decode order.
+ * @param {import("mediabunny").InputTrack} track
+ */
+async function cutTrackEnd(track) {
+  const sink = new EncodedPacketSink(track);
+  const listed = [];
+  let packet = await sink.getFirstPacket({ metadataOnly: true });
+  while (packet !== null) {
+    listed.push(packet);
+    packet = await sink.getNextPacket(packet, { metadataOnly: true });
+  }
+  let held = 0;
+  let missing = listed.length;
+  while (held < missing) {
+    const middle = Math.floor((held + missing) / 2);
+    if ((await sink.getPacket(listed[middle].timestamp)) === null)
+      missing = middle;
+    else held = middle + 1;
+  }
+  return listed
+    .slice(0, held)
+    .reduce((end, each) => Math.max(end, each.timestamp + each.duration), 0);
 }
 
 /**

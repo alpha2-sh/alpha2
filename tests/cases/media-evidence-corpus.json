@@ -160,7 +160,12 @@
     { "file": "vp9-128.webm", "streams": { "video": { "width": 192, "height": 128, "frame_rate": { "num": 2999, "den": 100 } } }, "duration_ticks": 120000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },
     { "file": "vp9-alpha-gop.webm", "streams": { "video": { "width": 192, "height": 128, "frame_rate": { "num": 2999, "den": 100 } } }, "duration_ticks": 120000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },
     { "file": "vp9-alpha.webm", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30000, "den": 1001 } } }, "duration_ticks": 48000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },
-    { "file": "vp9-color.webm", "streams": { "video": { "width": 256, "height": 64, "frame_rate": { "num": 29979, "den": 1000 } } }, "duration_ticks": 60000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } }
+    { "file": "vp9-color.webm", "streams": { "video": { "width": 256, "height": 64, "frame_rate": { "num": 29979, "den": 1000 } } }, "duration_ticks": 60000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },
+    { "file": "h264-pcm-index-first.mov", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30, "den": 1 } }, "audio": { "channels": 1, "sample_rate": 8000 } }, "duration_ticks": 1200000 },
+    { "file": "h264-pcm-index-first.mkv", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30, "den": 1 } }, "audio": { "channels": 1, "sample_rate": 8000 } }, "duration_ticks": 1200000 },
+    { "file": "h264-cut-inside-a-picture.mov", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30, "den": 1 } }, "audio": { "channels": 1, "sample_rate": 8000 } }, "duration_ticks": 721920 },
+    { "file": "h264-cut-between-pictures.mov", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30, "den": 1 } }, "audio": { "channels": 1, "sample_rate": 8000 } }, "duration_ticks": 724000 },
+    { "file": "h264-cut-inside-a-picture.mkv", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30, "den": 1 } }, "audio": { "channels": 1, "sample_rate": 8000 } }, "duration_ticks": 721920 }
   ],
   "default_tracks": [
     { "file": "audio-two-streams.mov", "video": null, "audio": 0 },
