@@ -61,8 +61,7 @@ export async function browserChecks(
           metrics.wasm.mean <= 0.5,
           `wasm mean I420 code error ${metrics.wasm.mean} exceeds 0.5`,
         );
-        // The MPEG-4 Part 2 quantizer and nearest-sample chroma move one-pixel details by up to 117
-        // codes, so the bound is on the count past PEAK_CODES (2191 of 12,288 measured) and the mean.
+        // The MPEG-4 Part 2 quantizer and nearest-sample chroma move one-pixel details far.
         assert.ok(
           metrics.native.outliers <= metrics.native.samples / 5,
           `native encoded frame: ${metrics.native.outliers} of ${metrics.native.samples} samples more than ${PEAK_CODES} codes from the golden; at most one in five allowed`,
@@ -88,8 +87,7 @@ export async function browserChecks(
           `complex project parity metrics: ${JSON.stringify(complex)}`,
         );
         assert.equal(complex.frames, 36, "every frame of the complex project");
-        // Cross-GPU float rounding and edge sampling: about 92% exact against headless Chrome, nearly all
-        // others one code apart.
+        // GPUs differ in float rounding and edge sampling.
         const complexPeak = peakExcess({
           max: Math.max(complex.y.max, complex.u.max, complex.v.max),
           outliers: complex.outliers,

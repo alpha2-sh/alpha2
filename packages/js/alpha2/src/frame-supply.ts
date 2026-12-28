@@ -1393,12 +1393,6 @@ export class FrameSupply {
     return decoded;
   }
 
-  /**
-   * Routes a decoded `VideoFrame` to the engine's planar conversion: frames that `needsPlanes`,
-   * and other planar frames unless SDR is left to the browser. A source with declared color
-   * (`enginesColor`) must decode to a `VideoFrame`; an RGBA readback is browser-converted.
-   * Planes are copied only at upload, in case an earlier upload serves the picture.
-   */
   #planarRoute(
     need: FrameNeed,
     layer: FrameSupplyLayer,
@@ -2140,10 +2134,6 @@ function rgbaIdentity(
   };
 }
 
-/**
- * Whether two stills are the same picture: the same RGBA8 array, or provider rasters with equal
- * time, duration, size, precision, alpha and placement.
- */
 function sameStill(cached: Still, still: Still): boolean {
   // Check shape, not class, since host pixels may come from another realm.
   if (!("kind" in cached) || !("kind" in still)) return cached === still;
@@ -2157,7 +2147,6 @@ function sameStill(cached: Still, still: Still): boolean {
   );
 }
 
-/** A raster's precision and, for RGBA8, its alpha and placement. */
 function rasterFormat(raster: FrameSupplyRasterFrame): string {
   return raster.precision === "linear_f16"
     ? "linear_f16"

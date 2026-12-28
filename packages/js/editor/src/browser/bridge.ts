@@ -1299,7 +1299,6 @@ export function createBrowserBridge(
       .catch(() => {});
   };
   const jobs = new Set<ExportJob>();
-  /** Running extractors and processors, kept apart from `jobs` so an export never waits for one. */
   const pluginRuns = new Set<PluginRunJob<unknown>>();
   let disposed = false,
     engine: PreviewEngine | null = null,
@@ -1777,8 +1776,6 @@ export function createBrowserBridge(
       renderKey = null;
       return compiled.project;
     }
-    // The engine selects original or proxy for each source that is shown, by the source, the color
-    // settings and the catalog. Clips do not take part, so a drag asks once.
     await discoverProxies(document, preferredPreviewMedia === "proxies");
     const text = projectText(checked);
     const used = shownSources(compiled.project);
@@ -1875,7 +1872,6 @@ export function createBrowserBridge(
         if (!sameList(loadedFonts, allFonts)) {
           const refused = engine.setCaptionFonts(allFonts);
           loadedFonts = allFonts;
-          // Reported only when the list changes.
           reportRefusedFonts(refused, "preview");
         }
         engine.loadProject(compiled.project, "preview", text);

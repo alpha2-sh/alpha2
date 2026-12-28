@@ -108,7 +108,7 @@ export interface ProjectBuilderOptions {
   readonly background?: Rgb;
   /**
    * The part of each frame over which clips and transform nodes marked `motion_blur` are
-   * averaged (default: 180 degrees centred on the frame time, 16 samples).
+   * averaged (default: 180 degrees centered on the frame time, 16 samples).
    */
   readonly shutter?: Shutter;
   /** Default {@link sequentialIds}. Ids already taken are skipped, so explicit ids mix freely. */

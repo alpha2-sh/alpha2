@@ -531,8 +531,6 @@ report({
 `;
 }
 
-// Uploads of two sizes read back through one 2D canvas each, and a frame keeps nothing of the one before
-// it, also where a frame with alpha is drawn source-over in a "copy" context.
 export function cpuImageUploadsShareACanvas() {
   return `
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

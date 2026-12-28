@@ -457,10 +457,6 @@ function stringLength(text: string): number {
   }
   return bytes;
 }
-/**
- * UTF-8 bytes of `JSON.stringify(value)` for a value {@link assertJson} accepted, without building
- * the string. Deep-frozen parts are measured once.
- */
 function jsonLength(value: unknown): number {
   if (value === null) return 4;
   if (typeof value === "string") return stringLength(value);
@@ -1007,15 +1003,6 @@ function spokenTracks(
       .flatMap((track) => track.captions?.from_words?.track ?? []),
   );
 }
-/**
- * The tracks the engine renders of `document`. A disabled track draws and plays nothing, but keeps
- * muted the clips what stays reads: clips enabled tracks name as mattes, clips a `via.clip` binding
- * of the master, a bus, an enabled track or transition, or a kept clip reads through, every clip of
- * a track enabled captions take their words from, and in turn what those kept clips name as their
- * matte or read through. Mattes only set coverage and are never composited, and other kept clips
- * are drawn at opacity 0, joined by plain fades where a transition covered their overlap, so
- * nothing of the track draws. A clip only disabled clips name as their matte stays a matte: not drawn, still playing.
- */
 function projectedTracks(
   document: EditorDocument,
   disabled: ReadonlySet<string>,
