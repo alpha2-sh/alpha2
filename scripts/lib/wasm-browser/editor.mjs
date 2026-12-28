@@ -2930,6 +2930,12 @@ export function editorElementSeekFrames() {
 const supported = VideoDecoder.isConfigSupported.bind(VideoDecoder);
 const refusing = async (/** @type {VideoDecoderConfig} */ config) => ({ supported: false, config });
 VideoDecoder.isConfigSupported = refusing;
+let softwareEncoders = 0;
+const configure = VideoEncoder.prototype.configure;
+VideoEncoder.prototype.configure = function (config) {
+  softwareEncoders += 1;
+  configure.call(this, { ...config, hardwareAcceleration: "prefer-software" });
+};
 ${BARS}${EDITOR_HOST}${FRAME_COUNT}
 const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
 const misses = (/** @type {number[][]} */ shown) => shown.filter(([frame, got]) => got !== frame).map(([frame, got]) => frame + ">" + got);
@@ -2986,6 +2992,7 @@ for (const [name, num, den] of /** @type {[string, number, number][]} */ ([["h26
   }
 }
 if (Object.values(found).every((entry) => typeof entry === "string")) skip("webcodecs-video", "no media element plays the files", { found });
+if (softwareEncoders === 0) wrong.push("no export used the encoder of this page");
 report({ ok: wrong.length === 0, wrong, found });
 `;
 }
