@@ -24,6 +24,7 @@ mod d3d12va_probe;
 #[cfg(any(test, all(target_os = "windows", feature = "hwencode")))]
 mod d3d12va_store;
 mod decode;
+mod decode_memory;
 mod diagnose_request;
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 mod dx12_adapters;
@@ -70,6 +71,7 @@ mod serve_io;
 #[cfg(all(target_os = "linux", feature = "hwencode"))]
 mod smaller_export;
 mod still;
+mod still_session;
 mod surface_plan;
 mod teardown;
 mod termination;

@@ -156,6 +156,223 @@ fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
     .expect("run")
 }
 
+struct Acknowledging<F> {
+    seen: F,
+    frame: Vec<u8>,
+}
+
+impl<F: FnMut(&Value, &[u8])> std::io::Write for Acknowledging<F> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.frame.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let frame = std::mem::take(&mut self.frame);
+        for (message, attachments) in crate::serve_io::messages_of(&frame) {
+            if message["type"] == "extract.step" {
+                let delivered = attachments.first().map_or(&[][..], |first| &first.bytes);
+                (self.seen)(&message, delivered);
+                let id = message["requestId"].as_str().expect("id");
+                let ack = json!({ "seq": message["seq"], "emits": [] }).to_string();
+                crate::extract_request::route_ack(id, ack);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn extract_on(
+    host: &mut Host,
+    request: &Value,
+    seen: impl FnMut(&Value, &[u8]) + Send + 'static,
+) -> Result<Value, HostError> {
+    let Request::Extract(parsed) = parse_request(&request.to_string())? else {
+        unreachable!("an extract line parses as an extract");
+    };
+    let id = request["requestId"].as_str().expect("id");
+    let _request = crate::termination::terminations().begin_request(id);
+    let out = crate::serve_io::Responder::new(Box::new(Acknowledging {
+        seen,
+        frame: Vec::new(),
+    }));
+    crate::extract_request::handle(
+        host,
+        *parsed,
+        &out,
+        crate::extract_request::ExtractOptions::DEFAULT,
+    )
+}
+
+fn graded_project(runtime_effect: bool) -> Value {
+    let mut project = super::stills::titled_project();
+    project["effect_resources"] =
+        json!([{ "id": "grade", "kind": "lut3d", "locator": "asset://grade" }]);
+    let mut nodes = vec![
+        json!({ "id": "clip", "op": { "type": "clip" } }),
+        json!({ "id": "graded", "op": { "type": "effect", "input": "clip", "effect": {
+            "id": "alpha2.effect.lut-3d", "version": 1, "resources": { "lut": "grade" } } } }),
+    ];
+    if runtime_effect {
+        nodes.push(
+            json!({ "id": "tinted", "op": { "type": "effect", "input": "graded",
+            "effect": { "id": "test.tint", "version": 1 } } }),
+        );
+    }
+    let output = nodes.last().expect("nodes")["id"].clone();
+    project["compositions"]
+        .as_array_mut()
+        .expect("compositions")
+        .push(json!({ "id": "grade", "nodes": nodes, "output": output }));
+    for track in project["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+    {
+        if track["id"] == "titles" {
+            track["clips"][0]["composition"] = json!({ "id": "grade" });
+        }
+    }
+    project
+}
+
+#[test]
+fn timeline_frames_of_a_run_are_the_stills_at_their_times() {
+    let _gpu = gpu_test_lock();
+    let size = json!({ "width": 64, "height": 43 });
+    for renderer in [
+        crate::config::RendererPolicy::Gpu,
+        crate::config::RendererPolicy::Cpu,
+    ] {
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        let gpu = renderer == crate::config::RendererPolicy::Gpu;
+        let inputs = json!({
+            "protocolVersion": 2, "project": graded_project(gpu),
+            "assets": super::stills::assets(), "fonts": [super::stills::font()],
+            "effectAssets": { "grade": corpus("parity-grade.cube") },
+            "effects": if gpu { json!([{ "id": "test.tint", "version": 1, "kind": "effect",
+                "wgslBody": "fn effect(uv: vec2f, src: vec4f) -> vec4f { return vec4f(src.r, 0.0, src.b, src.a); }" }]) }
+                else { json!([]) },
+        });
+        let with = |fields: Value| {
+            let mut request = inputs.clone();
+            for (key, value) in fields.as_object().expect("fields") {
+                request[key] = value.clone();
+            }
+            request
+        };
+        let delivered = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&delivered);
+        let mut described = descriptor();
+        described["input"]["format"] = json!("rgba8");
+        extract_on(
+            &mut host,
+            &with(json!({
+                "requestId": "run", "operation": "extract",
+                "descriptor": described,
+                "request": {
+                    "extractor": "alpha2.test.digest", "version": 1,
+                    "input": { "from": "timeline", "size": 64, "range": { "start": 0, "end": 180_000 },
+                        "passes": [{ "start": 0, "direction": "forward" },
+                            { "start": 179_999, "direction": "backward" }] },
+                    "outputs": { "digest": "frames" }
+                }
+            })),
+            move |step, picture| {
+                if step["step"] == "video" {
+                    let time = step["time"].as_i64().expect("time");
+                    kept.lock().expect("kept").push((time, picture.to_vec()));
+                }
+            },
+        )
+        .expect("a run");
+        let delivered = std::mem::take(&mut *delivered.lock().expect("delivered"));
+        assert_eq!(delivered.len(), 72, "36 frames each way");
+        let mut again = delivered[..36].to_vec();
+        again.reverse();
+        assert!(
+            again == delivered[36..],
+            "{renderer:?}: the way back differs"
+        );
+        let directory = scratch_directory(&format!("timeline-frames-{renderer:?}"));
+        for (time, picture) in delivered[..36].iter().step_by(5) {
+            let path = directory.join(format!("{time}.png"));
+            let still = with(json!({
+                "requestId": "still", "operation": "still", "size": size,
+                "stills": [{ "time": time, "output": path }],
+            }));
+            host.handle(
+                parse_request(&still.to_string()).expect("a still request"),
+                &mut |_| Ok(()),
+            )
+            .expect("a still");
+            let (drawn, pixels) = super::stills::read_png(&path);
+            assert_eq!(drawn, (64, 43));
+            assert!(
+                pixels == *picture,
+                "{renderer:?}: the frame at {time} differs"
+            );
+        }
+    }
+}
+
+fn with_timeline_frames(
+    video: &str,
+    project: &Value,
+    read: impl FnOnce(&mut crate::extract_request::TimelineFrames<'_>),
+) {
+    let mut host = create_host_with(
+        VideoDecodePolicy::Software,
+        crate::config::RendererPolicy::Cpu,
+    )
+    .expect("host");
+    let project = project.to_string();
+    let (paths, _) = host
+        .extract_media(
+            &project,
+            &HashMap::from([("v".to_owned(), corpus(video).into())]),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &[],
+            crate::protocol::ExportMedia::default(),
+            None,
+            alpha2_host_protocol::requests::RemoteContentHash::default(),
+        )
+        .expect("media");
+    let project = Project::from_json(&project).expect("project");
+    let range = project.default_export_range().expect("range");
+    let mut frames = crate::extract_request::TimelineFrames {
+        host: &mut host,
+        project,
+        assets: &paths,
+        effect_assets: &HashMap::new(),
+        effects: Vec::new(),
+        range,
+        session: None,
+    };
+    read(&mut frames);
+    if let Some(session) = frames.session.take() {
+        session.finish().expect("closes");
+    }
+    host.end_extract();
+}
+
+#[test]
+fn a_timeline_run_keeps_one_decoder_open() {
+    let _gpu = gpu_test_lock();
+    with_timeline_frames(VIDEO, &project(), |frames| {
+        for frame in 0..15 {
+            frames
+                .frame(MediaTime::from_ticks(frame * 4_000), 64, None)
+                .expect("a frame");
+        }
+        let metrics = &frames.session.as_ref().expect("one session").metrics;
+        assert_eq!(metrics.software_decoded_frames, 15);
+        assert_eq!(metrics.decoder_session_reopens, 0);
+    });
+}
+
 #[test]
 fn a_client_extractor_gives_the_data_the_rust_one_does() {
     let _gpu = gpu_test_lock();

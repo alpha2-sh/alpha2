@@ -1,0 +1,163 @@
+use alpha2_container::DemuxError;
+use alpha2_host_media::remote::SourceLocation;
+
+use super::*;
+
+struct Ending {
+    given: usize,
+    failed: bool,
+    records: usize,
+}
+
+fn drained(decoder: &mut dyn Decoder) -> (usize, bool) {
+    let mut given = 0;
+    loop {
+        match decoder.decode_next(&CancelToken::default()) {
+            Ok(DecodeEvent::EndOfStream) => return (given, false),
+            Ok(_) => given += 1,
+            Err(_) => return (given, true),
+        }
+    }
+}
+
+fn pictures(source: impl Into<SourceLocation>, policy: DecodePolicy) -> Ending {
+    let mut decoder = NativeDecoder::open(source).expect("pictures");
+    decoder.set_decode_policy(policy);
+    let (given, failed) = drained(&mut decoder);
+    let records = decoder.decode_diagnostics().corrupt_packets.len();
+    Ending {
+        given,
+        failed,
+        records,
+    }
+}
+
+fn sound(source: impl Into<SourceLocation>, policy: DecodePolicy) -> Ending {
+    let mut decoder = NativeAudioDecoder::open(source, 48_000).expect("sound");
+    decoder.set_decode_policy(policy);
+    let (given, failed) = drained(&mut decoder);
+    let records = decoder.decode_diagnostics().corrupt_packets.len();
+    Ending {
+        given,
+        failed,
+        records,
+    }
+}
+
+fn cut_to(directory: &Path, name: &str, data: &[u8]) -> PathBuf {
+    let path = directory.join(name);
+    std::fs::write(&path, data).expect("write");
+    path
+}
+
+fn reader_says_cut(path: &Path) -> bool {
+    let mut reader = alpha2_container::open(path).expect("opens");
+    let mut cut = false;
+    for track in reader.tracks().to_vec() {
+        cut |= loop {
+            match reader.next_packet(track.id) {
+                Ok(Some(_)) => {}
+                Ok(None) => break false,
+                Err(DemuxError::Truncated { .. }) => break true,
+                Err(error) => panic!("{error}"),
+            }
+        };
+    }
+    cut
+}
+
+#[test]
+fn a_file_cut_between_pictures_ends_a_tolerant_decode_with_one_record() {
+    let cut = corpus("h264-cut-between-pictures.mov");
+    let tolerant = pictures(cut.as_path(), DecodePolicy::Tolerant);
+    assert!(!tolerant.failed);
+    assert_eq!((tolerant.given, tolerant.records), (181, 1));
+    assert!(pictures(cut.as_path(), DecodePolicy::Strict).failed);
+    let tolerant = sound(cut.as_path(), DecodePolicy::Tolerant);
+    assert!(!tolerant.failed && tolerant.given > 0 && tolerant.records > 0);
+    assert!(sound(cut.as_path(), DecodePolicy::Strict).failed);
+
+    let mut decoder = NativeDecoder::open(cut.as_path()).expect("pictures");
+    decoder.set_decode_policy(DecodePolicy::Tolerant);
+    drained(&mut decoder);
+    decoder.flush().expect("back to the last picture");
+    drained(&mut decoder);
+    assert_eq!(decoder.decode_diagnostics().corrupt_packets.len(), 1);
+}
+
+#[test]
+fn a_matroska_file_is_cut_off_only_when_media_is_missing() {
+    let directory = alpha2_test_support::scratch_dir("cut-matroska");
+    let whole = std::fs::read(corpus("h264-pcm-index-first.mkv")).expect("file");
+    let mut live = whole.clone();
+    let segment = whole
+        .windows(4)
+        .position(|bytes| bytes == [0x18, 0x53, 0x80, 0x67])
+        .expect("a segment");
+    live[segment + 4..segment + 12].copy_from_slice(&[1, 255, 255, 255, 255, 255, 255, 255]);
+    let whole_cluster = whole.len() - 16_790;
+    for (name, data, cut) in [
+        ("whole.mkv", &whole[..], false),
+        ("inside-the-cues.mkv", &whole[..whole.len() - 1], false),
+        ("between.mkv", &whole[..110_405], true),
+        ("inside.mkv", &whole[..109_916], true),
+        ("live.mkv", &live[..], false),
+        ("live-to-a-cluster.mkv", &live[..whole_cluster], false),
+        ("live-inside.mkv", &live[..109_916], true),
+    ] {
+        let path = cut_to(&directory, name, data);
+        assert_eq!(reader_says_cut(&path), cut, "{name}");
+        for ending in [
+            pictures(path.as_path(), DecodePolicy::Strict),
+            sound(path.as_path(), DecodePolicy::Strict),
+        ] {
+            assert_eq!(ending.failed, cut, "{name}");
+        }
+        for ending in [
+            pictures(path.as_path(), DecodePolicy::Tolerant),
+            sound(path.as_path(), DecodePolicy::Tolerant),
+        ] {
+            assert!(!ending.failed && ending.given > 0, "{name}");
+            assert_eq!(ending.records > 0, cut, "{name}");
+        }
+    }
+}
+
+#[test]
+fn whole_files_are_not_cut_off() {
+    for name in [
+        "h264-pcm-index-first.mov",
+        "h264-pcm-index-first.mkv",
+        "matroska-groups.mkv",
+        "frame-rounding-vfr-ms.mkv",
+        "vp9-alpha-gop.webm",
+    ] {
+        assert!(
+            !pictures(corpus(name), DecodePolicy::Strict).failed,
+            "{name}"
+        );
+    }
+    for name in [
+        "audio-gap.mkv",
+        "audio-opus-5.1.webm",
+        "video-short-audio-long.mkv",
+    ] {
+        assert!(!sound(corpus(name), DecodePolicy::Strict).failed, "{name}");
+    }
+}
+
+#[test]
+fn a_fragmented_file_is_cut_off_inside_its_media_data() {
+    let directory = alpha2_test_support::scratch_dir("cut-fragments");
+    let source = copies::fragmented_copy_source("cut", None);
+    let data = std::fs::read(&source).expect("file");
+    for step in 2..=20 {
+        let length = data.len() * step / 20;
+        let path = cut_to(&directory, "part.mp4", &data[..length]);
+        let cut = length < data.len();
+        assert_eq!(reader_says_cut(&path), cut, "{length}");
+        let failed = pictures(path.as_path(), DecodePolicy::Strict).failed
+            || sound(path.as_path(), DecodePolicy::Strict).failed;
+        assert_eq!(failed, cut, "{length}");
+    }
+}

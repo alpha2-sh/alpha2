@@ -712,18 +712,62 @@ fn a_long_jump_forward_seeks_instead_of_decoding_every_frame_between() {
         )
     };
     decode(&mut state, 0);
-    assert_eq!(decode(&mut state, 240_000), (240_000, 60));
+    let (pts, decoded) = decode(&mut state, 240_000);
+    assert_eq!(pts, 240_000);
+    assert!(decoded <= 4, "{decoded} frames decoded over two keyframes");
     let (pts, decoded) = decode(&mut state, 612_000);
     assert_eq!(pts, 612_000);
     assert!(decoded <= 4, "{decoded} frames decoded for a 3 s jump");
-    assert!(crate::decode::decodes_on(
-        MediaTime::ZERO,
-        crate::decode::MAX_SEQUENTIAL_DECODE_GAP
-    ));
-    assert!(!crate::decode::decodes_on(
-        MediaTime::ZERO,
-        MediaTime::from_ticks(crate::decode::MAX_SEQUENTIAL_DECODE_GAP.ticks() + 1)
-    ));
+}
+
+#[test]
+fn a_sped_up_clip_decodes_from_the_keyframe_nearest_each_frame() {
+    let project: Project = serde_json::from_str(include_str!(
+        "../../../../tests/cases/host-video-export-project.json"
+    ))
+    .expect("video export project");
+    let long = [2, 40, 41, 59].as_slice();
+    for (name, frames, gop, refill, speeds) in [
+        ("h264-pcm-index-first.mov", 300, 30, 8, long),
+        ("h264-pcm-index-first.mkv", 300, 30, 8, long),
+        ("h264-frame-count-30.mp4", 30, 10, 10, &[2, 29]),
+    ] {
+        let assets = HashMap::from([("video-source".to_owned(), corpus(name))]);
+        let open = || {
+            let mut state = ExportDecodeState::new(&project, &crate::tests::locations(&assets))
+                .expect("decode state");
+            state.decoder_threads = 4;
+            state
+        };
+        for &speed in speeds {
+            let mut state = open();
+            let mut single = open();
+            presented(&mut state, "clip-a", 0);
+            assert_eq!(
+                state.decoders[&cursor_of("clip-a")].refill().ticks(),
+                refill * 4_000
+            );
+            let most = speed.min(gop - 1 + usize::try_from(refill).expect("a count"));
+            for frame in (speed..frames).step_by(speed) {
+                let time = i64::try_from(frame).expect("fits") * 4_000;
+                let before = state.software_decoded_frames;
+                let pts = presented(&mut state, "clip-a", time);
+                assert!((pts - time).abs() <= 60, "{name}: {pts} for {time}");
+                let decoded =
+                    usize::try_from(state.software_decoded_frames - before).expect("a count");
+                assert!(decoded <= most, "{name} at {speed}x: {decoded} for {time}");
+                presented(&mut single, &format!("at-{frame}"), time);
+                let shown = |state: &ExportDecodeState, clip: &str| {
+                    let frame = &state.decoded[&cursor_of(clip)].frame;
+                    frame.as_cpu().expect("a software picture").clone()
+                };
+                assert!(
+                    shown(&state, "clip-a") == shown(&single, &format!("at-{frame}")),
+                    "{name} at {speed}x: {time}"
+                );
+            }
+        }
+    }
 }
 
 /// long-gop.mp4 has 33 frames at 30 fps, keyframes at 0 and 30.

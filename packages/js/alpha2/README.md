@@ -82,7 +82,7 @@ engine.endExport();
 
 - A `waiting` ticket lists missing source frames (`missingFrames`); upload them and call `beginExportFrame()` again to resume at the same frame.
 - `beginExportFrame()` can be called before a prior readback resolves to pipeline GPU rendering and readback.
-- `exportToSink` in `alpha2/exporter` drives this loop into an encoder sink. `MediabunnySink` in `alpha2/mediabunny` writes MP4, MOV, MKV, or WebM via WebCodecs.
+- `exportToSink` in `alpha2/exporter` drives this loop into an encoder sink. `MediabunnySink` in `alpha2/mediabunny` writes MP4, MOV, MKV, or WebM via WebCodecs. MP4 and MOV files have their index in front of the media, so they need `durationSeconds`, the longest the output can be, and `frameRate` for video.
 - `MediabunnyAudioSink` is an audio-only sink for `renderOfflineAudio` in `alpha2/audio`: writes WAVE PCM (`pcm-f32`, `pcm-s24`, or `pcm-s16`) or a single AAC/Opus track in MP4, MOV, MKV, or WebM. Pass the mix for an audio-only export, or tap channels (`audioTapChannel`) for a stem.
 
 ## Audio

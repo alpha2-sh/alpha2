@@ -653,6 +653,33 @@ impl AudioRenderer {
         Ok(needs)
     }
 
+    /// The source intervals the block at `start_sample` reads once playback has reached it, for a
+    /// host that opens or decodes sources early.
+    ///
+    /// Unlike [`Self::audio_needs`] this never adds the settling replay of a seek, wherever the
+    /// renderer stands now.
+    ///
+    /// # Errors
+    /// As [`Self::audio_needs`].
+    pub fn audio_needs_ahead(
+        &self,
+        snapshot: &EngineProject,
+        start_sample: i64,
+        frames: usize,
+    ) -> Result<Vec<AudioNeed>, EngineError> {
+        self.check_block(start_sample, frames)?;
+        let mut needs = Vec::new();
+        self.block_needs(
+            snapshot,
+            start_sample,
+            frames,
+            None,
+            &mut AudioSpanScratch::default(),
+            &mut needs,
+        )?;
+        Ok(needs)
+    }
+
     /// Adds what one block of [`Self::mix_block`] reads to `needs`.
     fn block_needs(
         &self,

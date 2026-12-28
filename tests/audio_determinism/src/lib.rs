@@ -1604,7 +1604,7 @@ mod tests {
 
     const EXPECTED_LOUDNESS: u64 = 0x078b_c676_bc76_f77c;
 
-    const EXPECTED_STRETCH: u64 = 0xcd19_90c6_1b59_d71f;
+    const EXPECTED_STRETCH: u64 = 0xad51_67e0_73f3_f9db;
 
     #[test]
     fn gain_and_pan_following_data_match_the_same_curves_as_keyframes() {
@@ -1808,7 +1808,7 @@ mod tests {
         );
     }
 
-    const EXPECTED_MAPPED_MIX: u64 = 0x383c_6685_9c93_09ec;
+    const EXPECTED_MAPPED_MIX: u64 = 0xfa3a_3c6f_48c4_56ff;
 
     #[test]
     fn the_mapped_tracks_alone_hash_to_what_they_did_before_the_pitched_ones() {
@@ -1816,7 +1816,7 @@ mod tests {
         assert_eq!(hash, EXPECTED_MAPPED_MIX, "{hash:016x}");
     }
 
-    const EXPECTED_MAPPED_AND_PITCHED_MIX: u64 = 0x017c_b8b4_4615_2941;
+    const EXPECTED_MAPPED_AND_PITCHED_MIX: u64 = 0x78de_f75a_f1d8_fb4d;
 
     #[test]
     fn the_mapped_and_pitched_mix_hashes_to_the_same_value_everywhere() {
@@ -1828,7 +1828,7 @@ mod tests {
         );
     }
 
-    const EXPECTED_TIME_CURVES: u64 = 0x9244_377a_93c2_844c;
+    const EXPECTED_TIME_CURVES: u64 = 0xf99a_eab6_b024_b5e6;
 
     #[test]
     fn the_time_curve_mix_hashes_to_the_same_value_everywhere() {

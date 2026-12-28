@@ -4,8 +4,7 @@ use crate::capabilities::{
     NativeVideoCodec, NativeVideoEncoderSelection, VideoEncoderOpenRequest, open_video_encoder,
 };
 use crate::convert::{
-    codec_thread_budget, configure_rgba_to_yuv, encode_adapter_error, encode_adapter_error_at,
-    tick_base,
+    codec_thread_budget, encode_adapter_error, encode_adapter_error_at, tick_base,
 };
 use crate::encode::{EncodeStageTimings, timed};
 use crate::partial::{OutputTarget, PartialOutput, PublishReport, SeekNeed};
@@ -246,14 +245,8 @@ impl NativeVideoEncodeSink {
             .write_header(&mut crate::convert::muxer_header_options(config.container))
             .map_err(encode_adapter_error)?;
         stream_time_base = output.streams()[usize::try_from(stream_index).unwrap_or(0)].time_base;
-        let mut scaler = alpha2_ffmpeg_bridge::PackedScaler::new(
-            width,
-            height,
-            ffi::AV_PIX_FMT_RGBA,
-            ffi::AV_PIX_FMT_YUV420P,
-        )
-        .map_err(|_| EncodeError::Adapter("cannot create RGBA to YUV scaler".into()))?;
-        configure_rgba_to_yuv(&mut scaler, config.color).map_err(encode_adapter_error)?;
+        let chroma = config.codec.model().chroma_location();
+        let scaler = crate::convert::rgba_to_yuv420p(width, height, config.color, chroma)?;
         Ok(Self {
             output: Some(output),
             partial,
@@ -264,7 +257,7 @@ impl NativeVideoEncodeSink {
             frame_units: crate::mux::frame_units(config.frame_rate, encoder_time_base),
             stream_time_base,
             scaler,
-            yuv_input: crate::convert::Yuv420pConverter::new(config.color),
+            yuv_input: crate::convert::Yuv420pConverter::new(config.color, chroma),
             width,
             height,
             last_pts: None,

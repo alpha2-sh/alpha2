@@ -43,6 +43,7 @@ import {
   editorPauseKeepsEdit,
   editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
+  editorTitleThumbnailPerStep,
   editorRemovesShownProxy,
   editorScrubForwardSteps,
   editorScrubNearestFirst,
@@ -67,6 +68,7 @@ import {
   fixedAudioMix,
   loudnessUnderLimiter,
   stemsAreWrittenFromTaps,
+  editorAudioOpenFiles,
 } from "./audio.mjs";
 import {
   audioClockTracking,
@@ -243,6 +245,7 @@ export const cases = {
   "editor-edit-while-playing-worker": () => editorEditWhilePlaying(true),
   "editor-expired-url-main-renderer": editorExpiredUrlMainRenderer,
   "editor-failed-reads": editorFailedReads,
+  "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
@@ -276,6 +279,7 @@ export const cases = {
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
+  "editor-audio-open-files": editorAudioOpenFiles,
   "decoder-damaged-packet": decoderDamagedPacket,
   "webcodecs-decoder-queue": webcodecsDecoderQueue,
   "hdr-hevc-source": hdrHevcSource,

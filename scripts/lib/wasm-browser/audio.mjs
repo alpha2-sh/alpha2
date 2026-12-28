@@ -537,7 +537,7 @@ if (typeof AudioEncoder === "undefined") {
     }
     const engine = fixtureEngine();
     const sink = new MediabunnyAudioSink({
-      container, codec, bitrate: 128000, sampleRate,
+      container, codec, bitrate: 128000, sampleRate, durationSeconds: RANGE.frames / fixture.sampleRate,
       audioResampler: await import("/packages/js/alpha2/wasm/alpha2_wasm.js"),
       destination: { kind: "memory", maxBytes: 1 << 24 },
     });
@@ -880,5 +880,111 @@ const level = Math.round(Math.abs(mixed[512]) * 1000) / 1000;
 await supplier.close();
 engine.free();
 report({ ok: missing.length === 0 && level > 0.1, missing, level });
+`;
+}
+
+export function editorAudioOpenFiles() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { BlobSource } = await import("mediabunny");
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { AudioWindowSupplier } = await import("/packages/js/editor/dist/browser/runtime/audio.js");
+const FILES = 24;
+const SECONDS = 40;
+const RATE = 48000;
+const BLOCK = 4096;
+/** @type {Set<any>} */
+const inputs = new Set();
+const prototype = /** @type {any} */ (BlobSource.prototype);
+const read = prototype._read;
+prototype._read = function (/** @type {any[]} */ ...range) {
+  inputs.add(this);
+  return read.apply(this, range);
+};
+let slices = 0;
+const slice = Blob.prototype.slice;
+Blob.prototype.slice = function (...range) {
+  slices += 1;
+  return slice.apply(this, range);
+};
+let open = 0;
+let opened = 0;
+const openDecoder = MediabunnyAudioDecoder.open;
+MediabunnyAudioDecoder.open = async (...values) => {
+  const decoder = await openDecoder.apply(MediabunnyAudioDecoder, values);
+  opened += 1;
+  open += 1;
+  const close = decoder.close.bind(decoder);
+  decoder.close = () => {
+    open -= 1;
+    close();
+  };
+  return decoder;
+};
+const frames = SECONDS * RATE;
+const header = new DataView(new ArrayBuffer(44));
+const text = (/** @type {number} */ at, /** @type {string} */ letters) =>
+  [...letters].forEach((letter, index) => header.setUint8(at + index, letter.charCodeAt(0)));
+text(0, "RIFF");
+header.setUint32(4, 36 + frames * 4, true);
+text(8, "WAVEfmt ");
+header.setUint32(16, 16, true);
+header.setUint16(20, 1, true);
+header.setUint16(22, 2, true);
+header.setUint32(24, RATE, true);
+header.setUint32(28, RATE * 4, true);
+header.setUint16(32, 4, true);
+header.setUint16(34, 16, true);
+text(36, "data");
+header.setUint32(40, frames * 4, true);
+const samples = new Int16Array(frames * 2).fill(8192);
+const ids = Array.from({ length: FILES }, (_, index) => "clip" + index);
+const assets = new Map(ids.map((id) => [id, { id, kind: "audio", hasAudio: true, audioDecodable: true,
+  file: new File([header, samples], id + ".wav", { type: "audio/wav" }) }]));
+const span = SECONDS * 120000;
+const project = {
+  schema_version: 1, id: "many", name: "Many",
+  settings: { width: 16, height: 16, frame_rate: { num: 30, den: 1 }, sample_rate: RATE },
+  sources: ids.map((id) => ({ id, locator: "asset://" + id, kind: "audio" })),
+  timeline: { tracks: [{ id: "a", name: "A", kind: "audio", clips: ids.map((id, index) => ({ id: "c" + index, source_id: id,
+    timeline_range: { start: index * span, end: (index + 1) * span }, source_range: { start: 0, end: span } })) }] },
+};
+const engine = wasm.WebEffectRegistry.createCpu();
+engine.loadProject(JSON.stringify(project));
+/** @type {string[]} */
+const errors = [];
+const supplier = new AudioWindowSupplier({ get: (id) => assets.get(id) }, { onError: (error) => errors.push(String(error)) });
+supplier.configure(engine, project);
+let quietest = 1;
+const play = async (/** @type {number} */ from, /** @type {number} */ to) => {
+  for (let start = from; start < to; start += BLOCK) {
+    await supplier.supply(start, BLOCK);
+    const mix = engine.renderAudio(BigInt(start), BLOCK, true);
+    quietest = Math.min(quietest, Math.abs(mix[BLOCK / 2]));
+  }
+};
+const cachedBytes = () => [...inputs].reduce((sum, input) => sum
+  + input._orchestrator.cache.reduce((/** @type {number} */ held, /** @type {any} */ entry) => held + entry.bytes.length, 0), 0);
+const heldSeconds = () => ids.flatMap((id) => JSON.parse(engine.audioRetainedWindows(id, undefined)))
+  .reduce((sum, { startSample, endSample }) => sum + (endSample - startSample) / RATE, 0);
+await play(0, frames);
+const oneFile = { slices, cachedMb: cachedBytes() / 1e6 };
+let mostOpen = 0, mostSeconds = 0, mostCachedMb = 0;
+for (let index = 1; index < FILES; index += 1) {
+  await play(index * frames, index * frames + RATE);
+  mostOpen = Math.max(mostOpen, open);
+  mostSeconds = Math.max(mostSeconds, heldSeconds());
+  mostCachedMb = Math.max(mostCachedMb, cachedBytes() / 1e6);
+}
+const openedFiles = opened;
+await supplier.close();
+await new Promise((resolve) => setTimeout(resolve));
+engine.free();
+report({
+  ok: errors.length === 0 && quietest > 0.1 && openedFiles === FILES && mostOpen <= 5 && open === 0
+    && mostCachedMb < 40 && oneFile.cachedMb < 4 && mostSeconds < 30,
+  errors, quietest, openedFiles, mostOpen, leftOpen: open, oneFile, mostCachedMb, mostSeconds,
+});
 `;
 }

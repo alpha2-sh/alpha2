@@ -457,3 +457,40 @@ fn a_preview_whose_sound_does_not_decode_says_why_once() {
     let aac = crate::extract_cases::tests_dir().join("corpus/audio-only-aac-priming.m4a");
     failures_of_repeated_plays(Some(&aac));
 }
+
+#[test]
+fn a_loop_that_sounds_goes_on_in_place_when_the_frame_rate_changes() {
+    const LENGTH: i64 = SECOND / 2;
+    let wav = Wav::new("loop-rate");
+    if !an_output_opens(&wav) {
+        return;
+    }
+    for (rounds, fps) in [(0, 60), (1, 30), (1, 60)] {
+        let mut preview = Preview::new(sound_showing(&[&wav.0], 30, 0));
+        preview.apply(Command::Play(PlayOptions {
+            start_ticks: Some(0),
+            end_ticks: Some(LENGTH),
+            looping: true,
+            rate: 1.0,
+        }));
+        let heard = |preview: &Preview| {
+            let audio = preview.state.audio.as_ref().expect("audio");
+            preview.state.ticks_at(audio.heard_run_sample())
+        };
+        while heard(&preview) < rounds * LENGTH + LENGTH / 5 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let before = heard(&preview);
+        preview.update(sound_showing(&[&wav.0], fps, 1));
+        let turn = preview.state.turn();
+        let after = heard(&preview);
+        let Some(Turn::Show(shown)) = turn else {
+            panic!("round {rounds}, {fps} fps: {turn:?}");
+        };
+        let frame = SECOND / i64::from(fps);
+        assert!(
+            (before - frame..=after).any(|heard| heard.rem_euclid(LENGTH) == shown.ticks()),
+            "round {rounds}, {fps} fps: {shown:?} between {before} and {after}"
+        );
+    }
+}

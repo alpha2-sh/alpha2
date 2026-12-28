@@ -401,6 +401,11 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    */
   audioNeeds(startSample: bigint, frames: number): string;
   /**
+   * {@link audioNeeds} for a block that playback has yet to reach, for a host that opens or decodes
+   * sources early: without the settling history a seek there would replay.
+   */
+  audioNeedsAhead(startSample: bigint, frames: number): string;
+  /**
    * Starts (from empty) or stops loudness metering before the master limiter. Starting resets the
    * normalization gain so the mix is measured as authored.
    */

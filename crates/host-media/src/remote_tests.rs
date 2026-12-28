@@ -532,8 +532,8 @@ fn a_read_with_no_byte_for_30_seconds_is_media_unreachable() {
 
 #[test]
 fn a_network_wait_is_not_a_stall_under_a_lowered_stall_limit() {
-    const STALL_LIMIT: Duration = Duration::from_millis(100);
-    const SERVER_DELAY: Duration = Duration::from_millis(300);
+    const STALL_LIMIT: Duration = Duration::from_millis(500);
+    const SERVER_DELAY: Duration = Duration::from_millis(800);
     let script = Script::with_hook(2 * MIB, |script, request, index| {
         (index > 0).then(|| {
             let body = Slow {

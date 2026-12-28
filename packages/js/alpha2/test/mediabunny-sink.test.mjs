@@ -194,7 +194,7 @@ function exporter(frames, failAt, onBegin = () => {}) {
 function streamSink(file, tracks = { video: true }, options = {}) {
   return new MediabunnySink({
     container: "mp4",
-    ...options,
+    durationSeconds: 10,
     ...(tracks.video
       ? {
           videoCodec: "vp9",
@@ -207,6 +207,7 @@ function streamSink(file, tracks = { video: true }, options = {}) {
       kind: "stream",
       writable: new WritableFileDestination(file).writable,
     },
+    ...options,
   });
 }
 
@@ -371,6 +372,7 @@ test("each container writes its own file through a stream destination", async ()
     const file = swapFile();
     const sink = new MediabunnySink({
       container,
+      durationSeconds: 10,
       videoCodec: video,
       videoRateControl: { bitrate: 1_000_000, bitrateMode: "variable" },
       frameRate: { num: 30, den: 1 },
@@ -411,6 +413,7 @@ test("a codec the container does not offer is refused before the destination is 
       () =>
         new MediabunnySink({
           container,
+          durationSeconds: 10,
           ...tracks,
           videoRateControl: { bitrate: 1_000_000, bitrateMode: "variable" },
           audioBitrate: 128_000,
@@ -488,6 +491,7 @@ test("the sink's video track keeps one sample duration at every rate it declares
     const frames = 600;
     const sink = new MediabunnySink({
       container: "mp4",
+      durationSeconds: (frames * den) / num,
       videoCodec: "vp9",
       videoRateControl: { bitrate: 1_000_000, bitrateMode: "variable" },
       frameRate: { num, den },
@@ -665,6 +669,7 @@ test("a cancel during finish discards the output even when finalizing completes 
         ? streamSink(file)
         : new MediabunnySink({
             container: "mp4",
+            durationSeconds: 10,
             videoCodec: "vp9",
             videoRateControl: { bitrate: 1_000_000, bitrateMode: "variable" },
             frameRate: { num: 30, den: 1 },
@@ -798,6 +803,7 @@ test("a 10-bit export asks for a codec level that holds its picture size", async
     encoders.configs = [];
     const sink = new MediabunnySink({
       container: "mp4",
+      durationSeconds: 10,
       videoCodec,
       videoBitDepth: 10,
       videoSize: { width, height },
@@ -867,6 +873,8 @@ for (const [name, extra] of [
       () =>
         new MediabunnySink({
           container: "mp4",
+          durationSeconds: 1,
+          frameRate: { num: 30, den: 1 },
           videoCodec: "avc",
           videoRateControl: { bitrate: 8_000_000, bitrateMode: "variable" },
           videoLatencyMode: "quality",
@@ -885,7 +893,7 @@ for (const [name, extra] of [
 
 test("a 10-bit sink without a codec string needs a valid picture size and frame rate", async () => {
   const options = (extra) => ({
-    container: "mp4",
+    container: "mkv",
     videoCodec: "hevc",
     videoBitDepth: 10,
     videoRateControl: { bitrate: 8_000_000, bitrateMode: "variable" },
@@ -917,4 +925,142 @@ test("a 10-bit sink without a codec string needs a valid picture size and frame 
     options({ videoSize: { width: 1920, height: 1080 } }),
   );
   await sized.abort(new Error("done"));
+});
+
+function boxesOf(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const names = [];
+  for (let at = 0; at < bytes.byteLength;) {
+    names.push(String.fromCharCode(...bytes.subarray(at + 4, at + 8)));
+    const size = view.getUint32(at);
+    at += size === 1 ? Number(view.getBigUint64(at + 8)) : size;
+  }
+  return names;
+}
+
+const planes = (frames) => [new Float32Array(frames), new Float32Array(frames)];
+
+test("mp4 and mov files have their index first", async () => {
+  for (const container of ["mp4", "mov"])
+    for (const kind of ["stream", "memory"]) {
+      const file = swapFile();
+      const sink = streamSink(
+        file,
+        { video: true },
+        {
+          container,
+          videoCodec: "avc",
+          durationSeconds: 1,
+          ...(kind === "memory"
+            ? { destination: { kind, maxBytes: 1 << 20 } }
+            : {}),
+        },
+      );
+      await exportToSink(exporter(30), sink, async () => {});
+      const bytes =
+        kind === "memory" ? new Uint8Array(sink.output.buffer) : file.committed;
+      const boxes = boxesOf(bytes);
+      const index = boxes.indexOf("moov");
+      assert.ok(
+        index !== -1 && index < boxes.indexOf("mdat"),
+        `${container} in ${kind}: ${boxes}`,
+      );
+    }
+});
+
+test("an mp4 or mov sink needs its longest length and a video frame rate", () => {
+  const options = {
+    videoCodec: "avc",
+    videoRateControl: { bitrate: 1_000_000, bitrateMode: "variable" },
+    destination: { kind: "memory", maxBytes: 1 << 20 },
+  };
+  const frameRate = { num: 30, den: 1 };
+  for (const container of ["mp4", "mov"]) {
+    for (const durationSeconds of [undefined, 0, -1, Number.NaN, Infinity])
+      assert.throws(
+        () =>
+          new MediabunnySink({
+            ...options,
+            container,
+            frameRate,
+            durationSeconds,
+          }),
+        { name: "RangeError", message: /^durationSeconds must be/ },
+      );
+    assert.throws(
+      () => new MediabunnySink({ ...options, container, durationSeconds: 1 }),
+      { name: "RangeError", message: /^frameRate is required/ },
+    );
+  }
+});
+
+test("a frame or block past the declared length is refused as invalid input", async () => {
+  const refused = (error) => error.failure?.code === "INVALID_INPUT";
+  const sink = streamSink(
+    swapFile(),
+    { video: true, audio: true },
+    { durationSeconds: 1 },
+  );
+  const frame = (timeTicks) => ({ frame: new TestVideoFrame(), timeTicks });
+  const block = (startSample) => ({
+    sourceId: "mix",
+    startSample,
+    generation: 0,
+    sampleRate: 48_000,
+    channels: planes(480),
+  });
+  await sink.writeAudio(block(47_520n));
+  await sink.writeVideo(frame(116_000n));
+  const late = frame(124_000n);
+  let closed = false;
+  late.frame.close = () => (closed = true);
+  await assert.rejects(sink.writeVideo(late), refused);
+  assert.equal(closed, true);
+  await assert.rejects(sink.writeAudio(block(48_000n)), refused);
+  await sink.abort(new Error("done"));
+});
+
+test("an export of the declared length fits its reserved index", async () => {
+  const cases = [
+    { seconds: 0.1, num: 30, den: 1, audioCodec: "aac" },
+    { seconds: 10.01, num: 30_000, den: 1_001, audioCodec: "aac" },
+    { seconds: 10.01, num: 30_000, den: 1_001, audioCodec: "opus" },
+  ];
+  for (const { seconds, num, den, audioCodec } of cases) {
+    const file = swapFile();
+    const sink = streamSink(
+      file,
+      { video: true },
+      {
+        durationSeconds: seconds,
+        frameRate: { num, den },
+        audioCodec,
+        audioBitrate: 128_000,
+      },
+    );
+    const packetFrames = audioCodec === "aac" ? 1_024 : 480;
+    const total = Math.ceil(seconds * 48_000);
+    const audio = (async () => {
+      for (let start = 0; start < total; start += packetFrames)
+        await sink.audioTrack.writeAudio({
+          sourceId: "mix",
+          startSample: BigInt(start),
+          generation: 0,
+          sampleRate: 48_000,
+          channels: planes(Math.min(packetFrames, total - start)),
+        });
+      await sink.audioTrack.finish();
+    })();
+    const frames = Math.ceil((seconds * num) / den - 1e-9);
+    for (let index = 0; index < frames; index += 1)
+      await sink.videoTrack.writeVideo({
+        frame: new TestVideoFrame(),
+        timeTicks: BigInt(Math.floor((index * 120_000 * den) / num)),
+      });
+    await Promise.all([audio, sink.videoTrack.finish()]);
+    const boxes = boxesOf(file.committed);
+    assert.ok(boxes.indexOf("moov") < boxes.indexOf("mdat"), `${boxes}`);
+    const kinds = (await tracksOf(file.committed)).map(([kind]) => kind);
+    assert.deepEqual(kinds.sort(), ["audio", "video"]);
+  }
 });
