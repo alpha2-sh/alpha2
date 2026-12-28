@@ -324,10 +324,10 @@ fn source_ids_seconds(count: usize) -> f64 {
     let text = format!("{{\"sources\":[{}]}}", sources.join(","));
     let root = Path::root("project");
     let tree = read::json(&text, &root).tree.expect("a tree");
-    let index = crate::diagnose::ids::IdIndex::build(&tree, &root);
     (0..5)
         .map(|_| {
             let started = std::time::Instant::now();
+            let index = crate::diagnose::ids::IdIndex::build(&tree, &root);
             let ids = index.ids(crate::diagnose::ids::Namespace::Source);
             assert_eq!(ids.len(), count);
             started.elapsed().as_secs_f64()
