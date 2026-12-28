@@ -27,7 +27,7 @@ use alpha2_host_pipeline::export::{
     StreamSources,
 };
 use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
-use alpha2_host_pipeline::providers::ProviderMedia;
+use alpha2_host_pipeline::providers::{ProviderMedia, is_drawn_at_its_stored_size};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{Project, ProviderSource};
 use alpha2_render::{RenderedTexture, Renderer, SurfacePresenter};
@@ -890,7 +890,7 @@ impl Showing {
             &self.fonts,
         );
         let providers = ProviderMedia::new(
-            &self.project,
+            &self.snapshot,
             files,
             (self.project.settings.width, self.project.settings.height),
             PREVIEW_PROVIDER_BYTES,
@@ -915,6 +915,10 @@ fn stale_sources(previous: &Showing, next: &Showing) -> HashSet<SourceId> {
         StalePresentations::Sources(sources) => sources,
     };
     let (before, after) = (&previous.request, &next.request);
+    let (stored, next_stored) = (
+        previous.snapshot.source_reductions(),
+        next.snapshot.source_reductions(),
+    );
     previous
         .project
         .sources
@@ -923,6 +927,11 @@ fn stale_sources(previous: &Showing, next: &Showing) -> HashSet<SourceId> {
             let id = source.id.as_str();
             engine.contains(id)
                 || declared.contains(id)
+                || source
+                    .provider
+                    .as_ref()
+                    .is_some_and(is_drawn_at_its_stored_size)
+                    && stored.of(&source.id) != next_stored.of(&source.id)
                 || before.assets.get(id) != after.assets.get(id)
                 || before.frames.get(id) != after.frames.get(id)
                 || before.resources.get(id) != after.resources.get(id)
@@ -3617,6 +3626,43 @@ mod tests {
             .frames
             .insert("a".into(), vec!["/a/0.png".into()]);
         assert_eq!(stale_sources(&before, &framed), ids(&["a"]));
+    }
+
+    #[test]
+    fn a_sticker_stored_at_another_size_is_drawn_anew() {
+        let shown_at = |scale: f32, format: &str| {
+            let mut project: serde_json::Value =
+                serde_json::from_str(&project_json(&[("a", "a.json"), ("b", "b.json")]))
+                    .expect("JSON");
+            project["sources"][0]["provider"] = serde_json::json!({"format": format});
+            project["timeline"]["tracks"][0]["clips"][0]["visual"] = serde_json::json!({
+                "scale": {"mode": "constant", "value": {"x": scale, "y": scale}}
+            });
+            Showing::new(
+                PlayerRequest {
+                    project_json: project.to_string(),
+                    ..PlayerRequest::default()
+                },
+                Vec::new(),
+                0,
+            )
+            .expect("loads")
+        };
+        for (from, to, format, stale) in [
+            (0.1, 0.12, "lottie", &[][..]),
+            (0.1, 0.4, "lottie", &["a"]),
+            (0.4, 0.1, "lottie", &["a"]),
+            (0.1, 0.4, "animated_image", &[]),
+        ] {
+            let (before, after) = (shown_at(from, format), shown_at(to, format));
+            let found = stale_sources(&before, &after);
+            assert_eq!(found, ids(stale), "{format} from {from} to {to}");
+            assert_eq!(
+                providers_changed(&before, &after, &found),
+                !stale.is_empty(),
+                "{format} from {from} to {to}"
+            );
+        }
     }
 
     #[test]

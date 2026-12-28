@@ -288,7 +288,7 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
     }))
     .expect("project");
     let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals,
             ..alpha2_host_pipeline::providers::ProviderFiles::default()
@@ -373,7 +373,7 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
     }))
     .expect("project");
     let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([("animation".to_owned(), path.into())]),
             ..alpha2_host_pipeline::providers::ProviderFiles::default()

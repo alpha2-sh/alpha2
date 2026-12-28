@@ -548,12 +548,13 @@ pub(super) fn sticker_project(scales: &[f64]) -> Project {
 fn a_small_sticker_is_drawn_small() {
     let sticker = 160.0 / 1080.0;
     for (scales, width) in [
-        (vec![sticker], 382),
+        (vec![sticker], 540),
+        (vec![0.05], 135),
         (vec![1.0], 1080),
         (vec![sticker, 1.0], 1080),
     ] {
         let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-            &sticker_project(&scales),
+            &engine_project(&sticker_project(&scales)),
             alpha2_host_pipeline::providers::ProviderFiles {
                 originals: HashMap::from([(
                     "sticker".to_owned(),
@@ -592,7 +593,7 @@ fn an_exr_frame_is_handed_over_without_copying_its_halves() {
     )
     .expect("project");
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([("still".to_owned(), extension_corpus("half.exr").into())]),
             ..Default::default()
@@ -625,7 +626,7 @@ fn an_exr_frame_is_handed_over_without_copying_its_halves() {
 fn a_sequence_frame_is_handed_over_premultiplied_without_copying_its_pixels() {
     let project = Project::from_json(&extension_project().to_string()).expect("project");
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             frames: HashMap::from([(
                 "seq".to_owned(),
@@ -711,7 +712,7 @@ fn a_sequence_frame_file_past_the_image_limit_is_refused_before_it_is_read() {
         (8..=10).map(|number| Some(extension_corpus(&format!("sequence_{number:04}.png")))),
     );
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             frames: HashMap::from([("seq".to_owned(), frames)]),
             ..Default::default()
@@ -852,7 +853,7 @@ fn a_sequence_reads_each_frame_file_when_the_export_shows_it() {
         .collect::<Vec<_>>();
     let project = Project::from_json(&extension_project().to_string()).expect("project");
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             frames: HashMap::from([("seq".to_owned(), paths.clone())]),
             ..Default::default()
@@ -1113,8 +1114,12 @@ fn svg_sources_holding_images_are_closed_for_the_budget_once_off_screen() {
         .to_string(),
     )
     .expect("project");
-    let media =
-        alpha2_host_pipeline::providers::ProviderMedia::new(&project, files, (96, 64), 3 << 19);
+    let media = alpha2_host_pipeline::providers::ProviderMedia::new(
+        &engine_project(&project),
+        files,
+        (96, 64),
+        3 << 19,
+    );
     media
         .frame(&provider_reader("a", "ca"), MediaTime::ZERO, 0)
         .expect("a");
@@ -1195,7 +1200,7 @@ fn readers_of_one_animated_image_keep_their_own_positions() {
     let path = directory.join("long.png");
     write_paced_apng(&path, 8, 60);
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
+        &engine_project(&two_reader_project()),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([
                 ("anim".to_owned(), path.into()),
@@ -1264,7 +1269,7 @@ fn readers_of_one_animated_image_share_its_decode_and_kept_frames() {
     };
 
     let one = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
+        &engine_project(&two_reader_project()),
         files(),
         (96, 64),
         u64::MAX,
@@ -1279,7 +1284,7 @@ fn readers_of_one_animated_image_share_its_decode_and_kept_frames() {
 
     decoded.set(0);
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
+        &engine_project(&two_reader_project()),
         files(),
         (96, 64),
         u64::MAX,
@@ -1310,7 +1315,7 @@ fn readers_of_one_animated_image_share_its_decode_and_kept_frames() {
     assert_eq!(decoded.get(), u64::from(FRAMES));
 
     let tight = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
+        &engine_project(&two_reader_project()),
         files(),
         (96, 64),
         1,
@@ -1338,7 +1343,7 @@ fn readers_opening_at_once_decode_an_animated_image_once() {
     let path = directory.join("long.png");
     write_paced_apng(&path, 8, FRAMES);
     let media = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
+        &engine_project(&two_reader_project()),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([
                 ("anim".to_owned(), path.into()),
@@ -1421,7 +1426,7 @@ fn different_provider_sources_are_drawn_at_once() {
     let path = directory.join("long.png");
     write_paced_apng(&path, 8, 4);
     let media = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
+        &engine_project(&two_reader_project()),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([
                 ("anim".to_owned(), path.into()),
@@ -1522,18 +1527,30 @@ fn the_provider_sources_an_export_keeps_open_hold_at_most_their_budget() {
     };
     let source = |id: &str| provider_reader(id, &format!("{id}-clip"));
     let at = |ms: i64| MediaTime::from_ticks(ms * 120);
-    let unbounded =
-        alpha2_host_pipeline::providers::ProviderMedia::new(&project, files(), (96, 64), u64::MAX);
+    let unbounded = alpha2_host_pipeline::providers::ProviderMedia::new(
+        &engine_project(&project),
+        files(),
+        (96, 64),
+        u64::MAX,
+    );
     unbounded.frame(&source("gif"), at(0), 0).expect("gif");
     let one_gif = unbounded.resident_bytes();
     assert!(one_gif > 0);
     unbounded.frame(&source("logo"), at(0), 0).expect("logo");
     let logo = unbounded.resident_bytes() - one_gif;
     assert!(logo > 0 && logo < one_gif);
-    let media =
-        alpha2_host_pipeline::providers::ProviderMedia::new(&project, files(), (96, 64), one_gif);
-    let reference =
-        alpha2_host_pipeline::providers::ProviderMedia::new(&project, files(), (96, 64), u64::MAX);
+    let media = alpha2_host_pipeline::providers::ProviderMedia::new(
+        &engine_project(&project),
+        files(),
+        (96, 64),
+        one_gif,
+    );
+    let reference = alpha2_host_pipeline::providers::ProviderMedia::new(
+        &engine_project(&project),
+        files(),
+        (96, 64),
+        u64::MAX,
+    );
     // (output frame, the sources it shows at a source time, what stays open after it)
     let frames: [(u64, &[&str], i64, u64); 9] = [
         (0, &["gif"], 0, one_gif),
@@ -1793,7 +1810,7 @@ fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
     }))
     .expect("project");
     let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             frames: sources
                 .iter()
@@ -1937,7 +1954,7 @@ fn sequences_shown_together_keep_their_share_of_the_provider_budget() {
             })
             .collect();
         ProviderMedia::new(
-            &project,
+            &engine_project(&project),
             ProviderFiles {
                 frames,
                 ..Default::default()

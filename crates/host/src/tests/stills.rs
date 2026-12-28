@@ -496,7 +496,7 @@ fn a_small_raster_looks_like_the_full_one() {
                 full.iter().any(|value| *value > 200),
                 "the sticker is drawn"
             );
-            assert!(worst <= 0.25, "{renderer:?} at {scale}: {worst}");
+            assert!(worst <= 0.22, "{renderer:?} at {scale}: {worst}");
         }
     }
 }

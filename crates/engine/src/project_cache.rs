@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use alpha2_eval::raster_scales;
 use alpha2_model::Project;
 
 /// Sources whose uploaded audio and frames a replacement project invalidates.
@@ -35,7 +34,7 @@ pub fn stale_sources(previous: &Project, next: &Project) -> HashSet<String> {
 pub enum StalePresentations {
     /// All of them, after a change of output size or `settings.color`.
     All,
-    /// Those of sources whose `color_metadata` or [`alpha2_eval::raster_scales`] changed.
+    /// Those of sources whose `color_metadata` changed.
     Sources(HashSet<String>),
 }
 
@@ -51,16 +50,14 @@ pub fn stale_presentations(previous: &Project, next: &Project) -> StalePresentat
         .iter()
         .map(|source| (&source.id, source.color_metadata))
         .collect::<HashMap<_, _>>();
-    let (drawn_at, next_drawn_at) = (raster_scales(previous), raster_scales(next));
     StalePresentations::Sources(
         previous
             .sources
             .iter()
             .filter(|old| {
-                declared.get(&old.id).is_some_and(|color| {
-                    *color != old.color_metadata
-                        || drawn_at.get(&old.id) != next_drawn_at.get(&old.id)
-                })
+                declared
+                    .get(&old.id)
+                    .is_some_and(|color| *color != old.color_metadata)
             })
             .map(|old| old.id.as_str().to_owned())
             .collect(),
@@ -175,31 +172,6 @@ mod tests {
         assert_eq!(
             stale_presentations(&before, &after),
             StalePresentations::Sources(["b".to_owned()].into())
-        );
-    }
-
-    #[test]
-    fn a_moving_vector_source_shown_smaller_is_presented_anew() {
-        let shown_at = |scale: f32| {
-            let mut project = project(&[("a", "file://a"), ("b", "file://b")], 0);
-            project.sources[0].kind = alpha2_model::MediaKind::Video;
-            project.sources[0].provider =
-                Some(serde_json::from_value(json!({"format": "lottie"})).expect("provider"));
-            let track = &mut project.timeline.tracks[0];
-            track.kind = alpha2_model::TrackKind::Video;
-            track.clips[0].visual.scale = alpha2_model::Animated::Constant {
-                value: alpha2_model::Vec2::new(scale, scale),
-            };
-            project
-        };
-        let after = |from: f32, to: f32| stale_presentations(&shown_at(from), &shown_at(to));
-        assert_eq!(
-            after(0.15, 0.16),
-            StalePresentations::Sources(HashSet::new())
-        );
-        assert_eq!(
-            after(0.15, 0.4),
-            StalePresentations::Sources(["a".to_owned()].into())
         );
     }
 

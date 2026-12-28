@@ -714,7 +714,7 @@ impl Host {
         };
         let video_encoder = first.map_err(|refused| no_encoder(&refused))?;
         let video_encoder_name = video_encoder.encoder_name.clone();
-        let providers = self.export_providers(&project, size);
+        let providers = self.export_providers(&snapshot, size);
         let mut synchronous_frames = (!pipeline_enabled)
             .then(|| {
                 NativeFrames::new(

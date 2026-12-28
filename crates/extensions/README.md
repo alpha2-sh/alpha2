@@ -9,7 +9,7 @@ Part of [alpha2](https://github.com/alpha2-sh/alpha2), a media engine that rende
 
 ## Raster size
 
-Hosts draw SVG, PDF and LaTeX sources once, at the size that fits the output. `alpha2-host` and the mobile engine draw each frame of a Lottie animation at a share of that size: the smallest of 1, 0.71, 0.5, 0.35 and so on down to 0.04 that is at least twice the largest scale a clip shows the source at. A Lottie source is drawn at the full size if a composition reads it, its clip has a composition or a correction, or its scale has no known bound (a data binding, a curve that overshoots its keyframes, keyframes that continue past their ends).
+Hosts draw SVG, PDF and LaTeX sources once, at the size that fits the output. `alpha2-host` and the mobile engine draw each frame of a Lottie animation at the size its picture is stored at, so it is resampled only once. That is the size that fits the output divided by 1, 2, 4, 8 or 16, whichever is the largest divisor that leaves at least twice the pixels, per axis, of the largest scale a clip shows the source at. A Lottie source is drawn at the full size if a composition reads it, or if one of its clips has a composition, masks, a correction or mixed frames.
 
 ## Source limits
 

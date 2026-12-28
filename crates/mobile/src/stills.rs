@@ -160,7 +160,7 @@ pub(crate) fn render_each(
             let drawing = &kept.drawing;
             let mut texts = crate::export::text_textures(fonts)?;
             let providers = Arc::new(ProviderMedia::new(
-                &project,
+                &snapshot,
                 files_of(&request.assets, &request.frames, &request.resources, fonts),
                 (size.width, size.height),
                 PROVIDER_SOURCE_BYTES,
