@@ -22,7 +22,7 @@ use crate::convert::{
     muxer_header_options, reject_unused_encode_options, set_encoder_option, tick_base,
     vp9_tile_columns_log2,
 };
-use crate::encode::{EncodeStageTimings, beat_encode_call, timed};
+use crate::encode::{EncodeStageTimings, timed};
 use crate::partial::{OutputTarget, PartialOutput, PublishReport, SeekNeed};
 use crate::video_backend::{TaggedVideoEncoder, VideoEncoderBackend, VideoReceiveError};
 use crate::video_encode::{VideoDisplay, VideoEncodeConfig, describe_output_stream};
@@ -354,19 +354,7 @@ impl NativeMatteEncodeSink {
         })
         .map_err(encode_adapter_error)?;
         self.drain_packets(Some(cancel))?;
-        beat_encode_call();
-        self.output
-            .as_mut()
-            .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?
-            .write_trailer()
-            .map_err(encode_adapter_error)?;
-        if let Some(output) = self.output.take() {
-            beat_encode_call();
-            output
-                .close()
-                .map_err(|error| encode_adapter_error_at("closing matte output", error))?;
-        }
-        Ok(())
+        crate::partial::close_muxer(&mut self.output, &mut self.partial, cancel)
     }
 
     fn drain_packets(&mut self, flush: Option<&CancelToken>) -> Result<(), EncodeError> {

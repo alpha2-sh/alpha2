@@ -631,6 +631,41 @@ impl OutputFile {
             .map_err(CreateOutputError::Ffmpeg)
     }
 
+    /// Writes the trailer. When the muxer moves the packets behind the index (`faststart`), `step`
+    /// is called with the write position before each read of them, and `true` stops the move.
+    ///
+    /// A stopped move, like one whose read fails, can return `Ok` and leaves a damaged file.
+    ///
+    /// # Errors
+    /// What `av_write_trailer` returns.
+    pub fn write_trailer_with(
+        &mut self,
+        step: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), RsmpegError> {
+        let mut trailer = TrailerStep {
+            step,
+            file: self.0.pb,
+        };
+        // SAFETY: the context is live and exclusively borrowed. `FFmpeg` hands the callback to the
+        // files it opens from here on; the one it reads the packets back through is closed before
+        // the trailer call returns, and the callback is taken out below, before `trailer` ends.
+        unsafe {
+            self.0.deref_mut().interrupt_callback = ffi::AVIOInterruptCB {
+                callback: Some(trailer_step),
+                opaque: (&raw mut trailer).cast(),
+            };
+        }
+        let written = self.0.write_trailer();
+        // SAFETY: the context is live and exclusively borrowed.
+        unsafe {
+            self.0.deref_mut().interrupt_callback = ffi::AVIOInterruptCB {
+                callback: None,
+                opaque: ptr::null_mut(),
+            };
+        }
+        written
+    }
+
     /// Closes the file, after the trailer.
     ///
     /// # Errors
@@ -658,6 +693,21 @@ impl Drop for OutputFile {
     fn drop(&mut self) {
         let _ = close_io(&mut self.0);
     }
+}
+
+struct TrailerStep<'a> {
+    step: &'a mut dyn FnMut(u64) -> bool,
+    file: *mut ffi::AVIOContext,
+}
+
+unsafe extern "C" fn trailer_step(opaque: *mut c_void) -> c_int {
+    // SAFETY: `opaque` is the `TrailerStep` of the `write_trailer_with` call this runs within, on
+    // its thread, and nothing else refers to it during the call.
+    let trailer = unsafe { &mut *opaque.cast::<TrailerStep<'_>>() };
+    // SAFETY: `file` is the output's open I/O context, idle while `FFmpeg` reads the packets back;
+    // a relative seek by zero only returns the position.
+    let position = unsafe { ffi::avio_seek(trailer.file, 0, ffi::SEEK_CUR.cast_signed()) };
+    c_int::from((trailer.step)(u64::try_from(position).unwrap_or(0)))
 }
 
 /// Closes and detaches `output`'s file, if open.

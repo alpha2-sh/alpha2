@@ -498,20 +498,7 @@ impl NativeVideoEncodeSink {
         })
         .map_err(encode_adapter_error)?;
         self.drain_packets(Some(cancel))?;
-        crate::encode::beat_encode_call();
-        self.output
-            .as_mut()
-            .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?
-            .write_trailer()
-            .map_err(encode_adapter_error)?;
-        // A write error reported only at close fails the export here, before the rename.
-        if let Some(output) = self.output.take() {
-            crate::encode::beat_encode_call();
-            output
-                .close()
-                .map_err(|error| encode_adapter_error_at("closing the output", error))?;
-        }
-        Ok(())
+        crate::partial::close_muxer(&mut self.output, &mut self.partial, cancel)
     }
 }
 
