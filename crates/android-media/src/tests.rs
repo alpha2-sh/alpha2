@@ -367,7 +367,7 @@ mod encode {
         }
         let mut sound = AudioStream::open_file(
             path,
-            &WithPcm(AndroidAudio),
+            std::sync::Arc::new(WithPcm(AndroidAudio)),
             48_000,
             None,
             alpha2_host_media::DecodePolicy::default(),
@@ -485,7 +485,7 @@ fn he_aac_v2_files_decode_to_their_stereo_pair() {
     let decode = |name: &str| {
         AudioStream::open_file(
             &alpha2_backend_conformance::corpus(name),
-            &WithPcm(AndroidAudio),
+            std::sync::Arc::new(WithPcm(AndroidAudio)),
             48_000,
             None,
             alpha2_host_media::DecodePolicy::default(),

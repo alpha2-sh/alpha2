@@ -220,7 +220,7 @@ fn check(path: &std::path::Path, layout: PixelLayout, tolerance: f64) -> Vec<Str
     let cancel = CancelToken::default();
     let mut audio = AudioStream::open_file(
         path,
-        &WithPcm(AppleAudio),
+        std::sync::Arc::new(WithPcm(AppleAudio)),
         RATE,
         None,
         DecodePolicy::default(),

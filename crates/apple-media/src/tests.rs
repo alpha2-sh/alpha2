@@ -402,7 +402,7 @@ fn decoded_tones_keep_their_timing() {
         }
         let mut stream = AudioStream::open_file(
             &path,
-            &WithPcm(AppleAudio),
+            std::sync::Arc::new(WithPcm(AppleAudio)),
             rate,
             None,
             alpha2_host_media::DecodePolicy::default(),
@@ -442,7 +442,7 @@ fn he_aac_v2_files_decode_to_their_stereo_pair() {
     let decode = |name: &str| {
         AudioStream::open_file(
             &corpus(name),
-            &WithPcm(AppleAudio),
+            std::sync::Arc::new(WithPcm(AppleAudio)),
             48_000,
             None,
             alpha2_host_media::DecodePolicy::default(),

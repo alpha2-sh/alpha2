@@ -919,7 +919,7 @@ pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<Option<
     }
     AudioStream::open_file(
         path,
-        media.audio_decoders.as_ref(),
+        Arc::clone(&media.audio_decoders),
         48_000,
         None,
         DecodePolicy::default(),
@@ -982,7 +982,7 @@ pub(crate) fn audio_opener(
         })?;
         AudioStream::open_file(
             path,
-            decoders.as_ref(),
+            Arc::clone(&decoders),
             project_rate,
             stream,
             DecodePolicy::default(),

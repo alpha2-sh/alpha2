@@ -347,7 +347,7 @@ fn channel_rms(path: &std::path::Path, (from, to): (f64, f64)) -> Vec<f64> {
         .expect("this platform has audio decoders");
     let mut stream = alpha2_host_media::audio_stream::AudioStream::open_file(
         path,
-        decoders.as_ref(),
+        decoders,
         48_000,
         None,
         alpha2_host_media::DecodePolicy::default(),

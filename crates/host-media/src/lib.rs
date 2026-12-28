@@ -22,6 +22,7 @@ pub mod probe;
 pub mod probe_cache;
 pub mod rate_control;
 pub mod recovery;
+mod rematrix;
 pub mod remote;
 pub mod request_watch;
 pub mod reverse_window;
