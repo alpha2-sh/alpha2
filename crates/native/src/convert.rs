@@ -121,9 +121,9 @@ pub(crate) fn convert_video_frame(
     })
 }
 
-/// Whether an unsampleable frame of `color`, unless RGB above 8 bits, may reach the renderer as 8-bit sRGB RGBA: SDR BT.709,
-/// where conversion is matrix and range alone. Other frames keep their components so the renderer
-/// can still tone-map, convert gamut, or refuse them.
+/// Whether an unsampleable frame of `color`, unless RGB above 8 bits, may reach the renderer as
+/// 8-bit sRGB RGBA: SDR BT.709, where conversion is matrix and range alone. Other frames keep their
+/// components so the renderer can still tone-map, convert gamut, or refuse them.
 fn converts_like_rgba8(color: ColorMetadata) -> bool {
     !color.is_hdr() && color.primaries == ColorPrimaries::Bt709
 }
