@@ -838,3 +838,99 @@ fn a_fast_stretched_clip_fits_the_window_budget() {
         }
     }
 }
+
+#[test]
+fn six_fast_stretched_stereo_clips_fit_the_window_budget_from_their_middle() {
+    use alpha2_model::{ClipId, TimeMap, TrackId};
+    use alpha2_time::TimeRange;
+    let phone_preview_budget = 64 << 20;
+    let snapshot = audio_project_with(0.1, |project| {
+        let clip = &mut project.timeline.tracks[0].clips[0];
+        clip.timeline_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(5)).expect("range");
+        clip.source_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(5 * 16)).expect("range");
+        clip.time_map = TimeMap::Forward;
+        clip.audio.preserve_pitch = true;
+        let (source, track) = (
+            project.sources[0].clone(),
+            project.timeline.tracks[0].clone(),
+        );
+        for number in 1..6 {
+            let id = SourceId::new(format!("tone {number}")).expect("id");
+            let mut source = source.clone();
+            source.id = id.clone();
+            project.sources.push(source);
+            let mut track = track.clone();
+            track.id = TrackId::new(format!("track {number}")).expect("id");
+            track.clips[0].id = ClipId::new(format!("clip {number}")).expect("id");
+            track.clips[0].source_id = id;
+            project.timeline.tracks.push(track);
+        }
+    });
+    let stereo = alpha2_media::SpeakerLayout::default_for(2).expect("stereo");
+    let segment_border = 3 * 64 * 960;
+    let mut sink = CollectSink::default();
+    render_project_audio(
+        &snapshot,
+        &ProjectAudioRequest {
+            channels: 2,
+            start_sample: segment_border - 700,
+            total_frames: 48_000,
+            block_sizes: &[1_024],
+            taps: &[],
+        },
+        &mut humming(phone_preview_budget, stereo),
+        &mut sink,
+        &CancelToken::default(),
+    )
+    .expect("the windows fit");
+    assert!(sink.samples.iter().any(|sample| sample.abs() > 0.1));
+}
+
+#[cfg(feature = "cpal-host")]
+#[test]
+fn an_edited_fast_clip_plays_and_loops_on_within_the_window_budget() {
+    use crate::preview_audio::Mixer;
+    use alpha2_model::TimeMap;
+    use alpha2_time::TimeRange;
+    let phone_preview_budget = 64 << 20;
+    let reading_from = |second: i64| {
+        audio_project_with(1.0, |project| {
+            let clip = &mut project.timeline.tracks[0].clips[0];
+            clip.timeline_range =
+                TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(8)).expect("range");
+            clip.source_range = TimeRange::new(
+                MediaTime::from_seconds(second),
+                MediaTime::from_seconds(second + 8 * 16),
+            )
+            .expect("range");
+            clip.time_map = TimeMap::Forward;
+            clip.audio.preserve_pitch = true;
+        })
+    };
+    let mixer = |project| {
+        let surround = alpha2_media::SpeakerLayout::default_for(6).expect("5.1");
+        Mixer::new(project, humming(phone_preview_budget, surround)).expect("mix")
+    };
+    let block_at = |mixer: &mut Mixer<_>, at: i64| {
+        let block = mixer.block(at, 1_024, &CancelToken::default());
+        block
+            .unwrap_or_else(|error| panic!("the block at {at}: {error}"))
+            .channels
+    };
+    let segment_border = 3 * 64 * 960;
+    let start = segment_border - 700;
+    let mut playing = mixer(reading_from(0));
+    playing.set_loop_start(Some(start));
+    let before = block_at(&mut playing, start);
+    playing
+        .replace(reading_from(1), |_| {})
+        .expect("the same audio graph");
+    let mut fresh = mixer(reading_from(1));
+    let first = block_at(&mut fresh, start);
+    assert_ne!(before, first);
+    let next = start + 1_024;
+    assert_eq!(block_at(&mut playing, next), block_at(&mut fresh, next));
+    assert_eq!(block_at(&mut playing, start), first);
+}

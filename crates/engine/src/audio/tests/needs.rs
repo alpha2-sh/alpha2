@@ -486,3 +486,87 @@ fn a_stretched_clip_mixes_from_exactly_the_media_its_needs_name() {
         }
     }
 }
+
+#[test]
+fn a_stretched_clip_settles_and_goes_on_with_one_chain_of_media_at_a_time() {
+    let second = MediaTime::from_seconds(1).ticks();
+    let rate = i64::from(RATE_LOW);
+    let whole = Needed::new(
+        &[(
+            SourceId::new("tone".to_owned()).expect("id"),
+            TimeRange::new(MediaTime(0), MediaTime::from_seconds(80)).expect("range"),
+        )],
+        RATE_LOW,
+        rate * 80,
+        0,
+    );
+    let supply = |needs: Vec<AudioNeed>| {
+        let ticks: i64 = needs
+            .iter()
+            .map(|need| need.source_range.duration().expect("range").ticks())
+            .sum();
+        let needs: Vec<_> = needs
+            .into_iter()
+            .map(|need| (need.source_id, need.source_range))
+            .collect();
+        (ticks, Needed::new(&needs, RATE_LOW, rate * 80, 0))
+    };
+    let (speed, chain_grains, outer_reach) = (8, 72, second / 10);
+    let segment = 64 * rate / 50;
+    for time_map in [TimeMap::Forward, TimeMap::Reverse] {
+        let snapshot = preserved(RATE_LOW, &time_map, 10 * second, speed * 10 * second);
+        let chain = speed * chain_grains * second / 50 + outer_reach;
+        for start in [0, 5_003, 3 * segment - 100, 3 * segment + 40] {
+            let name = format!("{time_map:?} from {start}");
+            let mut settled = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+            let mut settling = settled.begin_settling(&snapshot, start).expect("begins");
+            while !settling.is_done() {
+                let needs = settled.settling_needs(&snapshot, &settling).expect("needs");
+                let (ticks, supplied) = supply(needs);
+                assert!(ticks <= chain, "{name}: a step needs {ticks}");
+                let missing = settled
+                    .step_settling(&snapshot, &mut settling, &supplied, TransportState::Playing)
+                    .expect("steps");
+                assert_eq!(missing, [], "{name}");
+            }
+            let checkpoint = settled.checkpoint().expect("settled");
+            for pass in ["settled", "restored"] {
+                let mut cold = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+                for block in 0..30 {
+                    let first = start + block * 512;
+                    let needs = settled.audio_needs(&snapshot, first, 512).expect("needs");
+                    let (ticks, supplied) = supply(needs);
+                    assert!(ticks <= chain, "{name}, {pass}: {first} needs {ticks}");
+                    let status = settled
+                        .render(&snapshot, first, 512, &supplied, TransportState::Playing)
+                        .expect("render");
+                    assert!(status.is_complete(), "{name}, {pass}: {first} misses media");
+                    cold.render(&snapshot, first, 512, &whole, TransportState::Playing)
+                        .expect("render");
+                    assert!(
+                        (0..512)
+                            .all(|at| settled.channel(0)[at].to_bits()
+                                == cold.channel(0)[at].to_bits()),
+                        "{name}, {pass}: {first} differs"
+                    );
+                }
+                assert!(settled.restore(&checkpoint), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_search_without_its_media_is_reported_and_left_to_the_render() {
+    let second = MediaTime::from_seconds(1).ticks();
+    let snapshot = preserved(RATE_LOW, &TimeMap::Forward, 10 * second, 80 * second);
+    let nothing = Needed::new(&[], RATE_LOW, 0, 0);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    let mut settling = renderer.begin_settling(&snapshot, 30_000).expect("begins");
+    assert!(!settling.is_done());
+    let missing = renderer
+        .step_settling(&snapshot, &mut settling, &nothing, TransportState::Playing)
+        .expect("steps");
+    assert_eq!(missing.len(), 1);
+    assert!(settling.is_done());
+}

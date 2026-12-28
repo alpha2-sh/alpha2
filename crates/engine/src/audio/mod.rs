@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use alpha2_audio::{
     ChannelLayout, LoudnessMeter, LoudnessReport, PeakLimiter, Processor, ProcessorChain,
-    SettlingHorizon, Stretch,
+    SettlingHorizon,
 };
 #[cfg(test)]
 pub(in crate::audio) use alpha2_audio::{ProcessCtx, TransportState};
@@ -59,7 +59,7 @@ pub(in crate::audio) use resample::{
     sample_at_or_after, source_requests, ticks_at, ticks_at_or_after, wrap_fade,
 };
 pub use settling::AudioSettling;
-use stretch_read::StretchSlot;
+use stretch_read::{Part, Searched, StretchReaders};
 
 /// Cap on cached interpolation weights for a retimed read (256 KiB).
 const MAX_CACHED_WEIGHTS: usize = 1 << 15;
@@ -326,8 +326,7 @@ pub struct AudioRenderer {
     levels: Vec<NodeLevels>,
     levels_measured: bool,
     /// Pitch-preserving stretch state for clips a block reads.
-    stretch: Stretch,
-    stretch_slots: HashMap<(ClipId, usize), StretchSlot>,
+    stretches: StretchReaders,
     misfit: Option<AudioMisfit>,
     /// The most clip effects, and their delay in ticks, built at once.
     #[cfg(test)]
@@ -453,8 +452,7 @@ impl AudioRenderer {
             blocks_mixed: 0,
             weights: Vec::new(),
             phase_weights: Vec::new(),
-            stretch: Stretch::new(sample_rate),
-            stretch_slots: HashMap::new(),
+            stretches: StretchReaders::new(sample_rate, layout.channels()),
             misfit: None,
             host_taps,
             measures_levels: false,
@@ -634,9 +632,10 @@ impl AudioRenderer {
     /// The source intervals rendering `frames` samples from `start_sample` reads, for a host to
     /// decode first.
     ///
-    /// These are exactly what [`Self::render`] would read, including any settling replay, so a
-    /// host that holds them needs no margin. Overlapping or touching intervals of one source are
-    /// merged; disjoint ones stay separate.
+    /// These are exactly what [`Self::render`] would read from where the renderer stands, including
+    /// any settling replay, so a host that holds them needs no margin. A clip that keeps or shifts
+    /// its pitch reads less once the blocks before, or [`Self::step_settling`], have searched it.
+    /// Overlapping or touching intervals of one source are merged; disjoint ones stay separate.
     ///
     /// # Errors
     /// Returns [`EngineError::InvalidAudioConfiguration`] for a negative start, an empty or
@@ -651,12 +650,15 @@ impl AudioRenderer {
         self.check_block(start_sample, frames)?;
         let mut needs = Vec::new();
         let mut scratch = AudioSpanScratch::default();
+        let mut searched = self.stretches.searched();
         if self.continues_at(start_sample).is_none() {
+            searched = self.stretches.unread();
             let mut position = self.preroll_start(start_sample)?;
             while position < start_sample {
                 let count = self.replay_frames(position, start_sample);
                 self.block_needs(
                     snapshot,
+                    (searched, Part::Render),
                     position,
                     count,
                     Some(start_sample),
@@ -668,6 +670,7 @@ impl AudioRenderer {
         }
         self.block_needs(
             snapshot,
+            (searched, Part::Render),
             start_sample,
             frames,
             None,
@@ -680,8 +683,9 @@ impl AudioRenderer {
     /// The source intervals the block at `start_sample` reads once playback has reached it, for a
     /// host that opens or decodes sources early.
     ///
-    /// Unlike [`Self::audio_needs`] this never adds the settling replay of a seek, wherever the
-    /// renderer stands now.
+    /// Unlike [`Self::audio_needs`] this does not depend on where the renderer stands now: it never
+    /// adds the settling replay of a seek, and has all that a clip which keeps or shifts its pitch
+    /// could still have to search.
     ///
     /// # Errors
     /// As [`Self::audio_needs`].
@@ -695,6 +699,7 @@ impl AudioRenderer {
         let mut needs = Vec::new();
         self.block_needs(
             snapshot,
+            (self.stretches.unread(), Part::Render),
             start_sample,
             frames,
             None,
@@ -705,15 +710,20 @@ impl AudioRenderer {
     }
 
     /// Adds what one block of [`Self::mix_block`] reads to `needs`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a block is its span and stage, how far its clips are searched and the part to supply"
+    )]
     fn block_needs(
         &self,
         snapshot: &EngineProject,
+        (searched, part): (Searched<'_>, Part),
         start: i64,
         frames: usize,
         replay_target: Option<i64>,
         scratch: &mut AudioSpanScratch,
         needs: &mut Vec<AudioNeed>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<bool, EngineError> {
         let frames_i64 = i64::try_from(frames).map_err(|_| EngineError::OutOfRange)?;
         let stages = Stages {
             target: replay_target,
@@ -725,13 +735,15 @@ impl AudioRenderer {
             .evaluate_audio_in(span, scratch)
             .map_err(EngineError::Evaluate)?;
         let rate = self.sample_rate;
+        let mut to_search = false;
         for clip in described.iter() {
             let Some(read) = self.clip_read(&clip, start, frames, stages) else {
                 continue;
             };
-            source_requests(
+            to_search |= source_requests(
                 snapshot,
-                &self.stretch,
+                searched,
+                part,
                 &clip,
                 read.first,
                 read.window.content,
@@ -750,7 +762,7 @@ impl AudioRenderer {
                 },
             );
         }
-        Ok(())
+        Ok(to_search)
     }
 
     fn check_block(&self, start_sample: i64, frames: usize) -> Result<(), EngineError> {
