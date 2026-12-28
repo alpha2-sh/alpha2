@@ -297,6 +297,7 @@ Cisco's binary license is reproduced in `THIRD_PARTY_NOTICES.md`.
 | `alpha2 waveform <media> [bucket-ms] [levels]` | Prints JSON waveform summaries (min, max, RMS per bucket; default 10 ms and 6 levels, each 4x coarser). |
 
 - Decoding commands accept `--decode-policy strict|tolerant` (default `ALPHA2_DECODE_POLICY`, else `strict`): `strict` fails on first damaged input; `tolerant` skips damaged input and reports counts at the end. A file cut off before the end its container declares counts as damaged input when decoding reaches the cut.
+  A software decoder checks every picture. A GPU decoder notices damage in the packet headers, and inside a picture only what its driver reports: on Linux where the video queue has `queryResultStatusSupport` (NVIDIA; Mesa RADV has not), on macOS through VideoToolbox. Elsewhere, on Windows too, and with a system FFmpeg in place of the pinned SDK, a damaged picture decoded on the GPU passes unnoticed: decode a doubtful file with `--video-decode software`.
 - Support diagnostics: `alpha2 probe-encoders [width] [height]` (default `1920x1080`), `alpha2 probe-hwdecode <media> [frame-limit]` (Linux Vulkan Video, default 120 frames), and `alpha2 features` (prints enabled build features: `hwdecode`, `hwencode`, `timeline`, `cpal-host`).
 
 ## Installing from crates.io
