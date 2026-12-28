@@ -21,7 +21,7 @@ use alpha2_host_media::audio_stream::AudioBackends;
 use alpha2_host_media::audio_stream::AudioStream;
 use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
 use alpha2_host_pipeline::audio_windows::WindowedAudioSources;
-use alpha2_host_pipeline::cursor::DecodeCursorKey;
+use alpha2_host_pipeline::cursor::{CursorReads, DecodeCursorKey};
 use alpha2_host_pipeline::export::{
     ExportError, ExportRenderer, FrameBudget, SourceError, SourceFrameCache, SourceStream,
     StreamSources,
@@ -953,6 +953,7 @@ struct Showing {
     decoder_peak: usize,
     kept_peak: usize,
     cursors: HashSet<DecodeCursorKey>,
+    reads: Arc<CursorReads>,
     effects: EffectSet,
     revision: u64,
 }
@@ -998,8 +999,8 @@ impl Showing {
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         let rate = project.settings.frame_rate;
         let range = snapshot.timeline_range();
-        let (decoder_peak, kept_peak, cursors) = range.map_or_else(
-            || (1, 0, HashSet::new()),
+        let (decoder_peak, kept_peak, cursors, decoder_reads) = range.map_or_else(
+            || (1, 0, HashSet::new(), CursorReads::default()),
             |range| {
                 let reads = alpha2_eval::ActiveIndex::build(&project)
                     .map(|index| index.source_reads(range, |_| true))
@@ -1007,6 +1008,7 @@ impl Showing {
                 let alpha2_host_pipeline::cursor::VisualDecodeReads {
                     decoder_peak,
                     kept_peak,
+                    reads: decoder_reads,
                     ..
                 } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
                 (
@@ -1016,6 +1018,7 @@ impl Showing {
                         .into_iter()
                         .map(|read| (read.source_id, read.clip_id, read.reader))
                         .collect(),
+                    decoder_reads,
                 )
             },
         );
@@ -1029,6 +1032,7 @@ impl Showing {
             decoder_peak,
             kept_peak,
             cursors,
+            reads: Arc::new(decoder_reads),
             effects,
             revision,
         })
@@ -2368,6 +2372,9 @@ impl State {
             self.sought_back = back;
         }
         self.reads = reads;
+        if self.run.as_ref().is_some_and(|run| run.options.forward()) {
+            self.sources.park_finished(time);
+        }
         self.index += 1;
         cache.follow(
             &session.budget,
@@ -2470,6 +2477,7 @@ impl State {
         self.sources.set_opener(opener(session, &next, frames));
         self.sources
             .set_session_limit(next.decoder_peak + crate::export::SPARE_SESSIONS);
+        self.sources.set_reads(Arc::clone(&next.reads));
         self.dropped_named.retain(|source| !stale.contains(source));
         if let Some(output) = self.output.as_ref() {
             register_resources(&mut self.resources, &output.renderer, &next, shared);
@@ -2673,6 +2681,7 @@ fn sources(
 ) -> StreamSources<OpenSource> {
     let sources = StreamSources::new(opener(session, showing, frames))
         .with_providers(providers)
+        .with_reads(Arc::clone(&showing.reads))
         .with_session_limit(showing.decoder_peak + crate::export::SPARE_SESSIONS);
     match frames {
         Some(frames) => sources.with_surface_import(Arc::clone(&frames.import)),
@@ -2784,6 +2793,9 @@ fn record(shared: &Shared, error: String) {
     shared.events.post(PlayerEvent::Failed { message: error });
 }
 
+#[cfg(test)]
+#[path = "player_cut_tests.rs"]
+mod cut_tests;
 #[cfg(test)]
 #[path = "player_sound_tests.rs"]
 mod sound_tests;
@@ -3424,7 +3436,7 @@ mod tests {
         }
     }
 
-    fn project_json(sources: &[(&str, &str)]) -> String {
+    pub(super) fn project_json(sources: &[(&str, &str)]) -> String {
         let clips = sources
             .iter()
             .enumerate()

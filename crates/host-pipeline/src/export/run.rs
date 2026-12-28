@@ -1406,7 +1406,7 @@ pub struct StreamSources<F> {
     streams: HashMap<DecodeCursorKey, Cursor>,
     handovers: u64,
     /// When each cursor reads, which closes a finished one.
-    reads: Option<CursorReads>,
+    reads: Option<Arc<CursorReads>>,
     /// Video streams open at most, beyond the ones the current output frame reads.
     session_limit: Option<usize>,
     /// Each still source's decoded picture while a cursor holds it.
@@ -1499,9 +1499,27 @@ where
     /// Closes a cursor once `reads` say it reads nothing more ([`SourceFrames::release_finished`]).
     /// A cursor `reads` does not know is never closed this way.
     #[must_use]
-    pub fn with_reads(mut self, reads: CursorReads) -> Self {
-        self.reads = Some(reads);
+    pub fn with_reads(mut self, reads: impl Into<Arc<CursorReads>>) -> Self {
+        self.set_reads(reads);
         self
+    }
+
+    /// From now on, `reads` say when each cursor reads ([`Self::with_reads`]).
+    pub fn set_reads(&mut self, reads: impl Into<Arc<CursorReads>>) {
+        self.reads = Some(reads.into());
+    }
+
+    /// Offers the video stream of a cursor that reads nothing from `time` on to the next cursor of
+    /// its source, for as long as the cursor is not asked for a frame again. Closes nothing.
+    pub fn park_finished(&mut self, time: MediaTime) {
+        let Some(reads) = &self.reads else {
+            return;
+        };
+        for (cursor, entry) in &mut self.streams {
+            entry.parked |= matches!(entry.stream, SourceStream::Video(_))
+                && reads.finished(cursor, time)
+                && reads.source_next_read(&cursor.0, time).is_some();
+        }
     }
 
     /// Before opening a video stream while `limit` are open, closes the one read longest ago that
@@ -1753,6 +1771,7 @@ where
             .get_mut(&cursor)
             .ok_or_else(|| SourceError::Unusable("the stream was not opened".into()))?;
         entry.used = index;
+        entry.parked = false;
         let stream = match &mut entry.stream {
             SourceStream::Still(frame) => return Ok(Some(SourceFrame::Still(Arc::clone(frame)))),
             SourceStream::AudioOnly => return Ok(None),

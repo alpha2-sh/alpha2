@@ -4009,3 +4009,77 @@ fn an_earlier_time_of_the_frame_answered_last_decodes_nothing() {
     assert_eq!(answered(&mut sources, frame_time(19), &cancel), Ok(19));
     assert!(watched.take_seen().contains(&Seen::Flush));
 }
+
+struct Played {
+    opened: usize,
+    handovers: u64,
+    packets: Vec<usize>,
+}
+
+const FIRST_PIECE: i64 = 50;
+const SECOND_PIECE: i64 = 20;
+
+fn played_forward(snapshot: &EngineProject, frames: impl IntoIterator<Item = i64>) -> Played {
+    let watched = Watched::default();
+    let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (count, backends) = (Arc::clone(&opened), watched.clone());
+    let whole = snapshot.timeline_range().expect("clips");
+    let mut sources = StreamSources::new(move |_: &SourceId| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        VideoStream::open(
+            Gops::boxed(120, 60, false),
+            0,
+            Arc::new(backends.clone()),
+            StreamOptions::default(),
+        )
+        .map(|stream| SourceStream::Video(Box::new(stream)))
+        .map_err(SourceError::from)
+    })
+    .with_session_limit(3)
+    .with_reads(crate::cursor::visual_decode_reads(snapshot.project(), whole).reads);
+    let packets = frames
+        .into_iter()
+        .map(|frame| {
+            let time = frame_time(frame);
+            sources.park_finished(time);
+            for need in snapshot.frame_needs(time).expect("needs") {
+                let index = u64::try_from(frame).expect("frame");
+                sources
+                    .frame(&need, index, &CancelToken::default())
+                    .expect("a frame");
+            }
+            submitted(&watched.take_seen()).len()
+        })
+        .collect();
+    Played {
+        opened: opened.load(std::sync::atomic::Ordering::Relaxed),
+        handovers: sources.handovers(),
+        packets,
+    }
+}
+
+#[test]
+fn a_plain_split_reads_on_in_the_open_stream() {
+    let split = clips_project(&[
+        (0, FIRST_PIECE, 0),
+        (FIRST_PIECE, SECOND_PIECE, FIRST_PIECE),
+    ]);
+    let played = played_forward(&split, 0..FIRST_PIECE + SECOND_PIECE);
+    assert_eq!((played.opened, played.handovers), (1, 1));
+    let cut = usize::try_from(FIRST_PIECE).expect("frame");
+    assert_eq!(played.packets[cut], 1);
+}
+
+#[test]
+fn a_seek_back_reads_the_parked_stream_of_its_own_clip() {
+    let apart = second_source_for(&clips_project(&[(0, 20, 0), (20, 20, 0), (40, 20, 20)]), 1);
+    let there = 0..30;
+    let back_and_on = 10..60;
+    let played = played_forward(&apart, there.chain(back_and_on));
+    assert_eq!((played.opened, played.handovers), (2, 1));
+    let last_clip = &played.packets[30 + 30..];
+    assert!(
+        last_clip.iter().all(|packets| *packets <= 1),
+        "{last_clip:?}"
+    );
+}
