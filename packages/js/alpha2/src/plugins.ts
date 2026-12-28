@@ -33,7 +33,12 @@ import {
   readPluginDescriptor,
   resolveLazyResources,
 } from "./plugin-manifest.js";
-import { decodeRecords, type PluginRecord } from "./plugin-emits.js";
+import {
+  EmitCollector,
+  type CallEmits,
+  type OutputCap,
+  type PluginRecord,
+} from "./plugin-emits.js";
 
 export {
   MAX_ABOUT_AUTHOR_CHARS,
@@ -421,17 +426,17 @@ class Run {
   #exports!: Exports;
   readonly #descriptor: PluginDescriptor;
   readonly #memoryBytes: number;
-  #records: PluginRecord[] = [];
-  #undecodable: PluginError | undefined;
+  readonly #emits: EmitCollector;
   #failure: string | undefined;
   #logLeft = LOG_BUDGET_BYTES;
   #logExhausted = false;
   /** A failed read of a resource, which ends the call it happened in whatever it returns. */
   #readFailure: PluginError | undefined;
 
-  private constructor(descriptor: PluginDescriptor, memoryBytes: number) {
-    this.#descriptor = descriptor;
-    this.#memoryBytes = memoryBytes;
+  private constructor(parts: PluginParts) {
+    this.#descriptor = parts.descriptor;
+    this.#memoryBytes = parts.memoryBytes;
+    this.#emits = new EmitCollector(parts.outputCaps);
   }
 
   static async start(
@@ -439,7 +444,7 @@ class Run {
     resources: ReadonlyMap<string, Uint8Array>,
     supplied: SuppliedReader | undefined,
   ): Promise<Run> {
-    const run = new Run(parts.descriptor, parts.memoryBytes);
+    const run = new Run(parts);
     const instance = await WebAssembly.instantiate(
       parts.module,
       run.#imports(resources, supplied),
@@ -457,34 +462,36 @@ class Run {
     resources: ReadonlyMap<string, Uint8Array>,
     supplied: SuppliedReader | undefined,
   ): WebAssembly.Imports {
-    const bytes = (ptr: number, len: number): Uint8Array =>
-      new Uint8Array(this.#exports.memory.buffer, ptr, len);
-    const utf8 = (ptr: number, len: number): string =>
-      new TextDecoder().decode(bytes(ptr, len));
+    const inside = (ptr: number, len: number): Uint8Array | undefined => {
+      const { buffer } = this.#exports.memory;
+      return ptr >= 0 && len >= 0 && ptr + len <= buffer.byteLength
+        ? new Uint8Array(buffer, ptr, len)
+        : undefined;
+    };
+    const nameAt = (ptr: number, len: number): string | undefined => {
+      const name = inside(ptr, len);
+      return name && new TextDecoder().decode(name);
+    };
     // Mirrors host-core: at most `max` bytes are decoded, one more read to see a split sequence.
-    const bounded = (ptr: number, len: number, max: number): Uint8Array => {
-      const read = bytes(ptr, Math.max(0, Math.min(len, max + 1)));
-      return read.subarray(0, utf8Cut(read, max));
+    const bounded = (
+      ptr: number,
+      len: number,
+      max: number,
+    ): Uint8Array | undefined => {
+      const read = inside(ptr, Math.min(len, max + 1));
+      return read?.subarray(0, utf8Cut(read, max));
     };
     return {
       alpha2: {
         emit: (ptr: number, len: number): number => {
-          try {
-            // A loop, since spreading a large batch into arguments can pass the argument limit.
-            for (const record of decodeRecords(bytes(ptr, len).slice()))
-              this.#records.push(record);
-            return 0;
-          } catch (error) {
-            this.#undecodable =
-              error instanceof PluginError
-                ? error
-                : new PluginError("INVALID_EMIT", String(error));
-            return 1;
-          }
+          if (this.#emits.refused)
+            throw new Error("the plugin emitted after a refused emit");
+          return this.#emits.emit(inside(ptr, len));
         },
         resource_size: (name: number, nameLength: number): bigint => {
           if (this.#readFailure !== undefined) return -1n;
-          const named = utf8(name, nameLength);
+          const named = nameAt(name, nameLength);
+          if (named === undefined) return -1n;
           let size = resources.get(named)?.byteLength;
           try {
             size ??= supplied?.size(named);
@@ -501,16 +508,18 @@ class Run {
           dstLength: number,
         ): number => {
           if (this.#readFailure !== undefined) return 1;
-          const named = utf8(name, nameLength);
+          const named = nameAt(name, nameLength);
+          const target = inside(dst, dstLength);
+          if (named === undefined || target === undefined) return 1;
           const found = resources.get(named);
           if (found !== undefined) {
             if (found.byteLength !== dstLength) return 1;
-            bytes(dst, dstLength).set(found);
+            target.set(found);
             return 0;
           }
           try {
             if (supplied?.size(named) !== dstLength) return 1;
-            supplied.read(named, bytes(dst, dstLength));
+            supplied.read(named, target);
             return 0;
           } catch (error) {
             this.#latch(error);
@@ -518,13 +527,14 @@ class Run {
           }
         },
         fail: (ptr: number, len: number): void => {
-          this.#failure = new TextDecoder().decode(
-            bounded(ptr, len, MAX_FAIL_BYTES),
-          );
+          const message = bounded(ptr, len, MAX_FAIL_BYTES);
+          if (message !== undefined)
+            this.#failure = new TextDecoder().decode(message);
         },
         log: (_level: number, ptr: number, len: number): void => {
           if (this.#logExhausted) return;
           const line = bounded(ptr, len, MAX_LOG_BYTES);
+          if (line === undefined) return;
           if (line.byteLength > this.#logLeft) {
             this.#logExhausted = true;
             console.warn(
@@ -583,45 +593,51 @@ class Run {
       );
   }
 
-  /** Runs a guest call outside a step, reporting a trap or an out-of-range pointer as one. */
+  #trapped(cause: unknown): PluginError {
+    const { refusal } = this.#take();
+    return (
+      refusal ??
+      new PluginError(
+        "PLUGIN_TRAPPED",
+        `the plugin trapped: ${String(cause)}`,
+        { cause },
+      )
+    );
+  }
+
+  #take(): CallEmits & { readonly failure?: string } {
+    const failure = this.#failure;
+    const readFailure = this.#readFailure;
+    const emits = this.#emits.take();
+    this.#failure = undefined;
+    this.#readFailure = undefined;
+    return {
+      ...emits,
+      ...(failure === undefined ? {} : { failure }),
+      ...(readFailure === undefined ? {} : { refusal: readFailure }),
+    };
+  }
+
   #guest<T>(run: () => T): T {
     try {
       return run();
     } catch (cause) {
-      throw new PluginError(
-        "PLUGIN_TRAPPED",
-        `the plugin trapped: ${String(cause)}`,
-        { cause },
-      );
+      throw this.#trapped(cause);
     }
   }
 
   /** Runs a call, turning its status, a trap or the memory cap into the run's outcome. */
-  call(run: () => number): PluginRecord[] {
-    let status: number;
-    try {
-      status = run();
-    } catch (cause) {
-      throw new PluginError(
-        "PLUGIN_TRAPPED",
-        `the plugin trapped: ${String(cause)}`,
-        { cause },
-      );
-    }
+  call(run: () => number): readonly PluginRecord[] {
+    const status = this.#guest(run);
+    const { records, refusal, failure } = this.#take();
+    if (refusal !== undefined) throw refusal;
     this.#withinMemory();
-    const records = this.#records;
-    this.#records = [];
-    const readFailure = this.#readFailure;
-    this.#readFailure = undefined;
-    if (readFailure !== undefined) throw readFailure;
     if (status === 0) return records;
-    if (status === 1) {
-      if (this.#undecodable !== undefined) throw this.#undecodable;
+    if (status === 1)
       throw new PluginError(
         "EXTRACTOR_FAILED",
-        this.#failure ?? "the plugin failed without saying why",
+        failure ?? "the plugin failed without saying why",
       );
-    }
     throw new PluginError(
       "PLUGIN_TRAPPED",
       status === 2
@@ -635,7 +651,7 @@ class Run {
     data: Uint8Array,
     align: number,
     run: (ptr: number) => number,
-  ): PluginRecord[] {
+  ): readonly PluginRecord[] {
     const ptr = this.#guest(() =>
       this.#exports.alpha2_alloc(data.byteLength, align),
     );
@@ -660,12 +676,7 @@ class Run {
 
   deliver(records: readonly PluginRecord[], out: ExtractEmitter): void {
     for (const record of records) {
-      const output = this.#descriptor.outputs[record.output]?.name;
-      if (output === undefined)
-        throw new PluginError(
-          "INVALID_EMIT",
-          `the plugin emitted to output ${record.output}, which it does not declare`,
-        );
+      const output = this.#outputName(record);
       if (record.kind === "sample")
         out.sample(output, record.time, record.values);
       else if (record.kind === "word")
@@ -678,57 +689,35 @@ class Run {
           record.label,
           record.score,
         );
-      else
-        throw new PluginError(
-          "INVALID_EMIT",
-          `extractor plugins cannot emit ${record.kind} records`,
-        );
     }
   }
 
   deliverProcess(records: readonly PluginRecord[], out: ProcessEmitter): void {
     for (const record of records) {
-      const spec = this.#descriptor.outputs[record.output];
-      if (spec === undefined)
-        throw new PluginError(
-          "INVALID_EMIT",
-          `the plugin emitted to output ${record.output}, which it does not declare`,
-        );
-      if (record.kind === "audio_block") {
-        if (spec.kind !== "audio")
-          throw new PluginError(
-            "INVALID_EMIT",
-            `output ${spec.name} is ${spec.kind}, not audio`,
-          );
+      const output = this.#outputName(record);
+      if (record.kind === "audio_block")
         out.audioBlock(
-          spec.name,
+          output,
           record.startSample,
           record.frames,
           record.rate,
           record.channels,
           record.samples,
         );
-      } else if (record.kind === "mask_frame") {
-        if (spec.kind !== "video_matte")
-          throw new PluginError(
-            "INVALID_EMIT",
-            `output ${spec.name} is ${spec.kind}, not video_matte`,
-          );
+      else if (record.kind === "mask_frame")
         out.maskFrame(
-          spec.name,
+          output,
           record.time,
           record.width,
           record.height,
           record.format,
           record.data,
         );
-      } else {
-        throw new PluginError(
-          "INVALID_EMIT",
-          `processor plugins cannot emit ${record.kind} records`,
-        );
-      }
     }
+  }
+
+  #outputName({ output }: PluginRecord): string {
+    return this.#descriptor.outputs[output].name;
   }
 }
 
@@ -884,6 +873,9 @@ export async function loadPlugin(
     lazyResources,
     supplied,
     memoryBytes,
+    outputCaps: JSON.parse(
+      binding.pluginOutputCaps(JSON.stringify(descriptor)),
+    ) as OutputCap[],
   };
   const described = (await Run.start(parts, resources, undefined)).describe();
   const own = readPluginDescriptor(binding, described);
@@ -915,6 +907,7 @@ export interface PluginParts {
   readonly lazyResources: readonly PinnedPluginResource[];
   readonly supplied: SuppliedSet;
   readonly memoryBytes: number;
+  readonly outputCaps: readonly OutputCap[];
 }
 
 interface InFlightLazyResource {

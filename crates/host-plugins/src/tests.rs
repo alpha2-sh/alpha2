@@ -5,8 +5,8 @@ use std::sync::OnceLock;
 
 use alpha2_engine::extract::fixtures::{Digest, Scripted, digest_descriptor, video_input};
 use alpha2_engine::extract::{
-    Direction, Emit, ExtractRequest, ExtractSession, FrameFrom, Need, OutputSpec, SuppliedAudio,
-    SuppliedFrame, Supplier, drive,
+    Direction, Emit, ExtractRequest, ExtractSession, FrameFrom, MAX_MEDIA_RECORDS_PER_CALL, Need,
+    OutputSpec, SuppliedAudio, SuppliedFrame, Supplier, drive,
 };
 use alpha2_model::{DataInterval, DataSet, DataWord, Project};
 use serde_json::{Value, json};

@@ -11,6 +11,7 @@ import {
   decodeRecords,
   loadPlugin,
 } from "../dist/plugins.js";
+import { EmitCollector } from "../dist/plugin-emits.js";
 import {
   missingCapability,
   recordSkip,
@@ -897,3 +898,208 @@ test(
     );
   },
 );
+
+async function twoVideoCalls(video, fields = "") {
+  const extractor = (await hostedPlugin({ video, fields })).extractor();
+  await extractor.begin(CONTEXT);
+  const taken = [];
+  const out = { sample: (...args) => taken.push(args) };
+  const outcomes = [];
+  for (let time = 0; time < 2; time += 1) {
+    try {
+      extractor.video({ ...FRAME, time }, out);
+      outcomes.push("ok");
+    } catch (error) {
+      outcomes.push(`${error.code}: ${error.message}`);
+    }
+  }
+  return { taken, outcomes };
+}
+
+const watBytes = (bytes) =>
+  [...bytes].map((byte) => `\\${byte.toString(16).padStart(2, "0")}`).join("");
+
+const sampleRecord = (output, value) =>
+  record(
+    1,
+    output,
+    fields((w) => {
+      w.i64(0);
+      w.u32(1);
+      w.u32(0);
+      w.f32(value);
+    }),
+  );
+
+const REFUSED = "(call $emit (i32.const 80000) (i32.const 8))";
+
+test(
+  "a refused batch fails the call whatever the plugin returns",
+  { skip },
+  async () => {
+    const good = sampleRecord(0, 0.5);
+    const control = await twoVideoCalls(
+      `(call $emit (i32.const 90000) (i32.const ${good.length}))`,
+      `(data (i32.const 90000) "${watBytes(good)}")`,
+    );
+    assert.deepEqual(control, {
+      taken: [
+        ["levels", 0, [0.5]],
+        ["levels", 0, [0.5]],
+      ],
+      outcomes: ["ok", "ok"],
+    });
+    const unknown = "INVALID_EMIT: record 0: unknown record tag";
+    for (const video of [`(drop ${REFUSED}) i32.const 0`, REFUSED])
+      assert.deepEqual(await twoVideoCalls(video), {
+        taken: [],
+        outcomes: [unknown, unknown],
+      });
+    assert.deepEqual(
+      (await twoVideoCalls("(call $emit (i32.const -8) (i32.const 8))"))
+        .outcomes,
+      Array(2).fill(
+        "INVALID_EMIT: the records lie outside the module's memory",
+      ),
+    );
+  },
+);
+
+test(
+  "an emit after a refused one traps and ends with INVALID_EMIT",
+  { skip },
+  async () => {
+    const { outcomes } = await twoVideoCalls(
+      `(drop ${REFUSED}) (loop $l (drop ${REFUSED}) (br $l)) unreachable`,
+    );
+    assert.equal(outcomes[0], "INVALID_EMIT: record 0: unknown record tag");
+  },
+);
+
+test(
+  "a call is not blamed for the refused emit or the message of the call before",
+  { skip },
+  async () => {
+    const { outcomes } = await twoVideoCalls(
+      `(if (i64.eqz (local.get 0))
+         (then
+           (i32.store8 (i32.const 90000) (i32.const 120))
+           (call $fail (i32.const 90000) (i32.const 1))
+           (drop ${REFUSED})
+           (return (i32.const 0))))
+       i32.const 1`,
+    );
+    assert.deepEqual(outcomes, [
+      "INVALID_EMIT: record 0: unknown record tag",
+      "EXTRACTOR_FAILED: the plugin failed without saying why",
+    ]);
+  },
+);
+
+const wordRecord = (text) =>
+  record(
+    2,
+    1,
+    fields((w) => {
+      w.i64(0);
+      w.i64(1);
+      w.u32(text.length);
+      w.u32(0xffffffff);
+      w.text(text);
+    }),
+  );
+
+const samplesRecord = (values, lost = []) =>
+  record(
+    1,
+    0,
+    fields((w) => {
+      w.i64(0);
+      w.u32(values.length);
+      for (let at = 0; at < Math.ceil(values.length / 32); at += 1)
+        w.u32(lost[at] ?? 0);
+      for (const value of values) w.f32(value);
+    }),
+  );
+
+const scoredRecord = (score) =>
+  record(
+    3,
+    2,
+    fields((w) => {
+      w.i64(0);
+      w.i64(1);
+      w.u32(1);
+      w.f32(score);
+      w.u32(0xffffffff);
+    }),
+  );
+
+test("a call's emits are held to its outputs, their kinds and their caps", () => {
+  const caps = [
+    { name: "at", items: 3, kind: "sample" },
+    { name: "said", items: 3, kind: "word" },
+    { name: "quiet", items: 3, kind: "interval" },
+  ];
+  const outcome = (...batches) => {
+    const collector = new EmitCollector(caps, 2000);
+    const statuses = batches.map((batch) =>
+      collector.emit(new Uint8Array(batch)),
+    );
+    const { records, refusal } = collector.take();
+    assert.equal(refusal?.code, refusal && "INVALID_EMIT");
+    return [statuses, records.length, refusal?.message];
+  };
+  const good = samplesRecord([1]);
+  assert.deepEqual(outcome(good, [...good, ...good]), [[0, 0], 3, undefined]);
+  assert.deepEqual(outcome(samplesRecord([Number.NaN], [1]))[0], [0]);
+  assert.deepEqual(outcome(samplesRecord(Array(256).fill(0)))[0], [0]);
+  assert.deepEqual(outcome(wordRecord("a".repeat(256)))[0], [0]);
+  for (const [batch, reason] of [
+    [
+      sampleRecord(3, 0),
+      "the plugin emitted to output 3, which it does not declare",
+    ],
+    [
+      sampleRecord(1, 0),
+      "the plugin emitted an incompatible record to word output said",
+    ],
+    [
+      [...good, ...good, ...good],
+      "the plugin emitted more than 3 items to output at in one call",
+    ],
+    [
+      samplesRecord(Array(257).fill(0)),
+      "record 0: a sample has more values than the host takes",
+    ],
+    [
+      wordRecord("a".repeat(257)),
+      "record 0: a text is longer than the host takes",
+    ],
+    [
+      samplesRecord([1], [2]),
+      "record 0: a lost mask marks a value past the count",
+    ],
+    [samplesRecord([Number.NaN]), "record 0: value 0 is not finite"],
+    [
+      scoredRecord(Number.POSITIVE_INFINITY),
+      "record 0: the score is not finite",
+    ],
+    [
+      record(1, 0, new Uint8Array(2001)),
+      "the plugin emitted more than 2000 bytes in one call",
+    ],
+  ])
+    assert.deepEqual(outcome(good, batch, good), [[0, 1, 1], 1, reason]);
+});
+
+test("a call after a refused one starts with nothing counted", () => {
+  const collector = new EmitCollector([
+    { name: "at", items: 1, kind: "sample" },
+  ]);
+  const good = new Uint8Array(samplesRecord([1]));
+  assert.deepEqual([collector.emit(good), collector.emit(good)], [0, 1]);
+  collector.take();
+  assert.equal(collector.emit(good), 0);
+  assert.equal(collector.take().refusal, undefined);
+});
