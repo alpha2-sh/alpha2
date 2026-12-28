@@ -10,12 +10,14 @@ use super::curve_read::stretched_runs;
 use super::stretch_read::Part;
 use super::{AudioNeed, AudioRenderer, Stages};
 
-/// How far a replay started by [`AudioRenderer::begin_settling`] has got.
+/// How far a replay started by [`AudioRenderer::begin_settling`], or a search started by
+/// [`AudioRenderer::begin_searching`], has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioSettling {
     target: i64,
     position: i64,
     searches: bool,
+    replays: bool,
 }
 
 impl AudioSettling {
@@ -61,12 +63,36 @@ impl AudioRenderer {
             target,
             position: self.preroll_start(target)?,
             searches: false,
+            replays: true,
         };
         settling.searches = self.searches(snapshot, &settling)?;
         self.reset();
         if settling.is_done() {
             self.next_sample = Some(target);
         }
+        Ok(settling)
+    }
+
+    /// Starts only the search of [`Self::begin_settling`], for a renderer that goes on at `start`
+    /// after [`Self::follow`] or [`Self::restore`] gave it clips it has not searched. Nothing is
+    /// left to do when it has searched them already or does not go on there.
+    ///
+    /// # Errors
+    /// As [`Self::begin_settling`].
+    pub fn begin_searching(
+        &self,
+        snapshot: &EngineProject,
+        start: i64,
+    ) -> Result<AudioSettling, EngineError> {
+        self.check_block(start, 1)?;
+        let mut settling = AudioSettling {
+            target: start,
+            position: start,
+            searches: false,
+            replays: false,
+        };
+        settling.searches =
+            self.continues_at(start).is_some() && self.searches(snapshot, &settling)?;
         Ok(settling)
     }
 
@@ -98,8 +124,9 @@ impl AudioRenderer {
     ///
     /// # Errors
     /// Returns [`EngineError::InvalidAudioConfiguration`] when the renderer rendered since
-    /// [`Self::begin_settling`], and an evaluation error for the block's span. The replay cannot go
-    /// on after an error; a render then replays the history itself.
+    /// [`Self::begin_settling`] or was reset since [`Self::begin_searching`], and an evaluation
+    /// error for the block's span. The replay cannot go on after an error; a render then replays
+    /// the history itself.
     pub fn step_settling(
         &mut self,
         snapshot: &EngineProject,
@@ -111,7 +138,7 @@ impl AudioRenderer {
         if settling.is_done() {
             return Ok(missing_sources);
         }
-        if self.next_sample.is_some() {
+        if self.next_sample.is_some() == settling.replays {
             return Err(EngineError::InvalidAudioConfiguration);
         }
         if settling.searches {
@@ -130,7 +157,7 @@ impl AudioRenderer {
             settling.position += i64::try_from(frames).unwrap_or(i64::MAX);
         }
         settling.searches = missing_sources.is_empty() && self.searches(snapshot, settling)?;
-        if settling.is_done() {
+        if settling.replays && settling.is_done() {
             self.next_sample = Some(settling.target);
         }
         Ok(missing_sources)
