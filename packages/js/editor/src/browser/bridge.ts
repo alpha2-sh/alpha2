@@ -1262,7 +1262,9 @@ export function createBrowserBridge(
     }
     return descriptor?.missing ? null : original;
   }
-  const library = { get: (id: string) => previewMedia(editor.draft, id) };
+  const library = {
+    get: (id: string) => loadedAssets.get(id) ?? previewMedia(editor.draft, id),
+  };
   const key = (id: string, revision: number): string =>
     JSON.stringify([id, revision]);
   /** Font families a text style draws with: imported fonts by their registered family. */
@@ -1720,15 +1722,21 @@ export function createBrowserBridge(
           ),
       );
       await sources?.release(unchanged);
+      const shownAssets = loadedAssets;
       loadedAssets = reads;
-      loadedSelection = selectionKey;
-      if (!sameList(loadedFonts, allFonts)) {
-        const refused = engine.setCaptionFonts(allFonts);
-        loadedFonts = allFonts;
-        // Reported only when the list changes.
-        reportRefusedFonts(refused, "preview");
+      try {
+        loadedSelection = selectionKey;
+        if (!sameList(loadedFonts, allFonts)) {
+          const refused = engine.setCaptionFonts(allFonts);
+          loadedFonts = allFonts;
+          // Reported only when the list changes.
+          reportRefusedFonts(refused, "preview");
+        }
+        engine.loadProject(compiled.project);
+      } catch (error) {
+        loadedAssets = shownAssets;
+        throw error;
       }
-      engine.loadProject(compiled.project);
       audioKey =
         live &&
         supplier &&
@@ -4285,7 +4293,7 @@ export function createBrowserBridge(
       for (const font of [
         ...Object.values(editor.document.assets)
           .filter((a) => a.kind === "font")
-          .map((a) => library.get(a.id))
+          .map((a) => previewMedia(editor.draft, a.id))
           .filter((item): item is BridgeRuntime & { bytes: Uint8Array } =>
             Boolean(item?.bytes),
           ),
@@ -4921,7 +4929,7 @@ export function createBrowserBridge(
     getAsset: (id) =>
       (preferredPreviewMedia === "proxies" &&
         sourceView(editor.draft, id, originalOf(editor.draft, id))) ||
-      library.get(id),
+      previewMedia(editor.draft, id),
   };
 }
 
