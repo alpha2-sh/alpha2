@@ -34,7 +34,9 @@ export function decodeUserText(
   const encoding = found?.encoding ?? "utf-8";
   const body = bytes.subarray(start);
   return (
-    decoded(body, encoding) ?? { badByte: start + validLength(body, encoding) }
+    decoded(body, encoding) ?? {
+      badByte: start + decodablePrefixLength(body, encoding),
+    }
   );
 }
 
@@ -53,8 +55,7 @@ function decoded(
   }
 }
 
-/** The length of the longest start of `bytes` that decodes. */
-function validLength(bytes: Uint8Array, encoding: string): number {
+function decodablePrefixLength(bytes: Uint8Array, encoding: string): number {
   let accepted = 0;
   let refused = bytes.length + 1;
   while (refused - accepted > 1) {
