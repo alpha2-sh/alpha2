@@ -19,7 +19,7 @@ use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, EngineProject, PassthroughAudio};
 use alpha2_host_media::LoudnessOutcome;
 use alpha2_media::{AudioBlock, CancelToken, SpeakerLayout, YuvEncoding};
-use alpha2_model::Project;
+use alpha2_model::{Project, ValidProject};
 use alpha2_native::{
     AudioBlockFeed, AudioStreamConfig, CopyAudio, CopyError, NativeAudioCodec, NativeVideoCodec,
     PacketCopy, PacketCopyAudio, PacketCopyPlanner, PacketCopyRequest, PlanError,
@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 /// Owns its parts because the plan reads the sources on its own worker thread.
 pub(crate) struct CopyRequest {
-    pub project: Project,
+    pub project: ValidProject,
     pub assets: HashMap<String, alpha2_host_media::remote::SourceLocation>,
     pub effective_range: TimeRange,
     pub rate: FrameRate,

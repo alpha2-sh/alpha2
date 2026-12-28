@@ -11,7 +11,7 @@ use alpha2_engine::{
 };
 use alpha2_host_pipeline::export::result_cache_bytes;
 use alpha2_media::PixelLayout;
-use alpha2_model::Project;
+use alpha2_model::ValidProject;
 use alpha2_render::RenderSize;
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
@@ -28,10 +28,11 @@ use crate::host::Host;
 use crate::metrics::ExportMetrics;
 use crate::protocol::EffectRequest;
 use crate::renderer_backend::RendererBackend;
+use crate::request_project::RequestProject;
 use crate::termination::ExportCancel;
 
 pub(crate) struct StillInputs<'a> {
-    pub project: Project,
+    pub project: RequestProject,
     pub assets: &'a HashMap<String, alpha2_host_media::remote::SourceLocation>,
     pub effect_assets: &'a HashMap<String, PathBuf>,
     pub effects: Vec<EffectRequest>,
@@ -70,7 +71,7 @@ struct Passes {
 }
 
 pub(crate) struct StillSession {
-    project: Project,
+    project: ValidProject,
     snapshot: EngineProject,
     size: RenderSize,
     alpha: bool,
@@ -109,7 +110,7 @@ impl StillSession {
             effects,
             alpha,
         } = inputs;
-        let (project, snapshot) = host.prepare_project(project, effect_assets, effects)?;
+        let (project, snapshot) = host.prepare(project, effect_assets, effects)?;
         let size = RenderSize::new(project.settings.width, project.settings.height)
             .map_err(HostPipelineError::from_error)?;
         let rate = project.settings.frame_rate;

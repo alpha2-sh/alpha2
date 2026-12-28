@@ -19,7 +19,7 @@ fn a_repeated_frame_is_drawn_once_per_export() {
     let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
     let mut export = |name: &str| {
         host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),

@@ -224,6 +224,10 @@ impl<'a> ClipTimes<'a> {
         &self.stretches
     }
 
+    pub(crate) const fn shown_ends(&self) -> (i64, i64) {
+        self.shown
+    }
+
     fn shown(&self, tick: i64) -> i64 {
         picture_source_time(
             self.timeline,

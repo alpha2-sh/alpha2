@@ -34,7 +34,12 @@ import type {
   DataSet,
   DataReference,
 } from "alpha2/project";
-import { dataReferences, shareUnchangedParts } from "alpha2/project";
+import {
+  dataReferences,
+  frozenCopy,
+  parseFrozenJson,
+  shareUnchangedParts,
+} from "alpha2/project";
 import type { AppliedEdit, EditRequest } from "alpha2/apply-edit";
 import { assertRemovedUnread, changedDataSets } from "./data.js";
 import { carryIndex, withCarriedIndex } from "./document-index.js";
@@ -2135,7 +2140,7 @@ function editedDocument(
     ...document,
     project: shareUnchangedParts(
       document.project,
-      JSON.parse(applied.projectJson) as Project,
+      parseFrozenJson(applied.projectJson) as Project,
     ),
   });
   const { clips } = indexDocument(next);
@@ -2211,7 +2216,7 @@ export function executeCommand(
   try {
     const reduced = withoutRemovedMetadata(
       document,
-      edit.deferValidation(() => apply(document, structuredClone(command))),
+      edit.deferValidation(() => apply(document, frozenCopy(command))),
     );
     assertRemovedUnread(document.project, reduced.project, command.type);
     const undrawn = withoutUndrawn(document.project, reduced.project);

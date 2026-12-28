@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 
 use crate::*;
 
+thread_local! {
+    pub(crate) static VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn id<T>(make: impl FnOnce(String) -> Result<T, IdError>, value: &str) -> T {
     make(value.to_owned()).expect("test ID is non-empty")
 }
@@ -2481,4 +2485,30 @@ fn a_host_looks_only_at_files_that_might_cover_something() {
     project.timeline.tracks[2].clips[0].timeline_range = range(500, 1_500);
     assert_eq!(covers(&project, all), ["high"]);
     assert_eq!(covers(&project, range(0, 100)), [] as [&str; 0]);
+}
+
+#[test]
+fn a_load_and_its_index_validate_once() {
+    let json = serde_json::to_string(&project()).expect("serialize");
+    let checked_again = |index: &dyn Fn(&alpha2_model::ValidProject)| {
+        let loaded = alpha2_model::ValidProject::from_json(&json).expect("valid");
+        let before = VALIDATIONS.get();
+        index(&loaded);
+        VALIDATIONS.get() - before
+    };
+    assert_eq!(
+        checked_again(&|loaded| drop(ActiveIndex::of_valid(loaded).expect("index"))),
+        0
+    );
+    assert_eq!(
+        checked_again(&|loaded| drop(ActiveIndex::build(loaded).expect("index"))),
+        1
+    );
+
+    let mut changed = project();
+    changed.timeline.tracks[0].clips[0].source_id = id(SourceId::new, "absent");
+    assert!(matches!(
+        ActiveIndex::build(&changed),
+        Err(EvalError::InvalidProject(_))
+    ));
 }

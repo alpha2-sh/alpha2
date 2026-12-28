@@ -112,7 +112,7 @@ pub fn decode_cursor_key(need: &FrameNeed) -> DecodeCursorKey {
     )
 }
 
-/// What an export reads at once over its range, from one [`alpha2_eval::ActiveIndex`].
+/// What an export reads at once over its range.
 #[derive(Debug)]
 pub struct VisualDecodeReads {
     /// Peak decoder cursors reading at once, at least 1. Provider sources and stills open none.

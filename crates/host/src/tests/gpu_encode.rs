@@ -357,7 +357,7 @@ fn the_input_policy_and_a_pinned_encoder_choose_the_output_path() {
                   policy: VideoInputPolicy| {
         host.input_policy = policy;
         let result = host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),
@@ -672,7 +672,7 @@ fn a_gpu_only_encoder_pin_names_the_missing_shared_device() {
     let assets = crate::tests::sources([("still".to_owned(), corpus("parity-image.png"))]);
     let error = host
         .export(
-            project,
+            crate::tests::request_project(&project),
             &assets,
             &HashMap::new(),
             Vec::new(),

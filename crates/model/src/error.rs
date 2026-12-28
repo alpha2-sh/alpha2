@@ -783,6 +783,13 @@ pub enum ErrorSubject<'a> {
     Bus(&'a BusId),
 }
 
+macro_rules! limit_name {
+    ($first:ident $(, $more:ident)*) => {{
+        let _ = (crate::$first, $(crate::$more),*);
+        concat!(stringify!($first) $(, " or ", stringify!($more))*)
+    }};
+}
+
 impl ModelError {
     /// The document object this error is about, or `None` for one about the whole project.
     ///
@@ -905,6 +912,132 @@ impl ModelError {
             | Self::CompositionUsesItself { composition }
             | Self::CompositionNestedTooDeep { composition, .. }
             | Self::UnknownNodeResource { composition, .. } => Composition(composition),
+        })
+    }
+
+    /// The limit of counts or sizes the document passes, by the name of its constant, or `None` for
+    /// an error that is about something else.
+    #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one arm per variant")]
+    pub const fn limit(&self) -> Option<&'static str> {
+        use crate::{BindingProblem, DataProblem, LayoutProblem, ShapeProblem};
+        Some(match self {
+            Self::TooManyDataSets { .. } => limit_name!(MAX_DATA_SETS),
+            Self::IdentifierTooLong => limit_name!(MAX_ID_BYTES),
+            Self::TooManyAudioBuses { .. } => limit_name!(MAX_AUDIO_BUSES),
+            Self::TooManyCompositionNodes { .. } => limit_name!(MAX_COMPOSITION_NODES),
+            Self::CompositionNestedTooDeep { .. } => limit_name!(MAX_COMPOSITION_DEPTH),
+            Self::TooManyInlinedNodes { .. } => limit_name!(MAX_INLINED_NODES),
+            Self::FrameDrawsTooManyNodes { .. } => limit_name!(MAX_FRAME_INLINED_NODES),
+            Self::TooManyLoopPasses { .. } => limit_name!(MAX_LOOP_PASSES),
+            Self::TooManyDerivedCues { .. } => {
+                limit_name!(MAX_DERIVED_CUES, MAX_DATA_WORDS, MAX_PROJECT_DERIVED_WORDS)
+            }
+            Self::UnwritableTime { .. } => "MAX_SERIALIZED_TICKS",
+            Self::TooManyEffectResources { .. } => limit_name!(MAX_EFFECT_RESOURCES),
+            Self::TooManyCompositions { .. } => limit_name!(MAX_COMPOSITIONS),
+            Self::TooManyTracks { .. } => limit_name!(MAX_TRACKS),
+            Self::TooManySources { .. } | Self::TooManyClips { .. } => limit_name!(MAX_CLIPS),
+            Self::TooManyAudioEffects { .. } => limit_name!(MAX_AUDIO_EFFECTS),
+            Self::TooMuchAudioDelay { .. } => limit_name!(MAX_AUDIO_DELAY_MS),
+            Self::TooManyClipsOnTrack { .. } | Self::TooManyCaptionCues { .. } => {
+                limit_name!(MAX_CLIPS_PER_TRACK)
+            }
+            Self::TooManyTransitions { .. } => limit_name!(MAX_TRANSITIONS_PER_TRACK),
+            Self::CanvasDimensionTooLarge { .. } => limit_name!(MAX_CANVAS_DIMENSION),
+            Self::CanvasPixelBudgetExceeded { .. } => limit_name!(MAX_CANVAS_PIXELS),
+            Self::InvalidDataSet { problem, .. } => match problem {
+                DataProblem::IdTooLong => limit_name!(MAX_DATA_ID_BYTES),
+                DataProblem::TooManyValues => limit_name!(MAX_DATA_VALUES),
+                DataProblem::TooManyItems => limit_name!(MAX_DATA_WORDS, MAX_DATA_INTERVALS),
+                _ => return None,
+            },
+            Self::InvalidDataBinding { problem, .. } => match problem {
+                BindingProblem::TooDeep => limit_name!(MAX_FOLLOW_DEPTH),
+                _ => return None,
+            },
+            Self::InvalidShape { problem, .. } => match problem {
+                ShapeProblem::TooManyItems => limit_name!(MAX_SHAPE_ITEMS),
+                ShapeProblem::TooDeep => limit_name!(MAX_SHAPE_DEPTH),
+                ShapeProblem::PathTooLarge => limit_name!(MAX_PATH_VERTICES),
+                _ => return None,
+            },
+            Self::InvalidLayout { problem, .. } => match problem {
+                LayoutProblem::TooManyNodes => limit_name!(MAX_LAYOUT_NODES),
+                LayoutProblem::TooDeep => limit_name!(MAX_LAYOUT_DEPTH),
+                LayoutProblem::TooManyTexts => limit_name!(MAX_LAYOUT_TEXTS),
+                LayoutProblem::TooManyIsolated => limit_name!(MAX_LAYOUT_ISOLATED),
+                LayoutProblem::TooManyTracks => limit_name!(MAX_GRID_TRACKS),
+                _ => return None,
+            },
+            Self::UnsupportedSchemaVersion { .. }
+            | Self::DuplicateDataSetId(_)
+            | Self::EmptyIdentifier
+            | Self::DuplicateSourceId(_)
+            | Self::DuplicateEffectResourceId(_)
+            | Self::DuplicateTrackId(_)
+            | Self::DuplicateClipId(_)
+            | Self::EmptyLocator { .. }
+            | Self::AudioOnImage { .. }
+            | Self::InvalidProvider { .. }
+            | Self::InvalidFingerprint { .. }
+            | Self::InvalidSourceMadeBy { .. }
+            | Self::ContradictoryColor { .. }
+            | Self::InvalidGenerator { .. }
+            | Self::InvalidTextRunStyle { .. }
+            | Self::EmptyEffectResourceLocator { .. }
+            | Self::UnknownEffectResource { .. }
+            | Self::EmptyClipRange { .. }
+            | Self::NegativeClipRange { .. }
+            | Self::OverlappingClips { .. }
+            | Self::UnknownClipSource { .. }
+            | Self::IncompatibleClipSource { .. }
+            | Self::InvalidVisualProperties { .. }
+            | Self::InvalidAudioProperties { .. }
+            | Self::InvalidTrackAudio { .. }
+            | Self::InvalidMasterAudio
+            | Self::InvalidAudioBus { .. }
+            | Self::InvalidAudioSend { .. }
+            | Self::UnknownAudioBus { .. }
+            | Self::DuplicateAudioBus { .. }
+            | Self::AudioRoutingCycle { .. }
+            | Self::UnknownAudioSidechain { .. }
+            | Self::UnknownComposition { .. }
+            | Self::InvalidClipComposition { .. }
+            | Self::DuplicateCompositionId(_)
+            | Self::InvalidNodeId { .. }
+            | Self::DuplicateNodeId { .. }
+            | Self::InvalidNode { .. }
+            | Self::UnknownNodeInput { .. }
+            | Self::CompositionCycle { .. }
+            | Self::UnknownCompositionOutput { .. }
+            | Self::InvalidNodeSource { .. }
+            | Self::InvalidNodeTimeMap { .. }
+            | Self::InvalidCompositionPorts { .. }
+            | Self::UnknownGroupComposition { .. }
+            | Self::InvalidTimeOffset { .. }
+            | Self::CompositionUsesItself { .. }
+            | Self::InvalidCompositionSource { .. }
+            | Self::InvalidAdjustmentSource { .. }
+            | Self::InvalidAdjustmentTransition { .. }
+            | Self::InvalidEffect { .. }
+            | Self::UnknownNodeResource { .. }
+            | Self::UnknownSourceResource { .. }
+            | Self::InvalidClipMask { .. }
+            | Self::InvalidCaptions { .. }
+            | Self::UnknownCaptionStyle { .. }
+            | Self::InvalidCaptionCueStyle { .. }
+            | Self::InvalidTimeMap { .. }
+            | Self::InvalidMatte { .. }
+            | Self::InvalidFrameInterpolation { .. }
+            | Self::InvalidClipTransition { .. }
+            | Self::TransitionCycle { .. }
+            | Self::DuplicateTransition { .. }
+            | Self::ZeroCanvasDimension
+            | Self::InvalidBackground
+            | Self::InvalidColorPipeline
+            | Self::InvalidShutter(_)
+            | Self::UnsupportedSampleRate { .. } => return None,
         })
     }
 

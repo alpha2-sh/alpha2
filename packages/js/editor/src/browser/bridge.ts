@@ -7,6 +7,7 @@ import {
 } from "../core/document.js";
 import type {
   AssetDescriptor,
+  CompiledEditorDocument,
   EditorDocument,
   Json,
 } from "../core/document.js";
@@ -380,7 +381,7 @@ interface PreviewEngine {
   audible(policy: PlaybackPolicy, rate: number): boolean;
   invalidate(): void;
   setCaptionFonts(fonts: readonly CaptionFontLike[]): RefusedFont[];
-  loadProject(project: Project, mode?: string): void;
+  loadProject(project: Project, mode?: string, text?: string): void;
   projectRuntimeEffects(): string[];
   resize(width: number, height: number): void;
   registerEffects(
@@ -1637,13 +1638,24 @@ export function createBrowserBridge(
     }
   }
   // Node shown instead of a composition's output; preview only.
-  let previewOutput: {
-    readonly compositionId: string;
-    readonly nodeId: string;
-  } | null = null;
+  type PreviewOutput = NonNullable<BrowserBridge["previewOutput"]>;
+  let previewOutput: PreviewOutput | null = null;
+  const outputProjects = new WeakMap<
+    Project,
+    { readonly output: PreviewOutput; readonly project: Project }
+  >();
   const withPreviewOutput = (project: Project): Project => {
     if (!previewOutput) return project;
-    const { compositionId, nodeId } = previewOutput;
+    const known = outputProjects.get(project);
+    if (known?.output === previewOutput) return known.project;
+    const changed = outputProject(project, previewOutput);
+    outputProjects.set(project, { output: previewOutput, project: changed });
+    return changed;
+  };
+  const outputProject = (
+    project: Project,
+    { compositionId, nodeId }: PreviewOutput,
+  ): Project => {
     const composition = project.compositions?.find(
       (c) => c.id === compositionId,
     );
@@ -1654,6 +1666,21 @@ export function createBrowserBridge(
         c.id === compositionId ? { ...c, output: nodeId } : c,
       ),
     };
+  };
+  const jsonTexts = new WeakMap<object, string>();
+  const jsonOf = (value: object): string => {
+    let text = jsonTexts.get(value);
+    if (text === undefined) {
+      text = JSON.stringify(value);
+      jsonTexts.set(value, text);
+    }
+    return text;
+  };
+  const projectText = (compiled: CompiledEditorDocument): string => {
+    const project = withPreviewOutput(compiled.project);
+    return project === compiled.project
+      ? compiled.revisionKey
+      : jsonOf(project);
   };
   /**
    * Reports each font of a registered stack the engine could not parse. It was left out, and
@@ -1711,9 +1738,11 @@ export function createBrowserBridge(
     a !== null &&
     a.length === b.length &&
     a.every((item, index) => item === b[index]);
-  const renderKeyOf = (document: EditorDocument): string =>
-    compileEditorDocument(document).revisionKey +
-    JSON.stringify(previewOutput) +
+  const renderKeyOf = (
+    document: EditorDocument,
+    text = projectText(compileEditorDocument(document)),
+  ): string =>
+    text +
     JSON.stringify(
       Object.values(document.assets).map((a) => ownerKey(document, a)),
     );
@@ -1748,23 +1777,28 @@ export function createBrowserBridge(
       renderKey = null;
       return compiled.project;
     }
-    // The engine selects original or proxy. The answer depends only on the projection, the shown
-    // node and the catalog, so a scrub over an unchanged document asks once.
+    // The engine selects original or proxy for each source that is shown, by the source, the color
+    // settings and the catalog. Clips do not take part, so a drag asks once.
     await discoverProxies(document, preferredPreviewMedia === "proxies");
+    const text = projectText(checked);
+    const used = shownSources(compiled.project);
     const catalog = catalogOf(document);
-    const conformKey =
-      checked.revisionKey +
-      JSON.stringify(previewOutput) +
-      preferredPreviewMedia +
-      JSON.stringify(catalog);
+    const conformKey = JSON.stringify([
+      [...used].sort(),
+      jsonOf(compiled.project.sources),
+      compiled.project.settings.color,
+      preferredPreviewMedia,
+      catalog,
+    ]);
     const before = JSON.stringify([...previewSelection]);
     if (conformKey !== previewConformKey) {
-      const selected = conformProject(
-        await decisions(),
-        compiled.project,
-        catalog,
-        preferredPreviewMedia === "proxies" ? "preview_proxy" : "preview",
-      );
+      const selected = JSON.parse(
+        (await decisions()).conformProject(
+          text,
+          JSON.stringify(catalog),
+          preferredPreviewMedia === "proxies" ? "preview_proxy" : "preview",
+        ),
+      ) as ConformReport;
       previewSelection = new Map(
         selected.sources.map((source) => [source.source_id, source.selection]),
       );
@@ -1772,7 +1806,6 @@ export function createBrowserBridge(
     }
     const selectionKey = JSON.stringify([...previewSelection]);
     if (selectionKey !== before) notifyAssets();
-    const used = shownSources(compiled.project);
     for (const source of compiled.project.sources)
       if (
         !drawnByEngine(source) &&
@@ -1802,7 +1835,7 @@ export function createBrowserBridge(
           resource.id,
         );
     const allFonts = fontStackOf(document);
-    const key = renderKeyOf(document);
+    const key = renderKeyOf(document, text);
     // Configure audio once the edit settles; sound only plays after a gesture anyway.
     const settled = document === editor.document;
     const reloads = renderKey !== key || loadedSelection !== selectionKey;
@@ -1845,7 +1878,7 @@ export function createBrowserBridge(
           // Reported only when the list changes.
           reportRefusedFonts(refused, "preview");
         }
-        engine.loadProject(compiled.project);
+        engine.loadProject(compiled.project, "preview", text);
       } catch (error) {
         loadedAssets = shownAssets;
         throw error;
@@ -1916,7 +1949,7 @@ export function createBrowserBridge(
         workerFonts = null;
         try {
           const reply = await workerPreview.replaceProject(
-            compiled.project,
+            text,
             ++loadRevision,
             workerAssets,
             sendFonts ? (allFonts as unknown as readonly RuntimeFont[]) : null,

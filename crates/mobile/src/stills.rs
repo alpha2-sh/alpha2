@@ -12,7 +12,7 @@ use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
 use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
 use alpha2_host_pipeline::export::{FrameBudget, SourceFrameCache, StreamSources};
 use alpha2_media::CancelToken;
-use alpha2_model::Project;
+use alpha2_model::ValidProject;
 use alpha2_time::MediaTime;
 use serde_json::{Value, json};
 
@@ -102,13 +102,14 @@ fn paths(files: &HashMap<String, String>) -> HashMap<String, PathBuf> {
         .collect()
 }
 
-fn projects(request: &StillsRequest) -> Result<(Project, EngineProject), Alpha2Error> {
-    let mut project = Project::from_json(&request.project_json)
-        .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-    if let Some(size) = request.size {
-        project.settings.width = size.width;
-        project.settings.height = size.height;
-    }
+fn projects(request: &StillsRequest) -> Result<(ValidProject, EngineProject), Alpha2Error> {
+    let project = ValidProject::from_json_with(&request.project_json, |project| {
+        if let Some(size) = &request.size {
+            project.settings.width = size.width;
+            project.settings.height = size.height;
+        }
+    })
+    .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     request.inputs().require(
         &project,
         Reads {
@@ -116,7 +117,7 @@ fn projects(request: &StillsRequest) -> Result<(Project, EngineProject), Alpha2E
             ..Reads::default()
         },
     )?;
-    let snapshot = EngineProject::new(project.clone())
+    let snapshot = EngineProject::of_valid(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     Ok((project, snapshot))
 }

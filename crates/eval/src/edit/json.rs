@@ -16,7 +16,7 @@ pub struct EditedJson {
 /// Why [`apply_json`] gave no result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditFailure {
-    /// `INVALID_INPUT`, or `INTERNAL` for an edited project that fails validation.
+    /// `INVALID_INPUT`, or `INTERNAL` for an edited project that breaks a rule other than a limit.
     pub code: &'static str,
     /// The reason in snake case, `invalid_project`, `invalid_request`, `result_too_large` or an
     /// [`EditError::kind`].

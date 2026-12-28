@@ -12,7 +12,7 @@ fn export_indices(
     }
     .expect("host");
     host.export(
-        &project.to_string(),
+        crate::tests::request_project(&project),
         &crate::tests::locations(&assets),
         &HashMap::new(),
         Vec::new(),

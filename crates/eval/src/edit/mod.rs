@@ -1,6 +1,10 @@
 //! Pure project edit operations: `remove_ranges`, `split_at`, and `bake`.
 
 mod bake;
+mod bake_context;
+mod bake_slot;
+#[cfg(test)]
+mod bake_target_tests;
 #[cfg(test)]
 mod bake_tests;
 #[cfg(test)]
@@ -14,6 +18,7 @@ mod plan;
 #[cfg(test)]
 mod plan_tests;
 mod read_window;
+mod removal;
 mod request;
 mod split;
 #[cfg(test)]
@@ -25,23 +30,29 @@ pub use json::{EditFailure, EditedJson, apply_json};
 pub use request::{
     BakeTarget, Created, CuesRemoved, DataRef, EditError, EditReport, EditRequest, Moved,
     RangeList, Ranges, RawRange, Ripple, SkipReason, Skipped, Target, TimeList, Times,
-    TransitionRemoved,
+    TransitionRef, True,
 };
 
 use crate::curves;
+use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, Clip, ClipId, ClipReference, DataAnchor, DataValues, Interpolation, Keyframe,
-    Project, TimelineOwner, Track,
+    Project, TimelineOwner, Track, ValidProject,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
+use removal::Removal;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Applies `request` to `project`.
 ///
 /// # Errors
 /// [`EditError`] for a request that names something the project lacks or does not fit the
-/// operation, and [`EditError::InvalidResult`] if the result fails validation.
-pub fn apply(project: &Project, request: &EditRequest) -> Result<(Project, EditReport), EditError> {
+/// operation, [`EditError::ResultTooLarge`] if the result passes a limit of the document, and
+/// [`EditError::InvalidResult`] if it fails validation otherwise.
+pub fn apply(
+    project: &Project,
+    request: &EditRequest,
+) -> Result<(ValidProject, EditReport), EditError> {
     let (edited, report) = match request {
         EditRequest::RemoveRanges {
             ranges,
@@ -62,22 +73,13 @@ pub fn apply(project: &Project, request: &EditRequest) -> Result<(Project, EditR
         EditRequest::SplitAt { times, target } => split_at(project, times, target)?,
         EditRequest::Bake { targets } => bake::bake(project, targets)?,
     };
-    check_counts(&edited)?;
-    edited.validate().map_err(EditError::InvalidResult)?;
-    Ok((edited, report))
+    check_cue_counts(&edited)?;
+    Ok((edited.try_into()?, report))
 }
 
-/// Refuses a result with more clips or caption cues on a track than a track holds.
-fn check_counts(edited: &Project) -> Result<(), EditError> {
+fn check_cue_counts(edited: &Project) -> Result<(), EditError> {
     let maximum = alpha2_model::MAX_CLIPS_PER_TRACK;
     for track in &edited.timeline.tracks {
-        if track.clips.len() > maximum {
-            return Err(EditError::TooManyClips {
-                track: track.id.clone(),
-                found: track.clips.len(),
-                maximum,
-            });
-        }
         if let Some(captions) = &track.captions
             && captions.cues.len() > maximum
         {
@@ -89,6 +91,44 @@ fn check_counts(edited: &Project) -> Result<(), EditError> {
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct ClipCount {
+    track: usize,
+    project: usize,
+}
+
+impl ClipCount {
+    #[must_use]
+    fn fits_after_adding(&mut self, clips: usize) -> bool {
+        self.track += clips;
+        self.project += clips;
+        self.track <= alpha2_model::MAX_CLIPS_PER_TRACK && self.project <= alpha2_model::MAX_CLIPS
+    }
+
+    fn end_track(&mut self, track: &Track) -> Result<(), EditError> {
+        let found = std::mem::take(&mut self.track);
+        if found > alpha2_model::MAX_CLIPS_PER_TRACK {
+            return Err(EditError::TooManyClips {
+                track: Some(track.id.clone()),
+                found,
+                maximum: alpha2_model::MAX_CLIPS_PER_TRACK,
+            });
+        }
+        Ok(())
+    }
+
+    fn end(self) -> Result<(), EditError> {
+        if self.project > alpha2_model::MAX_CLIPS {
+            return Err(EditError::TooManyClips {
+                track: None,
+                found: self.project,
+                maximum: alpha2_model::MAX_CLIPS,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The target clips as `(track position, clip)`, in document order.
@@ -112,24 +152,26 @@ fn target_clips<'a>(
                 .collect::<Vec<_>>()
         }
         Target::Clips(ids) => {
-            let mut found = Vec::with_capacity(ids.len());
-            for id in ids {
-                let entry = project
-                    .timeline
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .find_map(|(position, track)| {
-                        track
-                            .clips
-                            .iter()
-                            .find(|clip| &clip.id == id)
-                            .map(|clip| (position, clip))
-                    })
-                    .ok_or_else(|| EditError::UnknownTarget(format!("clip {id}")))?;
-                found.push(entry);
-            }
-            found
+            let clips = project
+                .timeline
+                .tracks
+                .iter()
+                .enumerate()
+                .flat_map(|(position, track)| {
+                    track
+                        .clips
+                        .iter()
+                        .map(move |clip| (&clip.id, (position, clip)))
+                })
+                .collect::<HashMap<_, _>>();
+            ids.iter()
+                .map(|id| {
+                    clips
+                        .get(id)
+                        .copied()
+                        .ok_or_else(|| EditError::UnknownTarget(format!("clip {id}")))
+                })
+                .collect::<Result<Vec<_>, _>>()?
         }
     };
     if clips.is_empty() {
@@ -179,20 +221,6 @@ fn read_ranges(
     }
 }
 
-/// Sorted, merged, non-empty timeline ranges.
-fn union(mut ranges: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
-    ranges.retain(|(start, end)| start < end);
-    ranges.sort_unstable();
-    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(ranges.len());
-    for (start, end) in ranges {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
-    }
-    merged
-}
-
 /// The nearest project frame start to `tick`, ties to the earlier one.
 fn snap(tick: i64, rate: FrameRate) -> i64 {
     let Some(frame) = rate.frame_at_or_before(MediaTime(tick)) else {
@@ -211,9 +239,9 @@ fn snap(tick: i64, rate: FrameRate) -> i64 {
 fn timeline_ranges(
     project: &Project,
     anchor: &DataAnchor,
-    intervals: &[(MediaTime, MediaTime)],
+    intervals: Vec<(MediaTime, MediaTime)>,
     targets: &[(usize, &Clip)],
-) -> Vec<(i64, i64)> {
+) -> Removal {
     let mut ranges = Vec::new();
     match anchor {
         DataAnchor::Timeline => ranges.extend(
@@ -222,20 +250,10 @@ fn timeline_ranges(
                 .map(|(start, end)| (start.ticks().max(0), end.ticks())),
         ),
         DataAnchor::Source { source_id } => {
-            for (_, clip) in targets
-                .iter()
-                .filter(|(_, clip)| &clip.source_id == source_id)
-            {
-                for (start, end) in intervals {
-                    let mapped = crate::source_range_to_timeline(
-                        clip.timeline_range,
-                        clip.source_range,
-                        &clip.time_map,
-                        project.settings.frame_rate,
-                        *start,
-                        *end,
-                    )
-                    .unwrap_or_default();
+            let intervals = SourceIntervals::new(intervals);
+            for times in clip_times(project, targets, source_id) {
+                for (start, end) in intervals.reaching(times.shown_ends()) {
+                    let mapped = times.timeline_ranges(*start, *end).unwrap_or_default();
                     ranges.extend(
                         mapped
                             .into_iter()
@@ -245,7 +263,53 @@ fn timeline_ranges(
             }
         }
     }
-    union(ranges)
+    Removal::new(ranges)
+}
+
+fn clip_times<'a>(
+    project: &Project,
+    targets: &[(usize, &'a Clip)],
+    source: &SourceId,
+) -> impl Iterator<Item = crate::ClipTimes<'a>> {
+    let rate = project.settings.frame_rate;
+    targets
+        .iter()
+        .filter(move |(_, clip)| &clip.source_id == source)
+        .filter_map(move |(_, clip)| {
+            crate::ClipTimes::new(clip.timeline_range, clip.source_range, &clip.time_map, rate)
+        })
+}
+
+struct SourceIntervals {
+    by_start: Vec<(MediaTime, MediaTime)>,
+    latest_end_up_to: Vec<MediaTime>,
+}
+
+impl SourceIntervals {
+    fn new(mut intervals: Vec<(MediaTime, MediaTime)>) -> Self {
+        intervals.sort_unstable();
+        let latest_end_up_to = intervals
+            .iter()
+            .scan(MediaTime(i64::MIN), |latest, (_, end)| {
+                *latest = (*latest).max(*end);
+                Some(*latest)
+            })
+            .collect();
+        Self {
+            by_start: intervals,
+            latest_end_up_to,
+        }
+    }
+
+    fn reaching(&self, (low, high): (i64, i64)) -> &[(MediaTime, MediaTime)] {
+        let first = self
+            .latest_end_up_to
+            .partition_point(|end| end.ticks() < low);
+        let end = self
+            .by_start
+            .partition_point(|(start, _)| start.ticks() <= high);
+        self.by_start.get(first..end).unwrap_or_default()
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -261,7 +325,7 @@ fn remove_ranges(
     let targets = target_clips(project, target)?;
     let (anchor, intervals) = read_ranges(project, ranges)?;
     let rate = project.settings.frame_rate;
-    let mut removal = timeline_ranges(project, &anchor, &intervals, &targets);
+    let mut removal = timeline_ranges(project, &anchor, intervals, &targets);
     if invert {
         let start = targets
             .iter()
@@ -275,7 +339,7 @@ fn remove_ranges(
             .unwrap_or(0);
         let mut complement = Vec::new();
         let mut cursor = start;
-        for (from, to) in removal.iter().take_while(|(from, _)| *from < end) {
+        for (from, to) in removal.ranges().iter().take_while(|(from, _)| *from < end) {
             if *from > cursor {
                 complement.push((cursor, *from));
             }
@@ -284,13 +348,14 @@ fn remove_ranges(
         if cursor < end {
             complement.push((cursor, end));
         }
-        removal = complement;
+        removal = Removal::new(complement);
     }
     // Padding keeps material at each edge (a negative one widens, not before 0); cuts then land on
     // the project's frame grid.
-    let removal = union(
+    let removal = Removal::new(
         removal
-            .into_iter()
+            .ranges()
+            .iter()
             .map(|(start, end)| ((start + padding.ticks()).max(0), end - padding.ticks()))
             .filter(|(start, end)| end - start >= min_duration.ticks().max(1))
             .map(|(start, end)| (snap(start, rate), snap(end, rate)))
@@ -299,6 +364,7 @@ fn remove_ranges(
     let mut edited = project.clone();
     let mut report = EditReport {
         removed: removal
+            .ranges()
             .iter()
             .filter_map(|(start, end)| TimeRange::new(MediaTime(*start), MediaTime(*end)).ok())
             .collect(),
@@ -319,25 +385,34 @@ fn remove_ranges(
     let mut ids = split::IdPool::new(project);
     let mut renamed = Parts::new();
     let crossed = crossed_transitions(project, &removal, &shifted_tracks, &cut_clips);
-    let original_tracks = &project.timeline.tracks;
+    let transitions = plan::ClipTransitions::new(project);
+    let mut count = ClipCount::default();
     for (position, track) in edited.timeline.tracks.iter_mut().enumerate() {
         let shifts = shifted_tracks.contains(&position);
         let mut clips = Vec::with_capacity(track.clips.len());
         for clip in &track.clips {
             // A clip named by a crossed transition loses its overlap even when not targeted.
             if !shifts && !cut_clips.contains(&clip.id) && !crossed.contains_key(&clip.id) {
-                clips.push(clip.clone());
+                if count.fits_after_adding(1) {
+                    clips.push(clip.clone());
+                }
                 continue;
             }
+            let range = clip.timeline_range;
             let mut own = if shifts || cut_clips.contains(&clip.id) {
-                removal.clone()
+                removal
+                    .crossing(range.start().ticks(), range.end().ticks())
+                    .to_vec()
             } else {
                 Vec::new()
             };
             own.extend(crossed.get(&clip.id).into_iter().flatten().copied());
-            let own = union(own);
-            let keep = kept_windows(clip.timeline_range, &own);
-            refuse_unsafe_cut(clip, &original_tracks[position], &keep, &own)?;
+            let own = Removal::new(own);
+            let keep = own.kept_windows(range);
+            refuse_unsafe_cut(clip, transitions.of(&clip.id), &keep, &own)?;
+            if !count.fits_after_adding(split::part_count(clip, &keep)) {
+                continue;
+            }
             let parts = split::parts(
                 clip,
                 &keep,
@@ -348,7 +423,7 @@ fn remove_ranges(
             let mut placed = Vec::with_capacity(parts.len());
             for part in parts {
                 let delta = if shifts {
-                    shift_of(part.timeline_range.start().ticks(), &removal)
+                    removal.shift_of(part.timeline_range.start().ticks())
                 } else {
                     0
                 };
@@ -363,8 +438,10 @@ fn remove_ranges(
             );
             clips.extend(placed.into_iter().map(|(_, part)| part));
         }
+        count.end_track(track)?;
         track.clips = clips;
     }
+    count.end()?;
     let transition_spans = retarget_transitions(
         &mut edited,
         project,
@@ -423,9 +500,9 @@ fn remove_ranges(
 /// the ranges `cut` from the clip crosses.
 fn refuse_unsafe_cut(
     clip: &Clip,
-    track: &Track,
+    transitions: &[&alpha2_model::ClipTransition],
     keep: &[(i64, i64)],
-    cut: &[(i64, i64)],
+    cut: &Removal,
 ) -> Result<(), EditError> {
     let (start, end) = (
         clip.timeline_range.start().ticks(),
@@ -446,10 +523,10 @@ fn refuse_unsafe_cut(
     }
     let kept = |transition: &alpha2_model::ClipTransition| {
         let range = transition.timeline_range;
-        !cut.iter()
-            .any(|(from, to)| *from < range.end().ticks() && range.start().ticks() < *to)
+        cut.crossing(range.start().ticks(), range.end().ticks())
+            .is_empty()
     };
-    let Some(problem) = plan::split_boundary_problem(clip, track, keep, kept) else {
+    let Some(problem) = plan::split_boundary_problem(clip, transitions, keep, kept) else {
         return Ok(());
     };
     let (clip, time) = (clip.id.clone(), MediaTime(problem.time));
@@ -465,7 +542,7 @@ fn refuse_unsafe_cut(
 /// to-clip what precedes that range's end. Later ranges cut the to-clip as they cut any clip.
 fn crossed_transitions(
     project: &Project,
-    removal: &[(i64, i64)],
+    removal: &Removal,
     shifted: &HashSet<usize>,
     cut: &HashSet<&ClipId>,
 ) -> HashMap<ClipId, Vec<(i64, i64)>> {
@@ -482,8 +559,7 @@ fn crossed_transitions(
                 transition.timeline_range.start().ticks(),
                 transition.timeline_range.end().ticks(),
             );
-            let Some((from, to)) = removal.iter().find(|(from, to)| *from < end && start < *to)
-            else {
+            let Some((from, to)) = removal.crossing(start, end).first() else {
                 continue;
             };
             extra
@@ -499,73 +575,22 @@ fn crossed_transitions(
     extra
 }
 
-/// The windows of `range` outside every removed range.
-fn kept_windows(range: TimeRange, removal: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    kept_windows_ticks(range.start().ticks(), range.end().ticks(), removal)
-}
-
-/// The windows of `start..end` outside every removed range.
-fn kept_windows_ticks(start: i64, end: i64, removal: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    let mut windows = Vec::new();
-    let mut cursor = start;
-    for (from, to) in removal {
-        if *to <= cursor || *from >= end {
-            continue;
-        }
-        if *from > cursor {
-            windows.push((cursor, *from));
-        }
-        cursor = cursor.max(*to);
-    }
-    if cursor < end {
-        windows.push((cursor, end));
-    }
-    windows
-}
-
-/// How far a time at or after `tick` moves left, which is the removed length before it.
-fn shift_of(tick: i64, removal: &[(i64, i64)]) -> i64 {
-    removal
-        .iter()
-        .map(|(from, to)| {
-            if *to <= tick {
-                to - from
-            } else if *from < tick {
-                tick - from
-            } else {
-                0
-            }
-        })
-        .sum()
-}
-
-/// A kept time's new position, or `None` for a removed one.
-fn new_time(tick: i64, removal: &[(i64, i64)]) -> Option<i64> {
-    if removal
-        .iter()
-        .any(|(from, to)| (*from..*to).contains(&tick))
-    {
-        return None;
-    }
-    Some(tick - shift_of(tick, removal))
-}
-
 /// Cues trimmed where they cross a removed range, dropped when wholly inside one, and shifted;
 /// run times stay with the text they time. Also returns the indexes of the dropped cues.
 fn shift_cues(
     cues: &[alpha2_model::CaptionCue],
-    removal: &[(i64, i64)],
+    removal: &Removal,
 ) -> (Vec<alpha2_model::CaptionCue>, Vec<usize>) {
     let mut out = Vec::new();
     let mut removed = Vec::new();
     for (index, cue) in cues.iter().enumerate() {
-        let windows = kept_windows(cue.timeline_range, removal);
+        let windows = removal.kept_windows(cue.timeline_range);
         let (Some(first), Some(last)) = (windows.first(), windows.last()) else {
             removed.push(index);
             continue;
         };
-        let start = first.0 - shift_of(first.0, removal);
-        let end = last.1 - 1 - shift_of(last.1 - 1, removal) + 1;
+        let start = first.0 - removal.shift_of(first.0);
+        let end = last.1 - 1 - removal.shift_of(last.1 - 1) + 1;
         let range = TimeRange::new(MediaTime(start), MediaTime(end.max(start)));
         let Some(range) = range.ok().filter(|range| !range.is_empty()) else {
             removed.push(index);
@@ -577,21 +602,22 @@ fn shift_cues(
         if let alpha2_model::TextContent::Runs(runs) = &mut cue.text {
             for run in runs.iter_mut() {
                 run.time = run.time.and_then(|time| {
-                    let from = new_time(old_start + time.start.ticks(), removal).or_else(|| {
-                        windows
-                            .iter()
-                            .find(|(lo, _)| *lo > old_start + time.start.ticks())
-                            .map(|(lo, _)| lo - shift_of(*lo, removal))
-                    })?;
+                    let from = {
+                        let old = old_start + time.start.ticks();
+                        removal.new_time(old).or_else(|| {
+                            let next = windows.partition_point(|(lo, _)| *lo <= old);
+                            let (lo, _) = windows.get(next)?;
+                            Some(lo - removal.shift_of(*lo))
+                        })?
+                    };
                     let to_old = old_start + time.end.ticks();
-                    let to = new_time(to_old - 1, removal)
+                    let to = removal
+                        .new_time(to_old - 1)
                         .map(|tick| tick + 1)
                         .or_else(|| {
-                            windows
-                                .iter()
-                                .rev()
-                                .find(|(_, hi)| *hi < to_old)
-                                .map(|(_, hi)| hi - shift_of(hi - 1, removal))
+                            let ended = windows.partition_point(|(_, hi)| *hi < to_old);
+                            let (_, hi) = windows.get(ended.checked_sub(1)?)?;
+                            Some(hi - removal.shift_of(hi - 1))
                         })?;
                     let (from, to) = (from - start, to - start);
                     (from < to).then_some(alpha2_model::RunTime {
@@ -612,7 +638,7 @@ fn shift_cues(
 /// key takes the part of the old curve up to the next key, so kept moments sample as before.
 fn shift_keys(
     animation: &mut Animated<f32>,
-    removal: &[(i64, i64)],
+    removal: &Removal,
     end: i64,
     domain: alpha2_model::Domain,
 ) -> Result<(), curves::CurveError> {
@@ -636,8 +662,11 @@ fn shift_keys(
     };
     let reached =
         |side: Extrapolation, cut: bool| repeats(side) || (side == Extrapolation::Linear && cut);
-    let cut_before = removal.iter().any(|(from, _)| *from <= first.time.ticks());
-    let cut_after = removal.iter().any(|(_, to)| *to > last.time.ticks());
+    let ranges = removal.ranges();
+    let cut_before = ranges
+        .first()
+        .is_some_and(|(from, _)| *from <= first.time.ticks());
+    let cut_after = ranges.last().is_some_and(|(_, to)| *to > last.time.ticks());
     if (reached(*before, cut_before) || reached(*after, cut_after))
         && let Ok(shown) = TimeRange::new(MediaTime(0), MediaTime(end))
     {
@@ -656,11 +685,11 @@ fn shift_keys(
     let mut at = old
         .iter()
         .enumerate()
-        .filter(|(_, key)| new_time(key.time.ticks(), removal).is_some())
+        .filter(|(_, key)| removal.new_time(key.time.ticks()).is_some())
         .map(|(index, key)| (key.time.ticks(), Some(index)))
         .collect::<Vec<_>>();
-    for (from, to) in removal {
-        if from - 1 - shift_of(from - 1, removal) >= 0 {
+    for (from, to) in ranges {
+        if from - 1 - removal.shift_of(from - 1) >= 0 {
             at.push((from - 1, None));
         }
         at.push((*to, None));
@@ -677,16 +706,12 @@ fn shift_keys(
     };
     let value =
         |tick: i64| crate::sample_scalar(&curve, MediaTime(tick), &crate::SampleContext::NONE);
-    let moved = |tick: i64| MediaTime(tick - shift_of(tick, removal));
+    let moved = |tick: i64| MediaTime(tick - removal.shift_of(tick));
     let mut keys = Vec::with_capacity(at.len());
     for (position, (tick, kept)) in at.iter().enumerate() {
         let own = kept.map(|index| &old[index]);
         let next = at.get(position + 1).map(|(tick, _)| *tick);
-        let across_a_cut = next.is_some_and(|next| {
-            removal
-                .iter()
-                .any(|(from, to)| *tick < *from && *to <= next)
-        });
+        let across_a_cut = next.is_some_and(|next| removal.removes_between(*tick, next));
         let mut part = match next {
             Some(next) if !across_a_cut => part_keys(old, *tick, next).into_iter(),
             _ => Vec::new().into_iter(),
@@ -738,11 +763,11 @@ type Parts = HashMap<ClipId, Vec<(TimeRange, ClipId)>>;
 fn retarget_transitions(
     edited: &mut Project,
     original: &Project,
-    removal: &[(i64, i64)],
+    removal: &Removal,
     shifted: &HashSet<usize>,
     cut: &HashSet<&ClipId>,
     renamed: &Parts,
-    dropped: &mut Vec<TransitionRemoved>,
+    dropped: &mut Vec<TransitionRef>,
 ) -> Vec<Vec<TimeRange>> {
     let mut spans = Vec::with_capacity(edited.timeline.tracks.len());
     for (position, track) in edited.timeline.tracks.iter_mut().enumerate() {
@@ -751,14 +776,14 @@ fn retarget_transitions(
         let mut old = Vec::with_capacity(before.len());
         for transition in before {
             let range = transition.timeline_range;
-            let removed = || TransitionRemoved {
+            let removed = || TransitionRef {
                 track: original.timeline.tracks[position].id.clone(),
                 from: transition.from_clip.clone(),
                 to: transition.to_clip.clone(),
             };
-            let crosses = removal
-                .iter()
-                .any(|(from, to)| *from < range.end().ticks() && range.start().ticks() < *to);
+            let crosses = !removal
+                .crossing(range.start().ticks(), range.end().ticks())
+                .is_empty();
             if crosses
                 && (shifted.contains(&position)
                     || cut.contains(&transition.from_clip)
@@ -786,7 +811,7 @@ fn retarget_transitions(
                 continue;
             };
             let delta = if shifted.contains(&position) {
-                shift_of(range.start().ticks(), removal)
+                removal.shift_of(range.start().ticks())
             } else {
                 0
             };
@@ -825,12 +850,14 @@ fn part_for(
     {
         return Some(id.clone());
     }
-    let mut over = parts.iter().filter(|(range, _)| {
-        span.is_none_or(|span| range.start() < span.end() && span.start() < range.end())
+    let over = span.map_or(parts.as_slice(), |span| {
+        let first = parts.partition_point(|(range, _)| range.end() <= span.start());
+        let end = parts.partition_point(|(range, _)| range.start() < span.end());
+        parts.get(first..end).unwrap_or_default()
     });
-    match (over.next(), over.next()) {
-        (Some((_, id)), None) => Some(id.clone()),
-        (None, _) if matte => parts.first().map(|(_, id)| id.clone()),
+    match over {
+        [(_, id)] => Some(id.clone()),
+        [] if matte => parts.first().map(|(_, id)| id.clone()),
         _ => None,
     }
 }
@@ -956,11 +983,7 @@ fn retarget_clip_references(
 }
 
 /// The kept stretches between removed ranges that moved, over every shifted track's extent.
-fn moved_stretches(
-    project: &Project,
-    removal: &[(i64, i64)],
-    shifted: &HashSet<usize>,
-) -> Vec<Moved> {
+fn moved_stretches(project: &Project, removal: &Removal, shifted: &HashSet<usize>) -> Vec<Moved> {
     if shifted.is_empty() {
         return Vec::new();
     }
@@ -979,12 +1002,13 @@ fn moved_stretches(
         .max()
         .unwrap_or(0);
     let mut moved = Vec::new();
-    for (index, (_, to)) in removal.iter().enumerate() {
-        let next = removal.get(index + 1).map_or(end, |(from, _)| *from);
+    let ranges = removal.ranges();
+    for (index, (_, to)) in ranges.iter().enumerate() {
+        let next = ranges.get(index + 1).map_or(end, |(from, _)| *from);
         if *to >= next {
             continue;
         }
-        let delta = shift_of(*to, removal);
+        let delta = removal.shift_of(*to);
         if let (Ok(from), Ok(to)) = (
             TimeRange::new(MediaTime(*to), MediaTime(next)),
             TimeRange::new(MediaTime(to - delta), MediaTime(next - delta)),
@@ -1002,7 +1026,7 @@ fn split_cuts(
     targets: &[(usize, &Clip)],
 ) -> Result<BTreeSet<i64>, EditError> {
     let rate = project.settings.frame_rate;
-    let (anchor, instants) = match times {
+    let (anchor, mut instants) = match times {
         Times::Data(DataRef { data }) => {
             let set = project
                 .data
@@ -1025,29 +1049,27 @@ fn split_cuts(
             list.clone(),
         ),
     };
-    let mut cuts: BTreeSet<i64> = BTreeSet::new();
-    for (_, clip) in targets {
-        match &anchor {
-            DataAnchor::Timeline => {
-                cuts.extend(instants.iter().map(|time| snap(time.ticks(), rate)));
-            }
-            DataAnchor::Source { source_id } if &clip.source_id == source_id => {
-                for instant in &instants {
-                    let mapped = crate::source_instant_to_timeline(
-                        clip.timeline_range,
-                        clip.source_range,
-                        &clip.time_map,
-                        rate,
-                        *instant,
-                    )
-                    .unwrap_or_default();
-                    cuts.extend(mapped.into_iter().map(|time| snap(time.ticks(), rate)));
-                }
-            }
-            DataAnchor::Source { .. } => {}
+    let snapped = |time: MediaTime| snap(time.ticks(), rate);
+    Ok(match &anchor {
+        DataAnchor::Timeline => instants.into_iter().map(snapped).collect(),
+        DataAnchor::Source { source_id } => {
+            instants.sort_unstable();
+            clip_times(project, targets, source_id)
+                .flat_map(|times| {
+                    let (low, high) = times.shown_ends();
+                    let first = instants.partition_point(|time| time.ticks() < low);
+                    let end = instants.partition_point(|time| time.ticks() <= high);
+                    instants
+                        .get(first..end)
+                        .unwrap_or_default()
+                        .iter()
+                        .flat_map(|instant| times.timeline_times(*instant))
+                        .map(snapped)
+                        .collect::<Vec<_>>()
+                })
+                .collect()
         }
-    }
-    Ok(cuts)
+    })
 }
 
 fn split_at(
@@ -1058,35 +1080,32 @@ fn split_at(
     let targets = target_clips(project, target)?;
     let cuts = split_cuts(project, times, &targets)?;
     let mut planned = Vec::with_capacity(targets.len());
-    for (track, clip) in &targets {
+    let mut seen = HashSet::with_capacity(targets.len());
+    for (_, clip) in &targets {
+        if !seen.insert(&clip.id) {
+            continue;
+        }
         let (start, end) = (
             clip.timeline_range.start().ticks(),
             clip.timeline_range.end().ticks(),
         );
         let cuts = cuts.range(start + 1..end).copied().collect::<BTreeSet<_>>();
-        if !cuts.is_empty()
-            && !planned
-                .iter()
-                .any(|entry: &plan::Planned<'_>| entry.clip.id == clip.id)
-        {
-            planned.push(plan::Planned {
-                track: *track,
-                clip,
-                cuts,
-            });
+        if !cuts.is_empty() {
+            planned.push(plan::Planned { clip, cuts });
         }
     }
     let mut edited = project.clone();
     let mut report = EditReport::default();
     let mut skipped = plan::skip_cuts(project, &mut edited, &mut planned);
-    skipped.sort_by_key(|(index, cut, _)| {
-        let entry = &planned[*index];
-        let order = project.timeline.tracks[entry.track]
-            .clips
-            .iter()
-            .position(|clip| clip.id == entry.clip.id);
-        (entry.track, order, *cut)
-    });
+    let order = project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .enumerate()
+        .map(|(order, clip)| (&clip.id, order))
+        .collect::<HashMap<_, _>>();
+    skipped.sort_by_key(|(index, cut, _)| (order[&planned[*index].clip.id], *cut));
     report.skipped = skipped
         .into_iter()
         .map(|(index, cut, reason)| Skipped {
@@ -1102,24 +1121,20 @@ fn split_at(
         .collect::<HashMap<_, _>>();
     let mut ids = split::IdPool::new(project);
     let mut renamed = HashMap::new();
+    let mut count = ClipCount::default();
     for track in &mut edited.timeline.tracks {
         let mut clips = Vec::with_capacity(track.clips.len());
         for clip in &track.clips {
             let Some(inside) = cut_by.get(&clip.id) else {
-                clips.push(clip.clone());
+                if count.fits_after_adding(1) {
+                    clips.push(clip.clone());
+                }
                 continue;
             };
-            let (start, end) = (
-                clip.timeline_range.start().ticks(),
-                clip.timeline_range.end().ticks(),
-            );
-            let mut windows = Vec::with_capacity(inside.len() + 1);
-            let mut cursor = start;
-            for cut in *inside {
-                windows.push((cursor, *cut));
-                cursor = *cut;
+            let windows = plan::windows(clip.timeline_range, inside);
+            if !count.fits_after_adding(split::part_count(clip, &windows)) {
+                continue;
             }
-            windows.push((cursor, end));
             let parts = split::parts(
                 clip,
                 &windows,
@@ -1136,12 +1151,14 @@ fn split_at(
             );
             clips.extend(parts);
         }
+        count.end_track(track)?;
         track.clips = clips;
     }
+    count.end()?;
     let transition_spans = retarget_transitions(
         &mut edited,
         project,
-        &[],
+        &Removal::default(),
         &HashSet::new(),
         &HashSet::new(),
         &renamed,

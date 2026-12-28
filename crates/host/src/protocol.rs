@@ -7,8 +7,8 @@ pub use alpha2_host_protocol::requests::{
     AudioQualityRequest, ComposeRequest, ConformRequest, DiagnoseDocument, DiagnoseRequest,
     EditRequest, EffectRequest, ExportMedia, ExportRequest, LoudnessRequest,
     MAX_CONTROL_HEADER_BYTES, MAX_QUANTIZER, ProjectJson, RateRequest, Request, RequestError,
-    ResolvedFormat, StillEntry, StillRequest, StillSize, VideoQualityRequest,
-    operation_from_header, parse_cancel, parse_request, parse_status, request_id_from_header,
+    ResolvedFormat, StillEntry, StillRequest, VideoQualityRequest, operation_from_header,
+    parse_cancel, parse_request, parse_status, request_id_from_header,
 };
 
 /// A project at the engine's [`alpha2_model::MAX_PROJECT_JSON_BYTES`] plus as much again for the

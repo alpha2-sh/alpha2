@@ -1,9 +1,4 @@
-import type {
-  AudioNodeRef,
-  Generator,
-  MediaFingerprint,
-  Project,
-} from "alpha2/project";
+import type { AudioNodeRef, Generator, MediaFingerprint } from "alpha2/project";
 import type { LayoutBounds } from "alpha2/layout";
 import type {
   AssetBinding,
@@ -1177,12 +1172,12 @@ export interface WorkerPreview {
   /** Settles when the worker's engine has started; rejects if it cannot start. */
   readonly ready: Promise<void>;
   /**
-   * Loads `project`. `assets` are the runtime assets it adds or changes; `keep` names those the
-   * previous call sent that stay as they were, so their decoders stay open. Any other asset is
-   * released. `fonts: null` keeps the registered fonts.
+   * Loads the project `json` holds. `assets` are the runtime assets it adds or changes; `keep`
+   * names those the previous call sent that stay as they were, so their decoders stay open. Any
+   * other asset is released. `fonts: null` keeps the registered fonts.
    */
   replaceProject(
-    project: Project,
+    json: string,
     revision: number,
     assets?: readonly RuntimeAsset[],
     fonts?: readonly RuntimeFont[] | null,

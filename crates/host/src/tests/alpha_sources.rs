@@ -47,7 +47,7 @@ fn export_frames_over_magenta(
     let mut host = create_host(policy).expect("host");
     let output = directory.join(format!("{name}-{}.mp4", policy.as_str()));
     let result = host.export(
-        &over_magenta().to_string(),
+        crate::tests::request_project(&over_magenta()),
         &crate::tests::sources([("video".to_owned(), corpus(name))]),
         &HashMap::new(),
         Vec::new(),

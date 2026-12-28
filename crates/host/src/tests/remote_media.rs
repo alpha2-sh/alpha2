@@ -1015,7 +1015,7 @@ fn failed_extraction(
                     return;
                 }
                 let ack = json!({"seq": seq, "emits": []}).to_string();
-                crate::extract_request::route_ack("gone-extract", ack);
+                out.acks().route("gone-extract", ack);
                 std::thread::sleep(Duration::from_millis(1));
             }
         });

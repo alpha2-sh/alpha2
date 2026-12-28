@@ -21,6 +21,7 @@ pub struct DataIndex {
     curve_cuts: HashMap<ClipId, OnceLock<Vec<i64>>>,
     /// Per set, its source picture's displayed size from `made_from`, else the source fingerprint.
     picture_sizes: Vec<Option<(u32, u32)>>,
+    known_samples: Vec<KnownSamples>,
     path_measures: crate::path_measures::PathMeasures,
 }
 
@@ -83,16 +84,21 @@ impl DataIndex {
                     })
                 })
                 .collect(),
+            known_samples: vec![KnownSamples::default(); project.data.len()],
             path_measures: crate::path_measures::PathMeasures::default(),
         }
     }
 
-    fn set<'p>(&self, project: &'p Project, id: &DataSetId) -> Option<(&'p DataSet, usize)> {
+    pub(crate) fn set<'p>(
+        &self,
+        project: &'p Project,
+        id: &DataSetId,
+    ) -> Option<(&'p DataSet, usize)> {
         let index = *self.sets.get(id)?;
         project.data.get(index).map(|set| (set, index))
     }
 
-    fn clip<'p>(&self, project: &'p Project, id: &ClipId) -> Option<&'p Clip> {
+    pub(crate) fn clip<'p>(&self, project: &'p Project, id: &ClipId) -> Option<&'p Clip> {
         let (track, clip) = *self.clips.get(id)?;
         project.timeline.tracks.get(track)?.clips.get(clip)
     }
@@ -354,6 +360,64 @@ pub fn sample_channel(
     arity: usize,
     time: MediaTime,
 ) -> Option<Vec<f32>> {
+    sample_with(samples, (channel, arity), time, |current| {
+        let known = |sample: &usize| is_known(samples, channel, arity, *sample);
+        let next = current.map_or(0, |current| current + 1);
+        (0..next)
+            .rev()
+            .find(known)
+            .or_else(|| (next..samples.times.len()).find(known))
+    })
+}
+
+fn is_known(samples: &DataSamples, channel: usize, arity: usize, sample: usize) -> bool {
+    let width = samples.channels.len().max(1) * arity;
+    let first = samples.values.get(sample * width + channel * arity);
+    first.is_some_and(Option::is_some)
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct KnownSamples {
+    by_channel: OnceLock<Vec<Vec<usize>>>,
+}
+
+impl KnownSamples {
+    pub(crate) fn of(&self, samples: &DataSamples, channel: usize, arity: usize) -> &[usize] {
+        self.by_channel
+            .get_or_init(|| {
+                (0..samples.channels.len().max(1))
+                    .map(|channel| {
+                        (0..samples.times.len())
+                            .filter(|sample| is_known(samples, channel, arity, *sample))
+                            .collect()
+                    })
+                    .collect()
+            })
+            .get(channel)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn sample(
+        &self,
+        samples: &DataSamples,
+        channel: usize,
+        arity: usize,
+        time: MediaTime,
+    ) -> Option<Vec<f32>> {
+        sample_with(samples, (channel, arity), time, |current| {
+            let known = self.of(samples, channel, arity);
+            let passed = known.partition_point(|sample| Some(*sample) <= current);
+            known.get(passed.saturating_sub(1)).copied()
+        })
+    }
+}
+
+fn sample_with(
+    samples: &DataSamples,
+    (channel, arity): (usize, usize),
+    time: MediaTime,
+    known_near: impl Fn(Option<usize>) -> Option<usize>,
+) -> Option<Vec<f32>> {
     let width = samples.channels.len().max(1) * arity;
     let at = |sample: usize| -> Option<&[Option<f32>]> {
         let start = sample * width + channel * arity;
@@ -364,8 +428,7 @@ pub fn sample_channel(
         |values: &[Option<f32>]| values.iter().map(|value| value.unwrap_or(0.0)).collect();
     let next = samples.times.partition_point(|sample| *sample <= time);
     let Some(current) = next.checked_sub(1) else {
-        // Before the first sample: the first known one.
-        return (0..samples.times.len()).find_map(known).map(collect);
+        return known_near(None).and_then(known).map(collect);
     };
     if let Some(left) = known(current) {
         if samples.interpolation == DataInterpolation::Linear
@@ -393,12 +456,7 @@ pub fn sample_channel(
         }
         return Some(collect(left));
     }
-    // Lost here: the last known value before, else the first known one after.
-    (0..current)
-        .rev()
-        .find_map(known)
-        .or_else(|| (next..samples.times.len()).find_map(known))
-        .map(collect)
+    known_near(Some(current)).and_then(known).map(collect)
 }
 
 /// The anchor time a binding reads at when its place is sampled at `time`.
@@ -452,12 +510,15 @@ pub fn bound_scalar(
     context: &SampleContext<'_>,
 ) -> Option<f32> {
     let scope = context.scope?;
-    let (set, _) = scope.index.set(scope.project, &binding.data)?;
+    let (set, index) = scope.index.set(scope.project, &binding.data)?;
     let DataValues::Scalars(samples) = &set.values else {
         return None;
     };
     let at = anchor_time(&scope, set, binding, time)?;
-    let value = *sample_channel(samples, samples.channel(&binding.channel)?, 1, at)?.first()?;
+    let known = &scope.index.known_samples[index];
+    let value = *known
+        .sample(samples, samples.channel(&binding.channel)?, 1, at)?
+        .first()?;
     Some(binding.remap.map_or(value, |remap| remap.apply(value)))
 }
 
@@ -477,7 +538,8 @@ pub fn bound_vec2(
         }
         DataValues::Points(samples) => {
             let at = anchor_time(&scope, set, binding, time)?;
-            let values = sample_channel(samples, samples.channel(&binding.channel)?, 2, at)?;
+            let known = &scope.index.known_samples[index];
+            let values = known.sample(samples, samples.channel(&binding.channel)?, 2, at)?;
             let point = Vec2::new(values[0], values[1]);
             let placed = match (&set.anchor, binding.space) {
                 (DataAnchor::Timeline, _) | (_, None) => point,
@@ -590,7 +652,8 @@ pub(crate) fn clip_correction(
         scope.project.settings.frame_rate,
         time,
     )?;
-    let values = sample_channel(samples, 0, DataKind::Similarity.arity().unwrap_or(4), at)?;
+    let known = &scope.index.known_samples[index];
+    let values = known.sample(samples, 0, DataKind::Similarity.arity().unwrap_or(4), at)?;
     let picture = scope.index.picture_sizes[index].map_or(Vec2::new(1.0, 1.0), |size| {
         contained_picture(size, context.canvas_aspect())
     });

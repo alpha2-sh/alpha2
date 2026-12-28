@@ -117,7 +117,7 @@ fn openh264_export(directory: &Path, name: &str) -> (Value, String, usize) {
     host.input_policy = crate::config::VideoInputPolicy::CpuReadback;
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),

@@ -2,7 +2,7 @@
 //! engine: a case's `timeline` says what it did to time, so its expected document must evaluate
 //! as the project did at every kept moment, and its `engine` request must have the same effect.
 
-use super::tests::{same_state, state};
+use super::tests::{new_time, same_state, state};
 use super::*;
 use alpha2_model::Project;
 use serde_json::Value;

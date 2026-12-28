@@ -50,9 +50,10 @@ export class Engine {
       },
     };
   }
-  loadProject(project) {
+  loadProject(project, _operation, text) {
     this.project = project;
     this.loads.push(project);
+    this.loadedText = text;
   }
   /** The runtime effects the test's `drawnEffects` hook says the loaded project draws. */
   projectRuntimeEffects() {

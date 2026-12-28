@@ -6,6 +6,8 @@ import {
   dataValue,
   isDataBound,
   moveKeyframe,
+  parseDocument,
+  serializeDocument,
   EditorError,
 } from "../dist/index.js";
 
@@ -439,4 +441,50 @@ test("deleting a matte is refused with one code, with and without ripple", () =>
     assert.equal(refused.error.message, "clip c is another clip's matte");
     assert.equal(refused.error.entityId, "c");
   }
+});
+
+test("opening and putting a data set makes no key or descriptor per number", () => {
+  const channels = Array.from({ length: 56 }, (_, index) => `c${index}`);
+  const times = Array.from({ length: 1_000 }, (_, index) => index * 4_000);
+  const large = {
+    ...points("faces"),
+    channels,
+    times,
+    values: Array(times.length * channels.length * 2).fill(0.1),
+  };
+  const numbers = large.values.length;
+  const { getOwnPropertyDescriptor } = Object;
+  const { ownKeys } = Reflect;
+  const perNumber = (run) => {
+    let made = 0;
+    Object.getOwnPropertyDescriptor = (...args) => {
+      made += 1;
+      return getOwnPropertyDescriptor(...args);
+    };
+    Reflect.ownKeys = (value) => {
+      const keys = ownKeys(value);
+      made += keys.length;
+      return keys;
+    };
+    try {
+      run();
+    } finally {
+      Object.getOwnPropertyDescriptor = getOwnPropertyDescriptor;
+      Reflect.ownKeys = ownKeys;
+    }
+    return made / numbers;
+  };
+  const text = serializeDocument(document([large]));
+  let opened;
+  assert.ok(perNumber(() => (opened = parseDocument(text))) < 0.01);
+  assert.deepEqual(opened.project.data[0].values, large.values);
+  const editor = createEditor({ document: document() });
+  let put;
+  assert.ok(
+    perNumber(() => {
+      put = editor.dispatch({ type: "data.put", dataSet: large });
+    }) < 0.01,
+  );
+  assert.ok(put.ok, put.error?.message);
+  assert.ok(!Object.isFrozen(large.values));
 });

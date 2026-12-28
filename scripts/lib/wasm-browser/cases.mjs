@@ -18,6 +18,7 @@ import {
   editorAudioLaneFailure,
   editorConformStaleData,
   editorCutPrepareAhead,
+  editorDragStepCost,
   editorDefaultAudioTrack,
   editorImportFacts,
   editorSplitDecodesOn,
@@ -272,6 +273,7 @@ export const cases = {
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
+  "editor-drag-step-cost": editorDragStepCost,
   "editor-element-seek-frames": editorElementSeekFrames,
   "editor-preview-captures-finished-work": () =>
     editorPreviewCapturesFinishedWork(),

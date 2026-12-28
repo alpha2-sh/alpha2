@@ -156,6 +156,19 @@ pub(super) fn corpus() -> Value {
     })
 }
 
+pub(super) fn new_time(tick: i64, removed: &[(i64, i64)]) -> Option<i64> {
+    let mut moved = tick;
+    for (from, to) in removed {
+        if (*from..*to).contains(&tick) {
+            return None;
+        }
+        if *to <= tick {
+            moved -= to - from;
+        }
+    }
+    Some(moved)
+}
+
 pub(super) fn load(document: &Value) -> Project {
     Project::from_json(&document.to_string()).expect("valid project")
 }
@@ -358,7 +371,7 @@ pub(super) fn remove(
     target: Target,
     ripple: Ripple,
 ) -> (Project, EditReport) {
-    apply(
+    let (edited, report) = apply(
         project,
         &EditRequest::RemoveRanges {
             ranges,
@@ -369,7 +382,8 @@ pub(super) fn remove(
             min_duration: MediaTime::ZERO,
         },
     )
-    .expect("edit")
+    .expect("edit");
+    (edited.into_project(), report)
 }
 
 pub(super) fn timeline_list(ranges: &[(i64, i64)]) -> Ranges {

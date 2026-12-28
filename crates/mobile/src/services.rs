@@ -694,9 +694,9 @@ pub fn resolve_audio_bitrate(codec: String, level: String) -> Result<u32, Alpha2
 /// `INCOMPLETE_COMPOSITION` for a composition with an unconnected output or input.
 #[uniffi::export]
 pub fn evaluate_layers(project_json: String, ticks: i64) -> Result<String, Alpha2Error> {
-    let project =
-        alpha2_model::Project::from_json(&project_json).map_err(|error| engine_error(&error))?;
-    let snapshot = EngineProject::new(project).map_err(|error| engine_error(&error))?;
+    let project = alpha2_model::ValidProject::from_json(&project_json)
+        .map_err(|error| engine_error(&error))?;
+    let snapshot = EngineProject::of_valid(project).map_err(|error| engine_error(&error))?;
     layers_json(&snapshot, ticks)
 }
 

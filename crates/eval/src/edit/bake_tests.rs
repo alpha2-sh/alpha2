@@ -185,7 +185,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
 
     let project = with_split_center([true, true]);
     let one = json!([{ "composition": "look", "node": "fx", "property": format!("{property}.channels[1]") }]);
-    let (mut edited, _) = apply(&project, &bake_request(&one)).expect("bake a channel");
+    let (edited, _) = apply(&project, &bake_request(&one)).expect("bake a channel");
+    let mut edited = edited.into_project();
     let baked = channels(&mut edited);
     assert!(baked[0].data().is_some(), "the other channel stays bound");
     assert_eq!(
@@ -195,7 +196,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
     );
 
     let whole = json!([{ "composition": "look", "node": "fx", "property": property }]);
-    let (mut edited, _) = apply(&project, &bake_request(&whole)).expect("bake every channel");
+    let (edited, _) = apply(&project, &bake_request(&whole)).expect("bake every channel");
+    let mut edited = edited.into_project();
     let baked = channels(&mut edited);
     assert_eq!(keyed(&baked[0]), keyed(&baked[1]));
     assert_eq!(keyed(&baked[0]), Some(vec![0.5, 1.0, 0.5]));
@@ -208,7 +210,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
     }
 
     let half = with_split_center([false, true]);
-    let (mut edited, _) = apply(&half, &bake_request(&whole)).expect("bake the bound channel");
+    let (edited, _) = apply(&half, &bake_request(&whole)).expect("bake the bound channel");
+    let mut edited = edited.into_project();
     let baked = channels(&mut edited);
     assert_eq!(baked[0], alpha2_model::Animated::Constant { value: 0.25 });
     assert!(keyed(&baked[1]).is_some());
@@ -396,7 +399,7 @@ fn baked_turn(project: &Project) -> Result<Project, EditError> {
     let request = bake_request(
         &json!([{ "composition": "look", "node": "move", "property": "transform.rotation_degrees" }]),
     );
-    apply(project, &request).map(|(edited, _)| edited)
+    apply(project, &request).map(|(edited, _)| edited.into_project())
 }
 
 fn turn(project: &Project) -> &alpha2_model::Animated<f32> {
@@ -1107,6 +1110,41 @@ fn baking_a_value_a_started_node_reads_past_the_keyframe_limit_is_refused() {
 }
 
 #[test]
+fn baking_linear_data_whose_bound_crossings_pass_the_keyframe_limit_is_refused_by_count() {
+    let bake = |samples: usize, high: f64| {
+        let times = (0..samples).map(|step| step * 10).collect::<Vec<_>>();
+        let values = (0..samples)
+            .map(|step| if step % 2 == 0 { 0.5 } else { high })
+            .collect::<Vec<_>>();
+        let document = json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+            "data": [{ "id": "drive", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+                       "interpolation": "linear", "channels": ["x"], "times": times, "values": values }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [
+                { "id": "c", "source_id": "v", "timeline_range": { "start": 0, "end": 1_200_000 },
+                  "source_range": { "start": 0, "end": 1_200_000 },
+                  "visual": { "opacity": { "mode": "data", "data": "drive", "channel": "x",
+                                           "via": { "clip": "c" } } } }
+            ] }] }
+        });
+        apply(
+            &load(&document),
+            &bake_request(&json!([{ "clip": "c", "property": "visual.opacity" }])),
+        )
+    };
+    assert!(bake(60_000, 0.9).is_ok());
+    assert!(bake(20_000, 1.5).is_ok());
+    let refused = bake(60_000, 1.5).expect_err("refused");
+    assert!(
+        matches!(refused, EditError::TooManyKeyframes { .. }),
+        "{}: {refused}",
+        refused.kind()
+    );
+}
+
+#[test]
 fn baking_linear_data_through_a_loop_with_more_line_breaks_than_keyframes_is_refused() {
     let level = json!({ "id": "level", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
         "interpolation": "linear", "channels": ["x"], "times": [0], "values": [0.5] });
@@ -1132,5 +1170,39 @@ fn baking_linear_data_through_a_loop_with_more_line_breaks_than_keyframes_is_ref
     assert_eq!(
         refusal_of(&curved, "visual.opacity"),
         ("INVALID_INPUT", "result_too_large")
+    );
+}
+
+#[test]
+fn baking_every_clip_takes_time_linear_in_the_clips() {
+    let every_clip = |count: usize| {
+        let clips = (0..count)
+            .map(|index| {
+                json!({ "id": format!("clip-{index}"), "source_id": "v",
+                        "timeline_range": { "start": index * 40_000, "end": (index + 1) * 40_000 },
+                        "source_range": { "start": index * 40_000, "end": (index + 1) * 40_000 },
+                        "visual": { "opacity": { "mode": "data", "data": "s", "channel": "x" } } })
+            })
+            .collect::<Vec<_>>();
+        let project = load(&json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+            "data": [{ "id": "s", "anchor": { "type": "timeline" }, "kind": "scalars",
+                       "interpolation": "hold", "channels": ["x"],
+                       "times": (0..10).map(|step| step * count * 4_000).collect::<Vec<_>>(),
+                       "values": vec![0.5; 10] }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": clips }] }
+        }));
+        let targets = (0..count)
+            .map(|index| json!({ "clip": format!("clip-{index}"), "property": "visual.opacity" }))
+            .collect::<Vec<_>>();
+        (project, bake_request(&Value::from(targets)))
+    };
+    alpha2_scaling_support::assert_linear_shared(
+        "baking every clip",
+        4_000 / alpha2_scaling_support::GROWTH,
+        every_clip,
+        |(project, request)| apply(project, request).expect("baked"),
     );
 }
