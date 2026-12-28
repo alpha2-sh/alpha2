@@ -122,7 +122,6 @@ pub(crate) enum BoxContent {
     Tree(BoxTree),
     /// Text, a shape or a color, drawn by the layout.
     Native(Box<Visual>),
-    /// Anything else, drawn in its place, and the number of the coverage that cuts it.
     Foreign(Prim, u32),
 }
 

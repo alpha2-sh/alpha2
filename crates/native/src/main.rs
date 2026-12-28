@@ -962,7 +962,6 @@ fn thumbnail(
     write_png(&output, &frame)
 }
 
-/// How long the video lasts from its first frame at `first`. Non-positive or over a year is refused.
 fn video_length(
     end: Option<alpha2_time::MediaTime>,
     first: alpha2_time::MediaTime,

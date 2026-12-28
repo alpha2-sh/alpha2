@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::*;
 use crate::mp4::tests::cut::packets_to_the_cut;
 
-/// A file in memory that counts the bytes read of it.
 pub(crate) struct CountedReads {
     inner: Cursor<Vec<u8>>,
     read: Arc<AtomicU64>,
@@ -107,7 +106,6 @@ fn files_are_recognized_by_their_first_bytes() {
     }
 }
 
-/// The files of `tests/corpus` this layer opens, by name.
 fn readable_corpus() -> Vec<(String, std::path::PathBuf)> {
     let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
     let mut files = std::fs::read_dir(corpus)
@@ -217,8 +215,6 @@ fn presented_ends_of_known_files() {
     }
 }
 
-/// Every measurement in which a read fails is an I/O error, and asked again the same reader gives
-/// the ends of the whole file. Returns how many failed.
 pub(crate) fn check_failed_reads(data: &[u8]) -> usize {
     let mut whole = open_source(Box::new(Cursor::new(data.to_vec()))).expect("a container");
     let tracks = whole.tracks().to_vec();

@@ -160,8 +160,6 @@ impl ClipEffect {
     }
 }
 
-/// Whether `name` can name a parameter, resource or named input: an ASCII letter or `_`,
-/// then letters, digits or `_`, at most [`crate::MAX_ID_BYTES`] of them.
 pub(crate) fn valid_binding_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes

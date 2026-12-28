@@ -142,8 +142,6 @@ impl Context<'_> {
         Ok(ticks)
     }
 
-    /// The duration the facts give for `file`, refused at `field` of the node when absent or
-    /// out of range. A node with an `instead` field needs no duration.
     pub(crate) fn facts_duration(
         &self,
         file: &str,

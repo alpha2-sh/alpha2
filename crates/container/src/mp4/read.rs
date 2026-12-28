@@ -413,8 +413,6 @@ impl TrackState {
             .find(|at| self.keyframe(*at) && starts_by(*at))
     }
 
-    /// The entries [`Mp4Reader::next_packet`] hands out: those before the first the file does not
-    /// hold whole.
     fn stored(&self, file_len: u64) -> &[index::Entry] {
         let entries = &self.index.entries;
         let missing = entries

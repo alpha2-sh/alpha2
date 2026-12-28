@@ -603,8 +603,6 @@ impl Project {
         }
     }
 
-    /// The video-track clips that certainly cover the whole frame opaquely outside their
-    /// transitions: composited (not a matte) and [`is_opaque_full_frame`].
     fn covering_clips<'a>(&'a self, mattes: &HashSet<&ClipId>) -> Covers<'a> {
         let sources = self
             .sources
@@ -671,15 +669,11 @@ struct Stretch<'a> {
     clip: &'a ClipId,
 }
 
-/// Where a clip of each track covers the whole frame opaquely, by track position: the stretches
-/// of its clips outside their transitions, in time order. The stretches of one track are
-/// disjoint, since clips meet only in their transitions.
 struct Covers<'a> {
     tracks: Vec<(usize, Vec<Stretch<'a>>)>,
 }
 
 impl<'a> Covers<'a> {
-    /// The clip on the first track after `order` that covers the frame for all of `range`.
     fn over(&self, order: usize, range: TimeRange) -> Option<&'a ClipId> {
         let (first, last) = span(range);
         let later = self.tracks.partition_point(|(track, _)| *track <= order);

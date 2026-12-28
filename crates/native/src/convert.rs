@@ -440,11 +440,6 @@ pub(crate) fn direct_yuv420p_frame(
     .map_err(encode_adapter_error)
 }
 
-/// Turns a decoded YUV frame of any layout into the encoder's 8-bit 4:2:0.
-///
-/// `Y'CbCr` keeps its codes and color, changing only depth, chroma resolution and siting. RGB planes
-/// (identity matrix) are converted into the output's matrix and range like RGBA, gamut untouched.
-/// Alpha is dropped. One stream's frames share one scaler.
 pub(crate) struct Yuv420pConverter {
     output: ColorMetadata,
     chroma: ChromaLocation,
@@ -454,7 +449,6 @@ pub(crate) struct Yuv420pConverter {
 type SourceShape = (ffi::AVPixelFormat, ChromaLocation, u32, u32);
 
 impl Yuv420pConverter {
-    /// A converter into 4:2:0 of `output`'s matrix and range, with chroma at `chroma`.
     pub(crate) const fn new(output: ColorMetadata, chroma: ChromaLocation) -> Self {
         Self {
             output,

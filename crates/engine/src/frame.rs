@@ -867,12 +867,6 @@ fn keyed_source<'t>(
     }
 }
 
-/// A prepared text placed on the graph's picture by `visual`, as one layer.
-///
-/// Without shadows or bleeding boxes the layer is the keyed texture itself. Otherwise it is a
-/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs.
-/// Shadows are cast by the placed glyphs, their offset and blur in picture pixels times
-/// `shadow_scale`; with caster planes each plane casts its own list, the first plane's lowest.
 pub(crate) fn text_layer<'t>(
     graph: &mut RenderGraph<'t>,
     texture: TextTexture<'t>,

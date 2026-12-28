@@ -438,9 +438,8 @@ struct SourcePiece<'a> {
 /// What a stretched read of project samples takes.
 struct Window<'a> {
     grains: GrainMap<'a>,
-    /// The stretch's output samples `[first, end)`.
-    first: i64,
-    end: i64,
+    stretched_first: i64,
+    stretched_end: i64,
     clip_first: i64,
     resampling: Option<Resampling>,
 }
@@ -475,14 +474,14 @@ fn window<'a>(
         ) => Some(Resampling::along(path, ratio, clip_first, clip_end)?),
         _ => None,
     };
-    let (first, end) = match &resampling {
+    let (stretched_first, stretched_end) = match &resampling {
         Some(resampling) => resampling.stretched_span(clip_first, clip_end)?,
         None => (clip_first, clip_end),
     };
     Some(Window {
         grains,
-        first,
-        end,
+        stretched_first,
+        stretched_end,
         clip_first,
         resampling,
     })
@@ -491,7 +490,6 @@ fn window<'a>(
 impl Window<'_> {
     fn source(&self, reader: &StretchReader, grains: (i64, i64), rate: u32) -> Option<Ranges> {
         let map = &self.grains;
-        // The map is monotonic, so checking the outermost grains checks every one in between.
         map.position(grains.0)?;
         map.position(grains.1)?;
         let mut read = Ranges::new();
@@ -515,7 +513,11 @@ impl Window<'_> {
     }
 
     fn render_source(&self, reader: &StretchReader, rate: u32) -> Option<Ranges> {
-        self.source(reader, reader.reads(self.first, self.end), rate)
+        self.source(
+            reader,
+            reader.reads(self.stretched_first, self.stretched_end),
+            rate,
+        )
     }
 }
 
@@ -621,7 +623,7 @@ pub(super) fn stretched_requests(
         return false;
     };
     let segment = (part == Part::NextSearch)
-        .then(|| reader.segment_to_search(window.first, window.end))
+        .then(|| reader.segment_to_search(window.stretched_first, window.stretched_end))
         .flatten();
     let source = match segment {
         Some(segment) => window.source(reader, Stretch::chain(segment), rate),
@@ -728,7 +730,8 @@ impl AudioRenderer {
             .reader_for(clip, run_number(run), self.blocks_mixed);
         let mut stretched = match window.resampling {
             Some(_) => {
-                let frames = usize::try_from(window.end - window.first).unwrap_or(0);
+                let frames =
+                    usize::try_from(window.stretched_end - window.stretched_first).unwrap_or(0);
                 vec![vec![0.0; frames]; channels]
             }
             None => Vec::new(),
@@ -744,7 +747,7 @@ impl AudioRenderer {
         };
         let mut plane = Vec::new();
         reader.render(
-            window.first,
+            window.stretched_first,
             &mut outputs,
             |grain| grains.position(grain).unwrap_or(0),
             |channel, from, out| grains.fold(from, channel, &pieces, out),
@@ -763,7 +766,7 @@ impl AudioRenderer {
             .collect();
         resampling.resample(
             &stretched,
-            window.first,
+            window.stretched_first,
             window.clip_first,
             &mut outputs,
             &mut self.weights,
@@ -785,7 +788,8 @@ impl AudioRenderer {
         let Some(window) = window(hop, clip, run, first_sample, count, rate) else {
             return false;
         };
-        let Some(segment) = reader.segment_to_search(window.first, window.end) else {
+        let Some(segment) = reader.segment_to_search(window.stretched_first, window.stretched_end)
+        else {
             return true;
         };
         let Some(pieces) = window

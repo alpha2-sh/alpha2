@@ -239,8 +239,10 @@ impl PlaybackClock {
             _ => {}
         }
         let time = if self.following_audio && heard != Heard::None {
-            // Within any timeline length.
-            #[allow(clippy::cast_possible_truncation)]
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a heard time is within any timeline length"
+            )]
             let estimate = (self.heard_estimate(now_ms) + self.heard_bias).floor() as i64;
             estimate
         } else {
@@ -456,7 +458,6 @@ mod tests {
             PlaybackClock::new(PlaybackPolicy::DropVideoKeepAudio, ntsc, 1.0, 8_008, 0.0);
         stalled.step(1.0, at(8_007), false);
         assert_eq!(stalled.step(300.0, at(8_007), true).tick, 8_008);
-        // 12,000 ticks after the start is inside frame 4.
         assert_eq!(stalled.step(400.0, at(8_007), true).tick, 16_016);
     }
 

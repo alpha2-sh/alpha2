@@ -531,7 +531,6 @@ fn flac_cookie(private: &[u8]) -> Vec<u8> {
     cookie
 }
 
-/// Packets [`Layers`] reads at most. The parser answered after one to six.
 const LAYER_PACKETS: usize = 12;
 
 unsafe extern "C-unwind" fn no_property(

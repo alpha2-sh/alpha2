@@ -72,8 +72,6 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    /// The area with `[top, right, bottom, left]` kept clear inside it, refused at the `inset` of
-    /// the node at `path` when that leaves no pixel.
     fn inset(
         self,
         inset @ [top, right, bottom, left]: [f32; 4],

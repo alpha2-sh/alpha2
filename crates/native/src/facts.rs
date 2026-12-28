@@ -204,7 +204,10 @@ fn measured_rate(
             .into_iter()
             .find(|time| *time != ffi::AV_NOPTS_VALUE);
         time.is_none_or(|time| {
-            #[allow(clippy::cast_precision_loss)] // A packet time is far below 2^52 units.
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a packet time is far below 2^52 units"
+            )]
             let seconds = time as f64 * f64::from(time_base.num) / f64::from(time_base.den);
             evidence.push(seconds)
         })

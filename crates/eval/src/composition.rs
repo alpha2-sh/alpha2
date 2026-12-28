@@ -1129,7 +1129,6 @@ fn controlled(scope: &Scope<'_>, node: &NodeId, effect: &ClipEffect) -> ClipEffe
     effect
 }
 
-/// Bytes `step` holds, as [`MAX_PLAN_BYTES`] counts them, apart from [`generator_bytes`].
 fn step_bytes(step: &Step) -> usize {
     let heap = match &step.op {
         StepOp::Clip | StepOp::ShiftedClip { .. } | StepOp::Matte { .. } => 0,

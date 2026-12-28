@@ -27,7 +27,6 @@ pub(crate) trait FfmpegRecovery {
         pts: Option<i64>,
     ) -> Result<(), DecodeError>;
 
-    /// [`Self::error`] for what the video decoder of `codec` answered.
     fn video_decoder_error(
         &mut self,
         codec: ffi::AVCodecID,

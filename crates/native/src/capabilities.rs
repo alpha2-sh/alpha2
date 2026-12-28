@@ -1135,9 +1135,6 @@ fn refusal_list(refusals: &[EncoderRefusal]) -> String {
         .join("; ")
 }
 
-/// The encoders an export of `codec` tries in order, not yet asked whether they run.
-///
-/// A pinned encoder is tried alone (no silent substitution), each way it runs.
 pub(crate) fn video_encoder_candidates(
     codec: NativeVideoCodec,
     requested_name: Option<&str>,

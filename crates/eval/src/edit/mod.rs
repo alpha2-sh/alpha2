@@ -495,9 +495,6 @@ fn remove_ranges(
     Ok((edited, report))
 }
 
-/// Refuses a removal that cuts `clip` (into the windows `keep`) inside one of its fades, or that
-/// leaves a boundary between loop pieces inside a fade or inside one of its transitions none of
-/// the ranges `cut` from the clip crosses.
 fn refuse_unsafe_cut(
     clip: &Clip,
     transitions: &[&alpha2_model::ClipTransition],
@@ -537,9 +534,6 @@ fn refuse_unsafe_cut(
     })
 }
 
-/// For each clip of a transition a removed range crosses, what it also loses so the two no longer
-/// overlap: the from-clip what follows the start of the first range inside the transition, the
-/// to-clip what precedes that range's end. Later ranges cut the to-clip as they cut any clip.
 fn crossed_transitions(
     project: &Project,
     removal: &Removal,

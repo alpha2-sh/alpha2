@@ -38,7 +38,6 @@ pub(crate) struct Described {
     pub audio_fields: AudioFields,
 }
 
-/// The facts of `trak`, read from its sample entry `entry`.
 pub(crate) fn describe(trak: &Trak, entry: usize) -> Result<Described, DemuxError> {
     let kind = match &trak.handler {
         b"vide" => TrackKind::Video,

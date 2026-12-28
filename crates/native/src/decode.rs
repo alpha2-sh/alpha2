@@ -1561,7 +1561,6 @@ impl NativeDecoder {
             (recipe, dropped_layer)
         };
         let time_base = recipe.time_base;
-        // Hardware decoders failing to open is expected here, so the open must fail cleanly.
         let decoder = recipe
             .open()
             .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
@@ -2763,7 +2762,6 @@ fn decoder_allowed(input: &DemuxInput, index: usize) -> bool {
     })
 }
 
-/// The [`ProbeResult`] of an opened input, with the default video and audio streams selected.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn probe_context(
     input: &DemuxInput,

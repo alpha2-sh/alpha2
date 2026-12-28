@@ -1290,8 +1290,6 @@ impl ExportProgress for Events {
     }
 }
 
-/// An export of 60 s of audio paused right after it starts holds before its sound or its first
-/// frame, reports nothing while held, and finishes after the resume.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[test]
 fn an_export_paused_as_it_starts_holds_before_any_frame() {
@@ -2742,7 +2740,6 @@ fn update_while_playing(player: &Arc<crate::Player>, wait: Wait<'_>) {
     assert_eq!(player.last_error(), None);
 }
 
-/// A 20 s 1080p animation of plain frames, which decodes slowly and stays small.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn long_animation() -> PathBuf {
     let path = std::env::temp_dir().join("alpha2-long-animation.png");
@@ -2767,8 +2764,6 @@ fn long_animation() -> PathBuf {
     path
 }
 
-/// `end()` stops the frame decode the preview is working on, also when an extension provider
-/// decodes. The control ends a player whose sources are all open.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn ending_while_an_animation_opens(player: &crate::Player, control: &crate::Player) {
     use std::time::{Duration, Instant};

@@ -333,8 +333,6 @@ impl<T> FrameStore<T> {
             })
     }
 
-    /// Refuses `requested` bytes joining the pinned set when it and `others` would exceed the
-    /// working-set limit, unless it is the working set's only frame or already one of `others`.
     fn admit_pinned(
         &self,
         others: &HashSet<u64>,
@@ -357,9 +355,6 @@ impl<T> FrameStore<T> {
         Ok(())
     }
 
-    /// Evicts whole generations, aliases included, oldest first, those of the last working set
-    /// after the others and never pinned ones. Only the newly inserted generation and the pinned
-    /// set can exceed the budget.
     fn enforce_video_budget(&mut self, keep: Option<u64>) {
         let pinned = self.pinned_generations(None, None);
         while self.retained_bytes(self.size) > self.video_byte_budget {

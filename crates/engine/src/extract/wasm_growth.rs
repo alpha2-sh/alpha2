@@ -6,7 +6,6 @@ use wasmparser::{BinaryReader, FunctionBody, Operator, Parser, Payload};
 
 use super::{MAX_TABLE_ELEMENTS, ModuleError, invalid, write_leb};
 
-/// The exported global that a growth refused by a cap sets: 1 for memory, 2 for tables.
 pub(super) const GROWTH_REFUSED: &str = "alpha2_growth_refused";
 
 const CUSTOM_SECTION: u8 = 0;
@@ -106,11 +105,6 @@ fn survey(module: &[u8]) -> Result<Survey, ModuleError> {
     Ok(found)
 }
 
-/// `module` with an exported global [`GROWTH_REFUSED`] that a growth past `memory_pages`, or past
-/// the table elements all tables may hold, sets before its -1 is returned. A growth past a smaller
-/// maximum of the module's own sets nothing. A module that never grows is returned as it is.
-///
-/// `module` has passed the plugin module check.
 pub(super) fn with_growth_flag(module: Vec<u8>, memory_pages: u64) -> Result<Vec<u8>, ModuleError> {
     let survey = survey(&module)?;
     let mut grown: Vec<Grown> = Vec::new();
@@ -204,8 +198,7 @@ pub(super) fn with_growth_flag(module: Vec<u8>, memory_pages: u64) -> Result<Vec
     Ok(out)
 }
 
-/// Whether a custom section addresses instructions by their offset in a function, as the
-/// `metadata.code.*` sections of the tool conventions do.
+/// The tool conventions' `metadata.code.*` sections address instructions by function offset.
 fn names_code_offsets(content: &[u8]) -> bool {
     BinaryReader::new(content, 0)
         .read_string()
