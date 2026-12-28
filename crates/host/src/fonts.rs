@@ -73,6 +73,7 @@ mod tests {
         bytes.extend(b"a file no other test reads");
         std::fs::write(&path, bytes).expect("font");
         let paths = [path.clone(), path];
+        let _request = crate::termination::terminations().begin_request("fonts-admitted-once");
         let elsewhere = usize::from(crate::reader_policy::reads_elsewhere());
         for _ in 0..2 {
             let fonts = admitted_fonts(&paths).unwrap_or_else(|error| match error {
