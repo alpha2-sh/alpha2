@@ -41,6 +41,7 @@ import {
   defaultVideoTrack,
   trackPresentationSlack,
 } from "./mediabunny/shared.js";
+import { PictureCursor, type PictureRun } from "./picture-cursor.js";
 
 export class SourceFrames {
   readonly #id: string;
@@ -51,12 +52,13 @@ export class SourceFrames {
   readonly #streamColor: VideoColorSpaceInit;
   readonly #sampleAspect: SampleAspect | undefined;
   readonly #slack: bigint;
+  readonly #declared: ColorMetadata | null;
+  readonly #cursor: PictureCursor<VideoSample, PlanarYuvFrame>;
   #sink: VideoSampleSink;
   #acceleration: ExtractSourceDecode["hardwareAcceleration"];
   #softwareRefusal: string | undefined;
   #decodedAny = false;
   #frameFormat: string | undefined;
-  #forward: AsyncGenerator<VideoSample, void, unknown> | undefined;
 
   private constructor(
     id: string,
@@ -68,6 +70,7 @@ export class SourceFrames {
     streamColor: VideoColorSpaceInit,
     sampleAspect: SampleAspect | undefined,
     slack: bigint,
+    declared: ColorMetadata | null,
   ) {
     this.#id = id;
     this.#input = input;
@@ -83,11 +86,21 @@ export class SourceFrames {
     this.#streamColor = streamColor;
     this.#sampleAspect = sampleAspect;
     this.#slack = slack;
+    this.#declared = declared;
+    this.#cursor = new PictureCursor({
+      slack,
+      open: (from, end) => this.#open(from, end),
+      timeOf: (sample) => microsecondsToTicks(sample.microsecondTimestamp),
+      copy: (sample) => this.#copy(sample),
+      bytesOf: (picture) => picture.data.byteLength,
+    });
   }
 
+  /** `declared` is the color the project gives the source, over what its stream says. */
   static async open(
     resource: MediabunnyInput,
     id: string,
+    declared: ColorMetadata | null,
   ): Promise<SourceFrames> {
     const input = new Input({
       source: mediaSource(resource),
@@ -131,6 +144,7 @@ export class SourceFrames {
         await track.getColorSpace(),
         await streamSampleAspect(track, packets),
         await trackPresentationSlack(track, packets),
+        declared,
       );
     } catch (error) {
       input.dispose();
@@ -176,55 +190,47 @@ export class SourceFrames {
     }
   }
 
-  #decoded(sample: VideoSample | null): VideoSample | null {
-    if (sample !== null) this.#decodedAny = true;
-    return sample;
-  }
-
-  async start(ticks: bigint, forward: boolean): Promise<VideoSample | null> {
-    const first = await this.#read(async () => {
-      await this.#forward?.return();
-      this.#forward = this.#sink.samples(Number(ticks) / TICKS_PER_SECOND);
-      return this.#forward.next();
+  async #open(from: bigint, end?: bigint): Promise<PictureRun<VideoSample>> {
+    const run = await this.#read(async () => {
+      const samples = this.#sink.samples(
+        Number(from) / TICKS_PER_SECOND,
+        end === undefined ? undefined : Number(end) / TICKS_PER_SECOND,
+      );
+      return { samples, first: await samples.next() };
     });
-    if (!forward) {
-      await this.#forward?.return();
-      this.#forward = undefined;
-    }
-    return this.#decoded(first.done === true ? null : first.value);
+    const { samples } = run;
+    let first: IteratorResult<VideoSample, void> | undefined = run.first;
+    if (first.done !== true) this.#decodedAny = true;
+    return {
+      next: async () => {
+        const result = first ?? (await samples.next());
+        first = undefined;
+        return result.done === true ? null : result.value;
+      },
+      close: async () => {
+        if (first?.done === false) first.value.close();
+        first = undefined;
+        await samples.return();
+      },
+    };
   }
 
-  async after(pts: bigint, forward: boolean): Promise<VideoSample | null> {
-    if (forward) {
-      const next = await this.#forward?.next();
-      return next === undefined || next.done === true ? null : next.value;
-    }
-    if (pts <= 0n) return null;
-    const sample = this.#decoded(
-      await this.#read(() =>
-        this.#sink.getSample(Number(pts - 1n) / TICKS_PER_SECOND),
-      ),
-    );
-    if (sample === null) return null;
-    if (ticksOf(sample) >= pts) {
-      sample.close();
-      return null;
-    }
-    return sample;
+  /** The picture shown at `time`, or the next one past the picture at `time`; `null` for none. */
+  frame(
+    from: "start" | "after",
+    time: bigint,
+    forward: boolean,
+  ): Promise<PlanarYuvFrame | null> {
+    return this.#cursor.frame(from, time, forward);
   }
 
-  async supply(session: WasmStepSession, sample: VideoSample): Promise<void> {
+  async #copy(sample: VideoSample): Promise<PlanarYuvFrame> {
     const frame = shownAs(sample.toVideoFrame(), this.#sampleAspect);
     sample.close();
-    const declaration = session.sourceColorMetadata(this.#id);
-    const declared =
-      declaration === undefined
-        ? null
-        : (JSON.parse(declaration) as ColorMetadata);
     let planes: PlanarYuvFrame;
     try {
       planes = await withReadbackRetries(() =>
-        readPlanarYuvFrame(frame, declared, {
+        readPlanarYuvFrame(frame, this.#declared, {
           rotation: this.#orientation.rotationDegrees as 0 | 90 | 180 | 270,
           mirror: this.#orientation.mirror,
           chromaSiting: this.#chromaSiting,
@@ -256,6 +262,10 @@ export class SourceFrames {
       frame.close();
     }
     this.#frameFormat ??= planes.format;
+    return planes;
+  }
+
+  supply(session: WasmStepSession, planes: PlanarYuvFrame): void {
     session.supplyYuvFrame(
       microsecondsToTicks(planes.physicalTimeMicroseconds),
       this.#slack,
@@ -275,11 +285,7 @@ export class SourceFrames {
   }
 
   async close(): Promise<void> {
-    await this.#forward?.return();
+    await this.#cursor.close();
     this.#input.dispose();
   }
-}
-
-function ticksOf(sample: VideoSample): bigint {
-  return microsecondsToTicks(sample.microsecondTimestamp);
 }

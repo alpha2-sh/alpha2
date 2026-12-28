@@ -5,7 +5,10 @@ import type {
   TimelineFrame,
   WasmStepSession,
 } from "./extract.js";
-import { TICKS_PER_SECOND } from "./generated/project-schema.js";
+import {
+  type ColorMetadata,
+  TICKS_PER_SECOND,
+} from "./generated/project-schema.js";
 import {
   type AudioDecoderBinding,
   MediabunnyAudioDecoder,
@@ -61,17 +64,21 @@ export async function supplySessionNeed(
     const id = need.source ?? "";
     let frames = sources.get(id);
     if (frames === undefined) {
-      frames = await SourceFrames.open(resource(id), id);
+      const declared = session.sourceColorMetadata(id);
+      frames = await SourceFrames.open(
+        resource(id),
+        id,
+        declared === undefined ? null : (JSON.parse(declared) as ColorMetadata),
+      );
       sources.set(id, frames);
     }
-    const forward = need.direction !== "backward";
-    const time = BigInt(need.time ?? 0);
-    const sample =
-      need.from === "start"
-        ? await frames.start(time, forward)
-        : await frames.after(time, forward);
-    if (sample === null) session.supplyEnd();
-    else await frames.supply(session, sample);
+    const planes = await frames.frame(
+      need.from ?? "start",
+      BigInt(need.time ?? 0),
+      need.direction !== "backward",
+    );
+    if (planes === null) session.supplyEnd();
+    else frames.supply(session, planes);
   } else if (need.need === "timeline_frame") {
     if (providers.timelineFrame === undefined)
       throw coded(
