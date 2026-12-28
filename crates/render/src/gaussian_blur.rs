@@ -26,29 +26,9 @@ const PASS_REACH: f32 = 12.0;
 /// Widest standard deviation of one pass, in taps; the reach covers three.
 pub(crate) const MAX_PASS_SIGMA_TAPS: f32 = PASS_REACH / 3.0;
 
-struct Reduction {
-    factor: u8,
-    least_sigma: f32,
-    most_gain: f32,
-}
+const REDUCTIONS: [(u8, f32); 3] = [(8, 43.2), (4, 21.6), (2, 10.8)];
 
-const REDUCTIONS: [Reduction; 3] = [
-    Reduction {
-        factor: 8,
-        least_sigma: 43.2,
-        most_gain: 2.4,
-    },
-    Reduction {
-        factor: 4,
-        least_sigma: 21.6,
-        most_gain: 4.0,
-    },
-    Reduction {
-        factor: 2,
-        least_sigma: 10.8,
-        most_gain: 5.0,
-    },
-];
+const MOST_REDUCED_GAIN: f32 = 2.0;
 
 pub(crate) const MOST_REDUCING_TAPS: f32 = 16.0;
 
@@ -122,9 +102,9 @@ fn cascade_reach(passes: Vec<(f32, f32)>) -> f32 {
 
 fn reduction(sigma_pixels: f32, gain: f32) -> Option<u8> {
     REDUCTIONS
-        .iter()
-        .find(|reduction| sigma_pixels >= reduction.least_sigma && gain <= reduction.most_gain)
-        .map(|reduction| reduction.factor)
+        .into_iter()
+        .find(|(_, least_sigma)| sigma_pixels >= *least_sigma && gain <= MOST_REDUCED_GAIN)
+        .map(|(factor, _)| factor)
 }
 
 fn reduced_cascade(sigma_pixels: f32, factor: u8) -> Vec<(f32, f32)> {

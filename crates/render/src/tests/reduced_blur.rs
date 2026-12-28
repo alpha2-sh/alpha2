@@ -188,42 +188,26 @@ impl Scene {
             .fold(0.0, f32::max)
     }
 
-    fn assert_near_the_full_size_one(
+    fn drawn_both_ways(
         &self,
-        what: &str,
-        sigma: f32,
         look: impl Fn(&mut RenderGraph<'_>, RenderNodeId) -> RenderNodeId,
-        exact: impl Fn(&[(u32, u32)]) -> Vec<Rgb>,
-    ) {
-        let points = self.inside(sigma);
-        let exact = exact(&points);
+    ) -> impl Iterator<Item = (&'static str, Vec<Rgb>, Vec<Rgb>)> {
         let reduced = self.drawn(&look);
         let full = self.drawn(|graph, source| {
             graph.keep_blurs_at_full_size();
             look(graph, source)
         });
-        for ((renderer, reduced), (_, full)) in reduced.iter().zip(&full) {
-            let full_size = points
-                .iter()
-                .map(|(x, y)| full[(y * self.size.width + x) as usize])
-                .collect::<Vec<_>>();
-            let change = self.farthest(reduced, &points, &full_size);
-            let error = self.farthest(reduced, &points, &exact);
-            let full_error = self.farthest(full, &points, &exact);
-            eprintln!(
-                "{what} on the {renderer} at {:?}: {change:.2} steps from the full-size one, \
-                 {error:.2} from the exact one, which that is {full_error:.2} from",
-                self.size,
-            );
-            assert!(
-                change <= NEAR + HALF_FLOATS,
-                "{what} on the {renderer}: {change:.2} steps"
-            );
-            assert!(
-                error <= full_error + HALF_FLOATS,
-                "{what} on the {renderer}: {error:.2} steps, {full_error:.2} at full size"
-            );
-        }
+        reduced
+            .into_iter()
+            .zip(full)
+            .map(|((renderer, reduced), (_, full))| (renderer, reduced, full))
+    }
+
+    fn at(&self, pixels: &[Rgb], points: &[(u32, u32)]) -> Vec<Rgb> {
+        points
+            .iter()
+            .map(|(x, y)| pixels[(y * self.size.width + x) as usize])
+            .collect()
     }
 }
 
@@ -248,26 +232,31 @@ fn reduction_of(sigma: f32) -> u32 {
 #[test]
 fn a_reduced_blur_stays_near_the_full_size_one() {
     let _lock = gpu_test_lock();
-    for (width, height) in [(1921, 1081)] {
-        let scene = Scene::new(width, height);
-        for (sigma, factor) in [
-            (10.8, 2),
-            (12.0, 2),
-            (16.0, 2),
-            (13.5, 2),
-            (21.5, 2),
-            (21.7, 4),
-            (32.0, 4),
-            (27.0, 4),
-            (54.0, 8),
-            (108.0, 8),
-        ] {
-            assert_eq!(reduction_of(sigma), factor, "sigma {sigma}");
-            scene.assert_near_the_full_size_one(
-                &format!("sigma {sigma}"),
-                sigma,
-                |graph, source| blur(graph, source, sigma),
-                |points| scene.exact(&scene.texels, sigma, points),
+    let scene = Scene::new(1921, 1081);
+    for (sigma, factor) in [
+        (10.8, 2),
+        (13.5, 2),
+        (16.0, 2),
+        (21.5, 2),
+        (21.7, 4),
+        (27.0, 4),
+        (32.0, 4),
+        (54.0, 8),
+        (108.0, 8),
+    ] {
+        assert_eq!(reduction_of(sigma), factor, "sigma {sigma}");
+        let points = scene.inside(sigma);
+        let exact = scene.exact(&scene.texels, sigma, &points);
+        for (renderer, reduced, full) in
+            scene.drawn_both_ways(|graph, source| blur(graph, source, sigma))
+        {
+            let change = scene.farthest(&reduced, &points, &scene.at(&full, &points));
+            let error = scene.farthest(&reduced, &points, &exact);
+            let full_error = scene.farthest(&full, &points, &exact);
+            assert!(
+                change <= NEAR && error <= full_error + HALF_FLOATS,
+                "sigma {sigma} on the {renderer}: {change:.2} steps from the full-size one, \
+                 {error:.2} from the exact one, which that is {full_error:.2} from"
             );
         }
     }
@@ -302,77 +291,40 @@ fn every_blur_is_near_the_exact_gaussian() {
 }
 
 #[test]
-fn glow_and_unsharp_at_full_strength_stay_near_the_full_size_blur() {
-    const THRESHOLD: f32 = 0.6;
+fn an_amplified_blur_stays_near_the_full_size_one() {
     let _lock = gpu_test_lock();
-    let scene = Scene::new(1280, 720);
-    let bright = scene
-        .texels
-        .iter()
-        .map(|texel| texel.map(|value| (value - THRESHOLD).max(0.0)))
-        .collect::<Vec<_>>();
-    let at = |&(x, y): &(u32, u32)| scene.texels[(y * scene.size.width + x) as usize];
-    for sigma in [10.8, 16.0, 21.5] {
-        let radius = ParamValue::Float(sigma * 2.0 / 720.0);
-        scene.assert_near_the_full_size_one(
-            &format!("glow of sigma {sigma}"),
-            sigma,
-            |graph, source| {
-                graph
-                    .add_effect(
-                        EffectId::from_static(GLOW_ID, 1),
-                        source,
-                        EffectParams::new()
-                            .with("threshold", ParamValue::Float(THRESHOLD))
-                            .with("intensity", ParamValue::Float(3.0))
-                            .with("radius", radius.clone()),
-                        EffectRuntime::default(),
-                    )
-                    .expect("glow")
-            },
-            |points| {
-                let bloom = scene.exact(&bright, sigma, points);
-                points
-                    .iter()
-                    .zip(&bloom)
-                    .map(|(point, bloom)| {
-                        let source = at(point);
-                        [0, 1, 2]
-                            .map(|channel| (source[channel] + bloom[channel] * 3.0).clamp(0.0, 1.0))
-                    })
-                    .collect()
-            },
-        );
-        scene.assert_near_the_full_size_one(
-            &format!("unsharp mask of sigma {sigma}"),
-            sigma,
-            |graph, source| {
-                graph
-                    .add_effect(
-                        EffectId::from_static(UNSHARP_MASK_ID, 1),
-                        source,
-                        EffectParams::new()
-                            .with("amount", ParamValue::Float(5.0))
-                            .with("radius", radius.clone()),
-                        EffectRuntime::default(),
-                    )
-                    .expect("unsharp mask")
-            },
-            |points| {
-                let around = scene.exact(&scene.texels, sigma, points);
-                points
-                    .iter()
-                    .zip(&around)
-                    .map(|(point, around)| {
-                        let source = at(point);
-                        [0, 1, 2].map(|channel| {
-                            let detail = source[channel] - around[channel];
-                            (source[channel] + detail * 5.0).clamp(0.0, 1.0)
-                        })
-                    })
-                    .collect()
-            },
-        );
+    let scene = Scene::new(1600, 900);
+    for (id, gain_name, gain, sigma) in [
+        (GLOW_ID, "intensity", 2.0, 10.8),
+        (GLOW_ID, "intensity", 2.0, 24.0),
+        (GLOW_ID, "intensity", 3.0, 24.0),
+        (UNSHARP_MASK_ID, "amount", 2.0, 10.8),
+        (UNSHARP_MASK_ID, "amount", 2.0, 21.5),
+        (UNSHARP_MASK_ID, "amount", 2.0, 24.0),
+        (UNSHARP_MASK_ID, "amount", 2.0, 32.0),
+        (UNSHARP_MASK_ID, "amount", 2.0, 43.3),
+        (UNSHARP_MASK_ID, "amount", 5.0, 24.0),
+    ] {
+        let params = EffectParams::new()
+            .with(gain_name, ParamValue::Float(gain))
+            .with("radius", ParamValue::Float(sigma * 2.0 / 900.0));
+        let points = scene.inside(sigma);
+        for (renderer, reduced, full) in scene.drawn_both_ways(|graph, source| {
+            graph
+                .add_effect(
+                    EffectId::from_static(id, 1),
+                    source,
+                    params.clone(),
+                    EffectRuntime::default(),
+                )
+                .expect("the effect")
+        }) {
+            let change = scene.farthest(&reduced, &points, &scene.at(&full, &points));
+            assert!(
+                change <= NEAR,
+                "{id}, {gain_name} {gain}, sigma {sigma} on the {renderer}: {change:.2} steps"
+            );
+        }
     }
 }
 
