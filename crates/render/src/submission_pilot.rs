@@ -110,6 +110,7 @@ impl crate::Renderer {
                     resources,
                     runtime: *runtime,
                     output: &self.empty_input,
+                    region: None,
                 },
             );
             if piloted_pass.is_err() {
@@ -174,6 +175,7 @@ impl crate::Renderer {
                         source_b: source_b.as_ref().map(crate::pool::TextureLease::view),
                         inputs: &input_views,
                         output: target.view(),
+                        region: None,
                         ..pass
                     },
                     uniforms,

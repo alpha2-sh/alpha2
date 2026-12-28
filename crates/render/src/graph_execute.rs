@@ -166,7 +166,6 @@ impl Renderer {
         let mut prepared = self.prepare_frame(graph, &plan.order);
         let blend_space = graph.blend_space.unwrap_or(self.blend_space).shader_value();
         let cached = self.cached_results(graph, &plan.order, plan.output, blend_space, &prepared);
-        let pixels = u64::from(graph.size.width) * u64::from(graph.size.height);
         let drawn = || {
             plan.order
                 .iter()
@@ -185,7 +184,11 @@ impl Renderer {
         let mut predicted = pack.work(graph.size);
         predicted.add_cost(conversions);
         for node in drawn() {
-            let work = node_work(&graph.nodes[node.index], prepared.node(*node), pixels);
+            let work = node_work(
+                &graph.nodes[node.index],
+                prepared.node(*node),
+                graph.drawn_pixels(*node),
+            );
             if prepared.composite(*node).is_some() || prepared.sum(*node).is_some() {
                 composites.add_cost(work);
             }
@@ -316,6 +319,7 @@ impl Renderer {
                             resources,
                             runtime: *runtime,
                             output: target.view(),
+                            region: graph.drawn_region(node_id),
                         },
                         &mut uniforms,
                     )? {
@@ -360,6 +364,7 @@ impl Renderer {
                             resources,
                             runtime: *runtime,
                             output: target.view(),
+                            region: graph.drawn_region(node_id),
                         },
                         &mut uniforms,
                     )? {
@@ -401,6 +406,7 @@ impl Renderer {
                             resources,
                             runtime: *runtime,
                             output: target.view(),
+                            region: graph.drawn_region(node_id),
                         },
                         &mut uniforms,
                     )? {
@@ -623,7 +629,7 @@ fn planned_passes<'a>(
     }));
     passes.extend(drawn.filter_map(|node| match prepared.node(*node) {
         PreparedNode::Effect(Some(registered)) => Some((
-            crate::FrameCost::of(registered.cost, frame_pixels),
+            crate::FrameCost::of(registered.cost, graph.drawn_pixels(*node)),
             Some(alpha2_gpu::PassKey::new(registered.pass_id, frame_pixels)),
         )),
         PreparedNode::Composite(composite) => Some((composite.work(), Some(composite.pass))),

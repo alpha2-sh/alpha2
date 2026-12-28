@@ -32,6 +32,7 @@ mod chroma_siting;
 mod colour_spaces;
 mod composite_batch;
 mod compositing;
+mod content_region;
 mod coverage;
 mod cpu_bands;
 mod cpu_composite;

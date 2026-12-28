@@ -80,8 +80,12 @@ pub fn gaussian_reach_pixels(sigma_pixels: f32) -> f32 {
         return f32::INFINITY;
     }
     cascade(sigma_pixels)
-        .map(|(pass, spacing)| ((pass / spacing) * 3.0).ceil().min(PASS_REACH) * spacing + 1.0)
+        .map(|(pass, spacing)| pass_reach_taps(pass / spacing) * spacing + 1.0)
         .sum()
+}
+
+pub(crate) fn pass_reach_taps(sigma_taps: f32) -> f32 {
+    (sigma_taps * 3.0).ceil().min(PASS_REACH)
 }
 
 /// Internal effects an expanded built-in draws with; `None` for other effects.

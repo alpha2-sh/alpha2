@@ -124,6 +124,7 @@ pub struct RenderGraph<'a> {
     pub(crate) output: Option<RenderNodeId>,
     /// Blend space for this graph's composites; `None` uses the renderer's.
     pub(crate) blend_space: Option<crate::BlendSpace>,
+    pub(crate) content_regions: Vec<crate::composite::PixelRect>,
 }
 
 static NEXT_GRAPH_ID: AtomicU32 = AtomicU32::new(1);
@@ -277,6 +278,7 @@ impl<'a> RenderGraph<'a> {
             intents: Vec::new(),
             output: None,
             blend_space: None,
+            content_regions: Vec::new(),
         }
     }
 
@@ -722,6 +724,8 @@ impl<'a> RenderGraph<'a> {
             graph: self.id,
             index: self.nodes.len(),
         };
+        let region = self.content_region(&node);
+        self.content_regions.push(region);
         self.nodes.push(node);
         self.cache_keys.push(cache_key);
         self.stable.push(stable);

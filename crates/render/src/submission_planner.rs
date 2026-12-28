@@ -521,6 +521,7 @@ impl crate::Renderer {
                     resources: &resources,
                     runtime: crate::EffectRuntime::default(),
                     output: target.view(),
+                    region: None,
                 },
                 &mut uniforms,
             )?;

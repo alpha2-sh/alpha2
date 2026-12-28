@@ -665,7 +665,7 @@ fn a_layer_over_a_sum_is_drawn_inside_the_sums_bounds_and_shares_a_pass_where_la
 }
 
 #[test]
-fn only_an_unmoved_layer_over_a_sum_takes_the_sums_bounds() {
+fn only_an_unmoved_layer_takes_the_bounds_of_what_it_shows() {
     let _lock = gpu_test_lock();
     let renderer = Renderer::new(gpu());
     let texture = rgba_image_texture(&renderer, small_size(), &soft_picture(small_size()));
@@ -725,7 +725,7 @@ fn only_an_unmoved_layer_over_a_sum_takes_the_sums_bounds() {
             (1, union),
             as_placed(2),
             as_placed(3),
-            as_placed(4),
+            (4, layer_bounds(placements[0], size).expect("reaches"),),
             as_placed(5),
         ]
     );
