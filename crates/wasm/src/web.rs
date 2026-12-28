@@ -194,6 +194,7 @@ pub struct WebEffectRegistry {
     texts: TextTextures,
     source_uploads: u64,
     physical_source_reuses: u64,
+    effects_to_prepare: Vec<alpha2_render::EffectId>,
 }
 
 enum Backend {
@@ -643,6 +644,7 @@ impl WebEffectRegistry {
             texts: TextTextures::new(),
             source_uploads: 0,
             physical_source_reuses: 0,
+            effects_to_prepare: Vec::new(),
         }
     }
 
@@ -1065,6 +1067,28 @@ impl WebEffectRegistry {
             }
             Backend::Cpu(cpu) => cpu.register_compiled_effect(compiled),
         }
+    }
+
+    /// Compiles the next built-in effect of the loaded project that has not been drawn yet, for a
+    /// host with time to spare. Resolves to whether it found one, once the device has compiled it;
+    /// always `false` on the CPU renderer and after the device is lost. The binding stays usable
+    /// meanwhile. An effect that does not compile is reported by the frame that draws it.
+    #[wasm_bindgen(js_name = prepareNextEffect)]
+    pub fn prepare_next_effect(&mut self) -> web_sys::js_sys::Promise {
+        let pending = match &self.backend {
+            Backend::Gpu(gpu) if gpu.ensure_device().is_ok() => {
+                std::iter::from_fn(|| self.effects_to_prepare.pop())
+                    .find_map(|effect| gpu.renderer.prepare_effect(&effect))
+            }
+            _ => None,
+        };
+        wasm_bindgen_futures::future_to_promise(async move {
+            let found = pending.is_some();
+            if let Some(pending) = pending {
+                pending.settled().await;
+            }
+            Ok(JsValue::from_bool(found))
+        })
     }
 
     /// The registered runtime effects the loaded project can draw, as `id@version` strings,
@@ -2176,6 +2200,14 @@ impl WebEffectRegistry {
         }
         self.audio
             .install(self.project.as_ref(), &snapshot, rebuilt);
+        self.effects_to_prepare = match &self.backend {
+            Backend::Gpu(gpu) => snapshot
+                .effects()
+                .into_iter()
+                .filter_map(|(id, version)| gpu.renderer.project_effect_id(id, version))
+                .collect(),
+            Backend::Cpu(_) => Vec::new(),
+        };
         self.project = Some(snapshot);
         self.reset_player();
         self.forget_export();
@@ -3509,6 +3541,11 @@ impl GpuState {
                 "highWaterBytes": diagnostics.uniform_buffers.high_water_bytes,
                 "available": diagnostics.uniform_buffers.available,
                 "availableBytes": diagnostics.uniform_buffers.available_bytes,
+            },
+            "pipelineCreation": {
+                "created": diagnostics.pipeline_creation.created,
+                "createMicrosTotal": diagnostics.pipeline_creation.create_micros_total,
+                "createMicrosMax": diagnostics.pipeline_creation.create_micros_max,
             },
             "pipelines": {
                 "runtimeEffects": diagnostics.pipelines.runtime_effects,

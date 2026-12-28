@@ -1719,6 +1719,65 @@ report({ ok: Object.values(seen).every(({ walksPerRefresh, assets, errors }) => 
 `;
 }
 
+export function effectsPreparedWhileIdle() {
+  return `
+${prelude}${workerPreview}
+const inWorker = await presentsWebgpu();
+if (!inWorker) Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
+const SECOND = 120000;
+const EFFECTS = ["alpha2.effect.halftone", "alpha2.effect.emboss", "alpha2.effect.crt"];
+const documentOf = (/** @type {string[]} */ effects) => createDocument({
+  schema_version: 1, id: "effects", name: "Effects",
+  settings: { width: 320, height: 180, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "red", kind: "generated", generator: { type: "fill",
+    paint: { type: "solid", color: { red: 0.8, green: 0.3, blue: 0.1, alpha: 1 } } } }],
+  compositions: effects.map((id, index) => ({ id: "k" + index, output: "fx", nodes: [
+    { id: "clip", op: { type: "clip" } }, { id: "fx", op: { type: "effect", input: "clip", effect: { id, version: 1 } } }] })),
+  timeline: { tracks: [{ id: "t", name: "T", kind: "video", clips: Array.from({ length: 4 }, (_, index) => ({
+    id: "c" + index, source_id: "red", timeline_range: { start: index * SECOND, end: (index + 1) * SECOND },
+    source_range: { start: 0, end: SECOND }, ...(index > 0 && effects[index - 1] ? { composition: { id: "k" + (index - 1) } } : {}) })) }] },
+});
+const wait = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const run = async (/** @type {string[]} */ effects, drawnAlone = 0) => {
+  /** @type {string[]} */
+  const errors = [];
+  const editor = createEditor({ document: documentOf(effects) });
+  const bridge = createBrowserBridge({ editor, audio: false, renderer: "gpu",
+    runtimeAssets: inWorker ? { ...runtimeAssets, workerFactory: recordedWorker } : runtimeAssets,
+    onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+  const canvas = document.createElement("canvas");
+  document.body.replaceChildren(canvas);
+  await bridge.bindPreview(canvas);
+  let near = 0;
+  const created = async (/** @type {number} */ at) => {
+    await bridge.seek(at);
+    await wait(300);
+    await bridge.seek(at + 4000 * (1 + (near++ % 4)));
+    return Number(/** @type {any} */ (bridge.diagnostics)?.pipelineCreation?.created);
+  };
+  const first = await created(0);
+  let idle = first;
+  for (let waits = 0; waits < 60 && idle < drawnAlone + effects.length; waits += 1) {
+    await wait(100);
+    idle = await created(0);
+  }
+  const drawn = [];
+  for (const [index] of effects.entries()) drawn.push(await created((index + 1) * SECOND));
+  const row = { backend: bridge.previewBackend, first, idle, drawn, errors };
+  await bridge.dispose();
+  editor.dispose();
+  return row;
+};
+const none = await run([]);
+const three = await run(EFFECTS, none.idle);
+report({
+  ok: three.drawn.every((created) => created === three.idle) && three.idle >= EFFECTS.length + none.idle
+    && none.idle === none.first && three.errors.length === 0 && none.errors.length === 0,
+  three, none,
+});
+`;
+}
+
 export function rendererOversizedProject({ webgpu, webgl2Opens }) {
   return `
 const LIMIT = 8192;

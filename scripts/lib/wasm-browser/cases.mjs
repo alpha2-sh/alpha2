@@ -43,6 +43,7 @@ import {
   editorPauseKeepsEdit,
   editorPauseShowsPlayhead,
   editorRangeCacheAndCancel,
+  effectsPreparedWhileIdle,
   rendererOversizedProject,
   editorTitlePictureSize,
   editorTitleThumbnailPerStep,
@@ -108,6 +109,7 @@ import {
   webgpuRejectedFrame,
   webgpuUnconfiguredSurface,
   nativeRasterPlacement,
+  firstEffectFrame,
 } from "./backends.mjs";
 import {
   bindingRefusalCodes,
@@ -251,6 +253,7 @@ export const cases = {
   "editor-title-picture-size": editorTitlePictureSize,
   "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
   "native-raster-placement": nativeRasterPlacement,
+  "effects-prepared-while-idle": effectsPreparedWhileIdle,
   "renderer-oversized-project": () =>
     rendererOversizedProject({ webgpu: true, webgl2Opens: true }),
   "renderer-oversized-project-webgl2": () =>
@@ -508,6 +511,7 @@ export const perfCases = {
     editorPauseShowsPlayhead(true, LONG_GOP_4K),
   "editor-pause-keeps-edit-4k": () => editorPauseKeepsEdit(true, LONG_GOP_4K),
   "export-perf": exportPerf,
+  "first-effect-frame": firstEffectFrame,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
 };
 

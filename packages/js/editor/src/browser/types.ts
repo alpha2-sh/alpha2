@@ -1152,6 +1152,8 @@ export interface WorkerPreview {
   ): Promise<void>;
   /** Gives up the bytes and container the worker keeps of a file that was removed. */
   dropFile(file: RangeFile): Promise<void>;
+  /** States whether nothing plays; the worker then compiles the effects of its project early. */
+  setIdle(idle: boolean): Promise<void>;
   /** Turns per-pass timing and upload logging of the worker's renderer on or off. */
   setTracing(options: {
     passTiming?: boolean;

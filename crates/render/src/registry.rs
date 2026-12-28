@@ -175,6 +175,33 @@ impl CompiledEffect {
     }
 }
 
+/// The pipelines of a built-in effect, created and awaiting the device's verdict.
+///
+/// Made by [`Renderer::prepare_effect`]. It borrows nothing from the renderer, which may draw or be
+/// dropped meanwhile.
+pub struct PendingPipelines(Vec<(crate::Shared<RegisteredEffect>, EffectPipeline, ScopeErrors)>);
+
+impl std::fmt::Debug for PendingPipelines {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("PendingPipelines")
+            .field(&self.0.len())
+            .finish()
+    }
+}
+
+impl PendingPipelines {
+    /// Waits for the device's verdict and keeps what it accepted for the draws to come. A draw
+    /// creates what it refused again, and reports the error.
+    pub async fn settled(self) {
+        for (effect, pipeline, errors) in self.0 {
+            if errors.await.is_empty() {
+                effect.pipeline.keep(pipeline);
+            }
+        }
+    }
+}
+
 /// Entries are shared so a frame keeps drawing with an effect another thread unregisters.
 #[derive(Debug, Default)]
 pub(crate) struct EffectRegistry {
@@ -547,6 +574,42 @@ impl Renderer {
             entries.retain(|id, _| builtins.contains(id));
         }
         self.clear_result_cache_for(crate::CacheInvalidation::Effects);
+    }
+
+    /// Starts creating the pipelines a built-in effect (and its passes) still lacks, for a host with
+    /// time to spare before the effect is drawn. `None` when none is missing or the effect is not
+    /// registered.
+    pub fn prepare_effect(&self, effect: &EffectId) -> Option<PendingPipelines> {
+        let passes = crate::gaussian_blur::expanded_passes(effect.as_str()).unwrap_or_default();
+        let device = self.gpu.device();
+        let format = self.intermediate_format();
+        let pending: Vec<_> = std::iter::once(effect.clone())
+            .chain(passes.iter().map(|pass| EffectId::from_static(pass, 1)))
+            .filter_map(|id| self.effects().get(&id))
+            .filter(|registered| registered.pipeline.get().is_none())
+            .filter_map(|registered| {
+                let created = crate::diagnostics::timed_pipeline_creation(
+                    &self.diagnostics,
+                    || registered.definition.id.clone(),
+                    || {
+                        on_compile_stack(|| {
+                            let scopes = CreationErrorScopes::push(device);
+                            let pipeline = effect_pipeline(
+                                device,
+                                &registered.definition,
+                                self.lazy_effect_shader(&registered),
+                                format,
+                                &self.linear_sampler.layout,
+                            );
+                            (pipeline, scopes.pop())
+                        })
+                    },
+                );
+                let (pipeline, errors) = created.ok()?;
+                Some((registered, pipeline, errors))
+            })
+            .collect();
+        (!pending.is_empty()).then_some(PendingPipelines(pending))
     }
 
     /// Confirms the effects are registered and creates pending built-in pipelines (including their

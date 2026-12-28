@@ -304,6 +304,7 @@ interface PreviewEngine {
   start(): Promise<unknown>;
   setPreviewScale(scale: number): readonly [number, number] | null;
   setPreviewShutterSamples(samples: number | null): void;
+  setIdle(idle: boolean): void;
   setPassTiming?(enabled: boolean): void;
   capabilityReport(): EngineCapabilitySnapshot | null;
   lossReport(): GpuLossReport | undefined;
@@ -2314,6 +2315,7 @@ export function createBrowserBridge(
     workerSent = new Map();
     workerFonts = null;
     copySurface = true;
+    tellIdle();
     await failed?.dispose().catch(() => {});
     if (isGpuLoss(error) || disposed) return;
     workerGivenUp = true;
@@ -2372,8 +2374,14 @@ export function createBrowserBridge(
     stopRendering();
     unfinished = false;
   }
+  function tellIdle(): void {
+    engine?.setIdle(!playing && workerPreview === null);
+    void workerPreview?.setIdle(!playing).catch(() => {});
+  }
   function haltPlayback(): void {
+    const played = playing;
     playing = false;
+    if (played) tellIdle();
     playGeneration++;
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
@@ -2493,6 +2501,7 @@ export function createBrowserBridge(
       return;
     }
     playing = true;
+    tellIdle();
     playRequest = { rate, loop, policy };
     const clock = (playClock = engine.playbackClock(
       policy,
@@ -2681,6 +2690,7 @@ export function createBrowserBridge(
       workerFonts = null;
       loadedAssets = new Map();
       loadedFonts = null;
+      tellIdle();
     } catch (error) {
       void starting?.preview?.dispose();
       leaveWorker();

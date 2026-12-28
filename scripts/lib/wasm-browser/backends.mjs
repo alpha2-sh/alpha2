@@ -1733,3 +1733,54 @@ report({
 });
 `;
 }
+
+export function firstEffectFrame() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const catalog = await (await fetch("/schema/effects.v1.json")).json();
+const W = 1920, H = 1080, F = 4000, LONG = 12, LAP = 8;
+const picture = (seed) => { const p = new Uint8Array(W * H * 4); for (let i = 0, y = 0; y < H; y++) for (let x = 0; x < W; x++, i += 4) { p[i] = (x * seed + y) & 255; p[i + 1] = (x ^ y) & 255; p[i + 2] = (y * seed) & 255; p[i + 3] = 255; } return p; };
+const constant = (value) => ({ mode: "constant", value });
+const moving = (from, to) => ({ opacity: { mode: "keyframes", keyframes: [{ time: from * F, value: 0.6, interpolation: { type: "linear" } }, { time: to * F, value: 1, interpolation: { type: "linear" } }] } });
+const settings = { width: W, height: H, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 };
+const sources = ["a", "b"].map((id) => ({ id, locator: "fixture://" + id, kind: "image" }));
+const effects = catalog.effects.filter((e) => e.resources.length === 0 && e.inputs.length === 0);
+const effectProject = { schema_version: 1, id: "e", name: "e", settings, sources,
+  compositions: effects.map((e, i) => ({ id: "k" + i, nodes: [{ id: "clip", op: { type: "clip" } }, { id: "fx", op: { type: "effect", input: "clip", effect: { id: e.id, version: e.version } } }], output: "fx" })),
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: effects.map((e, i) => ({ id: "c" + i, source_id: "a", composition: { id: "k" + i }, visual: moving(i * LONG, (i + 1) * LONG),
+    timeline_range: { start: i * LONG * F, end: (i + 1) * LONG * F }, source_range: { start: 0, end: LONG * F } })) }] } };
+const cuts = catalog.transitions.filter((e) => e.resources.length === 0 && e.inputs.length === 0);
+const step = LONG + LAP;
+const cutProject = { schema_version: 1, id: "t", name: "t", settings, sources,
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video",
+    clips: Array.from({ length: cuts.length + 1 }, (_, i) => ({ id: "c" + i, source_id: i % 2 ? "b" : "a", timeline_range: { start: i * step * F, end: (i * step + step + LAP) * F }, source_range: { start: 0, end: (step + LAP) * F } })),
+    transitions: cuts.map((e, i) => ({ from_clip: "c" + i, to_clip: "c" + (i + 1), timeline_range: { start: (i + 1) * step * F, end: ((i + 1) * step + LAP) * F }, easing: { type: "linear" }, effect: { id: e.id, version: e.version } })) }] } };
+const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+const pass = async (project, items, at, prepared) => {
+  const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(W, H));
+  engine.loadProject(JSON.stringify(project));
+  for (const [i, id] of ["a", "b"].entries()) engine.uploadRgbaImage(id, W, H, picture(2 + i));
+  const draw = async (frame) => { const from = performance.now(); const played = JSON.parse(engine.renderAt(BigInt(frame * F))); const called = performance.now(); await engine.submittedWorkDone(); const done = performance.now();
+    if (played.missingSources?.length || played.presentedTimeTicks === null) throw new Error("not drawn at frame " + frame + ": " + JSON.stringify(played)); return { call: called - from, all: done - from }; };
+  if (prepared) while (await engine.prepareNextEffect());
+  if (project === cutProject) for (let f = 0; f < 6; f++) await draw(f);
+  const rows = [];
+  for (const [i, item] of items.entries()) {
+    const first = await draw(at(i)); const later = []; for (let f = 1; f < 6; f++) later.push((await draw(at(i) + f)).all);
+    rows.push({ id: item.id.replace("alpha2.", ""), first: first.all, call: first.call, later: middle(later) });
+  }
+  const adapter = JSON.parse(engine.diagnostics()).adapter; engine.free();
+  return { rows, adapter };
+};
+const out = {};
+for (const round of ["cold", "again", "prepared"]) for (const [name, project, items, at] of [["effects", effectProject, effects, (i) => i * LONG + 1], ["transitions", cutProject, cuts, (i) => (i + 1) * step + 1]]) {
+  const { rows, adapter } = await pass(project, items, at, round === "prepared"); out.adapter = adapter;
+  const extra = rows.map((r) => r.first - r.later).sort((a, b) => a - b), q = (p) => +extra[Math.min(extra.length - 1, Math.floor(p * extra.length))].toFixed(1);
+  out[name + "-" + round] = { count: rows.length, extraMedian: q(0.5), extra90: q(0.9), extraWorst: q(1), over33: extra.filter((x) => x > 33.4).length, over100: extra.filter((x) => x > 100).length, laterMedian: +middle(rows.map((r) => r.later)).toFixed(1),
+    worst: rows.sort((a, b) => b.first - b.later - (a.first - a.later)).slice(0, 8).map((r) => r.id + " " + r.first.toFixed(0) + "/" + r.later.toFixed(0)) };
+}
+report({ ok: true, ...out });
+`;
+}

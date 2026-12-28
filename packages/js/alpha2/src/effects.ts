@@ -314,6 +314,11 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     mirror: boolean,
     reduction?: number,
   ): FrameUploadReceipt;
+  /**
+   * Compiles the next built-in effect of the loaded project that has not been drawn yet, for a host
+   * with time to spare, and resolves to whether it found one.
+   */
+  prepareNextEffect(): Promise<boolean>;
   /** Whether the loaded project declares `sourceId` HDR. */
   hdrSource(sourceId: string): boolean;
   /** Project-declared color for `sourceId`, as JSON. */

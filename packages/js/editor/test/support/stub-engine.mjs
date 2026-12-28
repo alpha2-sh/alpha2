@@ -77,6 +77,9 @@ export class Engine {
       Math.round(height * this.previewScale),
     ];
   }
+  setIdle(idle) {
+    this.idle = idle;
+  }
   setPassTiming(enabled) {
     this.passTiming = enabled;
   }
