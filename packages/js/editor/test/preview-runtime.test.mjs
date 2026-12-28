@@ -472,7 +472,7 @@ function frameClock(policy, frameRate, rate, tick) {
   const waits = policy === "preserve_every_video_frame";
   let first = true;
   return {
-    step(now, heard, presented) {
+    step(now, heard, waiting, presented) {
       if (first) first = false;
       else if (!waits || presented) at += 4000 * Math.sign(rate);
       return { tick: at, waitForFrame: waits, free() {} };
