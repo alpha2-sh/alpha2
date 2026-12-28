@@ -40,6 +40,7 @@ const MIDDLE_OF_OVERLAP: i64 = (WINDOW - OVERLAP / 2) / SAMPLES_PER_TIMESTAMP;
 const VOICE_FRAME: usize = 320;
 const VOICE_FLOOR_DB: f32 = -30.0;
 const SILENT_RMS: f32 = 1e-4;
+const SOUND_NEARBY: i64 = RATE / 2;
 const SHORTEST_WORD_TICKS: i64 = TICKS_PER_SECOND / 50;
 const MAX_THREADS: usize = 8;
 const MODEL: &str = "model";
@@ -351,16 +352,19 @@ fn load(
         .map_err(|error| Error(format!("whisper.cpp could not load the model: {error}")))
 }
 
-fn voiced(samples: &[f32]) -> Vec<bool> {
-    let loudness: Vec<f32> = samples
+fn loudness(samples: &[f32]) -> Vec<f32> {
+    samples
         .chunks(VOICE_FRAME)
         .map(|frame| {
             #[expect(clippy::cast_precision_loss, reason = "a frame holds 320 samples")]
             let count = frame.len() as f32;
             (frame.iter().map(|value| value * value).sum::<f32>() / count).sqrt()
         })
-        .collect();
-    let mut sorted = loudness.clone();
+        .collect()
+}
+
+fn voiced(loudness: &[f32]) -> Vec<bool> {
+    let mut sorted = loudness.to_vec();
     sorted.sort_by(f32::total_cmp);
     let loud = sorted.get(sorted.len() * 19 / 20).copied().unwrap_or(0.0);
     let floor = (loud * 10_f32.powf(VOICE_FLOOR_DB / 20.0)).max(SILENT_RMS);
@@ -382,6 +386,20 @@ fn trimmed(start: i64, end: i64, window_start: i64, voiced: &[bool]) -> (i64, i6
     (start, end.min(sample(off + 1)).max(start))
 }
 
+fn near_sound(start: i64, end: i64, window_start: i64, loudness: &[f32]) -> bool {
+    let frame = i64::try_from(VOICE_FRAME).unwrap_or(1);
+    let at = |sample: i64| {
+        usize::try_from(sample.max(0))
+            .unwrap_or(usize::MAX)
+            .min(loudness.len())
+    };
+    let first = at((start - SOUND_NEARBY - window_start).div_euclid(frame));
+    let last = at((end + SOUND_NEARBY - window_start + frame - 1).div_euclid(frame));
+    loudness[first..last.max(first)]
+        .iter()
+        .any(|&value| value >= SILENT_RMS)
+}
+
 impl Transcribe {
     fn transcribe(&mut self, index: usize) -> Result<(), Error> {
         let (start, end) = self.grid.bounds(index);
@@ -389,6 +407,12 @@ impl Transcribe {
         window.done = true;
         let mut samples = std::mem::take(&mut window.samples);
         samples.resize(usize::try_from(end - start).unwrap_or(0), 0.0);
+        let loudness = loudness(&samples);
+        let voiced = voiced(&loudness);
+        if !voiced.contains(&true) {
+            self.unjoined.insert(index, Vec::new());
+            return Ok(());
+        }
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 5 });
         params.set_n_threads(self.threads);
         params.set_language(Some(self.language.unwrap_or(AUTO)));
@@ -417,7 +441,6 @@ impl Transcribe {
         let run = self.state.full(params, &samples);
         STOPPED_BY_US.set(false);
         run.map_err(|error| Error(format!("whisper.cpp failed: {error}")))?;
-        let voiced = voiced(&samples);
         let at = |timestamp: i64| {
             (start + timestamp.saturating_mul(SAMPLES_PER_TIMESTAMP)).clamp(start, end)
         };
@@ -445,11 +468,13 @@ impl Transcribe {
                 let word_start = spoken_until;
                 spoken_until = spoken_until.max(piece.end);
                 let (word_start, word_end) = trimmed(word_start, spoken_until, start, &voiced);
-                words.push(Word {
-                    start: word_start,
-                    end: word_end,
-                    text: piece.text,
-                });
+                if near_sound(word_start, word_end, start, &loudness) {
+                    words.push(Word {
+                        start: word_start,
+                        end: word_end,
+                        text: piece.text,
+                    });
+                }
             }
         }
         if self.detect_language && self.language.is_none() && !words.is_empty() {
@@ -712,6 +737,17 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_window_is_not_encoded() {
+        let quiet: Vec<f32> = (0..40 * RATE)
+            .map(|sample| if sample % 2 == 0 { 1e-5 } else { -1e-5 })
+            .collect();
+        let Some(windows) = encoder_runs(&quiet) else {
+            return;
+        };
+        assert_eq!(windows, [[]; 0] as [[i64; 0]; 0]);
+    }
+
+    #[test]
     fn only_a_later_run_in_the_shared_part_is_left() {
         let middle = 2_750;
         for (first_run, heard_until, next_window_hears, left) in [
@@ -728,6 +764,25 @@ mod tests {
                 "{first_run} {heard_until} {next_window_hears}"
             );
         }
+    }
+
+    #[test]
+    fn a_word_far_from_any_sound_is_dropped_and_one_beside_it_is_kept() {
+        let mut loudness = vec![SILENT_RMS / 2.0; 500];
+        loudness[100] = SILENT_RMS;
+        let window = 7 * RATE;
+        let second = |at: f64| {
+            #[expect(clippy::cast_possible_truncation, reason = "times of a few seconds")]
+            let samples = (at * 16_000.0) as i64;
+            window + samples
+        };
+        let near = |from, to| near_sound(second(from), second(to), window, &loudness);
+        assert!(near(1.9, 2.1), "over the sound at 2 s");
+        assert!(near(2.4, 3.0), "after it");
+        assert!(near(1.0, 1.6), "before it");
+        assert!(!near(2.6, 3.0), "over half a second after it");
+        assert!(!near(1.0, 1.45), "over half a second before it");
+        assert!(!near(9.9, 10.0), "at the window's end");
     }
 
     #[test]

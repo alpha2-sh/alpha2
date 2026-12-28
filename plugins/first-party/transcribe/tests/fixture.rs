@@ -575,3 +575,24 @@ fn a_pass_that_ends_in_the_shared_part_of_two_windows_is_heard_to_its_end() {
     let last = run.words.last().expect("words");
     assert!((last.end - 29.0).abs() <= NEAR_SECONDS, "{last:?}");
 }
+
+#[test]
+fn sound_under_the_silence_level_gives_no_words() {
+    let Some(model) = model_from("ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL") else {
+        return;
+    };
+    for seed in 1..=4_u32 {
+        let mut state = seed;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as f32 / u32::MAX as f32 - 0.5
+        };
+        let samples: Vec<f32> = (0..60 * RATE)
+            .map(|_| 1e-5 * (0..12).map(|_| uniform()).sum::<f32>())
+            .collect();
+        let run = run(&model, &samples, &json!({}), &forward(&samples));
+        assert_eq!(run.texts(), [""; 0], "seed {seed}");
+    }
+}
