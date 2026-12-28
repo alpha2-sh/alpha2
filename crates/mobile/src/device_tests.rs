@@ -3318,6 +3318,139 @@ fn export_overlaps_and_draws_the_same_pictures() {
     }
 }
 
+fn measured_4k_exports(
+    name: &str,
+    (width, height): (u32, u32),
+    clip: &Value,
+    compositions: &Value,
+    memory_warnings: &[usize],
+) {
+    const FRAMES: i64 = 50;
+
+    let engine = Alpha2::new(EngineConfig::default());
+    if !on_a_hardware_gpu(&engine) {
+        return;
+    }
+    let end = FRAMES * alpha2_time::TICKS_PER_SECOND / 30;
+    let mut clip = clip.clone();
+    clip["id"] = "c".into();
+    clip["source_id"] = "wide".into();
+    clip["timeline_range"] = serde_json::json!({"start": 0, "end": end});
+    clip["source_range"] = clip["timeline_range"].clone();
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "wide", "name": "Wide",
+        "settings": {"width": width, "height": height, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "wide", "locator": "fixture://long-gop", "kind": "video"}],
+        "compositions": compositions,
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [clip]}]}
+    });
+    let output = std::env::temp_dir().join("measured-4k.mp4");
+    for &warnings in memory_warnings {
+        engine.pause();
+        let handle = engine
+            .export(
+                ExportRequest {
+                    project_json: project.to_string(),
+                    assets: HashMap::from([(
+                        "wide".to_owned(),
+                        tests_dir()
+                            .join("corpus/h264-4k-long-gop.mp4")
+                            .to_string_lossy()
+                            .into_owned(),
+                    )]),
+                    output_path: output.to_string_lossy().into_owned(),
+                    overwrite: true,
+                    include_audio: false,
+                    video_codec: Some("hevc".into()),
+                    ..ExportRequest::default()
+                },
+                Arc::new(Quiet),
+            )
+            .expect("export starts");
+        for _ in 0..warnings {
+            engine.memory_warning();
+        }
+        let started = std::time::Instant::now();
+        engine.resume();
+        let outcome = pollster::block_on(handle.outcome()).expect("export");
+        let elapsed = started.elapsed();
+        let report: Value = serde_json::from_str(&outcome.report_json).expect("report");
+        assert_eq!(report["frames"], FRAMES, "{report}");
+        measured(&format!(
+            "{name}, {warnings} memory warnings: {:.2} ms a frame, {} overlapped, {} in place, {}",
+            elapsed.as_secs_f64() * 1_000.0 / 50.0,
+            report["framesOverlapped"],
+            report["framesRenderedInPlace"],
+            footprint_mib()
+        ));
+    }
+    let _ = std::fs::remove_file(output);
+}
+
+#[test]
+fn measure_export_4k_to_4k() {
+    let plain = serde_json::json!({});
+    measured_4k_exports(
+        "4K to 4K",
+        (3840, 2160),
+        &plain,
+        &serde_json::json!([]),
+        &[8, 0],
+    );
+}
+
+#[test]
+fn measure_export_4k_to_1080p() {
+    let plain = serde_json::json!({});
+    measured_4k_exports(
+        "4K to 1080p",
+        (1920, 1080),
+        &plain,
+        &serde_json::json!([]),
+        &[8, 0],
+    );
+}
+
+#[test]
+fn measure_export_4k_graded() {
+    let graded = serde_json::json!([{"id": "graded", "output": "soft", "nodes": [
+        {"id": "clip", "op": {"type": "clip"}},
+        {"id": "grade", "op": {"type": "effect", "input": "clip",
+            "effect": {"id": "alpha2.effect.lift-gamma-gain", "version": 1}}},
+        {"id": "soft", "op": {"type": "effect", "input": "grade", "effect": {
+            "id": "alpha2.effect.gaussian-blur", "version": 1,
+            "params": {"radius": {"mode": "constant",
+                "value": {"type": "float", "value": 0.004}}}}}}
+    ]}]);
+    let clip = serde_json::json!({"composition": {"id": "graded"}});
+    measured_4k_exports("4K graded", (3840, 2160), &clip, &graded, &[8, 0]);
+}
+
+#[test]
+fn measure_export_4k_three_in_a_row() {
+    let plain = serde_json::json!({});
+    measured_4k_exports(
+        "4K in a row",
+        (3840, 2160),
+        &plain,
+        &serde_json::json!([]),
+        &[0, 0, 0],
+    );
+}
+
+#[test]
+fn measure_reversed_4k() {
+    let reversed = serde_json::json!({"time_map": {"type": "reverse"}});
+    measured_4k_exports(
+        "4K reversed",
+        (3840, 2160),
+        &reversed,
+        &serde_json::json!([]),
+        &[0],
+    );
+}
+
 fn pictures_project() -> String {
     let second = alpha2_time::TICKS_PER_SECOND;
     serde_json::json!({
