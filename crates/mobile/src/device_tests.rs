@@ -3166,7 +3166,7 @@ fn sound_only_at_the_projects_rate(player: &crate::Player, wait: Wait<'_>) {
             .find(|event| matches!(event, crate::PlayerEvent::Playing { .. }))
     };
     assert!(wait(10, &|| playing().is_some()));
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::thread::sleep(2 * crate::player::AUDIO_STALL);
     assert_eq!(
         playing(),
         Some(crate::PlayerEvent::Playing { sounding: false })
