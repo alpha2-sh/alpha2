@@ -29,7 +29,11 @@ import type { PlaybackPolicy } from "alpha2";
 import { containerPolicy } from "alpha2/containers";
 import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
 import type { ApplyEditBinding } from "alpha2/apply-edit";
-import { engineTimelineAudio, runExtractor } from "alpha2/extract";
+import {
+  engineTimelineAudio,
+  runExtractor,
+  schemaProblem,
+} from "alpha2/extract";
 import type { TimelineAudio } from "alpha2/extract";
 import { raceAbort } from "alpha2/abort";
 import { loadPlugin } from "alpha2/plugins";
@@ -4438,6 +4442,15 @@ export function createBrowserBridge(
                       signal: aborted,
                     },
                   );
+          const params = run.params ?? {};
+          if (
+            loaded &&
+            schemaProblem(loaded.descriptor.params_schema, params) === undefined
+          )
+            await loaded.prefetch(params, {
+              ...(onProgress ? { onProgress } : {}),
+              signal: aborted,
+            });
           const factory = runtimeAssets.extractWorkerFactory;
           const inWorker =
             loaded && typeof factory === "function"

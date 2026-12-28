@@ -128,9 +128,8 @@ const VIDEO_DESCRIPTOR = {
   input: { media: "video", from: ["source"], format: "luma8" },
 };
 
-async function testPlugin(wasm, descriptor = AUDIO_DESCRIPTOR) {
+async function testPluginFiles(descriptor, resources = {}) {
   const binaryen = (await import("binaryen")).default;
-  const { loadPlugin } = await import("alpha2/plugins");
   const json = JSON.stringify(descriptor);
   const packed = (BigInt(json.length) << 32n).toString();
   const module = binaryen.parseText(`(module
@@ -158,6 +157,11 @@ async function testPlugin(wasm, descriptor = AUDIO_DESCRIPTOR) {
   module.dispose();
   const hex = async (bytes) =>
     Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
+  const pinned = async (url, bytes) => ({
+    url,
+    sha256: await hex(bytes),
+    bytes: bytes.byteLength,
+  });
   const manifest = new TextEncoder().encode(
     JSON.stringify({
       id: descriptor.id,
@@ -168,23 +172,31 @@ async function testPlugin(wasm, descriptor = AUDIO_DESCRIPTOR) {
         {
           target: "wasm32",
           type: "wasm",
-          url: "m.wasm",
-          sha256: await hex(artifact),
-          bytes: artifact.byteLength,
+          ...(await pinned("m.wasm", artifact)),
         },
       ],
+      resources: await Promise.all(
+        Object.entries(resources).map(async ([name, bytes]) => ({
+          name,
+          lazy: true,
+          ...(await pinned(name, bytes)),
+        })),
+      ),
       descriptor,
     }),
   );
-  const files = { "manifest.json": manifest, "m.wasm": artifact };
-  return loadPlugin(
-    wasm,
-    "https://plugins.test/manifest.json",
-    await hex(manifest),
-    {
-      fetch: async (url) => new Response(files[new URL(url).pathname.slice(1)]),
-    },
-  );
+  return {
+    sha256: await hex(manifest),
+    files: { "manifest.json": manifest, "m.wasm": artifact, ...resources },
+  };
+}
+
+async function testPlugin(wasm, descriptor = AUDIO_DESCRIPTOR) {
+  const { loadPlugin } = await import("alpha2/plugins");
+  const { sha256, files } = await testPluginFiles(descriptor);
+  return loadPlugin(wasm, "https://plugins.test/manifest.json", sha256, {
+    fetch: async (url) => new Response(files[new URL(url).pathname.slice(1)]),
+  });
 }
 
 function fakeExtractWorker() {
@@ -1016,3 +1028,136 @@ for (const [what, tag, size, etag, changed] of [
         assert.deepEqual([...(answer.value ?? answer)], [1, 1, 1], name);
       }
   });
+
+async function pluginWithALazyFileBehindAToken() {
+  const { sha256, files } = await testPluginFiles(
+    {
+      ...AUDIO_DESCRIPTOR,
+      id: "alpha2.test.lazy_blocks",
+      params_schema: { type: "object", additionalProperties: false },
+    },
+    { "model.bin": new Uint8Array(200_000).fill(7) },
+  );
+  const served = [];
+  const store = async (url, init) => {
+    init?.signal?.throwIfAborted();
+    const name = new URL(String(url)).pathname.slice(1);
+    if (new Headers(init?.headers).get("authorization") !== "Bearer t")
+      return new Response(null, { status: 401 });
+    served.push(name);
+    return new Response(files[name]);
+  };
+  return {
+    served,
+    store,
+    plugin: {
+      manifest: "https://plugins.test/manifest.json",
+      sha256,
+      fetch: (url, init) =>
+        store(url, { ...init, headers: { authorization: "Bearer t" } }),
+    },
+  };
+}
+
+async function lazyPluginEditor(t, worker) {
+  const wasm = await import("alpha2/wasm");
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+  const wav = readFileSync(
+    join(import.meta.dirname, "../../../../tests/corpus/audio-3.0.wav"),
+  );
+  const { served, store, plugin } = await pluginWithALazyFileBehindAToken();
+  t.mock.method(globalThis, "fetch", store);
+  const editor = createEditor({ schema_version: 1, assets: {}, tracks: [] });
+  const bridge = createBrowserBridge({
+    editor,
+    audio: false,
+    runtimeAssets: worker ? { extractWorkerFactory: fakeExtractWorker } : {},
+  });
+  t.after(async () => {
+    await bridge.dispose();
+    editor.dispose();
+  });
+  await bridge.importFiles([new File([wav], "a.wav", { type: "audio/wav" })]);
+  const [source_id] = Object.keys(editor.document.assets);
+  const run = {
+    extractor: "alpha2.test.lazy_blocks",
+    version: 1,
+    input: { from: "source", source_id, range: { start: 0, end: 12000 } },
+    outputs: { blocks: "blocks" },
+  };
+  return { bridge, run, plugin, served, wasm };
+}
+
+for (const worker of [false, true]) {
+  const where = worker ? "in the worker" : "on the page";
+  test(
+    `a plugin's lazy file is read with the caller's fetch, ${where}`,
+    { skip },
+    async (t) => {
+      const { bridge, run, plugin, served } = await lazyPluginEditor(t, worker);
+      const loaded = [];
+      const { result } = await bridge.extract(run, {
+        plugin,
+        onProgress: ({ phase, file }) =>
+          phase === "load" && loaded.push(file ?? ""),
+      });
+      assert.ok(result.dataSets[0].times.length > 0);
+      assert.deepEqual(served, ["manifest.json", "m.wasm", "model.bin"]);
+      assert.ok(loaded.includes("model.bin"));
+    },
+  );
+
+  test(
+    `a preloaded plugin keeps its lazy file for the next run, ${where}`,
+    { skip },
+    async (t) => {
+      const { bridge, run, plugin, served, wasm } = await lazyPluginEditor(
+        t,
+        worker,
+      );
+      const { loadPlugin } = await import("alpha2/plugins");
+      const loaded = await loadPlugin(wasm, plugin.manifest, plugin.sha256, {
+        fetch: plugin.fetch,
+      });
+      await bridge.extract(run, { plugin: loaded });
+      await bridge.extract(run, { plugin: loaded });
+      assert.deepEqual(served, ["manifest.json", "m.wasm", "model.bin"]);
+    },
+  );
+}
+
+test(
+  "aborting while a lazy file is fetched cancels the run",
+  { skip },
+  async (t) => {
+    const { bridge, run, plugin } = await lazyPluginEditor(t, true);
+    const controller = new AbortController();
+    const fetch = async (url, init) => {
+      if (!String(url).endsWith("model.bin")) return plugin.fetch(url, init);
+      controller.abort();
+      return new Promise(() => {});
+    };
+    await assert.rejects(
+      bridge.extract(run, {
+        plugin: { ...plugin, fetch },
+        signal: controller.signal,
+      }),
+      { code: "cancelled" },
+    );
+  },
+);
+
+test(
+  "parameters the schema refuses fetch no lazy file",
+  { skip },
+  async (t) => {
+    const { bridge, run, plugin, served } = await lazyPluginEditor(t, true);
+    await assert.rejects(
+      bridge.extract({ ...run, params: { unknown: 1 } }, { plugin }),
+      { code: "INVALID_INPUT" },
+    );
+    assert.ok(!served.includes("model.bin"));
+  },
+);
