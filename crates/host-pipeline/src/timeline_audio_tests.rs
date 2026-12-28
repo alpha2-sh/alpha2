@@ -163,7 +163,7 @@ fn slice(plane: &[f32], start: i64, count: usize) -> &[f32] {
 }
 
 fn assert_block_is_bits_of(block: &SuppliedAudio, mix: &Stereo, start: i64, count: usize) {
-    assert_eq!(block.channels, 2);
+    assert_eq!(block.channels(), 2);
     let bits = |plane: &[f32]| {
         plane
             .iter()
@@ -265,7 +265,7 @@ fn a_mono_extractor_gets_the_average_of_left_and_right() {
     let block = supplier(&snapshot, None, RATE)
         .block(2_000, 4_000, AudioChannels::Mono)
         .expect("block");
-    assert_eq!(block.channels, 1);
+    assert_eq!(block.channels(), 1);
     let mean: Vec<u32> = slice(&mix.left, 2_000, 4_000)
         .iter()
         .zip(slice(&mix.right, 2_000, 4_000))

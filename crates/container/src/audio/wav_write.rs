@@ -51,6 +51,32 @@ pub fn wave_channel_layout(
     Ok((Some(mask), order))
 }
 
+/// [`wave_channel_layout`] of sound derived from another file: speakers a mask cannot name get mask
+/// 0, which names no positions, and their own order.
+#[must_use]
+pub fn derived_wave_layout(speakers: &SpeakerLayout) -> (Option<u32>, Vec<usize>) {
+    wave_channel_layout(speakers).unwrap_or_else(|_| (Some(0), (0..speakers.channels()).collect()))
+}
+
+/// The header of a WAVE file of 32-bit float samples, up to its `data` bytes: 44 bytes without a
+/// `channel_mask`, 68 with one.
+#[must_use]
+pub fn float_wave_header(
+    sample_rate: u32,
+    channels: u16,
+    channel_mask: Option<u32>,
+    data_bytes: u32,
+) -> Vec<u8> {
+    Format {
+        sample_rate,
+        channels,
+        bits: 32,
+        float: true,
+        channel_mask,
+    }
+    .header(data_bytes)
+}
+
 /// The PCM of a RIFF WAVE file, whose size fields hold 32 bits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WavShape {

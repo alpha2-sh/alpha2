@@ -463,6 +463,7 @@ dependencies = [
  "alpha2-plugin-sdk",
  "libm",
  "serde_json",
+ "tract-linalg",
  "tract-onnx",
  "tract-tflite",
 ]
@@ -4251,6 +4252,7 @@ dependencies = [
  "minijinja",
  "num-traits",
  "pastey",
+ "rayon",
  "tract-data",
  "walkdir",
 ]

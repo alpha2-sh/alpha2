@@ -21,10 +21,20 @@ use alpha2_time::MediaTime;
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
+use crate::error::{BindingError, Code};
 use crate::web::{chroma_siting_named, invalid_input, rotation_from_degrees, webcodecs_yuv_format};
 
 pub(crate) fn refused(error: impl std::fmt::Display) -> JsValue {
     invalid_input(error.to_string())
+}
+
+fn refused_audio(error: SessionError) -> JsValue {
+    match error {
+        SessionError::OutputTooLarge { .. } => {
+            BindingError::new(Code::ResourceLimit, error.to_string()).into()
+        }
+        other => refused(other),
+    }
 }
 
 pub(crate) trait StepSession {
@@ -74,10 +84,10 @@ pub(crate) struct WebSessionDriver<S> {
     finished_message: &'static str,
 }
 
-fn mono_speakers(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayout, JsValue> {
+fn speaker_layout(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayout, JsValue> {
     let Some(json) = speakers else {
         return SpeakerLayout::default_for(channels)
-            .ok_or_else(|| invalid_input("these channels have no mono mix"));
+            .ok_or_else(|| invalid_input("this channel count has no speakers"));
     };
     let names: Vec<String> = serde_json::from_str(json).map_err(refused)?;
     let parsed = names
@@ -90,7 +100,7 @@ fn mono_speakers(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayou
     }
     SpeakerLayout::declared_or_default(&parsed)
         .map(|(layout, _)| layout)
-        .ok_or_else(|| invalid_input("these channels have no mono mix"))
+        .ok_or_else(|| invalid_input("this channel count has no speakers"))
 }
 
 fn direction_name(direction: Direction) -> &'static str {
@@ -443,8 +453,8 @@ impl<S: StepSession> WebSessionDriver<S> {
                 ..
             })
         );
+        let layout = speaker_layout(channels as usize, speakers)?;
         let supplied = if mono && channels > 1 {
-            let layout = mono_speakers(channels as usize, speakers)?;
             let frames = samples.len() / channels as usize;
             let planes = samples
                 .chunks(frames.max(1))
@@ -453,13 +463,18 @@ impl<S: StepSession> WebSessionDriver<S> {
             let mixed = mono_downmix(layout.speakers(), &planes)
                 .ok_or_else(|| invalid_input("these channels have no mono mix"))?;
             SuppliedAudio {
-                channels: 1,
+                speakers: SpeakerLayout::MONO,
                 samples: mixed,
             }
         } else {
-            SuppliedAudio { channels, samples }
+            SuppliedAudio {
+                speakers: layout,
+                samples,
+            }
         };
-        self.session()?.supply_audio(supplied).map_err(refused)
+        self.session()?
+            .supply_audio(supplied)
+            .map_err(refused_audio)
     }
 
     pub(crate) fn timeline_mix_wanted(&self) -> String {
@@ -495,7 +510,9 @@ impl<S: StepSession> WebSessionDriver<S> {
             }
             _ => return Err(invalid_input("the session does not want timeline audio")),
         };
-        self.session()?.supply_audio(supplied).map_err(refused)
+        self.session()?
+            .supply_audio(supplied)
+            .map_err(refused_audio)
     }
 
     pub(crate) fn progress(&mut self) -> Result<String, JsValue> {
@@ -793,8 +810,8 @@ impl WebExtractSession {
 }
 
 pub(crate) fn invalid_emit(index: usize, reason: &str) -> JsValue {
-    let error: JsValue = crate::error::BindingError::new(
-        crate::error::Code::InvalidEmit,
+    let error: JsValue = BindingError::new(
+        Code::InvalidEmit,
         format!("emit {index} is invalid: {reason}"),
     )
     .into();

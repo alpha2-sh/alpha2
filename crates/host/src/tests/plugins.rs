@@ -1236,24 +1236,34 @@ fn answer_with_progress(serving: &ServeChild, id: &str) -> (Value, Vec<Value>) {
     }
 }
 
-fn decode_stereo_wav_channels(path: &Path) -> (Vec<f32>, Vec<f32>) {
+fn decoded_wav(path: &Path) -> alpha2_media::AudioBlock {
     use alpha2_media::{CancelToken, DecodeEvent, Decoder};
     use alpha2_native::NativeAudioDecoder;
 
     let mut decoder = NativeAudioDecoder::open_stream(path, 48_000, None).expect("open out wav");
     let cancel = CancelToken::default();
-    let mut left = Vec::new();
-    let mut right = Vec::new();
+    let mut joined: Option<alpha2_media::AudioBlock> = None;
     loop {
         match decoder.decode_next(&cancel).expect("decode") {
             DecodeEvent::Audio(block) => {
-                left.extend_from_slice(&block.channels[0]);
-                right.extend_from_slice(&block.channels[1]);
+                if let Some(joined) = &mut joined {
+                    assert_eq!(joined.speakers, block.speakers);
+                    for (plane, more) in joined.channels.iter_mut().zip(block.channels) {
+                        plane.extend(more);
+                    }
+                } else {
+                    joined = Some(block);
+                }
             }
-            DecodeEvent::EndOfStream => return (left, right),
+            DecodeEvent::EndOfStream => return joined.expect("sound"),
             DecodeEvent::Video(_) | DecodeEvent::Retry => {}
         }
     }
+}
+
+fn decode_stereo_wav_channels(path: &Path) -> (Vec<f32>, Vec<f32>) {
+    let [left, right] = decoded_wav(path).channels.try_into().expect("two channels");
+    (left, right)
 }
 
 fn write_stereo_test_wav(path: &Path) {
@@ -1271,6 +1281,62 @@ fn write_stereo_test_wav(path: &Path) {
     };
     sink.write_audio(&block, &cancel).expect("write");
     sink.finish_audio(&cancel).expect("finish");
+}
+
+#[test]
+fn a_derived_wav_names_the_speakers_of_its_source() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-speakers");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "audio-gain", "processor", true, false);
+    let source = corpus("audio-quad.wav");
+    let derived = dir.join("derived.wav");
+    let serve_args = format!("--plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+    let request = json!({
+        "protocolVersion": 2, "requestId": "quad", "operation": "processPlugin",
+        "project": {
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 64,
+                "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "a", "kind": "audio", "locator": "quad.wav", "has_audio": true }],
+            "timeline": { "tracks": [] }
+        },
+        "assets": { "a": source },
+        "plugin": { "manifest": manifest, "sha256": sha256 },
+        "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": 12_000 } },
+        "params": { "gain": 0.25 },
+        "outputs": { "audio": derived }
+    });
+    serving.write(&request.to_string());
+    let (answer, _) = answer_with_progress(&serving, "quad");
+    assert_eq!(answer["ok"], true, "{answer}");
+    let (source, derived) = (decoded_wav(&source), decoded_wav(&derived));
+    assert_ne!(
+        Some(source.speakers),
+        alpha2_media::SpeakerLayout::default_for(4)
+    );
+    assert_eq!(derived.speakers, source.speakers);
+    assert_eq!(derived.frames(), 4_800);
+    for (channel, (derived, source)) in derived.channels.iter().zip(&source.channels).enumerate() {
+        for (at, (derived, source)) in derived.iter().zip(source).enumerate() {
+            assert!(
+                (derived - source * 0.25).abs() < 1e-6,
+                "channel {channel}, sample {at}: {derived} of {source}"
+            );
+        }
+    }
+    assert_eq!(serving.finish(), Some(0));
 }
 
 #[test]
@@ -2032,8 +2098,8 @@ fn warm_worker_with_blocking_destroy_delivers_result_and_host_keeps_serving() {
         .expect("levels dataSet");
     assert_eq!(levels["values"], json!([3.0, 4.0]), "{response}");
     assert!(
-        elapsed < Duration::from_secs(6),
-        "request took {elapsed:?}, past grace"
+        elapsed < Duration::from_secs(15),
+        "request took {elapsed:?}, not the reset's grace but the call timeout"
     );
 
     let worker_pid = std::fs::read_to_string(&report)

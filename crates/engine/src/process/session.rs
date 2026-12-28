@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use alpha2_media::SpeakerLayout;
 use alpha2_model::Project;
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use serde::{Deserialize, Serialize};
@@ -179,7 +180,8 @@ impl<'a> ProcessEmitMeta<'a> {
 
 /// Receives validated media chunks as a processor emits them.
 pub trait MediaSink {
-    /// Writes one validated planar `f32` audio block for `output`.
+    /// Writes one validated planar `f32` audio block for `output`, whose channels feed `speakers`:
+    /// the input's for an output with the source's channels.
     ///
     /// # Errors
     /// A sink or I/O failure, which ends the run.
@@ -189,7 +191,7 @@ pub trait MediaSink {
         start_sample: i64,
         frames: u32,
         rate: u32,
-        channels: u32,
+        speakers: &SpeakerLayout,
         samples: &[f32],
     ) -> Result<(), String>;
 
@@ -427,9 +429,56 @@ impl ProcessSession {
     /// Answers an outstanding audio need with exactly the asked frames.
     ///
     /// # Errors
-    /// [`SessionError::UnexpectedSupply`] when no audio is asked for, or the block breaks the need.
+    /// [`SessionError::UnexpectedSupply`] when no audio is asked for, or the block breaks the need;
+    /// [`SessionError::OutputTooLarge`] for the first block when a requested audio output of the
+    /// whole range would not fit in a WAV file.
     pub fn supply_audio(&mut self, block: SuppliedAudio) -> Result<(), SessionError> {
+        if self.stepper.delivered_speakers().is_none()
+            && let Some(delivered_rate) = self.stepper.wanted_audio_rate()
+        {
+            for spec in &self.descriptor.outputs {
+                if let OutputSpec::Audio {
+                    name,
+                    sample_rate,
+                    channels,
+                    ..
+                } = spec
+                    && self.request.outputs.contains(name)
+                {
+                    let rate = sample_rate.unwrap_or(delivered_rate);
+                    let channels = match channels {
+                        AudioChannels::Mono => 1,
+                        AudioChannels::Source => block.channels(),
+                    };
+                    let (start, end) = self.stepper.sample_span(rate);
+                    wav_holds(name, end - start, rate, channels)?;
+                }
+            }
+        }
         self.stepper.supply_audio(block)
+    }
+
+    /// The speakers a block of `channels` channels of `output` feeds: those of the first audio
+    /// delivered for an output with the source's channels, else the default for the count.
+    #[must_use]
+    pub fn output_speakers(&self, output: &str, channels: u32) -> SpeakerLayout {
+        let count = usize::try_from(channels).unwrap_or(0);
+        let takes_source = matches!(
+            self.descriptor
+                .outputs
+                .iter()
+                .find(|spec| spec.name() == output),
+            Some(OutputSpec::Audio {
+                channels: AudioChannels::Source,
+                ..
+            })
+        );
+        self.stepper
+            .delivered_speakers()
+            .filter(|speakers| takes_source && speakers.channels() == count)
+            .copied()
+            .or_else(|| SpeakerLayout::default_for(count))
+            .unwrap_or(SpeakerLayout::MONO)
     }
 
     /// The request range start in samples at `rate` (the WAV origin for an audio output at `rate`).
@@ -445,11 +494,15 @@ impl ProcessSession {
     /// `false` when it is a declared output that should be discarded after validation.
     ///
     /// # Errors
-    /// [`SessionError::InvalidEmit`] when the chunk breaks a validation rule; session state is
+    /// [`SessionError::InvalidEmit`] when the chunk breaks a validation rule, and
+    /// [`SessionError::OutputTooLarge`] when it ends past what a WAV file holds; session state is
     /// unchanged on error.
     pub fn check_emit(&mut self, meta: ProcessEmitMeta<'_>) -> Result<bool, SessionError> {
-        validate_emit(&self.descriptor, &self.stepper, meta, &mut self.states)
+        let mut next_states = self.states.clone();
+        validate_emit(&self.descriptor, &self.stepper, meta, &mut next_states)
             .map_err(|reason| SessionError::InvalidEmit { index: 0, reason })?;
+        block_fits_a_wav(&self.stepper, meta)?;
+        self.states = next_states;
         Ok(self.request.outputs.contains(meta.output()))
     }
 
@@ -479,6 +532,7 @@ impl ProcessSession {
             .map_err(|reason| {
                 ProcessEmitError::Session(SessionError::InvalidEmit { index, reason })
             })?;
+            block_fits_a_wav(&self.stepper, emit.meta())?;
         }
         self.states = next_states;
         for emit in emits {
@@ -497,7 +551,8 @@ impl ProcessSession {
                     if *frames == 0 {
                         continue;
                     }
-                    sink.audio_block(output, *start_sample, *frames, *rate, *channels, samples)
+                    let speakers = self.output_speakers(output, *channels);
+                    sink.audio_block(output, *start_sample, *frames, *rate, &speakers, samples)
                         .map_err(ProcessEmitError::Sink)?;
                 }
                 ProcessEmit::MaskFrame {
@@ -700,8 +755,8 @@ fn validate_audio_emit(
     }
     if spec_channels == AudioChannels::Source
         && stepper
-            .delivered_audio_channels()
-            .is_some_and(|input_channels| input_channels != channels)
+            .delivered_speakers()
+            .is_some_and(|speakers| u32::try_from(speakers.channels()) != Ok(channels))
     {
         return Err(format!(
             "output {name}: channel count {channels} does not match source audio"
@@ -752,22 +807,48 @@ fn validate_audio_emit(
             "output {name}: audio block {start_sample}..{end_sample} is beyond what this pass has delivered"
         ));
     }
-    let span_frames = u64::try_from(end_sample - range_start_sample)
-        .map_err(|_| format!("output {name}: invalid sample span"))?;
-    let data_bytes = span_frames
-        .checked_mul(u64::from(channels))
-        .and_then(|total| total.checked_mul(4))
-        .and_then(|bytes| bytes.checked_add(WAV_EXTENSIBLE_HEADER_OVERHEAD));
-    if data_bytes.is_none_or(|total| total > MAX_WAV_RIFF_BYTES) {
-        return Err(format!(
-            "output {name}: audio exceeds the 4 GiB RIFF WAV limit"
-        ));
-    }
     state.rate = Some(rate);
     state.channels = Some(channels);
     state.next_sample = Some(end_sample);
     state.frames = state.frames.saturating_add(u64::from(frames));
     Ok(())
+}
+
+fn wav_holds(output: &str, frames: i64, rate: u32, channels: u32) -> Result<(), SessionError> {
+    let frame_bytes = u64::from(channels.max(1)) * 4;
+    let bytes = u64::try_from(frames)
+        .unwrap_or(0)
+        .saturating_mul(frame_bytes)
+        .saturating_add(WAV_EXTENSIBLE_HEADER_OVERHEAD);
+    if bytes <= MAX_WAV_RIFF_BYTES {
+        return Ok(());
+    }
+    let most = (MAX_WAV_RIFF_BYTES - WAV_EXTENSIBLE_HEADER_OVERHEAD) / frame_bytes;
+    Err(SessionError::OutputTooLarge {
+        output: output.to_owned(),
+        bytes,
+        longest_ticks: alpha2_media::sample_ticks_floor(
+            i64::try_from(most).unwrap_or(i64::MAX),
+            rate,
+        ),
+    })
+}
+
+fn block_fits_a_wav(stepper: &InputStepper, meta: ProcessEmitMeta<'_>) -> Result<(), SessionError> {
+    let ProcessEmitMeta::AudioBlock {
+        output,
+        start_sample,
+        frames,
+        rate,
+        channels,
+        ..
+    } = meta
+    else {
+        return Ok(());
+    };
+    let (range_start, _) = stepper.sample_span(rate);
+    let end = start_sample.saturating_add(i64::from(frames));
+    wav_holds(output, end.saturating_sub(range_start), rate, channels)
 }
 
 fn audio_block_reached(

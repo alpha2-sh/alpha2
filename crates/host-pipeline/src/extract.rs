@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use alpha2_engine::extract::{
     AudioChannels, Direction, DriveError, ExtractRequest, ExtractSession, Extractor, FrameFrom,
-    FramePlace, Need, RequestError, SuppliedAudio, SuppliedFrame, Supplier, mono_downmix,
+    FramePlace, Need, RequestError, RequestInput, SuppliedAudio, SuppliedFrame, Supplier,
+    delivered_size, mono_downmix,
 };
 pub use alpha2_engine::extract::{
     displayed_size, present_for_extraction, present_for_extraction_into,
@@ -18,24 +19,80 @@ use alpha2_media::{
 };
 use alpha2_model::{DataSet, MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
-use alpha2_time::MediaTime;
+use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
 use alpha2_host_media::reverse_window::ReverseWindow;
 
-/// Decoded frames kept for backward reads, at most.
+/// Pictures kept for backward reads, at most.
 pub const REVERSE_WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 
-fn frame_bytes(frame: &DecodedVideoFrame) -> u64 {
+const UNKNOWN_LOOK_BACK_TICKS: i64 = 120_000;
+
+const LONGEST_LOOK_BACK_TICKS: i64 = 1_200_000;
+
+const DECODE_ON_TICKS: i64 = 240_000;
+
+fn decoded_bytes(frame: &DecodedVideoFrame) -> u64 {
     frame
         .planes
         .iter()
         .map(|plane| plane.bytes.len() as u64)
         .sum()
 }
-/// How far before a frame a backward read first looks for earlier frames, in ticks (1 s).
-const FIRST_WINDOW_TICKS: i64 = 120_000;
 
-const DECODE_ON_TICKS: i64 = 240_000;
+fn drawn_bytes(displayed: (u32, u32), size: u32) -> u64 {
+    let (width, height) = delivered_size(displayed, size);
+    u64::from(width) * u64::from(height) * 4
+}
+
+#[derive(Clone)]
+enum Held {
+    Decoded(Arc<DecodedVideoFrame>),
+    Drawn(Arc<SuppliedFrame>),
+}
+
+impl Held {
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Decoded(frame) => decoded_bytes(frame),
+            Self::Drawn(frame) => frame.rgba.len() as u64,
+        }
+    }
+}
+
+/// Why a [`VideoReader`] gave no picture.
+#[derive(Debug)]
+pub enum VideoReadError {
+    /// The decoder failed or was cancelled.
+    Decode(DecodeError),
+    /// The picture could not be drawn.
+    Draw(String),
+}
+
+impl From<DecodeError> for VideoReadError {
+    fn from(error: DecodeError) -> Self {
+        Self::Decode(error)
+    }
+}
+
+/// What a session asks a [`VideoReader`] for: pictures of `range`, and with a `grid` only those
+/// shown at its times.
+#[derive(Clone, Copy, Debug)]
+pub struct SourceReads {
+    /// The interval read.
+    pub range: TimeRange,
+    /// The rate of the grid, or `None` for every picture.
+    pub grid: Option<FrameRate>,
+}
+
+impl From<&RequestInput> for SourceReads {
+    fn from(input: &RequestInput) -> Self {
+        Self {
+            range: input.range,
+            grid: input.frame_rate,
+        }
+    }
+}
 
 enum Ahead {
     Unread,
@@ -46,35 +103,48 @@ enum Ahead {
 /// Frames of one source in either direction, over a [`Decoder`].
 ///
 /// Forward reads continue the decoder after its last frame. Backward reads decode a window of
-/// earlier frames forward once from the keyframe before it and hand them out in reverse. A long
-/// run decodes each stretch about once in either direction, whatever times it asks for.
+/// earlier frames forward once from the keyframe before it, keep them as decoded or as drawn at
+/// the size asked for, whichever is smaller, and hand them out in reverse. A long run decodes
+/// each stretch about once in either direction, whatever times it asks for.
 pub struct VideoReader<D> {
     decoder: D,
     source: SourceId,
     slack: MediaTime,
+    reads: SourceReads,
     cancel: CancelToken,
     generation: u64,
     shown: Option<Arc<DecodedVideoFrame>>,
     ahead: Ahead,
     first_of_stream: Option<Arc<DecodedVideoFrame>>,
-    window: ReverseWindow<DecodedVideoFrame>,
+    window: ReverseWindow<Held>,
+    window_budget: u64,
+    window_size: u32,
     window_complete_below: MediaTime,
 }
 
 impl<D: Decoder> VideoReader<D> {
     /// A reader of `source` from `decoder`, whose stream has the presentation slack `slack`,
     /// stopping at `cancel`.
-    pub const fn new(decoder: D, source: SourceId, slack: MediaTime, cancel: CancelToken) -> Self {
+    pub const fn new(
+        decoder: D,
+        source: SourceId,
+        slack: MediaTime,
+        reads: SourceReads,
+        cancel: CancelToken,
+    ) -> Self {
         Self {
             decoder,
             source,
             slack,
+            reads,
             cancel,
             generation: 0,
             shown: None,
             ahead: Ahead::Unread,
             first_of_stream: None,
             window: ReverseWindow::new(REVERSE_WINDOW_BYTES),
+            window_budget: REVERSE_WINDOW_BYTES,
+            window_size: 0,
             window_complete_below: MediaTime(0),
         }
     }
@@ -116,16 +186,52 @@ impl<D: Decoder> VideoReader<D> {
         }
     }
 
-    /// The frame a session's [`Need::SourceFrame`] asks for, or `None` when there is none.
+    /// The frame a session's [`Need::SourceFrame`] asks for, drawn on `renderer` for `size` and
+    /// into `place` as [`present_for_extraction_into`] does, or `None` when there is none.
     ///
     /// # Errors
-    /// The decoder's failure or cancellation.
+    /// The decoder's failure or cancellation, or a picture that cannot be drawn.
     pub fn frame(
         &mut self,
         from: FrameFrom,
         direction: Direction,
-    ) -> Result<Option<Arc<DecodedVideoFrame>>, DecodeError> {
-        match (from, direction) {
+        size: u32,
+        renderer: &CpuRenderer,
+        place: Option<&mut FramePlace<'_>>,
+    ) -> Result<Option<SuppliedFrame>, VideoReadError> {
+        let slack = self.slack;
+        Ok(match self.held(from, direction, size, renderer)? {
+            Some(Held::Decoded(frame)) => Some(
+                match place {
+                    Some(place) => present_for_extraction_into(renderer, frame, slack, size, place),
+                    None => present_for_extraction(renderer, frame, slack, size),
+                }
+                .map_err(VideoReadError::Draw)?,
+            ),
+            Some(Held::Drawn(frame)) => Some(
+                match place.and_then(|place| place.buffer(frame.rgba.len())) {
+                    Some(buffer) => {
+                        buffer.copy_from_slice(&frame.rgba);
+                        SuppliedFrame {
+                            rgba: Vec::new(),
+                            ..*frame
+                        }
+                    }
+                    None => (*frame).clone(),
+                },
+            ),
+            None => None,
+        })
+    }
+
+    fn held(
+        &mut self,
+        from: FrameFrom,
+        direction: Direction,
+        size: u32,
+        renderer: &CpuRenderer,
+    ) -> Result<Option<Held>, VideoReadError> {
+        let decoded = match (from, direction) {
             (FrameFrom::Start(time), _) => {
                 let deadline = time.presentation_deadline(self.slack);
                 if let Some(first) = self
@@ -133,20 +239,25 @@ impl<D: Decoder> VideoReader<D> {
                     .as_ref()
                     .filter(|first| deadline < first.pts)
                 {
-                    return Ok(Some(Arc::clone(first)));
+                    return Ok(Some(Held::Decoded(Arc::clone(first))));
                 }
                 if direction == Direction::Forward {
-                    self.window = ReverseWindow::new(REVERSE_WINDOW_BYTES);
-                } else if let Some(frame) =
-                    self.last_before(MediaTime(deadline.ticks().saturating_add(1)))?
-                {
-                    return Ok(Some(frame));
+                    self.window = ReverseWindow::new(self.window_budget);
+                } else if let Some(held) = self.last_before(
+                    MediaTime(deadline.ticks().saturating_add(1)),
+                    size,
+                    renderer,
+                )? {
+                    return Ok(Some(held));
                 }
                 self.shown_at(time)
             }
             (FrameFrom::After(pts), Direction::Forward) => self.next_after(pts),
-            (FrameFrom::After(pts), Direction::Backward) => self.last_before(pts),
-        }
+            (FrameFrom::After(pts), Direction::Backward) => {
+                return self.last_before(pts, size, renderer);
+            }
+        }?;
+        Ok(decoded.map(Held::Decoded))
     }
 
     fn shown_at(&mut self, time: MediaTime) -> Result<Option<Arc<DecodedVideoFrame>>, DecodeError> {
@@ -227,7 +338,9 @@ impl<D: Decoder> VideoReader<D> {
     fn last_before(
         &mut self,
         bound: MediaTime,
-    ) -> Result<Option<Arc<DecodedVideoFrame>>, DecodeError> {
+        size: u32,
+        renderer: &CpuRenderer,
+    ) -> Result<Option<Held>, VideoReadError> {
         if self
             .first_of_stream
             .as_ref()
@@ -235,37 +348,93 @@ impl<D: Decoder> VideoReader<D> {
         {
             return Ok(None);
         }
-        if bound > self.window_complete_below
-            || self.window.last_before(bound, frame_bytes).is_none()
+        if size != self.window_size
+            || bound > self.window_complete_below
+            || self.window.last_before(bound, Held::bytes).is_none()
         {
             self.shown = None;
-            self.fill_window(bound)?;
+            self.fill_window(bound, size, renderer)?;
+            self.window_size = size;
         }
         self.window_complete_below = bound;
-        Ok(self.window.last_before(bound, frame_bytes).map(Arc::clone))
+        Ok(self
+            .window
+            .last_before(bound, Held::bytes)
+            .map(|held| (**held).clone()))
     }
 
-    /// Decodes the frames before `pts`, as many as [`REVERSE_WINDOW_BYTES`] holds, widening the
-    /// look-back until one is found or the stream's start is reached.
-    fn fill_window(&mut self, pts: MediaTime) -> Result<(), DecodeError> {
-        let mut back = FIRST_WINDOW_TICKS;
+    fn look_back(&self, size: u32) -> i64 {
+        let known = self.decoder.streams().iter().find_map(|stream| {
+            let (width, height) = stream.dimensions?;
+            let frame_ticks = stream.frame_rate?.frame_start(1)?.ticks();
+            let grid_ticks = match self.reads.grid {
+                Some(grid) => grid.frame_start(1)?.ticks(),
+                None => 0,
+            };
+            let decoded = stream
+                .frame_bytes
+                .unwrap_or_else(|| u64::from(width) * u64::from(height) * 3 / 2);
+            let bytes = drawn_bytes((width, height), size).min(decoded).max(1);
+            let pictures = i64::try_from(self.window_budget / bytes).ok()?.max(1);
+            Some(pictures.saturating_mul(frame_ticks.max(grid_ticks)))
+        });
+        known
+            .unwrap_or(UNKNOWN_LOOK_BACK_TICKS)
+            .clamp(1, LONGEST_LOOK_BACK_TICKS)
+    }
+
+    fn asked_for(&self, frame: MediaTime, next: MediaTime) -> bool {
+        let Some(grid) = self.reads.grid else {
+            return true;
+        };
+        let latest = MediaTime(next.ticks() - 1 - self.slack.ticks());
+        grid.frame_at_or_before(latest)
+            .and_then(|index| grid.frame_start(index))
+            .is_none_or(|time| time.presentation_deadline(self.slack) >= frame)
+    }
+
+    fn hold(
+        &self,
+        frame: Arc<DecodedVideoFrame>,
+        size: u32,
+        renderer: &CpuRenderer,
+    ) -> Result<Held, VideoReadError> {
+        if drawn_bytes(displayed_size(&frame), size) >= decoded_bytes(&frame) {
+            return Ok(Held::Decoded(frame));
+        }
+        present_for_extraction(renderer, frame, self.slack, size)
+            .map(|drawn| Held::Drawn(Arc::new(drawn)))
+            .map_err(VideoReadError::Draw)
+    }
+
+    fn fill_window(
+        &mut self,
+        pts: MediaTime,
+        size: u32,
+        renderer: &CpuRenderer,
+    ) -> Result<(), VideoReadError> {
+        let into_range = pts.ticks() - self.reads.range.start().ticks();
+        let mut back = self.look_back(size);
+        if into_range > 0 {
+            back = back.min(into_range);
+        }
         loop {
             let start = MediaTime(pts.ticks().saturating_sub(back));
-            let mut frames = ReverseWindow::new(REVERSE_WINDOW_BYTES);
-            let mut current = self.seek(start)?;
-            let begins_after_start = current
-                .as_ref()
-                .is_some_and(|frame| frame.pts > start.presentation_deadline(self.slack));
-            while let Some(frame) = current {
-                if frame.pts >= pts {
-                    break;
+            let mut frames = ReverseWindow::new(self.window_budget);
+            let mut current = self.seek(start)?.map(Arc::new);
+            if let Some(first) = current.as_ref().filter(|first| {
+                first.pts < pts && first.pts > start.presentation_deadline(self.slack)
+            }) {
+                self.first_of_stream = Some(Arc::clone(first));
+            }
+            while let Some(frame) = current.filter(|frame| frame.pts < pts) {
+                let next = self.next_decoded()?.map(Arc::new);
+                let until = next.as_ref().map_or(pts, |next| next.pts.min(pts));
+                if until == pts || self.asked_for(frame.pts, until) {
+                    let held = self.hold(Arc::clone(&frame), size, renderer)?;
+                    frames.push(frame.pts, Arc::new(held), Held::bytes);
                 }
-                let frame = Arc::new(frame);
-                if begins_after_start && frames.is_empty() {
-                    self.first_of_stream = Some(Arc::clone(&frame));
-                }
-                frames.push(frame.pts, frame, frame_bytes);
-                current = self.next_decoded()?;
+                current = next;
             }
             if !frames.is_empty() || start.ticks() <= 0 {
                 self.window = frames;
@@ -433,15 +602,16 @@ impl<D: Decoder> AudioReader<D> {
         }
         let length = usize::try_from(frames).unwrap_or(0);
         let Some(buffer) = &self.buffer else {
-            let count = match channels {
-                AudioChannels::Mono => 1,
-                AudioChannels::Source => self.source_speakers()?.channels(),
+            let speakers = match channels {
+                AudioChannels::Mono => SpeakerLayout::MONO,
+                AudioChannels::Source => self.source_speakers()?,
             };
             return Ok(SuppliedAudio {
-                channels: u32::try_from(count).unwrap_or(1),
-                samples: vec![0.0; length * count],
+                speakers,
+                samples: vec![0.0; length * speakers.channels()],
             });
         };
+        let speakers = buffer.speakers;
         let planes = buffer
             .channels
             .iter()
@@ -473,24 +643,16 @@ impl<D: Decoder> AudioReader<D> {
         }
         Ok(match channels {
             AudioChannels::Mono => {
-                let speakers = self
-                    .buffer
-                    .as_ref()
-                    .map(|buffer| buffer.speakers.speakers().to_vec())
-                    .unwrap_or_default();
-                let mono = mono_downmix(&speakers, &planes).unwrap_or_else(|| vec![0.0; length]);
+                let mono =
+                    mono_downmix(speakers.speakers(), &planes).unwrap_or_else(|| vec![0.0; length]);
                 SuppliedAudio {
-                    channels: 1,
+                    speakers: SpeakerLayout::MONO,
                     samples: mono,
                 }
             }
             AudioChannels::Source => SuppliedAudio {
-                channels: u32::try_from(planes.len().max(1)).unwrap_or(1),
-                samples: if planes.is_empty() {
-                    vec![0.0; length]
-                } else {
-                    planes.concat()
-                },
+                speakers,
+                samples: planes.concat(),
             },
         })
     }
@@ -578,17 +740,12 @@ impl<V: Decoder, A: Decoder> ReaderSupplier<'_, V, A> {
             .video
             .as_mut()
             .ok_or_else(|| "no video reader".to_owned())?;
-        let slack = reader.slack;
         reader
-            .frame(*from, *direction)
-            .map_err(|error| self.failure.insert(error).to_string())?
-            .map(|frame| match place {
-                Some(place) => {
-                    present_for_extraction_into(self.renderer, frame, slack, *size, place)
-                }
-                None => present_for_extraction(self.renderer, frame, slack, *size),
+            .frame(*from, *direction, *size, self.renderer, place)
+            .map_err(|error| match error {
+                VideoReadError::Decode(error) => self.failure.insert(error).to_string(),
+                VideoReadError::Draw(why) => why,
             })
-            .transpose()
     }
 }
 

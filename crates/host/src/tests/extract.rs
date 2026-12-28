@@ -140,6 +140,7 @@ fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
         decoder,
         SourceId::new("v").expect("id"),
         slack,
+        (&request.input).into(),
         alpha2_media::CancelToken::default(),
     );
     let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
@@ -1111,6 +1112,7 @@ fn a_source_extraction_reads_frames_with_the_declared_color() {
         decoder,
         SourceId::new("v").expect("id"),
         slack,
+        (&extract_request.input).into(),
         alpha2_media::CancelToken::default(),
     );
     let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
@@ -1151,13 +1153,23 @@ fn a_source_extraction_reads_frames_with_the_declared_color() {
 }
 
 #[test]
-fn the_source_video_reader_gives_frames_the_declared_color_else_the_file_tags() {
-    let first_color = |project: &Value| {
+fn the_source_video_reader_draws_frames_with_the_declared_color_else_the_file_tags() {
+    let input: alpha2_engine::extract::RequestInput = serde_json::from_value(
+        json!({ "from": "source", "source_id": "v", "range": { "start": 0, "end": 120_000 } }),
+    )
+    .expect("input");
+    let first_picture = |declared: Option<alpha2_media::ColorMetadata>| {
+        let mut project = project();
+        if let Some(declared) = declared {
+            project["sources"][0]["color_metadata"] =
+                serde_json::to_value(declared).expect("color");
+        }
         let parsed = alpha2_model::Project::from_json(&project.to_string()).expect("project");
         let mut reader = crate::extract_request::source_video_reader(
             &parsed,
             &SourceId::new("v").expect("id"),
             corpus(VIDEO),
+            &input,
             &alpha2_media::CancelToken::default(),
         )
         .expect("reader");
@@ -1165,15 +1177,19 @@ fn the_source_video_reader_gives_frames_the_declared_color_else_the_file_tags() 
             .frame(
                 alpha2_engine::extract::FrameFrom::Start(alpha2_time::MediaTime(0)),
                 alpha2_engine::extract::Direction::Forward,
+                64,
+                &alpha2_render::CpuRenderer::new(1),
+                None,
             )
             .expect("decode")
             .expect("a frame")
-            .color
     };
-    let declared = full_range_declared();
-    let mut project = project();
-    let tagged = first_color(&project).expect("tagged color");
-    assert_eq!(tagged.range, alpha2_media::ColorRange::Limited);
-    project["sources"][0]["color_metadata"] = serde_json::to_value(declared).expect("color");
-    assert_eq!(first_color(&project), Some(declared));
+    let full = full_range_declared();
+    let limited = alpha2_media::ColorMetadata {
+        range: alpha2_media::ColorRange::Limited,
+        ..full
+    };
+    let tagged = first_picture(None);
+    assert_eq!(first_picture(Some(limited)), tagged);
+    assert_ne!(first_picture(Some(full)), tagged);
 }

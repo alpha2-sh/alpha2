@@ -10,6 +10,7 @@ use alpha2_engine::extract::{
     Direction, Emit, ExtractRequest, ExtractSession, FrameFrom, MAX_MEDIA_RECORDS_PER_CALL, Need,
     OutputSpec, SuppliedAudio, SuppliedFrame, Supplier, drive,
 };
+use alpha2_media::SpeakerLayout;
 use alpha2_model::{DataInterval, DataSet, DataWord, Project};
 use serde_json::{Value, json};
 
@@ -2943,7 +2944,7 @@ impl Supplier for TimelineTestSupplier {
         let mut samples = vec![0.8_f32; n];
         samples.extend(std::iter::repeat_n(-0.4_f32, n));
         Ok(SuppliedAudio {
-            channels: 2,
+            speakers: SpeakerLayout::STEREO,
             samples,
         })
     }
@@ -2962,7 +2963,7 @@ impl alpha2_engine::process::MediaSink for CollectMediaSink {
         _start_sample: i64,
         _frames: u32,
         _rate: u32,
-        _channels: u32,
+        _speakers: &SpeakerLayout,
         samples: &[f32],
     ) -> Result<(), String> {
         self.audio.extend_from_slice(samples);
@@ -3844,7 +3845,7 @@ impl Supplier for TwelveChannelSource {
             return Err("source audio only".into());
         };
         Ok(SuppliedAudio {
-            channels: 12,
+            speakers: SpeakerLayout::default_for(12).expect("a layout"),
             samples: vec![0.5; 12 * *frames as usize],
         })
     }
