@@ -265,7 +265,7 @@ impl Renderer {
         let mut collected = FrameSubmitTimings::default();
         let frame = self.frame_lock.hold();
         let source_work = begin_source_work(&frame, sources);
-        let mut command_encoder = self.command_encoder(match readback {
+        let mut command_encoder = self.readback_encoder(match readback {
             ReadbackKind::PackedYuv420p => "alpha2 render and YUV420P readback encoder",
             ReadbackKind::Layout(_) => "alpha2 render and layout readback encoder",
         });
@@ -329,19 +329,14 @@ impl Renderer {
         collected.lease_retire = submitted.lease_retire;
         // The submission timed itself; discard this lap.
         let _ = clock.lap();
+        let submission = submitted.into_readback();
         let readback = match readback_work {
-            EncodedReadback::Yuv420p(work) => self.complete_yuv420p_readback(
-                *work,
-                #[cfg(not(target_arch = "wasm32"))]
-                submitted.submission,
-                false,
-            ),
-            EncodedReadback::Layout(work) => self.complete_layout_readback(
-                *work,
-                #[cfg(not(target_arch = "wasm32"))]
-                submitted.submission,
-                false,
-            ),
+            EncodedReadback::Yuv420p(work) => {
+                self.complete_yuv420p_readback(*work, submission, false)
+            }
+            EncodedReadback::Layout(work) => {
+                self.complete_layout_readback(*work, submission, false)
+            }
         };
         for work in source_work {
             work.complete(self, false);

@@ -226,7 +226,7 @@ impl Renderer {
         if timing.is_some() {
             // Advance a pending timestamp map first so one slow map cannot latch `busy` on polled
             // backends.
-            let _ = self.gpu.poll(wgpu::PollType::Poll);
+            let _ = self.poll(wgpu::PollType::Poll);
         }
         let probe = timing
             .and_then(|epoch| Some((epoch, self.timestamp_probe()?)))

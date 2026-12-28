@@ -283,6 +283,7 @@ export function startExportLoudness({
   signal,
   metrics,
   enter,
+  onProgress,
 }) {
   const supply = exportAudioSupply({
     engine,
@@ -300,6 +301,8 @@ export function startExportLoudness({
       await supply(startSample, frames);
     },
     signal,
+    (samples, sampleCount) =>
+      onProgress?.({ phase: "measuring", ratio: 0, samples, sampleCount }),
   );
 }
 

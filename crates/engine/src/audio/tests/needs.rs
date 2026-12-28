@@ -335,3 +335,103 @@ fn disjoint_intervals_of_one_source_stay_separate_needs() {
     assert_eq!(needs.len(), 1, "{needs:?}");
     assert!(needs[0].1 <= 4_800 && needs[0].2 >= 96_280, "{needs:?}");
 }
+
+fn preserved(rate: u32, time_map: &TimeMap, timeline_end: i64, source_end: i64) -> EngineProject {
+    let mut clip = mapped_clip(time_map, timeline_end, source_end);
+    clip.audio.preserve_pitch = true;
+    rate_project(rate, vec![clip])
+}
+
+#[test]
+fn a_fast_clip_with_its_pitch_kept_needs_seconds_not_minutes() {
+    let second = MediaTime::from_seconds(1).ticks();
+    let snapshot = preserved(RATE, &TimeMap::Forward, 10 * second, 2_000 * second);
+    let renderer = AudioRenderer::new(&snapshot, 2, 1_024).expect("renderer");
+    let segment_border = 3 * 32 * 960;
+    let needs = renderer
+        .audio_needs(&snapshot, segment_border - 512, 1_024)
+        .expect("needs");
+    let ticks: i64 = needs
+        .iter()
+        .map(|need| need.source_range.duration().expect("range").ticks())
+        .sum();
+    assert!(ticks < 10 * second, "{} s", ticks / second);
+}
+
+#[test]
+fn a_clip_with_its_pitch_kept_needs_one_range_up_to_sixteen_times() {
+    let second = MediaTime::from_seconds(1).ticks();
+    for speed in [1, 2, 8, 16] {
+        let snapshot = preserved(
+            RATE,
+            &TimeMap::Reverse,
+            10 * second,
+            10 * speed * second + second / 7,
+        );
+        let renderer = AudioRenderer::new(&snapshot, 2, 1_024).expect("renderer");
+        for start in [0, 91_000, 200_000] {
+            let needs = renderer
+                .audio_needs(&snapshot, start, 1_024)
+                .expect("needs");
+            assert_eq!(needs.len(), 1, "{speed}x from {start}");
+        }
+    }
+}
+
+#[test]
+fn a_stretched_clip_mixes_from_exactly_the_media_its_needs_name() {
+    let second = MediaTime::from_seconds(1).ticks();
+    let (ramp, ramp_end) = time_curve_pitch::ramp(0.5, 80.0);
+    let snapshots = [5, 68, 160, 800]
+        .into_iter()
+        .flat_map(|quarter_speeds| {
+            [TimeMap::Forward, TimeMap::Reverse].map(|time_map| {
+                let source_end = 2 * second * quarter_speeds / 4;
+                let name = format!("{quarter_speeds}/4x {time_map:?}");
+                (name, preserved(RATE_LOW, &time_map, 2 * second, source_end))
+            })
+        })
+        .chain([(
+            "a ramp".to_owned(),
+            preserved(RATE_LOW, &ramp, 2 * second, ramp_end),
+        )]);
+    let length = i64::from(RATE_LOW) * 400;
+    let whole = Needed::new(
+        &[(
+            SourceId::new("tone".to_owned()).expect("id"),
+            TimeRange::new(MediaTime(0), MediaTime::from_seconds(400)).expect("range"),
+        )],
+        RATE_LOW,
+        length,
+        0,
+    );
+    for (name, snapshot) in snapshots {
+        for start in [0, 4_000, 5_003] {
+            let mut renderer = AudioRenderer::new(&snapshot, 2, 1_024).expect("renderer");
+            let mut reference = AudioRenderer::new(&snapshot, 2, 1_024).expect("renderer");
+            for block in 0..8 {
+                let first = start + block * 1_024;
+                let needs: Vec<(SourceId, TimeRange)> = renderer
+                    .audio_needs(&snapshot, first, 1_024)
+                    .expect("needs")
+                    .into_iter()
+                    .map(|need| (need.source_id, need.source_range))
+                    .collect();
+                let supplied = Needed::new(&needs, RATE_LOW, length, 0);
+                let status = renderer
+                    .render(&snapshot, first, 1_024, &supplied, TransportState::Playing)
+                    .expect("render");
+                assert!(status.is_complete(), "{name}, block at {first}: missing");
+                reference
+                    .render(&snapshot, first, 1_024, &whole, TransportState::Playing)
+                    .expect("render");
+                let differ = (0..1_024)
+                    .filter(|&at| {
+                        renderer.channel(0)[at].to_bits() != reference.channel(0)[at].to_bits()
+                    })
+                    .count();
+                assert_eq!(differ, 0, "{name}, block at {first}");
+            }
+        }
+    }
+}

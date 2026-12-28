@@ -1774,6 +1774,7 @@ const drawn = async (/** @type {boolean} */ named) => {
   const result = {};
   result.bound = await bridge.bindPreview(canvas).then(() => "ok", failure);
   result.sought = await bridge.seek(60000).then(String, failure);
+  await bridge.conform("export_original");
   result.exported = await bridge.startExport({ output: { kind: "memory" } }).result
     .then(async (/** @type {any} */ artifact) => {
       const input = new Input({ source: new BlobSource(artifact.blob ?? artifact.file), formats: ALL_FORMATS });

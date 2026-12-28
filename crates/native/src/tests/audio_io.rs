@@ -967,3 +967,56 @@ fn each_audio_stream_opens_by_its_position_among_the_audio_streams() {
         missing.map(|error| error.to_string())
     );
 }
+
+fn partly_unnamed_frame() -> AVFrame {
+    let mut channels = [ffi::AV_CHAN_UNKNOWN; 8];
+    channels[0] = ffi::AV_CHAN_FRONT_LEFT;
+    channels[1] = ffi::AV_CHAN_FRONT_RIGHT;
+    let layout = alpha2_ffmpeg_bridge::channel_layout_of(&channels).expect("layout");
+    assert_eq!(layout.order, ffi::AV_CHANNEL_ORDER_CUSTOM);
+    let mut frame = AVFrame::new();
+    frame.set_ch_layout(layout.into_inner());
+    frame
+}
+
+#[test]
+fn a_partly_unnamed_layout_becomes_the_stream_or_the_default_one() {
+    for (stream, expected) in [(8, "7.1"), (2, "7.1")] {
+        let mut frame = partly_unnamed_frame();
+        normalize_audio_frame_layout(&mut frame, &AVChannelLayout::from_nb_channels(stream))
+            .expect("normalized");
+        let layout = frame.ch_layout();
+        assert_eq!(layout.nb_channels, 8);
+        assert_eq!(
+            layout.describe().expect("described").to_string_lossy(),
+            expected
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn allocated_bytes() -> usize {
+    #[repr(C)]
+    struct Mallinfo2([usize; 10]);
+    unsafe extern "C" {
+        fn mallinfo2() -> Mallinfo2;
+    }
+    // SAFETY: `mallinfo2` takes nothing and returns ten `size_t` counters by value.
+    unsafe { mallinfo2() }.0[7]
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "counts the allocations of the whole process: run it alone"]
+fn replacing_a_partly_unnamed_layout_frees_its_map() {
+    let stream = AVChannelLayout::from_nb_channels(8);
+    let round = || {
+        normalize_audio_frame_layout(&mut partly_unnamed_frame(), &stream).expect("normalized");
+    };
+    round();
+    let before = allocated_bytes();
+    (0..10_000).for_each(|_| round());
+    let kept = allocated_bytes().saturating_sub(before);
+    assert!(kept < 100_000, "{kept} bytes lost");
+}

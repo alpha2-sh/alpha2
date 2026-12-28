@@ -365,6 +365,7 @@ export async function exportAudioTimeline({
             signal,
             metrics,
             enter,
+            onProgress,
           });
     const writeThrough = exportAudioWriter({
       engine,

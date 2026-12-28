@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use alpha2_assets::{AudioStreamFacts, FrameRateEvidence};
 use alpha2_container::{
-    AudioCodec, ContainerReader, DemuxError, TrackInfo, TrackKind, VideoCodec, VideoTrack,
+    AudioCodec, ContainerReader, DemuxError, Source, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
 use alpha2_media::{CancelToken, ColorMetadata, DecodeError, SampleAspectRatio};
 use alpha2_model::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
@@ -19,6 +19,7 @@ use crate::ends::reader_ends;
 use crate::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};
 use crate::stills::{probe_still_file, still_format};
 use crate::video_stream::{packet_or_end, to_media_time};
+use crate::watched::Watched;
 
 /// What a probe found in one file.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -201,21 +202,7 @@ pub fn probe_file(path: &Path, hash: bool, cancel: &CancelToken) -> Result<Media
         .map_err(|error| unreadable(&error))?;
     file.seek(SeekFrom::Start(0))
         .map_err(|error| unreadable(&error))?;
-    let mut probe = if still_format(&head).is_some() {
-        probe_image(&mut file)?
-    } else {
-        drop(file);
-        crate::ends::open_cancellable(&path.into(), cancel)
-            .map_err(ProbeError::from)
-            .and_then(|mut reader| probe_container(reader.as_mut(), cancel))
-            .map_err(|error| {
-                if cancel.is_cancelled() {
-                    ProbeError::Cancelled
-                } else {
-                    error
-                }
-            })?
-    };
+    let mut probe = probe_source(file, still_format(&head).is_some(), cancel)?;
     probe.fingerprint.byte_length = Some(metadata.len());
     probe.fingerprint.modified_ms = metadata
         .modified()
@@ -255,7 +242,11 @@ pub fn opaque_picture(path: &Path, cancel: &CancelToken) -> Option<OpaquePicture
         });
     }
     drop(file);
-    let reader = crate::ends::open_cancellable(&path.into(), cancel).ok()?;
+    let (source, failure) = Watched::new(File::open(path).ok()?, cancel);
+    let reader = alpha2_container::open_source(Box::new(source)).ok()?;
+    if failure.take().is_some() {
+        return None;
+    }
     let video = reader.tracks()[reader.default_video()?].video.as_ref()?;
     let without_alpha = matches!(
         video.codec,
@@ -276,6 +267,28 @@ pub fn opaque_picture(path: &Path, cancel: &CancelToken) -> Option<OpaquePicture
         size: video.orientation.displayed_size(width, height),
         pixel_aspect: video.orientation.displayed_size(aspect.num, aspect.den),
     })
+}
+
+fn probe_source(
+    source: impl Source + 'static,
+    still: bool,
+    cancel: &CancelToken,
+) -> Result<MediaProbe, ProbeError> {
+    let (mut source, failure) = Watched::new(source, cancel);
+    let probed = if still {
+        probe_image(&mut source)
+    } else {
+        alpha2_container::open_source(Box::new(source))
+            .map_err(ProbeError::from)
+            .and_then(|mut reader| probe_container(reader.as_mut(), cancel))
+    };
+    if cancel.is_cancelled() {
+        return Err(ProbeError::Cancelled);
+    }
+    match failure.take() {
+        Some(error) => Err(unreadable(&error)),
+        None => probed,
+    }
 }
 
 /// The SHA-256 of every byte of the file at `path`, as 64 lowercase hexadecimal digits.
@@ -315,7 +328,7 @@ fn unreadable(error: &std::io::Error) -> ProbeError {
     ProbeError::Unreadable(format!("cannot read the file: {error}"))
 }
 
-fn probe_image(file: &mut File) -> Result<MediaProbe, ProbeError> {
+fn probe_image(file: &mut (impl Read + Seek)) -> Result<MediaProbe, ProbeError> {
     let info = probe_still_file(file).map_err(|error| match error {
         DecodeError::Unsupported(reason) => ProbeError::Unsupported(reason),
         error => ProbeError::Unreadable(error.to_string()),

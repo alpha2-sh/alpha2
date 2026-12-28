@@ -877,6 +877,167 @@ report({
 `;
 }
 
+export function webglWorkerLossAfterPause(pauseMs) {
+  const project = JSON.stringify({
+    schema_version: 1,
+    id: "paused-loss",
+    name: "Paused loss",
+    settings: {
+      width: 64,
+      height: 48,
+      frame_rate: { num: 24, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [
+      {
+        id: "square",
+        kind: "generated",
+        generator: {
+          type: "shapes",
+          items: [
+            {
+              type: "rectangle",
+              center: {
+                mode: "keyframes",
+                keyframes: [
+                  {
+                    time: 0,
+                    value: { x: 0.25, y: 0.5 },
+                    interpolation: { type: "linear" },
+                  },
+                  {
+                    time: 240000,
+                    value: { x: 0.75, y: 0.5 },
+                    interpolation: { type: "hold" },
+                  },
+                ],
+              },
+              size: { mode: "constant", value: { x: 0.25, y: 0.5 } },
+            },
+            {
+              type: "fill",
+              paint: {
+                mode: "constant",
+                value: {
+                  type: "solid",
+                  color: { red: 1, green: 1, blue: 1, alpha: 1 },
+                },
+              },
+            },
+          ],
+        },
+      },
+    ],
+    timeline: {
+      tracks: [
+        {
+          id: "v",
+          name: "V",
+          kind: "video",
+          clips: [
+            {
+              id: "c",
+              source_id: "square",
+              timeline_range: { start: 0, end: 240000 },
+              source_range: { start: 0, end: 240000 },
+            },
+          ],
+        },
+      ],
+    },
+  });
+  return `
+if (new OffscreenCanvas(1, 1).getContext("webgl2") === null) skip("webgl2", "this browser offers no WebGL2");
+const origin = location.origin;
+const source = \`
+Object.defineProperty(WorkerNavigator.prototype, "gpu", { get: () => undefined });
+const { installRenderWorker, createWasmRenderWorkerHost } = await import("\${origin}/packages/js/alpha2/dist/worker.js");
+const wasm = await import("\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+let canvas;
+const create = createWasmRenderWorkerHost(wasm.WebEffectRegistry, \${JSON.stringify(${JSON.stringify(project)})}, { renderer: "gpu" });
+const scope = {
+  onmessage: null,
+  postMessage: (message, transfer) => self.postMessage(message, transfer ?? []),
+};
+self.onmessage = (event) => {
+  if (event.data?.type === "test-lose") {
+    canvas.getContext("webgl2").getExtension("WEBGL_lose_context").loseContext();
+    self.postMessage({ type: "test-lost" });
+    return;
+  }
+  if (event.data?.type === "initialize") canvas = event.data.canvas;
+  scope.onmessage(event);
+};
+installRenderWorker(scope, create);
+self.postMessage({ type: "test-ready" });
+\`;
+const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })), { type: "module" });
+const workerErrors = [];
+worker.addEventListener("error", (event) => workerErrors.push(String(event.message)));
+const heard = (type) => new Promise((resolve) => {
+  worker.addEventListener("message", function listen(event) {
+    if (event.data?.type !== type) return;
+    worker.removeEventListener("message", listen);
+    resolve();
+  });
+});
+await heard("test-ready");
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
+const { GpuRecoveryLadder } = await import("/packages/js/alpha2/dist/gpu-recovery.js");
+const fresh = () => {
+  const element = document.createElement("canvas");
+  element.width = 64;
+  element.height = 48;
+  return element.transferControlToOffscreen();
+};
+const backend = new WorkerRenderBackend(worker);
+const steps = [];
+const recover = backend.recover.bind(backend);
+let seen = /** @type {ReturnType<typeof backend.lossReport>} */ (null);
+backend.recover = (step, canvas) => {
+  seen ??= backend.lossReport() ?? null;
+  steps.push({ renderer: step.renderer, surface: step.surface, reason: step.reason });
+  return recover(step, canvas);
+};
+const player = new Alpha2Player(backend, { replaceSurface: async () => fresh() });
+await player.initialize(fresh());
+const initial = backend.rendererChoice;
+if (initial?.backend !== "webgl2") {
+  player.dispose();
+  skip("webgl2", "no WebGL2 in the worker", { rendererChoice: initial });
+}
+const drawn = async (ticks) => {
+  const started = performance.now();
+  const result = await player.present(ticks);
+  return { presented: result?.presentedTimeTicks === ticks, ms: Math.round(performance.now() - started) };
+};
+const before = [await drawn(0n), await drawn(5000n), await drawn(10000n)];
+await new Promise((resolve) => setTimeout(resolve, ${pauseMs}));
+const lost = heard("test-lost");
+worker.postMessage({ type: "test-lose" });
+await lost;
+await new Promise((resolve) => setTimeout(resolve, 50));
+const after = await drawn(24000n);
+const final = backend.rendererChoice;
+player.dispose();
+report({
+  ok: before.every(({ presented }) => presented) && after.presented && seen !== null &&
+    seen.hung === false && steps.length === 1 && steps[0].renderer === "gpu" && final?.renderer === "gpu" &&
+    workerErrors.length === 0,
+  pauseMs: ${pauseMs},
+  before,
+  lossReport: seen && { ...seen, timeTicks: String(seen.timeTicks) },
+  steps,
+  after,
+  initial: initial.renderer + "/" + initial.backend,
+  final: final?.renderer + "/" + final?.backend,
+  workerErrors,
+});
+`;
+}
+
 // Work the browser drops (as Metal does after GPU hangs) must surface as device loss, not a
 // "map-failed" readback.
 export function webgpuDroppedWork() {
@@ -919,9 +1080,18 @@ report({
 }
 
 // A frame rejected for a validation error fails with that error, and the binding renders on.
-export function webgpuRejectedFrame() {
+export function webgpuRejectedFrame(lateMs = 0) {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+if (${lateMs} > 0) {
+  const own = Object.getOwnPropertyDescriptor(GPUDevice.prototype, "onuncapturederror");
+  Object.defineProperty(GPUDevice.prototype, "onuncapturederror", {
+    ...own,
+    set(handler) {
+      own.set.call(this, handler && ((event) => setTimeout(() => handler.call(this, event), ${lateMs})));
+    },
+  });
+}
 const requestDevice = GPUAdapter.prototype.requestDevice;
 /** @type {GPUDevice | null} */
 let device = null;

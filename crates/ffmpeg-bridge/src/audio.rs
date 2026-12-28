@@ -106,6 +106,24 @@ pub fn audio_frame(
     Ok(frame)
 }
 
+/// Gives `frame` a copy of `layout` and frees the layout it had.
+///
+/// rsmpeg's `AVFrame::set_ch_layout` overwrites the old one, whose channel map is then lost.
+///
+/// # Errors
+/// Returns an error when `FFmpeg` cannot allocate the copy.
+pub fn set_frame_layout(frame: &mut AVFrame, layout: &AVChannelLayout) -> Result<(), BridgeError> {
+    // SAFETY: `frame` is an allocated frame, whose layout `av_channel_layout_copy` uninitializes
+    // before it writes the copy; `layout` is valid and borrowed for the call.
+    let copied = unsafe {
+        ffi::av_channel_layout_copy(&raw mut (*frame.as_mut_ptr()).ch_layout, layout.as_ptr())
+    };
+    if copied < 0 {
+        return Err(BridgeError::FfmpegCode(copied));
+    }
+    Ok(())
+}
+
 /// The `AVChannel` of each channel of `layout`, in order; empty for `AV_CHANNEL_ORDER_UNSPEC`.
 ///
 /// Takes rsmpeg's wrapper because a bare `AVChannelLayout` can carry a forged channel map:

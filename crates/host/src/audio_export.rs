@@ -298,6 +298,16 @@ impl AudioPass<'_> {
             self.audio_window_bytes,
             std::sync::Arc::clone(&self.decoding),
         )?;
+        failure.enter(ExportPhase::Decode, None);
+        let settled = crate::audio::settle_mix(
+            renderer,
+            self.snapshot,
+            &mut sources,
+            self.start_sample,
+            self.cancel,
+        )?;
+        timings.decode += settled.decode;
+        timings.mix += settled.mix;
         let mut produced = 0_usize;
         while produced < self.frames {
             if self.cancel.is_cancelled() || crate::termination::requested().is_some() {
@@ -382,7 +392,7 @@ pub(crate) fn render_stems(
             None,
             &mut stems,
             failure,
-            &mut samples_progress(pass.frames, progress),
+            &mut sound_progress(Progress::samples, pass.frames, progress),
         )?;
         failure.enter(ExportPhase::Mux, None);
         stems.seal(pass.cancel)
@@ -399,7 +409,8 @@ pub(crate) fn render_stems(
     }
 }
 
-fn samples_progress(
+pub(crate) fn sound_progress(
+    phase: fn(u64, u64) -> Progress,
     frames: usize,
     progress: &mut dyn FnMut(Progress) -> Result<(), HostError>,
 ) -> impl FnMut(usize) -> Result<(), HostPipelineError> {
@@ -408,11 +419,8 @@ fn samples_progress(
     move |produced| {
         if produced - reported >= PROGRESS_INTERVAL_FRAMES && produced < frames {
             reported = produced;
-            progress(Progress::samples(
-                u64::try_from(produced).unwrap_or(u64::MAX),
-                total,
-            ))
-            .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
+            progress(phase(u64::try_from(produced).unwrap_or(u64::MAX), total))
+                .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
         }
         Ok(())
     }
@@ -643,7 +651,7 @@ impl AudioExport {
             let loudness_started = Instant::now();
             let loudness_report = request
                 .loudness
-                .map(|loudness| self.normalize(&mut renderer, &pass, loudness))
+                .map(|loudness| self.normalize(&mut renderer, &pass, loudness, progress))
                 .transpose()?;
             loudness_time = loudness_started.elapsed();
             setup = started.elapsed();
@@ -652,7 +660,7 @@ impl AudioExport {
                 Some(&mut main),
                 &mut stems,
                 &self.failure,
-                &mut samples_progress(window.frames, progress),
+                &mut sound_progress(Progress::samples, window.frames, progress),
             )?;
             self.failure.enter(ExportPhase::Mux, None);
             progress(Progress::finalizing(total, total))
@@ -698,7 +706,8 @@ impl AudioExport {
         result["audioEncoder"] = json!(main.encoder);
         result["audioRateControl"] = encoding.rate_json();
         result["effectiveRange"] = crate::host::effective_range_json(effective_range);
-        result["loudness"] = crate::host::finish_loudness(loudness_report, Some(&renderer));
+        result["loudness"] =
+            crate::host::finish_loudness(loudness_report.as_ref(), Some(&renderer));
         result["stems"] = stems.to_json();
         let seconds = elapsed.as_secs_f64().max(f64::EPSILON);
         #[expect(clippy::cast_precision_loss, reason = "a sample count, for a ratio")]
@@ -726,18 +735,22 @@ impl AudioExport {
         renderer: &mut AudioRenderer,
         pass: &AudioPass<'_>,
         loudness: LoudnessRequest,
-    ) -> Result<Value, HostPipelineError> {
+        progress: &mut dyn FnMut(Progress) -> Result<(), HostError>,
+    ) -> Result<alpha2_host_media::LoudnessOutcome, HostPipelineError> {
         crate::host::normalize_export_audio(
             renderer,
             pass.snapshot,
             pass.project,
             pass.assets,
-            pass.start_sample,
-            pass.frames,
+            alpha2_engine::ExportAudioWindow {
+                start_sample: pass.start_sample,
+                frames: pass.frames,
+            },
             loudness,
             pass.cancel,
             pass.audio_window_bytes,
             &self.failure.decoding(),
+            progress,
         )
     }
 

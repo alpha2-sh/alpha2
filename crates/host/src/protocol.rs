@@ -104,6 +104,8 @@ pub struct HostError {
 pub enum ProgressPhase {
     Frames,
     Samples,
+    /// The pass that measures the mix of an export with a loudness target.
+    Loudness,
     /// Encoders flushing and the container being written; the output is not complete until the
     /// response.
     Finalizing,
@@ -114,6 +116,7 @@ impl ProgressPhase {
         match self {
             Self::Frames => "frames",
             Self::Samples => "samples",
+            Self::Loudness => "loudness",
             Self::Finalizing => "finalizing",
         }
     }
@@ -165,6 +168,15 @@ impl Progress {
     pub const fn samples(completed: u64, total: u64) -> Self {
         Self {
             phase: ProgressPhase::Samples,
+            completed,
+            total,
+            restarted: false,
+        }
+    }
+
+    pub const fn loudness(completed: u64, total: u64) -> Self {
+        Self {
+            phase: ProgressPhase::Loudness,
             completed,
             total,
             restarted: false,

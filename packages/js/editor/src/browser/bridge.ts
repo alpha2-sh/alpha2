@@ -3914,10 +3914,23 @@ export function createBrowserBridge(
               readonly ratio: number;
               readonly frame?: number;
               readonly frameCount?: number;
+              readonly samples?: number;
+              readonly sampleCount?: number;
             }) =>
               progress({
-                phase: p.phase === "finalizing" ? "finalizing" : "rendering",
+                phase:
+                  p.phase === "finalizing" || p.phase === "measuring"
+                    ? p.phase
+                    : "rendering",
                 fraction: p.ratio,
+                ...(p.phase !== "measuring" || p.sampleCount === undefined
+                  ? {}
+                  : {
+                      samples: {
+                        completed: p.samples ?? 0,
+                        total: p.sampleCount,
+                      },
+                    }),
                 ...(p.frameCount === undefined
                   ? {}
                   : {
@@ -3998,7 +4011,8 @@ export function createBrowserBridge(
           } as unknown as ExportArtifact;
         } catch (error) {
           // Count this loss for the page too; the next attempt's policy reads it.
-          if (renderer.deviceLost) pageGpuLosses.add();
+          if (renderer.deviceLost)
+            pageGpuLosses.add(renderer.lossReport()?.lostAt);
           throw error;
         } finally {
           await audio.close();

@@ -281,6 +281,7 @@ def recording_host(recorded: Path) -> str:
     return f"""
     request, _ = read_request()
     record({str(recorded)!r}, json.dumps(request))
+    send(request, type="progress", phase="loudness", completed=24000, total=48000)
     send(request, type="progress", phase="samples", completed=24000, total=48000)
     send(request, ok=True, result={{"output": request.get("output"), "frames": 0, "stems": []}})
     """
@@ -327,7 +328,8 @@ def test_export_audio_sends_no_video_its_pcm_codec_and_its_stems_with_absolute_o
         },
     ]
     assert [(report.phase, report.completed, report.total) for report in progress] == [
-        ("samples", 24_000, 48_000)
+        ("loudness", 24_000, 48_000),
+        ("samples", 24_000, 48_000),
     ]
 
 

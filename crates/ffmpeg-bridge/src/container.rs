@@ -113,6 +113,19 @@ impl DemuxInput {
             .take()
     }
 
+    /// The failure of any read of this input so far, which `FFmpeg` can report as the end of the
+    /// file or as damage. Local files keep it, a custom input's reader gives it once.
+    #[must_use]
+    pub fn failed_read(&self) -> Option<io::Error> {
+        if let Some(error) = self.take_read_error() {
+            return Some(error);
+        }
+        // SAFETY: `pb` is null or the context's open I/O context, and `error` is a plain field.
+        let error = unsafe { self.input.pb.as_ref() }.map_or(0, |io| io.error);
+        (error < 0 && error != ffi::AVERROR_EOF)
+            .then(|| io::Error::other(RsmpegError::AVError(error)))
+    }
+
     /// Makes blocking I/O on this input stop with `AVERROR_EXIT` once `check` returns true.
     pub fn interrupt_when(&self, check: impl Fn() -> bool + Send + Sync + 'static) {
         *self

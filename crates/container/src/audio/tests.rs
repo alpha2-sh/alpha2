@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::tests::{CountedReads, end_of_packets};
+use crate::tests::{CountedReads, check_failed_reads, end_of_packets};
 use crate::{AudioCodec, AudioTrack, CodecLayout, PcmFormat, codec_layout};
 
 const AUDIO_EXTENSIONS: [&str; 5] = ["wav", "aac", "flac", "ogg", "mp3"];
@@ -1070,4 +1070,30 @@ fn a_wave_with_fewer_valid_bits_than_its_container_declares_the_samples_it_holds
             "{valid} bits in {bits}"
         );
     }
+}
+
+#[test]
+fn a_failed_read_of_a_sound_file_is_an_error_of_its_end() {
+    for (data, every_frame) in [
+        (read("audio-adts.aac").repeat(400), true),
+        (read("audio-mp3-mpeg2-id3v1.mp3").repeat(600), true),
+        (wave(16, 16, 3, 2, &vec![0; 2 << 20]), false),
+    ] {
+        let failures = check_failed_reads(&data);
+        assert!(failures > if every_frame { 8 } else { 0 }, "{failures}");
+    }
+}
+
+#[test]
+fn a_failed_read_leaves_no_bytes_to_read_again() {
+    let data = (0..1_u32 << 18)
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let far = data.len() - 8;
+    let (source, _) = alpha2_test_support::FailsOnce::at(far as u64, data.clone());
+    let mut input = Input::new(Box::new(source)).expect("input");
+    assert_eq!(input.peek(0, 8).expect("bytes"), &data[..8]);
+    assert!(input.peek(far as u64, 8).is_err());
+    assert_eq!(input.peek(0, 8).expect("bytes"), &data[..8]);
+    assert_eq!(input.peek(far as u64, 8).expect("bytes"), &data[far..]);
 }

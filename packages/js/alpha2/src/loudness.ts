@@ -6,13 +6,13 @@
  * 2. after `beginExport`, call {@link normalizeExportLoudness}: it meters the export's audio once,
  *    plans the gain, applies it and starts metering the mix as written;
  * 3. render and encode the export's audio, then call {@link finishExportLoudness} for the
- *    export result's `loudness`.
+ *    export result's `loudness`, which also removes the gain, as `endExport` does.
  *
  * By hand: call `setLoudnessMetering(true)` on the engine and render the audio once with
  * `renderAudio`, pass `JSON.parse(engine.loudnessReport())` to {@link planLoudnessNormalization},
  * and render the export with `setNormalizationGainDb(plan.gainDb)`. The plan keeps the mix under
- * the master limiter's threshold, so the limiter does not change the planned loudness. Enabling
- * metering resets the gain to zero.
+ * the master limiter's threshold, so the limiter does not change the planned loudness. The gain
+ * stays until `setNormalizationGainDb(0)`, `endExport` or the next start of metering.
  */
 
 /** Loudness measurement. A field is `null` when nothing was measurable. */
@@ -245,7 +245,8 @@ export function validateLoudnessTarget(
  * starts metering the mix as written. `supply(startSample, frames)` mixes one block with
  * `renderAudio` as the export will, its sources supplied, and rejects when a source is missing.
  * Call it after `beginExport` and before the export renders audio; resolves to the export result's
- * `loudness` with `output: null`.
+ * `loudness` with `output: null`. `onProgress` gets the samples per channel measured after each
+ * block.
  *
  * @throws Error When `signal` aborts (its reason), `supply` fails, or the engine has no audio.
  */
@@ -256,16 +257,16 @@ export async function normalizeExportLoudness(
   target: Required<ExportLoudnessTarget>,
   supply: (startSample: number, frames: number) => Promise<void>,
   signal?: AbortSignal,
+  onProgress?: (measured: number, total: number) => void,
 ): Promise<ExportLoudness> {
   const blockFrames = Math.min(LOUDNESS_BLOCK_FRAMES, engine.audioMaxBlock);
   engine.setLoudnessMetering(true);
   try {
     for (let offset = 0; offset < window.frames; offset += blockFrames) {
       signal?.throwIfAborted();
-      await supply(
-        window.startSample + offset,
-        Math.min(blockFrames, window.frames - offset),
-      );
+      const frames = Math.min(blockFrames, window.frames - offset);
+      await supply(window.startSample + offset, frames);
+      onProgress?.(offset + frames, window.frames);
     }
   } catch (error) {
     engine.setLoudnessMetering(false);
@@ -295,7 +296,7 @@ export async function normalizeExportLoudness(
 
 /**
  * `loudness` with `output`, the mix as written since {@link normalizeExportLoudness}. Call it
- * after the export's last audio block.
+ * after the export's last audio block; it removes the normalization gain.
  */
 export function finishExportLoudness(
   engine: LoudnessExportEngine,
@@ -305,6 +306,7 @@ export function finishExportLoudness(
     engine.outputLoudnessReport(),
   ) as LoudnessReport | null;
   engine.setOutputLoudnessMetering(false);
+  engine.setNormalizationGainDb(0);
   return { ...loudness, output: output === null ? null : summary(output) };
 }
 

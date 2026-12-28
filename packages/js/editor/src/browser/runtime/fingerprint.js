@@ -15,6 +15,7 @@ import { validFrameRate } from "alpha2/project";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
 import { engineLoader, mediaEndTicks } from "./media-end.js";
 import { mediaSource } from "./range-file.js";
+import { orUnstated } from "./read-failure.js";
 
 /**
  * The fingerprint of `file` as media of `kind`. `size` is an image's decoded size; video and audio
@@ -56,6 +57,7 @@ export async function fingerprintFile(file, kind, options = {}) {
 /**
  * What the demuxer sees: the shapes of the default tracks, duration and declared color. `audio` is
  * recorded in place of a header that leaves out its spectral band replication or parametric stereo.
+ * Rejects when the file could not be read.
  * @param {import("./media-end.js").MediaFile} file
  * @param {{ audio?: SoundShape | null, engine?: () => Promise<import("./media-end.js").EngineWasm> }} [options]
  */
@@ -73,14 +75,14 @@ export async function probeEvidence(
     const streams = {};
     let color;
     if (video) {
-      const rate = rationalRate(await presentedRate(video).catch(() => null));
+      const rate = rationalRate(await orUnstated(presentedRate(video)));
       const shown = await displaySize(video);
       streams.video = {
         width: shown.width,
         height: shown.height,
         ...(rate ? { frame_rate: rate } : {}),
       };
-      const space = await video.getColorSpace().catch(() => null);
+      const space = await orUnstated(video.getColorSpace());
       if (
         space &&
         (space.primaries || space.transfer || space.matrix || space.fullRange)
@@ -124,17 +126,17 @@ function decodesTo(header, decoded) {
 
 /**
  * A video track's displayed size in square pixels, rotated as shown, as every host computes it
- * ({@link streamVisibleSize}, {@link streamSampleAspect}).
+ * ({@link streamVisibleSize}, {@link streamSampleAspect}). Rejects when the file could not be read.
  * @param {import("mediabunny").InputVideoTrack} track
  * @returns {Promise<{ width: number, height: number }>}
  */
 export async function displaySize(track) {
   const packets = new EncodedPacketSink(track);
-  const visible = await streamVisibleSize(track, packets);
+  const visible = await streamVisibleSize(track, packets, orUnstated);
   const { width, height } = squarePixelSize(
     visible.width,
     visible.height,
-    await streamSampleAspect(track, packets),
+    await streamSampleAspect(track, packets, orUnstated),
   );
   return track.rotation % 180 === 0
     ? { width, height }

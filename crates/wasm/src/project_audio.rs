@@ -430,6 +430,8 @@ impl ProjectAudio {
         if let Some(audio) = self.audio.as_mut() {
             audio.set_hold_incomplete_blocks(false);
             audio.set_continuity(self.continuity);
+            let removed = audio.set_normalization_gain_db(0.0);
+            debug_assert!(removed.is_ok(), "zero is a gain");
         }
     }
 

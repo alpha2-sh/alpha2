@@ -120,7 +120,10 @@ impl Input {
                     Ok(0) => break,
                     Ok(read) => filled += read,
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(error) => return Err(error.into()),
+                    Err(error) => {
+                        self.window.clear();
+                        return Err(error.into());
+                    }
                 }
             }
             self.window.truncate(filled);

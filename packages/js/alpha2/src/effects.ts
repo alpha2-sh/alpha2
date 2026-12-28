@@ -407,7 +407,10 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   setLoudnessMetering(enabled: boolean): void;
   /** JSON `LoudnessReport` (`alpha2/loudness`) since metering started, or `null`. */
   loudnessReport(): string;
-  /** Static gain in dB before the master limiter; 0 removes it, as does starting metering. */
+  /**
+   * Static gain in dB before the master limiter; 0 removes it, as do starting metering and
+   * `endExport`.
+   */
   setNormalizationGainDb(gainDb: number): void;
   /**
    * Starts (from empty) or stops loudness metering of the mix as written, after the master

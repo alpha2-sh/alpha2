@@ -238,7 +238,7 @@ fn describe(input: &mut Input, start: u64) -> Result<(Facts, MpegFramer), DemuxE
     let mut data = off;
     for skip in 0..JUNK_WINDOW {
         if let Some((header, decoded)) = check(input, off + skip)?
-            && let Ok(Some((next, _))) = check(input, off + skip + decoded.size)
+            && let Some((next, _)) = check(input, off + skip + decoded.size)?
             && header & STREAM_MASK == next & STREAM_MASK
         {
             data = off + skip;

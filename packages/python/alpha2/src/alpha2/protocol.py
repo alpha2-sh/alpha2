@@ -21,7 +21,7 @@ __all__ = [
     "windows_policy_blocked",
 ]
 
-ProgressPhase = Literal["frames", "samples", "finalizing", "extract", "process"]
+ProgressPhase = Literal["frames", "samples", "loudness", "finalizing", "extract", "process"]
 
 PROTOCOL_VERSION = 2
 
@@ -118,7 +118,8 @@ def parse_host_message(header: str) -> dict[str, Any]:
             or (total is not None and value["completed"] > total)
             or (
                 "phase" in value
-                and value["phase"] not in ("frames", "samples", "finalizing", "extract", "process")
+                and value["phase"]
+                not in ("frames", "samples", "loudness", "finalizing", "extract", "process")
             )
             or (
                 extract
