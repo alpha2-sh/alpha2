@@ -23,13 +23,8 @@ export function containRect(sourceWidth, sourceHeight, width, height) {
   ];
 }
 
-// Select project frames from the clock instead of accumulating RAF delays.
-export function previewFrameIndex(seconds, fps) {
-  return Math.floor(seconds * fps + 1e-7);
-}
-
 /** Active time a media element may take to load its first frame. */
-export const MEDIA_LOAD_TIMEOUT_MS = 10_000;
+const MEDIA_LOAD_TIMEOUT_MS = 10_000;
 
 /**
  * Loads `video` and resolves once its first frame is available. Rejects with the element's error,

@@ -51,7 +51,7 @@ import type { RangeFile, ThumbnailOption } from "../types.js";
 const uid = (prefix: string): string => `${prefix}-${crypto.randomUUID()}`;
 
 /** A title's style where its authoring leaves a field out (`TEXT_DEFAULTS`, exported from core). */
-export const DEFAULT_TEXT = TEXT_DEFAULTS;
+const DEFAULT_TEXT = TEXT_DEFAULTS;
 
 export type MediaFile = File | RangeFile;
 
@@ -801,7 +801,7 @@ function undecodable(error: unknown): boolean {
  * `DOMException`) exposes engine internals, so it is never shown and stays the error's cause.
  * `facts` describe the video track when the probe read one.
  */
-export function importFailureReason(
+function importFailureReason(
   error: unknown,
   kind: string,
   facts?: TrackDecodeFacts | null,

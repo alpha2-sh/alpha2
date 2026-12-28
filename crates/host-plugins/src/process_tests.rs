@@ -118,6 +118,7 @@ fn a_crash_or_an_abort_fails_the_run_and_names_how_the_worker_ended() {
 
 #[test]
 fn a_hung_call_ends_at_the_deadline_and_a_cancel_ends_it_at_once() {
+    super::tests::built();
     let started = Instant::now();
     let error = scripted_failure(
         &json!({ "sleep_at": 1 }),

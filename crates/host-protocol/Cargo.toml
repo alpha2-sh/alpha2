@@ -41,8 +41,5 @@ alpha2-time = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json.workspace = true
 
-[dev-dependencies]
-alpha2-test-support.workspace = true
-
 [lints]
 workspace = true

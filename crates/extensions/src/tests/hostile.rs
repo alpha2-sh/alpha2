@@ -1,6 +1,280 @@
 //! Hostile documents for the provider tests and the fuzz seeds. Self-contained, because
 //! `examples/hostile_seeds.rs` includes this file by path.
 
+pub(crate) type Seeds = Vec<(&'static str, Vec<u8>)>;
+
+/// Documents just past, and some just below, the limits of the provider the fuzz `target` runs.
+pub(crate) fn seeds(target: &str) -> Seeds {
+    match target {
+        #[cfg(feature = "svg")]
+        "extension_svg" => svg_seeds(),
+        #[cfg(feature = "animated-image")]
+        "extension_animated" => animated_seeds(),
+        #[cfg(feature = "exr")]
+        "extension_exr" => exr_seeds(),
+        #[cfg(feature = "pdf")]
+        "extension_pdf" => pdf_seeds(),
+        #[cfg(feature = "lottie")]
+        "extension_lottie" => lottie_seeds(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(feature = "svg")]
+fn svg_seeds() -> Seeds {
+    let rings = SvgLink::ALL.map(|link| {
+        let name = match link {
+            SvgLink::Fill => "ring-fill.svg",
+            SvgLink::Stroke => "ring-stroke.svg",
+            SvgLink::StyleSheet => "ring-style-sheet.svg",
+            SvgLink::StyleAttribute => "ring-style-attribute.svg",
+            SvgLink::Mask => "ring-mask.svg",
+            SvgLink::ClipPath => "ring-clip-path.svg",
+            SvgLink::FeImage => "ring-feimage.svg",
+        };
+        (name, svg_reference_chain(link, 3, true).into_bytes())
+    });
+    let mut seeds = vec![
+        (
+            "mask-chain.svg",
+            svg_reference_chain(SvgLink::Mask, 400, false).into(),
+        ),
+        (
+            "quoted-mask-chain.svg",
+            svg_mask_chain(5000, |mask| format!(r#"mask="url(' #m{mask}')""#)).into(),
+        ),
+        ("nested-patterns.svg", svg_nested_patterns(20).into()),
+        (
+            "self-referencing-pattern.svg",
+            svg_self_referencing_pattern(100).into(),
+        ),
+        ("doubling-masks.svg", svg_doubling_masks(22).into()),
+        ("dashed-copies.svg", svg_dashed_copies(100, 100).into()),
+        ("dense-zigzag.svg", svg_dense_zigzag(70_000).into()),
+        ("outline.svg", svg_outline(50_000).into()),
+        (
+            "entity-attribute.svg",
+            svg_entity_attribute(100_000, 255, 100).into(),
+        ),
+        (
+            "entity-elements.svg",
+            svg_entity_elements(1000, 10_000).into(),
+        ),
+        (
+            "nested-entity-elements.svg",
+            svg_nested_entity_elements(100, 255, 400).into(),
+        ),
+        (
+            "nested-images.svg",
+            svg_nested_images(&svg_entity_elements(1000, 10_000), 2).into(),
+        ),
+    ];
+    seeds.extend(rings);
+    seeds.extend(svg_copy_seeds());
+    seeds
+}
+
+/// Documents small in text whose copies or pairs are many.
+#[cfg(feature = "svg")]
+fn svg_copy_seeds() -> Seeds {
+    vec![
+        ("links-back-1000.svg", svg_links_back(1000, 1000).into()),
+        (
+            "links-back-10000.svg",
+            svg_links_back(10_000, 10_000).into(),
+        ),
+        ("filter-results-100.svg", svg_filter_results(100).into()),
+        (
+            "filter-results-20000.svg",
+            svg_filter_results(20_000).into(),
+        ),
+        (
+            "pattern-copies-100.svg",
+            svg_pattern_copies(100, 100).into(),
+        ),
+        (
+            "pattern-copies-3000.svg",
+            svg_pattern_copies(3000, 3000).into(),
+        ),
+        (
+            "context-paints-100.svg",
+            svg_context_paints(100, 100).into(),
+        ),
+        (
+            "context-paints-3000.svg",
+            svg_context_paints(3000, 3000).into(),
+        ),
+        (
+            "inherited-dashes-100.svg",
+            svg_inherited_dashes(100, 100).into(),
+        ),
+        (
+            "inherited-dashes-20000.svg",
+            svg_inherited_dashes(20_000, 20_000).into(),
+        ),
+        (
+            "inherited-filters-10.svg",
+            svg_inherited_filters(10, 10).into(),
+        ),
+        (
+            "inherited-filters-3000.svg",
+            svg_inherited_filters(3000, 3000).into(),
+        ),
+        (
+            "copied-characters-1000.svg",
+            svg_copied_characters(1000).into(),
+        ),
+        (
+            "copied-characters-100000.svg",
+            svg_copied_characters(100_000).into(),
+        ),
+        ("rule-copies-100.svg", svg_rule_copies(100, 100).into()),
+        (
+            "rule-copies-10000.svg",
+            svg_rule_copies(10_000, 10_000).into(),
+        ),
+    ]
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_seeds() -> Seeds {
+    vec![
+        ("dense-mask.json", lottie_dense_mask(50_000)),
+        ("dense-path.json", lottie_dense_path(50_000, &[])),
+        (
+            "dense-repeated.json",
+            lottie_dense_path(10_000, &[1000, 49]),
+        ),
+        ("huge-ellipse.json", lottie_huge_ellipse(1e40)),
+        ("image-layers.json", lottie_image_layers(190, 500)),
+        ("missing-images.json", lottie_missing_images(32)),
+        ("nested.json", lottie_nested_precompositions(32)),
+        (
+            "tiny-gradient.json",
+            lottie_tiny_gradient(10_000, &[1000, 49]),
+        ),
+        (
+            "trimmed-path.json",
+            lottie_trimmed_path(1000, &[1000, 10], 1),
+        ),
+        ("unpainted-paths.json", lottie_unpainted_paths(10_000, 500)),
+        ("scenes-10.json", lottie_root(&lottie_scenes(10, 30), &[])),
+        ("scenes-1.json", lottie_root(&lottie_scenes(1, 300), &[])),
+        ("listing-1024.lottie", lottie_package_listing(1024)),
+        ("listing-1025.lottie", lottie_package_listing(1025)),
+    ]
+}
+
+#[cfg(feature = "pdf")]
+fn pdf_seeds() -> Seeds {
+    vec![
+        ("forms-1000.pdf", pdf_forms(1000, 3, PDF_RECTANGLE)),
+        ("forms-46.pdf", pdf_forms(46, 3, PDF_RECTANGLE)),
+        ("empty-forms-1000.pdf", pdf_forms(1000, 3, b"")),
+        ("self-invoking-form.pdf", pdf_self_invoking_form()),
+        ("image-draws.pdf", pdf_image_draws(900, false, true, 1000)),
+        ("type3-glyphs.pdf", pdf_type3_glyphs(1000, 10_000)),
+        ("content-bomb.pdf", pdf_content_bomb(40 << 20)),
+        ("far-path.pdf", pdf_far_path()),
+        ("nested-flate-forms.pdf", pdf_nested_flate_forms(2, 45)),
+        (
+            "forms-named-as-page-keys.pdf",
+            pdf_named_forms(|_| "Parent".to_owned(), 2, 18, PDF_RECTANGLE),
+        ),
+        ("mask-2000.pdf", pdf_masked_image(2000)),
+        ("mask-3000000000.pdf", pdf_masked_image(3_000_000_000)),
+        ("contents-20.pdf", pdf_repeated_contents(20)),
+        ("contents-40.pdf", pdf_repeated_contents(40)),
+        ("stamps-20.pdf", pdf_shared_appearance(20)),
+        ("stamps-300.pdf", pdf_shared_appearance(300)),
+        ("path-fills.pdf", pdf_painted_path(1000, "f", 20)),
+        ("path-strokes.pdf", pdf_painted_path(100_000, "S", 5000)),
+        ("path-clips.pdf", pdf_painted_path(100_000, "W n", 60)),
+        ("jbig2-globals-1k.pdf", pdf_jbig2_globals(1 << 10)),
+        ("jbig2-globals-bomb.pdf", pdf_jbig2_globals(257 << 20)),
+        ("table-1024.pdf", pdf_table_entries(1 << 10)),
+        ("table-4194304.pdf", pdf_table_entries(1 << 22)),
+        ("resources-100.pdf", pdf_shared_resources(20, 100)),
+        ("resources-20000.pdf", pdf_shared_resources(2000, 20_000)),
+        ("pages-256.pdf", pdf_doubling_pages(8)),
+        ("pages-doubling.pdf", pdf_doubling_pages(60)),
+        ("glyphs-filled.pdf", pdf_embedded_glyphs(0, 100)),
+        ("glyphs-stroked.pdf", pdf_embedded_glyphs(1, 100_000)),
+        (
+            "jpx-palette.pdf",
+            pdf_coded_image(
+                "/Height 1 /BitsPerComponent 8 /Filter /JPXDecode",
+                &jp2_with_palette(4000, 64),
+                1,
+            ),
+        ),
+        (
+            "object-stream.pdf",
+            pdf_of_object_streams(
+                &[pdf_object_stream(&[
+                    (10, b"<< /Type /Catalog /Pages 11 0 R >>"),
+                    (11, b"<< /Type /Pages /Kids [12 0 R] /Count 1 >>"),
+                    (12, b"<< /Type /Page /MediaBox [0 0 60 30] >>"),
+                ])],
+                &[(10, 1, 0), (11, 1, 1), (12, 1, 2)],
+            ),
+        ),
+        (
+            "jpx-60000.pdf",
+            pdf_coded_image(
+                "/Height 1 /BitsPerComponent 8 /Filter /JPXDecode",
+                &j2k_codestream(60_000),
+                1,
+            ),
+        ),
+        (
+            "jbig2-65535.pdf",
+            pdf_coded_image(
+                "/Height 1 /BitsPerComponent 1 /Filter /JBIG2Decode",
+                &jbig2_page(65_535),
+                1,
+            ),
+        ),
+        (
+            "ccitt-columns.pdf",
+            pdf_coded_image(
+                "/Height 30000 /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 1000000 >>",
+                &[0, 0x10, 1, 0, 0x10, 1],
+                1,
+            ),
+        ),
+    ]
+}
+
+#[cfg(feature = "exr")]
+fn exr_seeds() -> Seeds {
+    let tile = |extra, chunks| ExrPart {
+        width: 3840,
+        height: 2160,
+        extra,
+        tiled: true,
+        chunks,
+    };
+    let lines = ExrPart {
+        width: 64,
+        height: 32,
+        extra: 40,
+        tiled: false,
+        chunks: ExrChunks::Zeros,
+    };
+    vec![
+        ("tile-400.exr", exr_file(&[tile(400, ExrChunks::Empty)])),
+        ("tile-4000.exr", exr_file(&[tile(4000, ExrChunks::Empty)])),
+        (
+            "tile-400-claim.exr",
+            exr_file(&[tile(400, ExrChunks::Claim(2_000_000_000))]),
+        ),
+        ("lines-40.exr", exr_file(&[lines])),
+        ("parts.exr", exr_file(&[lines, tile(400, ExrChunks::Empty)])),
+        ("wrapping-b44.exr", exr_wrapping_b44()),
+    ]
+}
+
 /// An SVG whose body repeats one entity of `per_entity` empty groups `references` times.
 #[cfg(feature = "svg")]
 pub(crate) fn svg_entity_elements(per_entity: usize, references: usize) -> String {
@@ -581,7 +855,7 @@ pub(crate) fn pdf_stream(entries: &str, data: &[u8]) -> Vec<u8> {
 #[cfg(feature = "pdf")]
 fn pdf_flate(data: &[u8]) -> Vec<u8> {
     use std::io::Write as _;
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     encoder.write_all(data).expect("compress");
     encoder.finish().expect("compressed")
 }
@@ -1029,4 +1303,388 @@ pub(crate) fn lottie_nested_precompositions(levels: usize) -> Vec<u8> {
         &[reference(format!("c{}", levels.saturating_sub(1)))],
         &assets,
     )
+}
+
+/// A pattern of `links` groups filled from a group that holds `elements`.
+#[cfg(feature = "svg")]
+pub(crate) fn svg_links_back(links: usize, elements: usize) -> String {
+    svg_ten_wide(&format!(
+        r#"<pattern id="p" width="1" height="1">{}</pattern><g id="x">{}</g>"#,
+        r#"<g fill="url(#x)"/>"#.repeat(links),
+        "<g/>".repeat(elements)
+    ))
+}
+
+/// A filter of `primitives` that all read the first one's result.
+#[cfg(feature = "svg")]
+pub(crate) fn svg_filter_results(primitives: usize) -> String {
+    let results = joined(primitives, |at| {
+        format!(r#"<feOffset in="r0" result="r{at}"/>"#)
+    });
+    svg_ten_wide(&format!(
+        r#"<filter id="f">{results}</filter><rect width="1" height="1" filter="url(#f)"/>"#
+    ))
+}
+
+#[cfg(any(feature = "svg", feature = "pdf"))]
+fn joined(count: usize, text: impl FnMut(usize) -> String) -> String {
+    (0..count).map(text).collect()
+}
+
+#[cfg(feature = "svg")]
+fn svg_ten_wide(body: &str) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">{body}</svg>"#
+    )
+}
+
+/// `uses` shapes painted with a pattern of `shapes`, each with a copy of its own.
+#[cfg(feature = "svg")]
+fn svg_pattern_copies(shapes: usize, uses: usize) -> String {
+    let shape = r#"<rect width="1" height="1"/>"#;
+    svg_ten_wide(&format!(
+        r#"<pattern id="p" width="1" height="1">{}</pattern>{}"#,
+        shape.repeat(shapes),
+        r#"<rect width="1" height="1" fill="url(#p)"/>"#.repeat(uses)
+    ))
+}
+
+/// `uses` copies of a shape that takes a pattern of `shapes` from each `use`.
+#[cfg(feature = "svg")]
+fn svg_context_paints(shapes: usize, uses: usize) -> String {
+    svg_ten_wide(&format!(
+        r#"<pattern id="p" patternUnits="userSpaceOnUse" width="1" height="1">{}</pattern><defs><rect id="r" width="1" height="1" fill="context-fill"/></defs>{}"#,
+        r#"<rect width="1" height="1"/>"#.repeat(shapes),
+        r##"<use href="#r" fill="url(#p)"/>"##.repeat(uses)
+    ))
+}
+
+/// `paths` that inherit a list of `dashes`.
+#[cfg(feature = "svg")]
+fn svg_inherited_dashes(dashes: usize, paths: usize) -> String {
+    svg_ten_wide(&format!(
+        r#"<g stroke="red" stroke-dasharray="{}">{}</g>"#,
+        "1 ".repeat(dashes),
+        r#"<path d="M0 0h1"/>"#.repeat(paths)
+    ))
+}
+
+/// `filters` that inherit the `primitives` of one.
+#[cfg(feature = "svg")]
+fn svg_inherited_filters(primitives: usize, filters: usize) -> String {
+    let filters = joined(filters, |at| {
+        format!(
+            r##"<filter id="f{at}" href="#t"/><rect width="1" height="1" filter="url(#f{at})"/>"##
+        )
+    });
+    svg_ten_wide(&format!(
+        r#"<filter id="t">{}</filter>{filters}"#,
+        "<feFlood/>".repeat(primitives)
+    ))
+}
+
+/// A text that copies `chars` characters by reference.
+#[cfg(feature = "svg")]
+fn svg_copied_characters(chars: usize) -> String {
+    svg_ten_wide(&format!(
+        r##"<defs><g id="t">{}<title>b</title></g></defs><text y="10"><tref xlink:href="#t"/></text>"##,
+        "a".repeat(chars)
+    ))
+}
+
+/// One style rule of `selectors`, each with its own copy of `declarations`.
+#[cfg(feature = "svg")]
+fn svg_rule_copies(selectors: usize, declarations: usize) -> String {
+    svg_ten_wide(&format!(
+        "<style>{}a{{{}}}</style>",
+        "a,".repeat(selectors),
+        "fill:red;".repeat(declarations)
+    ))
+}
+
+/// A JP2 file (ITU-T T.800 Annex I) with a palette box and `components` in its SIZ marker.
+#[cfg(feature = "pdf")]
+pub(crate) fn jp2_with_palette(side: u32, components: u16) -> Vec<u8> {
+    let box_of = |tag: &[u8; 4], data: &[u8]| {
+        let mut b = u32::try_from(8 + data.len())
+            .expect("small")
+            .to_be_bytes()
+            .to_vec();
+        b.extend_from_slice(tag);
+        b.extend_from_slice(data);
+        b
+    };
+    let mut siz = (38 + 3 * u32::from(components)).to_be_bytes()[2..].to_vec();
+    siz.extend_from_slice(&[0, 0]);
+    for value in [side, side, 0, 0, side, side, 0, 0] {
+        siz.extend_from_slice(&value.to_be_bytes());
+    }
+    siz.extend_from_slice(&components.to_be_bytes());
+    for _ in 0..components {
+        siz.extend_from_slice(&[7, 1, 1]);
+    }
+    let mut codestream = vec![0xff, 0x4f, 0xff, 0x51];
+    codestream.extend_from_slice(&siz);
+    codestream.extend_from_slice(&[0xff, 0x52, 0x00, 0x0c, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
+    codestream.extend_from_slice(&[0xff, 0x5c, 0x00, 0x04, 0x40, 0x40]);
+    codestream.extend_from_slice(&[0xff, 0x90, 0x00, 0x0a, 0, 0, 0, 0, 0, 0x0f, 0, 1]);
+    codestream.extend_from_slice(&[0xff, 0x93, 0xff, 0xd9]);
+    let mut file = box_of(b"jP  ", &[0x0d, 0x0a, 0x87, 0x0a]);
+    file.extend(box_of(b"ftyp", b"jp2 \x00\x00\x00\x00jp2 "));
+    let mut ihdr = side.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&side.to_be_bytes());
+    ihdr.extend_from_slice(&components.to_be_bytes());
+    ihdr.extend_from_slice(&[7, 0, 0, 0]);
+    let colr = {
+        let mut c = vec![1, 0, 0];
+        c.extend_from_slice(&16_u32.to_be_bytes());
+        c
+    };
+    let pclr = vec![0, 1, 1, 7, 0];
+    let mut jp2h = box_of(b"ihdr", &ihdr);
+    jp2h.extend(box_of(b"colr", &colr));
+    jp2h.extend(box_of(b"pclr", &pclr));
+    file.extend(box_of(b"jp2h", &jp2h));
+    file.extend(box_of(b"jp2c", &codestream));
+    file
+}
+
+/// A page that draws an image whose mask of one bit a pixel is `side` wide and high.
+#[cfg(feature = "pdf")]
+fn pdf_masked_image(side: u64) -> Vec<u8> {
+    let image = pdf_stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask 6 0 R",
+        b"\0",
+    );
+    let mask = pdf_stream(
+        &format!(
+            "/ImageMask true /Width {side} /Height {side} /BitsPerComponent 1 /Filter /FlateDecode"
+        ),
+        &pdf_flate(b"\0"),
+    );
+    let draw = b"q 60 0 0 30 0 0 cm /Im Do Q";
+    pdf_one_page("<< /XObject << /Im 5 0 R >> >>", draw, &[image, mask])
+}
+
+/// A page that lists one content stream of 1 MiB `times`.
+#[cfg(feature = "pdf")]
+fn pdf_repeated_contents(times: usize) -> Vec<u8> {
+    let spaces = pdf_stream("/Filter /FlateDecode", &pdf_flate(&vec![b' '; 1 << 20]));
+    pdf_page(
+        &format!("/Contents [{}]", "4 0 R ".repeat(times)),
+        &[spaces],
+    )
+}
+
+/// A page of `stamps` that share an appearance of 1,000 rectangles.
+#[cfg(feature = "pdf")]
+fn pdf_shared_appearance(stamps: usize) -> Vec<u8> {
+    let appearance = pdf_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 30]",
+        &b"0 0 1 1 re f ".repeat(1000),
+    );
+    let stamp = b"<< /Type /Annot /Subtype /Stamp /Rect [0 0 60 30] /AP << /N 4 0 R >> >>";
+    pdf_page(
+        &format!("/Annots [{}]", "5 0 R ".repeat(stamps)),
+        &[appearance, stamp.to_vec()],
+    )
+}
+
+/// A page that invokes a form with a path of `points` painted by `paint` `times`.
+#[cfg(feature = "pdf")]
+fn pdf_painted_path(points: usize, paint: &str, times: usize) -> Vec<u8> {
+    let path = "0 0 m ".to_owned() + &"11 12 l 9 8 l ".repeat(points / 2) + paint;
+    let form = pdf_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 30] /Filter /FlateDecode",
+        &pdf_flate(path.as_bytes()),
+    );
+    pdf_one_page(
+        "<< /XObject << /F1 5 0 R >> >>",
+        &b"/F1 Do ".repeat(times),
+        &[form],
+    )
+}
+
+/// A page whose image names a stream of JBIG2 globals that decodes to `bytes`.
+#[cfg(feature = "pdf")]
+fn pdf_jbig2_globals(bytes: usize) -> Vec<u8> {
+    let image = pdf_stream(
+        "/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 6 0 R >>",
+        &jbig2_page(8),
+    );
+    let globals = pdf_stream("/Filter /FlateDecode", &pdf_flate(&vec![0; bytes]));
+    let draw = b"q 60 0 0 30 0 0 cm /Im Do Q";
+    pdf_one_page("<< /XObject << /Im 5 0 R >> >>", draw, &[image, globals])
+}
+
+/// A document of object streams with a cross-reference stream of `entries` beside its own.
+#[cfg(feature = "pdf")]
+fn pdf_table_entries(entries: usize) -> Vec<u8> {
+    let table = pdf_stream(
+        &format!("/Type /XRef /Size {entries} /W [0 1 0] /Root 10 0 R /Filter /FlateDecode"),
+        &pdf_flate(&vec![0; entries]),
+    );
+    pdf_of_object_streams(
+        &[
+            pdf_object_stream(&[
+                (10, b"<< /Type /Catalog /Pages 11 0 R >>"),
+                (11, b"<< /Type /Pages /Kids [12 0 R] /Count 1 >>"),
+                (12, b"<< /Type /Page /MediaBox [0 0 60 30] >>"),
+            ]),
+            table,
+        ],
+        &[(10, 1, 0), (11, 1, 1), (12, 1, 2)],
+    )
+}
+
+/// A document of `pages` that share a resource dictionary of `names`.
+#[cfg(feature = "pdf")]
+fn pdf_shared_resources(pages: usize, names: usize) -> Vec<u8> {
+    let kids = joined(pages, |page| format!("{} 0 R ", page + 4));
+    let names = joined(names, |name| format!("/N{name} 3 0 R "));
+    let mut objects = vec![
+        format!("<< /Type /Pages /MediaBox [0 0 60 30] /Kids [{kids}] /Count {pages} >>")
+            .into_bytes(),
+        format!("<< /Font << {names} >> >>").into_bytes(),
+    ];
+    let page = b"<< /Type /Page /Parent 2 0 R /Resources 3 0 R >>".to_vec();
+    objects.extend(std::iter::repeat_n(page, pages));
+    pdf_document(&objects)
+}
+
+/// A page tree whose nodes each list the next one twice, `levels` deep.
+#[cfg(feature = "pdf")]
+fn pdf_doubling_pages(levels: usize) -> Vec<u8> {
+    let mut objects = vec![b"<< /Type /Pages /Kids 3 0 R >>".to_vec()];
+    objects.extend((4..levels + 4).map(|next| {
+        let node = format!("<< /Type /Pages /Kids {next} 0 R >> ");
+        format!("[{node}{node}]").into_bytes()
+    }));
+    objects.push(b"[<< /Type /Page /MediaBox [0 0 60 30] >>]".to_vec());
+    pdf_document(&objects)
+}
+
+/// A page that shows a glyph of an embedded TrueType font `shown` times in text mode `mode`.
+#[cfg(feature = "pdf")]
+fn pdf_embedded_glyphs(mode: u8, shown: usize) -> Vec<u8> {
+    let file = include_bytes!("../../../../tests/fonts/Alpha2Fixture.ttf");
+    let font = [
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /A /Encoding /Identity-H /DescendantFonts [8 0 R] >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /A /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>".to_vec(),
+        pdf_stream("/Filter /FlateDecode", &pdf_flate(file)),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /A /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1 /FontDescriptor 6 0 R >>".to_vec(),
+    ];
+    pdf_one_page(
+        "<< /Font << /F 5 0 R >> >>",
+        format!(
+            "BT {mode} Tr /F 12 Tf 1 1 Td <{}> Tj ET",
+            "0005".repeat(shown)
+        )
+        .as_bytes(),
+        &font,
+    )
+}
+
+/// A GIF whose `frames` each declare a `frame`-sized rectangle but hold one pixel.
+#[cfg(feature = "animated-image")]
+pub(crate) fn declared_gif(width: u16, height: u16, frames: usize, frame: (u16, u16)) -> Vec<u8> {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend_from_slice(&width.to_le_bytes());
+    gif.extend_from_slice(&height.to_le_bytes());
+    // A global table of two colors: black and white.
+    gif.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+    for _ in 0..frames {
+        gif.extend_from_slice(&[0x21, 0xf9, 0x04, 0x00, 10, 0, 0, 0]);
+        gif.push(0x2c);
+        gif.extend_from_slice(&[0, 0, 0, 0]);
+        gif.extend_from_slice(&frame.0.to_le_bytes());
+        gif.extend_from_slice(&frame.1.to_le_bytes());
+        // Clear, color 0, end: one pixel in 3-bit codes.
+        gif.extend_from_slice(&[0x00, 0x02, 0x02, 0x44, 0x01, 0x00]);
+    }
+    gif.push(0x3b);
+    gif
+}
+
+#[cfg(feature = "animated-image")]
+fn animated_seeds() -> Seeds {
+    let webp = |frames: usize| {
+        let animation = include_bytes!("../../../../tests/corpus/extensions/animation.webp");
+        let frame = [&b"ANMF\x10\0\0\0"[..], &[0; 16]].concat();
+        [&animation[..], &frame.repeat(frames)].concat()
+    };
+    let empty_chunks = [webp(0), b"XXXX\0\0\0\0".repeat(100_000)].concat();
+    vec![
+        ("frames-10000.gif", declared_gif(1, 1, 10_000, (1, 1))),
+        ("frames-10001.gif", declared_gif(1, 1, 10_001, (1, 1))),
+        (
+            "large-frames-64.gif",
+            declared_gif(7680, 4320, 64, (7680, 4320)),
+        ),
+        (
+            "large-frames-65.gif",
+            declared_gif(7680, 4320, 65, (7680, 4320)),
+        ),
+        (
+            "frame-past-screen.gif",
+            declared_gif(1, 1, 2, (16_000, 16_000)),
+        ),
+        ("wide-screen.gif", declared_gif(u16::MAX, 1, 1, (1, 1))),
+        ("frames-10003.webp", webp(10_000)),
+        ("empty-chunks.webp", empty_chunks),
+    ]
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn zip_of(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, contents) in entries {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("entry");
+        writer.write_all(contents).expect("write");
+    }
+    writer.finish().expect("finish").into_inner()
+}
+
+/// A dotLottie package whose manifest lists `listed` animations and that holds the last one.
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_package_listing(listed: usize) -> Vec<u8> {
+    let animations: Vec<_> = (0..listed)
+        .map(|index| serde_json::json!({"id": format!("{index:07}")}))
+        .collect();
+    let manifest = serde_json::json!({"version": "1.0.0", "animations": animations});
+    let last = format!("animations/{:07}.json", listed - 1);
+    zip_of(&[
+        (
+            "manifest.json",
+            serde_json::to_vec(&manifest).expect("json"),
+        ),
+        (last.as_str(), lottie_root(&[], &[])),
+    ])
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_solid(frames: &serde_json::Value) -> serde_json::Value {
+    let mut layer = serde_json::json!({
+        "ddd": 0, "ty": 1, "nm": "solid", "sr": 1, "sw": 1920, "sh": 1080, "sc": "#ff0000",
+        "ks": lottie_transform(), "st": 0, "bm": 0,
+        "ip": frames[0], "op": frames[1],
+    });
+    if let Some(matte) = frames.get(2) {
+        layer[matte.as_str().expect("key")] = serde_json::json!(1);
+    }
+    layer
+}
+
+#[cfg(feature = "lottie")]
+pub(crate) fn lottie_scenes(scenes: usize, solids: usize) -> Vec<serde_json::Value> {
+    let length = 30 / scenes;
+    (0..scenes)
+        .flat_map(|scene| {
+            let frames = serde_json::json!([scene * length, (scene + 1) * length]);
+            std::iter::repeat_n(lottie_solid(&frames), solids)
+        })
+        .collect()
 }

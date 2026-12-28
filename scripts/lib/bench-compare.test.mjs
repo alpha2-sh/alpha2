@@ -62,6 +62,19 @@ test("a time more than 5 % slower is a regression, 5 % or less is not", () => {
   );
 });
 
+test("a routed audio case is compared although its realtime factor changed", () => {
+  const routed = (/** @type {string} */ times, block = 512) =>
+    measurements(`audio_routed tracks=8 block=${block} ${times}`);
+  const before = routed("us_per_block=100.00 realtime_x=106.7");
+  const slower = routed("us_per_block=120.00 realtime_x=88.9");
+  assert.deepEqual(
+    compare(before, slower).regressions.map(({ id }) => id),
+    ["audio_routed tracks=8 block=512 us_per_block"],
+  );
+  const anotherCase = routed("us_per_block=120.00 realtime_x=88.9", 256);
+  assert.deepEqual(compare(before, anotherCase).regressions, []);
+});
+
 test("a change of one unit in the last printed digit is rounding, not a regression", () => {
   const before = measurements(
     "plane_upload size=64x64 prepare_ms=0.17 frame_ms=0.17",

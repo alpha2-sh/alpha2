@@ -8,7 +8,7 @@ import { blobOf, readingFile } from "./range-file.js";
 /** The longest side the engine decodes, renders, or composes (`MAX_FRAME_DIMENSION`). */
 export const MAX_STILL_DIMENSION = 16_384;
 /** The largest area the engine decodes, renders, or composes (`MAX_FRAME_PIXELS`). */
-export const MAX_STILL_PIXELS = 67_108_864;
+const MAX_STILL_PIXELS = 67_108_864;
 
 /**
  * Decodes an image upright without colour management, rejecting one larger than the engine takes.
