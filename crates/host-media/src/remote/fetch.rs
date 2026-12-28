@@ -87,8 +87,19 @@ enum Attempt {
     AnsweredShorter,
     Failed {
         why: String,
-        busy: Option<(Duration, u16)>,
+        status: Option<u16>,
+        retry_after: Option<Duration>,
     },
+}
+
+impl Attempt {
+    const fn unanswered(why: String) -> Self {
+        Self::Failed {
+            why,
+            status: None,
+            retry_after: None,
+        }
+    }
 }
 
 struct RangeFetch<'a> {
@@ -119,7 +130,7 @@ impl RangeFetch<'_> {
             Ok(response) => response,
             Err(failure) => {
                 let why = transport_failure(self.shown, failure)?;
-                return Ok(Attempt::Failed { why, busy: None });
+                return Ok(Attempt::unanswered(why));
             }
         };
         let class = match self.known {
@@ -131,7 +142,8 @@ impl RangeFetch<'_> {
             StatusClass::Retry(delay) => {
                 return Ok(Attempt::Failed {
                     why: format!("the server answered {}", response.status),
-                    busy: delay.map(|delay| (delay, response.status)),
+                    status: Some(response.status),
+                    retry_after: delay,
                 });
             }
             StatusClass::Partial => {}
@@ -161,7 +173,7 @@ impl RangeFetch<'_> {
                 Ok(Attempt::AnsweredShorter)
             }
             Ok(false) => Ok(Attempt::Ended(Ended::Stopped)),
-            Err(why) => Ok(Attempt::Failed { why, busy: None }),
+            Err(why) => Ok(Attempt::unanswered(why)),
         }
     }
 
@@ -206,7 +218,8 @@ pub(super) fn fetch_range(
     sink: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<Ended, RemoteError> {
     let started = shared.clock.now();
-    let mut attempts = 0;
+    let mut fruitless = 0_usize;
+    let mut failed_before = false;
     let mut fetch = RangeFetch {
         shared,
         url,
@@ -223,30 +236,45 @@ pub(super) fn fetch_range(
         if stop() {
             return Ok(Ended::Stopped);
         }
-        attempts += 1;
         shared.counters.requests.fetch_add(1, Ordering::Relaxed);
-        if attempts > 1 {
+        if failed_before {
             shared.counters.retries.fetch_add(1, Ordering::Relaxed);
         }
-        let (why, busy) = match fetch.attempt()? {
+        let first = fetch.next;
+        let (why, status, retry_after) = match fetch.attempt()? {
             Attempt::Ended(ended) => return Ok(ended),
             Attempt::AnsweredShorter => {
-                attempts = 0;
+                fruitless = 0;
+                failed_before = false;
                 continue;
             }
-            Attempt::Failed { why, busy } => (why, busy),
+            Attempt::Failed {
+                why,
+                status,
+                retry_after,
+            } => (why, status, retry_after),
         };
-        if attempts >= MAX_ATTEMPTS {
-            return Err(RemoteError::new(
+        failed_before = true;
+        if fetch.next - first >= BLOCK_BYTES {
+            fruitless = 0;
+        } else {
+            fruitless += 1;
+        }
+        let answered = |mut error: RemoteError| {
+            error.status = status;
+            error
+        };
+        if fruitless >= MAX_ATTEMPTS {
+            return Err(answered(RemoteError::new(
                 RemoteFailure::Unreachable,
                 format!("{shown}: unreachable after {MAX_ATTEMPTS} attempts: {why}"),
-            ));
+            )));
         }
-        let wait = match busy {
-            Some((delay, status)) => {
+        let wait = match retry_after {
+            Some(delay) => {
                 if delay > progress.wait_left(shared, started) {
                     let capped = delay.min(MAX_RETRY_AFTER);
-                    return Err(RemoteError::new(
+                    return Err(answered(RemoteError::new(
                         RemoteFailure::Busy {
                             retry_after_ms: u64::try_from(capped.as_millis()).unwrap_or(u64::MAX),
                         },
@@ -254,12 +282,11 @@ pub(super) fn fetch_range(
                             "{shown}: the server is busy; it asks to wait {} ms",
                             capped.as_millis()
                         ),
-                    )
-                    .with_status(status));
+                    )));
                 }
                 delay
             }
-            None => BACKOFF[attempts - 1],
+            None => BACKOFF[fruitless.saturating_sub(1)],
         };
         shared.clock.sleep(wait, stop);
     }

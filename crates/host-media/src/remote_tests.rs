@@ -1124,3 +1124,81 @@ fn a_reader_that_changes_flights_keeps_its_30_seconds() {
     released.store(true, Ordering::Release);
     assert_eq!(failure(&result.unwrap_err()), RemoteFailure::Unreachable);
 }
+
+fn closing_after(length: u64, announced: bool) -> Arc<Script> {
+    Script::with_hook(8 * MIB, move |script, request, index| {
+        (index > 0).then(|| {
+            let mut bytes = script.range_bytes(request);
+            bytes.truncate(at(length));
+            let mut answered = request.clone();
+            if announced {
+                answered.last = request.first + bytes.len() as u64 - 1;
+            }
+            Ok(script.served(&answered, Box::new(std::io::Cursor::new(bytes))))
+        })
+    })
+}
+
+#[test]
+fn a_stream_whose_every_attempt_delivers_is_read_whole() {
+    for length in [MIB, BLOCK_BYTES] {
+        let clock = Arc::new(ManualClock::default());
+        let script = closing_after(length, false);
+        let object = manual_session(&script, &clock).open(URL).unwrap();
+        assert_eq!(read_all(&mut object.stream()).unwrap(), content(8 * MIB));
+        assert_eq!(read_all(&mut object.reader()).unwrap(), content(8 * MIB));
+        assert!(clock.sleeps().iter().all(|sleep| *sleep == BACKOFF[0]));
+    }
+}
+
+#[test]
+fn announced_short_ranges_are_read_whole() {
+    let clock = Arc::new(ManualClock::default());
+    let script = closing_after(MIB, true);
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    assert_eq!(read_all(&mut object.stream()).unwrap(), content(8 * MIB));
+    assert_eq!(clock.sleeps(), []);
+}
+
+#[test]
+fn attempts_that_bring_less_than_a_block_still_end_after_five() {
+    let clock = Arc::new(ManualClock::default());
+    let script = closing_after(BLOCK_BYTES - 1, false);
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    let error = read_all(&mut object.stream()).expect_err("five short bodies");
+    assert_eq!(failure(&error), RemoteFailure::Unreachable);
+    assert_eq!(script.requests().len(), 1 + MAX_ATTEMPTS);
+    assert_eq!(clock.sleeps(), BACKOFF);
+}
+
+#[test]
+fn unreachable_after_error_answers_carries_the_status() {
+    for code in [408, 429, 500, 502, 503, 504] {
+        let clock = Arc::new(ManualClock::default());
+        let script = Script::with_hook(2 * MIB, move |_, _, index| {
+            (index > 0).then(|| Ok(status(code, ResponseHeaders::default())))
+        });
+        let object = manual_session(&script, &clock).open(URL).unwrap();
+        let error = read_with_nothing_ahead(&object).expect_err("five refusals fail");
+        let error = RemoteError::of(&error).unwrap();
+        assert_eq!(error.failure, RemoteFailure::Unreachable);
+        assert_eq!(error.status, Some(code));
+    }
+}
+
+#[test]
+fn unreachable_after_a_last_attempt_without_an_answer_has_no_status() {
+    let clock = Arc::new(ManualClock::default());
+    let script = Script::with_hook(2 * MIB, move |_, _, index| match index {
+        0 => None,
+        MAX_ATTEMPTS => Some(Err(TransportFailure::Unreachable(
+            "connection reset".into(),
+        ))),
+        _ => Some(Ok(status(503, ResponseHeaders::default()))),
+    });
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    let error = read_with_nothing_ahead(&object).expect_err("five failures");
+    let error = RemoteError::of(&error).unwrap();
+    assert!(error.message.contains("connection reset"), "{error}");
+    assert_eq!(error.status, None);
+}
