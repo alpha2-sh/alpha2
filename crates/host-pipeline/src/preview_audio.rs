@@ -108,9 +108,9 @@ impl Ring {
 struct RingSource(Arc<Ring>);
 
 impl RealtimeAudioSource for RingSource {
-    fn render(&mut self, _ctx: &ProcessCtx, output: &mut [&mut [f32]]) {
+    fn render(&mut self, _ctx: &ProcessCtx, [left, right]: [&mut [f32]; 2]) {
         let ring = &self.0;
-        let frames = output.first().map_or(0, |plane| plane.len());
+        let frames = left.len();
         let read = ring
             .read
             .load(Ordering::Acquire)
@@ -118,14 +118,10 @@ impl RealtimeAudioSource for RingSource {
         let available = ring.written.load(Ordering::Acquire) - read;
         let taken = usize::try_from(available).unwrap_or(usize::MAX).min(frames);
         for index in 0..taken {
-            let frame = ring.get(read + index as u64);
-            for (channel, plane) in output.iter_mut().enumerate() {
-                plane[index] = frame[channel.min(1)];
-            }
+            [left[index], right[index]] = ring.get(read + index as u64);
         }
-        for plane in output.iter_mut() {
-            plane[taken..].fill(0.0);
-        }
+        left[taken..].fill(0.0);
+        right[taken..].fill(0.0);
         ring.read.store(read + taken as u64, Ordering::Release);
         if taken < frames {
             ring.short

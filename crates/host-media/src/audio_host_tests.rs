@@ -202,15 +202,14 @@ fn a_device_that_lists_only_its_own_channel_count_is_opened_in_stereo() {
 #[cfg(feature = "cpal-host")]
 #[derive(Default)]
 struct Counting {
-    renders: Vec<(i64, usize, usize)>,
+    renders: Vec<(i64, usize)>,
 }
 
 #[cfg(feature = "cpal-host")]
 impl RealtimeAudioSource for Counting {
-    fn render(&mut self, ctx: &ProcessCtx, output: &mut [&mut [f32]]) {
-        self.renders
-            .push((ctx.sample_position, output.len(), output[0].len()));
-        for (channel, plane) in output.iter_mut().enumerate() {
+    fn render(&mut self, ctx: &ProcessCtx, output: [&mut [f32]; 2]) {
+        self.renders.push((ctx.sample_position, output[0].len()));
+        for (channel, plane) in output.into_iter().enumerate() {
             for (offset, sample) in plane.iter_mut().enumerate() {
                 let position = ctx.sample_position + i64::try_from(offset).expect("offset");
                 *sample = f32::from(u16::try_from(position).expect("position"))
@@ -246,13 +245,13 @@ fn a_device_buffer_larger_than_the_callback_limit_is_rendered_in_pieces() {
     assert_eq!(position, 1_724);
     assert_eq!(
         source.renders,
-        [(0, 2, 512), (512, 2, 512), (1_024, 2, 512), (1_536, 2, 188)]
+        [(0, 512), (512, 512), (1_024, 512), (1_536, 188)]
     );
 }
 
 #[test]
 #[cfg(feature = "cpal-host")]
-fn stereo_fills_a_wider_devices_first_two_channels_and_mono_a_mono_device() {
+fn stereo_fills_a_wider_devices_first_two_channels_and_a_mono_device_hears_both_sides() {
     let mut source = Counting::default();
     let mut planar = [vec![0.0; 4], vec![0.0; 4]];
     let mut position = 0;
@@ -281,8 +280,8 @@ fn stereo_fills_a_wider_devices_first_two_channels_and_mono_a_mono_device() {
         48_000,
         &mut position
     ));
-    assert_eq!(mono, [6.0, 7.0, 8.0]);
-    assert_eq!(source.renders, [(0, 2, 4), (4, 2, 2), (6, 1, 3)]);
+    assert_eq!(mono, [6.25, 7.25, 8.25]);
+    assert_eq!(source.renders, [(0, 4), (4, 2), (6, 3)]);
     // A buffer that is not whole frames plays as silence and does not move the clock.
     let mut torn = vec![-1.0; 5];
     assert!(!fill_device_buffer(

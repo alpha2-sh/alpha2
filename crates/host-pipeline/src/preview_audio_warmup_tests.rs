@@ -240,8 +240,9 @@ impl Listener {
             };
             let mut heard = Vec::new();
             let mut block = vec![0.0; RATE as usize / 100];
+            let mut right = block.clone();
             while !stopped.load(Ordering::Acquire) {
-                source.render(&context, &mut [&mut block]);
+                source.render(&context, [&mut block, &mut right]);
                 heard.extend_from_slice(&block);
                 std::thread::sleep(Duration::from_millis(10));
             }

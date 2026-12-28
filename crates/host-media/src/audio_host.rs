@@ -336,8 +336,8 @@ mod realtime {
     /// evaluation may allocate. Realtime hosts supply a pre-indexed, allocation-free
     /// source or a bounded producer ring.
     pub trait RealtimeAudioSource: Send + 'static {
-        /// Fills project-rate planar output without allocation or blocking.
-        fn render(&mut self, ctx: &ProcessCtx, output: &mut [&mut [f32]]);
+        /// Fills the left and the right plane at the project's rate, without allocation or blocking.
+        fn render(&mut self, ctx: &ProcessCtx, output: [&mut [f32]; 2]);
         /// Algorithmic latency already present in the source graph.
         fn latency_samples(&self) -> u32 {
             0
@@ -616,8 +616,8 @@ mod realtime {
     /// Renders `source` into one interleaved device buffer of
     /// `channels`, advancing `sample_position`.
     ///
-    /// Rendered in scratch-sized pieces. Mono devices get mono, others stereo in the first
-    /// two channels and silence elsewhere. Returns false, after writing silence, for a buffer
+    /// Rendered in scratch-sized pieces. Mono devices get the mean of both sides, others stereo in
+    /// the first two channels and silence elsewhere. Returns false, after writing silence, for a buffer
     /// that is not whole frames.
     pub(super) fn fill_device_buffer(
         source: &mut impl RealtimeAudioSource,
@@ -632,7 +632,6 @@ mod realtime {
             data.fill(0.0);
             return false;
         }
-        let rendered = channels.min(2);
         for chunk in data.chunks_mut(piece * channels) {
             let frames = chunk.len() / channels;
             let ctx = ProcessCtx {
@@ -646,18 +645,17 @@ mod realtime {
                 transport: TransportState::Playing,
             };
             let (left, right) = planar.split_at_mut(1);
-            if rendered == 1 {
-                source.render(&ctx, &mut [&mut left[0][..frames]]);
-            } else {
-                source.render(&ctx, &mut [&mut left[0][..frames], &mut right[0][..frames]]);
-            }
-            for (frame, destination) in chunk.chunks_exact_mut(channels).enumerate() {
-                for (channel, sample) in destination.iter_mut().enumerate() {
-                    *sample = if channel < rendered {
-                        planar[channel][frame]
-                    } else {
-                        0.0
-                    };
+            let (left, right) = (&mut left[0][..frames], &mut right[0][..frames]);
+            source.render(&ctx, [&mut *left, &mut *right]);
+            let sides = left.iter().zip(&*right);
+            for (speakers, (&left, &right)) in chunk.chunks_exact_mut(channels).zip(sides) {
+                match speakers {
+                    [only] => *only = left.midpoint(right),
+                    [first, second, rest @ ..] => {
+                        (*first, *second) = (left, right);
+                        rest.fill(0.0);
+                    }
+                    [] => {}
                 }
             }
             *sample_position =
