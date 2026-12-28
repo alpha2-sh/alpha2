@@ -103,6 +103,7 @@ WGPU_BACKEND=vulkan cargo test -p alpha2-render -p alpha2-engine -- --test-threa
 - **Goldens and intermediates**: goldens live in `tests/golden/` (`ALPHA2_UPDATE_GOLDENS=1` rewrites them; `ALPHA2_GOLDEN_ACTUAL_DIR=<dir>` saves mismatches). `ALPHA2_TEST_INTERMEDIATE=rgba8unorm` tests the 8-bit intermediate format.
 - **Validation and GPU export scripts**:
   - `npm run test:gpu-validation`: runs GPU tests under backend validation layers (`-- --release`, `--shard <i>/<n>`); Vulkan shader cache lives in `target/gpu-validation-cache/`.
+  - Test builds read `ALPHA2_VALIDATION_LOG` (`off`; `report`, the default, prints validation messages; `fail` also fails the test that caused an error; another value panics) and `ALPHA2_VALIDATION_REPORT` (a file the messages are appended to as JSONL).
   - `npm run test:gpu-export`: tests GPU-resident export through one `alpha2-host serve` session (`--repeats`, `--standalone-cancels <n>` default `4`, `--shard <i>/<n>`, `--skip-build`). `npm run test:vulkan-validation` accepts `--shard` and `--skip-build`.
 - **Capability skips**: unavailable capabilities skip with names defined in `tests/capabilities.json`. Set `ALPHA2_REQUIRE=<comma list>` (e.g., `videotoolbox,gpu-resident` on macOS or `d3d12-video,d3d12-encode,gpu-resident` on Windows; unknown names fail immediately) to turn skips into failures. `ALPHA2_SKIP_LOG=<absolute path>` logs skips as JSONL across Rust, JS, and Python; summarize with `node scripts/skip-log-summary.mjs <path>`.
 

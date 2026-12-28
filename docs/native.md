@@ -145,14 +145,12 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `ALPHA2_GPU_TIMEOUT_MS` | Longest GPU wait in milliseconds; the single-step stall limit is 10 s plus this | `30000` | [Host protocol: Progress, stalls, fatal errors, and exit codes](host-protocol.md#progress-stalls-fatal-errors-and-exit-codes) |
 | `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission seen running for half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
 | `ALPHA2_GPU_STRICT` | `1` panics on an uncaptured GPU error instead of dropping it (always on in debug builds) | off | - |
-| `ALPHA2_VALIDATION_LOG` | GPU validation messages: `off`, `report` or `fail` (an error fails the turn); another value panics | `report` | - |
-| `ALPHA2_VALIDATION_REPORT` | File the validation messages are written to | none | - |
 | `ALPHA2_DXC_PATH` | DXC library for DX12 shaders (Windows) | `dxcompiler.dll` beside the host | [Installing from crates.io](#installing-from-cratesio) |
 | `ALPHA2_GPU_ENCODE` | `0`, `false` or `off` turns off GPU-resident encode (readback only) | on | [Hardware decoding and encoding](#hardware-decoding-and-encoding) |
 | `ALPHA2_YUV_TRANSCODE` | `0`, `false` or `off` turns off copying eligible YUV planes straight to the encoder past the renderer | on | - |
 | `ALPHA2_VIDEO_DECODE` | Decode mode: `auto`, `software` or `hardware-required`; another value is fatal | `auto` | [Hardware decoding and encoding](#hardware-decoding-and-encoding) |
 | `ALPHA2_DECODE_POLICY` | Damaged input: `strict` or `tolerant`; another value is refused | `strict` | [`alpha2`](#alpha2) |
-| `ALPHA2_DECODE_CONCURRENCY` | Decode shards per export, 1 to 4 | `2` | - |
+| `ALPHA2_DECODE_CONCURRENCY` | Decode shards per export, 1 to 4 | `2` for video, up to 4 when extension sources (SVG, Lottie, PDF and others) are drawn too | - |
 | `ALPHA2_DECODE_LOOKAHEAD` | Frames decoded ahead, 1 to 3 | `2` | - |
 | `ALPHA2_DECODE_SURFACES`, `ALPHA2_DECODE_SURFACE_BYTES` | Hardware decode surfaces held at once, and their bytes. Where one frame needs more, `auto` decodes the sources with the fewest pixels in software (`hardwareFallbackReasons.surfaceBudget`), and `hardware-required` refuses the export with `RESOURCE_LIMIT` before it writes output | `32`, 512 MiB | - |
 | `ALPHA2_REVERSE_DECODE_SURFACES` | Hardware surfaces for reverse playback, up to 16 | `0`, or `8` when hardware decode is required | - |
@@ -160,7 +158,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `ALPHA2_EXPORT_IN_FLIGHT_FRAMES` | Frames rendered ahead of the encoder, 1 to 3 | `2` | - |
 | `ALPHA2_ENCODE_QUEUE_DEPTH` | Encoder channel depth, up to 8 | from `inFlightBytes` | - |
 | `ALPHA2_EXPORT_PIPELINE` | `0`, `false` or `off` exports on one thread | on | - |
-| `ALPHA2_FFMPEG_THREADS` | Software codec worker budget, 1 to 64 | the machine's cores less two, up to 16 per codec | - |
+| `ALPHA2_FFMPEG_THREADS` | Software codec worker budget, 1 to 64 | the machine's hardware threads, less two from 16 on and less one from 6 to 15; up to 16 per codec | - |
 | `ALPHA2_DETERMINISTIC_ENCODE` | `1` makes software encodes byte-identical at the cost of speed: SVT-AV1 runs at parallelism level 1; only `libsvtav1` depends on it | off | [Encoders](#encoders) |
 | `ALPHA2_VIDEO_ENCODER_HYBRID` | `hardware` tries Media Foundation's hardware transform first (Windows) | software transform | [Encoders](#encoders) |
 | `ALPHA2_EXPORT_IN_FLIGHT_BYTES`, `ALPHA2_DECODE_QUEUE_BYTES`, `ALPHA2_REVERSE_DECODE_CACHE_BYTES`, `ALPHA2_AUDIO_WINDOW_BYTES`, `ALPHA2_PROVIDER_SOURCE_BYTES`, `ALPHA2_DECODER_SESSION_BYTES`, `ALPHA2_REMOTE_CACHE_BYTES` | The export byte budgets `memory.inFlightBytes`, `decodeQueueBytes`, `reverseCacheBytes`, `audioWindowBytes`, `providerSourceBytes`, `decoderSessionBytes` and `remoteCacheBytes` set per request | 256 MiB, 256 MiB, 256 MiB, 256 MiB, 512 MiB, 4 GiB, 64 MiB, scaled to the machine | [Host protocol: Memory budgets and admission](host-protocol.md#memory-budgets-and-admission) |

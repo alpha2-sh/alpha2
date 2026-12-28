@@ -1629,7 +1629,8 @@ class HostClient:
     ) -> dict[str, Any]:
         """Run a client-side ``extractor`` (:class:`alpha2.extract.Extractor`) or host ``plugin``.
 
-        - Returns ``{"dataSets", "timings"}`` with validated data sets and provenance.
+        - Returns ``{"dataSets", "timings"}`` with validated data sets and provenance, sorted by
+          output name; pick a set by its ``id``.
         - Render inputs (``frames``, ``resources``, ``effect_assets``, ``fonts``, ``effects``)
           match :meth:`stills` and apply to timeline inputs only.
         - Raises :class:`~alpha2.Alpha2HostError` (``INVALID_EMIT``, ``EXTRACTOR_FAILED``,
