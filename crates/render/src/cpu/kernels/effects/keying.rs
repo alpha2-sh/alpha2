@@ -6,6 +6,7 @@ use super::{
 };
 use crate::builtins::CHROMA_KEY_ID;
 use crate::cpu::image::PixelBox;
+use crate::cpu::instructions::Loop;
 use crate::cpu::kernels::rows::FixedTaps;
 use crate::cpu::kernels::{builtin_smoothstep, mix, smoothstep};
 
@@ -241,20 +242,21 @@ impl CpuKernel for MatteChoker {
         context.source_row(y, x0, out);
         let mut found = out
             .iter()
-            .map(|src| (src[3], src[3], [0.0_f32; 4]))
+            .map(|src| Matte {
+                low: src[3],
+                high: src[3],
+                spread: [0.0; 4],
+            })
             .collect::<Vec<_>>();
         ring.each(context, rows, line, y, x0, |_, samples| {
-            for (((low, high, spread), src), s) in found.iter_mut().zip(&*out).zip(samples) {
-                *low = low.min(s[3]);
-                *high = high.max(s[3]);
-                let gain = (s[3] - src[3]).max(0.0);
-                for channel in 0..4 {
-                    spread[channel] += s[channel] * gain;
-                }
-            }
+            context.instructions.run(GatherMatte {
+                found: &mut found,
+                sources: out,
+                samples,
+            });
         });
         let t = choke.abs();
-        for (pixel, (low, high, spread)) in out.iter_mut().zip(found) {
+        for (pixel, Matte { low, high, spread }) in out.iter_mut().zip(found) {
             let src = *pixel;
             let picked = if choke >= 0.0 {
                 src.map(|value| value * (low / src[3].max(0.0001)))
@@ -269,6 +271,39 @@ impl CpuKernel for MatteChoker {
                 ]
             };
             *pixel = [0, 1, 2, 3].map(|c| mix(src[c], picked[c], t));
+        }
+    }
+}
+
+struct Matte {
+    low: f32,
+    high: f32,
+    spread: [f32; 4],
+}
+
+struct GatherMatte<'a> {
+    found: &'a mut [Matte],
+    sources: &'a [[f32; 4]],
+    samples: &'a [[f32; 4]],
+}
+
+impl Loop for GatherMatte<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        for ((matte, source), sample) in self.found.iter_mut().zip(self.sources).zip(self.samples) {
+            let alpha = sample[3];
+            matte.low = if alpha < matte.low { alpha } else { matte.low };
+            matte.high = if alpha > matte.high {
+                alpha
+            } else {
+                matte.high
+            };
+            let gain = alpha - source[3];
+            let gain = if gain > 0.0 { gain } else { 0.0 };
+            for (spread, channel) in matte.spread.iter_mut().zip(sample) {
+                *spread += channel * gain;
+            }
         }
     }
 }

@@ -17,6 +17,7 @@ mod frames;
 pub(crate) mod half;
 
 mod image;
+mod instructions;
 mod kernels;
 mod pack;
 mod paint;
@@ -28,6 +29,8 @@ mod workers;
 
 #[cfg(test)]
 pub(crate) use image::{PixelBox, Pixels};
+#[cfg(test)]
+pub(crate) use instructions::Instructions;
 #[cfg(test)]
 pub(crate) use kernels::SAMPLE_TAPS;
 #[cfg(test)]

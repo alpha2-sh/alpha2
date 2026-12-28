@@ -49,7 +49,7 @@ pub(crate) const MAX_EFFECT_BINDINGS: usize = INPUT_BINDING_BASE as usize + MAX_
 /// `ResourceMetadata_<name>`: `domain_min` and `domain_max`, two `vec4f`.
 const RESOURCE_METADATA_BYTES: usize = 32;
 
-/// Mirrors `cpu::half::nearest`; some devices' own half conversion truncates.
+/// Mirrors `cpu::half::store_nearest`; some devices' own half conversion truncates.
 const STORED_RESULT: &str = "override alpha2_stored_half: bool = true;
 fn alpha2_stored(value: vec4f) -> vec4f {
     if !alpha2_stored_half { return value; }
