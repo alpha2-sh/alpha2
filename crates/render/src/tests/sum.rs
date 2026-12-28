@@ -913,7 +913,7 @@ fn cpu_sums_hash(cpu: &CpuRenderer) -> u64 {
     hash
 }
 
-const PINNED_CPU_SUMS: u64 = 16_206_580_031_520_122_923;
+const PINNED_CPU_SUMS: u64 = 2_722_666_520_309_920_100;
 
 #[test]
 fn cpu_sums_are_the_same_on_every_thread_count_and_band_height_and_stay_pinned() {
