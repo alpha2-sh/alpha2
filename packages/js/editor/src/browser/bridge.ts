@@ -90,7 +90,7 @@ import {
 } from "./runtime/sources.js";
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
-import type { SoundShape } from "./runtime/fingerprint.js";
+import type { SoundShape } from "./runtime/sound-shape.js";
 import { classifyDrawError, isGpuLoss } from "./runtime/draw-errors.js";
 import { engineLoader } from "./runtime/media-end.js";
 import {
