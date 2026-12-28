@@ -113,7 +113,9 @@ const drawFile = async (file, color, [width, height], renderer = /** @type {any}
 export const EDITOR_HOST = `
 const { createEditor } = await import("/packages/js/editor/dist/index.js");
 const { createBrowserBridge } = await import("/packages/js/editor/dist/browser/index.js");
-const openEditor = async (blob, name, { size: [width, height], frames, rate = { num: FPS, den: 1 }, simulated, renderer = "auto", clip = {} }) => {
+/** @param {any} options */
+const openEditor = async (blob, name, options) => {
+  const { size: [width, height], frames, rate = { num: FPS, den: 1 }, simulated, renderer = "auto", clip = {} } = options;
   const step = (T * rate.den) / rate.num;
   const errors = [];
   const editor = createEditor();

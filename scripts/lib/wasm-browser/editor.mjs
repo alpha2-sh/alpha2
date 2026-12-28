@@ -1318,7 +1318,7 @@ const run = async ({ picture = false, fail, status = 503 }) => {
   await fetch(url + "&fail=0", { method: "POST" });
   const after = await outcome(bridge.seek(4000));
   const seen = { during, issue, refused, after, backend: bridge.previewBackend, reported,
-    fallbacks: bridge.diagnostics.host.decodeFallbackFrames };
+    fallbacks: /** @type {any} */ (bridge.diagnostics.host).decodeFallbackFrames };
   await bridge.dispose();
   return seen;
 };
@@ -1820,12 +1820,13 @@ let drawn = 0;
 for (let turn = 0; turn < PAUSES; turn += 1) {
   await bridge.seek(0);
   await bridge.play();
-  const { bitmapTransfers } = bridge.diagnostics.host;
+  const transfers = () => /** @type {any} */ (bridge.diagnostics.host).bitmapTransfers;
+  const before = transfers();
   const started = performance.now();
   await sleep(300 + ((turn * 37) % 400));
   bridge.pause();
   playedMs += performance.now() - started;
-  drawn += bridge.diagnostics.host.bitmapTransfers - bitmapTransfers;
+  drawn += transfers() - before;
   await sleep(1000);
   const tick = bridge.tick;
   const left = await pictureOf(canvas);
@@ -2129,7 +2130,7 @@ const exportedFrames = async (/** @type {Blob} */ file, /** @type {number} */ st
 /** @type {any} */
 const found = {};
 const wrong = [];
-for (const [name, num, den] of [["h264-frame-count-30.mp4", 30, 1], ["h264-frame-count-2398.mp4", 24000, 1001], ["prores4444-frame-count.mov", 30, 1]]) {
+for (const [name, num, den] of /** @type {[string, number, number][]} */ ([["h264-frame-count-30.mp4", 30, 1], ["h264-frame-count-2398.mp4", 24000, 1001], ["prores4444-frame-count.mov", 30, 1]])) {
   const element = Object.assign(document.createElement("video"), { muted: true, preload: "auto", src: "/tests/corpus/" + name });
   const plays = await new Promise((resolve) => {
     element.onloadeddata = () => resolve(true);
@@ -2151,9 +2152,9 @@ for (const [name, num, den] of [["h264-frame-count-30.mp4", 30, 1], ["h264-frame
       shown.push([frame, numberShown(opened.canvas)]);
     }
     const msPerFrame = (performance.now() - started) / 30;
-    const artifact = await opened.bridge.startExport({ includeAudio: false, output: { kind: "memory" } }).result;
+    const artifact = /** @type {any} */ (await opened.bridge.startExport({ includeAudio: false, output: { kind: "memory" } }).result);
     const exported = await exportedFrames(artifact.blob ?? artifact.file, (T * den) / num);
-    const read = (artifact.report.decodeFallbacks ?? []).find(({ kind }) => kind === "element-seek")?.frames ?? 0;
+    const read = (artifact.report.decodeFallbacks ?? []).find((/** @type {any} */ { kind }) => kind === "element-seek")?.frames ?? 0;
     found[name] = { msPerFrame, preview: misses(shown), exported: misses(exported), elementFrames: read, errors: opened.errors };
     if (misses(shown).length + misses(exported).length + opened.errors.length > 0) wrong.push(name);
     if (read < 30) wrong.push(name + ": " + read + " exported frames came from the element");
