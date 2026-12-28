@@ -105,6 +105,13 @@ pub(super) fn piece_ranges(clip: &Clip, window: (i64, i64)) -> Vec<(i64, i64)> {
     }
 }
 
+pub(super) fn part_count(clip: &Clip, windows: &[(i64, i64)]) -> usize {
+    windows
+        .iter()
+        .map(|window| piece_ranges(clip, *window).len())
+        .sum()
+}
+
 /// The pieces showing `window` of `clip`. That is one clip, or for a loop a head for a partial
 /// pass, whole passes as a loop and, for a ping-pong starting backward, a reversed pass.
 pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {

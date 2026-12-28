@@ -1107,6 +1107,41 @@ fn baking_a_value_a_started_node_reads_past_the_keyframe_limit_is_refused() {
 }
 
 #[test]
+fn baking_linear_data_whose_bound_crossings_pass_the_keyframe_limit_is_refused_by_count() {
+    let bake = |samples: usize, high: f64| {
+        let times = (0..samples).map(|step| step * 10).collect::<Vec<_>>();
+        let values = (0..samples)
+            .map(|step| if step % 2 == 0 { 0.5 } else { high })
+            .collect::<Vec<_>>();
+        let document = json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+            "data": [{ "id": "drive", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+                       "interpolation": "linear", "channels": ["x"], "times": times, "values": values }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [
+                { "id": "c", "source_id": "v", "timeline_range": { "start": 0, "end": 1_200_000 },
+                  "source_range": { "start": 0, "end": 1_200_000 },
+                  "visual": { "opacity": { "mode": "data", "data": "drive", "channel": "x",
+                                           "via": { "clip": "c" } } } }
+            ] }] }
+        });
+        apply(
+            &load(&document),
+            &bake_request(&json!([{ "clip": "c", "property": "visual.opacity" }])),
+        )
+    };
+    assert!(bake(60_000, 0.9).is_ok());
+    assert!(bake(20_000, 1.5).is_ok());
+    let refused = bake(60_000, 1.5).expect_err("refused");
+    assert!(
+        matches!(refused, EditError::TooManyKeyframes { .. }),
+        "{}: {refused}",
+        refused.kind()
+    );
+}
+
+#[test]
 fn baking_linear_data_through_a_loop_with_more_line_breaks_than_keyframes_is_refused() {
     let level = json!({ "id": "level", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
         "interpolation": "linear", "channels": ["x"], "times": [0], "values": [0.5] });

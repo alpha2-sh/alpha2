@@ -706,7 +706,7 @@ fn bake_slot(
     match slot {
         Slot::Scalar(value, domain) => {
             if linear {
-                times = with_crossings(&times, domain, |at| vec![scalar(at)]);
+                times = with_crossings(&times, domain, at, |at| vec![scalar(at)])?;
             }
             *value = Animated::keyed(
                 times
@@ -721,10 +721,10 @@ fn bake_slot(
         }
         Slot::Vec2(value, domain) => {
             if linear {
-                times = with_crossings(&times, domain, |at| {
+                times = with_crossings(&times, domain, at, |at| {
                     let value = pair(at);
                     vec![value.x, value.y]
-                });
+                })?;
             }
             *value = Animated::keyed(
                 times
@@ -767,7 +767,7 @@ fn bake_slot(
                 }
             };
             if linear {
-                times = with_crossings(&times, domain, sample);
+                times = with_crossings(&times, domain, at, sample)?;
             }
             *value = Animated::keyed(
                 times
@@ -827,10 +827,16 @@ fn bake_slot(
     Ok(())
 }
 
-fn with_crossings(times: &[i64], domain: Domain, sample: impl Fn(i64) -> Vec<f32>) -> Vec<i64> {
-    let mut out = times.to_vec();
+fn with_crossings(
+    times: &[i64],
+    domain: Domain,
+    at: &str,
+    sample: impl Fn(i64) -> Vec<f32>,
+) -> Result<Vec<i64>, EditError> {
+    let mut out: Vec<i64> = times.first().copied().into_iter().collect();
     for pair in times.windows(2) {
         let (from, to) = (pair[0], pair[1]);
+        let mut crossings = Vec::new();
         for (component, (start, end)) in sample(from).into_iter().zip(sample(to)).enumerate() {
             for bound in [domain.min, domain.max] {
                 let past = |value: f32| f64::from(value) - f64::from(bound);
@@ -841,17 +847,22 @@ fn with_crossings(times: &[i64], domain: Domain, sample: impl Fn(i64) -> Vec<f32
                 let crossing = crate::retime::first_reached(from + 1, to, |tick| {
                     opposite(sample(tick)[component])
                 });
-                out.extend(
+                crossings.extend(
                     [crossing - 1, crossing]
                         .into_iter()
                         .filter(|tick| from < *tick && *tick < to),
                 );
             }
         }
+        crossings.sort_unstable();
+        crossings.dedup();
+        out.extend(crossings);
+        out.push(to);
+        if out.len() > alpha2_model::MAX_KEYFRAMES {
+            return Err(too_many_keyframes(at));
+        }
     }
-    out.sort_unstable();
-    out.dedup();
-    out
+    Ok(out)
 }
 
 /// The refusal of a caption bake whose words derive no cues to count.

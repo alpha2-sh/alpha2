@@ -347,10 +347,11 @@ pub enum EditError {
         /// Where, in timeline time.
         time: MediaTime,
     },
-    /// The result would hold more clips on a track than a track holds.
+    /// The result would hold more clips than a track ([`alpha2_model::MAX_CLIPS_PER_TRACK`]) or a
+    /// project ([`alpha2_model::MAX_CLIPS`]) holds.
     TooManyClips {
-        /// The track.
-        track: TrackId,
+        /// The track, or `None` for the whole project.
+        track: Option<TrackId>,
         /// The clips it would hold.
         found: usize,
         /// The most it holds.
@@ -374,7 +375,9 @@ pub enum EditError {
         /// The most a value holds.
         maximum: usize,
     },
-    /// The edited project failed validation, which is a bug.
+    /// The result passes a limit of the document, which [`ModelError::limit`] names.
+    ResultTooLarge(ModelError),
+    /// The edited project breaks a rule that is no limit, which is a bug.
     InvalidResult(ModelError),
 }
 
@@ -421,12 +424,20 @@ impl fmt::Display for EditError {
                 time.ticks()
             ),
             Self::TooManyClips {
-                track,
+                track: Some(track),
                 found,
                 maximum,
             } => write!(
                 formatter,
                 "the edit leaves {found} clips on track {track}; a track holds {maximum}"
+            ),
+            Self::TooManyClips {
+                track: None,
+                found,
+                maximum,
+            } => write!(
+                formatter,
+                "the edit leaves {found} clips in the project; a project holds {maximum}"
             ),
             Self::TooManyCues {
                 track,
@@ -448,6 +459,11 @@ impl fmt::Display for EditError {
                 formatter,
                 "the edit writes the repetition of {of} out as more than {maximum} keyframes"
             ),
+            Self::ResultTooLarge(problem) => write!(
+                formatter,
+                "the edited project passes {}: {problem}",
+                problem.limit().unwrap_or("a limit")
+            ),
             Self::InvalidResult(error) => {
                 write!(formatter, "the edited project is invalid: {error}")
             }
@@ -456,6 +472,16 @@ impl fmt::Display for EditError {
 }
 
 impl std::error::Error for EditError {}
+
+impl From<ModelError> for EditError {
+    fn from(problem: ModelError) -> Self {
+        if problem.limit().is_some() {
+            Self::ResultTooLarge(problem)
+        } else {
+            Self::InvalidResult(problem)
+        }
+    }
+}
 
 impl EditError {
     /// The refusal in snake case, as every binding reports it: `unknown_data`, `wrong_kind`,
@@ -482,7 +508,7 @@ impl EditError {
             Self::InFade { .. } => "in_fade",
             Self::TooManyClips { .. } => "too_many_clips",
             Self::TooManyCues { .. } => "too_many_cues",
-            Self::TooManyKeyframes { .. } => "result_too_large",
+            Self::TooManyKeyframes { .. } | Self::ResultTooLarge(_) => "result_too_large",
             Self::InvalidResult(_) => "invalid_result",
         }
     }

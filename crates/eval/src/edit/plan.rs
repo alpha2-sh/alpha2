@@ -114,7 +114,7 @@ fn references(project: &mut Project) -> Vec<Reference> {
 }
 
 /// The windows of `range` between `cuts`.
-fn windows(range: TimeRange, cuts: &BTreeSet<i64>) -> Vec<(i64, i64)> {
+pub(super) fn windows(range: TimeRange, cuts: &BTreeSet<i64>) -> Vec<(i64, i64)> {
     let mut windows = Vec::with_capacity(cuts.len() + 1);
     let mut cursor = range.start().ticks();
     for cut in cuts {

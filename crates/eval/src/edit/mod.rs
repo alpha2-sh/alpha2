@@ -43,7 +43,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 ///
 /// # Errors
 /// [`EditError`] for a request that names something the project lacks or does not fit the
-/// operation, and [`EditError::InvalidResult`] if the result fails validation.
+/// operation, [`EditError::ResultTooLarge`] if the result passes a limit of the document, and
+/// [`EditError::InvalidResult`] if it fails validation otherwise.
 pub fn apply(project: &Project, request: &EditRequest) -> Result<(Project, EditReport), EditError> {
     let (edited, report) = match request {
         EditRequest::RemoveRanges {
@@ -65,22 +66,14 @@ pub fn apply(project: &Project, request: &EditRequest) -> Result<(Project, EditR
         EditRequest::SplitAt { times, target } => split_at(project, times, target)?,
         EditRequest::Bake { targets } => bake::bake(project, targets)?,
     };
-    check_counts(&edited)?;
-    edited.validate().map_err(EditError::InvalidResult)?;
+    check_cue_counts(&edited)?;
+    edited.validate()?;
     Ok((edited, report))
 }
 
-/// Refuses a result with more clips or caption cues on a track than a track holds.
-fn check_counts(edited: &Project) -> Result<(), EditError> {
+fn check_cue_counts(edited: &Project) -> Result<(), EditError> {
     let maximum = alpha2_model::MAX_CLIPS_PER_TRACK;
     for track in &edited.timeline.tracks {
-        if track.clips.len() > maximum {
-            return Err(EditError::TooManyClips {
-                track: track.id.clone(),
-                found: track.clips.len(),
-                maximum,
-            });
-        }
         if let Some(captions) = &track.captions
             && captions.cues.len() > maximum
         {
@@ -92,6 +85,44 @@ fn check_counts(edited: &Project) -> Result<(), EditError> {
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct ClipCount {
+    track: usize,
+    project: usize,
+}
+
+impl ClipCount {
+    #[must_use]
+    fn fits_after_adding(&mut self, clips: usize) -> bool {
+        self.track += clips;
+        self.project += clips;
+        self.track <= alpha2_model::MAX_CLIPS_PER_TRACK && self.project <= alpha2_model::MAX_CLIPS
+    }
+
+    fn end_track(&mut self, track: &Track) -> Result<(), EditError> {
+        let found = std::mem::take(&mut self.track);
+        if found > alpha2_model::MAX_CLIPS_PER_TRACK {
+            return Err(EditError::TooManyClips {
+                track: Some(track.id.clone()),
+                found,
+                maximum: alpha2_model::MAX_CLIPS_PER_TRACK,
+            });
+        }
+        Ok(())
+    }
+
+    fn end(self) -> Result<(), EditError> {
+        if self.project > alpha2_model::MAX_CLIPS {
+            return Err(EditError::TooManyClips {
+                track: None,
+                found: self.project,
+                maximum: alpha2_model::MAX_CLIPS,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The target clips as `(track position, clip)`, in document order.
@@ -323,13 +354,16 @@ fn remove_ranges(
     let mut renamed = Parts::new();
     let crossed = crossed_transitions(project, &removal, &shifted_tracks, &cut_clips);
     let original_tracks = &project.timeline.tracks;
+    let mut count = ClipCount::default();
     for (position, track) in edited.timeline.tracks.iter_mut().enumerate() {
         let shifts = shifted_tracks.contains(&position);
         let mut clips = Vec::with_capacity(track.clips.len());
         for clip in &track.clips {
             // A clip named by a crossed transition loses its overlap even when not targeted.
             if !shifts && !cut_clips.contains(&clip.id) && !crossed.contains_key(&clip.id) {
-                clips.push(clip.clone());
+                if count.fits_after_adding(1) {
+                    clips.push(clip.clone());
+                }
                 continue;
             }
             let mut own = if shifts || cut_clips.contains(&clip.id) {
@@ -341,6 +375,9 @@ fn remove_ranges(
             let own = union(own);
             let keep = kept_windows(clip.timeline_range, &own);
             refuse_unsafe_cut(clip, &original_tracks[position], &keep, &own)?;
+            if !count.fits_after_adding(split::part_count(clip, &keep)) {
+                continue;
+            }
             let parts = split::parts(
                 clip,
                 &keep,
@@ -366,8 +403,10 @@ fn remove_ranges(
             );
             clips.extend(placed.into_iter().map(|(_, part)| part));
         }
+        count.end_track(track)?;
         track.clips = clips;
     }
+    count.end()?;
     let transition_spans = retarget_transitions(
         &mut edited,
         project,
@@ -1105,24 +1144,20 @@ fn split_at(
         .collect::<HashMap<_, _>>();
     let mut ids = split::IdPool::new(project);
     let mut renamed = HashMap::new();
+    let mut count = ClipCount::default();
     for track in &mut edited.timeline.tracks {
         let mut clips = Vec::with_capacity(track.clips.len());
         for clip in &track.clips {
             let Some(inside) = cut_by.get(&clip.id) else {
-                clips.push(clip.clone());
+                if count.fits_after_adding(1) {
+                    clips.push(clip.clone());
+                }
                 continue;
             };
-            let (start, end) = (
-                clip.timeline_range.start().ticks(),
-                clip.timeline_range.end().ticks(),
-            );
-            let mut windows = Vec::with_capacity(inside.len() + 1);
-            let mut cursor = start;
-            for cut in *inside {
-                windows.push((cursor, *cut));
-                cursor = *cut;
+            let windows = plan::windows(clip.timeline_range, inside);
+            if !count.fits_after_adding(split::part_count(clip, &windows)) {
+                continue;
             }
-            windows.push((cursor, end));
             let parts = split::parts(
                 clip,
                 &windows,
@@ -1139,8 +1174,10 @@ fn split_at(
             );
             clips.extend(parts);
         }
+        count.end_track(track)?;
         track.clips = clips;
     }
+    count.end()?;
     let transition_spans = retarget_transitions(
         &mut edited,
         project,

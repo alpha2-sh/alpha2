@@ -386,7 +386,7 @@ A property whose value is `split` also takes `<property>.channels[i]`; without i
 
 ### Result and refusals
 
-Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`), when an operation removed caption cues, `cues` (`{track, removed}`, ascending indexes into the track's old cue list), and when it dropped transitions, `transitions` (`{track, from, to}`, the old clip ids). Validation failure on the output is `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
+Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`), when an operation removed caption cues, `cues` (`{track, removed}`, ascending indexes into the track's old cue list), and when it dropped transitions, `transitions` (`{track, from, to}`, the old clip ids). A result that breaks a rule of the document other than a limit is a defect and fails with `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
 
 | `details.refusal` | Meaning |
 | --- | --- |
@@ -400,9 +400,9 @@ Returns `{projectJson, report}` where `projectJson` is canonical project JSON an
 | `matte_source`, `read_through` | Cut that no single part of a matte source or `via` clip can follow |
 | `in_transition` | Loop part boundary the removal makes inside a clip transition (a removed range that crosses a transition drops it) |
 | `in_fade` | Removed range edge, or loop part boundary the removal makes, inside a clip fade |
-| `too_many_clips` | The result holds more clips on a track than a track holds (4,096) |
+| `too_many_clips` | The result holds more clips than a track (4,096) or a project (100,000) holds |
 | `too_many_cues` | Caption bake exceeds limits (> 4,096 cues on a track, or > 65,536 cues / 200,000 mapped words) |
-| `result_too_large` | Output exceeds 64 MiB project limit, or ripple automation or a baked property exceeds `MAX_KEYFRAMES` |
+| `result_too_large` | Output exceeds the 64 MiB project limit, ripple automation or a baked property exceeds `MAX_KEYFRAMES`, or the result passes another limit of the document, which the message names (values of a data set, audio effects or delay held at once) |
 
 ## `diagnose`
 

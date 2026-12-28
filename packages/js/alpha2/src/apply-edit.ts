@@ -169,8 +169,8 @@ export interface ApplyEditBinding {
  * Applies `request` to `project`; neither is changed.
  *
  * @throws An `Alpha2Error` with code `INVALID_INPUT` for an invalid project or request and for
- * every refusal (`ALPHA2_ERROR` for an edited project that fails validation, a defect);
- * `details.refusal` names why.
+ * every refusal, a result past a limit of the document included (`ALPHA2_ERROR` for an edited
+ * project that breaks any other rule, a defect); `details.refusal` names why.
  */
 export function applyEdit(
   binding: ApplyEditBinding,

@@ -1,6 +1,6 @@
 use super::tests::{FRAME, clip, corpus, fade_gain, kept_moments_hold, load, timeline_list};
 use super::*;
-use alpha2_model::Project;
+use alpha2_model::{ModelError, Project};
 use serde_json::{Value, json};
 
 fn request(value: &Value) -> EditRequest {
@@ -341,10 +341,136 @@ fn more_parts_than_a_track_holds_is_refused_by_count() {
     assert_eq!(
         apply(&project, &request(&every_other(maximum))).expect_err("refused"),
         EditError::TooManyClips {
-            track: alpha2_model::TrackId::new("t").expect("id"),
+            track: Some(alpha2_model::TrackId::new("t").expect("id")),
             found: maximum + 1,
             maximum,
         }
+    );
+}
+
+fn equal_tracks(count: usize, track: &Value) -> Value {
+    let tracks = (0..count)
+        .map(|position| {
+            let mut track = track.clone();
+            track["id"] = json!(format!("t{position}"));
+            for clip in track["clips"].as_array_mut().expect("clips") {
+                clip["id"] = json!(format!("{}{position}", clip["id"].as_str().expect("id")));
+            }
+            track
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v" }, { "id": "a", "kind": "audio", "locator": "a" }],
+        "timeline": { "tracks": tracks }
+    })
+}
+
+fn split_every_clip(tracks: usize, cuts: i64) -> Value {
+    let clips = (0..tracks)
+        .map(|position| format!("c{position}"))
+        .collect::<Vec<_>>();
+    split(&(1..=cuts).collect::<Vec<_>>(), &json!({ "clips": clips }))
+}
+
+#[test]
+fn a_split_past_the_clip_limit_of_the_project_is_refused() {
+    let tracks = 25;
+    let on_a_track = alpha2_model::MAX_CLIPS / tracks;
+    let clips = (0..i64::try_from(on_a_track).expect("count"))
+        .map(|k| {
+            let frames = (3 * k, 3 * k + 3);
+            clip(
+                &format!("c{k}-"),
+                "v",
+                frames,
+                frames,
+                &json!({ "type": "forward" }),
+            )
+        })
+        .collect::<Vec<_>>();
+    let one = load(&equal_tracks(
+        1,
+        &json!({ "name": "T", "kind": "video", "clips": clips }),
+    ));
+    let mut project = one.clone();
+    project.timeline.tracks = (0..tracks)
+        .map(|position| {
+            let mut track = one.timeline.tracks[0].clone();
+            track.id = alpha2_model::TrackId::new(format!("t{position}")).expect("id");
+            for clip in &mut track.clips {
+                clip.id = alpha2_model::ClipId::new(format!("{}{position}", clip.id)).expect("id");
+            }
+            track
+        })
+        .collect();
+    project.timeline.tracks[0].clips.pop();
+    let target = json!({ "clips": ["c0-00"] });
+    let (edited, _) =
+        apply(&project, &request(&split(&[1], &target))).expect("as many as it holds");
+    let held: usize = edited
+        .timeline
+        .tracks
+        .iter()
+        .map(|track| track.clips.len())
+        .sum();
+    assert_eq!(held, alpha2_model::MAX_CLIPS);
+    assert_eq!(
+        apply(&project, &request(&split(&[1, 2], &target))).expect_err("refused"),
+        EditError::TooManyClips {
+            track: None,
+            found: alpha2_model::MAX_CLIPS + 1,
+            maximum: alpha2_model::MAX_CLIPS,
+        }
+    );
+}
+
+#[test]
+fn a_split_that_adds_too_much_audio_state_is_refused() {
+    let reverb = json!({ "type": "reverb", "room_size": 0.5, "damping": 0.5,
+                         "mix": { "mode": "constant", "value": 0.2 } });
+    let mut whole = clip("c", "a", (0, 100), (0, 100), &json!({ "type": "forward" }));
+    whole["audio"] = json!({ "effects": vec![reverb; 16] });
+    let track = json!({ "name": "T", "kind": "audio", "clips": [whole] });
+    let cut = |tracks: usize| {
+        apply(
+            &load(&equal_tracks(tracks, &track)),
+            &request(&split_every_clip(tracks, 50)),
+        )
+    };
+    assert!(cut(1).is_ok());
+    let refused = cut(30).expect_err("refused");
+    assert!(
+        matches!(
+            refused,
+            EditError::ResultTooLarge(
+                ModelError::TooManyAudioEffects { .. } | ModelError::TooMuchAudioDelay { .. }
+            )
+        ),
+        "{refused}"
+    );
+    let failure = EditFailure::from(refused);
+    assert_eq!(
+        (failure.code, failure.refusal),
+        ("INVALID_INPUT", "result_too_large")
+    );
+}
+
+#[test]
+fn a_result_that_breaks_a_rule_that_is_no_limit_is_a_defect() {
+    let mut project = load(&corpus());
+    project.timeline.tracks[0].clips[0].visual.opacity =
+        alpha2_model::Animated::Constant { value: 2.0 };
+    let refused = apply(
+        &project,
+        &request(&split(&[20], &json!({ "track": "t-rev" }))),
+    )
+    .expect_err("refused");
+    let failure = EditFailure::from(refused);
+    assert_eq!(
+        (failure.code, failure.refusal),
+        ("INTERNAL", "invalid_result")
     );
 }
 
