@@ -2208,9 +2208,13 @@ const drawn = async (/** @type {boolean} */ named) => {
 const control = await drawn(true);
 const alone = await drawn(false);
 const inverted = (/** @type {number[] | undefined} */ pixel) => [204, 153, 51].every((value, i) => Math.abs((pixel?.[i] ?? -99) - value) <= 6);
+const previewed = [control, alone].every((run) => run.sought === "true" && run.reported.length === 0);
+const presents = previewed || (await presentsWebgpu());
+const refused = (/** @type {string} */ message) => /^(effect_unavailable|EFFECT_ERROR): /.test(message);
 report({
-  ok: [control, alone].every((run) => run.sought === "true" && run.exported === "ok" && inverted(run.pixel)),
-  control, alone,
+  ok: [control, alone].every((run) => run.exported === "ok" && inverted(run.pixel)
+    && (previewed || (!presents && run.reported.length > 0 && run.reported.every(refused)))),
+  presents, control, alone,
 });
 `;
 }
