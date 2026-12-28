@@ -112,20 +112,6 @@ pub(crate) fn mp3_packet_frames(packet: &[u8]) -> Option<usize> {
     Some(if header[1] >> 3 & 3 == 3 { 1_152 } else { 576 })
 }
 
-/// Samples an E-AC-3 packet decodes to: 256 per audio block of its first syncframe.
-pub(crate) fn eac3_packet_frames(packet: &[u8]) -> Option<usize> {
-    if packet.get(..2)? != [0x0b, 0x77] {
-        return None;
-    }
-    let byte = *packet.get(4)?;
-    let blocks = if byte >> 6 == 3 {
-        6
-    } else {
-        [1, 2, 3, 6][usize::from(byte >> 4 & 3)]
-    };
-    Some(blocks * 256)
-}
-
 /// An MPEG-4 descriptor: its tag, a four-byte expandable size, then `body`.
 fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
     let size = u32::try_from(body.len()).unwrap_or(u32::MAX);
@@ -163,8 +149,6 @@ mod tests {
         assert_eq!(mp3_packet_frames(&[0xff, 0xf3]), Some(576));
         assert_eq!(mp3_packet_frames(&[0xff, 0xe3]), Some(576));
         assert_eq!(mp3_packet_frames(&[0x49, 0x44]), None);
-        assert_eq!(eac3_packet_frames(&[0x0b, 0x77, 0, 0, 0x3f]), Some(1_536));
-        assert_eq!(eac3_packet_frames(&[0x0b, 0x77, 0, 0, 0x0f]), Some(256));
     }
 
     #[test]

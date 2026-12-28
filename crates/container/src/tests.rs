@@ -166,7 +166,14 @@ fn a_presented_end_is_where_the_last_packet_ends() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(cut_by_edits, ["audio-ac3-5.1.mp4", "audio-eac3-5.0.mp4"]);
+    assert_eq!(
+        cut_by_edits,
+        [
+            "audio-ac3-5.1.mp4",
+            "audio-eac3-5.0.mp4",
+            "audio-eac3-three-blocks.mp4"
+        ]
+    );
 }
 
 #[test]

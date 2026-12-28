@@ -11,7 +11,9 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
-use alpha2_container::{AudioCodec, AudioTrack, Packet, TrackInfo, vorbis_order};
+use alpha2_container::{
+    AudioCodec, AudioTrack, Packet, TrackInfo, eac3_packet_frames, vorbis_order,
+};
 use alpha2_host_media::audio_stream::{AudioBackends, AudioDecodeBackend, AudioPoll, PcmChunk};
 use alpha2_host_media::video_stream::{BackendError, Submit};
 use alpha2_media::{Speaker, SpeakerLayout};
@@ -29,7 +31,7 @@ use objc2_core_audio_types::{
     AudioStreamPacketDescription,
 };
 
-use crate::config::{eac3_packet_frames, es_descriptor, mp3_packet_frames, opus_packet_frames};
+use crate::config::{es_descriptor, mp3_packet_frames, opus_packet_frames};
 use crate::sys::{self, code};
 
 /// What the input callback returns when it has no packet now: the converter stops and keeps its

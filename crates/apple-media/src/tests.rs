@@ -483,3 +483,46 @@ fn he_aac_v2_files_decode_to_their_stereo_pair() {
         "(file, decoded channels and frames): {outcomes:#?}"
     );
 }
+
+#[test]
+fn eac3_packets_of_several_frames_keep_their_timing() {
+    use alpha2_host_media::audio_stream::AudioStream;
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder as _, Speaker};
+    for name in ["audio-eac3-5.0.mp4", "audio-eac3-three-blocks.mp4"] {
+        let mut stream = AudioStream::open_file(
+            &corpus(name),
+            std::sync::Arc::new(WithPcm(AppleAudio)),
+            48_000,
+            None,
+            alpha2_host_media::DecodePolicy::default(),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let left = stream
+            .speakers()
+            .speakers()
+            .iter()
+            .position(|named| *named == Speaker::FrontLeft)
+            .expect("a left channel");
+        let mut samples = Vec::new();
+        let mut first = None;
+        while let DecodeEvent::Audio(block) = stream
+            .decode_next(&CancelToken::default())
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+        {
+            let start = *first.get_or_insert(block.start_sample);
+            let at = usize::try_from(block.start_sample - start).expect("forward");
+            samples.resize(at, 0.0);
+            samples.extend_from_slice(&block.channels[left]);
+        }
+        let silent = samples.iter().filter(|sample| **sample == 0.0).count();
+        assert!(
+            silent * 10 < samples.len(),
+            "{name}: {silent} silent samples"
+        );
+        let offset = tone_offset(&samples, 300.0, 48_000);
+        assert!(
+            offset.abs() < 1.0,
+            "{name}: the tone is {offset:.2} samples late"
+        );
+    }
+}

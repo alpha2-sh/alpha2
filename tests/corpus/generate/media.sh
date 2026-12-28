@@ -279,6 +279,9 @@ tones() {
   -c:a ac3 -b:a 384k -flags:a +bitexact audio-ac3-5.1.mp4
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC SL SR):c=5.0(side):s=48000:d=0.5" \
   -c:a eac3 -b:a 256k -flags:a +bitexact audio-eac3-5.0.mp4
+# At this bit rate the encoder writes syncframes of three blocks, and the muxer puts two in a packet.
+"${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC SL SR):c=5.0(side):s=48000:d=0.5" \
+  -c:a eac3 -b:a 1536k -flags:a +bitexact audio-eac3-three-blocks.mp4
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC LFE SL SR):c=5.1(side):s=48000:d=0.3" \
   -c:a dca -strict -2 -flags:a +bitexact -fflags +bitexact audio-dts-5.1.mkv
 # FFmpeg warns that FLAC names no 4.0; the muxer declares it in the comment.

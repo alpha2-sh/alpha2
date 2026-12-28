@@ -21,6 +21,7 @@ mod matroska;
 mod mp4;
 
 pub use audio::adts::adts_sample_rate;
+pub use audio::eac3::eac3_packet_frames;
 pub use audio::layout::{
     AacLayout, CodecLayout, ParametricStereo, SpectralBandReplication, aac_channel_configuration,
     aac_parametric_stereo, aac_program_config_elements, aac_speakers,
