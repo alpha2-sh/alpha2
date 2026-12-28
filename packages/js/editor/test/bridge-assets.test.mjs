@@ -275,7 +275,7 @@ function hugeFile(name, head, size) {
 }
 
 test(
-  "a ZIP, JSON or SVG file past what the engine parses is refused before it is read",
+  "a file past what its provider reads is refused before it is read",
   { skip },
   async () => {
     const adapter = createMediaAdapter();
@@ -287,6 +287,7 @@ test(
         '<svg xmlns="http://www.w3.org/2000/svg">',
         MAX_SVG_DOCUMENT_BYTES,
       ],
+      ["film.gif", "GIF89a", MAX_PROVIDER_DOCUMENT_BYTES],
     ]) {
       const file = hugeFile(name, head, limit + 1);
       await assert.rejects(
@@ -820,3 +821,30 @@ test(
     editor.dispose();
   },
 );
+
+test("a font is found by the first asset of its plain name, and again after a rename", async () => {
+  const { fontsByName, sourcesById } =
+    await import("../dist/browser/asset-lookup.js");
+  const editor = createEditor();
+  const font = (id, name) =>
+    ok(
+      editor.dispatch({
+        type: "asset.put",
+        asset: { id, kind: "font", name, contentRevision: 0 },
+      }),
+    );
+  font("first", "Brand.ttf");
+  font("second", "Brand.otf");
+  const { assets } = editor.document;
+  assert.equal(fontsByName(assets).get("Brand").id, "first");
+  assert.equal(fontsByName(assets), fontsByName(assets));
+  font("first", "Other.ttf");
+  const renamed = fontsByName(editor.document.assets);
+  assert.equal(renamed.get("Brand").id, "second");
+  assert.equal(renamed.get("Other").id, "first");
+
+  const open = [{ id: "a" }];
+  assert.equal(sourcesById(open).size, 1);
+  open.push({ id: "b" });
+  assert.equal(sourcesById(open).size, 2);
+});

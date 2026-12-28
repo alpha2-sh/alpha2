@@ -788,19 +788,21 @@ impl AhbImporter {
     }
 
     /// Frees the conversions that completed, first waiting for the oldest ones until at most
-    /// `most` remain.
+    /// `most` remain. A lost device has completed them all, and is still the error.
     fn reclaim(&self, state: &mut State, most: usize) -> Result<(), AhbImportError> {
         let device = &self.raw.device;
+        let mut lost = None;
         while let Some(oldest) = state.in_flight.front() {
             let fence = oldest.slot.fence;
-            if !fence_done(device, fence)? {
-                if state.in_flight.len() <= most {
-                    break;
+            if lost.is_none() {
+                match finished(device, fence, state.in_flight.len() > most) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) if error.fault() == Some(alpha2_media::GpuFault::DeviceLost) => {
+                        lost = Some(error);
+                    }
+                    Err(error) => return Err(error),
                 }
-                wait_for(device, fence).map_err(|error| match error {
-                    vk::Result::TIMEOUT => AhbImportError::TimedOut,
-                    error => failed("vkWaitForFences", error),
-                })?;
             }
             if let Some(done) = state.in_flight.pop_front() {
                 destroy_frame(device, &done.frame);
@@ -808,7 +810,7 @@ impl AhbImporter {
                 drop(done.owner);
             }
         }
-        Ok(())
+        lost.map_or(Ok(()), Err)
     }
 
     /// Puts a slot whose work is done or was never submitted back for reuse.
@@ -1451,15 +1453,8 @@ impl Drop for AhbImporter {
         let device = self.raw.device.clone();
         let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         while let Some(oldest) = state.in_flight.pop_front() {
-            // SAFETY: the fence belongs to this device.
-            let waited = unsafe {
-                device.wait_for_fences(
-                    &[oldest.slot.fence],
-                    true,
-                    WAIT_TIMEOUT_NS.load(Ordering::Relaxed),
-                )
-            };
-            if waited.is_err() {
+            let waited = wait_for(&device, oldest.slot.fence);
+            if !matches!(waited, Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST)) {
                 // The GPU may still read these objects and the decoder images, so they leak.
                 std::mem::forget(oldest);
                 for leaked in state.in_flight.drain(..) {
@@ -1476,11 +1471,28 @@ impl Drop for AhbImporter {
 
 fn fence_done(device: &ash::Device, fence: vk::Fence) -> Result<bool, AhbImportError> {
     #[cfg(test)]
-    if inject::armed(inject::Hook::Wait) {
+    if inject::armed(inject::Hook::Wait) || inject::armed(inject::Hook::Status) {
         return Ok(false);
     }
     // SAFETY: the fence belongs to this device.
     unsafe { device.get_fence_status(fence) }.map_err(|error| failed("vkGetFenceStatus", error))
+}
+
+fn finished(
+    device: &ash::Device,
+    fence: vk::Fence,
+    may_wait: bool,
+) -> Result<bool, AhbImportError> {
+    if fence_done(device, fence)? {
+        return Ok(true);
+    }
+    if may_wait {
+        wait_for(device, fence).map_err(|error| match error {
+            vk::Result::TIMEOUT => AhbImportError::TimedOut,
+            error => failed("vkWaitForFences", error),
+        })?;
+    }
+    Ok(may_wait)
 }
 
 fn wait_for(device: &ash::Device, fence: vk::Fence) -> Result<(), vk::Result> {
@@ -1568,6 +1580,7 @@ pub(crate) mod inject {
     pub(crate) enum Hook {
         Submit,
         Wait,
+        Status,
     }
 
     static ARMED: Mutex<Vec<(ThreadId, Hook, i32)>> = Mutex::new(Vec::new());
@@ -1585,6 +1598,19 @@ pub(crate) mod inject {
 
     pub(crate) fn fail_next_wait(status: i32) {
         arm(Hook::Wait, status);
+    }
+
+    pub(crate) struct Unfinished;
+
+    impl Drop for Unfinished {
+        fn drop(&mut self) {
+            fails(Hook::Status);
+        }
+    }
+
+    pub(crate) fn unfinished_conversions() -> Unfinished {
+        arm(Hook::Status, 0);
+        Unfinished
     }
 
     fn position(armed: &[(ThreadId, Hook, i32)], hook: Hook) -> Option<usize> {
@@ -1762,6 +1788,7 @@ mod tests {
         let Some(importer) = importer() else {
             return;
         };
+        let unfinished = inject::unfinished_conversions();
         let held: Vec<Weak<Buffer>> = (0..MAX_CONVERSIONS_IN_FLIGHT)
             .map(|_| {
                 let buffer = buffer();
@@ -1806,7 +1833,52 @@ mod tests {
             "the timed-out conversion let go of its decoder buffer"
         );
         assert!(refused_probe.upgrade().is_none());
+        drop(unfinished);
         import_and_finish(&importer, buffer()).expect("the next import");
         assert!(held.iter().all(|probe| probe.upgrade().is_none()));
+    }
+
+    fn left_in_flight(importer: &AhbImporter) -> [Weak<Buffer>; 2] {
+        [buffer(), buffer()].map(|buffer| {
+            let probe = Arc::downgrade(&buffer);
+            drop(submit(importer, buffer).expect("an import"));
+            probe
+        })
+    }
+
+    fn still_held(probes: &[Weak<Buffer>]) -> usize {
+        probes
+            .iter()
+            .filter(|probe| probe.upgrade().is_some())
+            .count()
+    }
+
+    #[test]
+    fn a_lost_devices_conversions_are_freed() {
+        for (status, kept) in [(vk::Result::TIMEOUT, 2), (vk::Result::ERROR_DEVICE_LOST, 0)] {
+            let Some(importer) = importer() else {
+                return;
+            };
+            let _unfinished = inject::unfinished_conversions();
+            let held = left_in_flight(&importer);
+            inject::fail_next_wait(status.as_raw());
+            drop(importer);
+            assert_eq!(still_held(&held), kept, "dropped after {status:?}");
+        }
+    }
+
+    #[test]
+    fn a_wait_that_finds_the_device_lost_frees_every_conversion_and_says_so() {
+        let Some(importer) = importer() else {
+            return;
+        };
+        let _unfinished = inject::unfinished_conversions();
+        let held = left_in_flight(&importer);
+        inject::fail_next_wait(vk::Result::ERROR_DEVICE_LOST.as_raw());
+        let error = importer
+            .reclaim(&mut importer.lock(), 1)
+            .expect_err("the device is lost");
+        assert_eq!(error.fault(), Some(GpuFault::DeviceLost));
+        assert_eq!(still_held(&held), 0);
     }
 }

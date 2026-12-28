@@ -594,12 +594,19 @@ fn a_fingerprint_records_the_evidence_every_host_records() {
         });
         assert_eq!(shown, size, "{name}: size");
     }
+    let lengths = corpus_cases["lengths"].as_array().expect("lengths");
+    assert!(lengths.len() > 100, "{} lengths", lengths.len());
+    let mut wrong = Vec::new();
+    for case in lengths {
+        let name = case["file"].as_str().expect("file");
+        let facts = alpha2_native::file_facts(corpus(name), false, &CancelToken::default());
+        let end = facts.map(|facts| facts.end.map(MediaTime::ticks));
+        if end != Ok(case["duration_ticks"].as_i64()) {
+            wrong.push(format!("{name}: {end:?}, not {}", case["duration_ticks"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
-
-const DURATION_EXCEPTIONS: &[(&str, &str)] = &[(
-    "audio-adts-rate-change.aac",
-    "raw ADTS stores no duration: FFmpeg estimates it from the bitrate, the probe times the packets",
-)];
 
 const AUDIO_SHAPE_EXCEPTIONS: &[(&str, &str)] = &[(
     "audio-he-aac-v2.aac",
@@ -621,7 +628,6 @@ fn the_mobile_probe_agrees_with_the_hosts() {
     names.sort();
     let mut compared = 0;
     let mut disagreements = Vec::new();
-    let mut excepted = Vec::new();
     let mut shape_excepted = Vec::new();
     for path in names {
         let name = path
@@ -639,10 +645,6 @@ fn the_mobile_probe_agrees_with_the_hosts() {
         };
         compared += 1;
         let mut probed = mobile.fingerprint;
-        if DURATION_EXCEPTIONS.iter().any(|(file, _)| *file == name) {
-            excepted.push(name.clone());
-            probed.duration_ticks = desktop.duration_ticks;
-        }
         if AUDIO_SHAPE_EXCEPTIONS.iter().any(|(file, _)| *file == name) {
             shape_excepted.push(name.clone());
             if let (Some(probed), Some(desktop)) = (&mut probed.streams, &desktop.streams) {
@@ -660,14 +662,6 @@ fn the_mobile_probe_agrees_with_the_hosts() {
     }
     assert!(compared > 100, "{compared} files compared");
     assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
-    assert_eq!(
-        excepted,
-        DURATION_EXCEPTIONS
-            .iter()
-            .map(|(file, _)| (*file).to_owned())
-            .collect::<Vec<_>>(),
-        "every exception names a file both hosts read"
-    );
     assert_eq!(
         shape_excepted,
         AUDIO_SHAPE_EXCEPTIONS

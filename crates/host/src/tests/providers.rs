@@ -306,9 +306,44 @@ fn a_document_file_past_its_limit_is_refused_before_it_is_read() {
             &path.clone().into(),
             &alpha2_model::ProviderSource::Svg
         )
-        .expect("read"),
-        b"<svg/>"
+        .expect("read")[..],
+        *b"<svg/>"
     );
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn an_animated_image_or_exr_file_past_256_mib_is_refused_before_it_is_read() {
+    const LENGTH: u64 = 1 << 30;
+    let directory = scratch_directory("streamed-limit");
+    let exr = alpha2_model::ProviderSource::Exr { primaries: None };
+    let animated = alpha2_model::ProviderSource::AnimatedImage;
+    let mut read = Vec::new();
+    for (name, head, spec) in [
+        ("huge.gif", &b"GIF89a"[..], &animated),
+        ("huge.png", &b"\x89PNG\r\n\x1a\n"[..], &animated),
+        ("huge.webp", &b"RIFF\0\0\0\0WEBPVP8X"[..], &animated),
+        ("huge.exr", &b"\x76\x2f\x31\x01"[..], &exr),
+        ("huge.svg", &b"<svg"[..], &alpha2_model::ProviderSource::Svg),
+    ] {
+        let path = directory.join(name);
+        sparse_tebibyte(&path, head);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("file")
+            .set_len(LENGTH)
+            .expect("shorter");
+        let answer = match alpha2_host_pipeline::providers::read_source(&path.into(), spec) {
+            Ok(bytes) => format!("{} bytes in memory", bytes.len()),
+            Err(error) => error.to_string(),
+        };
+        if !answer.contains(&format!("{LENGTH} bytes, more than the")) {
+            read.push(format!("{name}: {answer}"));
+        }
+    }
+    std::fs::remove_dir_all(&directory).ok();
+    assert!(read.is_empty(), "read whole: {read:?}");
 }
 
 #[test]
@@ -666,6 +701,65 @@ fn a_resource_that_is_not_a_regular_file_is_refused_without_opening_it() {
     std::fs::remove_dir_all(&directory).ok();
     let error = read.expect_err("a pipe is not a resource file");
     assert!(error.to_string().contains("not a regular file"), "{error}");
+}
+
+#[test]
+#[cfg(all(unix, feature = "extensions"))]
+fn a_provider_source_that_is_not_a_regular_file_is_refused_without_opening_it() {
+    let directory = scratch_directory("source-fifo");
+    let fifo = directory.join("film.gif");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let (done, outcome) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let read = alpha2_host_pipeline::providers::read_source(
+            &fifo.into(),
+            &alpha2_model::ProviderSource::AnimatedImage,
+        );
+        done.send(read.map(|bytes| bytes.len())).ok();
+    });
+    let read = outcome.recv_timeout(std::time::Duration::from_secs(10));
+    std::fs::remove_dir_all(&directory).ok();
+    let error = read
+        .expect("the read returns without a writer")
+        .expect_err("a pipe is not a source file");
+    assert!(
+        matches!(&error, alpha2_host_pipeline::providers::SourceReadError::Extension(
+            alpha2_extensions::ExtensionError::MissingResource(message)
+        ) if message.contains("not a regular file")),
+        "{error}"
+    );
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn an_animated_image_of_exactly_256_mib_is_read_whole() {
+    const LIMIT: u64 = 256 << 20;
+    let directory = scratch_directory("source-limit");
+    let path = directory.join("film.gif");
+    sparse_tebibyte(&path, b"GIF89a");
+    let read = |length: u64| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("file")
+            .set_len(length)
+            .expect("length");
+        alpha2_host_pipeline::providers::read_source(
+            &path.clone().into(),
+            &alpha2_model::ProviderSource::AnimatedImage,
+        )
+        .map(|bytes| (bytes.len() as u64, bytes[..6].to_vec()))
+    };
+    let whole = read(LIMIT);
+    let past = read(LIMIT + 1);
+    std::fs::remove_dir_all(&directory).ok();
+    assert_eq!(whole.expect("read"), (LIMIT, b"GIF89a".to_vec()));
+    let error = past.expect_err("one byte past the limit");
+    assert!(error.to_string().contains("animated image"), "{error}");
 }
 
 #[test]
@@ -1814,15 +1908,15 @@ fn sequences_shown_together_keep_their_share_of_the_provider_budget() {
     let unshared = media(budget);
     assert_eq!(peak_after_playing(&unshared, &FOUR_SEQUENCES), 16);
     let shared = media(budget);
-    shared.share_budget_between_sequences(4);
+    shared.share_budget(4);
     assert_eq!(peak_after_playing(&shared, &FOUR_SEQUENCES), 8);
 
     let alone = media(budget);
-    alone.share_budget_between_sequences(1);
+    alone.share_budget(1);
     assert_eq!(peak_after_playing(&alone, &["s1"]), 4);
 
     let tight = media(1);
-    tight.share_budget_between_sequences(4);
+    tight.share_budget(4);
     assert_eq!(peak_after_playing(&tight, &FOUR_SEQUENCES), 4);
     let held = tight.frame(&reader("s1"), at(3), 4).expect("held");
     let again = tight.frame(&reader("s1"), at(3), 5).expect("held again");
@@ -1863,4 +1957,83 @@ fn an_export_fits_the_sequences_it_shows_together_in_the_provider_budget() {
         std::fs::read(directory.join("tight.mp4")).expect("tight"),
     );
     std::fs::remove_dir_all(&directory).ok();
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn an_export_fits_the_animated_images_it_shows_together_in_the_provider_budget() {
+    const SIDE: u32 = 128;
+    const FRAMES: u32 = 64;
+    const SHOWN: u64 = 4;
+    const FRAME_BYTES: u64 = SIDE as u64 * SIDE as u64 * 4;
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("animation-budget");
+    let asset = directory.join("flat.png");
+    let mut encoder = png::Encoder::new(std::fs::File::create(&asset).expect("file"), SIDE, SIDE);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_animated(FRAMES, 0).expect("animated");
+    encoder.set_frame_delay(1, 10).expect("delay");
+    let mut writer = encoder.write_header().expect("header");
+    for frame in 0..FRAMES {
+        let shade = u8::try_from(frame * 4).expect("shade");
+        writer
+            .write_image_data(&[shade, 255 - shade, 128, 255].repeat((SIDE * SIDE) as usize))
+            .expect("frame");
+    }
+    writer.finish().expect("animation");
+    let file_bytes = std::fs::metadata(&asset).expect("size").len();
+    let ids = (0..SHOWN).map(|id| format!("a{id}")).collect::<Vec<_>>();
+    let end = i64::from(FRAMES) * 12_000;
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let mut export = |name: &str, memory: &Value| {
+        let request = json!({
+            "protocolVersion": 2, "requestId": name, "operation": "export",
+            "project": {
+                "schema_version": 1, "id": "animations", "name": "Animations",
+                "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+                "sources": ids.iter().map(|id| json!({
+                    "id": id, "locator": format!("asset://{id}"), "kind": "video",
+                    "provider": {"format": "animated_image"}
+                })).collect::<Vec<_>>(),
+                "timeline": {"tracks": ids.iter().map(|id| json!({
+                    "id": format!("t-{id}"), "name": id, "kind": "video", "clips": [{
+                        "id": format!("c-{id}"), "source_id": id,
+                        "timeline_range": {"start": 0, "end": end},
+                        "source_range": {"start": 0, "end": end}}]
+                })).collect::<Vec<_>>()}
+            },
+            "assets": ids.iter().map(|id| (id.clone(), json!(asset))).collect::<serde_json::Map<_, _>>(),
+            "startTicks": 0, "endTicks": end,
+            "frameRate": {"num": 10, "den": 1},
+            "videoCodec": "mpeg4-part2",
+            "memory": memory,
+            "output": directory.join(format!("{name}.mp4"))
+        });
+        host.handle(
+            parse_request(&request.to_string()).expect("request"),
+            &mut |_| Ok(()),
+        )
+        .expect("export")
+    };
+    let budget = 4 * SHOWN * FRAME_BYTES;
+    let peak = |result: &Value| {
+        result["performance"]["peakProviderSourceBytes"]
+            .as_u64()
+            .expect("peak")
+    };
+    let roomy = peak(&export("roomy", &json!({})));
+    let tight = peak(&export("tight", &json!({"providerSourceBytes": budget})));
+    assert_eq!(
+        std::fs::read(directory.join("roomy.mp4")).expect("roomy"),
+        std::fs::read(directory.join("tight.mp4")).expect("tight"),
+    );
+    std::fs::remove_dir_all(&directory).ok();
+    let files_and_decoders = SHOWN * (file_bytes + FRAME_BYTES);
+    assert!(tight < roomy, "{tight} bytes held, {roomy} by default");
+    let allowed = budget + files_and_decoders;
+    assert!(
+        tight <= allowed,
+        "{tight} bytes held, {} times the budget of {budget}",
+        tight / budget
+    );
 }

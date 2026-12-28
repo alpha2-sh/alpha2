@@ -214,7 +214,7 @@ fn provider_original(
     let found = match provider {
         ProviderSource::Lottie { .. } | ProviderSource::Pdf { .. } => Some(
             registry
-                .open(provider, Some(bytes.clone().into()), Arc::new(NoResources))
+                .open(provider, Some(bytes.clone()), Arc::new(NoResources))
                 .map(|source| source.report().clone()),
         ),
         _ => registry

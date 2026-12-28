@@ -649,3 +649,257 @@ fn two_stills_at_two_times_to_two_files_render() {
     assert!(directory.join("first.png").is_file());
     assert!(directory.join("second.png").is_file());
 }
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn peak_memory() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .expect("status")
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|value| value.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
+        .expect("VmHWM")
+        * 1024
+}
+
+fn gif_of_40_one_pixel_frames_on_a_1080p_canvas() -> Vec<u8> {
+    let mut bytes = b"GIF89a\x80\x07\x38\x04\x80\0\0\x10\x20\x30\xff\xff\xff".to_vec();
+    for frame in 0..40_u8 {
+        bytes.extend_from_slice(b"\x21\xf9\x04\x04\x0a\0\0\0\x2c");
+        bytes.extend_from_slice(&[frame, 0, 0, 0, 1, 0, 1, 0, 0]);
+        bytes.extend_from_slice(b"\x02\x02\x44\x01\0");
+    }
+    bytes.push(0x3b);
+    bytes
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn animated_images_shown_together_fit_the_provider_budget_of_a_still() {
+    let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "frames::tests::animated_images_of_a_still_peak_memory",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "{}\n{stdout}\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+#[ignore = "run alone in a child process by animated_images_shown_together_fit_the_provider_budget_of_a_still"]
+fn animated_images_of_a_still_peak_memory() {
+    const SOURCES: usize = 4;
+    const FRAME_BYTES: u64 = 1920 * 1080 * 4;
+    let engine = session();
+    let directory = scratch("animations");
+    let gif = directory.join("tiny.gif");
+    std::fs::write(&gif, gif_of_40_one_pixel_frames_on_a_1080p_canvas()).expect("gif");
+    let still = |shown: usize| {
+        let ids = (0..shown).map(|id| format!("a{id}")).collect::<Vec<_>>();
+        let project = serde_json::json!({
+            "schema_version": 1, "id": "animations", "name": "Animations",
+            "settings": {"width": 192, "height": 108, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+            "sources": ids.iter().map(|id| serde_json::json!({
+                "id": id, "locator": format!("asset://{id}"), "kind": "video",
+                "provider": {"format": "animated_image"}
+            })).collect::<Vec<_>>(),
+            "timeline": {"tracks": ids.iter().map(|id| serde_json::json!({
+                "id": format!("t-{id}"), "name": id, "kind": "video", "clips": [{
+                    "id": format!("c-{id}"), "source_id": id,
+                    "timeline_range": {"start": 0, "end": 480_000},
+                    "source_range": {"start": 0, "end": 480_000}}]
+            })).collect::<Vec<_>>()}
+        });
+        let output = directory.join(format!("{shown}.png"));
+        engine
+            .stills(StillsRequest {
+                project_json: project.to_string(),
+                assets: ids
+                    .iter()
+                    .map(|id| (id.clone(), gif.to_string_lossy().into_owned()))
+                    .collect(),
+                stills: vec![StillEntry {
+                    time_ticks: 0,
+                    output_path: output.to_string_lossy().into_owned(),
+                }],
+                overwrite: true,
+                size: Some(StillSize {
+                    width: 192,
+                    height: 108,
+                }),
+                ..StillsRequest::default()
+            })
+            .expect("still");
+        peak_memory()
+    };
+    let before = peak_memory();
+    let one = still(1) - before;
+    let several = still(SOURCES) - before;
+    std::fs::remove_dir_all(&directory).ok();
+    let budget = 256 << 20;
+    let shown_uploaded_and_decoding = SOURCES as u64 * 4 * FRAME_BYTES;
+    let allowed = budget + shown_uploaded_and_decoding;
+    assert!(
+        several <= allowed,
+        "{several} bytes held for {SOURCES} files and {one} for one, more than {allowed}"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod lost_devices {
+    use super::*;
+
+    const PICTURES: u32 = 5;
+
+    fn gpu_session() -> Option<Arc<Alpha2>> {
+        let engine = Alpha2::new(EngineConfig {
+            renderer: RendererMode::Gpu,
+            ..EngineConfig::default()
+        });
+        engine
+            .set_fonts(vec![FontFile {
+                bytes: std::fs::read(tests_file("fonts/Alpha2Fixture.ttf")).expect("font"),
+                face_index: 0,
+            }])
+            .expect("fonts");
+        engine.kept().lossy.enable();
+        let opened = five_frames(&engine, &project());
+        if engine.kept().lossy.newest().is_none() {
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::Vulkan,
+                "no Vulkan 1.2 device: {opened:?}"
+            );
+            return None;
+        }
+        assert_eq!(opened, Ok((PICTURES, 0, vec![])));
+        Some(engine)
+    }
+
+    fn picture_project() -> String {
+        let second = serde_json::json!({"start": 0, "end": 120_000});
+        serde_json::json!({
+            "schema_version": 1, "id": "picture", "name": "Picture",
+            "settings": {"width": 192, "height": 108, "frame_rate": {"num": 30, "den": 1},
+                "sample_rate": 48_000},
+            "sources": [{"id": "still", "locator": "fixture://still", "kind": "image"}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                {"id": "c", "source_id": "still", "timeline_range": second,
+                    "source_range": second}]}]}
+        })
+        .to_string()
+    }
+
+    fn five_frames(engine: &Alpha2, project: &str) -> Result<(u32, u32, Vec<String>), String> {
+        let request = FramesRequest {
+            project_json: project.to_owned(),
+            ..request(
+                64,
+                (0..PICTURES)
+                    .map(|index| at(i64::from(index) * 5_000))
+                    .collect(),
+            )
+        };
+        let (outcome, heard) = run(engine, request);
+        let failures = heard
+            .into_iter()
+            .filter_map(|heard| match heard {
+                Heard::Frame(_) => None,
+                Heard::Failed(_, code) => Some(code),
+            })
+            .collect();
+        outcome
+            .map(|summary| (summary.made, summary.failed, failures))
+            .map_err(|error| error.to_string())
+    }
+
+    fn five_stills(engine: &Alpha2, (name, project): (&str, &str)) -> Result<String, String> {
+        let directory = scratch(name);
+        let stills = (0..PICTURES)
+            .map(|index| StillEntry {
+                time_ticks: i64::from(index) * 5_000,
+                output_path: directory
+                    .join(format!("{index}.png"))
+                    .to_string_lossy()
+                    .into_owned(),
+            })
+            .collect();
+        engine
+            .stills(StillsRequest {
+                project_json: project.to_owned(),
+                assets: assets(),
+                stills,
+                ..StillsRequest::default()
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn goes_on(name: &str, project: &str) {
+        let Some(engine) = gpu_session() else {
+            return;
+        };
+        let whole = Ok((PICTURES, 0, vec![]));
+        let newest = || engine.kept().lossy.newest().expect("a switch");
+        let before = newest().submissions();
+        assert_eq!(five_frames(&engine, project), whole, "without a loss");
+        let frames = newest().submissions() - before;
+        for lost_after in [1, frames / 2, frames - 1] {
+            let opened = engine.kept().opened();
+            newest().lose_after_submissions(lost_after);
+            assert_eq!(
+                five_frames(&engine, project),
+                whole,
+                "lost after {lost_after} of {frames} submissions"
+            );
+            assert_eq!(engine.kept().opened(), opened + 1);
+            newest().lose_after_submissions(lost_after);
+            five_stills(&engine, (name, project)).expect("stills with one loss");
+            assert_eq!(engine.kept().opened(), opened + 2);
+        }
+        assert_eq!(five_frames(&engine, project), whole, "after the losses");
+    }
+
+    #[test]
+    fn a_batch_of_pictures_goes_on_with_a_new_device_when_the_first_is_lost() {
+        goes_on("lost-pictures", &picture_project());
+    }
+
+    #[test]
+    fn a_batch_with_text_goes_on_with_a_new_device_when_the_first_is_lost() {
+        goes_on("lost-text", &project());
+    }
+
+    #[test]
+    fn a_second_loss_in_a_batch_fails_the_remaining_pictures() {
+        let Some(engine) = gpu_session() else {
+            return;
+        };
+        let lossy = &engine.kept().lossy;
+        lossy.lose_next_after(1);
+        lossy.newest().expect("a switch").lose_after_submissions(1);
+        let opened = engine.kept().opened();
+        let (made, failed, codes) =
+            five_frames(&engine, &picture_project()).expect("a batch with failures");
+        assert_eq!(made + failed, PICTURES);
+        assert!(failed > 0);
+        assert!(
+            codes.iter().all(|code| code == "GPU_DEVICE_LOST"),
+            "{codes:?}"
+        );
+        assert_eq!(engine.kept().opened(), opened + 1);
+        assert_eq!(
+            five_frames(&engine, &picture_project()),
+            Ok((PICTURES, 0, vec![])),
+            "the next batch"
+        );
+    }
+}

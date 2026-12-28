@@ -908,6 +908,49 @@ test(
 );
 
 test(
+  "playback ends with what is shown, not with a hidden clip kept as a matte",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await session();
+    const trackId = addColor(editor);
+    const [shown] = editor.document.project.timeline.tracks[0].clips;
+    const matte = { ...shown, id: "matte" };
+    ok(
+      editor.dispatch({
+        type: "transaction",
+        commands: [
+          {
+            type: "track.add",
+            track: { id: "mattes", kind: "video", name: "V2", clips: [matte] },
+          },
+          { type: "clip.trim", id: shown.id, edge: "end", at: 40000 },
+          {
+            type: "clip.update",
+            id: shown.id,
+            patch: { matte: { source: "matte", mode: "alpha" } },
+          },
+          {
+            type: "track.metadata",
+            id: "mattes",
+            patch: { enabled: false },
+          },
+        ],
+      }),
+    );
+    assert.equal(editor.document.project.timeline.tracks[0].id, trackId);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    await bridge.seek(36000);
+    await bridge.play(1);
+    await settle(150);
+    assert.equal(bridge.playing, false);
+    assert.equal(bridge.tick, 36000);
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "an edit is drawn while playback stays on one frame",
   { skip },
   async (t) => {

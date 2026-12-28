@@ -22,11 +22,12 @@ use alpha2_host_media::video_stream::{
 use alpha2_host_pipeline::ProjectAudioRequest;
 use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio, WindowedAudioSources};
 use alpha2_host_pipeline::export::{
-    ExportError, ExportRenderer, SourceStream, StreamSources, export_video,
+    ExportError, ExportHost, ExportRenderer, SourceError, SourceStream, StreamSources, export_video,
 };
 use alpha2_host_pipeline::providers::{ProviderFiles, ProviderMedia};
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, Container, EncodeError, SourceId, SpeakerLayout,
+    AudioBlock, AudioBlockSink, CancelToken, Container, DecodeError, EncodeError, SourceId,
+    SpeakerLayout,
 };
 use alpha2_model::{MediaKind, MediaSource, Project};
 use alpha2_render::{CpuRenderer, Renderer};
@@ -521,9 +522,11 @@ fn attempt(
     // The limit sits above the peak of cursors reading at once, so it only catches a leak.
     let alpha2_host_pipeline::cursor::VisualDecodeReads {
         decoder_peak: peak,
+        kept_peak,
         reads,
         ..
     } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+    providers.share_budget(kept_peak);
     let mut sources = StreamSources::new(source_opener(
         &project,
         assets.clone(),
@@ -539,7 +542,7 @@ fn attempt(
     let mut targets = gpu_frames
         .and_then(GpuFrames::encoder_targets)
         .filter(|_| !withheld_targets());
-    let mut frames = 0;
+    let mut pictures = Pictures { job, encoded: 0 };
     export_video(
         &snapshot,
         &mut exporter,
@@ -548,24 +551,7 @@ fn attempt(
         &mut sources,
         &mut sink,
         (&job.budget, &job.cancel),
-        &mut |sink| {
-            // No frame stays inside the encoder while the app is away.
-            if job.paused.is_paused() {
-                sink.settle()?;
-            }
-            job.paused.wait_while_paused(&job.cancel, &job.held);
-            Ok(())
-        },
-        &mut |done, total| {
-            frames = done;
-            job.progress.report(
-                ExportProgressEvent {
-                    frames_done: done,
-                    frames_total: total,
-                },
-                &job.cancel,
-            );
-        },
+        &mut pictures,
     )
     .map_err(|error| match error {
         ExportError::Encode(error) => encode(error),
@@ -603,7 +589,7 @@ fn attempt(
         "framesRenderedInPlace": in_place,
         "decodeDiagnostics": decode_diagnostics,
         "decoderHandovers": decoder_handovers,
-        "frames": frames,
+        "frames": pictures.encoded,
         "width": size.width,
         "height": size.height,
         "bitDepth": pixels.bit_depth.bits(),
@@ -637,12 +623,37 @@ pub(crate) fn export_error_to_alpha2(error: ExportError) -> Alpha2Error {
     match error {
         ExportError::Cancelled => Alpha2Error::Aborted,
         ExportError::Encode(error) => error.into(),
-        ExportError::Source { source, reason } => {
-            failed("ALPHA2_ERROR", format!("source {source}: {reason}"))
-        }
+        ExportError::Source { source, error } => source_error_to_alpha2(&source, *error),
         ExportError::Engine(error) => failed(error.code().as_str(), error.to_string()),
         ExportError::Render { code, message } => failed(code.as_str(), message),
         error @ ExportError::Stalled { .. } => failed("DECODE_STALLED", error.to_string()),
+    }
+}
+
+fn source_error_to_alpha2(source: &SourceId, error: SourceError) -> Alpha2Error {
+    let named = |reason: String| format!("source {source}: {reason}");
+    match error {
+        SourceError::Cancelled => Alpha2Error::Aborted,
+        SourceError::Coded { code, message } => failed(code, named(message)),
+        SourceError::Unusable(reason) => failed("ALPHA2_ERROR", named(reason)),
+        SourceError::Decode(error) => match Alpha2Error::from(error) {
+            Alpha2Error::InvalidInput { problems } => {
+                Alpha2Error::invalid(named(problems.join("\n")))
+            }
+            Alpha2Error::Unsupported { reason } => Alpha2Error::Unsupported {
+                reason: named(reason),
+            },
+            Alpha2Error::Failed {
+                code,
+                reason,
+                details,
+            } => Alpha2Error::Failed {
+                code,
+                reason: named(reason),
+                details,
+            },
+            error => error,
+        },
     }
 }
 
@@ -653,6 +664,34 @@ fn hold(job: &ExportJob) -> Result<(), Alpha2Error> {
         return Err(Alpha2Error::Aborted);
     }
     Ok(())
+}
+
+struct Pictures<'a> {
+    job: &'a ExportJob,
+    encoded: u64,
+}
+
+impl ExportHost for Pictures<'_> {
+    fn held(&self) -> bool {
+        self.job.paused.is_paused()
+    }
+
+    fn wait_while_held(&mut self) {
+        self.job
+            .paused
+            .wait_while_paused(&self.job.cancel, &self.job.held);
+    }
+
+    fn report(&mut self, done: u64, total: u64) {
+        self.encoded = done;
+        self.job.progress.report(
+            ExportProgressEvent {
+                frames_done: done,
+                frames_total: total,
+            },
+            &self.job.cancel,
+        );
+    }
 }
 
 /// The sink of the audio phase, which waits while the session is paused before each block.
@@ -778,12 +817,13 @@ fn export_range(
 ///
 /// # Errors
 /// The file does not read, or a still does not decode.
-pub(crate) fn open_still(path: &Path) -> Result<Option<SourceStream>, String> {
-    let Some(bytes) = read_still(path).map_err(|error| format!("{}: {error}", path.display()))?
+pub(crate) fn open_still(path: &Path) -> Result<Option<SourceStream>, SourceError> {
+    let Some(bytes) = read_still(path)
+        .map_err(|error| SourceError::Unusable(format!("{}: {error}", path.display())))?
     else {
         return Ok(None);
     };
-    let still = decode_still(&bytes).map_err(|error| error.to_string())?;
+    let still = decode_still(&bytes)?;
     Ok(Some(SourceStream::Still(Arc::new(
         still.into_video_frame(),
     ))))
@@ -798,15 +838,14 @@ pub(crate) fn open_source(
     path: &Path,
     decoders: Arc<dyn VideoBackends>,
     options: StreamOptions,
-) -> Result<SourceStream, String> {
+) -> Result<SourceStream, SourceError> {
     if let Some(still) = open_still(path)? {
         return Ok(still);
     }
     #[cfg(test)]
     VIDEOS_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    VideoStream::open_file(path, decoders, options)
-        .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+    let stream = VideoStream::open_file(path, decoders, options)?;
+    Ok(SourceStream::Video(Box::new(stream)))
 }
 
 /// Opens the project's sources as frames, for an export, a preview or stills alike: audio-only
@@ -817,7 +856,7 @@ pub(crate) fn source_opener(
     assets: HashMap<String, PathBuf>,
     video: Option<Arc<dyn VideoBackends>>,
     preference: DecodePreference,
-) -> impl FnMut(&SourceId) -> Result<SourceStream, String> + Send + 'static {
+) -> impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + Send + 'static {
     let declared = project
         .sources
         .iter()
@@ -836,9 +875,10 @@ pub(crate) fn source_opener(
         if kind == MediaKind::Audio {
             return Ok(SourceStream::AudioOnly);
         }
-        let path = assets
-            .get(id.as_str())
-            .ok_or_else(|| format!("source {id} has no asset path"))?;
+        let path = assets.get(id.as_str()).ok_or_else(|| SourceError::Coded {
+            code: "MISSING_INPUT",
+            message: "the source has no asset path".into(),
+        })?;
         match &video {
             Some(video) => open_source(
                 path,
@@ -849,8 +889,11 @@ pub(crate) fn source_opener(
                     declared_color: color,
                 },
             ),
-            None => open_still(path)?
-                .ok_or_else(|| format!("source {id}: this platform has no video decoders")),
+            None => open_still(path)?.ok_or_else(|| {
+                SourceError::Decode(DecodeError::Unsupported(
+                    "this platform has no video decoders".into(),
+                ))
+            }),
         }
     }
 }
@@ -879,7 +922,10 @@ pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<Option<
     .map_err(|audio| {
         format!(
             "no video ({}) and no audio ({audio})",
-            video.err().unwrap_or_default()
+            video
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default()
         )
     })
 }
@@ -1048,7 +1094,7 @@ mod tests {
         let opened = open_still(&path).map(|still| still.is_some());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
-            matches!(&opened, Err(reason) if reason.contains("larger than")),
+            matches!(&opened, Err(error) if error.to_string().contains("larger than")),
             "{opened:?}"
         );
     }
@@ -2408,6 +2454,10 @@ mod tests {
 
     #[test]
     fn export_error_preserves_gpu_and_engine_codes_in_alpha2_error() {
+        let source_failed = |error| ExportError::Source {
+            source: SourceId::new("v").expect("id"),
+            error: Box::new(error),
+        };
         for (error, expected) in [
             (
                 ExportError::Engine(EngineError::Render(
@@ -2432,9 +2482,27 @@ mod tests {
                 },
                 "GPU_TIMEOUT",
             ),
+            (
+                source_failed(SourceError::Decode(DecodeError::Gpu {
+                    fault: alpha2_media::GpuFault::DeviceLost,
+                    message: "the decoder's device is gone".into(),
+                })),
+                "GPU_DEVICE_LOST",
+            ),
+            (
+                source_failed(SourceError::Coded {
+                    code: "MISSING_INPUT",
+                    message: "no file".into(),
+                }),
+                "MISSING_INPUT",
+            ),
         ] {
+            let of_a_source = matches!(error, ExportError::Source { .. });
             match export_error_to_alpha2(error) {
-                Alpha2Error::Failed { code, .. } => assert_eq!(code, expected),
+                Alpha2Error::Failed { code, reason, .. } => {
+                    assert_eq!(code, expected);
+                    assert_eq!(reason.starts_with("source v: "), of_a_source, "{reason}");
+                }
                 other => panic!("expected Failed({expected}), got {other:?}"),
             }
         }

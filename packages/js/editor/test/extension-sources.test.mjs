@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import { SourcePixels } from "../dist/browser/runtime/sources.js";
 import {
   missingCapability,
@@ -667,5 +668,104 @@ test(
         release,
       });
     }
+  },
+);
+
+function apngOf(frames, side) {
+  const word = (value) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32BE(value);
+    return bytes;
+  };
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    return Buffer.concat([word(data.length), body, word(crc32(body))]);
+  };
+  const size = [word(side), word(side)];
+  const chunks = [
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", Buffer.concat([...size, Buffer.from([8, 6, 0, 0, 0])])),
+    chunk("acTL", Buffer.concat([word(frames), word(0)])),
+  ];
+  let sequence = 0;
+  for (let frame = 0; frame < frames; frame += 1) {
+    const row = Buffer.alloc(1 + side * 4, 255);
+    row[0] = 0;
+    for (let x = 0; x < side; x += 1) row[1 + x * 4] = frame;
+    const data = deflateSync(Buffer.concat(Array(side).fill(row)));
+    const [tenthOfASecond, offset] = [Buffer.from([0, 1, 0, 10]), word(0)];
+    chunks.push(
+      chunk(
+        "fcTL",
+        Buffer.concat([
+          word(sequence++),
+          ...size,
+          offset,
+          offset,
+          tenthOfASecond,
+          Buffer.from([0, 0]),
+        ]),
+      ),
+      frame === 0
+        ? chunk("IDAT", data)
+        : chunk("fdAT", Buffer.concat([word(sequence++), data])),
+    );
+  }
+  return new Uint8Array(
+    Buffer.concat([...chunks, chunk("IEND", word(0).subarray(4))]),
+  );
+}
+
+test(
+  "animated images shown together share providerSourceBytes",
+  { skip },
+  async () => {
+    const glue = await import("alpha2/extensions-wasm");
+    glue.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_extensions_bg.wasm")),
+    });
+    const [frames, side] = [64, 64];
+    const frameBytes = side * side * 4;
+    const bytes = apngOf(frames, side);
+    const ids = ["a", "b", "c", "d"];
+    const assets = ids.map((id) => ({
+      id,
+      kind: "video",
+      provider: { format: "animated_image" },
+      file: file(bytes),
+    }));
+    const play = async (pixels, shown, from, to) => {
+      for (let frame = from; frame < to; frame += 1) {
+        await pixels.release(new Set(ids));
+        const drawn = await Promise.all(
+          shown.map((asset) => pixels.pixelsFor(asset, frame / 10 + 0.05)),
+        );
+        for (const { pixels: rgba } of drawn)
+          assert.deepEqual([...rgba.subarray(0, 4)], [frame, 255, 255, 255]);
+      }
+      return pixels.diagnostics.providerSourceBytes;
+    };
+    const decoderAndShownCopy = 2 * frameBytes;
+
+    const alone = new SourcePixels(null);
+    alone.setOutputSize(side, side);
+    const whole = await play(alone, assets.slice(0, 1), 0, 2);
+    assert.ok(whole >= frames * frameBytes, `one keeps every frame: ${whole}`);
+    await alone.dispose();
+
+    const budget = 16 * frameBytes;
+    const pixels = new SourcePixels(null, { providerSourceBytes: budget });
+    pixels.setOutputSize(side, side);
+    const together = await play(pixels, assets, 0, 8);
+    assert.equal(pixels.diagnostics.openProviderSources, 4);
+    const most = budget + 4 * (bytes.length + decoderAndShownCopy);
+    assert.ok(together <= most, `four hold ${together} bytes, past ${most}`);
+
+    const one = await play(pixels, assets.slice(0, 1), 8, 40);
+    assert.ok(
+      one > budget / 2 && one <= budget + bytes.length + decoderAndShownCopy,
+      `one left on screen takes the budget again: ${one}`,
+    );
+    await pixels.dispose();
   },
 );

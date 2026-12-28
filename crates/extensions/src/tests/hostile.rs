@@ -494,6 +494,75 @@ pub(crate) fn pdf_page(entries: &str, extra: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+/// A document of `objects` numbered from 1, whose cross-reference stream also lists `held`: the
+/// number of an object, its object stream, and its place in it. The catalog is object 10.
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_of_object_streams(objects: &[Vec<u8>], held: &[(u32, u32, u16)]) -> Vec<u8> {
+    pdf_of_object_streams_with("", objects, held)
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_of_object_streams_with(
+    trailer: &str,
+    objects: &[Vec<u8>],
+    held: &[(u32, u32, u16)],
+) -> Vec<u8> {
+    use std::io::Write as _;
+    let table = u32::try_from(objects.len() + 1).expect("small");
+    let mut out = b"%PDF-1.5\n".to_vec();
+    let mut rows = std::collections::BTreeMap::new();
+    for (number, object) in (1_u32..).zip(objects) {
+        rows.insert(number, (1, u32::try_from(out.len()).expect("small"), 0));
+        writeln!(out, "{number} 0 obj").expect("write");
+        out.extend_from_slice(object);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    for (number, stream, index) in held {
+        rows.insert(*number, (2, *stream, *index));
+    }
+    let start = out.len();
+    rows.insert(table, (1, u32::try_from(start).expect("small"), 0));
+    let mut index = Vec::new();
+    let mut data = Vec::new();
+    for (number, (kind, field, last)) in rows {
+        write!(index, "{number} 1 ").expect("write");
+        data.push(kind);
+        data.extend_from_slice(&u32::to_be_bytes(field));
+        data.extend_from_slice(&u16::to_be_bytes(last));
+    }
+    writeln!(out, "{table} 0 obj").expect("write");
+    out.extend_from_slice(&pdf_stream(
+        &format!(
+            "/Type /XRef /Size 100 /W [1 4 2] /Index [{}] {trailer} /Root 10 0 R",
+            String::from_utf8_lossy(&index)
+        ),
+        &data,
+    ));
+    write!(out, "\nendobj\nstartxref\n{start}\n%%EOF\n").expect("write");
+    out
+}
+
+/// An object stream of `members`, the number and the text of each.
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_object_stream(members: &[(u32, &[u8])]) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let mut header = String::new();
+    let mut content = Vec::new();
+    for (number, member) in members {
+        write!(header, "{number} {} ", content.len()).expect("write");
+        content.extend_from_slice(member);
+        content.push(b'\n');
+    }
+    pdf_stream(
+        &format!(
+            "/Type /ObjStm /N {} /First {} /Filter /FlateDecode",
+            members.len(),
+            header.len()
+        ),
+        &pdf_flate(&[header.as_bytes(), &content].concat()),
+    )
+}
+
 /// A stream object of `data` with the dictionary `entries`.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_stream(entries: &str, data: &[u8]) -> Vec<u8> {
@@ -553,6 +622,11 @@ pub(crate) fn pdf_named_forms(
         &invoke(1),
         &forms,
     )
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_nested_flate_forms(levels: usize, invocations: usize) -> Vec<u8> {
+    pdf_forms(invocations, levels, &vec![b' '; 1 << 20])
 }
 
 /// A page whose form invokes itself.

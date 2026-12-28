@@ -80,7 +80,7 @@ const { encode } = (await client.getCapabilities()).capabilities;
 if (encode.h264.status !== "available") console.warn(encode.h264.reason, encode.h264.remedy);
 ```
 
-- Capability answers are cached per host environment (`videoDecode`, `renderer`, and environment variables).
+- Capability answers are cached per client and pair of modes (`videoDecode`, `renderer`).
 - `videoDecode` (`software`, `auto`, `hardware-required`; default `auto`) selects decode strategy. Under `auto`, a stalled hardware decoder triggers a software-decode retry.
 - `renderer` (`auto`, `gpu`, `cpu`; falls back to `ALPHA2_RENDERER`, then `auto`):
   - `auto`: hardware GPU if available, otherwise CPU (never software GPU adapters).
@@ -184,11 +184,13 @@ Startup failures that retries cannot fix:
 
 ## Concurrency
 
-`concurrency` (default 1) is how many host processes a client runs at once, and so how many exports share the GPU. Each host runs one request at a time and is kept for the next one. A host reads its environment when it starts, so it serves only requests that would start a host with the same environment: the same `videoDecode`, `renderer` and environment variables (`process.env` when the request is made). A request for another environment gets a host of its own, and at the limit an idle host of another environment is ended to make room. Other requests wait for a host to come free.
+`concurrency` (default 1) is how many host processes a client runs at once, and so how many exports share the GPU. Each host runs one request at a time and is kept for the next one. A host serves only requests with the `videoDecode` and `renderer` it started with. A request with other modes gets a host of its own, and at the limit an idle host of other modes is ended to make room. Other requests wait for a host to come free.
+
+A client copies `process.env` when it is made and starts every host with that copy, so changing a variable later has no effect on it. To use a changed environment, make a new `Alpha2NodeClient`.
 
 A host decides when a new process would serve better, for example once its memory has grown, and reports that it is draining. The client sends no more requests to a draining host or one that has exited, and starts a new host when it needs one. A request the host turned away while draining (`HOST_RETIRING`) goes to another host. A request whose host exits while running it fails and is not sent again, since only the caller knows whether running an export again is safe.
 
-Idle hosts do not keep Node.js running. `await client.close()` ends a client's hosts; later requests start new ones. The module-level `exportProject(request, options)`, `still`, `stills` and `getCapabilities(options)` share one client, and its hosts, per host binary, `concurrency`, `hostStartTimeoutMs`, `cacheDirectory`, `extractStepTimeoutMs` and the `plugins` and `remoteMedia` policies.
+Idle hosts do not keep Node.js running. `await client.close()` ends a client's hosts; later requests start new ones. The module-level `exportProject(request, options)`, `still`, `stills` and `getCapabilities(options)` share one client, and its hosts, per host binary, `concurrency`, `hostStartTimeoutMs`, `cacheDirectory`, `extractStepTimeoutMs` and the `plugins` and `remoteMedia` policies. That client copies `process.env` at the first such call.
 
 ## Releases
 

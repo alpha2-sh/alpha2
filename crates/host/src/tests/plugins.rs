@@ -213,6 +213,16 @@ fn a_wasm_plugin_records_the_bytes_the_rust_reader_pins() {
         .expect("recipe"),
     )
     .expect("json");
+    let slack = pinned[VIDEO]["slack"].as_i64().expect("slack");
+    let shown = pinned[VIDEO]["frames"]
+        .as_array()
+        .expect("frames")
+        .iter()
+        .map(|frame| {
+            let time = frame[0].as_i64().expect("time");
+            json!([(time - slack).max(0), frame[1]])
+        })
+        .collect::<Vec<_>>();
     let serve_args = format!("--plugins native --plugin-root {}", dir.display());
     let mut serving = ServeChild::start(
         SERVE_CHILD,
@@ -256,7 +266,7 @@ fn a_wasm_plugin_records_the_bytes_the_rust_reader_pins() {
                 ])
             })
             .collect::<Vec<_>>();
-        assert_eq!(json!(found), pinned[VIDEO], "{id}");
+        assert_eq!(found, shown, "{id}");
         assert_eq!(set["made_by"]["plugin"]["version"], "0.1.0", "{id}");
         assert!(set["made_from"].is_object(), "{id}");
     }

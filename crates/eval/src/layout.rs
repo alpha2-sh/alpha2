@@ -365,6 +365,20 @@ pub struct EvaluatedText {
     pub line_clamp: Option<alpha2_model::LineClamp>,
 }
 
+impl EvaluatedText {
+    /// Whether the text or one of its runs lists a shadow, however faint at this time.
+    #[must_use]
+    pub fn casts_shadows(&self) -> bool {
+        !self.shadows.is_empty()
+            || self.content.runs().iter().any(|run| {
+                run.style
+                    .as_ref()
+                    .and_then(|style| style.shadows.as_ref())
+                    .is_some_and(|shadows| !shadows.is_empty())
+            })
+    }
+}
+
 /// Largest magnitude of a sampled fraction, which a valid pixel length reaches on a one-pixel
 /// picture. Eased keyframes can overshoot their values; sampling clamps them here.
 const MOST_FRACTION: f32 = alpha2_model::MAX_LAYOUT_PX;

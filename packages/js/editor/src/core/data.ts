@@ -7,6 +7,7 @@ import type {
   DataSpace,
   DataVia,
   Project,
+  Track,
 } from "alpha2/project";
 import { EditorError } from "./document.js";
 
@@ -56,75 +57,133 @@ export function isDataBound(value: unknown): value is DataBoundValue {
   );
 }
 
-function listed(references: readonly DataReference[]): string {
-  return references.map(describeDataReference).join(", ");
-}
-
-/** Refuses removing data set `id` while a place of `project` reads it. */
-export function assertDataUnread(
-  project: Project,
-  id: string,
+/**
+ * Refuses `after`, the project an edit made of `before`, when it still reads a data set, clip or
+ * source the edit removed.
+ */
+export function assertRemovedUnread(
+  before: Project,
+  after: Project,
   operation: string,
 ): void {
-  const references = dataReferences(project).filter((r) => r.data === id);
-  if (references.length)
+  const clips = removedClips(before, after);
+  const sets = removedIds(before.data ?? [], after.data ?? []);
+  const sources = removedIds(before.sources, after.sources);
+  if (sets.size || (clips.size && before.data?.length))
+    assertReferencesKept(dataReferences(after), sets, clips, operation);
+  if (sources.size) assertSourcesUnanchored(after, sources, operation);
+  if (clips.size) assertMattesKept(after, clips, operation);
+}
+
+function removedIds(
+  before: readonly { readonly id: string }[],
+  after: readonly { readonly id: string }[],
+): ReadonlySet<string> {
+  if (before === after) return new Set();
+  let start = 0;
+  while (start < before.length && before[start] === after[start]) start += 1;
+  let same = 0;
+  while (
+    same < Math.min(before.length, after.length) - start &&
+    before.at(-1 - same) === after.at(-1 - same)
+  )
+    same += 1;
+  const changed = (items: typeof before) =>
+    items.slice(start, items.length - same).map((item) => item.id);
+  const kept = new Set(changed(after));
+  return new Set(changed(before).filter((id) => !kept.has(id)));
+}
+
+function removedClips(before: Project, after: Project): ReadonlySet<string> {
+  const now = new Set(after.timeline.tracks);
+  const was = new Set(before.timeline.tracks);
+  const clipsOf = (tracks: readonly Track[]) =>
+    tracks.flatMap((track) => track.clips ?? []);
+  return removedIds(
+    clipsOf(before.timeline.tracks.filter((track) => !now.has(track))),
+    clipsOf(after.timeline.tracks.filter((track) => !was.has(track))),
+  );
+}
+
+function assertReferencesKept(
+  all: readonly DataReference[],
+  sets: ReadonlySet<string>,
+  clips: ReadonlySet<string>,
+  operation: string,
+): void {
+  const refuse = (
+    what: string,
+    id: string,
+    references: readonly DataReference[],
+  ) => {
     throw new EditorError(
       "data_referenced",
-      `Data set ${id} is read by ${listed(references)}`,
+      `${what} by ${references.map(describeDataReference).join(", ")}`,
       operation,
       id,
       true,
       { details: { references } },
     );
-}
-
-/** Refuses removing source `id` while a data set is anchored to it. */
-export function assertSourceUnanchored(
-  project: Project,
-  id: string,
-  operation: string,
-): void {
-  const dataSets = (project.data ?? [])
-    .filter(
-      (set) => set.anchor.type === "source" && set.anchor.source_id === id,
-    )
-    .map((set) => set.id);
-  if (dataSets.length)
-    throw new EditorError(
-      "data_referenced",
-      `Data sets ${dataSets.join(", ")} are anchored to source ${id}`,
-      operation,
-      id,
-      true,
-      { details: { dataSets } },
+  };
+  const lost = all.find((r) => sets.has(r.data))?.data;
+  if (lost !== undefined)
+    refuse(
+      `Data set ${lost} is read`,
+      lost,
+      all.filter((r) => r.data === lost),
+    );
+  const readThrough = all.flatMap((r) =>
+    r.via !== undefined && "clip" in r.via && clips.has(r.via.clip)
+      ? [{ clip: r.via.clip, reference: r }]
+      : [],
+  );
+  if (readThrough.length)
+    refuse(
+      `Clip ${readThrough[0].clip} is read through`,
+      readThrough[0].clip,
+      readThrough.map((read) => read.reference),
     );
 }
 
-/** Refuses removing the clips `removed` while a binding of a staying clip reads through one. */
-export function assertClipsUnread(
-  project: Project,
+function assertSourcesUnanchored(
+  after: Project,
   removed: ReadonlySet<string>,
   operation: string,
 ): void {
-  if (!removed.size || !project.data?.length) return;
-  const references = dataReferences(project).filter(
-    (r) =>
-      r.via !== undefined &&
-      "clip" in r.via &&
-      removed.has(r.via.clip) &&
-      !(r.owner.kind === "clip" && removed.has(r.owner.clip)),
+  const anchored = (after.data ?? []).flatMap((set) =>
+    set.anchor.type === "source" && removed.has(set.anchor.source_id)
+      ? [{ set: set.id, source: set.anchor.source_id }]
+      : [],
   );
-  if (references.length) {
-    const via = references[0].via as { readonly clip: string };
-    throw new EditorError(
-      "data_referenced",
-      `Clip ${via.clip} is read through by ${listed(references)}`,
-      operation,
-      via.clip,
-      true,
-      { details: { references } },
-    );
-  }
+  if (!anchored.length) return;
+  const { source } = anchored[0];
+  const dataSets = anchored
+    .filter((entry) => entry.source === source)
+    .map((entry) => entry.set);
+  throw new EditorError(
+    "data_referenced",
+    `Data sets ${dataSets.join(", ")} are anchored to source ${source}`,
+    operation,
+    source,
+    true,
+    { details: { dataSets } },
+  );
+}
+
+function assertMattesKept(
+  after: Project,
+  removed: ReadonlySet<string>,
+  operation: string,
+): void {
+  for (const track of after.timeline.tracks)
+    for (const { matte } of track.clips ?? [])
+      if (matte != null && removed.has(matte.source))
+        throw new EditorError(
+          "matte_source",
+          `clip ${matte.source} is another clip's matte`,
+          operation,
+          matte.source,
+        );
 }
 
 /** Ids of the data sets whose object differs between `before` and `after`, or that only one has. */

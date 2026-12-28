@@ -1,9 +1,9 @@
 use std::fmt::Write as _;
-use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::Cursor;
+use std::sync::atomic::Ordering;
 
 use crate::mp4::tests::{corpus_dir, packets};
+use crate::tests::CountedReads;
 use crate::{ContainerReader, DemuxError, MatroskaReader, Packet, TrackInfo};
 
 /// Opens `data` and reads and seeks every track; damaged data may fail but must not panic.
@@ -80,7 +80,7 @@ fn hostile_sizes_are_refused_without_allocating() {
     assert!(MatroskaReader::new(Cursor::new(Vec::new())).is_err());
 }
 
-fn from_hex(text: &str) -> Vec<u8> {
+pub(super) fn from_hex(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
         .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
@@ -89,18 +89,18 @@ fn from_hex(text: &str) -> Vec<u8> {
 
 /// The EBML header, an unknown-sized Segment and a Tracks element of `tracks` bytes (hex) that
 /// holds one entry, followed by `rest`.
-fn file(tracks: &str, rest: &str) -> Vec<u8> {
+pub(super) fn file(tracks: &str, rest: &str) -> Vec<u8> {
     from_hex(&format!(
         "1a45dfa38b4282886d6174726f736b611853806701ffffffffffffff1654ae6b{tracks}{rest}"
     ))
 }
 
 /// A track entry for 16-bit stereo PCM at `rate` (a big-endian `f64` in hex).
-fn pcm_track(rate: &str) -> String {
+pub(super) fn pcm_track(rate: &str) -> String {
     format!("aaaea8d78101838102868d415f50434d2f494e542f4c4954e191b588{rate}9f810262648110")
 }
 
-const RATE_48K: &str = "40e7700000000000";
+pub(super) const RATE_48K: &str = "40e7700000000000";
 
 fn only_packets(data: Vec<u8>) -> Vec<Packet> {
     let mut reader = MatroskaReader::new(Cursor::new(data)).expect("opens");
@@ -206,7 +206,7 @@ fn laced_sbr_aac_frames_step_by_one_output_frame() {
     assert_eq!((rate, times), (Some(48_000), vec![0, 43, 85]));
 }
 
-fn element(id: &str, body: &str) -> String {
+pub(super) fn element(id: &str, body: &str) -> String {
     assert!(body.len() / 2 < 0x7f, "one-byte EBML size");
     format!("{id}{:02x}{body}", 0x80 | (body.len() / 2))
 }
@@ -300,25 +300,6 @@ fn explicit_sbr_and_synthesized_mono_sbr_stay_one_channel() {
     );
 }
 
-struct CountedReads {
-    inner: Cursor<Vec<u8>>,
-    read: Arc<AtomicU64>,
-}
-
-impl Read for CountedReads {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.inner.read(buf)?;
-        self.read.fetch_add(read as u64, Ordering::Relaxed);
-        Ok(read)
-    }
-}
-
-impl Seek for CountedReads {
-    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(pos)
-    }
-}
-
 fn bytes_read_seeking_past_the_last_block(clusters: usize) -> (u64, u64) {
     let padding = 1 << 18;
     let mut empty = from_hex(&format!(
@@ -331,11 +312,7 @@ fn bytes_read_seeking_past_the_last_block(clusters: usize) -> (u64, u64) {
         data.extend_from_slice(&empty);
     }
     let length = data.len() as u64;
-    let read = Arc::new(AtomicU64::new(0));
-    let source = CountedReads {
-        inner: Cursor::new(data),
-        read: Arc::clone(&read),
-    };
+    let (source, read) = CountedReads::of(data);
     let mut reader = MatroskaReader::new(source).expect("opens");
     let track = reader.tracks()[0].id;
     read.store(0, Ordering::Relaxed);

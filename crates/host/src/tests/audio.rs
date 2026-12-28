@@ -408,7 +408,7 @@ fn windowed_audio_returns_a_short_block_at_source_eof() {
     let whole_source = alpha2_engine::AudioNeed {
         source_id: source.clone(),
         stream: None,
-        source_range: TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(48_000))
+        source_range: TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(96_000))
             .expect("valid audio range"),
     };
 
@@ -416,35 +416,24 @@ fn windowed_audio_returns_a_short_block_at_source_eof() {
         .prepare(&[whole_source], &CancelToken::default())
         .expect("decode through source EOF");
 
-    assert!(
-        sources.block(&source, None, 0, 1_000_000).is_some(),
-        "the provider contract permits fewer frames at source EOF"
-    );
-}
+    let span = sources.block(&source, None, 0, 1_000_000).expect("span");
+    assert!(span.covers(0, 1_000_000));
+    assert!(span.block.end_sample() < 48_000);
 
-#[test]
-fn audio_eof_padding_stops_at_the_declared_container_end() {
-    let mut block = AudioBlock {
-        start_sample: 0,
-        sample_rate: 48_000,
-        speakers: alpha2_media::SpeakerLayout::MONO,
-        channels: vec![vec![1.0; 4_700]],
+    let past_the_end = alpha2_engine::AudioNeed {
+        source_id: source.clone(),
+        stream: None,
+        source_range: TimeRange::new(
+            MediaTime::from_ticks(120_000),
+            MediaTime::from_ticks(168_000),
+        )
+        .expect("valid audio range"),
     };
-
-    pad_audio_window_to_declared_end(
-        &mut block,
-        6_000,
-        Some(MediaTime::from_ticks(12_000)),
-        48_000,
-    );
-
-    assert_eq!(block.channels[0].len(), 4_802);
-    assert_eq!(block.channels[0][4_699].to_bits(), 1.0_f32.to_bits());
-    assert!(
-        block.channels[0][4_700..]
-            .iter()
-            .all(|sample| sample.to_bits() == 0.0_f32.to_bits())
-    );
+    sources
+        .prepare(&[past_the_end], &CancelToken::default())
+        .expect("a read past source EOF");
+    let span = sources.block(&source, None, 48_000, 19_200).expect("span");
+    assert!(span.covers(48_000, 67_200));
 }
 
 /// Measures the audio's offset against the video, in samples.

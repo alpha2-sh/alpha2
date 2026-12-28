@@ -8,8 +8,13 @@ use crate::types::caster_planes;
 type Composed = (Vec<u8>, Option<Vec<u8>>, Vec<Vec<u8>>);
 
 std::thread_local! {
-    // Already `const`; clippy misreads the emulated-TLS expansion used on Android.
-    #[allow(clippy::missing_const_for_thread_local)]
+    #[cfg_attr(
+        target_os = "android",
+        allow(
+            clippy::missing_const_for_thread_local,
+            reason = "clippy misreads the emulated-TLS expansion on Android"
+        )
+    )]
     static COMPARED: Cell<Option<usize>> = const { Cell::new(None) };
 }
 

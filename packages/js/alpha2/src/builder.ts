@@ -67,6 +67,18 @@ export function toTicks(time: Time): number {
   return time.ticks;
 }
 
+function endOf(at: Time, duration: Time): number {
+  return typeof at === "number" && typeof duration === "number"
+    ? toTicks(at + duration)
+    : toTicks(at) + toTicks(duration);
+}
+
+function sameTime(a: Time, b: Time): boolean {
+  return typeof a === "number" || typeof b === "number"
+    ? a === b
+    : a.ticks === b.ticks;
+}
+
 export type IdKind = "source" | "track" | "clip" | "composition";
 
 /** Called in build order; the builder calls again when an id of that kind is already taken. */
@@ -107,10 +119,17 @@ export interface ClipOptions {
   readonly source: string;
   /** Timeline start. */
   readonly at: Time;
+  /**
+   * Timeline length. In seconds the clip ends at `at + duration`, rounded once, so it meets a clip
+   * placed there.
+   */
   readonly duration: Time;
   /** Source start (default 0). */
   readonly sourceIn?: Time;
-  /** Source duration (default `duration`). Twice `duration` plays twice as fast. */
+  /**
+   * Source duration (default `duration`). Twice `duration` plays twice as fast; the same as
+   * `duration` plays at exactly normal speed.
+   */
   readonly sourceDuration?: Time;
   /** Time-stretches instead of resampling at non-unit speed (sets `audio.preserve_pitch`). */
   readonly preservePitch?: boolean;
@@ -140,6 +159,7 @@ export interface ClipOptions {
 
 export interface CueOptions {
   readonly at: Time;
+  /** In seconds the cue ends at `at + duration`, rounded once, so it meets a cue placed there. */
   readonly duration: Time;
   /** A string or runs. A run's `time` is in ticks from the cue start (for karaoke timing). */
   readonly text: TextContent;
@@ -396,9 +416,13 @@ export class TrackBuilder {
       );
     }
     const start = toTicks(options.at);
-    const duration = toTicks(options.duration);
-    const sourceStart = toTicks(options.sourceIn ?? 0);
-    const sourceDuration = toTicks(options.sourceDuration ?? options.duration);
+    const end = endOf(options.at, options.duration);
+    const sourceIn = options.sourceIn ?? 0;
+    const sourceDuration = options.sourceDuration ?? options.duration;
+    const sourceStart = toTicks(sourceIn);
+    const sourceEnd = sameTime(sourceDuration, options.duration)
+      ? sourceStart + (end - start)
+      : endOf(sourceIn, sourceDuration);
     const id = this.#clipId(options.id);
     this.#clips.push({
       ...options.with,
@@ -422,8 +446,8 @@ export class TrackBuilder {
       ...(options.timeMap === undefined ? {} : { time_map: options.timeMap }),
       id,
       source_id: options.source,
-      timeline_range: { start, end: start + duration },
-      source_range: { start: sourceStart, end: sourceStart + sourceDuration },
+      timeline_range: { start, end },
+      source_range: { start: sourceStart, end: sourceEnd },
     });
     return id;
   }
@@ -502,9 +526,11 @@ export class CaptionTrackBuilder {
 
   /** Adds a cue. Cues may be added in any order. */
   cue(options: CueOptions): this {
-    const start = toTicks(options.at);
     this.#cues.push({
-      timeline_range: { start, end: start + toTicks(options.duration) },
+      timeline_range: {
+        start: toTicks(options.at),
+        end: endOf(options.at, options.duration),
+      },
       text: options.text,
       ...(options.speaker === undefined ? {} : { speaker: options.speaker }),
       ...(options.style === undefined ? {} : { style: options.style }),

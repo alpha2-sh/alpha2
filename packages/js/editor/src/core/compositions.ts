@@ -7,8 +7,9 @@ import type {
   Project,
 } from "alpha2/project";
 import { MAX_COMPOSITION_DEPTH, MAX_INLINED_NODES } from "alpha2/project";
-import { copyComposition } from "alpha2/edit";
+import { copyCompositionTree, mapVia } from "alpha2/edit";
 import { EditorError } from "./document.js";
+import { generatorEffect, nodeEffect } from "./effects.js";
 
 /** One entry of a clip's effect stack, an effect node of its composition. */
 export interface StackEntry {
@@ -253,13 +254,66 @@ export function withoutUndrawn<P extends Project>(
   return { project: rest as P, removed };
 }
 
+/** What {@link ownCompositions} is given for one clip. */
+export interface ClipToOwn<P extends Project> {
+  readonly clip: ClipOf<P>;
+  /** The compositions the clip drew when it was copied. */
+  readonly compositions?: readonly CompositionOf<P>[] | undefined;
+}
+
 /**
- * `project` with `clip` given compositions no other clip draws, for a clip a command puts down (a
- * paste, a duplicate). With `compositions` (those the clip drew when copied) it shows copies of
- * them. Otherwise it shows a copy of its composition when anything else draws it or a group
- * definition in it, and the composition itself when nothing does. Copies take free ids based on
- * `<root>~<clip id>` ({@link copyComposition}). Returns the copies' ids by their originals'.
+ * `project` with compositions no other clip draws for each of `entries`, the clips one command puts
+ * down (a paste, a duplicate, a copied track); `project` does not hold them yet. A clip with
+ * `compositions` shows copies of those. Any other shows a copy of its composition when the project
+ * or an earlier entry draws it or a group definition in it, and the composition itself when nothing
+ * does. Copies take free ids based on `<root>~<clip id>` ({@link copyComposition}). Returns the
+ * clips in the order given and each copy as an `[original id, copy id]` pair.
  */
+export function ownCompositions<P extends Project>(
+  project: P,
+  entries: readonly ClipToOwn<P>[],
+): {
+  readonly project: P;
+  readonly clips: readonly ClipOf<P>[];
+  readonly copies: readonly (readonly [string, string])[];
+} {
+  if (!entries.some(({ clip }) => clip.composition != null))
+    return { project, clips: entries.map(({ clip }) => clip), copies: [] };
+  const byId = (compositions: readonly CompositionOf<P>[]) =>
+    new Map(compositions.map((c) => [c.id, c]));
+  const held = byId(project.compositions ?? []);
+  const taken = new Set(held.keys());
+  const drawn = drawnCompositions(project);
+  const added: CompositionOf<P>[] = [];
+  const copies: (readonly [string, string])[] = [];
+  const clips = entries.map(({ clip, compositions }): ClipOf<P> => {
+    const reference = clip.composition;
+    if (reference == null) return clip;
+    if (!compositions) {
+      const tree = compositionTree(project, reference.id);
+      if (!tree.some((c) => drawn.has(c.id))) {
+        for (const c of tree) drawn.add(c.id);
+        return clip;
+      }
+    }
+    const made = copyCompositionTree(
+      compositions ? byId(compositions) : held,
+      taken,
+      reference.id,
+      clip.id,
+    );
+    const id = made.copies.get(reference.id);
+    if (id === undefined) return clip;
+    added.push(...made.copied);
+    copies.push(...made.copies);
+    return { ...clip, composition: { ...reference, id } };
+  });
+  if (!added.length) return { project, clips, copies };
+  const compositions = [...(project.compositions ?? []), ...added];
+  return { project: { ...project, compositions }, clips, copies };
+}
+
+/** {@link ownCompositions} for one clip. */
 export function ownComposition<P extends Project>(
   project: P,
   clip: ClipOf<P>,
@@ -267,23 +321,10 @@ export function ownComposition<P extends Project>(
 ): {
   readonly project: P;
   readonly clip: ClipOf<P>;
-  readonly copies: ReadonlyMap<string, string>;
+  readonly copies: readonly (readonly [string, string])[];
 } {
-  const reference = clip.composition;
-  const none = { project, clip, copies: new Map<string, string>() };
-  if (reference == null) return none;
-  if (!compositions) {
-    const tree = compositionTree(project, reference.id);
-    if (!tree.length) return none;
-    const elsewhere = drawnCompositions(project);
-    if (!tree.some((c) => elsewhere.has(c.id))) return none;
-  } else if (!compositions.some((c) => c.id === reference.id)) return none;
-  const copy = copyComposition(project, reference.id, clip.id, compositions);
-  return {
-    project: copy.project as P,
-    clip: { ...clip, composition: { ...reference, id: copy.id } },
-    copies: copy.copies,
-  };
+  const owned = ownCompositions(project, [{ clip, compositions }]);
+  return { ...owned, clip: owned.clips[0] };
 }
 
 /** What draws composition `id` directly: clips that show it, sources, and group nodes. */
@@ -325,14 +366,17 @@ export function compositionUsers(
 
 /**
  * `project` with clip `clipId` showing its own copy of its composition tree when anything else
- * draws a member of it, which is copy on write for a clip-addressed edit. Returns the copies' ids
- * by their originals' (empty when the clip already owns its tree).
+ * draws a member of it, which is copy on write for a clip-addressed edit. Returns each copy as an
+ * `[original id, copy id]` pair (none when the clip already owns its tree).
  */
 export function detachComposition<P extends Project>(
   project: P,
   clipId: string,
-): { readonly project: P; readonly copies: ReadonlyMap<string, string> } {
-  const unchanged = { project, copies: new Map<string, string>() };
+): {
+  readonly project: P;
+  readonly copies: readonly (readonly [string, string])[];
+} {
+  const unchanged = { project, copies: [] };
   let clip: ClipOf<P> | undefined;
   for (const track of project.timeline.tracks)
     clip ??= (track.clips ?? []).find((c) => c.id === clipId) as
@@ -341,7 +385,7 @@ export function detachComposition<P extends Project>(
   // Drops this clip's own use, so `ownComposition` sees only the other users.
   const without = setClipComposition(project, clipId, undefined) as P;
   const owned = ownComposition(without, clip);
-  if (!owned.copies.size) return unchanged;
+  if (!owned.copies.length) return unchanged;
   return {
     project: setClipComposition(
       owned.project,
@@ -500,8 +544,8 @@ export function shownSources(
 
 /**
  * Ids of the effect resources read by what `tracks` draw: those named by evaluated (not bypassed)
- * effect and transition nodes and by the tracks' transitions. Only these must be registered for a
- * render.
+ * effect, transition and generator nodes, by drawn generated sources, and by the tracks'
+ * transitions. Only these must be registered for a render.
  */
 export function drawnEffectResources(
   project: Project,
@@ -517,13 +561,16 @@ function drawn(
 ): { sources: Set<string>; resources: Set<string> } {
   const used = new Set<string>();
   const resources = new Set<string>();
-  const named = (
-    effect: { resources?: Record<string, string> } | undefined,
-  ) => {
+  const named = (effect: ClipEffect | undefined) => {
     for (const id of Object.values(effect?.resources ?? {})) resources.add(id);
   };
   const walked = new Set<string>();
   const sources = new Map(project.sources.map((s) => [s.id, s]));
+  const walkSource = (id: string) => {
+    const source = sources.get(id);
+    named(generatorEffect(source?.generator));
+    walk(source?.composition);
+  };
   const reads = compositionReads(project.compositions ?? []);
   const walk = (id: string | null | undefined) => {
     if (id == null || walked.has(id)) return;
@@ -538,14 +585,10 @@ function drawn(
       seen.add(node.id);
       if (node.op.type === "media") {
         used.add(node.op.source_id);
-        walk(sources.get(node.op.source_id)?.composition);
+        walkSource(node.op.source_id);
       }
       if (node.op.type === "group") walk(node.op.composition);
-      if (
-        (node.op.type === "effect" || node.op.type === "transition") &&
-        !node.bypass
-      )
-        named(node.op.effect);
+      if (!node.bypass) named(nodeEffect(node.op));
       for (const key of reads.neededInputs(node)) {
         const input = inputOf(node.op, key);
         if (input !== undefined) pending.push(input);
@@ -558,7 +601,7 @@ function drawn(
       used.add(clip.source_id);
       // A composition source is drawn only where the clip's own composition draws the clip.
       if (clip.composition == null || reads.drawsClip(clip.composition.id))
-        walk(sources.get(clip.source_id)?.composition);
+        walkSource(clip.source_id);
       walk(clip.composition?.id);
     }
   }
@@ -1184,9 +1227,10 @@ export function groupNodes<C extends Composition>(
 
 /**
  * `composition` with group node `groupId` replaced by its definition's nodes, under ids based on
- * `<group>-<node>`. Group inputs read what the group node's inputs read, controls keep the group
- * node's values, and readers of the group read its output. Returns new ids by inner id. The picture
- * does not change. Throws when `groupId` is not a group node of `composition`.
+ * `<group>-<node>`, which their data bindings read through too. Group inputs read what the group
+ * node's inputs read, controls keep the group node's values, and readers of the group read its
+ * output. Returns new ids by inner id. The picture does not change. Throws when `groupId` is not a
+ * group node of `composition`.
  */
 export function ungroupNode<C extends Composition>(
   composition: C,
@@ -1222,7 +1266,10 @@ export function ungroupNode<C extends Composition>(
   const inlined = (definition.nodes ?? [])
     .filter((node) => ids.has(node.id))
     .map((node): CompositionNode => {
-      let next = node.op;
+      let next = mapVia(node.op, (via) => {
+        const through = "node" in via ? ids.get(via.node) : undefined;
+        return through === undefined ? undefined : { node: through };
+      });
       for (const key of inputKeys(next))
         next = withInput(next, key, resolve(inputOf(node.op, key)));
       for (const control of definition.controls ?? []) {

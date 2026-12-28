@@ -19,8 +19,6 @@ pub trait WindowedAudioDecoder: Decoder {
     fn channels(&self) -> usize;
     /// The speaker each channel feeds.
     fn speakers(&self) -> SpeakerLayout;
-    /// Where the source's audio ends, as the project reads it; `None` when unknown.
-    fn audio_duration(&self) -> Option<MediaTime>;
 }
 
 /// Why the windows could not hold what a mix reads.
@@ -205,14 +203,10 @@ impl<D: WindowedAudioDecoder> WindowedAudioSource<D> {
                 DecodeEvent::Retry | DecodeEvent::Video(_) => {}
             }
         }
-        let declared_duration = self.decoder.audio_duration();
         let window = self
             .window
             .as_mut()
             .ok_or_else(|| AudioWindowError::Broken("audio window disappeared".to_owned()))?;
-        if self.ended {
-            pad_audio_window_to_declared_end(window, end, declared_duration, sample_rate);
-        }
         // Reading backward, what lies before this read is what the next reads want.
         if !backward {
             trim_audio_window(window, start);
@@ -549,33 +543,6 @@ pub fn append_audio_block(
     Ok(())
 }
 
-/// Pads no further than the declared duration plus the interpolation margin; does nothing without
-/// a declared duration.
-pub fn pad_audio_window_to_declared_end(
-    window: &mut AudioBlock,
-    requested_end: i64,
-    declared_duration: Option<MediaTime>,
-    sample_rate: u32,
-) {
-    let window_start = window.start_sample;
-    let window_end = window_start.saturating_add(audio_block_frames(window));
-    let Some(declared_end) =
-        declared_duration.map(|duration| ticks_to_samples_ceil(duration.ticks(), sample_rate))
-    else {
-        return;
-    };
-    let padded_end = requested_end.min(declared_end.saturating_add(AUDIO_INTERPOLATION_MARGIN));
-    let Ok(padding) = usize::try_from(padded_end.saturating_sub(window_end).max(0)) else {
-        return;
-    };
-    if padding == 0 {
-        return;
-    }
-    for channel in &mut window.channels {
-        channel.resize(channel.len().saturating_add(padding), 0.0);
-    }
-}
-
 /// Drops what `window` holds before `requested_start`.
 pub fn trim_audio_window(window: &mut AudioBlock, requested_start: i64) {
     let window_start = window.start_sample;
@@ -643,10 +610,6 @@ impl WindowedAudioDecoder for alpha2_host_media::audio_stream::AudioStream {
 
     fn speakers(&self) -> SpeakerLayout {
         Self::speakers(self)
-    }
-
-    fn audio_duration(&self) -> Option<MediaTime> {
-        Self::audio_duration(self)
     }
 }
 

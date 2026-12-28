@@ -69,7 +69,11 @@ pub(crate) enum PaintItem {
         place: Placement,
     },
     /// The text with this index, its texture origin at `place`.
-    Text { index: usize, place: Placement },
+    Text {
+        index: usize,
+        place: Placement,
+        layered: bool,
+    },
     Image {
         input: String,
         rect: [f64; 4],
@@ -92,6 +96,7 @@ pub(crate) struct TextBox {
     /// Where its layout box's top-left corner lies in its texture.
     pub(crate) corner: [u32; 2],
     pub(crate) size: [u32; 2],
+    pub(crate) shadow_reach: [u32; 4],
 }
 
 enum Building {
@@ -103,6 +108,7 @@ enum Building {
         index: usize,
         origin: [i32; 2],
         bounds: IRect,
+        layered: bool,
     },
     Image {
         input: String,
@@ -246,7 +252,7 @@ impl Builder<'_> {
                     self.node(child, out);
                 }
             }
-            NodeContent::Text(_) => {
+            NodeContent::Text(content) => {
                 let index = self.text;
                 self.text += 1;
                 if let Some(Some(text)) = self.texts.get(index) {
@@ -257,15 +263,20 @@ impl Builder<'_> {
                         corner[1].saturating_sub_unsigned(text.corner[1]),
                     ];
                     let bounds = IRect::new(
-                        origin[0],
-                        origin[1],
-                        origin[0].saturating_add_unsigned(text.size[0]),
-                        origin[1].saturating_add_unsigned(text.size[1]),
+                        origin[0].saturating_sub_unsigned(text.shadow_reach[0]),
+                        origin[1].saturating_sub_unsigned(text.shadow_reach[1]),
+                        origin[0].saturating_add_unsigned(
+                            text.size[0].saturating_add(text.shadow_reach[2]),
+                        ),
+                        origin[1].saturating_add_unsigned(
+                            text.size[1].saturating_add(text.shadow_reach[3]),
+                        ),
                     );
                     out.push(Building::Text {
                         index,
                         origin,
                         bounds,
+                        layered: content.casts_shadows(),
                     });
                 }
             }
@@ -446,7 +457,7 @@ fn add_vector(out: &mut Vec<Building>, ops: Vec<VectorOp>, bounds: IRect) {
 }
 
 /// Finalizes an item: vector batches become scenes, and an unclipped, normally blended group of
-/// one non-rotating item collapses into it.
+/// one non-rotating, single-picture item collapses into it.
 fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
     let scene = |ops| Arc::new(VectorScene::new(ops, canvas.width, canvas.height));
     Some(match item {
@@ -454,8 +465,14 @@ fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
             scene: scene(ops),
             place: Placement::IDENTITY,
         },
-        Building::Text { index, origin, .. } => PaintItem::Text {
+        Building::Text {
             index,
+            origin,
+            layered,
+            ..
+        } => PaintItem::Text {
+            index,
+            layered,
             place: Placement {
                 position: origin.map(f64::from),
                 ..Placement::IDENTITY
@@ -499,9 +516,11 @@ fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
                     Some(PaintItem::Text {
                         index,
                         place: inner,
+                        layered: false,
                     }) if !inner.rotates => {
                         return Some(PaintItem::Text {
                             index,
+                            layered: false,
                             place: place.then(inner),
                         });
                     }

@@ -53,9 +53,12 @@ print(result["output"], result["videoPipeline"], result["frames"])
 - A client keeps up to `concurrency` `alpha2-host` processes and sends each one request at a
   time, so later requests skip the start. A host serves until it decides a new process would do
   better (memory, request count, idle time) and drains; the client then starts another. A host
-  takes only requests that would start a host with its environment, decode and renderer modes
-  included, so changing `os.environ` starts new hosts. `client.close()`, or a `with` block, ends
-  them; an idle host never keeps Python from exiting.
+  takes only requests with the decode and renderer modes it started with. `client.close()`, or a
+  `with` block, ends them; an idle host never keeps Python from exiting.
+- A client copies `os.environ` when it is made and starts every host with that copy, so changing a
+  variable later has no effect on it. The module-level functions (`alpha2.export`, `alpha2.still`
+  and the others) share a client that copies it at their first call. To use a changed environment,
+  make a new `HostClient`.
 - A forked child (`os.fork`, or `multiprocessing` with the `fork` start method) does not use the
   hosts it inherits: it starts its own on its first request, and the parent keeps its hosts.
   Capability reports the parent already had stay cached in the child.

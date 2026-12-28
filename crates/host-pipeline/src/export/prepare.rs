@@ -163,9 +163,10 @@ pub enum SurfaceImportError {
     /// The device cannot import this surface, and is fine: the stream's frames can still be
     /// decoded into memory.
     Refused(String),
-    /// The import failed; `fault` says what it tells about the device.
+    /// The import failed. Without a `fault` the stream's frames can still be decoded into memory,
+    /// as after a refusal.
     Failed {
-        /// A lost, hung or timed-out device, or exhausted memory.
+        /// A lost, hung or timed-out device, or exhausted memory: the export ends.
         fault: Option<alpha2_media::GpuFault>,
         /// Why.
         message: String,
