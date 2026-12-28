@@ -124,7 +124,7 @@ pub struct RenderGraph<'a> {
     pub(crate) output: Option<RenderNodeId>,
     /// Blend space for this graph's composites; `None` uses the renderer's.
     pub(crate) blend_space: Option<crate::BlendSpace>,
-    stop: Option<alpha2_media::CancelToken>,
+    pub(crate) stop: Option<alpha2_media::CancelToken>,
     pub(crate) extents: Vec<RenderSize>,
     pub(crate) content_regions: Vec<crate::composite::PixelRect>,
 }
