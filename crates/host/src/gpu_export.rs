@@ -20,7 +20,7 @@ use crate::gpu_output::GpuOutputRefusal;
 use crate::host::{Host, cancelled_export, effective_range_json, normalize_export_audio};
 use crate::metrics::{
     ExportMetrics, VideoPipeline, export_metrics_json, frames_per_second, gpu_encode_frame_bound,
-    gpu_encode_pipeline_limits,
+    gpu_encode_least_bytes, gpu_encode_pipeline_limits,
 };
 use crate::protocol::{HostError, LoudnessRequest};
 use crate::trace::{AudioBlockTrace, ExportTrace, VideoFrameTrace};
@@ -273,6 +273,21 @@ impl Host {
         crate::config::configured_gpu_encode(hazard)
     }
 
+    fn only_the_gpu_path_encodes(
+        &self,
+        capability: &HardwareEncodeCapability,
+        pinned: Option<&str>,
+    ) -> bool {
+        self.input_policy == crate::config::VideoInputPolicy::GpuRequired
+            || pinned.is_some() && capability.gpu_input_only
+            || !alpha2_native::first_video_encoder(
+                capability.codec,
+                pinned,
+                alpha2_native::EncoderProof::TestEncode,
+            )
+            .is_ok_and(|encoder| encoder.hardware_accelerated)
+    }
+
     /// Renders into the backend's NV12 plane textures, hands them to an encoder surface, and muxes
     /// the packets, with no readback buffer or CPU frame pool.
     ///
@@ -295,6 +310,7 @@ impl Host {
         output: &alpha2_native::OutputTarget,
         (started, encoder_probe): (Instant, std::time::Duration),
         (device, capability): (&HardwareEncodeDevice, &HardwareEncodeCapability),
+        requested_video_encoder: Option<&str>,
         transcode: &Result<TranscodePlan, String>,
         pipeline_failure: &PipelineFailure,
         progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
@@ -317,13 +333,14 @@ impl Host {
         let total_frames = exporter.progress().total;
         // The whole in-flight budget buys the plane ring and encoder surfaces. A budget too small
         // refuses before the output exists.
-        let pipeline_limits = gpu_encode_pipeline_limits(
-            capability,
-            size,
-            self.memory.in_flight_budget(),
-            configured_encode_channel_depth(),
-        )
-        .map_err(GpuEncodeOutcome::Unavailable)?;
+        let budget = self.memory.in_flight_budget().raised_on_gpu(
+            gpu_encode_least_bytes(capability, size),
+            self.gpu_renderer().gpu_memory_budget(),
+            || self.only_the_gpu_path_encodes(capability, requested_video_encoder),
+        );
+        let pipeline_limits =
+            gpu_encode_pipeline_limits(capability, size, budget, configured_encode_channel_depth())
+                .map_err(GpuEncodeOutcome::Unavailable)?;
 
         let open_started = Instant::now();
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Output, "encoder open");

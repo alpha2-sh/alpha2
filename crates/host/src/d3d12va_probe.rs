@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use alpha2_gpu::GpuContext;
-use alpha2_host_media::probe_cache::{ChildProbeEnd, KeptAnswers};
+use alpha2_host_media::probe_cache::{
+    ChildProbeEnd, KeptAnswers, LostEncoder, record_lost_encoder,
+};
 use alpha2_native::{D3D12EncodeProbe, NativeVideoCodec};
 use alpha2_native_gpu::{D3D12EncodeCodec, SharedD3D12Context};
 use serde_json::{Value, json};
@@ -64,11 +66,37 @@ fn test_encode(
         return answer;
     }
     let (answer, end) = run_child(luid, codec, alpha2_native_gpu::d3d12_wait_timeout(), None);
-    answers.record((luid, codec), &answer, end.keep());
+    keep(
+        &mut answers,
+        (luid, codec),
+        &shared.gpu().capabilities().adapter_name,
+        &answer,
+        end,
+    );
     answer
 }
 
-pub struct Prewarm(Vec<std::thread::JoinHandle<(Key, Answer, ChildProbeEnd)>>);
+fn keep(
+    answers: &mut KeptAnswers<Key, Answer>,
+    key: Key,
+    adapter: &str,
+    answer: &Answer,
+    end: ChildProbeEnd,
+) {
+    if let (ChildProbeEnd::TimedOut, Err(reason)) = (end, answer) {
+        record_lost_encoder(LostEncoder {
+            name: format!("{}_d3d12va", key.1.as_str()),
+            on: adapter.to_owned(),
+            reason: reason.clone(),
+        });
+    }
+    answers.record(key, answer, end.keep());
+}
+
+pub struct Prewarm {
+    adapter: String,
+    children: Vec<std::thread::JoinHandle<(Key, Answer, ChildProbeEnd)>>,
+}
 
 /// A child spends most of its time opening the device (`wgpu` asks every DX12 adapter, which wakes
 /// a sleeping discrete GPU), so it runs while the host makes its renderer.
@@ -77,15 +105,20 @@ pub fn start_prewarm(
     codecs: &[NativeVideoCodec],
     timeout: Duration,
 ) -> Prewarm {
+    let adapter = shared.gpu().capabilities().adapter_name.clone();
     let Some(identity) = shared.adapter() else {
-        return Prewarm(Vec::new());
+        return Prewarm {
+            adapter,
+            children: Vec::new(),
+        };
     };
     let luid = identity.luid;
     let answers = ANSWERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Prewarm(
-        codecs
+    Prewarm {
+        adapter,
+        children: codecs
             .iter()
             .copied()
             .filter(|codec| answers.get(&(luid, *codec)).is_none())
@@ -99,13 +132,13 @@ pub fn start_prewarm(
                     .ok()
             })
             .collect(),
-    )
+    }
 }
 
 impl Prewarm {
     pub fn finish(self) {
         let answered: Vec<(Key, Answer, ChildProbeEnd)> = self
-            .0
+            .children
             .into_iter()
             .filter_map(|child| child.join().ok())
             .collect();
@@ -113,7 +146,7 @@ impl Prewarm {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (key, answer, end) in answered {
-            answers.record(key, &answer, end.keep());
+            keep(&mut answers, key, &self.adapter, &answer, end);
         }
     }
 }
@@ -704,11 +737,26 @@ mod tests {
         let key = (0xAB12C, NativeVideoCodec::H264);
         let (answer, end) = run_child(key.0, key.1, Duration::from_secs(60), Some("busy"));
         assert_eq!(end, ChildProbeEnd::Answered { busy: true }, "{answer:?}");
-        answers.record(key, &answer, end.keep());
+        let adapter = "an adapter with a hung child";
+        keep(&mut answers, key, adapter, &answer, end);
         assert_eq!(answers.get(&key), None, "a busy device is asked again");
+        let lost = || {
+            alpha2_host_media::probe_cache::lost_encoders()
+                .into_iter()
+                .find(|lost| lost.on == adapter)
+        };
+        assert_eq!(lost(), None);
         let (answer, end) = run_child(key.0, key.1, Duration::from_millis(200), Some("hang"));
         assert_eq!(end, ChildProbeEnd::TimedOut, "{answer:?}");
-        answers.record(key, &answer, end.keep());
+        keep(&mut answers, key, adapter, &answer, end);
+        assert_eq!(
+            lost(),
+            Some(LostEncoder {
+                name: "h264_d3d12va".to_owned(),
+                on: adapter.to_owned(),
+                reason: answer.clone().expect_err("hung"),
+            })
+        );
         assert_eq!(
             answers.get(&key),
             Some(answer),

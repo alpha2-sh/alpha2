@@ -1114,7 +1114,7 @@ impl GpuFault {
 /// Typed decoder failure.
 ///
 /// Damage the decoder policy skips is reported through diagnostics, not as an error; damage it
-/// does not skip is an adapter failure.
+/// does not skip is [`DecodeError::Damaged`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum DecodeError {
@@ -1124,6 +1124,8 @@ pub enum DecodeError {
     OutOfRange,
     /// The adapter does not support this media representation.
     Unsupported(String),
+    /// The media is damaged and the decoder policy does not skip the damage.
+    Damaged(String),
     /// Adapter-specific failure, represented as stable text rather than a platform type.
     Adapter(String),
     /// A GPU call failed; `message` names the call and its platform status.
@@ -1201,7 +1203,7 @@ impl DecodeError {
     pub const fn is_fatal(&self) -> bool {
         matches!(
             self,
-            Self::Unsupported(_) | Self::Adapter(_) | Self::Gpu { .. }
+            Self::Unsupported(_) | Self::Damaged(_) | Self::Adapter(_) | Self::Gpu { .. }
         )
     }
 }
@@ -1212,6 +1214,7 @@ impl fmt::Display for DecodeError {
             Self::Cancelled => formatter.write_str("decode was cancelled"),
             Self::OutOfRange => formatter.write_str("decode request is out of range"),
             Self::Unsupported(message) => write!(formatter, "unsupported media: {message}"),
+            Self::Damaged(message) => write!(formatter, "damaged media: {message}"),
             Self::Adapter(message) | Self::Gpu { message, .. } => {
                 write!(formatter, "decoder adapter failed: {message}")
             }

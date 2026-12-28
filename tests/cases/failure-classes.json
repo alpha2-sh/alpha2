@@ -48,6 +48,7 @@
     "MEDIA_RANGE_UNSUPPORTED": { "code": "INVALID_INPUT", "resource": "unknown" },
     "MEDIA_REJECTED": { "code": "INVALID_INPUT", "resource": "unknown" },
     "MEDIA_CHANGED": { "code": "INVALID_INPUT", "resource": "unknown" },
+    "MEDIA_DAMAGED": { "code": "INVALID_INPUT", "resource": "unknown" },
     "INTERNAL": { "code": "DEFECT", "resource": "unknown" },
     "ALPHA2_ERROR": { "code": "UNKNOWN", "resource": "unknown" }
   },

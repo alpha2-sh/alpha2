@@ -5,6 +5,7 @@ use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use alpha2_host_media::probe_cache::{LostEncoder, record_lost_encoder};
 use alpha2_media::{BitrateMode, ColorMetadata, EncodeError, VideoRateControl};
 use alpha2_native_gpu::{D3D12EncodeCodec, D3D12EncodeExtent, SharedD3D12Context};
 use alpha2_time::MediaTime;
@@ -477,16 +478,6 @@ impl ProbeStall {
 /// `E_OUTOFMEMORY` in an answer means the device was busy, so the answer is not cached.
 const BUSY_HRESULT: &str = "0x8007000E";
 
-/// Why D3D12VA is off on each adapter whose test encode timed out in this process.
-pub fn d3d12va_timeouts() -> Vec<String> {
-    TIMED_OUT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .values()
-        .cloned()
-        .collect()
-}
-
 fn timed_out_on(adapter: ProbedAdapter) -> Option<String> {
     TIMED_OUT
         .lock()
@@ -581,6 +572,16 @@ const CODEC_RETAINED_SURFACES: usize = 0;
 /// drivers occasionally hang or crash inside encode submission, so this encodes a single frame; a
 /// caller that must survive a crash installs [`set_d3d12va_test_encode_runner`].
 fn test_encode(shared: &SharedD3D12Context, encoder: Encoder) -> Result<(), String> {
+    let adapter = shared.gpu().capabilities().adapter_name.clone();
+    if let Some(runner) = RUNNER.get() {
+        let answer = runner(shared, encoder.codec).map_err(|error| {
+            format!(
+                "{} did not open and encode on {adapter}: {error}",
+                encoder.name
+            )
+        });
+        return accepted(answer, &adapter);
+    }
     let adapter_key = ProbedAdapter::of(shared);
     if let Some(reason) = timed_out_on(adapter_key) {
         return Err(reason);
@@ -594,18 +595,7 @@ fn test_encode(shared: &SharedD3D12Context, encoder: Encoder) -> Result<(), Stri
         return Err(reason);
     }
     if let Some((_, answer)) = probed.iter().find(|(probed, _)| *probed == key) {
-        return accepted(answer.clone(), &shared.gpu().capabilities().adapter_name);
-    }
-    let adapter = shared.gpu().capabilities().adapter_name.clone();
-    if let Some(runner) = RUNNER.get() {
-        let answer = runner(shared, encoder.codec).map_err(|error| {
-            format!(
-                "{} did not open and encode on {adapter}: {error}",
-                encoder.name
-            )
-        });
-        keep_answer(&mut probed, key, &answer);
-        return accepted(answer, &adapter);
+        return accepted(answer.clone(), &adapter);
     }
     let (sender, receiver) = std::sync::mpsc::channel();
     let worker = shared.clone();
@@ -647,6 +637,11 @@ fn test_encode(shared: &SharedD3D12Context, encoder: Encoder) -> Result<(), Stri
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(adapter_key, reason.clone());
+            record_lost_encoder(LostEncoder {
+                name: encoder.name.to_owned(),
+                on: adapter,
+                reason: reason.clone(),
+            });
             return Err(reason);
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(format!(

@@ -26,6 +26,8 @@ pub enum ErrorCode {
     EffectError,
     /// Encoding or muxing failed.
     EncodeError,
+    /// The media is damaged past what the decode policy skips; decoding it again fails the same way.
+    MediaDamaged,
     /// The GPU device was lost, or no longer runs submitted work.
     GpuDeviceLost,
     /// The device was lost to this work: a submission ran for most of the OS GPU watchdog, or the
@@ -41,12 +43,13 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, for tables and tests.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::InvalidInput,
         Self::MissingInput,
         Self::IncompleteComposition,
         Self::EffectError,
         Self::EncodeError,
+        Self::MediaDamaged,
         Self::GpuDeviceLost,
         Self::GpuDeviceHung,
         Self::GpuTimeout,
@@ -63,6 +66,7 @@ impl ErrorCode {
             Self::IncompleteComposition => "INCOMPLETE_COMPOSITION",
             Self::EffectError => "EFFECT_ERROR",
             Self::EncodeError => "ENCODE_ERROR",
+            Self::MediaDamaged => "MEDIA_DAMAGED",
             Self::GpuDeviceLost => "GPU_DEVICE_LOST",
             Self::GpuDeviceHung => "GPU_DEVICE_HUNG",
             Self::GpuTimeout => "GPU_TIMEOUT",
@@ -109,7 +113,8 @@ impl ErrorCode {
         // GPU call faults are read first by the binding (`gpu_fault_of`).
         if let Some(error) = error.downcast_ref::<DecodeError>() {
             return Some(match error {
-                DecodeError::OutOfRange => Self::InvalidInput,
+                DecodeError::OutOfRange | DecodeError::Unsupported(_) => Self::InvalidInput,
+                DecodeError::Damaged(_) => Self::MediaDamaged,
                 _ => Self::Alpha2Error,
             });
         }
@@ -356,7 +361,11 @@ mod tests {
             ),
             (
                 &DecodeError::Unsupported(words.clone()),
-                ErrorCode::Alpha2Error,
+                ErrorCode::InvalidInput,
+            ),
+            (
+                &DecodeError::Damaged(words.clone()),
+                ErrorCode::MediaDamaged,
             ),
             (&DecodeError::Cancelled, ErrorCode::Alpha2Error),
             (&DecodeError::OutOfRange, ErrorCode::InvalidInput),

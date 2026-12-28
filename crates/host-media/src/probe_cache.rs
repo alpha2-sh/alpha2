@@ -95,6 +95,53 @@ pub fn cached_probe(
     Some(outcome.map_err(|(kind, reason)| refusal(kind, reason)))
 }
 
+/// Keeps for the process that `name` runs, because a session of its caller opened.
+pub fn record_running(cache: &ProbeCache, name: &str, on_hardware: bool) {
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry((name.to_owned(), on_hardware))
+        .or_default()
+        .verdict = Some(ProbeVerdict::Runs);
+}
+
+/// A hardware encoder this process no longer uses because a probe of it ran past its time limit.
+///
+/// The machine may still have it: a new process asks again.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LostEncoder {
+    /// `FFmpeg` encoder name.
+    pub name: String,
+    /// The adapter it runs on.
+    pub on: String,
+    /// What happened, for people.
+    pub reason: String,
+}
+
+static LOST_ENCODERS: Mutex<Vec<LostEncoder>> = Mutex::new(Vec::new());
+
+/// Lists `lost` in [`lost_encoders`], once per encoder and adapter.
+pub fn record_lost_encoder(lost: LostEncoder) {
+    let mut encoders = LOST_ENCODERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !encoders
+        .iter()
+        .any(|known| known.name == lost.name && known.on == lost.on)
+    {
+        encoders.push(lost);
+    }
+}
+
+/// The encoders this process lost, in the order it lost them.
+#[must_use]
+pub fn lost_encoders() -> Vec<LostEncoder> {
+    LOST_ENCODERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// How long a hardware encoder probe answer is kept for this process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Keep {
@@ -211,13 +258,15 @@ impl<K: PartialEq, V: Clone> KeptAnswers<K, V> {
 /// the [`Keep`] it returns says.
 ///
 /// A probe still running at `timeout` is kept as a refusal for the process, so at most one probe
-/// thread is ever stuck. The lock is held across the wait, so concurrent callers probe once.
+/// thread is ever stuck, and `name` on `adapter` is listed in [`lost_encoders`]. The lock is held
+/// across the wait, so concurrent callers probe once.
 ///
 /// # Errors
 /// The probe's refusal, or why it did not answer.
 pub fn bounded_kept_probe<V: Clone + Send + 'static>(
     answers: &Mutex<KeptAnswers<(), Result<V, String>>>,
     name: &str,
+    adapter: &str,
     timeout: std::time::Duration,
     probe: impl FnOnce() -> (Result<V, String>, Keep) + Send + 'static,
 ) -> Result<V, String> {
@@ -240,13 +289,18 @@ pub fn bounded_kept_probe<V: Clone + Send + 'static>(
         ),
         Ok(_) => match receiver.recv_timeout(timeout) {
             Ok(answered) => answered,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (
-                Err(format!(
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let reason = format!(
                     "{name}'s probe session did not finish within {timeout:?}, so the path is \
                      off for this process"
-                )),
-                Keep::Process,
-            ),
+                );
+                record_lost_encoder(LostEncoder {
+                    name: name.to_owned(),
+                    on: adapter.to_owned(),
+                    reason: reason.clone(),
+                });
+                (Err(reason), Keep::Process)
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => (
                 Err(format!("{name}'s probe ended without an answer")),
                 Keep::AfterRepeats,
@@ -325,6 +379,7 @@ mod tests {
             let answer = bounded_kept_probe(
                 &answers,
                 "h264_videotoolbox",
+                "hung",
                 std::time::Duration::from_millis(20),
                 move || {
                     counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -335,6 +390,13 @@ mod tests {
             assert!(answer.expect_err("timed out").contains("did not finish"));
         }
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let lost = |adapter| {
+            lost_encoders()
+                .into_iter()
+                .filter(|lost| lost.name == "h264_videotoolbox" && lost.on == adapter)
+                .count()
+        };
+        assert_eq!(lost("hung"), 1);
 
         let busy = Mutex::new(KeptAnswers::new());
         let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -343,6 +405,7 @@ mod tests {
             let _ = bounded_kept_probe(
                 &busy,
                 "h264_videotoolbox",
+                "busy",
                 std::time::Duration::from_secs(5),
                 move || {
                     counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -355,6 +418,7 @@ mod tests {
             2,
             "busy is asked again"
         );
+        assert_eq!(lost("busy"), 0);
     }
 
     #[test]

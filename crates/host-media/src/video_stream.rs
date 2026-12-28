@@ -78,6 +78,7 @@ impl From<BackendError> for DecodeError {
     fn from(error: BackendError) -> Self {
         match error {
             BackendError::Unsupported(reason) => Self::Unsupported(reason),
+            BackendError::Corrupt(reason) => Self::Damaged(reason),
             error => Self::Adapter(error.to_string()),
         }
     }
@@ -1289,9 +1290,12 @@ fn open_first(
     options: StreamOptions,
 ) -> Result<(Box<dyn VideoDecodeBackend>, Vec<Refusal>), DecodeError> {
     let mut refusals = Vec::new();
+    let mut only_unsupported = true;
     let kinds = options.preference.kinds();
     for (index, kind) in kinds.iter().enumerate() {
-        match open_kind(backends, track, *kind, options.in_memory) {
+        let opened = open_kind(backends, track, *kind, options.in_memory);
+        only_unsupported &= matches!(opened, Err(BackendError::Unsupported(_)));
+        match opened {
             Ok(backend) => return Ok((backend, refusals)),
             Err(error) if index + 1 < kinds.len() => refusals.push(Refusal {
                 kind: *kind,
@@ -1299,10 +1303,12 @@ fn open_first(
             }),
             Err(error) if refusals.is_empty() => return Err(error.into()),
             Err(error) => {
-                return Err(DecodeError::Unsupported(refused_by_all(
-                    &refusals,
-                    (*kind, &error),
-                )));
+                let reason = refused_by_all(&refusals, (*kind, &error));
+                return Err(if only_unsupported {
+                    DecodeError::Unsupported(reason)
+                } else {
+                    DecodeError::Adapter(reason)
+                });
             }
         }
     }
