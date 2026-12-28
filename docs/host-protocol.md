@@ -512,7 +512,7 @@ Send a `cancel` request naming the target `requestId` in `target`:
 
 Answered immediately upon receipt (without waiting for running requests) with `{"protocolVersion":2,"requestId":"1:cancel","ok":true,"result":{"target":"1","state":"running"},"hostState":"ready"}`:
 
-- `running`: stops the active export, still, extraction, processor run, or remote-media `conform`, deletes partial files, and answers `CANCELLED` while keeping the host running. Local-only `conform` and `capabilities` finish normally.
+- `running`: stops the active export, still, extraction, processor run, or `conform`, also while it reads or hashes its media, deletes partial files, and answers `CANCELLED` while keeping the host running. `capabilities` finishes normally.
 - `pending`: records the cancel (retaining the latest 1,024 entries); if a matching request arrives or starts later, it is answered `CANCELLED` without running.
 
 Additional control and signal rules:

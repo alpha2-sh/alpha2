@@ -68,6 +68,48 @@ fn a_host_hashes_an_unchanged_original_once() {
     assert!(second.1 < Duration::from_secs(1), "{:?}", second.1);
 }
 
+fn sound_export_request(id: &str, tone: &Path, content_sha256: &str) -> String {
+    let mut request: Value =
+        serde_json::from_str(&conform_request(id, tone, content_sha256)).expect("request");
+    request["operation"] = json!("export");
+    request["includeVideo"] = json!(false);
+    request["startTicks"] = json!(0);
+    request["endTicks"] = json!(alpha2_time::TICKS_PER_SECOND);
+    request["frameRate"] = json!({"num": 30, "den": 1});
+    request["output"] = json!(tone.with_file_name("mix.wav"));
+    request.to_string()
+}
+
+#[test]
+fn a_cancel_stops_the_hash_of_a_local_original() {
+    let directory = scratch_directory("cancel-hash");
+    let path = slowly_hashed_wav(&directory);
+    let mut serving = ServeChild::start(SERVE_CHILD, SLOW_HASH);
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    let wrong_hash = "0".repeat(64);
+    for request in [conform_request, sound_export_request] {
+        serving.write(&request("read", &path, &wrong_hash));
+        std::thread::sleep(Duration::from_millis(300));
+        let cancelled = Instant::now();
+        serving.write(
+            &json!({
+                "protocolVersion": 2, "requestId": "stop", "operation": "cancel", "target": "read"
+            })
+            .to_string(),
+        );
+        let stop = serving.message(Duration::from_secs(30));
+        assert_eq!(stop["result"]["state"], "running", "{stop}");
+        let answer = serving.message(Duration::from_secs(60));
+        let took = cancelled.elapsed();
+        assert_eq!(answer["error"]["code"], "CANCELLED", "{answer}");
+        assert!(took < Duration::from_secs(1), "answered after {took:?}");
+    }
+    serving.write(&sound_export_request("whole", &path, &wrong_hash));
+    let answer = serving.message(Duration::from_secs(60));
+    assert_eq!(answer["error"]["code"], "CONFORM_FAILED", "{answer}");
+    assert_eq!(serving.finish(), Some(0));
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn media_is_resolved_hashed_and_selected_before_anything_renders() {

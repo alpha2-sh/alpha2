@@ -15,7 +15,7 @@ use alpha2_assets::{
     OriginalState, ProxyState, ProxyVariant, Selection, conform_sources,
 };
 use alpha2_extensions::Registry;
-use alpha2_media::{CancelToken, SourceId, StreamKind};
+use alpha2_media::{SourceId, StreamKind};
 use alpha2_model::{
     AudioStreamShape, MediaFingerprint, MediaKind, Project, ProviderSource, StreamTopology,
     VideoStreamShape,
@@ -192,6 +192,7 @@ pub fn resolve_sources(
         .into_iter()
         .filter(|source| source.is_host_supplied())
     {
+        stop_check()?;
         let hash_recorded = source
             .fingerprint
             .as_ref()
@@ -244,6 +245,7 @@ pub fn resolve_sources(
         add_proxies(&mut entry, proxies, hardware, &mut frames, &mut proxy_paths);
         assets.push(entry);
     }
+    stop_check()?;
     let catalog = AssetCatalog::new(assets);
     let report = conform_sources(
         project,
@@ -277,6 +279,21 @@ pub fn resolve_sources(
         paths,
         video_frames,
     })
+}
+
+fn stop_check() -> Result<(), HostError> {
+    crate::heartbeat::beat_request();
+    if crate::termination::request_stopped() {
+        return Err(cancelled());
+    }
+    Ok(())
+}
+
+fn cancelled() -> HostError {
+    HostError::new(
+        "CANCELLED",
+        "the request was cancelled while it read its media",
+    )
 }
 
 fn add_proxies(
@@ -565,10 +582,7 @@ pub enum ProbeFailure {
 impl ProbeFailure {
     fn of(error: alpha2_media::DecodeError) -> Self {
         match error {
-            alpha2_media::DecodeError::Cancelled => Self::Request(HostError::new(
-                "CANCELLED",
-                "the request was cancelled while it read its media",
-            )),
+            alpha2_media::DecodeError::Cancelled => Self::Request(cancelled()),
             alpha2_media::DecodeError::Source(failure) => {
                 Self::Request(crate::media_policy::source_error(&failure))
             }
@@ -675,10 +689,8 @@ fn probe_media(
     hardware: &HardwareVideoDecode,
 ) -> Result<ProbedMedia, ProbeFailure> {
     crate::heartbeat::request_step(crate::heartbeat::RequestSide::Input, "conform");
-    let measure = || {
-        alpha2_native::file_facts(location, still, &CancelToken::default())
-            .map_err(ProbeFailure::of)
-    };
+    let cancel = crate::termination::export_cancel();
+    let measure = || alpha2_native::file_facts(location, still, &cancel).map_err(ProbeFailure::of);
     let kept = location
         .path()
         .and_then(|path| crate::evidence::store().read(path, still, SystemTime::now()));
@@ -758,7 +770,7 @@ pub fn sha256(file: &mut dyn Read) -> Result<String, ProbeFailure> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 20];
     loop {
-        crate::heartbeat::beat_request();
+        stop_check().map_err(ProbeFailure::Request)?;
         #[cfg(test)]
         std::thread::sleep(std::time::Duration::from_millis(
             INJECT_HASH_CHUNK_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed),
