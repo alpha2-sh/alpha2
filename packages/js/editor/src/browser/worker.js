@@ -127,15 +127,16 @@ function serveEditorWorker(scope) {
             for (const asset of request.assets ?? [])
               assets.set(asset.id, reviveAssetFiles(asset));
             if (request.fonts) engine.setCaptionFonts(request.fonts);
-            currentProject = request.project;
-            if (hasContent(currentProject)) engine.loadProject(request.project);
+            currentProject = JSON.parse(request.json);
+            if (hasContent(currentProject))
+              engine.loadProject(currentProject, "preview", request.json);
             const renderSize = sizeCanvas();
             // Sources are fitted in document space; the render scales them.
             pixels.setOutputSize(
-              request.project.settings.width,
-              request.project.settings.height,
+              currentProject.settings.width,
+              currentProject.settings.height,
             );
-            audio.configure(engine.audioEngine, request.project);
+            audio.configure(engine.audioEngine, currentProject);
             revision = request.revision;
             scope.postMessage({ ...response, ok: true, value: { renderSize } });
             return;
@@ -432,7 +433,7 @@ export function createWorkerPreview(
   return {
     ready,
     async replaceProject(
-      project,
+      json,
       nextRevision,
       assets = [],
       fonts = [],
@@ -440,7 +441,7 @@ export function createWorkerPreview(
     ) {
       await ready;
       revision = nextRevision;
-      return call("replace-project", { project, assets, fonts, keep });
+      return call("replace-project", { json, assets, fonts, keep });
     },
     async seek(tick, { onProvisional } = {}) {
       await ready;

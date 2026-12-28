@@ -2069,6 +2069,116 @@ report({
 `;
 }
 
+export function editorDragStepCost() {
+  return `${prelude}${workerPreview}
+const STEPS = 30;
+const FRAME = 4000;
+const plain = JSON.stringify;
+let limit = Infinity;
+/** @type {Record<string, { calls: number, ms: number }>} */
+let spent = {};
+const spend = (/** @type {string} */ what, /** @type {() => any} */ run) => {
+  const started = performance.now();
+  const result = run();
+  const ms = performance.now() - started;
+  const entry = (spent[what] ??= { calls: 0, ms: 0 });
+  entry.calls += 1;
+  entry.ms += ms;
+  return result;
+};
+JSON.stringify = /** @type {any} */ (function (/** @type {any[]} */ ...values) {
+  const started = performance.now();
+  const text = /** @type {any} */ (plain)(...values);
+  if (text !== undefined && text.length > limit) {
+    const entry = (spent.stringify ??= { calls: 0, ms: 0 });
+    entry.calls += 1;
+    entry.ms += performance.now() - started;
+  }
+  return text;
+});
+const post = Worker.prototype.postMessage;
+Worker.prototype.postMessage = /** @type {any} */ (function (/** @type {any} */ message, /** @type {any} */ transfer) {
+  const send = () => post.call(this, message, transfer);
+  return message?.json ? spend("copy to the worker", send) : send();
+});
+const wasm = await import("alpha2/wasm");
+const warm = createBrowserBridge({ editor: createEditor(), runtimeAssets, audio: false });
+await warm.conform("export_original").catch(() => {});
+await warm.dispose();
+const load = wasm.WebEffectRegistry.prototype.loadProject;
+wasm.WebEffectRegistry.prototype.loadProject = function (/** @type {string} */ json) {
+  return spend("engine load", () => load.call(this, json));
+};
+const assetDecisions = { ...wasm, conformProject: (/** @type {[any, any, any]} */ ...call) =>
+  spend("engine conform", () => wasm.conformProject(...call)) };
+const documentOf = (/** @type {number} */ clips, /** @type {number} */ cues) => {
+  const editor = createEditor();
+  const made = editor.dispatch({ type: "transaction", commands: [
+    { type: "asset.put", asset: { id: "ground", kind: "generated", name: "Ground", contentRevision: 0 },
+      source: { id: "ground", kind: "generated", generator: { type: "fill",
+        paint: { type: "solid", color: { red: 0.1, green: 0.1, blue: 0.2, alpha: 1 } } } } },
+    { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: Array.from({ length: clips }, (_, at) => ({
+      id: "c" + at, source_id: "ground",
+      timeline_range: { start: at * 120000, end: at * 120000 + 100000 },
+      source_range: { start: 0, end: 100000 } })) } },
+    { type: "track.add", track: { id: "s", kind: "caption", name: "S", captions: { cues: Array.from({ length: cues }, (_, at) => ({
+      timeline_range: { start: at * 120000, end: at * 120000 + 110000 },
+      text: Array.from({ length: 8 }, (_, word) => ({ text: "word" + word + " ",
+        time: { start: word * 12000, end: word * 12000 + 12000 } })) })) } } },
+  ] });
+  if (made.ok === false) throw made.error;
+  return /** @type {any} */ (editor);
+};
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [clips, cues] of [[30, 0], [300, 300], [1000, 1500]]) {
+  const editor = documentOf(clips, cues);
+  const bytes = plain(editor.document.project).length;
+  const bridge = createBrowserBridge({ editor, audio: false, assetDecisions,
+    runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker } });
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  await bridge.bindPreview(canvas);
+  await bridge.seek(0);
+  limit = bytes * 0.8;
+  const gesture = editor.beginGesture();
+  /** @type {any} */
+  const row = { kib: Math.round(bytes / 1024), backend: bridge.previewBackend };
+  spent = {};
+  let updateMs = 0;
+  for (let step = 1; step <= STEPS; step += 1) {
+    const started = performance.now();
+    const moved = gesture.update({ type: "clip.move", id: "c" + (clips - 1), at: clips * 120000 + step * FRAME });
+    if (moved.ok === false) throw moved.error;
+    updateMs += performance.now() - started;
+    await bridge.seek(0);
+  }
+  limit = Infinity;
+  gesture.cancel();
+  row.perStep = { "the edit itself": { calls: 1, ms: Math.round((10 * updateMs) / STEPS) / 10 } };
+  for (const [what, { calls, ms }] of Object.entries(spent))
+    row.perStep[what] = { calls: Math.round((100 * calls) / STEPS) / 100, ms: Math.round((10 * ms) / STEPS) / 10 };
+  const once = [];
+  for (let turn = 0; turn < 10; turn += 1) {
+    const started = performance.now();
+    plain(editor.document.project);
+    once.push(performance.now() - started);
+  }
+  row.oneStringifyMs = Math.round(10 * Math.min(...once)) / 10;
+  seen[clips + " clips, " + cues + " cues"] = row;
+  await bridge.dispose();
+  editor.dispose();
+}
+report({
+  ok: Object.values(seen).every(({ perStep }) =>
+    perStep["engine load"].calls > 0 &&
+    (perStep.stringify?.calls ?? 0) <= perStep["engine load"].calls &&
+    (perStep["engine conform"]?.calls ?? 0) * STEPS <= 1),
+  ...seen,
+});
+`;
+}
+
 // ALPHA2_CASE_QUERY='?project=<perf project>&assets=<id>:<path>,...&decode=software' \
 //   node scripts/test-wasm-browser.mjs --case editor-export-perf
 export function editorExportPerf() {

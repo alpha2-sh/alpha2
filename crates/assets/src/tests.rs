@@ -229,6 +229,48 @@ fn each_purpose_reads_its_media() {
 }
 
 #[test]
+fn a_sources_selection_does_not_depend_on_the_clips_that_read_it() {
+    let shown = project();
+    let mut edited = serde_json::to_value(&shown).expect("JSON");
+    let clips = edited["timeline"]["tracks"][0]["clips"]
+        .as_array_mut()
+        .expect("clips");
+    let mut later = clips[0].clone();
+    later["id"] = json!("later");
+    later["timeline_range"] = json!({ "start": 480_000, "end": 500_000 });
+    later["source_range"] = json!({ "start": 700_000, "end": 720_000 });
+    later["audio"] = json!({ "stream": 1 });
+    clips.push(later);
+    clips[0]["timeline_range"] = json!({ "start": 0, "end": 60_000 });
+    clips[0]["source_range"] = json!({ "start": 30_000, "end": 90_000 });
+    let edited = Project::from_json(&edited.to_string()).expect("project");
+    for entry in [
+        entry(online(), vec![proxy("half")]),
+        entry(online(), Vec::new()),
+        entry(OriginalState::Offline { path: None }, vec![proxy("half")]),
+    ] {
+        let catalog = catalog(entry);
+        for purpose in [
+            MediaPurpose::Preview,
+            MediaPurpose::PreviewProxy,
+            MediaPurpose::Thumbnail,
+            MediaPurpose::RemoteEdit,
+            MediaPurpose::ExportOriginal,
+            MediaPurpose::ExportProxy,
+        ] {
+            let [shown, edited] = [&shown, &edited].map(|project| {
+                conform(project, &catalog, purpose)
+                    .sources
+                    .into_iter()
+                    .map(|source| (source.source_id, source.selection))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(shown, edited, "{purpose:?}");
+        }
+    }
+}
+
+#[test]
 fn a_proxy_stands_in_only_for_the_media_it_was_made_from() {
     let pipeline = ColorPipeline::default();
     let reference = fingerprint();

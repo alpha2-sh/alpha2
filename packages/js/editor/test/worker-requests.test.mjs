@@ -57,13 +57,29 @@ const project = (name) => ({
   },
 });
 
+const json = (name) => JSON.stringify(project(name));
+
+test("the worker's engine is given the text it was sent and the project it holds", async () => {
+  const { scope, worker } = channel();
+  const installed = installEditorWorker(scope);
+  const preview = createWorkerPreview(worker);
+  await preview.ready;
+  const [engine] = globalThis.stubEngine.engines.slice(-1);
+  const text = JSON.stringify(project("first"), null, 2);
+  await preview.replaceProject(text, 1);
+  assert.equal(engine.loadedText, text);
+  assert.deepEqual(engine.loads, [project("first")]);
+  await preview.dispose();
+  await installed.dispose();
+});
+
 test("a seek sent after a project replacement renders the new project, however long it waited in the queue", async () => {
   const { scope, worker } = channel();
   const installed = installEditorWorker(scope);
   const preview = createWorkerPreview(worker);
   await preview.ready;
   const [engine] = globalThis.stubEngine.engines.slice(-1);
-  await preview.replaceProject(project("first"), 1);
+  await preview.replaceProject(json("first"), 1);
   let release;
   const held = new Promise((resolve) => {
     release = resolve;
@@ -74,7 +90,7 @@ test("a seek sent after a project replacement renders the new project, however l
   };
   const first = preview.seek(0);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  const replaced = preview.replaceProject(project("second"), 2);
+  const replaced = preview.replaceProject(json("second"), 2);
   const second = preview.seek(60000);
   await new Promise((resolve) => setTimeout(resolve, 0));
   release();
@@ -104,7 +120,7 @@ test("only a worker that answers with bitmaps asks for finished pictures", async
     const installed = installEditorWorker(scope);
     const preview = createWorkerPreview(worker, { bitmapOutput });
     await preview.ready;
-    await preview.replaceProject(project("first"), 1);
+    await preview.replaceProject(json("first"), 1);
     let asked;
     globalThis.stubEngine.render = (_engine, _seconds, options) => {
       asked = options.capture;
@@ -123,7 +139,7 @@ test("a seek reply carries a new renderer diagnostics sample only, and no bitmap
   const preview = createWorkerPreview(worker, { bitmapOutput: true });
   await preview.ready;
   const [engine] = globalThis.stubEngine.engines.slice(-1);
-  const loaded = await preview.replaceProject(project("first"), 1);
+  const loaded = await preview.replaceProject(json("first"), 1);
   // The canvas takes the render size: half the 16x16 document by default.
   assert.deepEqual(loaded.renderSize, [8, 8]);
   assert.deepEqual([engine.canvas.width, engine.canvas.height], [8, 8]);
@@ -173,7 +189,7 @@ test("a worker entry evaluated again while init loads the engine keeps the first
   const preview = createWorkerPreview(worker);
   await preview.ready;
   assert.equal(again, installed);
-  const reply = await preview.replaceProject(project("after"), 1);
+  const reply = await preview.replaceProject(json("after"), 1);
   assert.deepEqual(reply.renderSize, [8, 8]);
   await preview.dispose();
   await installed.dispose();
@@ -315,7 +331,7 @@ test(
       clips: [],
       captions: { from_words: { data: "w", max_chars: 32 } },
     });
-    await preview.replaceProject(words, 1);
+    await preview.replaceProject(JSON.stringify(words), 1);
     await preview.dispose();
     await installed.dispose();
   },
@@ -355,7 +371,7 @@ test("a seek that asks for it hears of the frame drawn before its own, unless a 
   const installed = installEditorWorker(scope);
   const preview = createWorkerPreview(worker, { bitmapOutput: true });
   await preview.ready;
-  await preview.replaceProject(project("first"), 1);
+  await preview.replaceProject(json("first"), 1);
   const asked = [];
   const closed = [];
   const posted = scope.postMessage;
