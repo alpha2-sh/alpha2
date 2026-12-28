@@ -21,6 +21,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 alpha2-plugin-sdk.workspace = true
 serde_json.workspace = true
+unicode-linebreak = "0.1.5"
+unicode-segmentation = "1.13.3"
 whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]

@@ -1,8 +1,8 @@
 #![allow(clippy::needless_range_loop)]
 
 use crate::{
-    CONTROL_INTERVAL, ChannelLayout, ControlLane, Controls, ProcessCtx, Processor, StateBlob,
-    StateError,
+    CONTROL_INTERVAL, ChannelLayout, ControlLane, Controls, ProcessCtx, Processor, SettlingHorizon,
+    StateBlob, StateError,
 };
 
 /// Why a [`ProcessorChain`] refuses a processor.
@@ -386,11 +386,11 @@ impl ProcessorChain {
     pub const fn key_slots(&self) -> usize {
         self.keyed
     }
-    /// Sum of serial processor settling horizons, excluding their delays.
+    /// Sum of the serial processors' histories ([`Processor::history_samples`]).
     #[must_use]
-    pub fn history_samples(&self) -> u32 {
+    pub fn history_samples(&self, horizon: SettlingHorizon) -> u32 {
         self.processors.iter().fold(0_u32, |total, processor| {
-            total.saturating_add(processor.history_samples())
+            total.saturating_add(processor.history_samples(horizon))
         })
     }
     /// Clears all histories.

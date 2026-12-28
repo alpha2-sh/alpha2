@@ -31,7 +31,7 @@ use std::time::Duration;
 use alpha2_engine::extract::{
     ArtifactKind, AudioInput, Descriptor, Emitter, Extractor, ExtractorError, ManifestError,
     OutputCap, OutputKind, OutputSpec, PassInfo, PluginArtifact, PluginKind, PluginManifest,
-    RunContext, VideoFormat, VideoInput, WASM_TARGET, resolve_lazy_resources,
+    RunContext, VideoFormat, VideoInput, WASM_TARGET, params_problem, resolve_lazy_resources,
 };
 use alpha2_engine::process::{ProcessEmitter, Processor};
 use alpha2_media::{CancelToken, shown_url};
@@ -118,6 +118,10 @@ pub mod codes {
 /// plugin code: the request ends as cancelled.
 pub const CANCELLED: &str = "CANCELLED";
 
+/// The code of a load whose params break the descriptor's `params_schema`. It is not a plugin code:
+/// the caller's request is wrong.
+pub const INVALID_INPUT: &str = "INVALID_INPUT";
+
 /// Every plugin error code.
 pub const PLUGIN_CODES: [&str; 12] = [
     codes::FETCH_FAILED,
@@ -137,7 +141,7 @@ pub const PLUGIN_CODES: [&str; 12] = [
 /// Why a plugin did not load.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginError {
-    /// One of [`codes`].
+    /// One of [`codes`], [`CANCELLED`] or [`INVALID_INPUT`].
     pub code: &'static str,
     /// What went wrong.
     pub message: String,
@@ -1158,6 +1162,12 @@ fn load_kind(
             ),
         };
         return Err(PluginError::new(codes::LOAD_FAILED, message));
+    }
+    if let Some(why) = params_problem(&manifest.descriptor.params_schema, params) {
+        return Err(PluginError::new(
+            INVALID_INPUT,
+            format!("invalid params: {why}"),
+        ));
     }
     let artifact = select(manifest, policy, TARGET)?;
     let mut resources = resources::ResourceSet::resolve(
