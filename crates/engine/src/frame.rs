@@ -1221,6 +1221,9 @@ fn frame_graph<'a>(
     captions: &[CaptionLayer<'a>],
 ) -> Result<RenderGraph<'a>, RenderError> {
     let mut graph = RenderGraph::new(size);
+    if !renderer.stores_half_floats() {
+        graph.keep_blurs_at_full_size();
+    }
     graph.set_blend_space(match frame.blend_space {
         alpha2_model::BlendSpace::LinearLight => alpha2_render::BlendSpace::LinearLight,
         alpha2_model::BlendSpace::SrgbEncoded => alpha2_render::BlendSpace::SrgbEncoded,

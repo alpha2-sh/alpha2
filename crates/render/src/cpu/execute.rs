@@ -310,13 +310,11 @@ impl CpuRenderer {
             resources: &resources,
         };
         let kernel = entry.kernel;
-        // Kernel bounds are in input pixels, which match the output only at output size. A source
-        // presented at another size is sampled in uv and can reach every pixel.
-        let matching = [source_a, source_b]
+        let same_pixels = [source_a, source_b]
             .into_iter()
             .chain(inputs.iter().map(|(_, image)| *image))
             .all(|image| image.size() == extent);
-        let bounds = if matching {
+        let bounds = if same_pixels || kernel.bounds_resample() {
             kernel.bounds(&context)
         } else {
             PixelBox::whole(extent)

@@ -1,10 +1,12 @@
-use crate::builtins::{GAUSSIAN_BLUR_PASS_ID, SHADOW_COMBINE_ID, SHADOW_OFFSET_ID};
+use crate::builtins::{
+    ENLARGE_ID, GAUSSIAN_BLUR_PASS_ID, REDUCE_ID, SHADOW_COMBINE_ID, SHADOW_OFFSET_ID,
+};
 use crate::composite::{PixelRect, layer_bounds};
 use crate::graph::{RenderGraph, RenderNode, RenderNodeId};
 use crate::sum::{is_identity_placement, sum_bounds};
 use crate::{EffectParams, ParamValue, RenderSize};
 
-const LINEAR_FILTER_REACH: f64 = 1.0;
+const ROUNDING: f64 = 1.0e-3;
 
 impl RenderGraph<'_> {
     pub(crate) fn drawn_region(&self, node: RenderNodeId) -> Option<PixelRect> {
@@ -44,23 +46,24 @@ impl RenderGraph<'_> {
                 source,
                 params,
                 ..
-            } if self.extent(*source) == extent => match effect.as_str() {
-                SHADOW_OFFSET_ID => vec2(params, "offset")
-                    .map_or(whole, |offset| moved(region(source), offset, extent)),
-                GAUSSIAN_BLUR_PASS_ID => match (vec2(params, "step"), float(params, "sigma")) {
-                    (Some(step), Some(sigma)) => {
-                        let taps = crate::gaussian_blur::pass_reach_taps(sigma);
-                        grown(region(source), step.map(|step| step.abs() * taps), extent)
-                    }
-                    _ => whole,
-                },
-                _ => whole,
-            },
+            } => {
+                let read = match effect.as_str() {
+                    SHADOW_OFFSET_ID => vec2(params, "offset").map(Resampling::moved_by),
+                    GAUSSIAN_BLUR_PASS_ID => vec2(params, "step")
+                        .zip(float(params, "sigma"))
+                        .map(|(step, sigma)| Resampling::blurred(step, sigma)),
+                    REDUCE_ID => Resampling::with_reach(params, "reach"),
+                    ENLARGE_ID => Resampling::with_reach(params, "texel"),
+                    _ => None,
+                };
+                read.map_or(whole, |read| {
+                    read.reached(region(source), self.extent(*source), extent)
+                })
+            }
             RenderNode::Transition {
                 effect, from, to, ..
             } if effect.as_str() == SHADOW_COMBINE_ID => joined(region(from), region(to)),
             RenderNode::Source(_)
-            | RenderNode::Effect { .. }
             | RenderNode::Transition { .. }
             | RenderNode::Generator { .. }
             | RenderNode::Composite { .. } => whole,
@@ -90,75 +93,80 @@ fn joined(a: PixelRect, b: PixelRect) -> PixelRect {
     }
 }
 
-fn moved(region: PixelRect, offset: [f32; 2], size: RenderSize) -> PixelRect {
-    let axis = |start: u32, length: u32, offset: f32, whole: u32| {
-        let (start, end) = (f64::from(start), f64::from(start) + f64::from(length));
-        let whole = f64::from(whole);
-        let by = f64::from(offset) * whole;
-        let repeats_first = start <= 0.0;
-        let repeats_last = end >= whole;
-        [
+#[derive(Copy, Clone)]
+pub(crate) struct Resampling {
+    scale: [f32; 2],
+    origin: [f32; 2],
+    reach: [f32; 2],
+}
+
+impl Resampling {
+    fn moved_by(offset: [f32; 2]) -> Self {
+        Self::placed([1.0, 1.0], offset.map(|by| -by), [0.0, 0.0])
+    }
+
+    fn blurred(step: [f32; 2], sigma: f32) -> Self {
+        let taps = crate::gaussian_blur::pass_reach_taps(sigma);
+        Self::placed([1.0, 1.0], [0.0, 0.0], step.map(|step| step.abs() * taps))
+    }
+
+    fn with_reach(params: &EffectParams<'_>, reach: &str) -> Option<Self> {
+        Some(Self::placed(
+            vec2(params, "scale")?,
+            vec2(params, "origin")?,
+            vec2(params, reach)?,
+        ))
+    }
+
+    pub(crate) const fn placed(scale: [f32; 2], origin: [f32; 2], reach: [f32; 2]) -> Self {
+        Self {
+            scale,
+            origin,
+            reach,
+        }
+    }
+
+    pub(crate) fn reached(self, region: PixelRect, from: RenderSize, to: RenderSize) -> PixelRect {
+        let (left, right) = self.axis(0, region.x, region.width, from.width, to.width);
+        let (top, bottom) = self.axis(1, region.y, region.height, from.height, to.height);
+        if region.is_empty() || right <= left || bottom <= top {
+            return PixelRect::EMPTY;
+        }
+        PixelRect {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to the target"
+    )]
+    fn axis(self, axis: usize, start: u32, length: u32, from: u32, to: u32) -> (u32, u32) {
+        let end = start + length;
+        let (scale, origin) = (f64::from(self.scale[axis]), f64::from(self.origin[axis]));
+        let (source, target) = (f64::from(from), f64::from(to));
+        let reach = f64::from(self.reach[axis]);
+        let in_place = scale - 1.0 == 0.0 && origin == 0.0 && reach == 0.0;
+        let reach = if in_place { 0.0 } else { reach + 1.0 / source };
+        let at =
+            |edge: f64, inward: f64| ((edge - origin) / scale * target + inward).clamp(0.0, target);
+        let repeats_first = start == 0;
+        let repeats_last = end == from;
+        (
             if repeats_first {
-                by.min(0.0)
+                0
             } else {
-                start + by - LINEAR_FILTER_REACH
+                at(f64::from(start) / source - reach, ROUNDING).floor() as u32
             },
             if repeats_last {
-                whole + by.max(0.0)
+                to
             } else {
-                end + by + LINEAR_FILTER_REACH
+                at(f64::from(end) / source + reach, -ROUNDING).ceil() as u32
             },
-        ]
-    };
-    spanned(
-        region,
-        axis(region.x, region.width, offset[0], size.width),
-        axis(region.y, region.height, offset[1], size.height),
-        size,
-    )
-}
-
-fn grown(region: PixelRect, reach: [f32; 2], size: RenderSize) -> PixelRect {
-    let axis = |start: u32, length: u32, reach: f32, whole: u32| {
-        let grow = if reach > 0.0 {
-            f64::from(reach) * f64::from(whole) + LINEAR_FILTER_REACH
-        } else {
-            0.0
-        };
-        [
-            f64::from(start) - grow,
-            f64::from(start) + f64::from(length) + grow,
-        ]
-    };
-    spanned(
-        region,
-        axis(region.x, region.width, reach[0], size.width),
-        axis(region.y, region.height, reach[1], size.height),
-        size,
-    )
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "clamped to the canvas"
-)]
-fn spanned(content: PixelRect, x: [f64; 2], y: [f64; 2], size: RenderSize) -> PixelRect {
-    let axis = |[start, end]: [f64; 2], whole: u32| {
-        let whole = f64::from(whole);
-        (
-            start.floor().clamp(0.0, whole) as u32,
-            end.ceil().clamp(0.0, whole) as u32,
         )
-    };
-    let ((left, right), (top, bottom)) = (axis(x, size.width), axis(y, size.height));
-    if content.is_empty() || right <= left || bottom <= top {
-        return PixelRect::EMPTY;
-    }
-    PixelRect {
-        x: left,
-        y: top,
-        width: right - left,
-        height: bottom - top,
     }
 }

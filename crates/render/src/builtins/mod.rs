@@ -2,9 +2,9 @@
 
 use alpha2_gpu::CapabilityTier;
 use alpha2_shaders::{
-    CHROMA_KEY_BODY, EFFECT_HELPERS, EXPANDED_EFFECT, FOCUS_COMBINE, GAUSSIAN_BLUR,
-    GL_TRANSITION_ENTRY, GLOW_COMBINE, GLOW_THRESHOLD, LUT_3D_BODY, SHADOW_COMBINE, SHADOW_OFFSET,
-    TRANSITION_HELPERS, UNSHARP_COMBINE,
+    CHROMA_KEY_BODY, EFFECT_HELPERS, ENLARGE, EXPANDED_EFFECT, FOCUS_COMBINE, GAUSSIAN_BLUR,
+    GL_TRANSITION_ENTRY, GLOW_COMBINE, GLOW_THRESHOLD, LUT_3D_BODY, REDUCE, SHADOW_COMBINE,
+    SHADOW_OFFSET, TRANSITION_HELPERS, UNSHARP_COMBINE,
 };
 
 use crate::{
@@ -29,6 +29,10 @@ pub const GAUSSIAN_BLUR_ID: &str = "alpha2.effect.gaussian-blur";
 
 /// Internal stable identifier of one separable Gaussian-blur pass.
 pub(crate) const GAUSSIAN_BLUR_PASS_ID: &str = "alpha2.internal.gaussian-blur-pass";
+
+pub(crate) const REDUCE_ID: &str = "alpha2.internal.reduce";
+
+pub(crate) const ENLARGE_ID: &str = "alpha2.internal.enlarge";
 
 /// Stable identifier of the built-in glow effect.
 pub const GLOW_ID: &str = "alpha2.effect.glow";
@@ -271,6 +275,37 @@ pub(crate) fn gaussian_blur_pass_definition() -> EffectDef {
     }
 }
 
+fn reduce_definition() -> EffectDef {
+    EffectDef {
+        id: REDUCE_ID.into(),
+        ..simple_effect(
+            "reduce",
+            REDUCE,
+            vec![
+                vec2("scale", [1.0, 1.0]),
+                vec2("origin", [0.0, 0.0]),
+                vec2("reach", [0.0, 0.0]),
+                float("taps", 1.0, 1.0, crate::gaussian_blur::MOST_REDUCING_TAPS),
+            ],
+        )
+    }
+}
+
+fn enlarge_definition() -> EffectDef {
+    EffectDef {
+        id: ENLARGE_ID.into(),
+        ..simple_effect(
+            "enlarge",
+            ENLARGE,
+            vec![
+                vec2("scale", [1.0, 1.0]),
+                vec2("origin", [0.0, 0.0]),
+                vec2("texel", [1.0, 1.0]),
+            ],
+        )
+    }
+}
+
 /// Returns the data-only definition of the built-in glow.
 ///
 /// Drawn as internal passes; its own body is never drawn.
@@ -463,6 +498,8 @@ pub fn lut_3d_definition() -> EffectDef {
 pub(crate) fn internal_effect_definitions() -> Vec<EffectDef> {
     let mut definitions = vec![
         gaussian_blur_pass_definition(),
+        reduce_definition(),
+        enlarge_definition(),
         glow_threshold_definition(),
         glow_combine_definition(),
         shadow_offset_definition(),
@@ -515,13 +552,19 @@ impl Renderer {
         self.register_builtin_definition(chroma_key_definition())
     }
 
-    /// Registers the public Gaussian blur and its internal pass.
+    /// Registers the public Gaussian blur and its internal passes.
     ///
     /// # Errors
     /// Returns schema diagnostics when registration fails.
     pub fn register_builtin_gaussian_blur(&mut self) -> Result<EffectId, ShaderDiagnostics> {
-        let internal = self.register_builtin_definition(gaussian_blur_pass_definition())?;
-        self.effects_mut().mark_internal(internal);
+        for definition in [
+            gaussian_blur_pass_definition(),
+            reduce_definition(),
+            enlarge_definition(),
+        ] {
+            let internal = self.register_builtin_definition(definition)?;
+            self.effects_mut().mark_internal(internal);
+        }
         self.register_builtin_definition(gaussian_blur_definition())
     }
 

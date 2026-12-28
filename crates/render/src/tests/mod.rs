@@ -58,6 +58,7 @@ mod pipeline_creation;
 mod presentation;
 mod quad;
 mod readbacks;
+mod reduced_blur;
 mod release;
 mod render_graph;
 mod repacks;

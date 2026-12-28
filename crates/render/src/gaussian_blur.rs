@@ -9,10 +9,10 @@ use std::sync::LazyLock;
 
 use crate::{
     EffectDef, EffectId, EffectInputs, EffectParams, EffectResources, EffectRuntime, GraphError,
-    ParamValue, RenderError, RenderGraph, RenderNodeId,
+    ParamValue, RenderError, RenderGraph, RenderNodeId, RenderSize,
     builtins::{
-        DIRECTIONAL_BLUR_ID, DROP_SHADOW_ID, FOCUS_COMBINE_ID, GAUSSIAN_BLUR_ID,
-        GAUSSIAN_BLUR_PASS_ID, GLINT_ID, GLOW_COMBINE_ID, GLOW_ID, GLOW_THRESHOLD_ID,
+        DIRECTIONAL_BLUR_ID, DROP_SHADOW_ID, ENLARGE_ID, FOCUS_COMBINE_ID, GAUSSIAN_BLUR_ID,
+        GAUSSIAN_BLUR_PASS_ID, GLINT_ID, GLOW_COMBINE_ID, GLOW_ID, GLOW_THRESHOLD_ID, REDUCE_ID,
         SHADOW_COMBINE_ID, SHADOW_OFFSET_ID, TILT_SHIFT_ID, UNSHARP_COMBINE_ID, UNSHARP_MASK_ID,
         directional_blur_definition, drop_shadow_definition, gaussian_blur_definition,
         glint_definition, glow_definition, tilt_shift_definition, unsharp_mask_definition,
@@ -24,6 +24,32 @@ const PASS_REACH: f32 = 12.0;
 
 /// Widest standard deviation of one pass, in taps; the reach covers three.
 pub(crate) const MAX_PASS_SIGMA_TAPS: f32 = PASS_REACH / 3.0;
+
+struct Reduction {
+    factor: u8,
+    least_sigma: f32,
+    most_gain: f32,
+}
+
+const REDUCTIONS: [Reduction; 3] = [
+    Reduction {
+        factor: 8,
+        least_sigma: 43.2,
+        most_gain: 2.4,
+    },
+    Reduction {
+        factor: 4,
+        least_sigma: 21.6,
+        most_gain: 4.0,
+    },
+    Reduction {
+        factor: 2,
+        least_sigma: 10.8,
+        most_gain: 5.0,
+    },
+];
+
+pub(crate) const MOST_REDUCING_TAPS: f32 = 16.0;
 
 /// More than any canvas needs; a 4320-pixel deviation takes six.
 const MAX_PASSES_PER_AXIS: usize = 16;
@@ -45,28 +71,24 @@ pub fn blur_sigma_pixels(radius: f32, size: crate::RenderSize) -> f32 {
     radius * 0.5 * size.width.min(size.height) as f32
 }
 
-fn cascade(sigma_pixels: f32) -> impl Iterator<Item = (f32, f32)> {
+fn cascade(sigma_pixels: f32) -> Vec<(f32, f32)> {
+    let mut passes = Vec::new();
     let mut blurred = 0.0_f32;
     let mut spacing = 1.0_f32;
-    let mut done = false;
-    std::iter::from_fn(move || {
-        if done {
-            return None;
-        }
+    while passes.len() + 2 <= MAX_PASSES_PER_AXIS {
+        let widest = MAX_PASS_SIGMA_TAPS * spacing;
         let remaining = (sigma_pixels * sigma_pixels - blurred * blurred)
             .max(0.0)
             .sqrt();
-        let pass = remaining.min(MAX_PASS_SIGMA_TAPS * spacing);
-        let step = (pass, spacing);
-        blurred = libm::hypotf(blurred, pass);
-        if pass < MAX_PASS_SIGMA_TAPS * spacing {
-            done = true;
-        } else {
-            spacing = blurred;
+        if remaining <= widest {
+            passes.push((remaining, spacing));
+            break;
         }
-        Some(step)
-    })
-    .take(MAX_PASSES_PER_AXIS)
+        passes.push((widest, spacing));
+        blurred = libm::hypotf(blurred, widest);
+        spacing = blurred;
+    }
+    passes
 }
 
 /// The farthest a Gaussian of `sigma_pixels` (as [`RenderGraph::add_gaussian_pixels`] and
@@ -79,9 +101,43 @@ pub fn gaussian_reach_pixels(sigma_pixels: f32) -> f32 {
     if !sigma_pixels.is_finite() {
         return f32::INFINITY;
     }
-    cascade(sigma_pixels)
-        .map(|(pass, spacing)| pass_reach_taps(pass / spacing) * spacing + 1.0)
+    let full = cascade_reach(cascade(sigma_pixels));
+    let reduced = reduction(sigma_pixels, 1.0).map_or(0.0, |factor| {
+        (cascade_reach(reduced_cascade(sigma_pixels, factor)) + 4.0) * f32::from(factor)
+    });
+    full.max(reduced)
+}
+
+fn cascade_reach(passes: Vec<(f32, f32)>) -> f32 {
+    passes
+        .into_iter()
+        .map(|(pass, spacing)| (pass_reach_taps(pass / spacing) * spacing).ceil() + 1.0)
         .sum()
+}
+
+fn reduction(sigma_pixels: f32, gain: f32) -> Option<u8> {
+    REDUCTIONS
+        .iter()
+        .find(|reduction| sigma_pixels >= reduction.least_sigma && gain <= reduction.most_gain)
+        .map(|reduction| reduction.factor)
+}
+
+fn reduced_cascade(sigma_pixels: f32, factor: u8) -> Vec<(f32, f32)> {
+    let factor = f32::from(factor);
+    let linear_spline = (factor * factor + 0.5) / 6.0;
+    let quadratic_spline = factor * factor / 4.0;
+    let mut added = linear_spline + quadratic_spline;
+    let mut passes = Vec::new();
+    for (pass, spacing) in cascade(sigma_pixels) {
+        let variance = pass * pass;
+        let taken = added.min(variance);
+        added -= taken;
+        if taken < variance {
+            let sigma = (variance - taken).sqrt() / factor;
+            passes.push((sigma, (spacing / factor).max(1.0)));
+        }
+    }
+    passes
 }
 
 pub(crate) fn pass_reach_taps(sigma_taps: f32) -> f32 {
@@ -91,11 +147,35 @@ pub(crate) fn pass_reach_taps(sigma_taps: f32) -> f32 {
 /// Internal effects an expanded built-in draws with; `None` for other effects.
 pub(crate) fn expanded_passes(effect: &str) -> Option<&'static [&'static str]> {
     match effect {
-        GAUSSIAN_BLUR_ID | DIRECTIONAL_BLUR_ID => Some(&[GAUSSIAN_BLUR_PASS_ID]),
-        GLOW_ID | GLINT_ID => Some(&[GLOW_THRESHOLD_ID, GAUSSIAN_BLUR_PASS_ID, GLOW_COMBINE_ID]),
-        UNSHARP_MASK_ID => Some(&[GAUSSIAN_BLUR_PASS_ID, UNSHARP_COMBINE_ID]),
-        TILT_SHIFT_ID => Some(&[GAUSSIAN_BLUR_PASS_ID, FOCUS_COMBINE_ID]),
-        DROP_SHADOW_ID => Some(&[SHADOW_OFFSET_ID, GAUSSIAN_BLUR_PASS_ID, SHADOW_COMBINE_ID]),
+        GAUSSIAN_BLUR_ID => Some(&[GAUSSIAN_BLUR_PASS_ID, REDUCE_ID, ENLARGE_ID]),
+        DIRECTIONAL_BLUR_ID => Some(&[GAUSSIAN_BLUR_PASS_ID]),
+        GLINT_ID => Some(&[GLOW_THRESHOLD_ID, GAUSSIAN_BLUR_PASS_ID, GLOW_COMBINE_ID]),
+        GLOW_ID => Some(&[
+            GLOW_THRESHOLD_ID,
+            GAUSSIAN_BLUR_PASS_ID,
+            REDUCE_ID,
+            ENLARGE_ID,
+            GLOW_COMBINE_ID,
+        ]),
+        UNSHARP_MASK_ID => Some(&[
+            GAUSSIAN_BLUR_PASS_ID,
+            REDUCE_ID,
+            ENLARGE_ID,
+            UNSHARP_COMBINE_ID,
+        ]),
+        TILT_SHIFT_ID => Some(&[
+            GAUSSIAN_BLUR_PASS_ID,
+            REDUCE_ID,
+            ENLARGE_ID,
+            FOCUS_COMBINE_ID,
+        ]),
+        DROP_SHADOW_ID => Some(&[
+            SHADOW_OFFSET_ID,
+            GAUSSIAN_BLUR_PASS_ID,
+            REDUCE_ID,
+            ENLARGE_ID,
+            SHADOW_COMBINE_ID,
+        ]),
         _ => None,
     }
 }
@@ -128,7 +208,7 @@ impl RenderGraph<'_> {
         runtime: EffectRuntime,
     ) -> Result<RenderNodeId, GraphError> {
         let [radius] = checked_params(&GAUSSIAN_BLUR, params, ["radius"])?;
-        self.add_gaussian_cascade(source, blur_sigma_pixels(radius, self.size), runtime)
+        self.add_gaussian_cascade(source, blur_sigma_pixels(radius, self.size), 1.0, runtime)
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -260,7 +340,7 @@ impl RenderGraph<'_> {
             runtime,
             self.size,
         )?;
-        self.add_gaussian_cascade(shadow, sigma_pixels, runtime)
+        self.add_gaussian_cascade(shadow, sigma_pixels, 1.0, runtime)
     }
 
     fn add_glow(
@@ -281,7 +361,7 @@ impl RenderGraph<'_> {
             runtime,
             self.size,
         )?;
-        let bloom = self.add_gaussian(bright, radius * 0.5, runtime)?;
+        let bloom = self.add_gaussian(bright, radius * 0.5, intensity, runtime)?;
         self.add_transition(
             EffectId::from_static(GLOW_COMBINE_ID, 1),
             source,
@@ -368,7 +448,7 @@ impl RenderGraph<'_> {
     ) -> Result<RenderNodeId, GraphError> {
         let [amount, radius, threshold] =
             checked_params(&UNSHARP_MASK, params, ["amount", "radius", "threshold"])?;
-        let blurred = self.add_gaussian(source, radius * 0.5, runtime)?;
+        let blurred = self.add_gaussian(source, radius * 0.5, amount, runtime)?;
         self.add_transition(
             EffectId::from_static(UNSHARP_COMBINE_ID, 1),
             source,
@@ -397,9 +477,9 @@ impl RenderGraph<'_> {
             ["blur", "position", "angle", "focus", "falloff"],
         )?;
         let (narrow, wide) = (blur * 0.25, blur * 0.5);
-        let soft = self.add_gaussian(source, narrow, runtime)?;
+        let soft = self.add_gaussian(source, narrow, 1.0, runtime)?;
         let rest = (wide * wide - narrow * narrow).max(0.0).sqrt();
-        let blurred = self.add_gaussian(soft, rest, runtime)?;
+        let blurred = self.add_gaussian(soft, rest, 1.0, runtime)?;
         self.add_effect_with_inputs(
             EffectId::from_static(FOCUS_COMBINE_ID, 1),
             source,
@@ -423,14 +503,14 @@ impl RenderGraph<'_> {
         self.size.width.min(self.size.height) as f32
     }
 
-    /// A Gaussian of `sigma` shorter sides, as horizontal then vertical cascades.
     fn add_gaussian(
         &mut self,
         source: RenderNodeId,
         sigma: f32,
+        gain: f32,
         runtime: EffectRuntime,
     ) -> Result<RenderNodeId, GraphError> {
-        self.add_gaussian_cascade(source, sigma * self.unit_pixels(), runtime)
+        self.add_gaussian_cascade(source, sigma * self.unit_pixels(), gain, runtime)
     }
 
     /// Adds a Gaussian blur of `sigma_pixels` on both axes, drawn like the built-in blur within the
@@ -439,7 +519,6 @@ impl RenderGraph<'_> {
     ///
     /// # Errors
     /// [`GraphError::InvalidDependency`] unless `source` is earlier.
-    #[allow(clippy::cast_precision_loss)]
     pub fn add_gaussian_pixels(
         &mut self,
         source: RenderNodeId,
@@ -452,24 +531,114 @@ impl RenderGraph<'_> {
         if sigma_pixels.is_nan() || sigma_pixels <= 0.0 || !sigma_pixels.is_finite() {
             return Ok(source);
         }
-        self.add_gaussian_cascade(source, sigma_pixels, runtime)
+        self.add_gaussian_cascade(source, sigma_pixels, 1.0, runtime)
     }
 
-    /// Pass cascades of a Gaussian of `sigma_pixels`; one identity pass per axis at zero.
     fn add_gaussian_cascade(
         &mut self,
         source: RenderNodeId,
         sigma_pixels: f32,
+        gain: f32,
         runtime: EffectRuntime,
     ) -> Result<RenderNodeId, GraphError> {
-        let node = self.add_gaussian_axis(source, sigma_pixels, [1.0, 0.0], runtime)?;
-        self.add_gaussian_axis(node, sigma_pixels, [0.0, 1.0], runtime)
+        let factor = reduction(sigma_pixels, gain).filter(|_| !self.blurs_at_full_size);
+        let (picture, passes) = match factor {
+            Some(factor) => (
+                self.add_reduced(source, factor, runtime)?,
+                reduced_cascade(sigma_pixels, factor),
+            ),
+            None => (source, cascade(sigma_pixels)),
+        };
+        let across = self.add_gaussian_passes(picture, &passes, [1.0, 0.0], runtime)?;
+        let blurred = self.add_gaussian_passes(across, &passes, [0.0, 1.0], runtime)?;
+        match factor {
+            Some(factor) => self.add_enlarged(blurred, factor, self.extent(source), runtime),
+            None => Ok(blurred),
+        }
+    }
+
+    fn add_reduced(
+        &mut self,
+        source: RenderNodeId,
+        factor: u8,
+        runtime: EffectRuntime,
+    ) -> Result<RenderNodeId, GraphError> {
+        let full = self.extent(source);
+        let across = RenderSize {
+            width: full.width.div_ceil(u32::from(factor)),
+            height: full.height,
+        };
+        let both = RenderSize {
+            height: full.height.div_ceil(u32::from(factor)),
+            ..across
+        };
+        let taps = 2.0 * f32::from(factor);
+        let node = self.add_internal_effect(
+            REDUCE_ID,
+            source,
+            EffectParams::new()
+                .with(
+                    "scale",
+                    ParamValue::Vec2([share(across.width, factor, full.width), 1.0]),
+                )
+                .with("origin", ParamValue::Vec2([0.0, 0.0]))
+                .with(
+                    "reach",
+                    ParamValue::Vec2([share(1, factor, full.width), 0.0]),
+                )
+                .with("taps", ParamValue::Float(taps)),
+            runtime,
+            across,
+        )?;
+        self.add_internal_effect(
+            REDUCE_ID,
+            node,
+            EffectParams::new()
+                .with(
+                    "scale",
+                    ParamValue::Vec2([1.0, share(both.height, factor, full.height)]),
+                )
+                .with("origin", ParamValue::Vec2([0.0, 0.0]))
+                .with(
+                    "reach",
+                    ParamValue::Vec2([0.0, share(1, factor, full.height)]),
+                )
+                .with("taps", ParamValue::Float(taps)),
+            runtime,
+            both,
+        )
+    }
+
+    fn add_enlarged(
+        &mut self,
+        source: RenderNodeId,
+        factor: u8,
+        to: RenderSize,
+        runtime: EffectRuntime,
+    ) -> Result<RenderNodeId, GraphError> {
+        let from = self.extent(source);
+        let scale = [
+            share(from.width, factor, to.width).recip(),
+            share(from.height, factor, to.height).recip(),
+        ];
+        self.add_internal_effect(
+            ENLARGE_ID,
+            source,
+            EffectParams::new()
+                .with("scale", ParamValue::Vec2(scale))
+                .with("origin", ParamValue::Vec2([0.0, 0.0]))
+                .with(
+                    "texel",
+                    ParamValue::Vec2([share(1, 1, from.width), share(1, 1, from.height)]),
+                ),
+            runtime,
+            to,
+        )
     }
 
     /// One-axis Gaussian of `sigma_pixels` along unit `direction` (y down) as a cascade; one
     /// identity pass at zero. Tap spacing is in pixels along `direction`, so diagonal blurs match
     /// upright ones.
-    #[allow(clippy::cast_precision_loss)]
     pub(crate) fn add_gaussian_axis(
         &mut self,
         source: RenderNodeId,
@@ -477,12 +646,23 @@ impl RenderGraph<'_> {
         direction: [f32; 2],
         runtime: EffectRuntime,
     ) -> Result<RenderNodeId, GraphError> {
-        let extent = [self.size.width as f32, self.size.height as f32];
+        self.add_gaussian_passes(source, &cascade(sigma_pixels), direction, runtime)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn add_gaussian_passes(
+        &mut self,
+        source: RenderNodeId,
+        passes: &[(f32, f32)],
+        direction: [f32; 2],
+        runtime: EffectRuntime,
+    ) -> Result<RenderNodeId, GraphError> {
+        let extent = self.extent(source);
         let mut node = source;
-        for (pass, spacing) in cascade(sigma_pixels) {
+        for &(pass, spacing) in passes {
             let step = [
-                direction[0] * spacing / extent[0],
-                direction[1] * spacing / extent[1],
+                direction[0] * spacing / extent.width as f32,
+                direction[1] * spacing / extent.height as f32,
             ];
             node = self.add_internal_effect(
                 GAUSSIAN_BLUR_PASS_ID,
@@ -491,11 +671,19 @@ impl RenderGraph<'_> {
                     .with("step", ParamValue::Vec2(step))
                     .with("sigma", ParamValue::Float(pass / spacing)),
                 runtime,
-                self.size,
+                extent,
             )?;
         }
         Ok(node)
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a uniform holds half the digits"
+)]
+fn share(blocks: u32, side: u8, pixels: u32) -> f32 {
+    (f64::from(blocks) * f64::from(side) / f64::from(pixels)) as f32
 }
 
 /// `definition`'s named parameters from `params` with defaults filled in, checked as a pass

@@ -124,6 +124,7 @@ pub struct RenderGraph<'a> {
     pub(crate) output: Option<RenderNodeId>,
     /// Blend space for this graph's composites; `None` uses the renderer's.
     pub(crate) blend_space: Option<crate::BlendSpace>,
+    pub(crate) blurs_at_full_size: bool,
     pub(crate) extents: Vec<RenderSize>,
     pub(crate) content_regions: Vec<crate::composite::PixelRect>,
 }
@@ -279,9 +280,17 @@ impl<'a> RenderGraph<'a> {
             intents: Vec::new(),
             output: None,
             blend_space: None,
+            blurs_at_full_size: false,
             extents: Vec::new(),
             content_regions: Vec::new(),
         }
+    }
+
+    /// Draws the wide blurs added from here on at the output's size instead of on a reduced copy,
+    /// whose rounding shows on a renderer that does not
+    /// [store half floats](crate::EffectCatalog::stores_half_floats).
+    pub const fn keep_blurs_at_full_size(&mut self) {
+        self.blurs_at_full_size = true;
     }
 
     /// The size every rendered node of this graph has.

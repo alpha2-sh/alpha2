@@ -354,6 +354,10 @@ impl EffectCatalog for CpuRenderer {
             .filter(|id| !self.internal.contains(*id))
             .cloned()
     }
+
+    fn stores_half_floats(&self) -> bool {
+        true
+    }
 }
 
 impl RenderControls for CpuRenderer {
