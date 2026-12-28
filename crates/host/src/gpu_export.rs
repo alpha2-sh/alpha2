@@ -299,6 +299,7 @@ impl Host {
         project: &alpha2_model::Project,
         snapshot: &EngineProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
+        decode_sources: &crate::export_decode::DecodeSourcePlan,
         range: TimeRange,
         rate: FrameRate,
         has_audio: bool,
@@ -395,7 +396,7 @@ impl Host {
         let _ = self.gpu_renderer().take_gpu_submission_stats();
         let cancel = crate::termination::export_cancel();
         let plan = crate::export_decode::ExportDecodePlan::new(
-            self.export_codec_split(project, assets, range, true, (false, None)),
+            self.export_codec_split(decode_sources, (false, None)),
             self.export_providers(project, size),
         );
         let decode_lookahead = plan.decode_lookahead;

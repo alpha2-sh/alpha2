@@ -74,8 +74,9 @@ impl Host {
         let first = exporters[order[0]].effective_range().start();
         let last = exporters[order[order.len() - 1]].effective_range().end();
         let range = TimeRange::new(first, last).map_err(HostPipelineError::from_error)?;
+        let decode_sources = self.decode_sources(&project, assets, range, true);
         let plan = ExportDecodePlan::new(
-            self.export_codec_split(&project, assets, range, true, (false, None)),
+            self.export_codec_split(&decode_sources, (false, None)),
             providers,
         );
         let mut worker = DecodeWorker::spawn(

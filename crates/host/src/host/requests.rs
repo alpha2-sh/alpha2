@@ -554,10 +554,6 @@ impl Host {
         self.release_result_cache();
         self.remote = None;
         self.conformed_video_frames = None;
-        *self
-            .largest_video_frames
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.render_cache = None;
         self.input_policy = crate::config::VideoInputPolicy::Auto;
         self.strategy = crate::config::ExportStrategy::Render;

@@ -54,6 +54,7 @@ impl Cut {
                 MediaTime::from_ticks((self.at + self.frames) * FRAME),
             )
             .expect("span"),
+            pictures: 1,
         }
     }
 }

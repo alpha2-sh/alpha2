@@ -26,16 +26,12 @@ pub use conform::PANIC_IN_CONFORM;
 pub use conform::{conform_hardware, conform_media};
 pub(crate) use conform::{media_selections, request_media};
 #[cfg(test)]
-pub(crate) use export::SOURCE_REPROBES;
-#[cfg(test)]
 pub use export::{
     CAPTURE_ENCODED_AUDIO, INJECT_CLEANUP_FAILURE, INJECT_SLOW_RENDER, INJECT_SOFTWARE_FRAMES,
 };
 #[cfg(feature = "hwencode")]
 pub(crate) use export::{cancelled_export, encoder_teardown};
-pub(crate) use export::{
-    finish_loudness, loudness_without_audio, max_video_source_frames, normalize_export_audio,
-};
+pub(crate) use export::{finish_loudness, loudness_without_audio, normalize_export_audio};
 pub use prepare::RuntimeEffect;
 pub(crate) use report::{effective_range_json, publish_json};
 pub(crate) use requests::{still_project, written_path};
@@ -172,8 +168,6 @@ pub struct Host {
     /// As the current export's conform probed them; `None` when not conformed here, so the decode
     /// plan probes the files itself.
     pub conformed_video_frames: Option<HashMap<String, crate::assets::VideoFrameSize>>,
-    /// Set by [`Self::admit_render`].
-    pub largest_video_frames: std::sync::Mutex<Option<crate::assets::VideoFrameSize>>,
     pub render_cache: Option<(crate::render_cache::RenderCacheRequest, [u8; 32])>,
     pub input_policy: crate::config::VideoInputPolicy,
     pub strategy: crate::config::ExportStrategy,
@@ -244,7 +238,6 @@ impl Host {
             provider_files: alpha2_host_pipeline::providers::ProviderFiles::default(),
             remote: None,
             conformed_video_frames: None,
-            largest_video_frames: std::sync::Mutex::new(None),
             render_cache: None,
             input_policy: crate::config::VideoInputPolicy::Auto,
             strategy: crate::config::ExportStrategy::Render,

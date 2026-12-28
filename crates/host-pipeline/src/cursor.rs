@@ -363,6 +363,7 @@ mod tests {
             clip_id: ClipId::new(clip).expect("id"),
             reader: None,
             span: range(start, end),
+            pictures: 1,
         };
         let reads = CursorReads::new(vec![
             read("a", "late", 300, 400),

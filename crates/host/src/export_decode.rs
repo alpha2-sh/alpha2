@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::assets::VideoFrameSize;
 use crate::config::{
     DecoderSessionCount, configured_decode_concurrency, configured_decode_lookahead,
     configured_decode_shards, configured_decoder_session_override,
@@ -16,10 +17,25 @@ use crate::config::{
 use crate::decode::{CursorReads, DecodeWorkerConfig};
 use crate::frames::NativeGpuFrames;
 use crate::host::Host;
-use alpha2_model::Project;
+use alpha2_media::SourceId;
+use alpha2_model::{MediaKind, Project};
 use alpha2_native::{CodecThreadAllocation, CodecThreadRequest, codec_thread_allocation};
 use alpha2_render::RenderSize;
 use alpha2_time::TimeRange;
+
+pub struct DecodeSourcePlan {
+    pipeline_enabled: bool,
+    /// Never on the synchronous comparison path.
+    pub hardware_decode: bool,
+    pub decoder_peak: usize,
+    frame_peak: usize,
+    provider_peak: usize,
+    kept_peak: usize,
+    reads: Arc<CursorReads>,
+    /// The most pixels and the most bytes of any picture, not always of one source.
+    pub largest: VideoFrameSize,
+    source_probe: Duration,
+}
 
 pub struct ExportDecodePlan {
     /// Never on the synchronous comparison path.
@@ -158,39 +174,62 @@ impl Host {
         providers
     }
 
-    /// `encoder_fixed_threads` is the software encoder's own worker count when the picture fixes
-    /// it (`OpenH264`).
-    pub(crate) fn export_codec_split(
+    pub(crate) fn decode_sources(
         &self,
         project: &Project,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         range: TimeRange,
         pipeline_enabled: bool,
-        (software_video_encoder, encoder_fixed_threads): (bool, Option<usize>),
-    ) -> ExportCodecSplit {
-        // The synchronous comparison path decodes in software on the coordinator.
-        let hardware_decode = pipeline_enabled && self.hardware_decode_ready();
-        let decode_lookahead = configured_decode_lookahead(pipeline_enabled);
+    ) -> DecodeSourcePlan {
         let alpha2_host_pipeline::cursor::VisualDecodeReads {
-            decoder_peak: workload_parallelism,
+            decoder_peak,
             frame_peak,
             provider_peak,
             kept_peak,
             reads,
         } = alpha2_host_pipeline::cursor::visual_decode_reads(project, range);
         let probe_started = Instant::now();
-        let admitted = *self
-            .largest_video_frames
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let largest_video = admitted.unwrap_or_else(|| {
-            crate::host::max_video_source_frames(
-                project,
-                assets,
-                self.conformed_video_frames.as_ref(),
-            )
-        });
+        let frames = video_source_frames(project, assets, self.conformed_video_frames.as_ref());
         let source_probe = probe_started.elapsed();
+        let largest = frames
+            .values()
+            .fold(VideoFrameSize::default(), |largest, frame| VideoFrameSize {
+                pixels: largest.pixels.max(frame.pixels),
+                bytes: largest.bytes.max(frame.bytes),
+            });
+        DecodeSourcePlan {
+            pipeline_enabled,
+            // The synchronous comparison path decodes in software on the coordinator.
+            hardware_decode: pipeline_enabled && self.hardware_decode_ready(),
+            decoder_peak,
+            frame_peak,
+            provider_peak,
+            kept_peak,
+            reads: Arc::new(reads),
+            largest,
+            source_probe,
+        }
+    }
+
+    /// `encoder_fixed_threads` is the software encoder's own worker count when the picture fixes
+    /// it (`OpenH264`).
+    pub(crate) fn export_codec_split(
+        &self,
+        sources: &DecodeSourcePlan,
+        (software_video_encoder, encoder_fixed_threads): (bool, Option<usize>),
+    ) -> ExportCodecSplit {
+        let &DecodeSourcePlan {
+            pipeline_enabled,
+            hardware_decode,
+            decoder_peak: workload_parallelism,
+            frame_peak,
+            provider_peak,
+            kept_peak,
+            largest: largest_video,
+            source_probe,
+            ..
+        } = sources;
+        let decode_lookahead = configured_decode_lookahead(pipeline_enabled);
         let source_frame_pixels = if hardware_decode || !software_video_encoder {
             0
         } else {
@@ -254,7 +293,7 @@ impl Host {
             hardware_decode,
             decode_lookahead,
             decoder_sessions,
-            reads: Arc::new(reads),
+            reads: Arc::clone(&sources.reads),
             codec_threads,
             decode_shards,
             frame_peak,
@@ -318,6 +357,34 @@ impl Host {
             stall: None,
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static SOURCE_REPROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn video_source_frames(
+    project: &Project,
+    assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
+    conformed: Option<&HashMap<String, VideoFrameSize>>,
+) -> HashMap<SourceId, VideoFrameSize> {
+    project
+        .sources
+        .iter()
+        .filter(|source| source.kind == MediaKind::Video)
+        .filter_map(|source| {
+            let frame = if let Some(conformed) = conformed {
+                *conformed.get(source.id.as_str())?
+            } else {
+                #[cfg(test)]
+                SOURCE_REPROBES.with(|count| count.set(count.get() + 1));
+                let probed = alpha2_native::probe(assets.get(source.id.as_str())?).ok()?;
+                VideoFrameSize::of(probed.selected_video_stream()?)?
+            };
+            Some((source.id.clone(), frame))
+        })
+        .collect()
 }
 
 /// Lowers decoder threads until one session fits the decoder session `budget`

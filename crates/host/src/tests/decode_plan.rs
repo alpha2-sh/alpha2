@@ -1005,6 +1005,7 @@ fn a_cursor_past_its_last_read_is_parked_while_its_source_is_read_and_then_close
             clip_id,
             reader,
             span: span(end),
+            pictures: 1,
         }
     };
     state.reads = Arc::new(crate::decode::CursorReads::new(vec![
@@ -1653,7 +1654,7 @@ fn the_decode_plan_sizes_software_decode_from_what_conform_probed() {
     });
     request["project"]["settings"]["width"] = json!(128);
     request["project"]["settings"]["height"] = json!(96);
-    crate::host::SOURCE_REPROBES.with(|count| count.set(0));
+    crate::export_decode::SOURCE_REPROBES.with(|count| count.set(0));
     let result = host
         .handle(
             parse_request(&request.to_string()).expect("request"),
@@ -1668,7 +1669,7 @@ fn the_decode_plan_sizes_software_decode_from_what_conform_probed() {
         result["performance"]
     );
     assert_eq!(
-        crate::host::SOURCE_REPROBES.with(std::cell::Cell::get),
+        crate::export_decode::SOURCE_REPROBES.with(std::cell::Cell::get),
         0,
         "the decode plan opened a source conform had probed"
     );
