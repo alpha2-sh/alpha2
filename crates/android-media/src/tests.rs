@@ -136,7 +136,15 @@ fn mediacodec() -> ContainerBackend {
 conformance_tests!(mediacodec());
 alpha2_reader_conformance::reader_conformance_tests!(mediacodec());
 
-fn largest_and_capacity(name: &str, kind: BackendKind) -> (usize, usize, usize) {
+#[derive(Debug)]
+struct InputBuffers {
+    component: String,
+    largest_packet: usize,
+    capacity: usize,
+    raw_picture: usize,
+}
+
+fn input_buffers(name: &str, kind: BackendKind) -> InputBuffers {
     let mut reader = alpha2_container::open(&alpha2_backend_conformance::corpus(name)).expect(name);
     let track = reader
         .tracks()
@@ -144,32 +152,39 @@ fn largest_and_capacity(name: &str, kind: BackendKind) -> (usize, usize, usize) 
         .find(|track| track.video.is_some())
         .cloned()
         .expect(name);
-    let mut largest = 0;
+    let mut largest_packet = 0;
     while let Some(packet) = reader.next_packet(track.id).expect(name) {
-        largest = largest.max(packet.data.len());
+        largest_packet = largest_packet.max(packet.data.len());
     }
-    let capacity = MediaCodecVideo::open(&track, kind, VideoOutput::ByteBuffers)
-        .expect(name)
-        .input_capacity()
-        .expect(name)
-        .expect(name);
+    let mut session = MediaCodecVideo::open(&track, kind, VideoOutput::ByteBuffers).expect(name);
+    let capacity = session.input_capacity().expect(name).expect(name);
     let video = track.video.expect(name);
-    let picture = video.width as usize * video.height as usize * 3 / 2;
-    (largest, capacity, picture)
+    InputBuffers {
+        component: session.component().to_owned(),
+        largest_packet,
+        capacity,
+        raw_picture: video.width as usize * video.height as usize * 3 / 2,
+    }
 }
 
 #[test]
 fn input_buffers_follow_the_largest_packet() {
     for name in ["h264-long-gop.mp4", "h264-4k-long-gop.mp4"] {
-        let (largest, capacity, _) = largest_and_capacity(name, BackendKind::Software);
-        assert!(capacity >= largest, "{name}: {largest} in {capacity}");
+        let made = input_buffers(name, BackendKind::Software);
+        assert!(made.capacity >= made.largest_packet, "{name}: {made:?}");
     }
     let name = "h264-4k-long-gop.mp4";
-    let (largest, capacity, picture) = largest_and_capacity(name, BackendKind::Hardware);
-    eprintln!("{name}: the hardware decoder gives {capacity} bytes for packets up to {largest}");
+    let made = input_buffers(name, BackendKind::Hardware);
+    eprintln!("{name}: {made:?}");
+    // Android raises an OMX component's own buffer size to `max-input-size` and never lowers it.
+    let most = if made.component.starts_with("OMX.") {
+        made.raw_picture
+    } else {
+        made.raw_picture - 1
+    };
     assert!(
-        (largest..picture).contains(&capacity),
-        "{name}: {largest} in {capacity}, a raw picture is {picture}"
+        (made.largest_packet..=most).contains(&made.capacity),
+        "{name}: {made:?}"
     );
 }
 
