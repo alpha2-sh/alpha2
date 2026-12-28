@@ -283,6 +283,13 @@ pub trait ExportHost {
 
 impl ExportHost for () {}
 
+/// How [`export_video`] drew its frames.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExportedVideo {
+    /// Frames drawn while the frame before them was still in flight on the GPU.
+    pub frames_overlapped: u64,
+}
+
 /// Why an export stopped.
 #[derive(Debug)]
 pub enum ExportError {
@@ -912,7 +919,9 @@ fn prepare_or_read(
 /// decode timing. Decoded frames stay within `budget`, read before every frame. `host` may hold
 /// the export between two frames and is told of each frame the encoder took. With the GPU
 /// renderer, `targets` and a sink that lends, frames are drawn into the encoder's buffers; once
-/// `targets` refuses one, the rest of the export reads frames back.
+/// `targets` refuses one, the rest of the export reads frames back. While `budget` has room for
+/// both, a frame is decoded and drawn before the GPU finished the one before it; the encoder
+/// still takes them in order, and none is in flight during a hold.
 ///
 /// # Errors
 /// Cancellation, a source or render failure, a frame whose sources never arrive, or a sink
@@ -927,7 +936,7 @@ pub fn export_video(
     sink: &mut dyn VideoSink,
     (budget, cancel): (&FrameBudget, &CancelToken),
     host: &mut dyn ExportHost,
-) -> Result<(), ExportError> {
+) -> Result<ExportedVideo, ExportError> {
     let size = exporter
         .render_size(snapshot)
         .map_err(ExportError::Engine)?;
@@ -943,10 +952,14 @@ pub fn export_video(
         layout: exporter.pixels(),
         planes: plane_buffers(exporter.pixels(), size),
         sink,
+        in_flight: None,
+        overlapped: 0,
+        total: exporter.progress().total,
     };
     let mut refills = 0;
     loop {
         if host.held() {
+            output.finish_drawn(host)?;
             output.sink.settle().map_err(ExportError::Encode)?;
             host.wait_while_held();
         }
@@ -957,18 +970,19 @@ pub fn export_video(
             .prefetch_needs(snapshot, 1)
             .map_err(ExportError::Engine)?;
         let Some(frame) = needs.first() else {
-            return output.confirm();
+            return output.end(host);
         };
         sources.release_finished(frame.time);
-        let held = sources.held_bytes();
+        let shown = store.last_working_set_bytes();
+        if budget.bytes() < sources.held_bytes() + output.in_flight_bytes(shown) + shown {
+            output.finish_drawn(host)?;
+        }
+        let held = sources.held_bytes() + output.in_flight_bytes(shown);
         store.follow(budget, held);
         renderer.keep_pictures(budget, size);
         store.keep_passed_backward(
             &frame.needs,
-            budget
-                .bytes()
-                .saturating_sub(held)
-                .saturating_sub(store.last_working_set_bytes()),
+            budget.bytes().saturating_sub(held).saturating_sub(shown),
         );
         fill(
             &mut store,
@@ -993,8 +1007,7 @@ pub fn export_video(
             DrawStep::Drawn(drawn) => {
                 refills = 0;
                 store.unpin();
-                let done = output.finish(drawn)?;
-                host.report(done, exporter.progress().total);
+                output.keep_drawn(drawn, host)?;
             }
             DrawStep::Waiting { time, missing } => {
                 refills += 1;
@@ -1002,7 +1015,7 @@ pub fn export_video(
                     return Err(ExportError::Stalled { time, missing });
                 }
             }
-            DrawStep::Complete => return output.confirm(),
+            DrawStep::Complete => return output.end(host),
         }
     }
 }
@@ -1020,6 +1033,7 @@ struct Drawn {
     index: u64,
     time: MediaTime,
     picture: Picture,
+    bytes: u64,
 }
 
 enum Picture {
@@ -1038,9 +1052,48 @@ struct Output<'a, 't> {
     layout: PixelLayout,
     planes: Vec<PlaneBuffer>,
     sink: &'a mut dyn VideoSink,
+    in_flight: Option<Drawn>,
+    overlapped: u64,
+    total: u64,
 }
 
 impl Output<'_, '_> {
+    fn in_flight_bytes(&self, working_set: u64) -> u64 {
+        self.in_flight
+            .as_ref()
+            .map_or(0, |drawn| drawn.bytes + working_set)
+    }
+
+    fn finish_drawn(&mut self, host: &mut dyn ExportHost) -> Result<(), ExportError> {
+        if let Some(drawn) = self.in_flight.take() {
+            let done = self.finish(drawn)?;
+            host.report(done, self.total);
+        }
+        Ok(())
+    }
+
+    fn keep_drawn(&mut self, drawn: Drawn, host: &mut dyn ExportHost) -> Result<(), ExportError> {
+        if self.in_flight.is_some() {
+            self.overlapped += 1;
+            self.finish_drawn(host)?;
+        }
+        let on_gpu = !matches!(drawn.picture, Picture::InPlanes);
+        self.in_flight = Some(drawn);
+        if on_gpu {
+            Ok(())
+        } else {
+            self.finish_drawn(host)
+        }
+    }
+
+    fn end(&mut self, host: &mut dyn ExportHost) -> Result<ExportedVideo, ExportError> {
+        self.finish_drawn(host)?;
+        self.confirm()?;
+        Ok(ExportedVideo {
+            frames_overlapped: self.overlapped,
+        })
+    }
+
     fn draw(
         &mut self,
         snapshot: &EngineProject,
@@ -1066,6 +1119,7 @@ impl Output<'_, '_> {
                     } => DrawStep::Drawn(Drawn {
                         index,
                         time,
+                        bytes: readback.staging_bytes() + drawn_bytes(renderer),
                         picture: Picture::Readback(Box::new(readback)),
                     }),
                     ExportStep::Waiting {
@@ -1085,6 +1139,7 @@ impl Output<'_, '_> {
                         index,
                         time,
                         picture: Picture::InPlanes,
+                        bytes: 0,
                     }),
                     ExportPlaneStep::Waiting {
                         time,
@@ -1133,6 +1188,7 @@ impl Output<'_, '_> {
                     index,
                     time,
                     picture: Picture::Lent(buffer, targets.drawn()),
+                    bytes: drawn_bytes(renderer),
                 })
             }
             ExportPlaneStep::Waiting {
@@ -1151,6 +1207,7 @@ impl Output<'_, '_> {
             index,
             time,
             picture,
+            bytes: _,
         } = drawn;
         match picture {
             Picture::Lent(buffer, mark) => {
@@ -1197,6 +1254,13 @@ impl Output<'_, '_> {
             _ => Ok(()),
         }
     }
+}
+
+fn drawn_bytes(renderer: &Renderer) -> u64 {
+    renderer
+        .texture_pool_stats()
+        .active_bytes
+        .saturating_sub(renderer.result_cache_stats().bytes)
 }
 
 fn plane_targets(planes: &mut [PlaneBuffer]) -> Vec<PlaneTarget<'_>> {

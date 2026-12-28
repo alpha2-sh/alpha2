@@ -598,6 +598,7 @@ fn export_surfaces(import: Option<Arc<dyn SurfaceImport>>) -> Result<(), ExportE
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
         &mut (),
     )
+    .map(drop)
 }
 
 #[test]
@@ -1498,7 +1499,29 @@ fn the_decoders_of_closed_streams_are_reported_once_per_source() {
     assert_eq!(sources.decoders(), BTreeMap::new());
 }
 
+#[derive(Clone, Default)]
+struct Order(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Order {
+    fn push(&self, event: impl Into<String>) {
+        self.0.lock().expect("order").push(event.into());
+    }
+
+    fn count(&self, event: &str) -> usize {
+        let events = self.0.lock().expect("order");
+        events
+            .iter()
+            .filter(|seen| seen.split(' ').next() == Some(event))
+            .count()
+    }
+
+    fn text(&self) -> String {
+        self.0.lock().expect("order").join(", ")
+    }
+}
+
 struct LendingSink {
+    order: Order,
     frames: Collect,
     next: usize,
     lends: usize,
@@ -1528,7 +1551,13 @@ impl VideoSink for LendingSink {
         layout: PixelLayout,
         planes: &[PlaneBuffer],
     ) -> Result<(), EncodeError> {
+        self.order.push(format!("encode {index}"));
         self.frames.write_video(index, time, layout, planes)
+    }
+
+    fn settle(&mut self) -> Result<(), EncodeError> {
+        self.order.push("settle");
+        Ok(())
     }
 
     fn lender(&mut self) -> Option<&mut dyn SinkLender> {
@@ -1563,6 +1592,7 @@ impl SinkLender for LendingSink {
             .downcast::<Token>()
             .map_err(|_| EncodeError::Adapter("not lent here".into()))?;
         token.submitted = true;
+        self.order.push(format!("encode {index}"));
         let luma = self
             .luma
             .lock()
@@ -1575,6 +1605,7 @@ impl SinkLender for LendingSink {
 }
 
 struct Targets {
+    order: Order,
     gpu: alpha2_gpu::GpuContext,
     planes: HashMap<usize, (wgpu::Texture, wgpu::Texture)>,
     calls: usize,
@@ -1636,6 +1667,8 @@ impl EncoderTargets for Targets {
         _mark: wgpu::SubmissionIndex,
     ) -> Result<(), (ErrorCode, String)> {
         self.finished += 1;
+        self.order
+            .push(format!("wait {}", buffer.surface().addr() - 1));
         let (luma, _) = &self.planes[&buffer.surface().addr()];
         let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let read = self.gpu.device().create_buffer(&wgpu::BufferDescriptor {
@@ -1716,14 +1749,20 @@ struct Lending {
     returned: usize,
     calls: usize,
     finished: usize,
+    overlapped: u64,
+    order: String,
+    reports: Vec<(u64, u64, usize)>,
 }
 
-struct MissingOnce<'a> {
+struct Scripted<'a> {
     sources: &'a mut dyn SourceFrames,
+    order: Order,
     missing: Option<u64>,
+    fails_at: Option<u64>,
+    held_once_read: u64,
 }
 
-impl SourceFrames for MissingOnce<'_> {
+impl SourceFrames for Scripted<'_> {
     fn frame(
         &mut self,
         need: &FrameNeed,
@@ -1734,6 +1773,10 @@ impl SourceFrames for MissingOnce<'_> {
             self.missing = None;
             return Ok(None);
         }
+        if self.fails_at == Some(index) {
+            return Err(SourceError::Unusable("broken".into()));
+        }
+        self.order.push(format!("decode {index}"));
         self.sources.frame(need, index, cancel)
     }
 
@@ -1749,7 +1792,54 @@ impl SourceFrames for MissingOnce<'_> {
     fn release_finished(&mut self, time: MediaTime) {
         self.sources.release_finished(time);
     }
+
+    fn held_bytes(&self) -> u64 {
+        if self.order.count("decode") > 0 {
+            self.held_once_read
+        } else {
+            0
+        }
+    }
 }
+
+struct LendingHost<'a> {
+    order: Order,
+    run: &'a LendingRun,
+    budget: &'a FrameBudget,
+    cancel: &'a CancelToken,
+    turn: usize,
+    held_after: Option<u64>,
+    encoded: u64,
+    reports: Vec<(u64, u64, usize)>,
+}
+
+impl ExportHost for LendingHost<'_> {
+    fn held(&self) -> bool {
+        !self.run.overlaps || self.held_after.is_some_and(|after| after == self.encoded)
+    }
+
+    fn wait_while_held(&mut self) {
+        self.order.push("hold");
+        self.held_after = None;
+        self.turn += 1;
+        if self.run.cancel_at_turn == Some(self.turn) {
+            self.cancel.cancel();
+        }
+    }
+
+    fn report(&mut self, done: u64, total: u64) {
+        self.encoded = done;
+        self.reports.push((done, total, self.order.count("encode")));
+        if self.run.halve_after == Some(done) {
+            self.budget.halve();
+        }
+        if self.run.cancel_after == Some(done) {
+            self.cancel.cancel();
+        }
+    }
+}
+
+const ROOMY: u64 = 1 << 30;
 
 #[derive(Default)]
 struct LendingRun {
@@ -1758,13 +1848,21 @@ struct LendingRun {
     refuse_at: Option<usize>,
     missing_once: Option<u64>,
     cancel_at_turn: Option<usize>,
+    overlaps: bool,
+    budget: Option<u64>,
+    held_once_read: u64,
+    halve_after: Option<u64>,
+    hold_after: Option<u64>,
+    cancel_after: Option<u64>,
+    fails_at: Option<u64>,
     after_finish: Option<Box<dyn Fn(usize)>>,
 }
 
 fn export_lending(
     (gpu, renderer): &(alpha2_gpu::GpuContext, Renderer),
-    run: LendingRun,
+    mut run: LendingRun,
 ) -> Lending {
+    let order = Order::default();
     let snapshot = project(0, run.frames);
     let mut exporter = Exporter::for_project(
         &snapshot,
@@ -1782,12 +1880,16 @@ fn export_lending(
         .map(|stream| SourceStream::Video(Box::new(stream)))
         .map_err(SourceError::from)
     });
-    let mut missing = MissingOnce {
+    let mut scripted = Scripted {
         sources: &mut sources,
+        order: order.clone(),
         missing: run.missing_once,
+        fails_at: run.fails_at,
+        held_once_read: run.held_once_read,
     };
     let luma = Arc::new(std::sync::Mutex::new(None));
     let mut sink = LendingSink {
+        order: order.clone(),
         frames: Collect::default(),
         next: 0,
         lends: 0,
@@ -1795,16 +1897,27 @@ fn export_lending(
         luma: Arc::clone(&luma),
     };
     let mut targets = Targets {
+        order: order.clone(),
         gpu: gpu.clone(),
         planes: HashMap::new(),
         calls: 0,
         refuse_at: run.refuse_at,
         finished: 0,
-        after_finish: run.after_finish,
+        after_finish: run.after_finish.take(),
         luma,
     };
     let cancel = CancelToken::default();
-    let mut turn = 0;
+    let budget = FrameBudget::new(run.budget.unwrap_or(ROOMY));
+    let mut host = LendingHost {
+        order: order.clone(),
+        run: &run,
+        budget: &budget,
+        cancel: &cancel,
+        turn: 0,
+        held_after: run.hold_after,
+        encoded: 0,
+        reports: Vec::new(),
+    };
     let result = export_video(
         &snapshot,
         &mut exporter,
@@ -1813,19 +1926,17 @@ fn export_lending(
             run.lend.then_some(&mut targets as &mut dyn EncoderTargets),
         ),
         &mut TextTextures::new(),
-        &mut missing,
+        &mut scripted,
         &mut sink,
-        (&FrameBudget::new(1 << 30), &cancel),
-        &mut Holds(|| {
-            turn += 1;
-            if run.cancel_at_turn == Some(turn) {
-                cancel.cancel();
-            }
-        }),
+        (&budget, &cancel),
+        &mut host,
     );
     Lending {
         frames: sink.frames.0,
-        result,
+        overlapped: result.as_ref().map_or(0, |video| video.frames_overlapped),
+        order: order.text(),
+        reports: host.reports,
+        result: result.map(drop),
         lends: sink.lends,
         returned: sink.returned.load(std::sync::atomic::Ordering::SeqCst),
         calls: targets.calls,
@@ -1934,6 +2045,203 @@ fn a_waiting_turn_keeps_its_buffer_and_a_cancel_gives_it_back() {
         cancelled.result
     );
     assert_eq!((cancelled.lends, cancelled.returned), (4, 1));
+}
+
+fn same_frames(expected: &Lending, seen: &Lending) {
+    assert_eq!(expected.frames.len(), seen.frames.len());
+    for ((index, expected), (seen_index, seen)) in expected.frames.iter().zip(&seen.frames) {
+        assert_eq!(index, seen_index);
+        assert!(
+            expected.abs_diff(*seen) <= 1,
+            "frame {index}: {expected} and {seen}"
+        );
+    }
+}
+
+fn overlapping(frames: i64, lend: bool) -> LendingRun {
+    LendingRun {
+        frames,
+        lend,
+        overlaps: true,
+        ..LendingRun::default()
+    }
+}
+
+#[test]
+fn one_frame_in_flight_draws_the_same_frames_in_another_order() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let read = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            ..LendingRun::default()
+        },
+    );
+    let low = export_lending(
+        &gpu,
+        LendingRun {
+            budget: Some(super::super::budget::MIN_FRAME_BYTES),
+            held_once_read: super::super::budget::MIN_FRAME_BYTES,
+            ..overlapping(8, true)
+        },
+    );
+    let roomy = export_lending(&gpu, overlapping(8, true));
+    for (run, overlapped, order) in [
+        (
+            &low,
+            0,
+            "decode 0, wait 0, encode 0, decode 1, wait 1, encode 1, decode 2",
+        ),
+        (
+            &roomy,
+            7,
+            "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1",
+        ),
+    ] {
+        assert!(run.result.is_ok(), "{:?}", run.result);
+        assert!(run.order.starts_with(order), "{}", run.order);
+        assert!(run.order.ends_with("wait 7, encode 7"), "{}", run.order);
+        assert_eq!(run.overlapped, overlapped);
+        assert_eq!((run.lends, run.finished, run.returned), (8, 8, 0));
+        same_frames(&read, run);
+    }
+}
+
+#[test]
+fn a_readback_export_overlaps_the_same_way() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let one_at_a_time = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 4,
+            ..LendingRun::default()
+        },
+    );
+    let overlapped = export_lending(&gpu, overlapping(4, false));
+    assert!(overlapped.result.is_ok(), "{:?}", overlapped.result);
+    assert_eq!(
+        overlapped.order,
+        "decode 0, decode 1, encode 0, decode 2, encode 1, decode 3, encode 2, encode 3"
+    );
+    assert_eq!(overlapped.overlapped, 3);
+    assert_eq!(one_at_a_time.frames, overlapped.frames);
+}
+
+#[test]
+fn a_halved_budget_goes_back_to_one_frame_at_a_time() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let run = export_lending(
+        &gpu,
+        LendingRun {
+            budget: Some(2 * super::super::budget::MIN_FRAME_BYTES),
+            held_once_read: super::super::budget::MIN_FRAME_BYTES,
+            halve_after: Some(2),
+            ..overlapping(6, true)
+        },
+    );
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(
+        run.order,
+        "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1, wait 2, encode 2, \
+         decode 3, wait 3, encode 3, decode 4, wait 4, encode 4, decode 5, wait 5, encode 5"
+    );
+    assert_eq!(run.overlapped, 2);
+}
+
+#[test]
+fn a_hold_finishes_the_drawn_frame_first() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let run = export_lending(
+        &gpu,
+        LendingRun {
+            hold_after: Some(2),
+            ..overlapping(5, true)
+        },
+    );
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(
+        run.order,
+        "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1, wait 2, encode 2, \
+         settle, hold, decode 3, decode 4, wait 3, encode 3, wait 4, encode 4"
+    );
+}
+
+#[test]
+fn a_refused_target_mid_export_keeps_the_order() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let read = export_lending(&gpu, overlapping(5, false));
+    let run = export_lending(
+        &gpu,
+        LendingRun {
+            refuse_at: Some(2),
+            ..overlapping(5, true)
+        },
+    );
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(
+        run.order,
+        "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1, decode 3, encode 2, \
+         decode 4, encode 3, encode 4"
+    );
+    assert_eq!((run.lends, run.finished, run.returned), (3, 2, 1));
+    same_frames(&read, &run);
+}
+
+#[test]
+fn progress_counts_encoded_frames() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    for lend in [true, false] {
+        let run = export_lending(&gpu, overlapping(4, lend));
+        assert_eq!(run.reports, [(1, 4, 1), (2, 4, 2), (3, 4, 3), (4, 4, 4)]);
+    }
+}
+
+#[test]
+fn a_failure_with_a_frame_in_flight_drops_it() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let failed = export_lending(
+        &gpu,
+        LendingRun {
+            fails_at: Some(3),
+            ..overlapping(6, true)
+        },
+    );
+    assert!(
+        matches!(failed.result, Err(ExportError::Source { .. })),
+        "{:?}",
+        failed.result
+    );
+    let cancelled = export_lending(
+        &gpu,
+        LendingRun {
+            cancel_after: Some(2),
+            ..overlapping(6, true)
+        },
+    );
+    assert!(
+        matches!(cancelled.result, Err(ExportError::Cancelled)),
+        "{:?}",
+        cancelled.result
+    );
+    for run in [&failed, &cancelled] {
+        assert!(run.order.ends_with("wait 1, encode 1"), "{}", run.order);
+        assert_eq!((run.lends, run.finished, run.returned), (3, 2, 1));
+        assert_eq!(run.reports.len(), 2);
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -2983,7 +3291,7 @@ fn export_on_gpu(
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
         &mut (),
     );
-    (result, sink.0)
+    (result.map(drop), sink.0)
 }
 
 #[test]
@@ -3125,7 +3433,7 @@ fn export_within(
         (budget, &CancelToken::default()),
         &mut Reports(|done, _| after_frame(done)),
     );
-    (result, sink.0.len())
+    (result.map(drop), sink.0.len())
 }
 #[test]
 fn a_4k_export_goes_on_when_a_second_layer_starts_after_a_memory_warning() {
