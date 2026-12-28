@@ -347,6 +347,40 @@ fn blocks_and_seeks_give_the_same_samples() {
 }
 
 #[test]
+fn a_span_over_many_segments_is_searched_one_segment_at_a_time() {
+    let source = tone(330.0, 12.0);
+    let length = 5 * 64 * 960 + 500;
+    for speed in [0.75, 1.5] {
+        for first in [0, 700, 64 * 960 - 300, 3 * 64 * 960 + 1] {
+            let end = first + i64::try_from(length).expect("small");
+            let mut reader = StretchReader::new(RATE, 1);
+            let position = at_speed(reader.stretch(), speed);
+            let (low, high) = reader.stretch().grains(first, end);
+            let mut searched = Vec::new();
+            for _ in 0..20 {
+                let Some(segment) = reader.segment_to_search(first, end) else {
+                    break;
+                };
+                searched.push(segment);
+                reader.search_segment(segment, &position, |_, from, out| {
+                    for (at, out) in (from..).zip(out) {
+                        *out = sample_at(&source, at);
+                    }
+                });
+            }
+            let used: Vec<_> = (Stretch::segment(low) - 1..=Stretch::segment(high)).collect();
+            assert_eq!(searched, used, "{speed}x from {first}");
+            let output = read(&mut reader, &source, &position, first, length);
+            assert_eq!(
+                output,
+                stretched(&source, speed, first, length),
+                "{speed}x from {first}"
+            );
+        }
+    }
+}
+
+#[test]
 fn segment_boundaries_do_not_click() {
     // Near segment boundaries the largest step stays within 1.5 times the largest inside segments.
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
