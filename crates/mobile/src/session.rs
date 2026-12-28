@@ -1844,9 +1844,9 @@ mod tests {
     }
 
     fn answers_to_taps<Hold: Send + 'static>(
-        rounds: u32,
-        start: impl Fn(u32) -> (Arc<Alpha2>, ExportRequest, Hold),
-        tap_after: fn(u32, Hold),
+        rounds: u64,
+        start: impl Fn(u64) -> (Arc<Alpha2>, ExportRequest, Hold),
+        tap_after: fn(u64, Hold),
     ) -> Vec<(String, u32)> {
         let mut answers = std::collections::BTreeMap::<String, u32>::new();
         for round in 0..rounds {
@@ -1884,7 +1884,7 @@ mod tests {
             },
             |round, tap| {
                 tap.first_packet.wait();
-                std::thread::sleep(std::time::Duration::from_micros(u64::from(round) * 1_700));
+                std::thread::sleep(std::time::Duration::from_micros(round * 1_700));
             },
         )
     }
@@ -1900,19 +1900,26 @@ mod tests {
         );
     }
 
-    fn long_seek_request(name: &str, (width, height): (u32, u32)) -> ExportRequest {
+    fn long_seek_request(
+        name: &str,
+        (width, height): (u32, u32),
+        clips: std::ops::Range<i64>,
+    ) -> ExportRequest {
         let second = alpha2_time::TICKS_PER_SECOND;
+        let clips = clips
+            .map(|index| {
+                json!({"id": format!("clip-{index}"), "source_id": "video-source",
+                    "timeline_range": {"start": 5 * index * second, "end": 5 * (index + 1) * second},
+                    "source_range": {"start": 4 * second, "end": 9 * second}})
+            })
+            .collect::<Vec<_>>();
         ExportRequest {
             project_json: json!({
                 "schema_version": 1, "id": "taps", "name": "Taps",
                 "settings": {"width": width, "height": height,
                     "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
                 "sources": [{"id": "video-source", "locator": "fixture://4k", "kind": "video"}],
-                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
-                    {"id": "clip", "source_id": "video-source",
-                        "timeline_range": {"start": 0, "end": 5 * second},
-                        "source_range": {"start": 4 * second, "end": 9 * second}}
-                ]}]}
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": clips}]}
             })
             .to_string(),
             assets: HashMap::from([(
@@ -1934,7 +1941,10 @@ mod tests {
     fn a_long_seek_that_nobody_cancels_exports() {
         let tap = Arc::new(tapped::Tap::default());
         let handle = tapped_engine(&tap)
-            .export(long_seek_request("tap-seek", (32, 18)), Arc::new(Quiet))
+            .export(
+                long_seek_request("tap-seek", (32, 18), 0..1),
+                Arc::new(Quiet),
+            )
             .expect("started");
         let outcome = settled(async move { handle.outcome().await }).expect("exported");
         let _ = std::fs::remove_file(outcome.output_path);
@@ -1944,18 +1954,16 @@ mod tests {
     #[cfg(any(target_os = "android", target_vendor = "apple"))]
     #[test]
     fn a_cancel_aborts_an_export_on_this_devices_decoder_whenever_it_comes() {
-        let request = || long_seek_request("tap-device", (1920, 1080));
-        let started = std::time::Instant::now();
-        let uncancelled = Alpha2::new(EngineConfig::default())
-            .export(request(), Arc::new(Quiet))
-            .expect("started");
-        let outcome = settled(async move { uncancelled.outcome().await }).expect("exported");
-        let _ = std::fs::remove_file(outcome.output_path);
-        let step = (started.elapsed() / 30).min(std::time::Duration::from_millis(60));
         let answers = answers_to_taps(
             20,
-            |_| (Alpha2::new(EngineConfig::default()), request(), step),
-            |round, step| std::thread::sleep(step * round),
+            |_| {
+                (
+                    Alpha2::new(EngineConfig::default()),
+                    long_seek_request("tap-device", (1920, 1080), 0..4),
+                    (),
+                )
+            },
+            |round, ()| std::thread::sleep(std::time::Duration::from_millis(round * 60)),
         );
         assert!(
             answers.iter().all(|(answer, _)| answer == "CANCELLED"),
