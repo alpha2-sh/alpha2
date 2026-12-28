@@ -262,6 +262,7 @@ interface PlaybackClockHandle {
   step(
     now: number,
     heard: number | undefined,
+    waiting: boolean,
     presented: boolean,
   ): { readonly tick: number; readonly waitForFrame: boolean; free(): void };
   free(): void;
@@ -2497,10 +2498,8 @@ export function createBrowserBridge(
     let presented = false;
     const step = (now: number): void => {
       if (!playing || disposed || generation !== playGeneration) return;
-      // At 1x under the default policy the audio clock leads while output consumes samples; the
-      // engine falls back to the wall clock while it stands still.
       const heard = audible && mixer ? (mixer.tick ?? undefined) : undefined;
-      const wanted = clock.step(now, heard, presented);
+      const wanted = clock.step(now, heard, mixer?.waiting ?? false, presented);
       tick = wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();

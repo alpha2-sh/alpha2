@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use alpha2_engine::{
-    EngineProject, FramesWithText, PlaybackClock, PlaybackPolicy, Player as FramePlayer,
+    EngineProject, FramesWithText, Heard, PlaybackClock, PlaybackPolicy, Player as FramePlayer,
     QualityProfile, StalePresentations, TextTextures,
 };
 use alpha2_host_media::audio_stream::AudioBackends;
@@ -1461,7 +1461,7 @@ impl Run {
         MediaTime::from_ticks(self.from.ticks().saturating_add(advanced.floor() as i64))
     }
 
-    fn turn(&mut self, now_ms: f64, heard: Option<i64>, content_end: MediaTime) -> Turn {
+    fn turn(&mut self, now_ms: f64, heard: Heard, content_end: MediaTime) -> Turn {
         let step = self.clock.step(now_ms, heard, true);
         let (start, end) = self.options.range(content_end, self.frame_rate);
         let (first, last) = (
@@ -1894,7 +1894,10 @@ impl State {
             .audio
             .as_ref()
             .filter(|_| audible)
-            .map(|audio| self.ticks_at(audio.heard_run_sample()));
+            .map_or(Heard::None, |audio| Heard::At {
+                tick: self.ticks_at(audio.heard_run_sample()),
+                waiting: !audio.buffered(),
+            });
         let end = self.showing.end;
         let run = self.run.as_mut()?;
         let now = run.now_ms();
@@ -3475,7 +3478,7 @@ mod tests {
         };
         let content_end = MediaTime::from_ticks(600_000);
         let mut run = Run::new(MediaTime::from_ticks(2_000_000), options, frame_rate);
-        let time = match run.turn(0.0, None, content_end) {
+        let time = match run.turn(0.0, Heard::None, content_end) {
             Turn::Show(time) | Turn::End(time) | Turn::Wrap(time) => time,
         };
         assert!(time >= MediaTime::ZERO && time < content_end, "{time:?}");
@@ -3509,7 +3512,7 @@ mod tests {
         let content_end = MediaTime::from_ticks(600_000);
         let (start, _) = options.range(content_end, frame_rate);
         let mut run = Run::new(start, options, frame_rate);
-        assert_ne!(run.turn(0.0, None, content_end), Turn::Wrap(start));
+        assert_ne!(run.turn(0.0, Heard::None, content_end), Turn::Wrap(start));
     }
 
     fn frames_asked(rate: f64, from: i64, range: (i64, i64)) -> (Vec<i64>, Turn) {
@@ -3523,7 +3526,11 @@ mod tests {
         let mut run = Run::new(MediaTime::from_ticks(from), options, frame_rate);
         let mut asked = Vec::<i64>::new();
         for ms in 0..100_000 {
-            match run.turn(f64::from(ms), None, MediaTime::from_ticks(range.1 * 2)) {
+            match run.turn(
+                f64::from(ms),
+                Heard::None,
+                MediaTime::from_ticks(range.1 * 2),
+            ) {
                 Turn::Show(time) => {
                     if asked.last() != Some(&time.ticks()) {
                         asked.push(time.ticks());
@@ -3567,7 +3574,7 @@ mod tests {
             FrameRate::new(30, 1).expect("rate"),
         );
         assert_eq!(
-            run.turn(200.0, None, MediaTime::from_ticks(60 * frame)),
+            run.turn(200.0, Heard::None, MediaTime::from_ticks(60 * frame)),
             Turn::Wrap(MediaTime::from_ticks(3 * frame))
         );
         let mut gapless = Run::new(
@@ -3577,11 +3584,11 @@ mod tests {
         );
         gapless.gapless = true;
         assert_eq!(
-            gapless.turn(200.0, None, MediaTime::from_ticks(60 * frame)),
+            gapless.turn(200.0, Heard::None, MediaTime::from_ticks(60 * frame)),
             Turn::Show(MediaTime::from_ticks(3 * frame))
         );
         assert_eq!(
-            gapless.turn(250.0, None, MediaTime::from_ticks(60 * frame)),
+            gapless.turn(250.0, Heard::None, MediaTime::from_ticks(60 * frame)),
             Turn::Show(MediaTime::from_ticks(4 * frame))
         );
         let mut backwards = Run::new(
@@ -3593,9 +3600,37 @@ mod tests {
             FrameRate::new(30, 1).expect("rate"),
         );
         assert_eq!(
-            backwards.turn(40.0, None, MediaTime::from_ticks(60 * frame)),
+            backwards.turn(40.0, Heard::None, MediaTime::from_ticks(60 * frame)),
             Turn::Wrap(MediaTime::from_ticks(5 * frame))
         );
+    }
+
+    #[test]
+    fn a_mix_that_falls_behind_holds_the_picture() {
+        let options = PlayOptions {
+            start_ticks: None,
+            end_ticks: None,
+            looping: false,
+            rate: 1.0,
+        };
+        let shown_after = |waiting| {
+            let rate = FrameRate::new(30, 1).expect("rate");
+            let mut run = Run::new(MediaTime::ZERO, options, rate);
+            let mut shown = Turn::Show(MediaTime::ZERO);
+            for ms in (0..2_000_u32).step_by(10) {
+                let heard = Heard::At {
+                    tick: i64::from(ms.min(500)) * 120,
+                    waiting: waiting && ms > 500,
+                };
+                shown = run.turn(f64::from(ms), heard, MediaTime::from_ticks(1_200_000));
+            }
+            let Turn::Show(time) = shown else {
+                panic!("playing ended: {shown:?}");
+            };
+            time.ticks()
+        };
+        assert!((60_000..=72_000).contains(&shown_after(true)));
+        assert!(shown_after(false) > 180_000);
     }
 
     fn state_at_rate(numerator: u32) -> (State, Arc<Shared>) {

@@ -645,6 +645,7 @@ export function missingAudioSources(
 
 const RING_SECONDS = 0.5;
 const PUMP_INTERVAL_MS = 40;
+const RENDER_QUANTUM_FRAMES = 128;
 /** Mixes in a row that may wait for the same missing sources before they play silent. */
 const MAX_WAITING_MIXES = 3;
 
@@ -694,6 +695,14 @@ export class EngineAudioMixer {
 
   get tick(): number | null {
     return this.#clock ? Number(this.#clock.timelineTicks) : null;
+  }
+
+  get waiting(): boolean {
+    return (
+      this.#clock !== null &&
+      this.#context?.state === "running" &&
+      (this.#ring?.available ?? 0) < RENDER_QUANTUM_FRAMES
+    );
   }
 
   /** Where the playing clock's output latency comes from (`AudioLatencySource`), else null. */
