@@ -13,6 +13,8 @@ import type { TrackDecodeFacts } from "alpha2/hdr-frames";
 import { raceAbort } from "alpha2/abort";
 import type { AudioStreamFacts } from "alpha2/assets";
 import {
+  defaultAudioTrack,
+  defaultVideoTrack,
   MediabunnyVideoDecoder,
   probeAudioSource,
   probeAudioStreams,
@@ -670,8 +672,8 @@ async function readVideoProbe(
     formats: ALL_FORMATS,
   });
   try {
-    const track = await input.getPrimaryVideoTrack();
-    const audio = await input.getPrimaryAudioTrack();
+    const track = await defaultVideoTrack(input);
+    const audio = await defaultAudioTrack(input);
     const [video, audioDecode, audioStreams] = await allRead([
       track ? readVideoTrack(track) : Promise.resolve(null),
       audio ? audioDecoding(file, wasmUrl) : Promise.resolve(null),
@@ -781,7 +783,7 @@ async function containerDuration(file: MediaFile): Promise<number | null> {
 }
 
 /**
- * Whether this browser decodes a file's primary audio, using the preview decoder's trial decode
+ * Whether this browser decodes a file's default audio track, using the preview decoder's trial decode
  * (`probeAudioSource`), and the refusal facts when not.
  */
 export async function audioDecoding(
@@ -817,7 +819,7 @@ async function probeAudio(
     formats: ALL_FORMATS,
   });
   try {
-    const track = await input.getPrimaryAudioTrack();
+    const track = await defaultAudioTrack(input);
     if (!track) throw new Error("media has no audio track");
     const { decodable, facts } = await audioDecoding(file, wasmUrl);
     const duration =
@@ -830,7 +832,7 @@ async function probeAudio(
 }
 
 /**
- * Streams a file's primary audio track into per-bucket peak magnitudes (`bucketsPerSecond`, capped
+ * Streams a file's default audio track into per-bucket peak magnitudes (`bucketsPerSecond`, capped
  * at `maxBuckets`) with bounded memory. A bucket's peak is its loudest sample in any channel,
  * since decoders order channels differently. `null` without audio.
  */
@@ -847,7 +849,7 @@ export async function streamPeaks(
     formats: ALL_FORMATS,
   });
   try {
-    const track = await input.getPrimaryAudioTrack();
+    const track = await defaultAudioTrack(input);
     if (!track || !(await track.canDecode())) return null;
     const duration =
       (await track.getDurationFromMetadata().catch(() => null)) ??

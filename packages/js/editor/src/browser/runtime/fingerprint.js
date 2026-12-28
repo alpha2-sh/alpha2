@@ -5,6 +5,7 @@ import {
   colorMetadataFromVideoColorSpace,
   sampleAspectForStream,
 } from "alpha2/hdr-frames";
+import { defaultAudioTrack, defaultVideoTrack } from "alpha2/mediabunny";
 import { TICKS_PER_SECOND, validFrameRate } from "alpha2/project";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
 import { mediaSource } from "./range-file.js";
@@ -43,15 +44,15 @@ export async function fingerprintFile(file, kind, options = {}) {
   return { ...fingerprint, ...(await probeEvidence(file)) };
 }
 
-/** What the demuxer sees: primary stream shapes, duration and declared color. */
+/** What the demuxer sees: the shapes of the default tracks, duration and declared color. */
 export async function probeEvidence(file) {
   const input = new Input({
     source: mediaSource(file),
     formats: ALL_FORMATS,
   });
   try {
-    const video = await input.getPrimaryVideoTrack();
-    const audio = await input.getPrimaryAudioTrack();
+    const video = await defaultVideoTrack(input);
+    const audio = await defaultAudioTrack(input);
     const streams = {};
     let color;
     if (video) {

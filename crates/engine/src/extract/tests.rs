@@ -1922,3 +1922,26 @@ fn client_emits_with_every_optional_field_set_or_null_parse() {
         assert_eq!(parsed(emit), interval(None, None));
     }
 }
+
+#[test]
+fn a_need_names_a_stream_only_when_the_run_does() {
+    let digest = Digest::new(audio_input(64));
+    let descriptor = digest.describe().clone();
+    for stream in [None, Some(0), Some(1)] {
+        let mut request = request(&descriptor, InputFrom::Source, range(0, 1_000), Vec::new());
+        request.input.stream = stream;
+        let session = ExtractSession::new(&project(), &descriptor, request).expect("session");
+        let mut fake = Fake::new(vec![]);
+        drive(session, &mut digest.clone(), &mut fake).expect("run");
+        let mut asked = fake
+            .asked
+            .iter()
+            .map(|need| match need {
+                Need::SourceAudio { stream, .. } => Some(*stream),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        asked.dedup();
+        assert_eq!(asked, [Some(stream)]);
+    }
+}

@@ -611,7 +611,7 @@ pub struct RequestInput {
     /// decoded frame by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_rate: Option<FrameRate>,
-    /// The source's audio stream ordinal, for source audio; the first by default.
+    /// The source's audio stream ordinal, for source audio; the default track when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<u32>,
     /// The audio rate; the descriptor's if fixed, else the project's.
