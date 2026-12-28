@@ -499,6 +499,8 @@ All notable changes to this project are documented in this file.
   such plays with its treble and in stereo. Android: MP3 sound is no longer 12 ms early.
 - Android, iOS: a recording that every decoder of the device calls unsupported fails with
   `Unsupported` also when one says so only at its first picture; it was `ALPHA2_ERROR`.
+- OpenGL on Mesa's software renderer: a picture read back with 8-bit intermediates is no longer an
+  earlier one.
 - The browser's preview keeps its own loudness after a normalized export, an export that starts
   after zero with a reverb stays within its memory budget, and channel maps no longer leak memory in
   a running host.
