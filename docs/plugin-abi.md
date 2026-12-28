@@ -263,7 +263,7 @@ Traps fail with `PLUGIN_TRAPPED`; exceeding memory, table, or time bounds fails 
 
 ### Fixed slots
 
-Because output channel counts are fixed by the descriptor, variable-count extractors use fixed slots. For example, `alpha2.faces` (`plugins/first-party/faces`) defines 8 slots: `faces` (`points`, 56 channels / 112 values: `face<k>.center`, `face<k>.size`, and 5 landmarks such as `face<k>.nose`), `presence` (`scalars`, 24 channels: `face<k>.present`, `face<k>.score`, `face<k>.roll_degrees`), and optional `contours` (`oval0`-`oval7`, 36 outline points each). Tracked faces keep their slot until gone; empty slots set `present` and `size` to `0` (not marked lost) and hold their last known position (or frame center if never used) so bound masks shrink smoothly in place.
+Because output channel counts are fixed by the descriptor, variable-count extractors use fixed slots. For example, `alpha2.faces` (`plugins/first-party/faces`) defines 8 slots: `faces` (`points`, 56 channels / 112 values: `face<k>.center`, `face<k>.size`, and 5 landmarks such as `face<k>.nose`), `presence` (`scalars`, 24 channels: `face<k>.present`, `face<k>.score`, `face<k>.roll_degrees`), and optional `contours` (`oval0`-`oval7`, 36 outline points each). Tracked faces keep their slot, and between two detections their place, until gone; empty slots set `present` and `size` to `0` (not marked lost) and hold their last known position (or frame center if never used) so bound masks shrink smoothly in place.
 
 ## Versions
 

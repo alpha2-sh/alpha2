@@ -32,6 +32,13 @@ pub struct Track {
     pub points: Vec<TrackPoint>,
 }
 
+/// A track's place at one sample: a detection of it, or a point between two of them with score 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldPoint {
+    pub sample: usize,
+    pub detection: Detection,
+}
+
 impl Track {
     fn last(&self) -> &TrackPoint {
         &self.points[self.points.len() - 1]
@@ -322,6 +329,93 @@ pub fn smooth(
             .collect(),
     };
     (smoothed, track_outlines)
+}
+
+fn between(from: f32, to: f32, share: f32) -> f32 {
+    from + share * (to - from)
+}
+
+fn share_of_time(samples: &[Sample], from: usize, at: usize, to: usize) -> f32 {
+    let ticks = |a: usize, b: usize| {
+        #[expect(clippy::cast_precision_loss, reason = "tick gaps far inside an f32")]
+        let ticks = (samples[b].time - samples[a].time) as f32;
+        ticks
+    };
+    ticks(from, at) / ticks(from, to)
+}
+
+fn held_between(
+    samples: &[Sample],
+    from: &TrackPoint,
+    sample: usize,
+    to: &TrackPoint,
+) -> HeldPoint {
+    let share = share_of_time(samples, from.sample, sample, to.sample);
+    let (start, end) = (values(&from.detection), values(&to.detection));
+    let held = std::array::from_fn(|index| between(start[index], end[index], share));
+    HeldPoint {
+        sample,
+        detection: Detection {
+            score: 0.0,
+            ..with_values(&from.detection, &held)
+        },
+    }
+}
+
+fn outline_between(from: &Outline, to: &Outline, share: f32) -> Outline {
+    std::array::from_fn(|index| {
+        let ([x0, y0], [x1, y1]) = (from[index], to[index]);
+        [between(x0, x1, share), between(y0, y1, share)]
+    })
+}
+
+/// The track at every sample from its first detection to its last. Without an outline of its own, a
+/// point takes one from its nearest neighbours that have one, when they are close enough in time
+/// for one track.
+#[must_use]
+pub fn filled(
+    track: &Track,
+    outlines: Option<&[Option<Outline>]>,
+    samples: &[Sample],
+) -> (Vec<HeldPoint>, Option<Vec<Option<Outline>>>) {
+    let mut points: Vec<HeldPoint> = Vec::new();
+    for (index, point) in track.points.iter().enumerate() {
+        if let Some(before) = index.checked_sub(1).map(|before| &track.points[before]) {
+            points.extend(
+                (before.sample + 1..point.sample)
+                    .map(|sample| held_between(samples, before, sample, point)),
+            );
+        }
+        points.push(HeldPoint {
+            sample: point.sample,
+            detection: point.detection,
+        });
+    }
+    let held_outlines = outlines.map(|outlines| {
+        let traced: Vec<(usize, Outline)> = track
+            .points
+            .iter()
+            .zip(outlines)
+            .filter_map(|(point, outline)| Some((point.sample, (*outline)?)))
+            .collect();
+        let longest = longest_gap(samples);
+        points
+            .iter()
+            .map(|point| {
+                let next = traced.partition_point(|(sample, _)| *sample < point.sample);
+                let (after, to) = traced.get(next)?;
+                if *after == point.sample {
+                    return Some(*to);
+                }
+                let (before, from) = &traced[next.checked_sub(1)?];
+                (samples[*after].time - samples[*before].time <= longest).then(|| {
+                    let share = share_of_time(samples, *before, point.sample, *after);
+                    outline_between(from, to, share)
+                })
+            })
+            .collect()
+    });
+    (points, held_outlines)
 }
 
 #[cfg(test)]
@@ -652,5 +746,89 @@ mod tests {
         let moved = |step: usize| outlines[step].expect("an outline")[0];
         assert_ne!(moved(1), [0.5 + jitter[1], 0.4 - jitter[1]]);
         assert_ne!(moved(4), [0.5 + jitter[4], 0.4 - jitter[4]]);
+    }
+
+    fn track_of(points: &[(usize, Detection)]) -> Track {
+        Track {
+            points: points
+                .iter()
+                .map(|&(sample, detection)| TrackPoint {
+                    sample,
+                    face: 0,
+                    detection,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_filled_sample_lies_between_its_neighbours_by_time() {
+        let samples: Vec<Sample> = [0, 12_000, 48_000, 60_000]
+            .map(|time| timed(time, Vec::new()))
+            .to_vec();
+        let track = track_of(&[(0, face(0.2, 0.4, 0.9)), (3, face(0.6, 0.8, 0.7))]);
+        let (points, outlines) = filled(&track, None, &samples);
+        assert!(outlines.is_none());
+        let samples_held: Vec<usize> = points.iter().map(|point| point.sample).collect();
+        assert_eq!(samples_held, [0, 1, 2, 3]);
+        for (point, (x, y)) in
+            points
+                .iter()
+                .zip([(0.2, 0.4), (0.28, 0.48), (0.52, 0.72), (0.6, 0.8)])
+        {
+            let found = &point.detection;
+            for at in std::iter::once(&found.center).chain(&found.landmarks) {
+                assert!(
+                    (at[0] - x).abs() < 1e-6 && (at[1] - y).abs() < 1e-6,
+                    "{at:?}"
+                );
+            }
+            assert!((found.size[1] - 0.1).abs() < 1e-6);
+        }
+        let scores: Vec<f32> = points.iter().map(|point| point.detection.score).collect();
+        assert_eq!(scores, [0.9, 0.0, 0.0, 0.7]);
+    }
+
+    #[test]
+    fn nothing_is_filled_before_the_first_or_after_the_last_detection() {
+        let samples: Vec<Sample> = (0..8).map(|step| at(step, Vec::new())).collect();
+        let track = track_of(&[(2, face(0.5, 0.5, 0.9)), (5, face(0.5, 0.5, 0.9))]);
+        let held: Vec<usize> = filled(&track, None, &samples)
+            .0
+            .iter()
+            .map(|point| point.sample)
+            .collect();
+        assert_eq!(held, [2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_missing_outline_is_taken_from_its_neighbours() {
+        let samples: Vec<Sample> = (0..40).map(|step| at(step, Vec::new())).collect();
+        let still = face(0.5, 0.5, 0.9);
+        let track = track_of(&[0, 1, 2, 4, 30, 39].map(|sample| (sample, still)));
+        let flat = |value: f32| Some([[value; 2]; crate::mesh::OUTLINE_POINTS]);
+        let outlines = [flat(0.1), None, flat(0.3), flat(0.5), None, None];
+        let (points, held) = filled(&track, Some(&outlines), &samples);
+        let held = held.expect("outlines");
+        assert_eq!(held.len(), points.len());
+        for (sample, expected) in [(0, 0.1), (1, 0.2), (2, 0.3), (3, 0.4), (4, 0.5)] {
+            let [x, y] = held[sample].expect("an outline")[7];
+            assert!(
+                (x - expected).abs() < 1e-6 && x == y,
+                "{sample}: {x} against {expected}"
+            );
+        }
+        assert!(held[5..].iter().all(Option::is_none));
+        let far = [flat(0.1), None, None, None, flat(0.5), None];
+        let (_, held) = filled(&track, Some(&far), &samples);
+        assert!(held.expect("outlines")[1..30].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_track_without_any_outline_has_none() {
+        let samples: Vec<Sample> = (0..3).map(|step| at(step, Vec::new())).collect();
+        let track = track_of(&[0, 2].map(|sample| (sample, face(0.5, 0.5, 0.9))));
+        let (_, held) = filled(&track, Some(&[None, None]), &samples);
+        assert_eq!(held, Some(vec![None; 3]));
     }
 }
