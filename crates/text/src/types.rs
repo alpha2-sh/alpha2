@@ -5,6 +5,7 @@ use std::sync::Arc;
 use alpha2_media::{EmojiPolicy, HostTexturePixels, TextAlign, TextTexture};
 
 use crate::animated::{ClusterGrouping, MAX_CLUSTER_SCALE};
+use crate::distance::DISTANCE_BYTES;
 use crate::gradient::TextGradient;
 use crate::layout::{LineBoxes, break_lines, line_size, mixed_line_limit};
 use crate::raster::stroke_radius;
@@ -76,6 +77,14 @@ pub(crate) fn raster_bytes_per_pixel(
             0
         }
         + strokes
+}
+
+pub(crate) fn banding_bytes_per_pixel(strokes: usize, colors: bool) -> u64 {
+    if strokes == 0 {
+        return 0;
+    }
+    let (coverage, color_and_ink, bands) = (1, if colors { 4 + 1 } else { 0 }, strokes as u64);
+    coverage + color_and_ink + bands + DISTANCE_BYTES
 }
 
 pub(crate) fn caster_planes(request: &TextRasterRequest) -> usize {
@@ -330,8 +339,8 @@ impl TextFill {
 
 /// An outline band drawn behind the glyphs and earlier strokes.
 ///
-/// Stroke `k` dilates glyph coverage by a disc whose radius is the sum of widths up to `k`, with
-/// the disc's last pixel weighted down for antialiasing.
+/// Stroke `k` ends as far from the ink's edge as the widths up to `k` reach together, with round
+/// corners and an antialiased edge.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextStroke {
     /// Straight sRGB RGBA.

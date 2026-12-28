@@ -5,6 +5,7 @@ pub(crate) mod compose;
 mod coverage;
 mod large_outline;
 mod nested_subroutines;
+mod outline_bands;
 mod painted_layers;
 mod repeated_points;
 mod variable_gradient;
@@ -1052,102 +1053,6 @@ fn with_table(bytes: &[u8], tag: [u8; 4], table: &[u8]) -> Vec<u8> {
     out.resize(end, 0);
     out.extend(table);
     out
-}
-
-/// Reference tap-by-tap dilation that [`dilate`] must match byte for byte.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-fn dilate_tap_by_tap(coverage: &[u8], width: u32, height: u32, radius: f32) -> Vec<u8> {
-    let extent = i64::from(disc_extent(radius));
-    let mut kernel = Vec::new();
-    for dy in -extent..=extent {
-        for dx in -extent..=extent {
-            let distance = ((dx * dx + dy * dy) as f32).sqrt();
-            let weight = (radius + 0.5 - distance).clamp(0.0, 1.0);
-            if weight > 0.0 {
-                kernel.push((dx, dy, (weight * 255.0).round() as u32));
-            }
-        }
-    }
-    let (width, height) = (i64::from(width), i64::from(height));
-    let mut band = vec![0_u8; coverage.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let mut highest = 0_u32;
-            for &(dx, dy, weight) in &kernel {
-                let (sx, sy) = (x + dx, y + dy);
-                if sx < 0 || sy < 0 || sx >= width || sy >= height {
-                    continue;
-                }
-                let value = u32::from(coverage[(sy * width + sx) as usize]) * weight / 255;
-                highest = highest.max(value);
-            }
-            band[(y * width + x) as usize] = highest as u8;
-        }
-    }
-    band
-}
-
-#[test]
-fn the_outline_band_is_the_disc_dilation_byte_for_byte() {
-    let mut seed = 0x2545_f491_u32;
-    let mut next = move || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed
-    };
-    for (width, height) in [(1, 1), (7, 3), (40, 23), (71, 45)] {
-        for density in [0, 3, 40] {
-            let coverage = (0..width * height)
-                .map(|_| {
-                    if next() % 100 < density {
-                        u8::try_from(next() % 256).expect("byte")
-                    } else {
-                        0
-                    }
-                })
-                .collect::<Vec<_>>();
-            for radius in [
-                0.01, 0.3, 0.5, 0.75, 1.0, 1.49, 2.5, 3.7, 6.0, 11.2, 30.5, 64.0,
-            ] {
-                assert_eq!(
-                    dilate(&coverage, width, height, radius),
-                    dilate_tap_by_tap(&coverage, width, height, radius),
-                    "{width}x{height}, {density}% ink, radius {radius}"
-                );
-            }
-        }
-    }
-    let mut rasterizer = fixture();
-    let request = TextRasterRequest {
-        font_size: 24.0,
-        max_width: 0.0,
-        ..caption("Alpha2 wraps\ntext Ag", None, 1)
-    };
-    let text = rasterizer.rasterize(&request).expect("text");
-    let (width, height) = (
-        text.descriptor.texture.width,
-        text.descriptor.texture.height,
-    );
-    let coverage = text
-        .pixels
-        .rgba8
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|pixel| pixel[3])
-        .collect::<Vec<_>>();
-    for radius in [1.9, 4.3, 13.5] {
-        assert_eq!(
-            dilate(&coverage, width, height, radius),
-            dilate_tap_by_tap(&coverage, width, height, radius),
-            "caption, radius {radius}"
-        );
-    }
 }
 
 #[test]
@@ -4394,48 +4299,35 @@ fn strokes(count: usize, width: f32) -> Vec<TextStroke> {
 }
 
 #[test]
-fn strokes_past_the_dilation_budget_are_refused_and_fewer_draw() {
+fn a_stroked_text_past_the_work_budget_is_refused_and_a_smaller_one_draws() {
     let mut rasterizer = fixture();
-    let heavy = TextRasterRequest {
+    let stroked = |size, content_version| TextRasterRequest {
+        content_version,
         strokes: strokes(8, 8.0),
-        ..request("HelloHelloHello", 300.0)
+        ..request("HelloHelloHello", size)
     };
-    assert_eq!(rasterizer.rasterize(&heavy), Err(TextRasterError::TooLarge));
-    let light = TextRasterRequest {
-        content_version: 2,
-        strokes: strokes(1, 2.0),
-        ..heavy.clone()
-    };
-    assert!(rasterizer.rasterize(&light).is_ok());
+    assert_eq!(
+        rasterizer.rasterize(&stroked(1_400.0, 1)),
+        Err(TextRasterError::TooLarge)
+    );
+    assert!(rasterizer.rasterize(&stroked(200.0, 2)).is_ok());
 }
 
 #[test]
-fn animated_tiles_past_the_dilation_budget_are_refused_and_smaller_ones_draw() {
+fn animated_stroked_tiles_past_the_work_budget_are_refused_and_smaller_ones_draw() {
     let mut rasterizer = fixture();
     let word = TextRasterRequest {
         content_version: 3,
         strokes: strokes(8, 8.0),
-        ..request("Hello", 300.0)
+        ..request("Hamburg", 300.0)
     };
-    let mut states = identity_states(&rasterizer, &word);
-    for state in &mut states {
-        state.scale = [4.0, 4.0];
-    }
-    assert_eq!(
-        rasterizer.rasterize_animated(&word, &states),
-        Err(TextRasterError::TooLarge)
-    );
-    let small = TextRasterRequest {
-        content_version: 4,
-        ..request("Hello", 30.0)
+    let mut scaled = |scale: f32| {
+        let mut states = identity_states(&rasterizer, &word);
+        for state in &mut states {
+            state.scale = [scale; 2];
+        }
+        rasterizer.rasterize_animated(&word, &states).map(drop)
     };
-    let mut states = identity_states(&rasterizer, &small);
-    for state in &mut states {
-        state.scale = [2.0, 2.0];
-    }
-    let small = TextRasterRequest {
-        strokes: strokes(8, 8.0),
-        ..small
-    };
-    assert!(rasterizer.rasterize_animated(&small, &states).is_ok());
+    assert_eq!(scaled(9.0), Err(TextRasterError::TooLarge));
+    assert_eq!(scaled(1.5), Ok(()));
 }
