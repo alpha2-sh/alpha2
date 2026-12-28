@@ -1865,6 +1865,44 @@ impl NativeDecoder {
         time.presentation_deadline(self.slack)
     }
 
+    /// The last keyframe shown at or before `time` that the container's index names, `None` when it
+    /// names none. An index filled while reading (Matroska without Cues, a transport stream) can
+    /// miss a later one.
+    #[must_use]
+    pub fn keyframe_before(&self, time: MediaTime) -> Option<MediaTime> {
+        let reorder = av_rescale_q(1, self.frame_duration()?, self.time_base)
+            .checked_mul(i64::from(self.decoder.has_b_frames.max(0)))?;
+        let timestamp = av_rescale_q_rnd(
+            time.ticks(),
+            tick_base(),
+            self.time_base,
+            ffi::AV_ROUND_DOWN,
+        );
+        let keyframe = self
+            .input
+            .keyframe_before(self.video_index, timestamp.checked_sub(reorder)?)?;
+        crate::convert::timestamp(keyframe.checked_add(reorder)?, self.time_base)
+    }
+
+    /// The span of the frames a seek costs until the decoder gives its first one: those its frame
+    /// threads hold and drop, as many again to fill them, and the reordered ones.
+    #[must_use]
+    pub fn refill(&self) -> MediaTime {
+        let frames = self
+            .recipe
+            .threads
+            .saturating_mul(2)
+            .saturating_add(i64::from(self.decoder.has_b_frames.max(0)));
+        self.frame_duration().map_or(MediaTime::ZERO, |duration| {
+            MediaTime::from_ticks(av_rescale_q(frames, duration, tick_base()))
+        })
+    }
+
+    fn frame_duration(&self) -> Option<AVRational> {
+        let rate = self.input.streams()[self.video_index].avg_frame_rate;
+        (rate.num > 0 && rate.den > 0).then(|| ra(rate.den, rate.num))
+    }
+
     /// When the frame the next [`Decoder::decode_next`] returns is presented, or `None` at the end.
     ///
     /// The frame is decoded now and kept for that call, so a caller can find the frame shown at a

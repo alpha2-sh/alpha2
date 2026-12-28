@@ -241,6 +241,19 @@ impl DemuxInput {
         })
     }
 
+    /// The timestamp of the last keyframe the demuxer holds for the stream at `stream` that is not
+    /// after `timestamp`, both as in [`IndexEntry::timestamp`].
+    #[must_use]
+    pub fn keyframe_before(&self, stream: usize, timestamp: i64) -> Option<i64> {
+        let stream = self.streams().get(stream)?.as_ptr().cast_mut();
+        let flags = ffi::AVSEEK_FLAG_BACKWARD.cast_signed();
+        // SAFETY: as in `index_entry`.
+        let entry = unsafe {
+            ffi::avformat_index_get_entry_from_timestamp(stream, timestamp, flags).as_ref()
+        }?;
+        Some(entry.timestamp)
+    }
+
     /// The entry at `at` of the stream at `stream`.
     #[must_use]
     pub fn index_entry(&self, stream: usize, at: usize) -> Option<IndexEntry> {
