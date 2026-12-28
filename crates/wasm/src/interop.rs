@@ -152,6 +152,8 @@ export function alpha2FrameCanvas(frame, width, height) {
   canvases.set(key, entry);
   // HTML: a restored 2D context has its default state.
   entry.context.globalCompositeOperation = "copy";
+  // Safari draws a frame with alpha source-over in a "copy" context.
+  entry.context.clearRect(0, 0, width, height);
   entry.context.drawImage(frame, 0, 0, width, height);
   return entry.canvas;
 }

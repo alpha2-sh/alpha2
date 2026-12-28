@@ -165,6 +165,7 @@ import {
   presentationCacheResize,
   reverseWindowPixels,
   sdrChromaSiting,
+  transparentFramesKeepNoTrail,
   videoColorContract,
   videoDisplayAspect,
   videoStreamColor,
@@ -235,6 +236,7 @@ export const cases = {
   "decoded-frame-color": decodedFrameColor,
   "video-stream-color": () => videoStreamColor(),
   "video-display-aspect": () => videoDisplayAspect(),
+  "transparent-frames-keep-no-trail": transparentFramesKeepNoTrail,
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
@@ -392,6 +394,12 @@ export const cases = {
       videoDisplayAspect(["display-aspect-ignored"]),
       `(result) => globalThis.squaredFrames > 0 ? { ...result, squaredFrames: globalThis.squaredFrames } : { ...result, ok: false, simulation: "no frame lost its display size" }`,
     ),
+  "safari-sim-transparent-frames": () =>
+    underSimulation(
+      ["alpha-draws-over"],
+      transparentFramesKeepNoTrail(),
+      `(result) => globalThis.framesDrawnOver > 0 ? { ...result, framesDrawnOver: globalThis.framesDrawnOver } : { ...result, ok: false, simulation: "no frame was drawn source-over" }`,
+    ),
 };
 
 export const pageDrivers = {
@@ -493,6 +501,7 @@ export const fastTierExcluded = new Set([
   "safari-sim-decode-order",
   "safari-sim-stream-color",
   "safari-sim-display-aspect",
+  "safari-sim-transparent-frames",
 ]);
 
 export const fastTierShortAudioCases = new Set([

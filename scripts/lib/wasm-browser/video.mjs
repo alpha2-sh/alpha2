@@ -1355,3 +1355,79 @@ for (const [name, optional] of [["h264-bars-sar.mp4", false], ["vp9-alpha-bars-b
 report(await judgeRoutes(rows));
 `;
 }
+
+export function transparentFramesKeepNoTrail() {
+  return `${BARS}${DRAW_HOST}
+const [W, H, FRAMES] = [128, 96, 5];
+const rgba = (format, paint) => (at) => {
+  const bytes = new Uint8Array(W * H * 4);
+  for (let y = 0; y < H; y += 1)
+    for (let x = 0; x < W; x += 1) {
+      const [value, alpha] = paint(at, x, y);
+      bytes.set([value, value, value, alpha], (y * W + x) * 4);
+    }
+  return new VideoFrame(bytes, { format, codedWidth: W, codedHeight: H, timestamp: at * 33333 });
+};
+const planar = (paint) => (at) => {
+  const chroma = (W * H) / 4;
+  const bytes = new Uint8Array(W * H * 2 + 2 * chroma).fill(128);
+  for (let y = 0; y < H; y += 1)
+    for (let x = 0; x < W; x += 1) {
+      const [value, alpha] = paint(at, x, y);
+      bytes[y * W + x] = Math.round(16 + (value * 219) / 255);
+      bytes[W * H + 2 * chroma + y * W + x] = alpha;
+    }
+  return new VideoFrame(bytes, { format: "I420A", codedWidth: W, codedHeight: H, timestamp: at * 33333 });
+};
+const square = (at, x, y) => (y >= 40 && y < 56 && x >= 8 + at * 16 && x < 24 + at * 16 ? [255, 255] : [0, 0]);
+const sheet = (alpha) => () => [255, alpha];
+const MAKERS = { RGBA: (paint) => rgba("RGBA", paint), BGRA: (paint) => rgba("BGRA", paint), I420A: planar };
+const span = (from, to) => ({ start: from * STEP, end: to * STEP });
+const open = (clips, renderer) => createWasmRenderWorkerHost(FACTORY, JSON.stringify({
+  schema_version: 1, id: "alpha", name: "Alpha", settings: settings(W, H),
+  sources: clips.map(([id]) => ({ id, locator: "fixture://" + id, kind: "video" })),
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: clips.map(([id, from, to]) => (
+    { id: "c-" + id, source_id: id, timeline_range: span(from, to), source_range: span(from, to) })) }] },
+}), { renderer })(new OffscreenCanvas(W, H));
+const drawn = async (host, index, supply) => {
+  const ticks = BigInt(index * STEP);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const ticket = host.beginExport(ticks, "h264", ticks);
+    if (ticket.kind === "rendered") {
+      const frame = await ticket.readback;
+      try { return await rgbOf(frame); } finally { frame.close(); }
+    }
+    for (const { sourceId, mediaTimeTicks } of ticket.missingFrames)
+      await host.uploadVideoFrame({ sourceId, requestedTimeTicks: mediaTimeTicks, decodedTimeTicks: mediaTimeTicks,
+        generation: 0, frame: supply[sourceId](Number(mediaTimeTicks) / STEP) });
+  }
+  throw new Error("the frame never had its sources");
+};
+const found = {};
+const wrong = [];
+for (const renderer of /** @type {any[]} */ (["gpu", "cpu"]))
+  for (const [format, make] of Object.entries(MAKERS)) {
+    const name = renderer + " " + format;
+    const moving = await open([["square", 0, FRAMES]], renderer);
+    const rows = [];
+    for (let index = 0; index < FRAMES; index += 1) {
+      const at = await drawn(moving, index, { square: make(square) });
+      rows.push(Array.from({ length: FRAMES + 1 }, (_, place) => at(16 + place * 16, 48)[1]));
+    }
+    moving.dispose();
+    const trails = rows.flatMap((row, index) => row.filter((value, place) => Math.abs(value - (place === index ? 255 : 0)) > 8)).length;
+    const pair = await open([["opaque", 0, 1], ["half", 1, 2]], renderer);
+    const supply = { opaque: make(sheet(255)), half: make(sheet(128)) };
+    await drawn(pair, 0, supply);
+    const [after] = (await drawn(pair, 1, supply))(64, 48);
+    pair.dispose();
+    const single = await open([["half", 0, 1]], renderer);
+    const [alone] = (await drawn(single, 0, supply))(64, 48);
+    single.dispose();
+    found[name] = { rows, trails, after, alone };
+    if (trails > 0) wrong.push(name + ": " + trails + " old places still show");
+    if (Math.abs(after - alone) > 2) wrong.push(name + ": " + after + " after an opaque source, " + alone + " alone");
+  }
+report({ ok: wrong.length === 0, wrong, found });
+`;
+}
